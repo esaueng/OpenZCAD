@@ -636,7 +636,10 @@ export function BodyStats({
             )}
           </span>
           <b>size</b>
-          <span>
+          {/* #2251: the full extents, for one too thin for three decimals. */}
+          <span
+            title={`${[size.x, size.y, size.z].map(shown.length).join(' × ')} ${unitLabel('length', shown.shown)}`}
+          >
             {formatNumber(shown.length(size.x))} ×{' '}
             {formatNumber(shown.length(size.y))} ×{' '}
             {formatNumber(shown.length(size.z))}{' '}

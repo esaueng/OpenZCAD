@@ -41,7 +41,7 @@ import {
   formatDocumentHundredths,
   formatDocumentLength
 } from './lib/displayUnits';
-import { roundShownLength } from './lib/liveLabels';
+import { formatBodySize, roundShownLength } from './lib/liveLabels';
 import type { ConfigurationActions } from './components/ConfigurationTable';
 import {
   noteProjectMigrating,
@@ -13091,15 +13091,17 @@ export function App() {
     const bodyId = selectedBodyIds[0];
     const body = bodyId ? renderedRepresentations[bodyId] : null;
     if (body) {
-      const size = {
-        x: round(body.bbox.max.x - body.bbox.min.x),
-        y: round(body.bbox.max.y - body.bbox.min.y),
-        z: round(body.bbox.max.z - body.bbox.min.z)
-      };
-      const value = `${size.x} × ${size.y} × ${size.z} ${units}`;
       return {
         label: textLabelSegments(body.name),
-        detail: value
+        detail: formatBodySize(
+          [
+            body.bbox.max.x - body.bbox.min.x,
+            body.bbox.max.y - body.bbox.min.y,
+            body.bbox.max.z - body.bbox.min.z
+          ],
+          scale,
+          units
+        )
       };
     }
     return null;

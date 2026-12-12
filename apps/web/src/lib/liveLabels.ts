@@ -38,6 +38,29 @@ export function roundShownLength(value: number): number {
     : Math.round(value * 100) / 100;
 }
 
+/**
+ * #2251: a selected body's size, `26 × 8 × 8 mm`. `scale` converts the
+ * stored extents into `units`. In the body's own unit each extent keeps the
+ * selection summary's hundredths, but a positive extent too thin to reach a
+ * hundredth keeps three significant figures instead of reading as a zero
+ * the body does not have: a 13 × 0.00227 mm ellipse extruded 8 mm is
+ * `26 × 0.00454 × 8 mm`, where a true zero still reads `0`.
+ */
+export function formatBodySize(
+  extents: readonly [number, number, number],
+  scale: number,
+  units: string
+): string {
+  const text = (value: number) => {
+    if (scale !== 1) return roundShownLength(value * scale);
+    const hundredths = Math.round(value * 100) / 100;
+    return hundredths === 0 && value > 0
+      ? Number(value.toPrecision(3))
+      : hundredths;
+  };
+  return `${extents.map(text).join(' × ')} ${units}`;
+}
+
 /** A measurement line's spelling of a diameter, as the readout prints it. */
 export function formatDiameterDetail(diameter: number, units: string): string {
   return `Ø ${Math.round(diameter * 100) / 100} ${units}`;
