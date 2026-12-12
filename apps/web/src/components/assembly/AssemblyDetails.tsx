@@ -64,6 +64,7 @@ import {
   setAnimatePrefs,
   sliderRange,
   sliderTrack,
+  sliderTrackPosition,
   sliderTrackValue,
   sweepUnavailableReason,
   unitSymbol,
@@ -506,7 +507,7 @@ export function JointDetails({
                 min={track.min}
                 max={track.max}
                 step={step}
-                value={value}
+                value={sliderTrackPosition(value, range, track)}
                 disabled={unsolved !== null || lockedDof(dof)}
                 onChange={(event) => {
                   sliderChanged.current = true;

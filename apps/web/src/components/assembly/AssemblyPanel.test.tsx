@@ -700,7 +700,7 @@ describe('AssemblyPanel (one left sidebar)', () => {
         )
       );
       select(() => assemblyRuntime.selectJoint('joint_pin'));
-      const { commands } = renderPanel(fixture);
+      const { commands, rerender } = renderPanel(fixture);
       const slider = screen.getByRole<HTMLInputElement>('slider', {
         name: `${label} slider`
       });
@@ -725,18 +725,48 @@ describe('AssemblyPanel (one left sidebar)', () => {
       expect(fixture.manager.document.assembly?.joints[0]?.values[dof]).toBe(
         limit.max
       );
+      // The thumb shows the limit at the end of the track, not the step a
+      // browser would round it to (123.2° at 123°).
+      rerender();
+      expect(slider.value).toBe(slider.max);
       fireEvent.change(slider, { target: { value: slider.min } });
       expect(shown()).toBe(limit.min);
       fireEvent.pointerUp(slider);
       expect(fixture.manager.document.assembly?.joints[0]?.values[dof]).toBe(
         limit.min
       );
+      rerender();
+      expect(slider.value).toBe(slider.min);
       // A step between the ends is taken as it is.
       fireEvent.change(slider, { target: { value: String(between) } });
       expect(shown()).toBe(between);
       expect(commands).toHaveLength(2);
     }
   );
+
+  // #2180 review: a span under one step has a two-step track. A joint at
+  // its minimum shows at the track's start, where a browser would round
+  // 0.06 mm to the far end and End would then move nothing.
+  it('shows a joint at its limit at that end of a track shorter than a step (#2180)', () => {
+    const fixture = scissorsManager({ joint: true, cylindrical: true });
+    fixture.manager.execute(
+      commandFactories.updateAssemblyJoint(
+        { jointId: 'joint_pin', limits: [null, { min: 0.06, max: 0.07 }] },
+        'Set joint limits'
+      )
+    );
+    fixture.manager.execute(
+      commandFactories.setAssemblyPose({ values: { joint_pin: [12, 0.06] } })
+    );
+    select(() => assemblyRuntime.selectJoint('joint_pin'));
+    renderPanel(fixture);
+    const slider = screen.getByRole<HTMLInputElement>('slider', {
+      name: 'Distance slider'
+    });
+    expect([slider.min, slider.max, slider.value]).toEqual(['0', '0.1', '0']);
+    fireEvent.change(slider, { target: { value: slider.max } });
+    expect(getAssemblyRuntime().overrides.get('joint_pin')?.[1]).toBe(0.07);
+  });
 
   it('saves a position from its own section, applies, renames and deletes it (I58)', () => {
     const fixture = scissorsManager({ joint: true });

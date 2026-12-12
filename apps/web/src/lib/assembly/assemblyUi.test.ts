@@ -8,6 +8,7 @@ import {
   nextPositionName,
   sliderRange,
   sliderTrack,
+  sliderTrackPosition,
   sliderTrackValue,
   suggestJointKind,
   sweepDof,
@@ -150,6 +151,14 @@ describe('assembly presentation helpers', () => {
     // End and Home land on the track's ends: the exact limits.
     expect(sliderTrackValue(track.max, gear, track)).toBe(43);
     expect(sliderTrackValue(track.min, gear, track)).toBe(gear.min);
+    // A value at a limit shows at that end of the track; others as they are.
+    expect(sliderTrackPosition(43, gear, track)).toBe(43);
+    expect(sliderTrackPosition(gear.min, gear, track)).toBe(-32.4);
+    expect(sliderTrackPosition(10.37, gear, track)).toBe(10.37);
+    const turn = { min: -37.25, max: 123.2 };
+    expect(sliderTrackPosition(123.2, turn, sliderTrack(turn, 0.5))).toBe(
+      123.5
+    );
     // Steps between are kept as they are.
     expect(sliderTrackValue(-32.3, gear, track)).toBe(-32.3);
     expect(sliderTrackValue(42.9, gear, track)).toBe(42.9);

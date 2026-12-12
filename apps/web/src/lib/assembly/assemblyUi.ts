@@ -396,6 +396,22 @@ export function sliderTrackValue(
   return Math.min(range.max, Math.max(range.min, landed));
 }
 
+/**
+ * Where the slider's thumb shows a value: a value at a limit sits at that
+ * end of the track. A browser rounds the thumb to the nearest step, which
+ * for a limit between steps can be a step short (123.2° shown at 123°) or,
+ * on a span under a step, the other end, where End would move nothing.
+ */
+export function sliderTrackPosition(
+  value: number,
+  range: AssemblyDofLimit,
+  track: AssemblyDofLimit
+): number {
+  if (value >= range.max) return track.max;
+  if (value <= range.min) return track.min;
+  return value;
+}
+
 /** A stored name: trimmed and within the schema's length. */
 export function assemblyName(name: string, fallback: string): string {
   const trimmed = name.trim().slice(0, MAX_ASSEMBLY_NAME_LENGTH).trim();
