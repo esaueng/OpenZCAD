@@ -288,6 +288,12 @@ export interface ChamferGroup {
   faces: FaceTopology[];
   /** The cones' axes, to tell whether a view sees them side-on. */
   axes: Vector3[];
+  /**
+   * Where countersinks took cones of this size and angle apart (#3165):
+   * how many there were together, which a counted dimension saved before
+   * then states.
+   */
+  together?: number;
 }
 
 /** Holes of one size spaced equally round a turned axis. */
@@ -1070,6 +1076,7 @@ function splitChamfer(
   faces: ReadonlySet<FaceTopology>
 ): ChamferGroup {
   if (faces.size === group.faces.length) return group;
+  group.together ??= group.faces.length;
   const own: ChamferGroup = { ...group, faces: [], axes: [] };
   const rest: ChamferGroup = { ...group, faces: [], axes: [] };
   group.faces.forEach((face, index) => {
@@ -1546,35 +1553,29 @@ export function readDimensionState(
         continue;
       }
       // A counted dimension made before countersinks took their cones
-      // apart (#3165), "2× 2 × 45°" over two holes' cones, still states as
-      // many of its size and angle as its count holds: the groups split
-      // from one share both, which no two others do.
+      // apart (#3165), "2× 2 × 45°" over two holes' cones, states them all
+      // when it counts as many as there were together: the groups split
+      // from one share its size and angle, which no two others do.
       const count = annotation.kind === 'chamfer' ? (annotation.count ?? 1) : 1;
-      let covered = group.faces.length;
-      const siblings: ChamferGroup[] = [];
-      for (const sibling of chamfers) {
-        if (
-          sibling === group ||
-          chamferStatedBy.has(sibling) ||
-          !same(sibling.size, group.size) ||
-          !same(sibling.angleDeg, group.angleDeg) ||
-          covered + sibling.faces.length > count
-        )
-          continue;
-        siblings.push(sibling);
-        covered += sibling.faces.length;
-      }
-      const earlier = chamferStatedBy.get(group);
-      if (earlier && siblings.length === 0) {
+      const states =
+        group.together !== undefined && count === group.together
+          ? chamfers.filter(
+              (candidate) =>
+                same(candidate.size, group.size) &&
+                same(candidate.angleDeg, group.angleDeg)
+            )
+          : [group];
+      const fresh = states.filter((stated) => !chamferStatedBy.has(stated));
+      if (fresh.length === 0) {
         audit.redundant.push({
           annotationId: id,
           reason: 'duplicate-size',
           message: `Another dimension already states this ${chamferLabel(group, units)}.`,
-          statedBy: [earlier]
+          statedBy: [chamferStatedBy.get(group)!]
         });
         continue;
       }
-      for (const stated of earlier ? siblings : [group, ...siblings]) {
+      for (const stated of fresh) {
         chamferStatedBy.set(stated, id);
         audit.stated += 1;
       }

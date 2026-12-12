@@ -416,7 +416,9 @@ describe('#3165 a countersink keeps its own cones', () => {
   function counted(
     bodies: Bodies,
     bodyId: BodyId,
-    rimRadius: number
+    rimRadius: number,
+    count = 2,
+    annotationId = 'dann_chamfer'
   ): DrawingAnnotation {
     const { faces } = bodies[bodyId]!.topology!;
     const rim = topCircle(bodies, bodyId, rimRadius);
@@ -427,7 +429,7 @@ describe('#3165 a countersink keeps its own cones', () => {
     )!;
     expect(cone, `the cone at Ø${2 * rimRadius}`).toBeDefined();
     return {
-      annotationId: 'dann_chamfer' as DrawingAnnotationId,
+      annotationId: annotationId as DrawingAnnotationId,
       kind: 'chamfer',
       viewId: frontId,
       face: {
@@ -435,7 +437,7 @@ describe('#3165 a countersink keeps its own cones', () => {
         hash: cone.hash,
         ...(cone.reference ? { reference: cone.reference } : {})
       },
-      count: 2,
+      count,
       placementMm: { x: 40, y: 40 }
     };
   }
@@ -492,37 +494,70 @@ describe('#3165 a countersink keeps its own cones', () => {
     expect(audits[0]!.stated).toBe(audits[1]!.stated);
   }, 180_000);
 
-  it('credits no more cones than a counted chamfer dimension counts (#3165 re-check)', async () => {
-    // Ø6 CSK Ø10 and two Ø8 CSK Ø12 on a 40 × 50 plate: three 2 × 45°
-    // cones, the Ø8s' a "2×" group of their own. "2×" on the Ø6's cone
-    // states it and cannot also state both Ø8s'.
-    let document = await drilledFromTop(
-      plate(20, 50),
-      { countersinkDiameter: 10, countersinkAngleDeg: 90 },
-      10
-    );
-    for (const y of [25, 40])
+  /**
+   * Ø6 CSK Ø10, Ø8 CSK Ø12 and Ø11 CSK Ø15 on a 40 × 50 plate: three 2 ×
+   * 45° cones that were one "3×" chamfer before, now one per hole.
+   */
+  async function threeHoles() {
+    let document = plate(20, 50);
+    for (const [diameter, countersinkDiameter, y] of [
+      [6, 10, 10],
+      [8, 12, 25],
+      [11, 15, 40]
+    ] as const)
       document = await drilledFromTop(
         document,
-        { diameter: 8, countersinkDiameter: 12, countersinkAngleDeg: 90 },
+        { diameter, countersinkDiameter, countersinkAngleDeg: 90 },
         y
       );
     const bodyId = document.bodyOrder.at(-1)!;
     const bodies = await synced(document);
-    const audit = auditDrawingDimensions(
-      sheetOf(
-        bodyId,
-        [
-          plain(bodies, bodyId, 3),
-          plain(bodies, bodyId, 4),
-          counted(bodies, bodyId, 5)
-        ],
-        ['front', 'top']
-      ),
-      bodies,
-      'mm'
+    const audit = (chamfers: DrawingAnnotation[]) =>
+      auditDrawingDimensions(
+        sheetOf(
+          bodyId,
+          [
+            plain(bodies, bodyId, 3),
+            plain(bodies, bodyId, 4),
+            plain(bodies, bodyId, 5.5),
+            ...chamfers
+          ],
+          ['front', 'top']
+        ),
+        bodies,
+        'mm'
+      );
+    return { bodyId, bodies, audit };
+  }
+
+  it('credits no more cones than a counted chamfer dimension counts (#3165 re-check)', async () => {
+    const { bodyId, bodies, audit } = await threeHoles();
+    // "2×" on the Ø6's cone does not count as all three: it states its
+    // own, not some other one as well.
+    const others = ['2 × 45° chamfer.', '2 × 45° chamfer.'];
+    expect(chamfersMissing(audit([counted(bodies, bodyId, 5)]))).toEqual(
+      others
     );
-    expect(chamfersMissing(audit)).toEqual(['2× 2 × 45° chamfer.']);
+    // Twice, the second repeats the first and states nothing more.
+    const twice = audit([
+      counted(bodies, bodyId, 5, 2, 'dann_first'),
+      counted(bodies, bodyId, 5, 2, 'dann_second')
+    ]);
+    expect(chamfersMissing(twice)).toEqual(others);
+    expect(twice.redundant.map((finding) => finding.annotationId)).toEqual([
+      'dann_second'
+    ]);
+    // "3×", saved when they were one, states all three, before or after
+    // the Ø8's countersink callout.
+    const csk8 = callout(bodies, bodyId, 4, 6);
+    for (const chamfers of [
+      [counted(bodies, bodyId, 5, 3), csk8],
+      [csk8, counted(bodies, bodyId, 5, 3)]
+    ]) {
+      const result = audit(chamfers);
+      expect(result.unchecked).toEqual([]);
+      expect(chamfersMissing(result)).toEqual([]);
+    }
   }, 180_000);
 });
 
