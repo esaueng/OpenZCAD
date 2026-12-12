@@ -5077,7 +5077,8 @@ export function App() {
    * pending from `cancelRequested`, and the run itself learns from the signal.
    */
   const importAbortRef = useRef<AbortController | null>(null);
-  const importsInFlightRef = useRef(0);
+  /** The project each import under way started in. */
+  const importsInFlightRef = useRef<Array<string | null>>([]);
   const cancelImportRun = useCallback(() => {
     importAbortRef.current?.abort();
     // Flipped synchronously so the card acknowledges the press while worker
@@ -9491,7 +9492,8 @@ export function App() {
         {
           current: () => managerRef.current?.document ?? null,
           importRunning: () =>
-            importAbortRef.current !== null || importsInFlightRef.current > 0,
+            importAbortRef.current !== null ||
+            importsInFlightRef.current.includes(made.projectId),
           savedVersion: async () =>
             (await loadLocalProjectSummary(made.projectId))?.documentVersion,
           lastStatus: () => ({
@@ -23522,11 +23524,13 @@ export function App() {
 
   /** Imports under way, which a Library import's cleanup waits out. */
   async function handleImportFiles(files: File[]) {
-    importsInFlightRef.current += 1;
+    const inFlight = importsInFlightRef.current;
+    const projectId = managerRef.current?.document.projectId ?? null;
+    inFlight.push(projectId);
     try {
       await importFiles(files);
     } finally {
-      importsInFlightRef.current -= 1;
+      inFlight.splice(inFlight.indexOf(projectId), 1);
     }
   }
 

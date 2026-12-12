@@ -406,6 +406,13 @@ for (const account of [false, true]) {
       test.setTimeout(90_000);
       if (account) await stubApi(page);
       else await stubAnonymousApi(page);
+      // The account's copy is destroyed too, not just this device's.
+      const destroyed: string[] = [];
+      page.on('request', (request) => {
+        const { pathname } = new URL(request.url());
+        if (request.method() === 'DELETE' && pathname.startsWith('/api/projects/'))
+          destroyed.push(pathname);
+      });
       await page.goto('/');
       await page.getByLabel('Project name').fill('Existing part');
       await page.getByRole('button', { name: 'New project' }).click();
@@ -439,6 +446,7 @@ for (const account of [false, true]) {
       await expect(
         page.locator('.start-tile-name', { hasText: 'spline' })
       ).toHaveCount(0);
+      expect(destroyed).toHaveLength(account ? 1 : 0);
 
       // Nothing was saved either: a reload lists the same one project.
       await page.reload();
