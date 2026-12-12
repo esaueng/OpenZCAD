@@ -360,6 +360,42 @@ export function sliderRange(
   };
 }
 
+/**
+ * The range input's own ends for a slider travelling `range` in `step`s:
+ * widened to whole steps from zero. A browser keeps a range input on the
+ * step grid its `min` starts, so a span that is no whole number of steps
+ * (a gear pair's −32.398…43 mm) left End a fraction of a step short of the
+ * maximum (#2180). On this grid both ends are a step, and
+ * {@link sliderTrackValue} maps each back to the exact limit.
+ */
+export function sliderTrack(
+  range: AssemblyDofLimit,
+  step: number
+): AssemblyDofLimit {
+  const onGrid = (value: number, outward: (steps: number) => number) => {
+    const steps = value / step;
+    const whole = Math.round(steps);
+    // A limit already on the grid (2, 0.3) stays put, not a step out.
+    const n = Math.abs(steps - whole) < 1e-9 ? whole : outward(steps);
+    return Number((n * step).toPrecision(12)) || 0;
+  };
+  return {
+    min: onGrid(range.min, Math.floor),
+    max: onGrid(range.max, Math.ceil)
+  };
+}
+
+/** A value the slider landed on: an end of its track is the exact limit. */
+export function sliderTrackValue(
+  landed: number,
+  range: AssemblyDofLimit,
+  track: AssemblyDofLimit
+): number {
+  if (landed >= track.max) return range.max;
+  if (landed <= track.min) return range.min;
+  return Math.min(range.max, Math.max(range.min, landed));
+}
+
 /** A stored name: trimmed and within the schema's length. */
 export function assemblyName(name: string, fallback: string): string {
   const trimmed = name.trim().slice(0, MAX_ASSEMBLY_NAME_LENGTH).trim();

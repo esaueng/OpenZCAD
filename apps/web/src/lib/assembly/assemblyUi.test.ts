@@ -7,6 +7,8 @@ import {
   jointValueSummary,
   nextPositionName,
   sliderRange,
+  sliderTrack,
+  sliderTrackValue,
   suggestJointKind,
   sweepDof,
   sweepUnavailableReason,
@@ -138,6 +140,40 @@ describe('assembly presentation helpers', () => {
     expect(sliderRange('mm', { min: 2, max: 8 }, 4)).toEqual({
       min: 2,
       max: 8
+    });
+  });
+
+  it('puts both slider ends on a step, each the exact limit (#2180)', () => {
+    const gear = { min: -32.398223686155006, max: 43 };
+    const track = sliderTrack(gear, 0.1);
+    expect(track).toEqual({ min: -32.4, max: 43 });
+    // End and Home land on the track's ends: the exact limits.
+    expect(sliderTrackValue(track.max, gear, track)).toBe(43);
+    expect(sliderTrackValue(track.min, gear, track)).toBe(gear.min);
+    // Steps between are kept as they are.
+    expect(sliderTrackValue(-32.3, gear, track)).toBe(-32.3);
+    expect(sliderTrackValue(42.9, gear, track)).toBe(42.9);
+    // A limit already on the grid, even one floats miss (0.3 / 0.1), stays.
+    expect(sliderTrack({ min: 0.3, max: 8 }, 0.1)).toEqual({
+      min: 0.3,
+      max: 8
+    });
+    expect(sliderTrack({ min: -180, max: 180 }, 0.5)).toEqual({
+      min: -180,
+      max: 180
+    });
+    // Both ends between steps, in degrees and inches.
+    expect(sliderTrack({ min: -37.25, max: 123.2 }, 0.5)).toEqual({
+      min: -37.5,
+      max: 123.5
+    });
+    expect(sliderTrack({ min: 0.123, max: 1.275 }, 0.01)).toEqual({
+      min: 0.12,
+      max: 1.28
+    });
+    expect(sliderTrack({ min: -0.04, max: 0.04 }, 0.1)).toEqual({
+      min: -0.1,
+      max: 0.1
     });
   });
 
