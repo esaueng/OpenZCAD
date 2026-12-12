@@ -47844,7 +47844,10 @@ export function App() {
                     bendTable ? (
                       <SheetMetalBendPanel
                         rows={bendTable}
-                        unitLabel={displayLengthName(doc.units)}
+                        unitLabel={inPlaceShownName}
+                        units={inPlaceUnits}
+                        shownUnits={inPlaceShownUnits}
+                        scope={parameterScope.scope}
                         evaluate={(text) =>
                           evalParamValue(text, parameterScope.scope, doc.units)
                         }
