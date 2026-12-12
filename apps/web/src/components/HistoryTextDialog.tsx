@@ -141,6 +141,12 @@ export default function HistoryTextDialog({
     const result = check();
     if (!result.proposal) return;
     const appliedText = draft.text;
+    // Marks the draft this Apply checks: its refusal is shown on that draft
+    // only, never on one reloaded, edited or opened in another project since.
+    const mark = Symbol('history text apply');
+    setDraft((held) =>
+      held?.text === appliedText ? { ...held, applyMark: mark } : held
+    );
     const finish = startApply(appliedText);
     let applied = false;
     let refusal = null as string | null;
@@ -172,8 +178,8 @@ export default function HistoryTextDialog({
       // tablet width it sits inert under this modal.
       if (!applied) {
         setDraft((held) => {
-          if (held?.text !== appliedText) return held;
-          const { rebuildRefusal: _previous, ...rest } = held;
+          if (held?.applyMark !== mark) return held;
+          const { rebuildRefusal: _previous, applyMark: _mark, ...rest } = held;
           return refusal ? { ...rest, rebuildRefusal: refusal } : rest;
         });
       }

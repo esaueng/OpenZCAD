@@ -426,6 +426,37 @@ describe('HistoryTextDialog', () => {
     expect(textArea().value).toMatch(/height: 20/);
   });
 
+  it('keeps a late refusal off the same text drafted in another project (#2141)', async () => {
+    const user = userEvent.setup();
+    const document = block('40 mm');
+    let settle!: () => void;
+    const onApply = vi.fn(
+      (_proposal: CadPatchProposal, source: PatchSource) =>
+        new Promise<boolean>((resolve) => {
+          settle = () => {
+            source.refused?.(
+              'Feature "Shell": shell output is not a valid closed solid.'
+            );
+            resolve(false);
+          };
+        })
+    );
+    const view = render(<Held document={document} onApply={onApply} />);
+    await user.click(screen.getByRole('button', { name: 'Open history text' }));
+    const edited = textArea().value.replace('height: 20', 'height: 25');
+    type(edited);
+    await user.click(screen.getByRole('button', { name: 'Apply' }));
+    await user.click(screen.getByRole('button', { name: 'Close' }));
+    // A copy opened from the library prints the same history text.
+    const copy = { ...document, projectId: 'project_copy' } as ProjectDocument;
+    view.rerender(<Held document={copy} onApply={onApply} />);
+    await user.click(screen.getByRole('button', { name: 'Open history text' }));
+    type(edited);
+    await act(async () => settle());
+    expect(screen.queryByText(/not a valid closed solid/)).toBeNull();
+    expect(textArea().value).toBe(edited);
+  });
+
   it('shows how an Apply ended in a dialog opened again while it ran', async () => {
     const user = userEvent.setup();
     const document = block('40 mm');

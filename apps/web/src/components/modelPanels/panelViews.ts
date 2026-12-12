@@ -100,6 +100,8 @@ export interface HistoryTextDraft {
    * any edit.
    */
   rebuildRefusal?: string;
+  /** The Apply checking this very draft, which alone may set the above. */
+  applyMark?: symbol;
 }
 
 /**
