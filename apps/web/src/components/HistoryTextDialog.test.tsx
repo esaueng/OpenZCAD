@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -352,6 +352,34 @@ describe('HistoryTextDialog', () => {
     expect(screen.getByRole('status')).toHaveTextContent(
       'Copy failed; select the text instead.'
     );
+  });
+
+  it('keeps the exact rebuild refusal in the dialog until the draft changes (#2141)', async () => {
+    const user = userEvent.setup();
+    const document = block('40 mm');
+    const reason =
+      'Feature "Path pattern": 8 copies 25 apart need 175 of path, and the path is 173.664 long all the way round.';
+    const onApply = vi.fn(
+      async (_proposal: CadPatchProposal, source: PatchSource) => {
+        source.refused?.(reason);
+        return false;
+      }
+    );
+    render(<Held document={document} onApply={onApply} />);
+    await user.click(screen.getByRole('button', { name: 'Open history text' }));
+    const edited = textArea().value.replace('height: 20', 'height: 25');
+    type(edited);
+    await user.click(screen.getByRole('button', { name: 'Apply' }));
+    expect(onApply).toHaveBeenCalledOnce();
+    // Read in the dialog's own live region, beside the retained draft.
+    const dialog = screen.getByRole('dialog', { name: 'History as text' });
+    expect(within(dialog).getByRole('status')).toHaveTextContent(
+      `Not applied. ${reason}`
+    );
+    expect(textArea().value).toBe(edited);
+    // A correction clears it: the reason belongs to the text refused.
+    type(edited.replace('height: 25', 'height: 24'));
+    expect(within(dialog).getByRole('status')).toBeEmptyDOMElement();
   });
 
   it('shows how an Apply ended in a dialog opened again while it ran', async () => {

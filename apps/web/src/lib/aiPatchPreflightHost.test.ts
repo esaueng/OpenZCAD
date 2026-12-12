@@ -270,6 +270,31 @@ describe('assistant model Apply (aiPatchPreflight)', () => {
     expect(other.requestTransaction).not.toHaveBeenCalled();
   });
 
+  it('tells a history text source the exact refusal, and still throws it (#2141)', async () => {
+    const base = createProjectDocument('AI', toUserId('user_ai'));
+    const { host } = workspace(base);
+    const reason =
+      'Feature "Path pattern": 8 copies 25 apart need 175 of path, and the path is 173.664 long all the way round.';
+    host.geometry.syncOnce.mockRejectedValue(new Error(reason));
+    const refused = vi.fn();
+    await expect(
+      run.applyModelPatch(host, {
+        base,
+        proposal,
+        source: {
+          label: 'Edit history text',
+          action: 'edit the history text',
+          checking: 'Checking the history text against exact geometry…',
+          moved: 'The model changed while the history text was checked.',
+          baseVersion: base.version,
+          refused
+        }
+      })
+    ).rejects.toThrow(reason);
+    expect(refused).toHaveBeenCalledExactlyOnceWith(reason);
+    expect(host.requestTransaction).not.toHaveBeenCalled();
+  });
+
   it('holds the check for the E2E gate only when one is given', async () => {
     const base = createProjectDocument('AI', toUserId('user_ai'));
     const { host } = workspace(base);

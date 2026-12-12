@@ -23,7 +23,8 @@ export interface HistoryTextDialogProps {
   editBlocked?: string | null;
   /**
    * Checks the proposal on the exact kernel and commits it as one undo step;
-   * resolves false when it was refused (the app says why). Absent, the text
+   * resolves false when it was refused (the app says why, and tells
+   * `source.refused` an exact check's refusal). Absent, the text
    * is read only.
    */
   onApply?(proposal: CadPatchProposal, source: PatchSource): Promise<boolean>;
@@ -141,6 +142,10 @@ export default function HistoryTextDialog({
     if (!result.proposal) return;
     const finish = startApply(draft.text);
     let applied = false;
+    // #2141: the exact refusal, shown here and kept until the draft changes
+    // or applies. The status bar's copy expires, and at tablet width it sits
+    // inert under this modal.
+    let refusal = null as string | null;
     try {
       applied = await onApply(result.proposal, {
         label: 'Edit history text',
@@ -148,7 +153,10 @@ export default function HistoryTextDialog({
         checking: 'Checking the history text against exact geometry…',
         moved:
           'The model changed while the history text was checked. Reload the text and make the edit again.',
-        baseVersion: draft.baseVersion
+        baseVersion: draft.baseVersion,
+        refused: (reason) => {
+          refusal = reason;
+        }
       });
     } finally {
       // Clears the draft only while it is still the text applied, and
@@ -157,7 +165,9 @@ export default function HistoryTextDialog({
         applied,
         applied
           ? 'Applied as one undo step.'
-          : 'Not applied. The status bar says why.'
+          : refusal
+            ? `Not applied. ${refusal}`
+            : 'Not applied. The status bar says why.'
       );
     }
     if (applied) setChecked(null);
