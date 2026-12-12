@@ -641,7 +641,7 @@ describe('AssemblyPanel (one left sidebar)', () => {
         commandFactories.setAssemblyPose({ values: { joint_pin: [12, 4.25] } })
       );
       select(() => assemblyRuntime.selectJoint('joint_pin'));
-      const { rerender } = renderPanel(fixture);
+      const { commands, rerender } = renderPanel(fixture);
       const field = () =>
         screen.getByRole<HTMLInputElement>('textbox', {
           name: label
@@ -658,10 +658,12 @@ describe('AssemblyPanel (one left sidebar)', () => {
         expect(field().value).toBe(String(clamped));
       }
       // Leaving the field neither brings the typed value back nor commits it.
+      const committed = commands.length;
       fireEvent.blur(field());
       rerender();
       expect(field().value).toBe(String(clamped));
       expect(jointValue()).toBe(clamped);
+      expect(commands).toHaveLength(committed);
     }
   );
 
