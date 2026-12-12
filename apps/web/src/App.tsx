@@ -45027,6 +45027,7 @@ export function App() {
               canRedo: !viewMode && redoAvailable,
               onUndo: actionHandlers['edit-undo'],
               onRedo: actionHandlers['edit-redo'],
+              ...(viewerBodies.length > 0 ? { onFit: requestFit } : {}),
               onHome: () => void handleGoHome(),
               onSearch: actionHandlers['command-palette'],
               onSettings: actionHandlers['app-settings'],

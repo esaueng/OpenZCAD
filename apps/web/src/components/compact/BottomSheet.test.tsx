@@ -7,6 +7,7 @@ import {
   CLOSED_SHEET,
   SHEET_PEEK_PX,
   nearestDetent,
+  flickDetent,
   sheetEscape,
   sheetReducer,
   type SheetAction,
@@ -217,6 +218,19 @@ describe('sheet state', () => {
     expect(sheetEscape({ detent: 'peek', stack: [] }, false)?.detent).toBe(
       'closed'
     );
+  });
+
+  it('lets a short flick reach one stop without overriding a drag or lifting a side panel past its top', () => {
+    expect(flickDetent('peek', 'peek', 65, 90, false)).toBe('half');
+    expect(flickDetent('half', 'half', 65, 90, false)).toBe('full');
+    expect(flickDetent('full', 'full', -65, 90, false)).toBe('half');
+    expect(flickDetent('half', 'half', -65, 90, true)).toBe('peek');
+    expect(flickDetent('half', 'half', 65, 90, true)).toBe('half');
+    expect(flickDetent('peek', 'peek', -65, 90, false)).toBe('peek');
+    expect(flickDetent('peek', 'peek', 15, 10, false)).toBe('peek');
+    expect(flickDetent('peek', 'peek', 65, 180, false)).toBe('peek');
+    expect(flickDetent('peek', 'peek', 200, 310, true)).toBe('peek');
+    expect(flickDetent('peek', 'half', 250, 100, false)).toBe('half');
   });
 
   it('snaps a drag to the nearest height', () => {
@@ -834,6 +848,44 @@ describe('BottomSheet at peek on its row', () => {
     });
     expect(sheet().dataset.detent).toBe('peek');
     expect(sheet()).not.toHaveClass('is-row');
+  });
+
+  it('keeps the first finger in control and distinguishes a short flick from a mouse drag', () => {
+    render(
+      <Harness hasRoot initial={[{ type: 'set-detent', detent: 'peek' }]} />
+    );
+    vi.spyOn(sheet(), 'getBoundingClientRect').mockReturnValue(rect(64));
+    vi.spyOn(sheet().parentElement!, 'getBoundingClientRect').mockReturnValue(
+      rect(800)
+    );
+    const grip = screen.getByRole('slider', { name: 'Sheet height' });
+    for (const pointerType of ['mouse', 'touch']) {
+      const send = (
+        type: string,
+        pointerId: number,
+        clientY: number,
+        time: number
+      ) => {
+        const event = new PointerEvent(type, {
+          bubbles: true,
+          pointerType,
+          pointerId,
+          clientY,
+          button: 0
+        });
+        Object.defineProperty(event, 'timeStamp', { value: time });
+        fireEvent(grip, event);
+      };
+      send('pointerdown', 1, 700, 10);
+      send('pointermove', 1, 650, 70);
+      send('pointerdown', 2, 710, 74);
+      send('pointercancel', 2, 710, 75);
+      expect(sheet()).toHaveClass('is-dragging');
+      send('pointerup', 1, 640, 90);
+      expect(sheet().dataset.detent).toBe(
+        pointerType === 'touch' ? 'half' : 'peek'
+      );
+    }
   });
 
   it('drags from its surface, and a tap there moves nothing', () => {

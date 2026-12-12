@@ -80,7 +80,7 @@ enum WorkspaceIdiom: Equatable {
         self == .phone ? [Self.seedCompactLayout] : []
     }
 
-    /// The web app's per-device layout preference (`'automatic' | 'compact' |
+    /// The web app's per-device layout preference (`'automatic' | 'compact' | 'tablet' |
     /// 'full'`), owned by the web settings code.
     static let layoutPreferenceKey = "openzcad.layout:v1"
 

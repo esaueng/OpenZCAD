@@ -476,6 +476,7 @@ const DENSITY_OPTIONS: readonly SegmentOption<
 const LAYOUT_OPTIONS: readonly SegmentOption<LayoutPreference>[] = [
   { value: 'automatic', label: 'Automatic' },
   { value: 'compact', label: 'Phone' },
+  { value: 'tablet', label: 'Tablet' },
   { value: 'full', label: 'Full' }
 ];
 

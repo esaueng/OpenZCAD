@@ -272,6 +272,8 @@ export interface CompactChromeProps {
   canRedo: boolean;
   onUndo(): void;
   onRedo(): void;
+  /** Available when there is a model to frame. */
+  onFit?(): void;
   onHome(): void;
   onSearch(): void;
   onSettings(): void;

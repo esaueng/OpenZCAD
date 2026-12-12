@@ -2,15 +2,15 @@
  * Which workspace frame this device draws (U12 slice 2; plan in
  * `docs/plans/compact-mobile-workspace-plan-2026-11-26.md`).
  *
- * The regular workspace is the one every desktop and tablet has today. The
- * compact workspace is built for a phone: one stage, one bottom sheet and a
- * row of mode tabs. Which one shows is a per-device choice, kept in this
+ * Phone and Tablet share one touch workspace and viewer. Tablet rearranges
+ * its controls in a wide window and uses the phone frame in Split View.
+ * Which one shows is a per-device choice, kept in this
  * browser's storage only: a phone and a desktop signed in to the same
  * account want different frames, so it is not an app setting and never
  * reaches the account.
  */
 
-export type LayoutPreference = 'automatic' | 'compact' | 'full';
+export type LayoutPreference = 'automatic' | 'compact' | 'tablet' | 'full';
 
 export type WorkspaceShell = 'regular' | 'compact';
 
@@ -19,6 +19,7 @@ export const LAYOUT_PREFERENCE_STORAGE_KEY = 'openzcad.layout:v1';
 export const LAYOUT_PREFERENCES: readonly LayoutPreference[] = [
   'automatic',
   'compact',
+  'tablet',
   'full'
 ];
 
@@ -46,8 +47,8 @@ export function isLayoutPreference(value: unknown): value is LayoutPreference {
 }
 
 /**
- * The frame a preference stands for at the current window size. Compact and
- * Full are forced; Automatic follows the size class once
+ * The frame a preference stands for at the current window size. Phone, Tablet
+ * and Full are forced; Automatic follows the size class once
  * `automaticIsCompact` is on.
  */
 export function resolveWorkspaceShell(
@@ -55,7 +56,7 @@ export function resolveWorkspaceShell(
   compactClass: boolean,
   automaticIsCompact: boolean = AUTOMATIC_RESOLVES_TO_COMPACT
 ): WorkspaceShell {
-  if (preference === 'compact') return 'compact';
+  if (preference === 'compact' || preference === 'tablet') return 'compact';
   if (preference === 'full') return 'regular';
   return automaticIsCompact && compactClass ? 'compact' : 'regular';
 }

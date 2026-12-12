@@ -356,3 +356,27 @@ export function nearestDetent(
   }
   return best[0];
 }
+
+/**
+ * A short finger flick can still reach the next stop on a tall screen.
+ * Preserve distance-based snaps for long drags, slow adjustments and
+ * pauses. A flick never skips a stop or closes a running command.
+ */
+export function flickDetent(
+  from: SheetDetent,
+  nearest: SheetDetent,
+  travel: number,
+  elapsedMs: number,
+  side: boolean
+): SheetDetent {
+  if (
+    nearest !== from ||
+    elapsedMs <= 0 ||
+    elapsedMs > 240 ||
+    Math.abs(travel) < 32 ||
+    Math.abs(travel) < elapsedMs * 0.55
+  )
+    return nearest;
+  if (travel > 0) return side && from === 'half' ? from : above(from);
+  return from === 'full' ? 'half' : 'peek';
+}

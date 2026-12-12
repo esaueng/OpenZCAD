@@ -241,3 +241,78 @@ test('landscape: a short panel bar, the cube and the model beside the side sheet
   expect(cube.right).toBeLessThanOrEqual(sheet.left);
   expect(overlaps(cube, model)).toBe(false);
 });
+
+test(
+  'Tablet keeps the model clear through rotation and the same viewer in Split View',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    await stubApi(page);
+    await page.addInitScript(() =>
+      localStorage.setItem('openzcad.layout:v1', 'tablet')
+    );
+    await page.setViewportSize({ width: 1180, height: 820 });
+    await page.goto('/');
+    await page
+      .getByRole('button', { name: /^Open demo: Mounting Bracket/ })
+      .tap();
+    const canvas = page.locator('.viewer-host canvas');
+    const modes = page.locator('.tablet-modes');
+    await expect(modes).toBeVisible({ timeout: 60000 });
+    await expect(canvas).toBeVisible();
+    const original = await canvas.elementHandle();
+    await restingModel(page);
+    await openPanel(page, 'History');
+    for (const size of [
+      { width: 1180, height: 820 },
+      { width: 768, height: 1024 }
+    ]) {
+      await page.setViewportSize(size);
+      await settled(page);
+      const sheet = await box(page.locator('.compact-sheet'));
+      const stage = await box(canvas);
+      expect(stage.right - stage.left).toBeGreaterThanOrEqual(
+        Math.max(360, size.width * 0.4)
+      );
+      expect(stage.right).toBeLessThanOrEqual(sheet.left);
+      expect((await box(panelBar(page))).right).toBeLessThanOrEqual(stage.left);
+      expect(await smallTargets(page, '.compact-header')).toEqual([]);
+      expect(await smallTargets(page, '.compact-tabs')).toEqual([]);
+      await expect
+        .poll(
+          async () => {
+            const model = await restingModel(page);
+            return model.left >= stage.left && model.right <= stage.right;
+          },
+          { timeout: 20000 }
+        )
+        .toBe(true);
+    }
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(compactModePill(page)).toBeVisible();
+    await expect(page.locator('.compact-sheet-title')).toHaveText('History');
+    await page.getByRole('button', { name: 'Close sheet' }).tap();
+    await page.locator('.compact-fit').tap();
+    await page.locator('.compact-quick-search').tap();
+    await expect(
+      page.getByRole('combobox', { name: 'Search commands' })
+    ).toBeFocused();
+    await page.getByRole('button', { name: 'Close the command bar' }).tap();
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await modes.getByRole('button', { name: 'View', exact: true }).tap();
+    await expect(
+      modes.getByRole('button', { name: 'View', exact: true })
+    ).toHaveAttribute('aria-pressed', 'true');
+    await modes.getByRole('button', { name: 'Build', exact: true }).tap();
+    await page.getByRole('button', { name: 'All tools', exact: true }).tap();
+    await expect(
+      page.getByRole('searchbox', { name: 'Search tools' })
+    ).toBeVisible();
+    await expect(page.locator('.compact-sheet')).toHaveAttribute(
+      'data-detent',
+      'half'
+    );
+    expect(
+      await canvas.evaluate((node, first) => node === first, original)
+    ).toBe(true);
+  }
+);

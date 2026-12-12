@@ -550,7 +550,7 @@ describe('settings layout choice', () => {
       within(layout)
         .getAllByRole('radio')
         .map((radio) => radio.closest('label')?.textContent)
-    ).toEqual(['Automatic', 'Phone', 'Full']);
+    ).toEqual(['Automatic', 'Phone', 'Tablet', 'Full']);
     expect(screen.getByText('This device only.')).toBeInTheDocument();
     expect(screen.queryByText(/preview/i)).toBeNull();
   });

@@ -380,6 +380,10 @@ export function measureClearStageRequestFrame(
   const frame = measureFitFrame(canvas, { request: true });
   const full = { minX: -1, maxX: 1, minY: -1, maxY: 1 };
   const cut = aboveCommandLane(canvas, frame ?? full);
+  // Tablet's inspector has its own column. It can crop the model even
+  // though no overlay intersects the smaller canvas. Keep a full frame so
+  // the viewer still checks the projected corners against the new bounds.
+  if (canvas.closest('.app-shell[data-tablet]')) return cut;
   return cut.minY === full.minY &&
     cut.maxY === full.maxY &&
     cut.minX === full.minX &&
