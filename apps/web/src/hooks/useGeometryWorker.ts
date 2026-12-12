@@ -59,6 +59,7 @@ import type {
 } from '@openzcad/shared';
 import type { CommandManager } from '@openzcad/command-system';
 import { mark, measure, timed } from '../lib/perf';
+import { measureWorkerReadiness } from '../lib/workerReadiness';
 import { faceDragTraceEnabled, traceFaceDrag } from '../lib/faceDragTrace';
 import { validationRebuilds } from '../lib/validationRebuild';
 import type {
@@ -1401,6 +1402,14 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
           return;
         }
         if (message.type === 'state') {
+          // This worker's first live result: its own steps, and how long
+          // the message waited for this thread (`lib/workerReadiness.ts`).
+          // Timing only: it never enters the workspace's state.
+          if (message.readiness) {
+            measureWorkerReadiness(message.readiness);
+            const { readiness: _readiness, ...state } = message;
+            message = state;
+          }
           workerPhase = message.phase;
           const clock = requestClocks.current.get(message.requestId ?? '');
           if (clock) clock.phase = message.phase;

@@ -1003,6 +1003,12 @@ describe('the mesh import lazy boundary', () => {
     expect(source).not.toMatch(/from '@openzcad\/kernel-adapter'/);
   });
 
+  it('loads the mesh reader without the full exact history adapter', () => {
+    const worker = read('apps/web/src/worker/meshImportWorker.ts');
+    expect(worker).toContain("'@openzcad/kernel-adapter/mesh-file-import'");
+    expect(worker).not.toContain("'@openzcad/kernel-adapter/exact'");
+  });
+
   it('declares that entry point everywhere resolution happens', () => {
     const manifest = JSON.parse(
       read('packages/kernel-adapter/package.json')

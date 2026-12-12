@@ -13,6 +13,8 @@
     "./units-witness-match": "./src/units-witness-match.ts",
     "./extrude-inference": "./src/extrude-inference.ts",
     "./mesh-import-formats": "./src/mesh-import-formats.ts",
+    "./kernel-binary-prefetch": "./src/kernel-binary-prefetch.ts",
+    "./mesh-file-import": "./src/mesh-file-import.ts",
     "./sheet-metal-flat-pattern": "./src/sheet-metal-flat-pattern.ts",
     "./row-substitution": "./src/row-substitution.ts"
   },

@@ -530,6 +530,18 @@ export default defineConfig(async ({ command, isPreview, mode }) => {
             import.meta.url
           )
         ),
+        '@openzcad/kernel-adapter/kernel-binary-prefetch': fileURLToPath(
+          new URL(
+            '../../packages/kernel-adapter/src/kernel-binary-prefetch.ts',
+            import.meta.url
+          )
+        ),
+        '@openzcad/kernel-adapter/mesh-file-import': fileURLToPath(
+          new URL(
+            '../../packages/kernel-adapter/src/mesh-file-import.ts',
+            import.meta.url
+          )
+        ),
         // The extrude operation classifier is pure arithmetic, but reaching it
         // through the adapter's index barrel put the whole exact kernel — and
         // its multi-megabyte wasm — into the launcher's entry chunk

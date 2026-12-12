@@ -106,7 +106,10 @@ self.onmessage = async (event: MessageEvent<MeshImportWorkerRequest>) => {
       self.postMessage(result);
       return;
     }
-    const { importMeshFile } = await import('@openzcad/kernel-adapter/exact');
+    // Keep history replay and the other exact modeling operations out of
+    // this one-file worker. The translator still loads the same kernel.
+    const { importMeshFile } =
+      await import('@openzcad/kernel-adapter/mesh-file-import');
     const mesh = await importMeshFile(
       request.format,
       new Uint8Array(await request.file.arrayBuffer()),

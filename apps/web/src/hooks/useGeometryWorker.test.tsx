@@ -481,6 +481,52 @@ describe('useGeometryWorker', () => {
     expect(result.current.isReadyFor(document)).toBe(true);
   });
 
+  // Audit 52c94735: a reopen's first readiness is split into the worker's
+  // own steps and the wait for this thread, as User Timing measures.
+  it('records the first ready’s worker steps and keeps them out of the state', () => {
+    installWorker();
+    const document = createProjectDocument('Reopened', toUserId('user'));
+    const manager = { document } as CommandManager;
+    const { result } = renderHook(() =>
+      useGeometryWorker({
+        manager: () => manager,
+        onDerived: vi.fn(),
+        onError: vi.fn()
+      })
+    );
+    const worker = FakeWorker.instances[0]!;
+    const names = ['oz:worker.kernel', 'oz:worker.build', 'oz:worker.delivery'];
+    for (const name of names) performance.clearMeasures(name);
+    const origin = performance.timeOrigin;
+    const now = performance.now();
+    act(() => {
+      result.current.sync(document);
+      worker.emit({
+        type: 'state',
+        phase: 'ready',
+        projectId: document.projectId,
+        version: document.version,
+        stale: false,
+        readiness: {
+          spans: [
+            { name: 'kernel', start: origin + 1, end: origin + 2 },
+            { name: 'build', start: origin + 3, end: origin + 4 }
+          ],
+          postedAt: origin + now
+        }
+      });
+    });
+    for (const name of names)
+      expect(performance.getEntriesByName(name)).toHaveLength(1);
+    expect(performance.getEntriesByName('oz:worker.build')[0]).toMatchObject({
+      startTime: 3,
+      duration: 1
+    });
+    expect(result.current.state.phase).toBe('ready');
+    expect(result.current.state).not.toHaveProperty('readiness');
+    for (const name of names) performance.clearMeasures(name);
+  });
+
   // Large-step plan cause 6: the status line printed a body's own
   // completion as if it were a per-body time. The hook now times the live
   // rebuild itself, so the line can say how long it has run in total.

@@ -29,6 +29,12 @@
       "@openzcad/kernel-adapter/mesh-import-formats": [
         "./packages/kernel-adapter/src/mesh-import-formats.ts"
       ],
+      "@openzcad/kernel-adapter/kernel-binary-prefetch": [
+        "./packages/kernel-adapter/src/kernel-binary-prefetch.ts"
+      ],
+      "@openzcad/kernel-adapter/mesh-file-import": [
+        "./packages/kernel-adapter/src/mesh-file-import.ts"
+      ],
       "@openzcad/kernel-adapter/sheet-metal-flat-pattern": [
         "./packages/kernel-adapter/src/sheet-metal-flat-pattern.ts"
       ],
