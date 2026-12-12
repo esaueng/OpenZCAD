@@ -48,11 +48,14 @@ export function ContextTray({
   build,
   allToolsOpen,
   onAllTools,
+  onLaunch,
   onReason
 }: {
   build: CompactBuildProps;
   allToolsOpen: boolean;
   onAllTools(): void;
+  /** Release the inspector for an enabled tool or selection action. */
+  onLaunch?(): void;
   /**
    * A disabled verb's reason came (true) or went (false). The reason stands
    * under the row, below the peek's fold, so the sheet makes room for it
@@ -94,8 +97,10 @@ export function ContextTray({
                     aria-disabled={!enabled}
                     title={verb.title}
                     onClick={() => {
-                      if (enabled) pick.onVerb(verb.id);
-                      else showReason(verb.title || `${verb.label} is off`);
+                      if (enabled) {
+                        onLaunch?.();
+                        pick.onVerb(verb.id);
+                      } else showReason(verb.title || `${verb.label} is off`);
                     }}
                   >
                     {verbIcon(verb)}
@@ -116,8 +121,10 @@ export function ContextTray({
                     aria-disabled={disabled !== null}
                     title={toolTitle(tool, build.availability, null)}
                     onClick={() => {
-                      if (disabled === null) build.onLaunchTool(tool);
-                      else showReason(disabled);
+                      if (disabled === null) {
+                        onLaunch?.();
+                        build.onLaunchTool(tool);
+                      } else showReason(disabled);
                     }}
                   >
                     {TOOL_META[tool].icon}

@@ -170,6 +170,34 @@ const angleBetween = (a: number[], b: number[]) =>
 test.describe('touch on the 3D viewport', () => {
   test.use({ hasTouch: true, isMobile: true });
 
+  test('phone controls quiet only during a sustained orbit and recover on cancellation', async ({
+    page
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.addInitScript(
+      (key) => localStorage.setItem(key, 'compact'),
+      LAYOUT_PREFERENCE_STORAGE_KEY
+    );
+    const canvas = await openBlock(page, { compact: true });
+    const cdp = await page.context().newCDPSession(page);
+    const header = page.locator('.compact-header');
+    const { empty } = await points(canvas);
+    await touch(cdp, 'touchStart', [empty]);
+    await expect(header).toHaveCSS('opacity', '1');
+    await touch(cdp, 'touchMove', [[empty[0] + 80, empty[1]]]);
+    await expect(header).toHaveCSS('opacity', '0.28');
+    await touch(cdp, 'touchCancel', []);
+    await expect(header).toHaveCSS('opacity', '1');
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await touch(cdp, 'touchStart', [empty]);
+    await touch(cdp, 'touchMove', [[empty[0] + 80, empty[1]]]);
+    await expect(canvas).toHaveAttribute('data-touch-orbit', 'true');
+    await expect(header).toHaveCSS('transition-delay', '0s');
+    await expect(header).toHaveCSS('opacity', '1');
+    await touch(cdp, 'touchEnd', []);
+    await cdp.detach();
+  });
+
   test(
     'one finger on empty space orbits instead of drawing a selection band',
     { tag: '@ci-smoke' },
@@ -295,6 +323,78 @@ test.describe('touch on the 3D viewport', () => {
       expect(frames.length).toBeGreaterThan(0);
       expect(angleBetween(frames[0]!, frames.at(-1)!)).toBeLessThan(1e-3);
       await expect(page.locator('.selection-callout')).toHaveCount(0);
+    }
+  );
+
+  test(
+    'tablet pinch zoom survives rotation, panel changes and Split View',
+    { tag: '@ci-smoke' },
+    async ({ page }) => {
+      test.setTimeout(120_000);
+      await page.setViewportSize({ width: 1180, height: 820 });
+      await page.addInitScript(
+        (key) => localStorage.setItem(key, 'tablet'),
+        LAYOUT_PREFERENCE_STORAGE_KEY
+      );
+      const canvas = await openBlock(page, { compact: true });
+      const cdp = await page.context().newCDPSession(page);
+      const {
+        body: [x, y]
+      } = await points(canvas);
+      const before = await cameraState(canvas);
+      await swipe(
+        cdp,
+        [
+          [x - 40, y],
+          [x + 40, y]
+        ],
+        [
+          [x - 160, y],
+          [x + 160, y]
+        ]
+      );
+      await waitForStillViewport(page);
+      const zoom = (await cameraState(canvas)).distance;
+      expect(zoom).toBeLessThan(before.distance * 0.5);
+      const expectCloseUp = async () => {
+        await waitForStillViewport(page);
+        expect((await cameraState(canvas)).distance).toBeCloseTo(zoom, 3);
+      };
+      await page.getByRole('button', { name: 'Fillet', exact: true }).tap();
+      const command = page.getByRole('group', { name: 'Fillet command' });
+      await expect(command).toBeVisible();
+      await page
+        .locator('.compact-command-row')
+        .getByRole('button', { name: 'Cancel' })
+        .tap();
+      await expect(command).toBeHidden();
+      await expectCloseUp();
+      const modes = page.locator('.tablet-modes');
+      await modes.getByRole('button', { name: 'View', exact: true }).tap();
+      await page
+        .getByRole('button', { name: 'Display mode', exact: true })
+        .tap();
+      await expect(
+        page.getByRole('group', { name: 'Display mode' })
+      ).toBeVisible();
+      await expectCloseUp();
+      await page.getByRole('button', { name: 'Close sheet' }).tap();
+      await modes.getByRole('button', { name: 'Build', exact: true }).tap();
+      await page.setViewportSize({ width: 820, height: 1180 });
+      await expectCloseUp();
+      await page
+        .locator('.compact-tabs')
+        .getByRole('button', { name: 'History' })
+        .tap();
+      await expect(page.locator('.compact-sheet-title')).toHaveText('History');
+      await expectCloseUp();
+      // The short landscape fallback also has a side-sheet fit on phones.
+      await page.setViewportSize({ width: 844, height: 390 });
+      await expectCloseUp();
+      await page.getByRole('button', { name: 'Close sheet' }).tap();
+      await expectCloseUp();
+      await page.setViewportSize({ width: 390, height: 844 });
+      await expectCloseUp();
     }
   );
 

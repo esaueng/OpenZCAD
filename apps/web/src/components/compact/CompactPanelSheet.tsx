@@ -39,14 +39,19 @@ export const PANEL_ICONS: Readonly<Record<CompactPanelId, LucideIcon>> = {
  */
 export function CompactPanelSheet({
   panels,
+  stageManaged = false,
+  showLabels = false,
   segments = true
 }: {
   panels: CompactPanels;
+  /** Tablet manages its own fitting even in a phone-sized window. */
+  stageManaged?: boolean;
   /**
    * Draw the segmented control. Off where the bottom panel bar already
    * switches panels, so the page is the panel's body alone.
    */
   segments?: boolean;
+  showLabels?: boolean;
 }) {
   const { open, available, content, onOpen } = panels;
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -61,7 +66,8 @@ export function CompactPanelSheet({
   // The request belongs to the side sheet standing there: turned upright or
   // closed before the viewer acts on it, it is taken back; turned to
   // landscape with the sheet open, it is asked for then (review of #2712).
-  const standing = useMediaQuery(COMPACT_SIDE_SHEET_MEDIA) && open !== null;
+  const standing =
+    useMediaQuery(COMPACT_SIDE_SHEET_MEDIA) && open !== null && !stageManaged;
   useEffect(() => {
     if (!standing) return;
     const since = performance.now();
@@ -77,7 +83,7 @@ export function CompactPanelSheet({
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     const step =
       event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
-    if (step === 0 || open === null) return;
+    if (step === 0 || open === null || panels.disabledReason !== null) return;
     event.preventDefault();
     const list = event.currentTarget;
     const at = available.indexOf(open);
@@ -111,6 +117,7 @@ export function CompactPanelSheet({
                   className={`compact-segment oz-segment${active ? ' active' : ''}`}
                   aria-label={COMPACT_PANEL_TITLES[id]}
                   aria-selected={active}
+                  disabled={panels.disabledReason !== null}
                   tabIndex={active ? 0 : -1}
                   data-panel-segment={id}
                   onClick={() => {
@@ -118,7 +125,7 @@ export function CompactPanelSheet({
                   }}
                 >
                   <Icon size={20} aria-hidden="true" />
-                  {active ? (
+                  {active || showLabels ? (
                     <span className="compact-segment-label" aria-hidden="true">
                       {COMPACT_PANEL_TITLES[id]}
                     </span>
