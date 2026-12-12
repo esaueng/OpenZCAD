@@ -8295,8 +8295,10 @@ export function filletVariableSpineProblem(
     const type = witness?.curveType.toUpperCase();
     if (!type || type === 'LINE') continue;
     const curve =
-      type === 'CIRCLE' ? (witness?.closed ? 'a circle' : 'an arc') : 'curved';
-    return `Linear and Eased need straight edges, and ${edges.length === 1 ? 'this edge' : 'a picked edge'} is ${curve}: choose Constant to round it.`;
+      type === 'CIRCLE' ? (witness?.closed ? 'circle' : 'arc') : 'curved edge';
+    // Led by what to do, which the compact tray's chip keeps ("Use
+    // Constant") where it hides the rest of the hint (review).
+    return `Use Constant on ${edges.length === 1 ? 'this' : 'a picked'} ${curve}: Linear and Eased need straight edges.`;
   }
   return null;
 }

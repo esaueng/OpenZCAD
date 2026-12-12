@@ -14,6 +14,7 @@ import type {
   Vector3
 } from '@openzcad/shared';
 import { TOOL_META } from '../tools';
+import { trayStep } from '../compactTray';
 import { placementFrame } from './primitives';
 import {
   IN_PLACE_TOOL_SPECS,
@@ -3957,9 +3958,12 @@ describe('fillet and chamfer run in place', () => {
         { law: 'linear', radiusAt: 'vertices' }
       ]) {
         expect(spec.ready(arc, options)).toBe(false);
-        expect(spec.hint(arc, options)).toBe(
-          'Linear and Eased need straight edges, and this edge is an arc: choose Constant to round it.'
+        const hint = spec.hint(arc, options);
+        expect(hint).toBe(
+          'Use Constant on this arc: Linear and Eased need straight edges.'
         );
+        // The compact tray shows only its chip, which keeps the way out.
+        expect(trayStep(hint)).toBe('Use Constant');
         // Only R stands: no end, station or corner handle to set.
         expect(
           spec.handles(arc, { midAt: 50 }, CTX, options).map((h) => h.valueId)
@@ -3972,10 +3976,10 @@ describe('fillet and chamfer run in place', () => {
       // A full circle and other curves are named too, and one curved edge
       // among straight ones blocks the set.
       expect(filletVariableSpineProblem([curve('CIRCLE', true)])).toMatch(
-        /this edge is a circle:/
+        /^Use Constant on this circle:/
       );
       expect(filletVariableSpineProblem([A, curve('BSPLINE')])).toMatch(
-        /a picked edge is curved:/
+        /^Use Constant on a picked curved edge:/
       );
       // Straight edges, and edges the body does not name, keep every mode.
       const { reference: _named, ...unnamed } = A;
