@@ -103,6 +103,15 @@ export function analyzeUnionConnectivity<T>(
   exactDistance: (left: T, right: T) => number | null,
   exactOverlap?: (left: T, right: T) => boolean
 ): UnionConnectivity {
+  return analyzePairs(solids, exactDistance, exactOverlap, false);
+}
+
+function analyzePairs<T>(
+  solids: readonly UnionSolid<T>[],
+  exactDistance: (left: T, right: T) => number | null,
+  exactOverlap: ((left: T, right: T) => boolean) | undefined,
+  contactsOnly: boolean
+): UnionConnectivity {
   if (solids.length <= 1) {
     return {
       connected: true,
@@ -211,7 +220,12 @@ export function analyzeUnionConnectivity<T>(
     return root;
   };
   for (const pair of pairs) {
-    if (pair.lowerBound >= closestGap) {
+    // A gap cannot connect components. Only the complete analysis knows
+    // which gaps still matter after the contact proofs have merged groups.
+    if (
+      (contactsOnly && pair.lowerBound > tolerance) ||
+      pair.lowerBound >= closestGap
+    ) {
       break;
     }
     if (find(pair.left) === find(pair.right)) {
@@ -252,9 +266,9 @@ export interface UnionConnectivityVerdict {
  * The union gate's connectivity question, with its `exactOverlap` proofs
  * deferred until their answer can change the verdict.
  *
- * Call it before the fuse: the distance-only analysis runs at once, so a
- * malformed distance or an oversized pair graph refuses exactly where it
- * did. `resolve` then decides after the fuse, given whether the fused
+ * Call it before the fuse: the contact-distance analysis runs at once.
+ * Closest-gap queries wait for the full analysis to establish components.
+ * `resolve` then decides after the fuse, given whether the fused
  * result is accepted (strictly valid, closed and one face-connected solid).
  * The caller's warning is `!connected && !(uncertain && accepted)` of the
  * complete analysis; the overlap proofs can only add edges, so
@@ -283,14 +297,21 @@ export function deferredUnionConnectivity<T>(
     if (!row.has(right)) row.set(right, exactDistance(left, right));
     return row.get(right)!;
   };
-  const byDistance = analyzeUnionConnectivity(solids, distance);
+  const byDistance = analyzePairs(solids, distance, undefined, true);
+  // When contact candidates alone cannot settle the verdict, run the
+  // original analysis before fusing, including its ordered gap queries.
+  const required =
+    !byDistance.connected && !byDistance.uncertain
+      ? analyzeUnionConnectivity(solids, distance, exactOverlap)
+      : undefined;
   return {
     resolve(accepted) {
       let acceptance: boolean | undefined;
       const isAccepted = () => (acceptance ??= accepted());
       if (byDistance.connected || (byDistance.uncertain && isAccepted()))
         return { connectivity: byDistance, disconnected: false };
-      const complete = analyzeUnionConnectivity(solids, distance, exactOverlap);
+      const complete =
+        required ?? analyzeUnionConnectivity(solids, distance, exactOverlap);
       return {
         connectivity: complete,
         disconnected:

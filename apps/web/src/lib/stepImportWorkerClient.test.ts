@@ -247,3 +247,58 @@ it('starts nothing ahead where no worker can be created', () => {
   vi.stubGlobal('Worker', undefined);
   expect(startStepInspectionWorker()).toBeUndefined();
 });
+
+it('replaces a failed warm module once and keeps the original deadline', async () => {
+  vi.stubGlobal('Worker', FakeWorker);
+  vi.useFakeTimers();
+  try {
+    const warm = startStepInspectionWorker();
+    const first = FakeWorker.latest;
+    const file = new File(['step'], 'part.step');
+    const inspection = inspectStepInWorker(
+      file,
+      { structure: true },
+      undefined,
+      warm
+    );
+    const rejected = expect(inspection).rejects.toThrow(/120 second/);
+    await vi.advanceTimersByTimeAsync(119_000);
+    first.onmessage?.({
+      data: { warmFailed: true }
+    } as unknown as MessageEvent<StepImportInspectionResult>);
+    const replacement = FakeWorker.latest;
+    expect(first.terminate).toHaveBeenCalledOnce();
+    expect(replacement).not.toBe(first);
+    expect(replacement.postMessage).toHaveBeenCalledExactlyOnceWith({
+      file,
+      structure: true
+    });
+    await vi.advanceTimersByTimeAsync(1000);
+    await rejected;
+    expect(replacement.terminate).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('accepts the fresh inspection after a warm-up fetch failure', async () => {
+  vi.stubGlobal('Worker', FakeWorker);
+  const warm = startStepInspectionWorker();
+  const first = FakeWorker.latest;
+  const pending = inspectStepSolidsInWorker(
+    new File(['step'], 'part.step'),
+    undefined,
+    undefined,
+    warm
+  );
+  first.onmessage?.({
+    data: { warmFailed: true }
+  } as unknown as MessageEvent<StepImportInspectionResult>);
+  const fresh = FakeWorker.latest;
+  expect(fresh).not.toBe(first);
+  fresh.onmessage?.({
+    data: { ok: true, solidIndices: [0] }
+  } as MessageEvent<StepImportInspectionResult>);
+  await expect(pending).resolves.toEqual([0]);
+  expect(fresh.terminate).toHaveBeenCalledOnce();
+});

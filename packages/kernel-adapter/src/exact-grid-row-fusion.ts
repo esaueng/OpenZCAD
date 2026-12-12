@@ -104,17 +104,32 @@ function pureTranslation(matrix: Float64Array): boolean {
  * `kept` lists each built instance's grid ordinal, parallel to the instances
  * whose `width` solids each make up the flattened solid list; `rows` is the
  * second direction's count, which the arm's column-major ordinals divide by.
- * Undefined unless every kept placement is a pure translation.
+ * Only for rectangular stock. Apply the same world-coordinate rounding
+ * guard as row fusion to every placement, including incomplete grids.
  */
 export function gridTranslationPairClass(
   kept: readonly number[],
   width: number,
   rows: number,
-  matrix: (ordinal: number) => Float64Array
+  matrix: (ordinal: number) => Float64Array,
+  sourceExtent: number
 ): ((left: number, right: number) => string) | undefined {
   if (
     !(width >= 1 && rows >= 1) ||
-    !kept.every((ordinal) => pureTranslation(matrix(ordinal)))
+    !kept.every((ordinal) => {
+      const placement = matrix(ordinal);
+      const extent =
+        sourceExtent +
+        Math.max(
+          Math.abs(placement[3]!),
+          Math.abs(placement[7]!),
+          Math.abs(placement[11]!)
+        );
+      return (
+        32 * Number.EPSILON * extent < GEOMETRY_EPSILON &&
+        pureTranslation(placement)
+      );
+    })
   )
     return undefined;
   return (left, right) => {

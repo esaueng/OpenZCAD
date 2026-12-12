@@ -2,7 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   addPrimitiveFeature,
   createProjectDocument,
-  patternBody
+  patternBody,
+  transformBody
 } from '@openzcad/document-core';
 import { createExactKernelAdapter } from '@openzcad/kernel-adapter/exact';
 import { toUserId } from '@openzcad/shared';
@@ -56,7 +57,7 @@ describe('translation-equivalent grid overlap measurements', () => {
       const reference = sharedSolidVolume(kernel, solids);
       const uncached = queries.mock.calls.length;
       queries.mockClear();
-      const pairClass = gridTranslationPairClass(kept, width, rows, matrix);
+      const pairClass = gridTranslationPairClass(kept, width, rows, matrix, 20);
       expect(pairClass).toBeDefined();
       const cached = sharedSolidVolume(kernel, solids, pairClass);
       expect(reference).toBeGreaterThan(0);
@@ -75,16 +76,26 @@ describe('translation-equivalent grid overlap measurements', () => {
       [0, 1, 2, 3, 4, 5],
       1,
       3,
-      matrix
+      matrix,
+      20
     )!;
     // (0,1) and (4,5): one row up in the same column.
     expect(pairClass(0, 1)).toBe(pairClass(4, 5));
     // (2,3): next column, two rows down — not the same placement as (0,1).
     expect(pairClass(2, 3)).not.toBe(pairClass(0, 1));
     expect(pairClass(1, 3)).toBe(pairClass(2, 4));
-    const twoSources = gridTranslationPairClass([0, 1, 2], 2, 3, matrix)!;
+    const twoSources = gridTranslationPairClass([0, 1, 2], 2, 3, matrix, 20)!;
     expect(twoSources(0, 2)).not.toBe(twoSources(1, 3));
     expect(twoSources(0, 2)).toBe(twoSources(2, 4));
+  });
+
+  it('declines distant sources and placements even for boxes', () => {
+    expect(
+      gridTranslationPairClass([0, 1], 1, 1, gridMatrix(1, 10, 10), 1e10)
+    ).toBeUndefined();
+    expect(
+      gridTranslationPairClass([0, 1], 1, 1, gridMatrix(1, 1e10, 10), 20)
+    ).toBeUndefined();
   });
 
   it('declines a placement that is not a pure translation', () => {
@@ -93,7 +104,9 @@ describe('translation-equivalent grid overlap measurements', () => {
         { x: ordinal * 10, y: 0, z: 0 },
         { x: 0, y: 0, z: ordinal }
       );
-    expect(gridTranslationPairClass([0, 1, 2], 1, 1, turned)).toBeUndefined();
+    expect(
+      gridTranslationPairClass([0, 1, 2], 1, 1, turned, 20)
+    ).toBeUndefined();
   });
 
   // The pattern build must produce byte-identical results whether or not the
@@ -163,3 +176,34 @@ describe('translation-equivalent grid overlap measurements', () => {
     60_000
   );
 });
+
+it('retains the failed-merge warning for shallow cylinder overlaps far from the origin', async () => {
+  let doc = addPrimitiveFeature(
+    createProjectDocument('Grid', toUserId('maker')),
+    {
+      name: 'Cylinder',
+      primitiveKind: 'cylinder',
+      dimensions: { radius: 5, height: 10 }
+    }
+  );
+  const targetBodyId = doc.bodyOrder[0]!;
+  doc = transformBody(doc, {
+    name: 'Move',
+    targetBodyId,
+    translation: { x: 1e10, y: 0, z: 0 }
+  }).document;
+  doc = patternBody(doc, {
+    ...barGrid(targetBodyId, 4, 2),
+    spacing: 9.999,
+    spacing2: 12
+  }).document;
+  const adapter = await createExactKernelAdapter();
+  try {
+    const frame = await adapter.syncDocument(doc);
+    expect(JSON.stringify(frame.warnings)).toContain(
+      'counts shared material more than once'
+    );
+  } finally {
+    adapter.dispose();
+  }
+}, 60_000);

@@ -72,3 +72,18 @@ it('still loads the adapter for a request no warm message preceded', async () =>
     solidIndices: [1]
   });
 });
+
+it('signals a failed warm evaluation so the host can retry in a fresh realm', async () => {
+  const scope = workerScope();
+  vi.doMock('@openzcad/kernel-adapter/exact', () => {
+    throw new Error('WASM fetch failed');
+  });
+  await import('./stepImportWorker');
+  await scope.onmessage({ data: { warm: true } });
+  await scope.onmessage({
+    data: { file: new File(['step'], 'part.step'), structure: false }
+  });
+  expect(scope.postMessage).toHaveBeenCalledExactlyOnceWith({
+    warmFailed: true
+  });
+});

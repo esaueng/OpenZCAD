@@ -52,12 +52,24 @@ describe('deferred union connectivity', () => {
     box(3, [20, 0, 0], [30, 10, 10])
   ];
 
+  it('never queries a separated pair when adjacent contacts prove connectivity', () => {
+    const distance = (a: number, b: number) => (b - a > 1 ? NaN : null);
+    const overlap = () => true;
+    const expected = eagerVerdict(touching, distance, overlap, false);
+    expect(
+      deferredUnionConnectivity(touching, distance, overlap).resolve(
+        () => false
+      )
+    ).toEqual(expected);
+  });
+
   it('runs no overlap proof when the accepted fuse already settles it', () => {
     const overlap = vi.fn(() => true);
     const distance = vi.fn(() => null);
     const gate = deferredUnionConnectivity(touching, distance, overlap);
-    // Every pair: none is known, so the far pair could still be closest.
-    expect(distance).toHaveBeenCalledTimes(3);
+    // Only adjacent pairs can connect the graph.
+    expect(distance).toHaveBeenCalledTimes(2);
+    expect(distance).not.toHaveBeenCalledWith(1, 3);
     const accepted = vi.fn(() => true);
     expect(gate.resolve(accepted)).toMatchObject({
       disconnected: false,
@@ -90,8 +102,9 @@ describe('deferred union connectivity', () => {
       connectivity: { connected: true }
     });
     expect(overlap).toHaveBeenCalledTimes(2);
-    // Measured once each, by the distance-only pass, not again.
-    expect(distance).toHaveBeenCalledTimes(3);
+    // Only adjacent pairs, each measured once across both passes.
+    expect(distance).toHaveBeenCalledTimes(2);
+    expect(distance).not.toHaveBeenCalledWith(1, 3);
   });
 
   it('still reports a refused fuse of unproven contact as disconnected', () => {

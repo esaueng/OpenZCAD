@@ -5928,9 +5928,13 @@ function buildPatternBody(
       ) - 360
     ) <= GEOMETRY_EPSILON;
   const linear = data.patternKind === 'linear' && target.solids.length === 1;
-  // A two-direction grid's copies are lattice translations: see
-  // `gridTranslationPairClass`. A layered grid keeps measuring every pair.
+  // Restrict reuse to rectangular stock. Curved intersections can vary
+  // materially under translation (e.g. near-tangent cylinders at large
+  // coordinates), changing the failed-merge warning despite equal offsets.
+  const rectangular =
+    target.solids.length === 1 && target.rectangularStock === target.solids[0];
   const gridClass =
+    rectangular &&
     data.patternKind === 'grid' &&
     data.axis3 === undefined &&
     kept[0] === 0 &&
@@ -5939,7 +5943,8 @@ function buildPatternBody(
           kept,
           target.solids.length,
           wholeGridRows,
-          arm.matrix
+          arm.matrix,
+          Math.max(...Array.from(kernel.boundingBox(solids[0]!), Math.abs))
         )
       : undefined;
   const batch =
@@ -6020,9 +6025,6 @@ function buildPatternBody(
     // original at index 0. A refused fuse then names the copy the exact
     // engine declined rather than the whole row.
     const solidsPerInstance = Math.max(1, target.solids.length);
-    const rectangular =
-      target.solids.length === 1 &&
-      target.rectangularStock === target.solids[0];
     const complete = kept.length === count;
     const raw =
       rectangular &&

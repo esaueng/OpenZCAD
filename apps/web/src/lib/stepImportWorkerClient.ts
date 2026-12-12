@@ -4,6 +4,7 @@ import type { StepSemanticPmi } from '@openzcad/io-step';
 import type {
   StepImportInspectionResult,
   StepImportInspectionStored,
+  StepInspectionWarmFailure,
   StepImportInspectionWarm
 } from '../worker/stepImportWorker';
 import { describeWorkerFailure } from './workerFailure';
@@ -174,7 +175,8 @@ export function inspectStepInWorker(
     pending?.dispose();
     return Promise.reject(cancelled());
   }
-  const worker = pending?.take() ?? createInspectionWorker();
+  const warmed = pending?.take();
+  let worker = warmed ?? createInspectionWorker();
   return new Promise((resolve, reject) => {
     let settled = false;
     const finish = (callback: () => void, keepForWrites = false) => {
@@ -197,61 +199,87 @@ export function inspectStepInWorker(
     );
     const onAbort = () => finish(() => reject(cancelled()));
     signal?.addEventListener('abort', onAbort, { once: true });
-    worker.onerror = () =>
-      finish(() => {
-        void describeWorkerFailure('STEP inspection worker crashed.').then(
-          ({ message }) => reject(new Error(message))
+    const inspect = (current: Worker) => {
+      current.onerror = () =>
+        finish(() => {
+          void describeWorkerFailure('STEP inspection worker crashed.').then(
+            ({ message }) => reject(new Error(message))
+          );
+        });
+      current.onmessageerror = () =>
+        finish(() =>
+          reject(new Error('STEP inspection returned unreadable data.'))
         );
-      });
-    worker.onmessageerror = () =>
-      finish(() =>
-        reject(new Error('STEP inspection returned unreadable data.'))
-      );
-    worker.onmessage = (event: MessageEvent<StepImportInspectionResult>) => {
-      const result = event.data;
-      // An answered inspection that may be keeping its translation stays
-      // alive for that, outside the time limit above.
-      finish(
-        () => {
-          if (result.ok)
-            resolve({
-              solidIndices: result.solidIndices,
-              ...(result.structure ? { structure: result.structure } : {}),
-              ...(result.structureRefusal !== undefined
-                ? { structureRefusal: result.structureRefusal }
-                : {}),
-              ...(result.semanticPmi
-                ? { semanticPmi: result.semanticPmi }
-                : {}),
-              ...(result.flatProductNames
-                ? { flatProductNames: result.flatProductNames }
-                : {})
-            });
-          else
-            void describeWorkerFailure(result.error).then(({ message }) =>
-              reject(new Error(message))
+      current.onmessage = (
+        event: MessageEvent<
+          StepImportInspectionResult | StepInspectionWarmFailure
+        >
+      ) => {
+        if (settled || current !== worker) return;
+        const result = event.data;
+        if ('warmFailed' in result) {
+          if (current !== warmed) {
+            finish(() =>
+              reject(new Error('STEP inspection worker failed to load.'))
             );
-        },
-        result.ok && options.source !== undefined
-      );
-    };
-    try {
-      worker.postMessage({
-        file,
-        structure: options.structure,
-        ...(options.source
-          ? {
-              source: {
-                checksumSha256: options.source.checksumSha256,
-                logicalBytes: options.source.logicalBytes
+            return;
+          }
+          // Keep cancellation and the original deadline across the retry.
+          current.onmessage = current.onerror = current.onmessageerror = null;
+          current.terminate();
+          try {
+            worker = createInspectionWorker();
+            inspect(worker);
+          } catch (error) {
+            finish(() => reject(error));
+          }
+          return;
+        }
+        // An answered inspection that may be keeping its translation stays
+        // alive for that, outside the time limit above.
+        finish(
+          () => {
+            if (result.ok)
+              resolve({
+                solidIndices: result.solidIndices,
+                ...(result.structure ? { structure: result.structure } : {}),
+                ...(result.structureRefusal !== undefined
+                  ? { structureRefusal: result.structureRefusal }
+                  : {}),
+                ...(result.semanticPmi
+                  ? { semanticPmi: result.semanticPmi }
+                  : {}),
+                ...(result.flatProductNames
+                  ? { flatProductNames: result.flatProductNames }
+                  : {})
+              });
+            else
+              void describeWorkerFailure(result.error).then(({ message }) =>
+                reject(new Error(message))
+              );
+          },
+          result.ok && options.source !== undefined
+        );
+      };
+      try {
+        current.postMessage({
+          file,
+          structure: options.structure,
+          ...(options.source
+            ? {
+                source: {
+                  checksumSha256: options.source.checksumSha256,
+                  logicalBytes: options.source.logicalBytes
+                }
               }
-            }
-          : {})
-      });
-    } catch (error) {
-      finish(() =>
-        reject(error instanceof Error ? error : new Error(String(error)))
-      );
-    }
+            : {})
+        });
+      } catch (error) {
+        finish(() =>
+          reject(error instanceof Error ? error : new Error(String(error)))
+        );
+      }
+    };
+    inspect(worker);
   });
 }

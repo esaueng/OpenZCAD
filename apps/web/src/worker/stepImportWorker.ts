@@ -60,25 +60,13 @@ async function importExact() {
   return { discoverStepLayout, STEP_TRANSLATION_FORMAT };
 }
 
-let exactLoading: ReturnType<typeof importExact> | undefined;
-
-/**
- * The adapter and its exact kernel, loaded once per worker. A host that
- * creates this worker while it still hashes and stores the file asks for the
- * load up front (`StepImportInspectionWarm`), so it overlaps that work rather
- * than following it. A failed load is forgotten: the request tries again and
- * reports its own failure, as before.
- */
-function loadExact(): ReturnType<typeof importExact> {
-  if (!exactLoading) {
-    const loading = importExact();
-    exactLoading = loading;
-    loading.catch(() => {
-      if (exactLoading === loading) exactLoading = undefined;
-    });
-  }
-  return exactLoading;
+// A failed module evaluation is cached in this worker's realm. Report it
+// with the inspection request so the host can replace the worker once.
+export interface StepInspectionWarmFailure {
+  warmFailed: true;
 }
+let warming:
+  Promise<Awaited<ReturnType<typeof importExact>> | null> | undefined;
 
 /** Discover actual accepted solids off the UI thread, using the rebuild's reader. */
 self.onmessage = async (
@@ -88,7 +76,7 @@ self.onmessage = async (
 ) => {
   if (!(event.data instanceof File) && 'warm' in event.data) {
     // No reply: the request that follows awaits this same load.
-    void loadExact().catch(() => undefined);
+    warming ??= importExact().catch(() => null);
     return;
   }
   const request =
@@ -98,7 +86,14 @@ self.onmessage = async (
   try {
     if (request.file.size > MAX_SOURCE_IMPORT_BYTES)
       throw new Error('STEP source exceeds the import size limit.');
-    const { discoverStepLayout, STEP_TRANSLATION_FORMAT } = await loadExact();
+    const exact = await (warming ?? importExact());
+    if (!exact) {
+      self.postMessage({
+        warmFailed: true
+      } satisfies StepInspectionWarmFailure);
+      return;
+    }
+    const { discoverStepLayout, STEP_TRANSLATION_FORMAT } = exact;
     const translations = request.source
       ? deviceStepTranslationStore(
           stepTranslationFormatOf(STEP_TRANSLATION_FORMAT)
