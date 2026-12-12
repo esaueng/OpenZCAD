@@ -10,7 +10,7 @@ import type {
   DrawingViewId
 } from '@openzcad/shared';
 import { FitFields } from './DrawingWorkspace';
-import type { ThreadSystem } from '../lib/drawing/annotations';
+import type { DiameterThread } from '../lib/drawing/annotations';
 
 /**
  * #2168: the Thread class menu offers the tapped thread's own system's
@@ -29,10 +29,7 @@ function bore(threadClass?: DrawingThreadClass): DrawingRadialDimension {
   };
 }
 
-function setup(
-  selected: DrawingRadialDimension,
-  threadSystem: ThreadSystem | null
-) {
+function setup(selected: DrawingRadialDimension, threadSystem: DiameterThread) {
   const onUpdate = vi.fn<(annotation: DrawingAnnotation) => void>();
   render(
     <FitFields
@@ -76,6 +73,31 @@ describe('Thread class menu (#2168)', () => {
   it('offers every class while the thread is not read', () => {
     const { offered } = setup(bore(), null);
     expect(offered).toEqual(['', ...ISO_965, '1B', '2B', '3B']);
+  });
+
+  it('offers no class on a diameter that measures no tapped hole, and says why (#2213)', async () => {
+    // The issue's mouth of a standalone modeled Thread: 2B broke it.
+    const { onUpdate, menu, offered } = setup(bore(), 'none');
+    expect(menu.disabled).toBe(true);
+    expect(offered).toEqual(['']);
+    expect(menu).toHaveAccessibleDescription(
+      'Thread class applies only to the bore of a tapped hole. This diameter measures none, so it takes no class.'
+    );
+    await expect(userEvent.selectOptions(menu, '2B')).rejects.toThrow();
+    expect(onUpdate).not.toHaveBeenCalled();
+  });
+
+  it('lets a class stored on a diameter with no tapped hole be set back to None (#2213)', async () => {
+    const { onUpdate, menu, offered } = setup(bore('2B'), 'none');
+    expect(menu.disabled).toBe(false);
+    expect(menu.value).toBe('2B');
+    expect(offered).toEqual(['']);
+    const stored = [...menu.options].find((option) => option.value === '2B')!;
+    expect(stored.disabled).toBe(true);
+    expect(stored.textContent).toBe('2B (not a tapped hole)');
+    await userEvent.selectOptions(menu, '');
+    expect(onUpdate).toHaveBeenCalledTimes(1);
+    expect(onUpdate.mock.lastCall![0]).not.toHaveProperty('threadClass');
   });
 
   it('shows a stored class of the other system, disabled, and does not commit it', () => {

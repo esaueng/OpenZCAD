@@ -3,10 +3,13 @@ import { CommandManager, commandFactories } from '@openzcad/command-system';
 import {
   addPrimitiveFeature,
   assertStorableDocument,
+  booleanBodies,
   createProjectDocument,
   holeBody,
   holeCallout,
   normalizeDocument,
+  threadBody,
+  transformBody,
   type HoleInput
 } from '@openzcad/document-core';
 import { createExactKernelAdapter } from '@openzcad/kernel-adapter/exact';
@@ -29,6 +32,7 @@ import {
   composeSheetAnnotations,
   drawingNumberFormat,
   generalToleranceTable,
+  holeCalloutLookup,
   resolveDrawingAnnotation,
   resolveSheetAnnotations,
   threadClassOptions
@@ -823,6 +827,111 @@ describe('D07 fits and general tolerances (schema v105)', () => {
     // A bore with no thread read offers every class, as before.
     expect(threadClassOptions(null)).toHaveLength(13);
   }, 180_000);
+
+  it('offers no class on a standalone modeled Thread’s mouth, which a class broke (#2213)', async () => {
+    // The issue's sleeve: a coaxial subtract cut, then a separate modeled
+    // BSPT Thread (left hand, two starts) on its Ø10.7 bore, its fitting
+    // end at the top. No Hole.
+    let document = addPrimitiveFeature(
+      createProjectDocument('Sleeve', toUserId('test')),
+      {
+        name: 'Sleeve',
+        primitiveKind: 'box',
+        dimensions: { width: 26, height: 26, depth: 12 }
+      }
+    );
+    const sleeve = document.bodyOrder[0]!;
+    document = addPrimitiveFeature(document, {
+      name: 'Bore',
+      primitiveKind: 'cylinder',
+      dimensions: { radius: 10.7 / 2, height: 16 }
+    });
+    document = transformBody(document, {
+      name: 'Place bore',
+      targetBodyId: document.bodyOrder.at(-1)!,
+      translation: { x: 13, y: 13, z: -2 }
+    }).document;
+    const cut = booleanBodies(document, {
+      name: 'Cut',
+      operation: 'subtract',
+      targetBodyIds: [sleeve, document.bodyOrder.at(-1)!]
+    });
+    const cutBody = (await adapter.syncDocument(cut.document))
+      .bodyRepresentations[cut.bodyId]!;
+    const wall = cutBody.topology!.faces.find(
+      (face) => face.geometry?.surfaceType === 'cylinder'
+    )!;
+    const threaded = threadBody(cut.document, {
+      name: 'Thread',
+      targetBodyId: cut.bodyId,
+      faceHash: wall.hash,
+      ...(wall.reference ? { faceReference: wall.reference } : {}),
+      profile: 'bspt',
+      anchor: 'end',
+      hand: 'left',
+      starts: 2
+    });
+    const derived = await adapter.syncDocument(threaded.document);
+    expect(
+      derived.featureWarnings!.filter(
+        (warning) => warning.kind === 'build-failed'
+      )
+    ).toEqual([]);
+    const bodies = derived.bodyRepresentations;
+    const bodyId = threaded.bodyId;
+    // The mouth: the widest circle on the top face.
+    const mouth = bodies[bodyId]!.topology!.edges.filter(
+      (edge) =>
+        edge.curve?.circle && Math.abs(edge.curve.circle.center.z - 12) < 1e-6
+    ).sort((a, b) => b.curve!.circle!.radius - a.curve!.circle!.radius)[0]!;
+    // The tapered thread's wide fitting end: wider than the bore.
+    expect(mouth.curve!.circle!.radius).toBeGreaterThan(6.5);
+    const holes = holeCalloutLookup(threaded.document);
+    const read = (extra: Record<string, unknown>) => {
+      const annotation = diameter(
+        {
+          bodyId,
+          hash: mouth.hash,
+          ...(mouth.reference ? { reference: mouth.reference } : {})
+        },
+        extra
+      );
+      const resolution = resolveDrawingAnnotation(
+        annotation,
+        topView(bodyId),
+        bodies,
+        'mm',
+        holes
+      );
+      const system = annotationThreadSystem(annotation, resolution);
+      return {
+        resolution,
+        system,
+        options: threadClassOptions(system),
+        advice: resolution.ok
+          ? null
+          : brokenAnnotationAdvice(annotation, resolution)
+      };
+    };
+    // The plain diameter resolves, and its menu offers no class to break it.
+    const plain = read({});
+    expect(plain.resolution.ok).toBe(true);
+    expect(plain.system).toBe('none');
+    expect(plain.options).toEqual([]);
+    // A tolerance does not change that.
+    const toleranced = read({ tolerance: { kind: 'symmetric', value: 0.1 } });
+    expect(toleranced.system).toBe('none');
+    // A class stored before this fix still breaks it, and says to clear it.
+    const classed = read({ threadClass: '2B' });
+    expect(!classed.resolution.ok && classed.resolution.reason).toBe(
+      'not-threaded'
+    );
+    expect(classed.system).toBe('none');
+    expect(classed.options).toEqual([]);
+    expect(classed.advice).toBe('Set Thread class to None, or delete it.');
+    // A fit states the diameter before its bore is read: not known here.
+    expect(read({ fit: 'H7' }).system).toBeNull();
+  }, 240_000);
 
   it('prints the ISO 2768-1 tables and a stated block', () => {
     const iso = generalToleranceTable(

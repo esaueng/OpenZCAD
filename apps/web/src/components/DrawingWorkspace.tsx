@@ -250,6 +250,7 @@ import {
   annotationThreadSystem,
   threadClassOptions,
   threadClassSystem,
+  type DiameterThread,
   type ThreadSystem,
   sheetBom,
   type SheetBomRows,
@@ -3932,8 +3933,8 @@ function DimensionFormat(props: {
   editable: boolean;
   /** The units the sheet prints lengths in. */
   units: UnitSystem;
-  /** #2168: the measured tapped hole's thread system, when it is read. */
-  threadSystem: ThreadSystem | null;
+  /** #2168: the measured tapped hole's thread system; #2213: or none. */
+  threadSystem: DiameterThread;
   onUpdate: (annotation: DrawingAnnotation, label?: string) => void;
 }) {
   const { selected, editable } = props;
@@ -4108,17 +4109,22 @@ const THREAD_CLASS_GROUPS: readonly {
  * tapped hole's thread class on its callout. A fit replaces any tolerance
  * and the callout, so choosing one drops them. #2168: only the classes of
  * the tapped hole's thread system are offered; a stored class of the other
- * system shows, disabled, until another is chosen.
+ * system shows, disabled, until another is chosen. #2213: a diameter on no
+ * tapped hole's bore is offered none, and is told why.
  */
 export function FitFields(props: {
   selected: DrawingRadialDimension;
   editable: boolean;
-  threadSystem: ThreadSystem | null;
+  threadSystem: DiameterThread;
   onUpdate: (annotation: DrawingAnnotation, label?: string) => void;
 }) {
   const { selected, editable } = props;
   const classes = threadClassOptions(props.threadSystem);
   const stored = selected.threadClass;
+  // #2213: a diameter on no tapped hole's bore takes no class; one stored
+  // there anyway (it breaks it) stays choosable away from, to None.
+  const unthreaded = props.threadSystem === 'none';
+  const unthreadedHint = useId();
   return (
     <>
       <label className="drawing-field">
@@ -4174,7 +4180,10 @@ export function FitFields(props: {
         <span>Thread class</span>
         <select
           value={selected.threadClass ?? ''}
-          disabled={!editable || selected.fit !== undefined}
+          disabled={
+            !editable || selected.fit !== undefined || (unthreaded && !stored)
+          }
+          aria-describedby={unthreaded ? unthreadedHint : undefined}
           onChange={(event) => {
             const {
               threadClass: _previous,
@@ -4193,7 +4202,7 @@ export function FitFields(props: {
           <option value="">None</option>
           {stored && !classes.includes(stored) && (
             <option value={stored} disabled>
-              {stored} (other thread system)
+              {`${stored} (${unthreaded ? 'not a tapped hole' : 'other thread system'})`}
             </option>
           )}
           {THREAD_CLASS_GROUPS.map(({ system, label }) => {
@@ -4212,6 +4221,12 @@ export function FitFields(props: {
           })}
         </select>
       </label>
+      {unthreaded && (
+        <p className="drawing-hint" id={unthreadedHint}>
+          Thread class applies only to the bore of a tapped hole. This diameter
+          measures none, so it takes no class.
+        </p>
+      )}
     </>
   );
 }
