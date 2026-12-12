@@ -329,25 +329,28 @@ export const SPLIT_CURVED_SECTION =
  * established: the kernel names the body's cavity shells, or a refused
  * boolean builds once the cavity is ignored.
  *
- * Split, Draft, Shell and the edge blends refuse every such body before they
- * look at the plane, angle or faces, so the sentences they used to get
- * ("try a smaller angle or fewer faces", "does not support this combination
- * of shapes") sent people to change inputs that play no part. Each sentence
- * names the cavity. Split and Draft also name the order that builds, which
- * the regression suite runs on the issues' fixtures
- * (`test/sealed-cavity-operations.test.ts`). The boolean sentence offers no
- * move: where the cavity is the operation's own cut there is none to offer.
+ * Since Remus 1c7415d (esaueng/remus#2287) booleans, Split and Draft carry a
+ * sealed cavity. What still refuses is narrower, and each sentence names it
+ * rather than an input that plays no part:
+ *
+ * - Draft carries a cavity only where each tapered face is proven to clear
+ *   it, and otherwise refuses: the taper may cut into or open the void. A
+ *   smaller angle is the move that keeps the face clear.
+ * - Shell and the edge blends still rebuild only the outer shell and refuse
+ *   any body with a cavity.
+ * - A boolean the kernel cannot carry the cavity through (a torus-shaped
+ *   void beside a new hole, an island united inside the void) offers no
+ *   move: the cavity is part of the body asked for.
+ *
+ * `test/sealed-cavity-operations.test.ts` runs these on the issues' fixtures.
  */
-export const SPLIT_SEALED_CAVITY =
-  "This body has a sealed internal cavity, and Split can't cut a body with an enclosed void yet. Split the body first, then cut the cavity.";
 export const DRAFT_SEALED_CAVITY =
-  "This body has a sealed internal cavity, and Draft can't work on a body with an enclosed void yet. Apply the draft first, then cut the cavity.";
+  "The drafted face may reach this body's sealed internal cavity, and Draft can't cut into or open an enclosed void yet. A smaller angle keeps the face clear of it.";
 export const SEALED_CAVITY_UNSUPPORTED =
   "This body has a sealed internal cavity, which this operation can't work on yet.";
 export const BOOLEAN_SEALED_CAVITY =
   "A body in this operation has a sealed internal cavity, and the exact kernel can't carry it through yet. The same operation builds without the cavity.";
 const SEALED_CAVITY_SENTENCES: Readonly<Record<string, string>> = {
-  split_refused: SPLIT_SEALED_CAVITY,
   draft_refused: DRAFT_SEALED_CAVITY,
   exact_only_unattainable: BOOLEAN_SEALED_CAVITY
 };
@@ -702,19 +705,18 @@ const TRANSLATIONS: readonly Translation[] = [
     sentence: FACE_SWEEP_BLOCKED
   },
   {
-    // The kernel's own words for a body with a sealed internal cavity
-    // ("draft: unsupported configuration: solid has 1 cavity shell(s); draft
-    // only operates on the outer shell"), for the paths that reach here
-    // untyped. Ahead of the operation fallbacks, which advise a smaller
-    // angle or a thinner wall: neither can help a body refused for its void.
-    pattern: /solid has \d+ cavity shell\(s\); split only operates/i,
-    sentence: SPLIT_SEALED_CAVITY
-  },
-  {
-    pattern: /solid has \d+ cavity shell\(s\); draft only operates/i,
+    // The kernel's own words for a Draft whose tapered face is not proven
+    // to clear a sealed cavity ("draft: unsupported configuration: the solid
+    // has a cavity shell that the tapered face 200 is not proven to clear;
+    // …"), for the paths that reach here untyped. Ahead of the operation
+    // fallbacks, which would not name the cavity.
+    pattern: /cavity shell that the tapered face \d+ is not proven to clear/i,
     sentence: DRAFT_SEALED_CAVITY
   },
   {
+    // Shell, the edge blends and defeature refuse any body with a cavity:
+    // "shell: unsupported configuration: solid has 1 cavity shell(s); this
+    // engine rebuilds only the outer shell". A thinner wall cannot help.
     pattern: /solid has \d+ cavity shell\(s\)/i,
     sentence: SEALED_CAVITY_UNSUPPORTED
   },

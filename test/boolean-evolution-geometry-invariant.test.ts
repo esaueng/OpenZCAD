@@ -149,11 +149,11 @@ describe('boolean geometry is the plain pipeline, not the evolution one', () => 
     expect(
       body!.topology!.faces.map((face) => face.geometry?.surfaceType).sort()
     ).toEqual(['plane', 'plane', 'plane', 'sphere']);
-    // S1's face integrals move this reading toward the independent quarter
-    // cap 625π/12. Keep the pinned reading's four-decimal precision and
-    // corroborate the accuracy improvement against the previous estimator.
-    expect(body!.volume).toBeCloseTo(163.623753, 4);
+    // A quarter of the cap 5 deep on a sphere R10: 625π/12. Remus 1c7415d
+    // reads the sphere face's sampled trim on curved limits (esaueng/remus
+    // #2253) and lands within 6e-6 of it, where chords read 163.623753.
     const quarterCapVolume = (625 * Math.PI) / 12;
+    expect(body!.volume).toBeCloseTo(quarterCapVolume, 4);
     expect(Math.abs(body!.volume - quarterCapVolume)).toBeLessThan(
       Math.abs(163.597068 - quarterCapVolume)
     );
@@ -342,7 +342,12 @@ describe('boolean geometry is the plain pipeline, not the evolution one', () => 
     // `massProperties` integral was already 523.5922535 for the plain and
     // the evolution result on 2026.1.124. Only `volume(solid, 0.08)` moved,
     // from a polyline-biased mesh reading (523.553418 plain, 523.539600
-    // evolution) to that integral. The case still pins the shipped value.
+    // evolution) to that integral.
+    //
+    // Since Remus 2026.1.210 (esaueng/remus#2308) the sphere octant's
+    // meridian-trimmed face is read on its exact trim, and the volume is the
+    // closed-form octant 500π/3 (523.59877559 against 523.59877560), so the
+    // case pins the closed form.
     const { document, bodyId } = operandDocument(
       'Ball corner',
       [
@@ -359,6 +364,6 @@ describe('boolean geometry is the plain pipeline, not the evolution one', () => 
     const body = derived.bodyRepresentations[bodyId];
     expect(body, 'the intersection body').toBeDefined();
     expect(body!.faceCount).toBe(4);
-    expect(body!.volume).toBeCloseTo(523.592254, 4);
+    expect(body!.volume).toBeCloseTo((500 * Math.PI) / 3, 6);
   }, 120_000);
 });

@@ -4030,7 +4030,7 @@ export interface StepExportReport {
   /**
    * One sentence per written body with a shell in separate parts that share
    * no edge (an outer shell in two lumps or with a stray facet from a mesh
-   * file, or separate cavities filed as one inner shell), naming the body;
+   * file, or separate cavities listed as one inner shell), naming the body;
    * empty when none. A body whose outer shell holds a sealed cavity is
    * refused instead (`misfiled-cavity-export.ts`).
    */
@@ -4260,8 +4260,8 @@ function stepPmiEntries(
 }
 
 /**
- * Refuse an exact file that would hold a sealed cavity the kernel filed in a
- * body's outer shell (`misfiled-cavity-export.ts`), naming each such body as
+ * Refuse an exact file that would hold a sealed cavity filed in a body's
+ * outer shell (`misfiled-cavity-export.ts`), naming each such body as
  * the document does, and return the warnings for the other bodies with a
  * shell in separate parts. Run on the solids as they are about to be
  * written.

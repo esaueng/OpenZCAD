@@ -415,9 +415,11 @@ export function planCurvedToFace(
     // centre's level, so the sweep ends half a radius past that, inside the
     // sphere short of its far pole (a sweep through both poles is not
     // qualified); from inside every line leaves it within a radius of it.
+    // Its floor follows the radius too, so a sphere a few micrometres across
+    // is not swept through.
     bound = Math.max(
       ahead + (inside ? surface.radius : surface.radius / 2),
-      1e-3
+      surface.radius * 1e-3
     );
   } else if (surface.kind === 'torus') {
     bound = Math.max(ahead + surface.radius + surface.minor, 1e-3);
@@ -427,7 +429,18 @@ export function planCurvedToFace(
     // passes it by.
     bound = reach + footprint;
   }
-  const length = bound + Math.max(bound * 0.05, 1e-3);
+  // A sphere's bound already stands half a radius past the centre, so its
+  // margin is a twentieth of the radius and nothing more: a margin that
+  // followed the distance from the start put a far sphere's sweep end where
+  // the profile's corners leave the sphere again (corner slivers the kernel
+  // may refuse to cut), and beyond about ten radii past the sphere
+  // altogether; a 1e-3 floor did the same to a sphere a micrometre across.
+  // From outside the end then stays 0.45 radius short of the far pole.
+  const length =
+    bound +
+    (surface.kind === 'sphere'
+      ? surface.radius * 0.05
+      : Math.max(bound * 0.05, 1e-3));
   // The body's own reach, shorter, for a narrowing draft that would close
   // up before the full bound: tried only when the full sweep is refused.
   const short = reach + Math.max(reach * 0.05, 1e-3);
