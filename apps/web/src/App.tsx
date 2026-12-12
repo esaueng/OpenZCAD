@@ -9264,6 +9264,9 @@ export function App() {
           : mode === 'assemble'
             ? assembleModeDisabledReason
             : null;
+  // Read by Undo and Redo, whose toast action can outlive this render.
+  const workspaceModeLockRef = useRef(workspaceModeLock);
+  workspaceModeLockRef.current = workspaceModeLock;
   const nextWorkspaceMode: WorkspaceMode | null =
     [1, 2, 3, 4]
       .map(
@@ -9303,7 +9306,7 @@ export function App() {
           step,
           mode,
           managerRef.current,
-          (owner) => workspaceModeLock(owner) !== null
+          (owner) => workspaceModeLockRef.current(owner) !== null
         )
       : null;
   const undoElsewhere = undoAvailable
