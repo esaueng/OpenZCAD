@@ -170,10 +170,10 @@ export function sectionClippingPlaneFor(
 }
 
 /**
- * How far past the cut the display keeps geometry, as a fraction of the
- * bodies' scale (their size or distance from the origin, whichever is
- * larger). Display-only: caps, exact sections and every visibility test
- * still use the true plane.
+ * How far past the cut the display keeps geometry, as a fraction of a
+ * body's scale (its size or distance from the origin, whichever is larger).
+ * Display-only: caps, exact sections and every visibility test still use
+ * the true plane.
  *
  * The GPU tests each fragment's interpolated float32 position against the
  * plane, so a face lying in the plane (the face a section is picked on, at
@@ -184,22 +184,28 @@ export function sectionClippingPlaneFor(
  * (about 2e-3 mm there) holds such a face whole out to some forty times the
  * part's size, and moves the drawn cut by about a tenth of a pixel at a
  * framed zoom.
+ *
+ * Each body takes its own scale, never the model's: a body far from the
+ * origin or a large one must not widen the keep distance of a small body
+ * near the cut, which a shared margin could keep whole although all of it
+ * lies past the plane.
  */
 export const SECTION_DISPLAY_KEEP_FRACTION = 1e-5;
 
 const sectionScaleBox = new THREE.Box3();
 
 /**
- * The plane the GPU clips displayed geometry with for a cut at `plane`:
- * the same plane moved {@link SECTION_DISPLAY_KEEP_FRACTION} of the bodies'
- * scale onto the cut-away side, so geometry lying in the cut is kept whole
- * rather than clipped pixel by pixel.
+ * The plane the GPU clips a body's displayed geometry with for a cut at
+ * `plane`: the same plane moved {@link SECTION_DISPLAY_KEEP_FRACTION} of the
+ * scale of `meshes` (the body's own display meshes) onto the cut-away side,
+ * so geometry lying in the cut is kept whole rather than clipped pixel by
+ * pixel. With no meshes the scale is 1 (a keep distance of 1e-5).
  */
 export function sectionDisplayClippingPlane(
   plane: THREE.Plane,
   meshes: readonly ViewerMesh[]
 ): THREE.Plane {
-  let scale = Math.abs(plane.constant);
+  let scale = 1;
   for (const mesh of meshes) {
     const position = mesh.geometry.getAttribute('position');
     if (!position) continue;
@@ -214,7 +220,7 @@ export function sectionDisplayClippingPlane(
       box.min.distanceTo(box.max)
     );
   }
-  const keep = Math.max(scale, 1) * SECTION_DISPLAY_KEEP_FRACTION;
+  const keep = scale * SECTION_DISPLAY_KEEP_FRACTION;
   return new THREE.Plane(
     plane.normal.clone(),
     plane.constant + keep * plane.normal.length()
@@ -256,7 +262,8 @@ export function applySectionPlane(
   options: { overlaps?: boolean } = {}
 ): SectionOverlapPair[] {
   const meshes: ViewerMesh[] = [];
-  const clippedObjects: THREE.Object3D[] = [];
+  const clippedObjects: { child: THREE.Object3D; bodyId: string | null }[] = [];
+  const meshesByBody = new Map<string | null, ViewerMesh[]>();
   root.updateWorldMatrix(true, true);
   root.traverse((child: THREE.Object3D) => {
     if (child.userData.sectionCap === true) return;
@@ -265,14 +272,33 @@ export function applySectionPlane(
     if (child.userData.exactSection === true) return;
     // So does the display overlap overlay drawn on the cut.
     if (child.userData.sectionOverlap === true) return;
-    if (isViewerMesh(child)) meshes.push(child);
-    clippedObjects.push(child);
+    const bodyId = plane ? findBodyId(child) : null;
+    if (isViewerMesh(child)) {
+      meshes.push(child);
+      const own = meshesByBody.get(bodyId);
+      if (own) own.push(child);
+      else meshesByBody.set(bodyId, [child]);
+    }
+    clippedObjects.push({ child, bodyId });
   });
-  // The GPU clips with the plane moved a hair onto the cut-away side, so a
-  // face lying in the cut is drawn whole; caps and overlaps below use the
-  // true plane.
-  const planes = plane ? [sectionDisplayClippingPlane(plane, meshes)] : null;
-  for (const child of clippedObjects) {
+  // The GPU clips each body with the plane moved a hair onto the cut-away
+  // side, by that body's own scale, so a face lying in the cut is drawn
+  // whole; caps and overlaps below use the true plane. Edges, fills and
+  // highlights take their body's plane.
+  const planesByBody = new Map<string | null, THREE.Plane[]>();
+  const planesFor = (bodyId: string | null): THREE.Plane[] | null => {
+    if (!plane) return null;
+    let planes = planesByBody.get(bodyId);
+    if (!planes) {
+      planes = [
+        sectionDisplayClippingPlane(plane, meshesByBody.get(bodyId) ?? [])
+      ];
+      planesByBody.set(bodyId, planes);
+    }
+    return planes;
+  };
+  for (const { child, bodyId } of clippedObjects) {
+    const planes = planesFor(bodyId);
     const materials = (child as THREE.Mesh).material;
     for (const material of Array.isArray(materials)
       ? materials

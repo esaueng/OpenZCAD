@@ -18157,7 +18157,18 @@ export function ModelViewer({
       // clips it as it clips the body.
       overlay.userData.measureHighlight = true;
       const material = (overlay as THREE.Mesh).material as THREE.Material;
-      material.clippingPlanes = clip ? [clip] : null;
+      // The body's own GPU plane when the section pass has given it one:
+      // that plane keeps a face lying in the cut whole, where the true
+      // plane would speckle the highlight over it.
+      const bodyPlanes: THREE.Plane[][] = [];
+      if (clip) {
+        forEachMesh(object, (mesh) => {
+          if (mesh.material.clippingPlanes?.length) {
+            bodyPlanes.push(mesh.material.clippingPlanes);
+          }
+        });
+      }
+      material.clippingPlanes = clip ? (bodyPlanes[0] ?? [clip]) : null;
       overlay.raycast = () => undefined;
       object.add(overlay);
       overlays.push(overlay);

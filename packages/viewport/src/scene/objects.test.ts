@@ -246,3 +246,34 @@ describe('a face lying in the section plane', () => {
     );
   });
 });
+
+describe('the GPU plane of each body', () => {
+  it('keeps a body far away from widening a thin one past the cut', () => {
+    // Review of the fix: one margin for the whole model, set by a body
+    // 10 m out, kept 0.1 mm past the cut and drew a 0.05 mm shim lying
+    // wholly beyond it, visible but unpickable.
+    const group = new THREE.Group();
+    const shim = new THREE.Mesh(
+      new THREE.BoxGeometry(0.05, 10, 10).translate(0.05, 0, 0),
+      new THREE.MeshPhongMaterial()
+    );
+    shim.userData.bodyId = 'shim';
+    const far = new THREE.Mesh(
+      new THREE.BoxGeometry(10, 10, 10).translate(10_000, 0, 0),
+      new THREE.MeshPhongMaterial()
+    );
+    far.userData.bodyId = 'far';
+    group.add(shim, far);
+    const plane = sectionClippingPlane({ plane: 'YZ', offset: 0 });
+    applySectionPlane(group, plane);
+    const clip = shim.material.clippingPlanes![0]!;
+    // Every point of the shim, x = 0.025 to 0.075, is cut away on the GPU.
+    const nearest = new THREE.Vector3(0.025, 0, 0);
+    expect(plane.distanceToPoint(nearest)).toBeLessThan(0);
+    expect(clip.distanceToPoint(nearest)).toBeLessThan(0);
+    // The far body keeps the larger margin its coordinates need.
+    expect(far.material.clippingPlanes![0]!.constant).toBeGreaterThan(
+      clip.constant
+    );
+  });
+});
