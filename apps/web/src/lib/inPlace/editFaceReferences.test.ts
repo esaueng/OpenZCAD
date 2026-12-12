@@ -383,6 +383,64 @@ describe(
       expect(shelled.bbox.max.y).toBeCloseTo(80, 6);
     });
 
+    it('still refuses a fresh pick of a hemisphere, whose hash both share', async () => {
+      const manager = new CommandManager(
+        createProjectDocument('Sphere', toUserId('user_2131c'))
+      );
+      manager.execute(
+        commandFactories.addPrimitive({
+          name: 'Ball',
+          primitiveKind: 'sphere',
+          dimensions: { radius: 10 }
+        })
+      );
+      const ball = manager.document.bodyOrder.at(-1)!;
+      const built = await rebuilt(manager);
+      const body = built.derived.bodyRepresentations[ball];
+      const faces = body?.topology?.faces ?? [];
+      // Two hemispheres, one hash, each named: the click cannot say which.
+      expect(faces).toHaveLength(2);
+      expect(new Set(faces.map((face) => face.hash)).size).toBe(1);
+      const lower = faces[1]!;
+      expect(lower.reference).toBeDefined();
+      const pick: FacePick = {
+        bodyId: ball,
+        hash: lower.hash,
+        topologyId: lower.topologyId,
+        reference: lower.reference
+      };
+      const request = IN_PLACE_TOOL_SPECS.thicken.request(
+        {
+          profiles: [],
+          axis: null,
+          path: [],
+          guide: [],
+          faces: [pick],
+          bodies: [],
+          plane: null,
+          edges: [],
+          refs: [],
+          image: null
+        },
+        { thickness: 2 },
+        {},
+        {
+          sketchViews: [],
+          datumAxes: undefined,
+          datumLabel: () => 'Axis',
+          evaluate: (value) => (typeof value === 'number' ? value : null)
+        },
+        { thickness: 2 }
+      );
+      if (request?.tool !== 'modeling') throw new Error('not a modeling pick');
+      expect(() =>
+        buildModelingOperationSubmission(
+          request.state,
+          modelingFaceOptions(body?.topology, body)
+        )
+      ).toThrow(`Face hash ${lower.hash} did not resolve uniquely.`);
+    });
+
     it('Edit Hole keeps a tapped hole’s entry face after the stock grows', async () => {
       const manager = new CommandManager(
         createProjectDocument('Tap after resize', toUserId('user_2131'))

@@ -1266,8 +1266,7 @@ function requirePath(
  * (`currentHash` its hash: an edit's saved pair, or a click's own) is bound
  * as the rebuild binds it, by lineage, so an upstream edit that renamed the
  * hash does not strand it (#2131, #2117); the pair is kept as saved. Only
- * one live face may answer: a lineage two faces share counts only when the
- * hash picks one of them, and no two picks may land on one face.
+ * one live face may answer, and no two picks may land on one face.
  */
 function requireFaces(
   hashes: readonly number[],
@@ -1288,13 +1287,17 @@ function requireFaces(
             face.reference.lineageName === reference.lineageName
         )
       : [];
+    // As replay resolves the pair: a hash two faces share (a sphere's
+    // hemispheres) never settles which, a lineage two faces share refuses,
+    // and a lineage that is gone falls back only to an unnamed face.
     const face =
-      byLineage.length === 1
-        ? byLineage[0]
-        : byHash.length === 1 &&
-            (byLineage.length === 0 || byLineage.includes(byHash[0]!))
-          ? byHash[0]
-          : undefined;
+      byHash.length > 1 || byLineage.length > 1
+        ? undefined
+        : !reference || byLineage.length === 0
+          ? byHash[0] && !(reference && byHash[0].reference)
+            ? byHash[0]
+            : undefined
+          : byLineage[0];
     if (!face || taken.has(face.topologyId)) {
       throw new Error(`Face hash ${hash} did not resolve uniquely.`);
     }

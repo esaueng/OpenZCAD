@@ -206,11 +206,47 @@ describe('modeling operation form contracts', () => {
       ).toThrow('Face hash 42 did not resolve uniquely.');
     });
 
-    it('lets the exact hash pick between faces that share a lineage', () => {
-      // A click's own pick: its hash is live, so it is that face.
+    it('refuses a lineage two faces share even when the hash picks one', () => {
+      // Replay refuses the shared name too (`ambiguous-lineage`).
       const picked = { ...reference, currentHash: 79 };
-      expect(shell([79], [picked], options(live(77), live(79)))).toMatchObject({
-        input: { openingFaceHashes: [79] }
+      expect(() => shell([79], [picked], options(live(77), live(79)))).toThrow(
+        'Face hash 79 did not resolve uniquely.'
+      );
+    });
+
+    it('refuses a hash two faces share, whichever lineage the pick carries', () => {
+      // A sphere's hemispheres: one hash, two names. A click resolves to the
+      // first face with the hash, so its name says nothing about which the
+      // user meant.
+      const upper = live(80, 'primitive.sphere.face.upper');
+      const lower = {
+        ...live(80, 'primitive.sphere.face.lower'),
+        topologyId: 'face:80b'
+      };
+      expect(() =>
+        shell([80], [upper.reference], options(upper, lower))
+      ).toThrow('Face hash 80 did not resolve uniquely.');
+      expect(() => shell([80], undefined, options(upper, lower))).toThrow(
+        'Face hash 80 did not resolve uniquely.'
+      );
+    });
+
+    it('falls back from a lineage that is gone only to an unnamed face', () => {
+      // As replay: the saved name is gone, and the hash is now a face
+      // published under another name, or one published under none.
+      const renamed = live(42, 'primitive.box.face.y-max');
+      expect(() => shell([42], [reference], options(renamed))).toThrow(
+        'Face hash 42 did not resolve uniquely.'
+      );
+      const { reference: _name, ...unnamed } = live(42);
+      expect(
+        shell(
+          [42],
+          [reference],
+          modelingFaceOptions({ faces: [unnamed], edges: [] })
+        )
+      ).toMatchObject({
+        input: { openingFaceHashes: [42], openingFaceReferences: [reference] }
       });
     });
 
