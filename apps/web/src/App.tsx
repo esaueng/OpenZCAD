@@ -618,6 +618,7 @@ import {
   blendInputPredecessor,
   remappedBlendEdge
 } from './lib/inPlace/blendEdgeRemap';
+import { edgePickOf, refreshedEdgePicks } from './lib/inPlace/edgePick';
 import { cancelCommandChipEntry } from './lib/inPlace/chipCancel';
 import {
   chipEntryLostItsPicks,
@@ -3566,66 +3567,6 @@ class ParameterCheckStale extends Error {
     super('The project or parameter changed during validation.');
     this.name = 'ParameterCheckStale';
   }
-}
-
-/**
- * A blend command's edges read again from the model as it is now: by
- * lineage first, and afresh where they stand (the handle's middle and way
- * out, a variable fillet's far end), so the chips and the highlight follow
- * an edge an update moved or renamed. An edge the model no longer has is
- * dropped.
- */
-function refreshedEdgePicks(
-  picks: readonly EdgePick[],
-  representations: Readonly<Record<string, DerivedBodyRepresentation>>,
-  edgePick: (
-    bodyId: string,
-    topologyId: string | undefined,
-    hash: number | undefined
-  ) => EdgePick | null
-): { edges: EdgePick[]; moved: boolean } {
-  let moved = false;
-  const placed = (pick: EdgePick) =>
-    JSON.stringify([
-      pick.hash,
-      pick.topologyId,
-      pick.middle,
-      pick.outward,
-      pick.end
-    ]);
-  const edges = picks.flatMap((pick) => {
-    const body = representations[pick.bodyId];
-    if (!body?.topology) return [pick];
-    const found = resolveEdge(body, {
-      hash: pick.hash,
-      ...(pick.reference ? { reference: pick.reference } : {})
-    });
-    if (!found.ok) return [];
-    const fresh = edgePick(
-      pick.bodyId,
-      found.entry.topologyId,
-      found.entry.hash
-    );
-    // An input that publishes no drawn edge keeps the blend face anchor
-    // its seed placed the handle on.
-    const next: EdgePick = fresh
-      ? {
-          ...pick,
-          ...(Object.fromEntries(
-            Object.entries(fresh).filter(([, part]) => part !== undefined)
-          ) as EdgePick),
-          ...(pick.reference ? { reference: pick.reference } : {})
-        }
-      : {
-          ...pick,
-          hash: found.entry.hash,
-          topologyId: found.entry.topologyId
-        };
-    if (placed(next) === placed(pick)) return [pick];
-    moved = true;
-    return [next];
-  });
-  return { edges, moved };
 }
 
 /** M13: the stable empty list while no measurement row is hovered. */
@@ -15517,71 +15458,19 @@ export function App() {
     return null;
   }
 
-  /**
-   * A model edge as a fillet's or chamfer's edge slot holds it: its lineage
-   * name, and where its handles stand (the middle of its drawn polyline,
-   * pointing out of the body, and its far end).
-   */
+  /** A model edge as a fillet's or chamfer's edge slot holds it. */
   function inPlaceEdgePick(
     bodyId: string,
     topologyId: string | undefined,
     hash: number | undefined
   ): EdgePick | null {
-    const body = representations[bodyId as BodyId];
-    const edge = body?.topology?.edges.find(
-      (candidate) =>
-        (topologyId !== undefined && candidate.topologyId === topologyId) ||
-        (hash !== undefined && candidate.hash === hash)
+    return edgePickOf(
+      bodyId as BodyId,
+      representations[bodyId as BodyId],
+      topologyId,
+      hash,
+      bodyMeshBounds
     );
-    if (!body || !edge) return null;
-    const points = edge.points ?? [];
-    const box = bodyMeshBounds(bodyId as BodyId);
-    const centre = box
-      ? {
-          x: (box.min.x + box.max.x) / 2,
-          y: (box.min.y + box.max.y) / 2,
-          z: (box.min.z + box.max.z) / 2
-        }
-      : { x: 0, y: 0, z: 0 };
-    // The polyline's middle sample, pointing away from the body's middle.
-    const at = Math.floor(points.length / 3 / 2) * 3;
-    const middle =
-      points.length >= 6
-        ? { x: points[at]!, y: points[at + 1]!, z: points[at + 2]! }
-        : null;
-    const away = middle
-      ? {
-          x: middle.x - centre.x,
-          y: middle.y - centre.y,
-          z: middle.z - centre.z
-        }
-      : null;
-    const reach = away ? Math.hypot(away.x, away.y, away.z) : 0;
-    const last = points.length >= 3 ? points.length - 3 : -1;
-    return {
-      bodyId: bodyId as BodyId,
-      hash: edge.hash,
-      topologyId: edge.topologyId,
-      ...(edge.reference ? { reference: edge.reference } : {}),
-      ...(middle && away
-        ? {
-            middle,
-            outward:
-              reach > 1e-9
-                ? { x: away.x / reach, y: away.y / reach, z: away.z / reach }
-                : { x: 0, y: 0, z: 1 }
-          }
-        : {}),
-      ...(last >= 0
-        ? {
-            end: {
-              x: points[last]!,
-              y: points[last + 1]!,
-              z: points[last + 2]!
-            }
-          }
-        : {})
-    };
   }
 
   /** The in-place command and seed for a stored feature, from `current`. */

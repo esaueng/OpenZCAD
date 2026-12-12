@@ -48,6 +48,7 @@ import {
   profileOutline
 } from './tools';
 import { profileTravelDirection } from './profileTravelDirection';
+import { chamferSetbackFaces } from './chamferSetbacks';
 
 const CTX: InPlaceContext = {
   sketchViews: [],
@@ -3997,6 +3998,72 @@ describe('fillet and chamfer run in place', () => {
     const two = spec.request(slots, values, { shape: 'two' }, CTX);
     expect(two).toMatchObject({ distance2: 3 });
     expect(two).not.toHaveProperty('angleDeg');
+  });
+
+  it('a two-distance chamfer names the face each setback lands on (#2273)', () => {
+    const spec = IN_PLACE_TOOL_SPECS.chamfer;
+    // The kernel's order, which is not the edge row's "Top · Right".
+    const faces = ['Right face', 'Top face'] as const;
+    const labels = (edges: EdgePick[], shape: string) =>
+      spec
+        .handles({ ...EMPTY, edges }, {}, CTX, { shape })
+        .map((handle) => [handle.valueId, handle.label]);
+    expect(labels([{ ...EDGE, faces }], 'two')).toEqual([
+      ['distance', 'Right face'],
+      ['distance2', 'Top face']
+    ]);
+    // Two edges naming the same two faces in the same order.
+    expect(
+      labels(
+        [
+          { ...EDGE, faces },
+          { ...SECOND, faces }
+        ],
+        'two'
+      )
+    ).toEqual([
+      ['distance', 'Right face'],
+      ['distance2', 'Top face']
+    ]);
+    // Edges that disagree, an order not known, or another shape: plain names.
+    const flipped = ['Top face', 'Right face'] as const;
+    for (const [edges, shape] of [
+      [
+        [
+          { ...EDGE, faces },
+          { ...SECOND, faces: flipped }
+        ],
+        'two'
+      ],
+      [[EDGE], 'two'],
+      [[{ ...EDGE, faces }], 'equal'],
+      [[{ ...EDGE, faces }], 'angle']
+    ] as const) {
+      for (const [, label] of labels([...edges], shape)) {
+        expect(label).toBeUndefined();
+      }
+    }
+    // Then Options says where each edge's Distance goes, by its number in
+    // the edge list, when it can.
+    const mixed = [{ ...EDGE, faces }, { ...SECOND, faces: flipped }, EDGE];
+    expect(chamferSetbackFaces(mixed, 'two')).toEqual({
+      each: ['Right face', 'Top face', undefined]
+    });
+    const summary = (edges: EdgePick[], shape: string) =>
+      spec.summary?.({ options: { shape }, numbers: {} }, 'mm', {
+        ...EMPTY,
+        edges
+      });
+    expect(summary(mixed, 'two')).toBe(
+      'Distance per edge: 1 on Right face · 2 on Top face'
+    );
+    expect(summary([{ ...EDGE, faces }], 'two')).toBeNull();
+    expect(summary([EDGE], 'two')).toBeNull();
+    expect(summary(mixed, 'angle')).toBeNull();
+    expect(chamferSetbackFaces([{ ...EDGE, faces }], 'two')).toEqual({
+      both: faces
+    });
+    expect(chamferSetbackFaces([{ ...EDGE, faces }], 'angle')).toEqual({});
   });
 });
 

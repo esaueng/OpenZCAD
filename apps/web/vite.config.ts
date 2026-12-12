@@ -742,6 +742,9 @@ export default defineConfig(async ({ command, isPreview, mode }) => {
               // Edge-pick remapping for in-place blends (#2275) reads only
               // published topology; keeping it here keeps the entry small.
               id.includes('/apps/web/src/lib/inPlace/blendEdgeRemap.ts') ||
+              // A blend's edge pick, named and placed from published
+              // topology (#2273); pure, so it keeps the entry small too.
+              id.includes('/apps/web/src/lib/inPlace/edgePick.ts') ||
               // Room transport validation is shared by the eager socket hook
               // and named saves. Keep it in this already preloaded chunk.
               id.includes('/apps/web/src/lib/collaborationProtocol.ts') ||
