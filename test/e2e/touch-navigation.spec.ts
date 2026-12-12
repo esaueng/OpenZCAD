@@ -28,14 +28,14 @@ import {
  * the phone's: its library's head + asks for no name, and the stubbed
  * create names the project after its document either way.
  */
-async function openBlock(page: Page, { compact = false } = {}) {
+async function openBlock(page: Page, { compact = false, elevation = 0 } = {}) {
   await stubApi(page, { commandFoldClosed: true });
   const sketch = addSketchFeature(
     createProjectDocument('Touch fixture', toUserId('user_e2e')),
     {
       name: 'Sketch 01',
       plane: 'XY',
-      offset: 0,
+      offset: elevation,
       objects: [
         {
           objectKind: 'rectangle',
@@ -682,6 +682,107 @@ test.describe('Apple Pencil', () => {
 
 test.describe('rendering on a tablet', () => {
   test.use({ hasTouch: true, isMobile: true });
+
+  test('Apple touch shadow leaves the floor clear and has a soft edge @ci-smoke', async ({
+    page
+  }) => {
+    await page.setViewportSize({ width: 960, height: 720 });
+    await enableFullRender(page);
+    const errors: string[] = [];
+    page.on('console', (message) => {
+      if (
+        message.type() === 'error' &&
+        /shader|webglprogram/i.test(message.text())
+      )
+        errors.push(message.text());
+    });
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, 'userAgent', {
+        value: 'Mozilla/5.0 (Macintosh; Intel Mac OS X)'
+      });
+      Object.defineProperty(navigator, 'maxTouchPoints', { value: 5 });
+      // Measure just the catcher's contribution over the grid, independent
+      // of theme, camera position, overlaid controls and body colours.
+      const proto = WebGL2RenderingContext.prototype;
+      const draw = proto.drawElements;
+      proto.drawElements = function (...args) {
+        const canvas = this.canvas;
+        if (
+          args[1] !== 6 ||
+          !(canvas instanceof HTMLCanvasElement) ||
+          canvas.dataset.shadowPixels !== 'armed'
+        )
+          return draw.apply(this, args);
+        const program = this.getParameter(this.CURRENT_PROGRAM) as WebGLProgram;
+        const basic = this.getAttachedShaders(program)?.some((shader) => {
+          const source = this.getShaderSource(shader) ?? '';
+          return (
+            source.includes('#define SHADOWMAP_TYPE_BASIC') &&
+            source.includes('ozShadowTap')
+          );
+        });
+        if (!basic) return draw.apply(this, args);
+        const read = () => {
+          const pixels = new Uint8Array(
+            this.drawingBufferWidth * this.drawingBufferHeight * 4
+          );
+          this.readPixels(
+            0,
+            0,
+            this.drawingBufferWidth,
+            this.drawingBufferHeight,
+            this.RGBA,
+            this.UNSIGNED_BYTE,
+            pixels
+          );
+          return pixels;
+        };
+        const before = read();
+        draw.apply(this, args);
+        const after = read();
+        const opacity = this.getUniform(
+          program,
+          this.getUniformLocation(program, 'opacity')!
+        ) as number;
+        let solid = 0,
+          soft = 0,
+          clear = 0;
+        for (let i = 0; i < before.length; i += 4) {
+          if (before[i]! < 15) continue;
+          const coverage = (before[i]! - after[i]!) / (before[i]! * opacity);
+          if (coverage > 0.9) solid++;
+          if (coverage > 0.15 && coverage < 0.85) soft++;
+          if (coverage === 0) clear++;
+        }
+        if (solid > 0)
+          canvas.dataset.shadowPixels = JSON.stringify({
+            solid,
+            soft,
+            clear,
+            total: before.length / 4
+          });
+      };
+    });
+    // Lift the block so the camera can see the shadow behind it.
+    const canvas = await openBlock(page, { elevation: 24 });
+    await waitForStillViewport(page);
+    // Request a fresh frame after the opening camera animation settles.
+    await canvas.evaluate((node) => {
+      node.dataset.shadowPixels = 'armed';
+    });
+    await page.setViewportSize({ width: 962, height: 720 });
+    await waitForStillViewport(page);
+    expect(errors).toEqual([]);
+    const pixels = await canvas.getAttribute('data-shadow-pixels');
+    expect(pixels).toMatch(/^\{/);
+    const { solid, soft, clear, total } = JSON.parse(pixels!) as Record<
+      'solid' | 'soft' | 'clear' | 'total',
+      number
+    >;
+    expect(solid).toBeGreaterThan(100);
+    expect(soft).toBeGreaterThan(20);
+    expect(clear / total).toBeGreaterThan(0.95);
+  });
 
   test('a lost WebGL context comes back drawing, with its shadows rebuilt', async ({
     page

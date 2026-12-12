@@ -16,3 +16,8 @@ one soft `getShadow` and no compare sampler) and
 Verified with matching before and after captures of the mounting bracket on
 the iPhone 17 Pro Max simulator in dark mode and the 11-inch iPad Pro
 simulator in light mode with History open.
+
+The `@ci-smoke` case in `test/e2e/touch-navigation.spec.ts` emulates iPadOS
+device detection in Chromium. It checks shader errors and measures pixels
+before and after the shadow draw for a raised block, covering the shadow
+interior, filtered edge and clear grid.
