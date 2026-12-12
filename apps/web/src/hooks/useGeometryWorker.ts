@@ -4,6 +4,7 @@ import {
   projectionTransferables
 } from '../lib/projectionStream';
 import { GeometryWorkerError } from '../lib/workerRefusal';
+import { sameLocalProjectContent } from '../lib/localProjectAutosave';
 import { beginEditTrace, recordEditPhase } from '../lib/editTrace';
 import type { GeometryReadyState } from '@openzcad/shared';
 import type { EditAnalysisRequest } from '@openzcad/shared';
@@ -358,6 +359,8 @@ export interface GeometryWorkerApi {
        * someone else's project. Unset means false.
        */
       persistSession?: boolean;
+      /** On sync(null), the revision written under the departing tab's claim. */
+      savedOnClose?: ProjectDocument | null;
       /**
        * A stored session the worker restores for this broadcast may be
        * shown body by body: the viewer opens on a remembered camera, which
@@ -2142,7 +2145,8 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
           const closing = broadcastDocument.current;
           worker.postMessage({
             type: 'cancel',
-            ...(persistSessionFor(persistSessionRef, closing)
+            ...(persistSessionFor(persistSessionRef, closing) &&
+            sameLocalProjectContent(options?.savedOnClose ?? null, closing)
               ? { saveSessionFor: closing.projectId }
               : {})
           } satisfies GeometryWorkerRequest);

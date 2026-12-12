@@ -49,7 +49,10 @@ function harness(overrides: Partial<KernelSessionPersistenceDeps> = {}) {
   const adapter = {
     hasHistoryFor: vi.fn(() => false),
     captureHistorySession: vi.fn(
-      async () => SESSION as PersistedHistorySession | null
+      async (
+        _document: ProjectDocument,
+        _beforeSnapshot?: () => Promise<boolean>
+      ) => SESSION as PersistedHistorySession | null
     ),
     needsHistoryWarmup: vi.fn(() => true),
     warmHistory: vi.fn(
@@ -415,6 +418,70 @@ describe('capture', () => {
     expect(deps.save).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(KERNEL_SESSION_MIN_INTERVAL_MS);
     expect(deps.save).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['save', 'forget', 'new work'])(
+    'keeps the closing edit behind a previous write, unless superseded (%s)',
+    async (outcome) => {
+      let finish!: (saved: boolean) => void;
+      const save = vi
+        .fn(async (_entry: unknown) => true)
+        .mockImplementationOnce(
+          () => new Promise<boolean>((resolve) => (finish = resolve))
+        );
+      const { persistence, adapter, work } = harness({ save });
+      persistence.schedule(adapter, document, 'previous');
+      await vi.advanceTimersByTimeAsync(KERNEL_SESSION_IDLE_MS);
+      expect(save).toHaveBeenCalledOnce();
+      const edit = { ...document, version: document.version + 1 };
+      persistence.schedule(adapter, edit, 'edited');
+      work();
+      persistence.close(edit.projectId, 'edited');
+      if (outcome === 'forget') persistence.forget();
+      if (outcome === 'new work') work();
+      expect(adapter.captureHistorySession).toHaveBeenCalledOnce();
+      finish(true);
+      await vi.advanceTimersByTimeAsync(0);
+      if (outcome === 'save') {
+        expect(save).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            projectId: edit.projectId,
+            contentKey: 'edited'
+          })
+        );
+      }
+      await vi.advanceTimersByTimeAsync(KERNEL_SESSION_MIN_INTERVAL_MS * 2);
+      expect(save).toHaveBeenCalledTimes(outcome === 'save' ? 2 : 1);
+    }
+  );
+
+  it('gives queued foreground input a turn before serializing on close', async () => {
+    const { persistence, adapter, deps, work } = harness();
+    const serialize = vi.fn(() => SESSION);
+    adapter.captureHistorySession.mockImplementationOnce(
+      async (_document, beforeSnapshot) =>
+        beforeSnapshot && !(await beforeSnapshot()) ? null : serialize()
+    );
+    persistence.schedule(adapter, document, 'edit');
+    persistence.close(document.projectId, 'edit');
+    work();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(serialize).not.toHaveBeenCalled();
+    expect(deps.save).not.toHaveBeenCalled();
+  });
+
+  it('abandons a waiting close snapshot when foreground work arrives', async () => {
+    const { persistence, adapter, deps, work } = harness();
+    let finish!: (session: PersistedHistorySession) => void;
+    adapter.captureHistorySession.mockImplementationOnce(
+      () => new Promise((resolve) => (finish = resolve))
+    );
+    persistence.schedule(adapter, document, 'edit');
+    persistence.close(document.projectId, 'edit');
+    work();
+    finish(SESSION);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(deps.save).not.toHaveBeenCalled();
   });
 
   it('flushes only the final eligible edit on close, even inside the idle write throttle', async () => {

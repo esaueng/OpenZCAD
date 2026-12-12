@@ -130,15 +130,33 @@ describe('useGeometryWorker persisted kernel sessions', () => {
     const { result } = renderHook(() => useGeometryWorker(host));
     const worker = FakeWorker.instances[0]!;
     result.current.sync(document, [], { persistSession: true });
-    result.current.sync(null);
+    result.current.sync(null, [], { savedOnClose: document });
     expect(worker.postMessage).toHaveBeenLastCalledWith({
       type: 'cancel',
       saveSessionFor: document.projectId
     });
     result.current.sync(document, [], { persistSession: true });
     result.current.sync(document, [], { persistSession: false });
-    result.current.sync(null);
+    result.current.sync(null, [], { savedOnClose: document });
     expect(worker.postMessage).toHaveBeenLastCalledWith({ type: 'cancel' });
+  });
+
+  it('drops the original session when a refused edit was saved only as a copy', () => {
+    installWorker();
+    const original = createProjectDocument('Original', toUserId('user'));
+    const copy = createProjectDocument('Original (copy)', original.ownerUserId);
+    const host = { manager: () => null, onDerived: vi.fn(), onError: vi.fn() };
+    const { result } = renderHook(() => useGeometryWorker(host));
+    const worker = FakeWorker.instances[0]!;
+    for (const savedOnClose of [
+      null,
+      copy,
+      { ...original, version: original.version + 1 }
+    ]) {
+      result.current.sync(original, [], { persistSession: true });
+      result.current.sync(null, [], { savedOnClose });
+      expect(worker.postMessage).toHaveBeenLastCalledWith({ type: 'cancel' });
+    }
   });
 
   it('marks only the broadcasts the app says to persist', () => {

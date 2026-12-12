@@ -7014,6 +7014,7 @@ export function App() {
     onError: localDocumentSaveFailed,
     onDirtyChange: setLocalSaveDirty
   };
+  const savedOnCloseRef = useRef<ProjectDocument | null>(null);
   const [localAutosave] = useState(
     () =>
       new LocalProjectAutosave({
@@ -11530,14 +11531,18 @@ export function App() {
   // shared link's model (ephemeral until "Make a copy", ADR-024) and never a
   // collaborator's project. The ref is set before a share's document lands.
   const persistSession = persistsKernelSession({
-    document: doc,
+    // A following tab must leave the writer's cache alone after a takeover.
+    document: projectOpenElsewhere ? null : doc,
     shareSession: Boolean(shareSession || shareSessionRef.current),
     localUserId,
     accountUserId: session?.userId
   });
   function syncWorkspaceGeometry() {
+    const savedOnClose = savedOnCloseRef.current;
+    savedOnCloseRef.current = null;
     geometry.sync(doc, lineageDemand, {
       persistSession,
+      savedOnClose,
       // A restored session shows body by body only under a remembered
       // camera, which the arriving bodies never move (`restoredCamera`).
       progressiveRestore: doc ? restoredProjectCamera(doc.projectId) : false
@@ -20460,6 +20465,17 @@ export function App() {
         shareSessionRef.current = null;
         clearProjectShareFragment();
       }
+      // Check before the layout cleanup releases the claim. A recovery copy
+      // drained autosave too, but did not save this project under its own id.
+      const claim = readWritableProjectClaim();
+      const saved = localAutosave.writtenDocument;
+      savedOnCloseRef.current =
+        claim?.owned &&
+        saved?.projectId === claim.projectId &&
+        managerRef.current &&
+        sameLocalProjectContent(saved, managerRef.current.document)
+          ? saved
+          : null;
       clearActiveProject();
       forgetProjectView();
       managerRef.current = null;

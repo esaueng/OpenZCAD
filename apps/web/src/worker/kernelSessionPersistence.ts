@@ -122,6 +122,8 @@ interface PendingCapture {
   adapter: SessionAdapter;
   document: ProjectDocument;
   contentKey: string;
+  /** On close, any further foreground request preempts the snapshot. */
+  closeSerial?: number;
 }
 
 export class KernelSessionPersistence {
@@ -143,7 +145,7 @@ export class KernelSessionPersistence {
    */
   private lastRequested: PendingCapture | null = null;
   private timer: unknown;
-  private capturing: PendingCapture | null = null;
+  private capturing: (PendingCapture & { generation: number }) | null = null;
   private warmup: {
     adapter: SessionAdapter;
     document: ProjectDocument;
@@ -252,22 +254,33 @@ export class KernelSessionPersistence {
 
   /**
    * Returning to the library after saving: take the last complete result
-   * now, outside the idle throttle. No new work is queued behind a running
-   * capture. A later policy change still fences a snapshot in progress.
+   * now, outside the idle throttle. A different write may already be in
+   * storage: keep just this target until it settles, without racing writes.
    */
   close(projectId: string, contentKey: string): void {
-    const target = this.capturing ?? this.pending;
+    const active = this.capturing;
+    const pending = this.pending;
+    this.lastRequested = null;
+    this.dropWarmup();
     if (
-      target?.document.projectId !== projectId ||
-      target.contentKey !== contentKey
+      active?.generation === this.generation &&
+      active.document.projectId === projectId &&
+      active.contentKey === contentKey
+    ) {
+      active.closeSerial = this.deps.workSerial();
+      this.cancel();
+      return;
+    }
+    if (
+      pending?.document.projectId !== projectId ||
+      pending.contentKey !== contentKey
     ) {
       this.forget();
       return;
     }
-    this.lastRequested = null;
-    this.dropWarmup();
-    if (this.capturing) this.cancel();
-    else void this.capture();
+    this.cancel();
+    this.pending = { ...pending, closeSerial: this.deps.workSerial() };
+    if (!active) void this.capture();
   }
 
   /**
@@ -433,14 +446,27 @@ export class KernelSessionPersistence {
     const identity = this.deps.identity();
     if (identity === null) return;
     const { adapter, document, contentKey } = pending;
-    const generation = this.generation;
-    this.capturing = pending;
+    const active = { ...pending, generation: this.generation };
+    const current = () =>
+      active.generation === this.generation &&
+      (active.closeSerial === undefined ||
+        active.closeSerial === this.deps.workSerial());
+    if (!current()) return;
+    this.capturing = active;
     try {
-      let session = await adapter.captureHistorySession!(document);
+      let session = await (active.closeSerial === undefined
+        ? adapter.captureHistorySession!(document)
+        : adapter.captureHistorySession!(document, async () => {
+            // Even a cached import can resume before an already posted sync.
+            await new Promise<void>((resolve) =>
+              this.deps.setTimer(resolve, 0)
+            );
+            return current();
+          }));
       // Not the kernel's current state any more, or not snapshotable: the
       // next complete result schedules again. Forgotten meanwhile (closed,
       // or no longer a document to persist): nothing is stored.
-      if (!session || generation !== this.generation) return;
+      if (!session || !current()) return;
       this.lastWriteAt.set(document.projectId, this.deps.now());
       let bytes = this.deps.estimateBytes(session);
       if (
@@ -481,6 +507,7 @@ export class KernelSessionPersistence {
       // Storage is best effort; a reopen without a session replays.
     } finally {
       this.capturing = null;
+      if (this.pending?.closeSerial !== undefined) void this.capture();
     }
   }
 }
