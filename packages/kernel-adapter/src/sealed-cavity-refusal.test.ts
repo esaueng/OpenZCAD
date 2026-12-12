@@ -647,8 +647,10 @@ describe('sealed internal cavities on the exact kernel', () => {
       // the R3000 cavity with two edges 0.4 mm through its wall leaves
       // 975 mm³ of material and was told the bodies do not overlap. An
       // intersection is empty only where the kernel itself finds the whole
-      // of it inside the void.
-      describe('at 1000 times the size', () => {
+      // of it inside the void. Each refused intersection at this size takes
+      // seconds in the kernel (the fixtures build in milliseconds), which
+      // left the default 5 s timeout too close.
+      describe('at 1000 times the size', { timeout: 60_000 }, () => {
         const SIDE = 1000;
         const big = () =>
           kernel.copyAndTransformSolid(housing(), placement(0, 1000));
