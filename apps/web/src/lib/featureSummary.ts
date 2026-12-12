@@ -525,32 +525,91 @@ export function featureValueSummary(
       return angle === null ? null : `${angle}°`;
     }
     case 'fillet': {
-      const radius = len(data.radius);
+      // In the document's units, as the build reads them, so a suffixed
+      // station ("4 mm") reads as it builds (#2283 review).
+      const resolve = (value: ParamValue | undefined) =>
+        value === undefined ? null : evalParamValue(value, scope, units);
+      const text = (value: ParamValue | undefined) => {
+        const resolved = resolve(value);
+        return resolved === null ? null : formatNumber(shown(resolved));
+      };
+      const radius = text(data.radius);
       if (radius === null) {
         return null;
       }
-      const end = data.endRadius === undefined ? null : len(data.endRadius);
-      // M03 (v151): a per-corner fillet's range is its corners' radii.
-      const corners = (data.vertexRadii ?? [])
-        .map((entry) => evalParamValue(entry.radius, scope))
-        .filter((value): value is number => value !== null);
-      if (corners.length > 0) {
-        const low = formatNumber(shown(Math.min(...corners)));
-        const high = formatNumber(shown(Math.max(...corners)));
+      const end = text(data.endRadius);
+      // A station's `at` runs from witness end 0; read it from the end
+      // `radius` holds, which is witness end 1 on an edge run backwards
+      // (#2283 review). Edges run both ways have no one such end.
+      const runs = data.edgeRuns ?? [];
+      const back = runs.includes(false);
+      const mixed = back && runs.includes(true);
+      const stations = (data.radiusStations ?? [])
+        .map((s) => ({ radius: s.radius, at: back ? 1 - s.at : s.at }))
+        .sort((a, b) => a.at - b.at);
+      const vertexRadii = data.vertexRadii ?? [];
+      // M03 (v151): a per-corner fillet's range is every radius it reaches:
+      // its corners', an end no corner names (#2283) and its stations'.
+      const corners = [
+        ...vertexRadii.map((entry) => entry.radius),
+        ...(vertexRadii.length > 0 && data.endRadius !== undefined
+          ? (data.edgeHashes ?? []).flatMap((_, edge) =>
+              ([0, 1] as const)
+                .filter(
+                  (at) =>
+                    !vertexRadii.some((v) => v.edge === edge && v.end === at)
+                )
+                // An unnamed end keeps `radius` at the edge's start and
+                // `endRadius` at its end, as the kernel ran it.
+                .map((at) =>
+                  (at === 0) === (data.edgeRuns?.[edge] !== false)
+                    ? data.radius
+                    : data.endRadius!
+                )
+            )
+          : []),
+        ...(vertexRadii.length > 0 || mixed
+          ? stations.map((s) => s.radius)
+          : [])
+      ];
+      // Stations on edges run both ways read as the range they span.
+      const reached = (
+        mixed && vertexRadii.length === 0 && stations.length > 0
+          ? [data.radius, data.endRadius, ...corners]
+          : corners
+      ).map(resolve);
+      // A radius that does not resolve leaves the range unknown, not narrower.
+      if (reached.includes(null)) return null;
+      if (reached.length > 0) {
+        const low = formatNumber(shown(Math.min(...(reached as number[]))));
+        const high = formatNumber(shown(Math.max(...(reached as number[]))));
+        const count = stations.length;
         return withEdgeCount(
           data.edgeHashes,
           data.edgeReferences,
-          low === high
-            ? `R ${low} ${unit} at each corner`
-            : `R ${low}–${high} ${unit} by corner`
+          vertexRadii.length === 0
+            ? `R ${low}–${high} ${unit} · ${count} station${count > 1 ? 's' : ''}`
+            : low === high
+              ? `R ${low} ${unit} at each corner`
+              : `R ${low}–${high} ${unit} by corner`
         );
       }
+      // #2283: interior stations read in order along the edge, with where
+      // they sit, so a station outside the end radii is never hidden.
+      const via =
+        end === null ? [] : stations.map((s) => text(s.radius) ?? '?');
       return withEdgeCount(
         data.edgeHashes,
         data.edgeReferences,
         // "R", as the fillet's own radius chip and Options field name it:
         // History said "r 2 mm" of the value the card had called "R".
-        end !== null ? `R ${radius}–${end} ${unit}` : `R ${radius} ${unit}`
+        via.length > 0
+          ? `R ${[radius, ...via, end].join(' → ')} ${unit} · ${
+              via.length > 1 ? 'stations' : 'station'
+            } ${stations.map((s) => `${formatNumber(s.at * 100)}%`).join(', ')}`
+          : end !== null
+            ? `R ${radius}–${end} ${unit}`
+            : `R ${radius} ${unit}`
       );
     }
     case 'chamfer': {

@@ -226,6 +226,196 @@ describe('featureValueSummary', () => {
     ).toBe('360°');
   });
 
+  // #2283: a variable fillet's stations are part of its summary, wherever
+  // their radii sit against the end radii.
+  it.each([
+    [
+      'above both ends',
+      [{ at: 0.3, radius: 4 }],
+      'R 1 → 4 → 3 mm · station 30%'
+    ],
+    [
+      'below both ends',
+      [{ at: 0.5, radius: 0.5 }],
+      'R 1 → 0.5 → 3 mm · station 50%'
+    ],
+    [
+      'between the ends',
+      [{ at: 0.25, radius: 2 }],
+      'R 1 → 2 → 3 mm · station 25%'
+    ],
+    [
+      'several, in order along the edge',
+      [
+        { at: 0.7, radius: 'mid' },
+        { at: 0.2, radius: 5 }
+      ],
+      'R 1 → 5 → 0.25 → 3 mm · stations 20%, 70%'
+    ]
+  ] as const)('reads a fillet station %s', (_, radiusStations, expected) => {
+    expect(
+      featureValueSummary(
+        feature({
+          featureKind: 'fillet',
+          edgeHashes: [7],
+          radius: 1,
+          endRadius: 3,
+          radiusLaw: 'scurve',
+          radiusStations: radiusStations.map((s) => ({ ...s }))
+        }),
+        { mid: 0.25 },
+        'mm'
+      )
+    ).toBe(expected);
+  });
+
+  it('keeps a fillet station in the shown unit', () => {
+    expect(
+      featureValueSummary(
+        feature({
+          featureKind: 'fillet',
+          edgeHashes: [7],
+          radius: 25.4,
+          endRadius: 76.2,
+          radiusStations: [{ at: 1 / 3, radius: 101.6 }]
+        }),
+        {},
+        'mm',
+        undefined,
+        'inch'
+      )
+    ).toBe('R 1 → 4 → 3 in · station 33.333%');
+  });
+
+  // #2283 review: `at` runs from witness end 0, which holds endRadius on an
+  // edge run backwards; positions read from the end radius holds.
+  it('reads fillet stations from the start radius on an edge run backwards', () => {
+    const summary = (edgeRuns: boolean[]) =>
+      featureValueSummary(
+        feature({
+          featureKind: 'fillet',
+          edgeHashes: edgeRuns.map((_, i) => 7 + i),
+          radius: 1,
+          endRadius: 3,
+          radiusStations: [
+            { at: 0.3, radius: 4 },
+            { at: 0.6, radius: 2 }
+          ],
+          edgeRuns
+        }),
+        {},
+        'mm'
+      );
+    expect(summary([false])).toBe('R 1 → 2 → 4 → 3 mm · stations 40%, 70%');
+    expect(summary([true])).toBe('R 1 → 4 → 2 → 3 mm · stations 30%, 60%');
+    // Edges run both ways share no start: the range the stations span.
+    expect(summary([true, false])).toBe('2 edges · R 1–4 mm · 2 stations');
+  });
+
+  // #2283 re-check: a radius that does not resolve never narrows a range,
+  // and a radius reads as the build reads it, its dimension unchecked.
+  it('never narrows a fillet range over an unresolved radius', () => {
+    const fillet = (data: Partial<FeatureData>) =>
+      featureValueSummary(
+        feature({
+          featureKind: 'fillet',
+          edgeHashes: [7, 8],
+          ...data
+        } as FeatureData),
+        { divisor: 0 },
+        'mm'
+      );
+    expect(
+      fillet({
+        radius: 1,
+        endRadius: 3,
+        edgeRuns: [true, false],
+        radiusStations: [{ at: 0.5, radius: '6 / divisor' }]
+      })
+    ).toBeNull();
+    expect(
+      fillet({
+        radius: 1,
+        endRadius: 3,
+        edgeRuns: [true, true],
+        vertexRadii: [
+          { edge: 0, end: 0, radius: 'missing' },
+          { edge: 0, end: 1, radius: 0.5 }
+        ]
+      })
+    ).toBeNull();
+    expect(fillet({ edgeHashes: [7], radius: '2 deg' })).toBe('R 2 mm');
+  });
+
+  // #2283 review: a station typed with a unit reads as it builds.
+  it('reads a unit-suffixed fillet station', () => {
+    expect(
+      featureValueSummary(
+        feature({
+          featureKind: 'fillet',
+          edgeHashes: [7],
+          radius: 1,
+          endRadius: 3,
+          radiusStations: [{ at: 0.3, radius: '4 mm' }]
+        }),
+        {},
+        'mm'
+      )
+    ).toBe('R 1 → 4 → 3 mm · station 30%');
+    expect(
+      featureValueSummary(
+        feature({
+          featureKind: 'fillet',
+          edgeHashes: [7],
+          radius: 1,
+          endRadius: 1,
+          vertexRadii: [
+            { edge: 0, end: 0, radius: '0.5 mm' },
+            { edge: 0, end: 1, radius: '0.2 in' }
+          ]
+        }),
+        {},
+        'mm'
+      )
+    ).toBe('R 0.5–5.08 mm by corner');
+  });
+
+  // #2283: a per-corner range counts the ends no corner names and the
+  // stations, not just the named corners.
+  it('reads a per-corner fillet range over every radius it reaches', () => {
+    const corner = (data: Partial<FeatureData>) =>
+      featureValueSummary(
+        feature({
+          featureKind: 'fillet',
+          edgeHashes: [7, 8],
+          radius: 1,
+          endRadius: 2,
+          vertexRadii: [
+            { edge: 0, end: 0, radius: 0.5 },
+            { edge: 0, end: 1, radius: 0.5 },
+            { edge: 1, end: 0, radius: 0.5 }
+          ],
+          ...data
+        } as FeatureData),
+        {},
+        'mm'
+      );
+    // Edge 1 ran end 0 → 1, so its unnamed end 1 keeps endRadius.
+    expect(corner({ edgeRuns: [true, true] })).toBe(
+      '2 edges · R 0.5–2 mm by corner'
+    );
+    // Run backwards, the unnamed end is the edge's start: radius.
+    expect(corner({ edgeRuns: [true, false] })).toBe(
+      '2 edges · R 0.5–1 mm by corner'
+    );
+    expect(
+      corner({
+        edgeRuns: [true, true],
+        radiusStations: [{ at: 0.5, radius: 6 }]
+      })
+    ).toBe('2 edges · R 0.5–6 mm by corner');
+  });
+
   it('writes holes, fillets, chamfers and patterns compactly', () => {
     expect(
       featureValueSummary(
