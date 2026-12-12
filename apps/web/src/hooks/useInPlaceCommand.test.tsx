@@ -2255,11 +2255,57 @@ describe('a Path Pattern edit (#2127)', () => {
     expect(hook.result.current.options.start).toBe('far');
   });
 
+  it('keeps a Near end clicked on the panel shown, whatever renders after it', () => {
+    let state: 'read' | 'unread' | 'moved' = 'read';
+    const options: UseInPlaceCommandOptions = {
+      ...setupOptions([], vi.fn()),
+      sketchPath: (sketchId, entityIds) => {
+        if (state === 'unread') return null;
+        const read = sketchPath(sketchId, entityIds);
+        // Moved, the stored order starts at (200, 0), away from the
+        // original: the saved reversal is then the end nearer it.
+        return state === 'moved' && read && typeof read !== 'string'
+          ? {
+              ...read,
+              curves: read.curves.map((curve) =>
+                curve.id === 'l_a' && curve.kind === 'line'
+                  ? { ...curve, start: { x: 200, y: 0 } }
+                  : curve
+              )
+            }
+          : read;
+      }
+    };
+    const nearSeed: InPlaceEditSeed = {
+      ...seed,
+      data: { ...data, path: { ...data.path, reversed: false } }
+    };
+    const hook = renderHook(
+      (props: UseInPlaceCommandOptions) => useInPlaceCommand(props),
+      { initialProps: options, wrapper: StrictMode }
+    );
+    act(() => hook.result.current.edit('path-pattern', nearSeed));
+    expect(hook.result.current.options.start).toBe('near');
+    // The panel drawn while the path read Near end; a render after it does
+    // not read the path at all.
+    const click = hook.result.current.setOption;
+    state = 'unread';
+    hook.rerender({ ...options });
+    act(() => click('start', 'near'));
+    // Near end was chosen on the panel that showed it: the path moving
+    // later does not take it.
+    state = 'moved';
+    hook.rerender({ ...options });
+    expect(hook.result.current.options.start).toBe('near');
+  });
+
   it("opens the next edit's Start on its own end when one arms over a pending Start", () => {
+    // Saved from the nearer end, unlike the first: it opens on Near end.
     const next: InPlaceEditSeed = {
       ...seed,
       featureId: 'feature_next' as FeatureId,
-      nodeId: 'node_next'
+      nodeId: 'node_next',
+      data: { ...data, path: { ...data.path, reversed: false } }
     };
     const options = { ...setupOptions([], vi.fn()), sketchPath };
     let shown: { edit: string | undefined; start: string | undefined } = {
@@ -2292,7 +2338,7 @@ describe('a Path Pattern edit (#2127)', () => {
         <Editing />
       </StrictMode>
     );
-    expect(shown).toEqual({ edit: 'feature_next', start: 'far' });
+    expect(shown).toEqual({ edit: 'feature_next', start: 'near' });
   });
 });
 

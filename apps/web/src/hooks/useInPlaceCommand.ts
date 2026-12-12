@@ -1068,7 +1068,6 @@ export function useInPlaceCommand(
   const decidedKey = JSON.stringify(
     (editSeed && spec?.editOptions?.(slots, own ?? {}, ctx)) ?? null
   );
-  const decidedRef = useRef<Record<string, string> | null>(null);
   const chosen = useMemo(() => {
     const decided = JSON.parse(decidedKey) as Record<string, string> | null;
     const unset = Object.entries(decided ?? {}).filter(
@@ -1078,7 +1077,6 @@ export function useInPlaceCommand(
       ? { ...own, ...Object.fromEntries(unset) }
       : (own ?? {});
   }, [own, decidedKey]);
-  decidedRef.current = JSON.parse(decidedKey) as Record<string, string> | null;
   const request = useMemo<InPlaceRequest | null>(() => {
     if (!spec || targetMissingSentence || !spec.ready(slots, chosen, ctx))
       return null;
@@ -2711,64 +2709,90 @@ export function useInPlaceCommand(
     [ctx, clearEntryRefusals]
   );
 
-  const setOption = useCallback((optionId: string, value: string) => {
-    if (committingRef.current) return;
-    setSession((current) => {
-      if (!current) return current;
-      const specs = IN_PLACE_TOOL_SPECS[current.tool].options ?? [];
-      const optionSpec = specs.find((candidate) => candidate.id === optionId);
-      // An option an edit leaves for the model to decide (a path pattern's
-      // Start) shows its initial choice until the model reads: choosing
-      // that is no change, and leaves it to be decided.
-      if (
-        current.options[optionId] === undefined &&
-        decidedRef.current?.[optionId] === undefined &&
-        value === optionSpec?.initial
-      )
-        return current;
-      // The operation of a boolean is its tool: the bodies stay picked.
-      if (optionSpec?.switchesTool && value in IN_PLACE_TOOL_SPECS) {
-        return {
-          ...current,
-          tool: value as InPlaceToolId,
-          options: { ...current.options, [optionId]: value }
-        };
-      }
-      const options = { ...current.options, [optionId]: value };
-      // Two options that may not match (a grid's directions) trade places
-      // rather than leave a pair the kernel refuses.
-      const other = optionSpec?.distinctFrom;
-      const otherSpec = specs.find((candidate) => candidate.id === other);
-      if (other && otherSpec) {
-        const otherValue = current.options[other] ?? otherSpec.initial;
-        if (otherValue === value) {
-          options[other] = current.options[optionId] ?? optionSpec.initial;
+  const setOptionShown = useCallback(
+    (
+      optionId: string,
+      value: string,
+      /** What the model decided as the clicked panel was drawn. */
+      shown?: { sessionId: number; decided: Record<string, string> | null }
+    ) => {
+      if (committingRef.current) return;
+      setSession((current) => {
+        if (!current) return current;
+        const decided = shown?.sessionId === current.id ? shown.decided : null;
+        const specs = IN_PLACE_TOOL_SPECS[current.tool].options ?? [];
+        const optionSpec = specs.find((candidate) => candidate.id === optionId);
+        // An option an edit leaves for the model to decide (a path pattern's
+        // Start) shows its initial choice until the model reads: choosing
+        // that is no change, and leaves it to be decided.
+        if (
+          current.options[optionId] === undefined &&
+          decided?.[optionId] === undefined &&
+          value === optionSpec?.initial
+        )
+          return current;
+        // The operation of a boolean is its tool: the bodies stay picked.
+        if (optionSpec?.switchesTool && value in IN_PLACE_TOOL_SPECS) {
+          return {
+            ...current,
+            tool: value as InPlaceToolId,
+            options: { ...current.options, [optionId]: value }
+          };
         }
-      }
-      // Values the choice carries (a gear's pitch in its new terms) land as
-      // numbers, set if what they came from was.
-      const spec = IN_PLACE_TOOL_SPECS[current.tool];
-      const carried = spec.optionCarries?.(
+        const options = { ...current.options, [optionId]: value };
+        // Two options that may not match (a grid's directions) trade places
+        // rather than leave a pair the kernel refuses.
+        const other = optionSpec?.distinctFrom;
+        const otherSpec = specs.find((candidate) => candidate.id === other);
+        if (other && otherSpec) {
+          const otherValue = current.options[other] ?? otherSpec.initial;
+          if (otherValue === value) {
+            options[other] = current.options[optionId] ?? optionSpec.initial;
+          }
+        }
+        // Values the choice carries (a gear's pitch in its new terms) land as
+        // numbers, set if what they came from was.
+        const spec = IN_PLACE_TOOL_SPECS[current.tool];
+        const carried = spec.optionCarries?.(
+          optionId,
+          value,
+          inPlacePanelState(spec, current.options, numbersFor(current)),
+          ctxRef.current,
+          slotsOf(current)
+        );
+        if (!carried) return { ...current, options };
+        const values = { ...current.values };
+        const raws = { ...current.raws };
+        const touched = new Set(current.touched);
+        for (const [id, { value: number, from }] of Object.entries(carried)) {
+          const target = spec.values.find((candidate) => candidate.id === id);
+          values[id] = target ? clampValue(target, number) : number;
+          delete raws[id];
+          if (touched.has(from)) touched.add(id);
+          else touched.delete(id);
+        }
+        return { ...current, options, values, raws, touched: [...touched] };
+      });
+    },
+    []
+  );
+  // Bound to what this render shows: a render React later abandons cannot
+  // change what a click on the panel drawn here meant.
+  const sessionId = session?.id;
+  const setOption = useCallback(
+    (optionId: string, value: string) =>
+      setOptionShown(
         optionId,
         value,
-        inPlacePanelState(spec, current.options, numbersFor(current)),
-        ctxRef.current,
-        slotsOf(current)
-      );
-      if (!carried) return { ...current, options };
-      const values = { ...current.values };
-      const raws = { ...current.raws };
-      const touched = new Set(current.touched);
-      for (const [id, { value: number, from }] of Object.entries(carried)) {
-        const target = spec.values.find((candidate) => candidate.id === id);
-        values[id] = target ? clampValue(target, number) : number;
-        delete raws[id];
-        if (touched.has(from)) touched.add(id);
-        else touched.delete(id);
-      }
-      return { ...current, options, values, raws, touched: [...touched] };
-    });
-  }, []);
+        sessionId === undefined
+          ? undefined
+          : {
+              sessionId,
+              decided: JSON.parse(decidedKey) as Record<string, string> | null
+            }
+      ),
+    [setOptionShown, sessionId, decidedKey]
+  );
 
   const writeValue = useCallback(
     (
