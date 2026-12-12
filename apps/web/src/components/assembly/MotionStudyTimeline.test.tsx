@@ -786,13 +786,23 @@ describe('MotionStudyTimeline', () => {
     expect(document.activeElement).toBe(add);
   });
 
-  it('leaves Space on the open Add track menu to the menu, not Play (#2156 review)', () => {
-    const add = mountFloating();
-    fireEvent.click(add);
-    const menu = screen.getByRole('menu', { name: 'Joint motions' });
-    fireEvent.keyDown(menu, { key: ' ' });
-    expect(screen.getByRole('button', { name: 'Play' })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Pause' })).toBeNull();
+  it('keeps keys on the open Add track menu from Play and the workspace (#2156 review)', () => {
+    const workspace = vi.fn();
+    window.addEventListener('keydown', workspace);
+    try {
+      const add = mountFloating();
+      fireEvent.click(add);
+      const menu = screen.getByRole('menu', { name: 'Joint motions' });
+      for (const key of [' ', 'Delete', 'k']) fireEvent.keyDown(menu, { key });
+      expect(screen.getByRole('button', { name: 'Play' })).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Pause' })).toBeNull();
+      // Space started the selected joint's sweep, Delete removed the
+      // workspace's selection: nothing behind the menu hears them.
+      expect(workspace).not.toHaveBeenCalled();
+      expect(screen.getByRole('menu', { name: 'Joint motions' })).toBe(menu);
+    } finally {
+      window.removeEventListener('keydown', workspace);
+    }
   });
 
   it('scrolls the option the arrows reach into the menu’s view (#2156 review)', () => {

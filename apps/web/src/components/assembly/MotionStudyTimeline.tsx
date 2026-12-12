@@ -613,8 +613,13 @@ export function MotionStudyTimeline({
     const target = event.target as HTMLElement;
     if (target.closest('input, textarea, select, [contenteditable="true"]'))
       return;
-    // The open Add track menu keeps its keys: Space there played (#2156).
-    if (target.closest('[role="menu"]') && event.key !== 'Escape') return;
+    // The open Add track menu keeps its keys, from the timeline and from
+    // the workspace behind it: Space there played, Delete there removed
+    // whatever the workspace had selected (#2156). Escape closes it below.
+    if (target.closest('[role="menu"]') && event.key !== 'Escape') {
+      event.stopPropagation();
+      return;
+    }
     let handled = true;
     if (event.key === ' ') {
       // Buttons other than keys keep Space for their own activation.
