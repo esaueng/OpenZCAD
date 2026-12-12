@@ -219,6 +219,30 @@ describe('assembly presentation helpers', () => {
     expect(sliderTrackValue(0.07, narrow, free)).toBe(0.07);
   });
 
+  it('lands on the exact limit through float noise and far from zero (#2180)', () => {
+    // A browser reports End on a limit that is a rounding off 0.07 as 0.07.
+    const noisy = { min: 0.06, max: 0.07000000000000002 };
+    const free = sliderTrack(noisy, 0.1);
+    expect(sliderTrackValue(0.07, noisy, free)).toBe(noisy.max);
+    expect(sliderTrackValue(0.06000000000000001, noisy, free)).toBe(0.06);
+    // A step back from an end is still a step, not the end.
+    const gear = { min: -32.398223686155006, max: 43 };
+    const track = sliderTrack(gear, 0.1);
+    expect(sliderTrackValue(42.9, gear, track)).toBe(42.9);
+    expect(sliderTrackValue(-32.3, gear, track)).toBe(-32.3);
+    // Far from zero, a value near an end still shows a step inside it:
+    // 100000000.9999 m on a 0.1 mm grid is 13 digits.
+    const far = { min: 100000000, max: 100000001 };
+    const farTrack = sliderTrack(far, 0.0001);
+    expect(farTrack).toEqual({ ...far, step: 0.0001 });
+    expect(sliderTrackPosition(100000000.99998, far, farTrack)).toBe(
+      100000000.9999
+    );
+    expect(sliderTrackPosition(100000000.00002, far, farTrack)).toBe(
+      100000000.0001
+    );
+  });
+
   it('names positions and trims stored names', () => {
     const set = emptyAssemblySet();
     expect(nextPositionName(set)).toBe('Position 1');

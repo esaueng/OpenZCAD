@@ -389,18 +389,33 @@ export function sliderTrack(
   const min = stepsTo(range.min, Math.floor);
   const max = stepsTo(range.max, Math.ceil);
   if (max - min < 2) return { ...range, step: 'any' };
-  const at = (n: number) => Number((n * step).toPrecision(12)) || 0;
-  return { min: at(min), max: at(max), step };
+  return { min: onStep(min * step), max: onStep(max * step), step };
 }
 
-/** A value the slider landed on: an end of its track is the exact limit. */
+/**
+ * A step's position without float noise (0.30000000000000004 is 0.3), to
+ * the 15 digits a double keeps (100000000.9999 m on a 0.1 mm grid).
+ */
+function onStep(value: number): number {
+  return Number(value.toPrecision(15)) || 0;
+}
+
+/**
+ * A value the slider landed on: an end of its track is the exact limit,
+ * even one the browser reports a rounding short of it (End on a slide to
+ * 0.07000000000000002 mm lands on 0.07).
+ */
 export function sliderTrackValue(
   landed: number,
   range: AssemblyDofLimit,
   track: AssemblyDofLimit
 ): number {
-  if (landed >= track.max) return range.max;
-  if (landed <= track.min) return range.min;
+  const near = Math.max(
+    (track.max - track.min) * 1e-9,
+    Math.max(Math.abs(track.min), Math.abs(track.max)) * 1e-14
+  );
+  if (landed >= track.max - near) return range.max;
+  if (landed <= track.min + near) return range.min;
   return Math.min(range.max, Math.max(range.min, landed));
 }
 
@@ -419,11 +434,9 @@ export function sliderTrackPosition(
   if (value >= range.max) return track.max;
   if (value <= range.min) return track.min;
   if (track.step === 'any') return value;
-  const inside = (end: number, by: number) =>
-    Number((end + by).toPrecision(12));
   return Math.min(
-    inside(track.max, -track.step),
-    Math.max(inside(track.min, track.step), value)
+    onStep(track.max - track.step),
+    Math.max(onStep(track.min + track.step), value)
   );
 }
 
