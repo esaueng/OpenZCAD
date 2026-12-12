@@ -7,7 +7,7 @@ encrypted sharing. Every changed browser spec also runs in its entirety,
 including untagged cases. The sharder deduplicates the two lists.
 
 If the plan requires full unit coverage (including kernel bumps, dependency
-updates and unknown inputs), PRs keep the seven-runner smoke suite across
+updates and unknown inputs) or a shared browser helper changes, PRs keep the seven-runner smoke suite across
 all files tagged `@ci-smoke`. A browser spec deletion, `ci:full` or a manual
 CI dispatch runs the full browser suite on seven runners. Daily qualification
 runs every case independently. See [CI qualification](ci-qualification.md).

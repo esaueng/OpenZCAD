@@ -3,7 +3,10 @@ import console from 'node:console';
 import process from 'node:process';
 import { join, relative, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { changedBrowserSpecs } from './ci-selection.mjs';
+import {
+  browserSpecsFromChanges,
+  changedBrowserSpecs
+} from './ci-selection.mjs';
 
 /**
  * Balanced Playwright shards for CI.
@@ -90,6 +93,18 @@ export function resolveSuite(env = process.env) {
   return suite;
 }
 
+function changedSpecs(env, specs) {
+  if (env.CI_BROWSER_PATHS === undefined)
+    return changedBrowserSpecs(env.CI_BASE_SHA, specs);
+  // An empty or missing job output must never silently drop regressions.
+  const paths = JSON.parse(env.CI_BROWSER_PATHS);
+  if (!Array.isArray(paths)) throw new Error('Invalid browser inventory.');
+  const names = browserSpecsFromChanges(paths, specs);
+  if (names.length !== paths.length)
+    throw new Error('Invalid browser inventory.');
+  return names;
+}
+
 /** Keep the runner's file filters and Playwright's smoke tag in agreement. */
 export function suiteSpecs(suite, dir = SPEC_DIR, env = process.env) {
   if (suite !== 'smoke' && suite !== 'full') {
@@ -102,8 +117,8 @@ export function suiteSpecs(suite, dir = SPEC_DIR, env = process.env) {
   );
   let selected = tagged;
   if (env.OPENZCAD_PR_CRITICAL === 'true') {
-    if (!env.CI_BASE_SHA)
-      throw new Error('Critical PR selection requires a base.');
+    if (!env.CI_BASE_SHA && !env.CI_BROWSER_PATHS)
+      throw new Error('Critical PR selection requires a base or inventory.');
     selected = JSON.parse(readFileSync(join(dir, 'pr-critical.json'), 'utf8'));
     if (
       !Array.isArray(selected) ||
@@ -113,14 +128,12 @@ export function suiteSpecs(suite, dir = SPEC_DIR, env = process.env) {
     )
       throw new Error('Expected unique tagged files in pr-critical.json.');
   }
-  return [
-    ...new Set([...selected, ...changedBrowserSpecs(env.CI_BASE_SHA, specs)])
-  ].sort();
+  return [...new Set([...selected, ...changedSpecs(env, specs)])].sort();
 }
 
 /** Changed regression files run every case, including cases without a smoke tag. */
 export function smokeGrep(env = process.env) {
-  const changed = changedBrowserSpecs(env.CI_BASE_SHA, listSpecs());
+  const changed = changedSpecs(env, listSpecs());
   const patterns = changed.map((name) =>
     name
       .split('/')

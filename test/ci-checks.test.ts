@@ -116,10 +116,10 @@ describe('required validation gate', () => {
       );
     }
     expect(jobs['e2e-tests']).toContain(
-      '          OPENZCAD_E2E_SUITE: ${{ needs.plan.outputs.e2e }}\n          CI_BASE_SHA: ${{ needs.plan.outputs.base }}\n          OPENZCAD_PR_CRITICAL: ${{ needs.plan.outputs.critical }}\n'
+      '          OPENZCAD_E2E_SUITE: ${{ needs.plan.outputs.e2e }}\n          CI_BROWSER_PATHS: ${{ needs.plan.outputs.browser_paths }}\n          OPENZCAD_PR_CRITICAL: ${{ needs.plan.outputs.critical }}\n'
     );
     expect(jobs.plan).toContain(
-      "critical: ${{ github.event_name == 'pull_request' && steps.select.outputs.unit == 'smoke' && steps.select.outputs.e2e == 'smoke' }}"
+      "critical: ${{ github.event_name == 'pull_request' && steps.select.outputs.unit == 'smoke' && steps.select.outputs.e2e == 'smoke' && steps.select.outputs.shared == 'false' }}"
     );
   });
 

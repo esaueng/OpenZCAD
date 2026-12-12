@@ -10,7 +10,7 @@ remain unchanged.
 
 Unknown inputs, deleted files, dependency/configuration changes and kernel
 updates select full unit suites. Routine PRs run three browser shards from
-`test/e2e/pr-critical.json`. PRs requiring full units keep all seven smoke
+`test/e2e/pr-critical.json`. PRs touching shared browser helpers or requiring full units keep all seven smoke
 shards. Both include every changed regression file. Scheduled qualification, manual dispatch, `ci:full`
 requests and browser regression deletions select the full browser matrix.
 Changed browser regression files run every case, including untagged cases;
@@ -29,8 +29,8 @@ dedicated tests in the critical manifest; other unknown scripts/workflows
 remain broad inputs. CSS class coverage stays critical.
 
 The plan runs the kernel declaration alongside lint, typecheck, units and
-validation. Browser runners wait for the plan so they share a single base
-and selection. Both required gates require a successful plan.
+validation. Browser runners wait for the plan so they share the changed-spec inventory
+without fetching the base again. Both required gates require a successful plan.
 
 Merge candidates run the complete root and web unit suites (so a test the
 pull-request selection missed, such as one that reads a source file as text,

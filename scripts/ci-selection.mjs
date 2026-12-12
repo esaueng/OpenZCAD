@@ -220,7 +220,15 @@ if (
         deletedPaths,
         manifestAdditions
       });
-  const output = `base=${base ?? ''}\nunit=${plan.unit}\ne2e=${plan.e2e}\nseal2=${selectSeal2(paths)}\n`;
+  // A helper can affect any tagged journey. Only spec edits can be added
+  // individually to a focused run. Compute this inventory once for all shards.
+  const browserInputs = paths.filter((path) => path.startsWith('test/e2e/'));
+  const shared = browserInputs.some((path) => !path.endsWith('.spec.ts'));
+  const changed =
+    plan.e2e === 'full'
+      ? []
+      : browserInputs.filter((path) => path.endsWith('.spec.ts'));
+  const output = `base=${base ?? ''}\nunit=${plan.unit}\ne2e=${plan.e2e}\nseal2=${selectSeal2(paths)}\nshared=${shared}\nbrowser_paths=${JSON.stringify(changed)}\n`;
   process.stdout.write(output);
   if (process.env.GITHUB_OUTPUT)
     appendFileSync(process.env.GITHUB_OUTPUT, output);

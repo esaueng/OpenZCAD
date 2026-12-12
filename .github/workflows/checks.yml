@@ -10,14 +10,14 @@ permissions:
 jobs:
   plan:
     # Start lint, typecheck, unit and validation concurrently. Browser jobs
-    # share this selection so every shard agrees on the suite and base.
+    # share this selection so every shard sees the same changed specs.
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
-      base: ${{ steps.select.outputs.base }}
+      browser_paths: ${{ steps.select.outputs.browser_paths }}
       unit: ${{ steps.select.outputs.unit }}
       e2e: ${{ steps.select.outputs.e2e }}
-      critical: ${{ github.event_name == 'pull_request' && steps.select.outputs.unit == 'smoke' && steps.select.outputs.e2e == 'smoke' }}
+      critical: ${{ github.event_name == 'pull_request' && steps.select.outputs.unit == 'smoke' && steps.select.outputs.e2e == 'smoke' && steps.select.outputs.shared == 'false' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -274,7 +274,7 @@ jobs:
       # JSON report is what `scripts/e2e-shards.mjs --update` rebalances from.
       - env:
           OPENZCAD_E2E_SUITE: ${{ needs.plan.outputs.e2e }}
-          CI_BASE_SHA: ${{ needs.plan.outputs.base }}
+          CI_BROWSER_PATHS: ${{ needs.plan.outputs.browser_paths }}
           OPENZCAD_PR_CRITICAL: ${{ needs.plan.outputs.critical }}
           PLAYWRIGHT_JSON_OUTPUT_FILE: ${{ runner.temp }}/e2e-report-${{ matrix.shard }}.json
         run: |

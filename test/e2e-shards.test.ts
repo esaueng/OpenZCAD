@@ -24,6 +24,7 @@ import {
   shardFilters,
   SPEC_DIR,
   SPEC_PATTERN,
+  smokeGrep,
   SMOKE_TAG,
   SMOKE_WEIGHTS_PATH,
   specFilter,
@@ -117,6 +118,29 @@ describe('balanced e2e shards', () => {
     expect(() =>
       suiteSpecs('smoke', SPEC_DIR, { OPENZCAD_PR_CRITICAL: 'true' })
     ).toThrow('requires a base');
+  });
+
+  it('uses the plan inventory for both shard assignment and case filtering without fetching Git history', () => {
+    const env = {
+      CI_BASE_SHA: 'unavailable',
+      OPENZCAD_PR_CRITICAL: 'true',
+      CI_BROWSER_PATHS: JSON.stringify(['test/e2e/encrypted-room.spec.ts'])
+    };
+    const files = suiteSpecs('smoke', SPEC_DIR, env);
+    expect(files).toContain('encrypted-room.spec.ts');
+    expect(smokeGrep(env).test('encrypted-room.spec.ts untagged case')).toBe(
+      true
+    );
+    expect(smokeGrep(env).test('unrelated.spec.ts untagged case')).toBe(false);
+    for (const invalid of [
+      '',
+      '{}',
+      '["other.ts"]',
+      '["test/e2e/missing.spec.ts"]'
+    ])
+      expect(() =>
+        suiteSpecs('smoke', SPEC_DIR, { ...env, CI_BROWSER_PATHS: invalid })
+      ).toThrow();
   });
 
   it('runs unmeasured specs exactly once and refuses stale or invalid timing entries', () => {
