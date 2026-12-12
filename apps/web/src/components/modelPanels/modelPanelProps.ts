@@ -10,6 +10,11 @@ export interface PatchSource {
   checking: string;
   moved: string;
   baseVersion: number;
+  /**
+   * #2141: told the exact refusal (the status line's own words) when the
+   * check refuses the patch, so a dialog over the status bar can show it.
+   */
+  refused?(reason: string): void;
 }
 import type { LocalHistoryAppend } from '../../lib/localHistoryAppend';
 import type { BlockedFailure } from '../../lib/featureRepair';

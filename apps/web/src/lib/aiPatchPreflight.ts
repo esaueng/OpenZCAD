@@ -40,6 +40,7 @@ import {
   type SolveSketch
 } from './sketch/parameterResolve';
 import { commitCheckedPatch } from './checkedPatchCommit';
+import { errorMessage } from './errors';
 import type { PatchSource } from '../components/modelPanels/modelPanelProps';
 
 export interface ExactPatchTarget {
@@ -735,42 +736,49 @@ export async function applyModelPatch(
     agentChecked,
     holdExactCheck
   } = input;
-  const applied = await commitCheckedPatch({
-    base: current,
-    live: () => host.liveDocument(),
-    // History text compiled its commands against this exact document:
-    // a copy adopted meanwhile can share its project and version and
-    // still hold other values, which the commands would overwrite.
-    exact: Boolean(source),
-    moved:
-      source?.moved ??
-      'The document changed during exact AI preflight. Review the refreshed proposal before applying it.',
-    check: async (base): Promise<{ commands: AnyCommand[] }> => {
-      if (agentChecked) {
-        if (agentChecked.base !== base)
-          throw new Error(
-            source?.moved ??
-              'The document changed while the change was checked.'
-          );
-        return agentChecked;
-      }
-      const pending = preflightCadPatch(
-        base,
-        proposal,
-        (candidate, analysis) => host.geometry.syncOnce(candidate, analysis),
-        // F06: a value the patch sets stores the sketches it drives.
-        (document, sketchId) => host.geometry.solveSketch(document, sketchId)
-      );
-      if (!holdExactCheck) return pending;
-      const [checked] = await Promise.all([pending, holdExactCheck()]);
-      return checked;
-    },
-    commit: (preflight) =>
-      host.requestTransaction(
-        source?.label ?? 'Apply AI patch',
-        preflight.commands
-      )
-  });
+  let applied: boolean;
+  try {
+    applied = await commitCheckedPatch({
+      base: current,
+      live: () => host.liveDocument(),
+      // History text compiled its commands against this exact document:
+      // a copy adopted meanwhile can share its project and version and
+      // still hold other values, which the commands would overwrite.
+      exact: Boolean(source),
+      moved:
+        source?.moved ??
+        'The document changed during exact AI preflight. Review the refreshed proposal before applying it.',
+      check: async (base): Promise<{ commands: AnyCommand[] }> => {
+        if (agentChecked) {
+          if (agentChecked.base !== base)
+            throw new Error(
+              source?.moved ??
+                'The document changed while the change was checked.'
+            );
+          return agentChecked;
+        }
+        const pending = preflightCadPatch(
+          base,
+          proposal,
+          (candidate, analysis) => host.geometry.syncOnce(candidate, analysis),
+          // F06: a value the patch sets stores the sketches it drives.
+          (document, sketchId) => host.geometry.solveSketch(document, sketchId)
+        );
+        if (!holdExactCheck) return pending;
+        const [checked] = await Promise.all([pending, holdExactCheck()]);
+        return checked;
+      },
+      commit: (preflight) =>
+        host.requestTransaction(
+          source?.label ?? 'Apply AI patch',
+          preflight.commands
+        )
+    });
+  } catch (error) {
+    // #2141: the same words the workspace's status line shows.
+    source?.refused?.(errorMessage(error, 'Patch could not be applied.'));
+    throw error;
+  }
   if (applied) {
     // Topology ids belong to the pre-patch body. A fillet, boolean, or
     // pattern may consume that body and rebuild different edges/faces, so
