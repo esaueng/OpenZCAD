@@ -3172,6 +3172,19 @@ describe('settings page pattern', () => {
     );
   });
 
+  it('turns the top bar warning count off from Appearance, on by default', async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn<ComponentProps<typeof SettingsPage>['onChange']>();
+    renderSettings(null, { initialSection: 'appearance', onChange });
+
+    const toggle = screen.getByRole('checkbox', {
+      name: 'Top bar warning count'
+    });
+    expect(toggle).toBeChecked();
+    await user.click(toggle);
+    expect(onChange.mock.calls[0]?.[0].appearance.topBarWarnings).toBe(false);
+  });
+
   it('offers Show, Faint and Hide for tangent edges, Faint by default', async () => {
     const user = userEvent.setup();
     const onChange = vi.fn<ComponentProps<typeof SettingsPage>['onChange']>();

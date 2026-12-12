@@ -207,6 +207,11 @@ export function normalizeAppSettings(value: unknown): AppSettings {
         appearance.libraryCardSize,
         LIBRARY_CARD_SIZES,
         defaults.appearance.libraryCardSize
+      ),
+      // Absent from settings written before it existed, which reads as shown.
+      topBarWarnings: boolean(
+        appearance.topBarWarnings,
+        defaults.appearance.topBarWarnings
       )
     },
     layout: {

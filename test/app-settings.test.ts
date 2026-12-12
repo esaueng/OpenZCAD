@@ -131,6 +131,38 @@ describe('application settings', () => {
     ).toBe('small');
   });
 
+  it('keeps the top bar warning count on both layers, shown by default', () => {
+    expect(DEFAULT_APP_SETTINGS.appearance.topBarWarnings).toBe(true);
+    expect(
+      normalizeAppSettings({ appearance: { topBarWarnings: false } }).appearance
+        .topBarWarnings
+    ).toBe(false);
+    expect(
+      normalizeAppSettings({ appearance: { topBarWarnings: 'no' } }).appearance
+        .topBarWarnings
+    ).toBe(true);
+
+    const settings = deepClone(DEFAULT_APP_SETTINGS);
+    settings.appearance.topBarWarnings = false;
+    expect(
+      parseUpdateAppSettingsRequest(
+        { expectedRevision: 0, settings },
+        'development'
+      ).settings.appearance.topBarWarnings
+    ).toBe(false);
+    // A client from before the setting still saves; it reads as shown.
+    const older = deepClone(DEFAULT_APP_SETTINGS) as unknown as {
+      appearance: Record<string, unknown>;
+    };
+    delete older.appearance.topBarWarnings;
+    expect(
+      parseUpdateAppSettingsRequest(
+        { expectedRevision: 0, settings: older },
+        'development'
+      ).settings.appearance.topBarWarnings
+    ).toBe(true);
+  });
+
   // Review round 1, findings 1 and 2: the built-in assistant's opt-in is
   // the account's own server record. A device's settings (cached by a
   // preview build, or by the previous account) never carry it, so no

@@ -154,7 +154,8 @@ describe('boot state', () => {
         theme: 'light',
         density: 'comfortable',
         reducedMotion: true,
-        libraryCardSize: 'small'
+        libraryCardSize: 'small',
+        topBarWarnings: true
       }
     });
     const record: LocalAppSettingsRecord = {
@@ -187,7 +188,8 @@ describe('device persistence and chrome', () => {
         theme: 'light',
         density: 'comfortable',
         reducedMotion: true,
-        libraryCardSize: 'small'
+        libraryCardSize: 'small',
+        topBarWarnings: true
       }
     });
     loadRecord.mockReturnValue({ settings: stored, syncedRevision: 7 });
@@ -249,7 +251,8 @@ describe('theme switch', () => {
             theme: 'dark',
             density: 'compact',
             reducedMotion: false,
-            libraryCardSize: 'small'
+            libraryCardSize: 'small',
+            topBarWarnings: true
           }
         }),
         syncedRevision: 7
@@ -269,7 +272,8 @@ describe('theme switch', () => {
               theme: 'light',
               density: 'compact',
               reducedMotion: false,
-              libraryCardSize: 'small'
+              libraryCardSize: 'small',
+              topBarWarnings: true
             }
           })
         )
@@ -376,7 +380,8 @@ describe('theme switch', () => {
               theme: 'light',
               density: 'compact',
               reducedMotion: false,
-              libraryCardSize: 'small'
+              libraryCardSize: 'small',
+              topBarWarnings: true
             }
           })
         )
@@ -404,7 +409,8 @@ describe('theme switch', () => {
             theme: 'dark',
             density: 'compact',
             reducedMotion: false,
-            libraryCardSize: 'small'
+            libraryCardSize: 'small',
+            topBarWarnings: true
           }
         }),
         syncedRevision: 7

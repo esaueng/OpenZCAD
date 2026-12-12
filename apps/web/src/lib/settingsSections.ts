@@ -172,14 +172,15 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
   {
     id: 'appearance',
     label: 'Appearance',
-    detail: 'Theme, density, layout, card size, and motion',
+    detail: 'Theme, density, layout, card size, motion, and warnings',
     group: 'Workspace',
     settings: [
       'Theme',
       'Interface density',
       'Layout',
       'Library card size',
-      'Reduce motion'
+      'Reduce motion',
+      'Top bar warning count'
     ],
     searchTerms: [
       'dark mode',
@@ -190,7 +191,9 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
       'preview size',
       'phone',
       'mobile',
-      'compact layout'
+      'compact layout',
+      'diagnostics',
+      'warnings'
     ]
   },
   {
