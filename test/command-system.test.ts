@@ -541,6 +541,8 @@ describe('command-system', () => {
       openingFaceHashes: [7, 84],
       openingFaceReferences: [faceReference]
     });
+    // v174 holds such a set: a v173 editor would drop the named face.
+    expect(manager.document.schemaVersion).toBeGreaterThanOrEqual(174);
     const commandCount = manager.document.commandLog.length;
     // A reference whose hash the set does not hold, or two at one hash.
     for (const openingFaceReferences of [

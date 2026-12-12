@@ -681,7 +681,15 @@ export type SketchCompositeId = Brand<string, 'SketchCompositeId'>;
 // would take them as stored and sweep another solid, so it must refuse the
 // document. Additive: absent takes the curves as stored, and every earlier
 // sweep replays bit-identically. Builds on v172.
-export const PROJECT_DOCUMENT_SCHEMA_VERSION = 173 as const;
+// v174 lets a Shell or Draft face set save a reference for each named face
+// and none for an unnamed one (#3245), and an edit that re-picks a face
+// without one clears the saved reference (#3264). Replay binds each hash by
+// the reference saved at it, as before, so a v173 client builds such a set
+// the same; but its editor pairs references with faces only when there is
+// one per face, so it would reopen the set without a renamed named face and
+// commit the edit without it. It must refuse the document. Additive:
+// earlier documents open unchanged. Builds on v173.
+export const PROJECT_DOCUMENT_SCHEMA_VERSION = 174 as const;
 /** M04 (v133): a section vertex a loft connection starts from. */
 export type LoftConnectionVertex =
   | {
