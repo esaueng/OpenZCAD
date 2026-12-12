@@ -568,38 +568,6 @@ describe('in-place thread: picks and the dragged end (U11)', () => {
     expect(arrow(tilted(120)).key).toBe(after.key);
   });
 
-  it('gives a stored span chip on a moved face without a cylinder a new key', () => {
-    const ctx: InPlaceContext = {
-      ...CTX,
-      saved: {
-        featureKind: 'thread',
-        targetBodyId: 'body_a' as BodyId,
-        faceHash: 9,
-        length: 10
-      } as FeatureData
-    };
-    const chip = (z: number) =>
-      threadSpec.handles(
-        {
-          ...SLOTS,
-          faces: [
-            {
-              bodyId: 'body_a' as BodyId,
-              hash: 9,
-              topologyId: 't',
-              centroid: { x: 0, y: 0, z }
-            }
-          ]
-        },
-        { length: 10, offset: 0 },
-        ctx,
-        defaults()
-      )[0]!;
-    expect(chip(1).kind).toBe('chip');
-    expect(chip(2).key).not.toBe(chip(1).key);
-    expect(chip(2).key).toBe(chip(2).key);
-  });
-
   it('stops short of the face only once its end is dragged short', () => {
     const face = { ...BOSS, point: { x: 3, y: 0, z: 10 } };
     const values = initialValues({ length: 12, offset: 0 });

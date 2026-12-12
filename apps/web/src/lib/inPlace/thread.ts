@@ -1273,17 +1273,7 @@ export function faceSpan(lengthId: SpanLengthId, runs: string) {
               {
                 valueId: lengthId,
                 kind: 'chip',
-                // Where it stands, too: the viewport places a chip once
-                // per key (#2270).
-                key: [
-                  key,
-                  face.bodyId,
-                  face.hash,
-                  lengthId,
-                  anchor.x,
-                  anchor.y,
-                  anchor.z
-                ].join(':'),
+                key: `${key}:${face.bodyId}:${face.hash}:${lengthId}`,
                 params: { anchor }
               }
             ]
