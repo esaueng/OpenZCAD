@@ -620,6 +620,20 @@ describe('M01 holes on sketch points: exact build', () => {
     expect(text).not.toContain(ids[1]!);
   }, 120_000);
 
+  it('refuses a point whose name another point shares by where it stands', async () => {
+    const { document, ids } = await drill([
+      [20, 20],
+      [150, 20]
+    ]);
+    const named = ids.reduce(
+      (current, id) => renameNode(current, { nodeId: id, name: 'Mount' }),
+      document
+    );
+    const text = warningText(await adapter.syncDocument(named));
+    expect(text).toContain('At Mount at (150, 20) mm in Points: ');
+    expect(text).not.toContain(ids[1]!);
+  }, 120_000);
+
   it('refuses a sketch that is not parallel to the face', async () => {
     const base = plate();
     const derived = await adapter.syncDocument(base);

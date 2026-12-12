@@ -337,6 +337,13 @@ function shownCopy(copy: FeaturePatternCopy): string {
   return copy.display ? `at ${copy.display}` : copy.label;
 }
 
+/** A hole's bore as the pattern repeats it, with how a refusal names it. */
+type PatternBore = {
+  spec: HoleToolSpec;
+  pointId: string | null;
+  station?: string;
+};
+
 interface RepeatedHole {
   label: string;
   /** #2124: the copy as {@link shownCopy} names it. */
@@ -345,6 +352,8 @@ interface RepeatedHole {
   source: FeatureNode['featureId'];
   /** M01: the sketch point of the hole's bore it copies, or null. */
   pointId: string | null;
+  /** #2124: the copy, and the point its bore copies, as a refusal names them. */
+  station: string;
   spec: HoleToolSpec;
   /** M01: threaded, so no plain bore is left to prove or name. */
   tapped: boolean;
@@ -381,13 +390,13 @@ function sourceTools(
   targetBounds: ArrayLike<number>,
   copies: readonly FeaturePatternCopy[],
   holeSpec: (data: FeatureDataOf<'hole'>) => {
-    bores: readonly { spec: HoleToolSpec; pointId: string | null }[];
+    bores: readonly PatternBore[];
   },
   warn: (message: string) => void
 ): {
   seed: number[];
   operation: 'add' | 'cut';
-  bores: { spec: HoleToolSpec; pointId: string | null }[];
+  bores: PatternBore[];
   /** A boss, cut, wrap or rib, whose copies' faces are named after its. */
   shaped: boolean;
 } {
@@ -395,14 +404,14 @@ function sourceTools(
   const sourceData = source.data;
   let seed: number[];
   let operation: 'add' | 'cut';
-  let bores: { spec: HoleToolSpec; pointId: string | null }[] = [];
+  let bores: PatternBore[] = [];
   let shaped = false;
   if (sourceData.featureKind === 'hole') {
     // A through hole drills clear of the body from its own entry point; a
     // copy needs the same from where it lands, so the one tool all copies
     // share reaches the furthest of those. A hole on sketch points (M01)
     // brings one tool per bore, all repeated together.
-    bores = holeSpec(sourceData).bores.map(({ spec, pointId }) => {
+    bores = holeSpec(sourceData).bores.map(({ spec, ...point }) => {
       let depth = spec.depth;
       if (sourceData.depthMode === 'through') {
         for (const copy of copies) {
@@ -423,7 +432,7 @@ function sourceTools(
           }
         }
       }
-      return { spec: { ...spec, depth }, pointId };
+      return { ...point, spec: { ...spec, depth } };
     });
     seed = bores.flatMap(({ spec }) => holeToolSolids(kernel, spec));
     operation = 'cut';
@@ -526,7 +535,7 @@ export function featurePatternAnchor(
   data: FeatureDataOf<'pattern'>,
   target: ExactShape,
   holeSpec: (data: FeatureDataOf<'hole'>) => {
-    bores: readonly { spec: HoleToolSpec; pointId: string | null }[];
+    bores: readonly PatternBore[];
   }
 ): Vec3 {
   const { kernel, result } = ctx;
@@ -584,7 +593,7 @@ export function buildFeaturePattern(
   copies: readonly FeaturePatternCopy[],
   repeat: RepeatTools,
   holeSpec: (data: FeatureDataOf<'hole'>) => {
-    bores: readonly { spec: HoleToolSpec; pointId: string | null }[];
+    bores: readonly PatternBore[];
   },
   /**
    * M01 (schema v66): threads `bores` of a tapped hole into `solid`, as the
@@ -593,7 +602,7 @@ export function buildFeaturePattern(
   tapHole?: (
     data: FeatureDataOf<'hole'>,
     solid: number,
-    bores: readonly { spec: HoleToolSpec; pointId: string | null }[]
+    bores: readonly PatternBore[]
   ) => number,
   /**
    * M02: rounds or bevels `edges` of `solid` as a repeated fillet or
@@ -756,12 +765,13 @@ export function buildFeaturePattern(
           }
           prefix?.capture(index + 1, solid);
         }
-        for (const { spec, pointId } of bores) {
+        for (const { spec, pointId, station } of bores) {
           holes.push({
             label: copy.label,
             shown: shownCopy(copy),
             source: source.featureId,
             pointId,
+            station: `${mirror ? 'the reflection' : `copy ${shownCopy(copy)}`} of ${source.name}${station ? ` (${station})` : ''}`,
             spec: {
               ...spec,
               surfacePoint: applyPoint(copy.matrix, spec.surfacePoint),

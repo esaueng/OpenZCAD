@@ -99,9 +99,12 @@ export function drillFeatureBores(
       solid = drillHole(kernel, solid, spec);
     } catch (error) {
       if (pointId === null || !(error instanceof Error)) throw error;
-      throw new Error(`At ${station ?? pointId}: ${error.message}`, {
-        cause: error
-      });
+      throw new Error(
+        `At ${station ?? `sketch point ${pointId}`}: ${error.message}`,
+        {
+          cause: error
+        }
+      );
     }
     if (
       stock &&

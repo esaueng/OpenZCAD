@@ -2742,10 +2742,13 @@ function tapHoleBores(
         }
       }
     } catch (error) {
-      if (pointId === null || !(error instanceof Error)) throw error;
-      throw new Error(`At ${station ?? pointId}: ${error.message}`, {
-        cause: error
-      });
+      if (!(station ?? pointId) || !(error instanceof Error)) throw error;
+      throw new Error(
+        `At ${station ?? `sketch point ${pointId}`}: ${error.message}`,
+        {
+          cause: error
+        }
+      );
     }
   }
   return tappedSolid;
@@ -2821,15 +2824,19 @@ function holePointEntries(
     };
     const height = dot(subtract(world, planePoint), normal);
     // #2124: a refusal names the point as people see it, never by its id.
-    const name = node.name ?? '';
+    // A name another object of the sketch shares adds where it stands.
+    const name = node.name !== 'point profile' ? node.name : '';
     const shown = (value: number) => String(Number(value.toFixed(3)));
+    const where = `(${shown(x)}, ${shown(y)}) ${ctx.document.units === 'inch' ? 'in' : ctx.document.units}`;
+    const shared =
+      !!name &&
+      sketch.objectIds.some(
+        (id) =>
+          id !== pointId && ownEntry(ctx.document.nodes, id)?.name === name
+      );
     return {
       pointId,
-      station: `${
-        name && name !== 'point profile'
-          ? name
-          : `point (${shown(x)}, ${shown(y)}) ${ctx.document.units === 'inch' ? 'in' : ctx.document.units}`
-      } in ${sketch.name}`,
+      station: `${!name ? `point ${where}` : shared ? `${name} at ${where}` : name} in ${sketch.name}`,
       at: {
         x: world.x - normal.x * height,
         y: world.y - normal.y * height,
