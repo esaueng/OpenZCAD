@@ -3131,6 +3131,12 @@ export interface SheetMetalFlatPattern {
    * part's, so a file never carries the pre-scale blank.
    */
   scaledBy: SheetScale[];
+  /**
+   * The sheet's manufacturing advisories (#2121): the same shop rules of
+   * thumb, in the same words, that the build raises on the feature as
+   * `advisory` warnings. Never refusals: the pattern is still valid.
+   */
+  advisories: string[];
 }
 
 function requireSheetMetal(
@@ -3271,7 +3277,8 @@ export function sheetMetalFlatPattern(
       featureId: entry.featureId,
       name: entry.name
     })),
-    scaledBy
+    scaledBy,
+    advisories: plan.advisories
   };
 }
 

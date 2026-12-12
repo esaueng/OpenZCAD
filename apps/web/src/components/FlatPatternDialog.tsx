@@ -244,6 +244,13 @@ export function FlatPatternDialog({
             {warning}
           </p>
         )}
+        {/* #2121: the build's shop advisories for this sheet and revision,
+            in its own words. Advisory only: the exports stay enabled. */}
+        {pattern?.advisories.map((advisory, index) => (
+          <p key={index} className="flat-pattern-warning" role="note">
+            {advisory}
+          </p>
+        ))}
         {(!current || load.status === 'loading') && (
           <p className="export-dialog-progress" role="status">
             Unfolding…
