@@ -922,6 +922,118 @@ describe('gear features on the exact kernel', { timeout: 60_000 }, () => {
     });
   });
 
+  /** The kernel code and the product sentence a gear refuses with, or null. */
+  async function refusalOf(
+    overrides: Partial<GearInput>
+  ): Promise<{ code: string | undefined; advice: string | undefined } | null> {
+    const derived = await adapter.syncDocument(newGear(overrides).document);
+    const refusal = (derived.featureWarnings ?? []).find(
+      (warning) => warning.kind === 'build-failed'
+    );
+    return refusal
+      ? {
+          code: refusal.kernelRefusal?.code,
+          advice: refusal.message.split('\n')[0]
+        }
+      : null;
+  }
+
+  // #2177: a worm has Starts and Diameter factor, not Teeth or Profile
+  // shift, and five starts at q = 4.01 crosses the 45° lead limit.
+  it('advises a pointed worm thread in the worm’s own controls', async () => {
+    const worm: Partial<GearInput> = {
+      gearType: 'worm',
+      teeth: 4,
+      diameterFactor: 4.01,
+      faceWidth: 26,
+      boreDiameter: 2,
+      pressureAngleDeg: 20,
+      backlash: 0.1
+    };
+    expect(await refusalOf(worm)).toEqual({
+      code: 'gear:pointed-tip',
+      advice:
+        'Feature "Gear 1": Worm: The thread comes to a point before its tip. Use less backlash, a smaller pressure angle, fewer starts or a larger diameter factor.'
+    });
+    // Each remedy it names builds this worm on its own.
+    for (const remedy of [
+      { backlash: 0 },
+      { pressureAngleDeg: 15 },
+      { teeth: 3 },
+      { diameterFactor: 4.2 }
+    ]) {
+      expect(await refusalOf({ ...worm, ...remedy })).toBeNull();
+    }
+    // More starts, which "more teeth" read as, trips the lead limit instead.
+    expect((await refusalOf({ ...worm, teeth: 5 }))?.code).toBe(
+      'gear:invalid-parameter'
+    );
+  });
+
+  // #2184: a rack's editor has no root fillet or dedendum, and backlash
+  // opens the root land rather than closing it.
+  it.each([
+    [0, 'gear:root-land-closed'],
+    [0.1, 'gear:root-land-closed'],
+    [0.4, null]
+  ] as const)(
+    'advises more backlash on a rack whose root land closes (backlash %s)',
+    async (backlash, code) => {
+      const refusal = await refusalOf({
+        gearType: 'rack',
+        teeth: 12,
+        faceWidth: 8,
+        pressureAngleDeg: 25,
+        backlash
+      });
+      expect(refusal).toEqual(
+        code === null
+          ? null
+          : {
+              code,
+              advice:
+                'Feature "Gear 1": Gear: Neighbouring teeth meet at the root line. Use more backlash or a smaller pressure angle.'
+            }
+      );
+    }
+  );
+
+  it('advises a smaller pressure angle on a rack whose root land closes', async () => {
+    const rack: Partial<GearInput> = {
+      gearType: 'rack',
+      teeth: 12,
+      faceWidth: 8,
+      backlash: 0
+    };
+    expect((await refusalOf({ ...rack, pressureAngleDeg: 25 }))?.code).toBe(
+      'gear:root-land-closed'
+    );
+    expect(await refusalOf({ ...rack, pressureAngleDeg: 22 })).toBeNull();
+  });
+
+  // #2184: the same holds for a spur gear's root land.
+  it('advises more backlash, not less, on a spur gear whose root land closes', async () => {
+    const spur: Partial<GearInput> = {
+      teeth: 12,
+      pressureAngleDeg: 25,
+      rootFillet: 0.6
+    };
+    expect(await refusalOf({ ...spur, backlash: 0.2 })).toEqual({
+      code: 'gear:root-land-closed',
+      advice:
+        'Feature "Gear 1": Gear: Neighbouring teeth meet at the root. Reduce the root fillet or the dedendum, or use more backlash.'
+    });
+    expect(await refusalOf({ ...spur, backlash: 0.4 })).toBeNull();
+  });
+
+  it('keeps the spur wording for a pointed spur gear', async () => {
+    expect(await refusalOf({ teeth: 8, profileShift: 1.2 })).toEqual({
+      code: 'gear:pointed-tip',
+      advice:
+        'Feature "Gear 1": Gear: The teeth come to a point before the tip circle. Use more teeth, a smaller profile shift or less backlash.'
+    });
+  });
+
   it('cuts teeth along a cylinder, keeping its diameter', async () => {
     const base = addPrimitiveFeature(
       createProjectDocument('Shaft', toUserId('user_gear')),
@@ -1331,9 +1443,9 @@ describe('gear features on the exact kernel', { timeout: 60_000 }, () => {
     // union (the flange splits the shaft's wall, so its name is ambiguous
     // there too); every face the teeth make or leave is named.
     expect(faces.length - names.length).toBe(1);
-    expect(
-      body.topology!.faces.filter((face) => !face.reference)
-    ).toHaveLength(2);
+    expect(body.topology!.faces.filter((face) => !face.reference)).toHaveLength(
+      2
+    );
     const named = (name: string) =>
       faces.filter((face) => face.reference?.lineageName === name);
     // The collars are 0..3 and 9..14, the rest of the picked face.
@@ -1343,7 +1455,10 @@ describe('gear features on the exact kernel', { timeout: 60_000 }, () => {
     ] as const) {
       const [collar, ...others] = named(name);
       expect(others).toEqual([]);
-      const ends = [collar!.geometry!.axisStart!.z, collar!.geometry!.axisEnd!.z];
+      const ends = [
+        collar!.geometry!.axisStart!.z,
+        collar!.geometry!.axisEnd!.z
+      ];
       expect(Math.min(...ends)).toBeCloseTo(from, 6);
       expect(Math.max(...ends)).toBeCloseTo(to, 6);
     }
