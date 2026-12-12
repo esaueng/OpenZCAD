@@ -1203,6 +1203,33 @@ describe('SketchEntityEditor I01 curves', () => {
 });
 
 describe('a closed fit spline in the entity card (#2208)', () => {
+  it('leaves other kinds checked at their shown values', async () => {
+    // Stored angles 0.0594 → 1.0594 subtract to 0.9999999999999999; shown,
+    // they are a one-degree sweep, and a radius-only edit applies.
+    const user = userEvent.setup();
+    const onApply = vi.fn();
+    render(
+      <SketchEntityEditor
+        data={{
+          objectKind: 'arc',
+          radius: 10,
+          centerX: 0,
+          centerY: 0,
+          startAngleDeg: 0.0594,
+          endAngleDeg: 1.0594
+        }}
+        scope={{}}
+        onApply={onApply}
+        onDelete={vi.fn()}
+        onClose={vi.fn()}
+      />
+    );
+    const radius = screen.getByLabelText('Radius');
+    await user.clear(radius);
+    await user.type(radius, '12');
+    expect(screen.getByRole('button', { name: /apply/i })).toBeEnabled();
+  });
+
   const closedFit = (
     first: { x: string | number; y: string | number } = { x: 0, y: 0 }
   ): Extract<SketchObjectData, { objectKind: 'spline' }> => ({

@@ -471,13 +471,17 @@ function geometryError(
   try {
     resolved = Object.fromEntries(
       fieldsFor(data).map(({ key, dimension = 'length' }) => {
-        // An untouched field is checked at the exact value Apply keeps for
-        // it (see `nextData`), not at its rounded display: 0.0004 shows as
-        // 0 but is not the same point as 0 (#2208).
+        // An untouched spline point is checked at the exact value Apply
+        // keeps for it (see `nextData`), not at its rounded display: 0.0004
+        // shows as 0 but is not the same point as 0 (#2208). Only spline
+        // points: the other kinds' checks (arc sweep, line length) are
+        // tuned to the values as shown.
         const stored = raw[key];
         return [
           key,
-          typeof stored === 'number' && values[key] === shown[key]
+          kind === 'spline' &&
+          typeof stored === 'number' &&
+          values[key] === shown[key]
             ? stored
             : evaluateFieldExpression(values[key] ?? '', scope, {
                 documentUnits: units,
