@@ -176,7 +176,7 @@
   margin: var(--sp-3) 0 var(--sp-1);
   padding-inline: var(--sp-2);
   color: var(--color-text-subtle);
-  font-family: var(--font-mono);
+  font-family: var(--font-ui);
   font-size: var(--fs-mini);
   letter-spacing: var(--ls-eyebrow);
   text-transform: var(--tt-eyebrow);
@@ -309,9 +309,10 @@
 
 .settings-card {
   overflow: hidden;
+  box-shadow: var(--surface-rim);
   background: var(--color-surface);
   border: var(--border-thin);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-lg);
 }
 
 .settings-group.danger .settings-card {

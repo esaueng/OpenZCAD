@@ -191,10 +191,14 @@ export function ParameterRow({
     parameter.name,
     parameter.description
   );
+  // Expressions are case-sensitive. If a label only capitalises an
+  // identifier, keep the exact spelling as the single visible name.
+  const useIdentifier =
+    displayName.toLowerCase() === parameter.name.toLowerCase();
   const readableLabel = (
     <span className="param-readable-name">
-      <span>{displayName}</span>
-      <code>{parameter.name}</code>
+      <span>{useIdentifier ? parameter.name : displayName}</span>
+      {!useIdentifier && <code>{parameter.name}</code>}
     </span>
   );
   const [expression, setExpression] = useState(parameter.expression);

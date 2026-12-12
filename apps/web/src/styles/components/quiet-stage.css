@@ -145,7 +145,7 @@
   background: var(--color-surface);
   border: var(--border-thin);
   border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-1);
+  box-shadow: var(--surface-rim), var(--shadow-1);
   pointer-events: auto;
 }
 
@@ -464,7 +464,7 @@
   background: var(--color-surface);
   border: var(--border-thin);
   border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-1);
+  box-shadow: var(--surface-rim), var(--shadow-1);
 }
 
 /* Over the head of both rails, which start lower instead. Only where one
@@ -703,7 +703,7 @@
   background: var(--color-surface);
   border: var(--border-thin);
   border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-2);
+  box-shadow: var(--surface-rim), var(--shadow-2);
   font-size: var(--command-bar-fs);
   cursor: text;
   transition:
@@ -1081,7 +1081,7 @@
   border: var(--border-thin);
   border-bottom: 0;
   border-radius: var(--radius-lg) var(--radius-lg) 0 0;
-  box-shadow: var(--shadow-3);
+  box-shadow: var(--surface-rim), var(--shadow-3);
   /* The shadow stops at the float's foot: it fell on the field below, a
      child's shadow painting over its parent, and in light the open bar
      read as disabled. Above and to the sides it lifts the list as before. */
@@ -1790,7 +1790,7 @@
   background: var(--color-surface);
   border: var(--border-thin);
   border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-2);
+  box-shadow: var(--surface-rim), var(--shadow-2);
   transform: translateY(-50%);
 }
 
@@ -2560,7 +2560,7 @@ button.command-rail.is-dragging {
   background: var(--color-surface);
   border: 1px solid var(--color-accent-border);
   border-radius: var(--radius-md);
-  box-shadow: var(--shadow-2);
+  box-shadow: var(--surface-rim), var(--shadow-2);
 }
 
 .command-drag-image svg {
@@ -2624,7 +2624,7 @@ button.command-rail.is-suggested {
   background: var(--color-surface);
   border: var(--border-thin);
   border-radius: 0 var(--radius-lg) var(--radius-lg) 0;
-  box-shadow: var(--shadow-1);
+  box-shadow: var(--surface-rim), var(--shadow-1);
   animation: oz-fade var(--dur-fast) var(--ease-out);
 }
 
@@ -2762,9 +2762,9 @@ button.command-rail.is-suggested {
   gap: 6px;
   padding: 3px 4px 0 9px;
   color: var(--color-text-subtle);
-  font-family: var(--font-mono);
-  font-size: var(--fs-mini);
-  font-weight: var(--fw-regular);
+  font-family: var(--font-ui);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
   letter-spacing: var(--ls-eyebrow);
   text-transform: var(--tt-eyebrow);
 }
@@ -2913,9 +2913,9 @@ button.command-rail.is-suggested {
 .command-flyout-heading {
   padding: 6px 7px 2px;
   color: var(--color-text-subtle);
-  font-family: var(--font-mono);
-  font-size: var(--fs-mini);
-  font-weight: var(--fw-regular);
+  font-family: var(--font-ui);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
   letter-spacing: var(--ls-eyebrow);
   text-transform: var(--tt-eyebrow);
 }
@@ -3184,7 +3184,7 @@ button.command-rail.is-suggested {
   background: var(--color-surface);
   border: var(--border-thin);
   border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-2);
+  box-shadow: var(--surface-rim), var(--shadow-2);
 }
 
 /* While its chunk loads the rail holds its place with a spinner. */
@@ -3289,7 +3289,7 @@ button.command-rail.is-suggested {
   background: var(--color-surface);
   border: var(--border-thin);
   border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-2);
+  box-shadow: var(--surface-rim), var(--shadow-2);
   animation: oz-fade var(--dur-fast) var(--ease-out);
 }
 
@@ -3361,7 +3361,7 @@ button.command-rail.is-suggested {
     background: var(--color-surface);
     border: var(--border-thin);
     border-radius: var(--radius-lg);
-    box-shadow: var(--shadow-2);
+    box-shadow: var(--surface-rim), var(--shadow-2);
   }
 
   .tweak-flyouts > .view-mode-rail,
@@ -3532,7 +3532,7 @@ button.command-rail.is-suggested {
     background: var(--color-surface);
     border: var(--border-thin);
     border-radius: var(--radius-lg);
-    box-shadow: var(--shadow-2);
+    box-shadow: var(--surface-rim), var(--shadow-2);
   }
 
   .instrument-rail > .viewer-rail > .rail-group-break,
@@ -3788,7 +3788,7 @@ button.command-rail.is-suggested {
   border-radius: var(--radius-md);
   background: var(--color-surface);
   border: var(--border-thin);
-  box-shadow: var(--shadow-1);
+  box-shadow: var(--surface-rim), var(--shadow-1);
 }
 
 .panel-float-grip:hover .panel-float-grip-bar {
@@ -3851,7 +3851,7 @@ button.command-rail.is-suggested {
   border: 1px solid var(--color-accent-border);
   border-radius: var(--radius-md);
   background: var(--color-surface);
-  box-shadow: var(--shadow-3);
+  box-shadow: var(--surface-rim), var(--shadow-3);
   color: var(--color-text);
   font-family: var(--font-mono);
   font-size: var(--fs-mini);
@@ -4151,7 +4151,7 @@ button.command-rail.is-suggested {
   background: var(--color-surface);
   border: var(--border-thin);
   border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-2);
+  box-shadow: var(--surface-rim), var(--shadow-2);
 }
 
 /* Over the model, like a menu: it reads as lifted off the stage. */
@@ -4241,8 +4241,8 @@ button.model-panel-grip[aria-expanded='true'] {
   overflow: hidden;
   white-space: nowrap;
   color: var(--color-text);
-  font-family: var(--font-mono);
-  font-size: var(--fs-mini);
+  font-family: var(--font-ui);
+  font-size: var(--fs-sm);
   font-weight: var(--fw-medium);
   letter-spacing: var(--ls-eyebrow);
   text-transform: var(--tt-eyebrow);
@@ -4400,7 +4400,7 @@ button.model-panel-grip[aria-expanded='true'] {
 
 .view-options-group-label {
   padding: 4px 8px 2px;
-  font-family: var(--font-mono);
+  font-family: var(--font-ui);
   font-size: var(--fs-mini);
   letter-spacing: var(--ls-eyebrow);
   text-transform: var(--tt-eyebrow);
@@ -4437,7 +4437,7 @@ button.model-panel-grip[aria-expanded='true'] {
   background: var(--color-surface);
   border: 1px solid var(--color-accent-border);
   border-radius: var(--radius-md);
-  box-shadow: var(--shadow-2);
+  box-shadow: var(--surface-rim), var(--shadow-2);
 }
 
 .panels-hidden-pill > button {
@@ -4843,7 +4843,7 @@ button.model-panel-grip[aria-expanded='true'] {
   background: var(--color-surface);
   border: var(--border-thin);
   border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-2);
+  box-shadow: var(--surface-rim), var(--shadow-2);
   animation: oz-fade var(--dur-fast) var(--ease-out);
 }
 
@@ -4915,7 +4915,7 @@ button.model-panel-grip[aria-expanded='true'] {
   background: var(--color-surface);
   border: var(--border-thin);
   border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-2);
+  box-shadow: var(--surface-rim), var(--shadow-2);
   backdrop-filter: none;
   animation: oz-fade var(--dur-fast) var(--ease-out);
 }
@@ -5010,7 +5010,7 @@ button.model-panel-grip[aria-expanded='true'] {
   background: var(--color-surface);
   border: var(--border-thin);
   border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-2);
+  box-shadow: var(--surface-rim), var(--shadow-2);
 }
 
 .sketch-relation-slot {
@@ -5041,7 +5041,7 @@ button.model-panel-grip[aria-expanded='true'] {
   background: var(--color-surface);
   border: var(--border-thin);
   border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-2);
+  box-shadow: var(--surface-rim), var(--shadow-2);
 }
 
 .sketch-point-relation {
@@ -5246,7 +5246,7 @@ button.model-panel-grip[aria-expanded='true'] {
   background: var(--color-surface);
   border: var(--border-thin);
   border-radius: var(--radius-md);
-  box-shadow: var(--shadow-1);
+  box-shadow: var(--surface-rim), var(--shadow-1);
   font-size: var(--fs-sm);
   font-weight: var(--fw-medium);
   white-space: nowrap;
@@ -5332,7 +5332,7 @@ button.model-panel-grip[aria-expanded='true'] {
   background: var(--color-surface);
   border: var(--border-thin);
   border-radius: var(--radius-md);
-  box-shadow: var(--shadow-1);
+  box-shadow: var(--surface-rim), var(--shadow-1);
   font-size: var(--fs-xs);
 }
 
@@ -5723,9 +5723,9 @@ button.model-panel-grip[aria-expanded='true'] {
 .in-place-params-heading {
   margin: 0 0 4px;
   color: var(--color-text-subtle);
-  font-family: var(--font-mono);
-  font-size: var(--fs-mini);
-  font-weight: var(--fw-regular);
+  font-family: var(--font-ui);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
   letter-spacing: var(--ls-eyebrow);
   text-transform: var(--tt-eyebrow);
 }

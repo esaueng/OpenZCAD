@@ -101,7 +101,7 @@
   background: var(--color-surface);
   border: var(--border-thin);
   border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-2);
+  box-shadow: var(--surface-rim), var(--shadow-2);
   font-size: var(--fs-sm);
 }
 
@@ -430,6 +430,7 @@
 }
 
 .assembly-list {
+  font-variant-numeric: tabular-nums;
   margin: 0;
   padding: 0;
   list-style: none;

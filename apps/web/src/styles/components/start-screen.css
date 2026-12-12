@@ -420,12 +420,12 @@
   width: clamp(160px, 22vw, 280px);
 }
 
-/* Section labels in the column: the same mono eyebrow the workspace uses. */
+/* Section labels in the column: the same section heading the workspace uses. */
 .start-eyebrow {
   display: block;
   padding: 0 8px 6px;
   color: var(--color-text-subtle);
-  font-family: var(--font-mono);
+  font-family: var(--font-ui);
   font-size: var(--fs-mini);
   letter-spacing: var(--ls-eyebrow);
   text-transform: var(--tt-eyebrow);
@@ -803,9 +803,9 @@
 @media (min-width: 901px) {
   .start-screen:not(.is-fresh) .start-learn-head h2 {
     color: var(--color-text-subtle);
-    font-family: var(--font-mono);
+    font-family: var(--font-ui);
     font-size: var(--fs-mini);
-    font-weight: var(--fw-regular);
+    font-weight: var(--fw-medium);
     letter-spacing: var(--ls-eyebrow);
     text-transform: var(--tt-eyebrow);
   }
@@ -1440,15 +1440,15 @@
   gap: var(--sp-3);
 }
 
-/* Pinned and Projects, over their groups: the column's mono eyebrow. The
+/* Pinned and Projects, over their groups: the column's section heading. The
    body's row gap below it leaves room for a folder's 9px tab; the margin
    above sets the label off from the group before it. */
 .start-group-label {
   margin: 0;
   color: var(--color-text-subtle);
-  font-family: var(--font-mono);
+  font-family: var(--font-ui);
   font-size: var(--fs-mini);
-  font-weight: var(--fw-regular);
+  font-weight: var(--fw-medium);
   letter-spacing: var(--ls-eyebrow);
   text-transform: var(--tt-eyebrow);
 }
@@ -1473,6 +1473,7 @@
 
 .start-tile {
   display: grid;
+  box-shadow: var(--surface-rim);
   background: var(--color-surface);
   border: var(--border-thin);
   border-radius: var(--radius-lg);

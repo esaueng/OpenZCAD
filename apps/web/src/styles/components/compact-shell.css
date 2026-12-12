@@ -579,7 +579,7 @@
   padding: 0 env(safe-area-inset-right) 0 env(safe-area-inset-left);
   background: var(--color-surface);
   border-radius: var(--compact-sheet-radius) var(--compact-sheet-radius) 0 0;
-  box-shadow: var(--shadow-3);
+  box-shadow: var(--surface-rim), var(--shadow-3);
   pointer-events: auto;
   overflow: hidden;
   /* A short spring between heights. */
@@ -2922,7 +2922,7 @@
   background: var(--color-surface);
   border: var(--border-thin);
   border-radius: var(--radius-md);
-  box-shadow: var(--shadow-2);
+  box-shadow: var(--surface-rim), var(--shadow-2);
   font-size: 15px;
   pointer-events: auto;
 }
@@ -2973,7 +2973,7 @@
   border-radius: 999px;
   background: var(--color-surface);
   color: var(--color-text);
-  box-shadow: var(--shadow-2);
+  box-shadow: var(--surface-rim), var(--shadow-2);
   font-size: 15px;
   white-space: nowrap;
   cursor: pointer;
@@ -4036,7 +4036,7 @@
   padding: var(--sp-2);
   border-radius: var(--radius-xl);
   background: var(--color-surface);
-  box-shadow: var(--shadow-3);
+  box-shadow: var(--surface-rim), var(--shadow-3);
   color: var(--color-text);
 }
 

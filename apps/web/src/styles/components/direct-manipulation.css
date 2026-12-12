@@ -1269,9 +1269,9 @@
 .sketch-palette legend {
   padding: 0 5px;
   color: var(--color-text-subtle);
-  font-family: var(--font-mono);
+  font-family: var(--font-ui);
   font-size: var(--fs-mini);
-  font-weight: var(--fw-regular);
+  font-weight: var(--fw-medium);
   letter-spacing: var(--ls-eyebrow);
   text-transform: var(--tt-eyebrow);
 }
@@ -1386,9 +1386,9 @@
 
 .sketch-entity-editor .eyebrow {
   color: var(--color-text-subtle);
-  font-family: var(--font-mono);
+  font-family: var(--font-ui);
   font-size: var(--fs-mini);
-  font-weight: var(--fw-regular);
+  font-weight: var(--fw-medium);
   letter-spacing: var(--ls-eyebrow);
   text-transform: var(--tt-eyebrow);
 }
@@ -1437,9 +1437,9 @@
 
 .sketch-entity-constraints .eyebrow {
   color: var(--color-text-subtle);
-  font-family: var(--font-mono);
+  font-family: var(--font-ui);
   font-size: var(--fs-mini);
-  font-weight: var(--fw-regular);
+  font-weight: var(--fw-medium);
   letter-spacing: var(--ls-eyebrow);
   text-transform: var(--tt-eyebrow);
 }

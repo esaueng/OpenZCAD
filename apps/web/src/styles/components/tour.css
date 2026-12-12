@@ -26,7 +26,7 @@
   background: var(--color-surface);
   border: var(--border-thin);
   border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-2);
+  box-shadow: var(--surface-rim), var(--shadow-2);
   animation: workspace-tour-in var(--dur-base) var(--ease-out);
 }
 

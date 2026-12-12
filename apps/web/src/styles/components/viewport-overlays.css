@@ -166,7 +166,7 @@
   margin: 2px 2px 4px;
   padding: 4px 8px 6px;
   border-bottom: var(--border-thin);
-  font-family: var(--font-mono);
+  font-family: var(--font-ui);
   font-size: var(--fs-mini);
   letter-spacing: var(--ls-eyebrow);
   text-transform: var(--tt-eyebrow);

@@ -16,7 +16,7 @@
   background: var(--color-surface);
   border: var(--border-thin);
   border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-3);
+  box-shadow: var(--surface-rim), var(--shadow-3);
   overflow: hidden;
 }
 
@@ -366,7 +366,7 @@
   background: var(--color-surface);
   border: var(--border-thin);
   border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-3);
+  box-shadow: var(--surface-rim), var(--shadow-3);
 }
 
 /* Scrolling the dialog, not squeezing its rows. */
@@ -497,7 +497,7 @@
   background: var(--color-surface);
   border: 1px solid color-mix(in srgb, var(--color-warning) 55%, transparent);
   border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-3);
+  box-shadow: var(--surface-rim), var(--shadow-3);
 }
 
 .pin-reset-dialog > header {
@@ -524,7 +524,7 @@
   background: var(--color-surface);
   border: 1px solid color-mix(in srgb, var(--color-error) 55%, transparent);
   border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-3);
+  box-shadow: var(--surface-rim), var(--shadow-3);
 }
 
 .cloud-deletion-dialog > header {
@@ -648,7 +648,7 @@
   background: var(--color-surface);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-3);
+  box-shadow: var(--surface-rim), var(--shadow-3);
 }
 
 .save-compare-dialog h2 {
@@ -710,7 +710,7 @@
   background: var(--color-surface);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-3);
+  box-shadow: var(--surface-rim), var(--shadow-3);
 }
 
 .save-revision-dialog h2 {
@@ -775,7 +775,7 @@
   background: var(--color-surface);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-3);
+  box-shadow: var(--surface-rim), var(--shadow-3);
 }
 
 .history-text-dialog > * {
@@ -932,7 +932,7 @@
   background: var(--color-surface);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-3);
+  box-shadow: var(--surface-rim), var(--shadow-3);
 }
 
 .delete-feature-dialog h2,
@@ -1015,7 +1015,7 @@
   background: var(--color-surface);
   border: var(--border-thin);
   border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-3);
+  box-shadow: var(--surface-rim), var(--shadow-3);
 }
 
 /* Scrolling the dialog, not squeezing its rows. */
@@ -1648,7 +1648,7 @@
   background: var(--color-surface);
   border: var(--border-thin);
   border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-3);
+  box-shadow: var(--surface-rim), var(--shadow-3);
 }
 
 .shapr-import-dialog header h2 {
@@ -1899,7 +1899,7 @@
   background: var(--color-surface);
   border: var(--border-thin);
   border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-3);
+  box-shadow: var(--surface-rim), var(--shadow-3);
   overflow: hidden;
 }
 
@@ -1951,7 +1951,7 @@
   background: var(--color-surface);
   border: var(--border-thin);
   border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-3);
+  box-shadow: var(--surface-rim), var(--shadow-3);
   overflow: hidden;
 }
 
@@ -2587,8 +2587,7 @@ label.sharing-link-mode-option.is-checked {
 }
 
 .share-link-copy-caret.primary {
-  border-left: 1px solid
-    color-mix(in srgb, var(--color-on-accent) 25%, transparent);
+  background: color-mix(in srgb, var(--color-accent-hi) 40%, var(--color-accent));
 }
 
 .share-link-copy-main:hover:not(:disabled),
