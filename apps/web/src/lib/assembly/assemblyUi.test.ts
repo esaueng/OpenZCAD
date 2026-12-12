@@ -230,6 +230,12 @@ describe('assembly presentation helpers', () => {
     const track = sliderTrack(gear, 0.1);
     expect(sliderTrackValue(42.9, gear, track)).toBe(42.9);
     expect(sliderTrackValue(-32.3, gear, track)).toBe(-32.3);
+    // Even on a long slide, where a billionth of the travel is two steps.
+    const long = { min: 0, max: 200000 };
+    const longTrack = sliderTrack(long, 0.0001);
+    expect(sliderTrackValue(199999.9999, long, longTrack)).toBe(199999.9999);
+    expect(sliderTrackValue(0.0001, long, longTrack)).toBe(0.0001);
+    expect(sliderTrackValue(200000, long, longTrack)).toBe(200000);
     // Far from zero, a value near an end still shows a step inside it:
     // 100000000.9999 m on a 0.1 mm grid is 13 digits.
     const far = { min: 100000000, max: 100000001 };

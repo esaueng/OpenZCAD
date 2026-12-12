@@ -408,12 +408,15 @@ function onStep(value: number): number {
 export function sliderTrackValue(
   landed: number,
   range: AssemblyDofLimit,
-  track: AssemblyDofLimit
+  track: SliderTrack
 ): number {
-  const near = Math.max(
+  const noise = Math.max(
     (track.max - track.min) * 1e-9,
     Math.max(Math.abs(track.min), Math.abs(track.max)) * 1e-14
   );
+  // Never as far as half a step: the step beside an end is not the end
+  // (199999.9999 m on a 0…200000 m slide).
+  const near = track.step === 'any' ? noise : Math.min(noise, track.step / 2);
   if (landed >= track.max - near) return range.max;
   if (landed <= track.min + near) return range.min;
   return Math.min(range.max, Math.max(range.min, landed));
