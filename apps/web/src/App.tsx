@@ -632,12 +632,8 @@ import {
   committedFaceForPreviewPick,
   previewedMove
 } from './lib/inPlace/faceAlign';
-import {
-  presentedDiagnostics,
-  shownFeatureWarnings
-} from './lib/diagnosticsRows';
-import { sweepFacetingAdvisories } from './lib/sweepFaceting';
-import { loftFacetingAdvisories } from './lib/loftFaceting';
+import { shownFeatureWarnings } from './lib/diagnosticsRows';
+import { workspaceDiagnostics } from './lib/workspaceDiagnostics';
 import { primitiveDimensionLabel } from './lib/primitiveDimensionLabel';
 import { useRememberedSection } from './hooks/useRememberedSection';
 import { newBlendFacePick } from './lib/blendRearm';
@@ -11903,27 +11899,12 @@ export function App() {
       currentFaceGeometryPreview?.geometry.bodyRepresentations ??
       currentGeometrySnapshot?.bodyRepresentations ??
       shown?.derived.bodyRepresentations;
-    const faceting = shown
-      ? [
-          ...sweepFacetingAdvisories(shown, shownBodies),
-          ...loftFacetingAdvisories(shown, shownBodies)
-        ]
-      : [];
     const featureWarnings = currentFaceGeometryPreview
       ? currentFaceGeometryPreview.geometry.featureWarnings
       : currentGeometrySnapshot
         ? currentGeometrySnapshot.featureWarnings
         : shownFeatureWarnings(shown?.derived, featureAttribution);
-    return presentedDiagnostics(
-      [...warnings, ...faceting.map((advisory) => advisory.message)],
-      faceting.length
-        ? [...(featureWarnings ?? []), ...faceting]
-        : featureWarnings,
-      shown ?? null,
-      shown && featureWarnings
-        ? blockedFailures(shown, featureWarnings)
-        : undefined
-    );
+    return workspaceDiagnostics(shown, shownBodies, warnings, featureWarnings);
   }, [
     warnings,
     currentGeometrySnapshot,

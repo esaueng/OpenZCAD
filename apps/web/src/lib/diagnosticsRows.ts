@@ -1,4 +1,10 @@
-import type { FeatureId, FeatureWarning } from '@openzcad/shared';
+import {
+  isFeatureSuppressed,
+  suppressedFeatureMessage,
+  type FeatureId,
+  type FeatureWarning,
+  type ProjectDocument
+} from '@openzcad/shared';
 import {
   blockedByLabel,
   isStalePickWarning,
@@ -73,6 +79,35 @@ export function shownFeatureWarnings<D extends object>(
   return attribution?.derived === derived
     ? attribution.featureWarnings
     : undefined;
+}
+
+/**
+ * The `suppressed` records `document` itself implies for `warnings`, for
+ * derived state the session holds no typed record of (#2248). Reopening a
+ * project whose geometry is still ready reuses it without a rebuild, so the
+ * saved `warnings` arrive with no attribution; each note a feature the
+ * document marks suppressed would record is still a state, not a warning.
+ * Any other warning stays untyped and is listed as before.
+ */
+export function documentSuppressionRecords(
+  document: Pick<ProjectDocument, 'nodes'>,
+  warnings: readonly string[]
+): FeatureWarning[] {
+  const listed = new Set(warnings);
+  return Object.values(document.nodes).flatMap((node) => {
+    if (node.kind !== 'feature' || !isFeatureSuppressed(node)) return [];
+    const message = suppressedFeatureMessage(node);
+    return listed.has(message)
+      ? [
+          {
+            featureId: node.featureId,
+            featureName: node.name,
+            message,
+            kind: 'suppressed' as const
+          }
+        ]
+      : [];
+  });
 }
 
 /**
