@@ -10,8 +10,13 @@ import {
 } from '@openzcad/shared';
 import {
   annotationAnchor,
+  composeSheetAnnotations,
   layoutAnnotation,
-  resolveDrawingAnnotation
+  markBrokenHosts,
+  markHiddenLeaders,
+  resolveDrawingAnnotation,
+  resolveSheetAnnotations,
+  type AnnotationBox
 } from '../apps/web/src/lib/drawing/annotations';
 import { planAutoDimensions } from '../apps/web/src/lib/drawing/autoDimension';
 import { auditDrawingDimensions } from '../apps/web/src/lib/drawing/dimensionAudit';
@@ -659,4 +664,175 @@ describe('#2214: Auto-dimension and a frustum', () => {
       expect(audit).toMatchObject({ missing: [], redundant: [] });
     }
   );
+});
+
+describe('#3167: Auto-dimension keeps clear of attached frames where the sheet draws them', () => {
+  const id = (name: string) => `dann_${name}` as DrawingAnnotationId;
+  const frame = (
+    name: string,
+    amount: number,
+    placementMm: { x: number; y: number }
+  ) =>
+    ({
+      annotationId: id(name),
+      kind: 'feature-control-frame',
+      viewId: frontId,
+      attachedTo: id('host'),
+      characteristic: 'flatness',
+      amount,
+      placementMm
+    }) as DrawingAnnotation;
+  const overlaps = (a: AnnotationBox, b: AnnotationBox) =>
+    a.x < b.x + b.width &&
+    b.x < a.x + a.width &&
+    a.y < b.y + b.height &&
+    b.y < a.y + a.height;
+
+  /**
+   * The stepped part with the user's shorter span moved out to the second
+   * row below the front view, carrying `frames`: frames hang beneath its
+   * text, where the longer span would otherwise go.
+   */
+  const plannedAround = async (
+    frames: (
+      host: DrawingAnnotation,
+      body: BodyRepresentation,
+      bodyId: BodyId
+    ) => DrawingAnnotation[]
+  ) => {
+    const { bodies, bodyId } = await buildPart(adapter, stepOperations());
+    const first = autoDimension(sheetOf(bodyId), bodies);
+    const short = first.plan.annotations.find(
+      (a) => a.kind === 'linear' && a.direction === 'horizontal'
+    )!;
+    const host = {
+      ...short,
+      annotationId: id('host'),
+      placementMm: { x: short.placementMm.x, y: -28 }
+    };
+    const sheet = sheetOf(bodyId, [
+      host,
+      ...frames(host, bodies[bodyId]!, bodyId)
+    ]);
+    const views = drawnViews(sheet, bodies);
+    const plan = planAutoDimensions(sheet, views, bodies, 'mm', counter());
+    const after = {
+      ...sheet,
+      annotations: [...sheet.annotations!, ...plan.annotations]
+    };
+    // Resolved as the editor resolves the sheet it draws.
+    const resolutions = markBrokenHosts(
+      after,
+      markHiddenLeaders(
+        after,
+        resolveSheetAnnotations(after, bodies, 'mm'),
+        views,
+        'mm',
+        bodies
+      )
+    );
+    const layer = composeSheetAnnotations(after, views, resolutions, 'mm');
+    return { plan, layer, views, resolutions };
+  };
+
+  it('treats both stacked rows on a dimension as occupied', async () => {
+    // Both click points lie on the first row: read there, the second row
+    // looks free, but the sheet stacks the second frame in it.
+    const at = { x: -1, y: -32 };
+    const { plan, layer } = await plannedAround(() => [
+      frame('f1', 0.1, at),
+      frame('f2', 0.2, at)
+    ]);
+    const rows = [layer.boxes.get(id('f1'))!, layer.boxes.get(id('f2'))!];
+    expect(rows[1]!.y + rows[1]!.height).toBeCloseTo(rows[0]!.y, 9);
+    const horizontal = plan.annotations.filter(
+      (a) => a.kind === 'linear' && a.direction === 'horizontal'
+    );
+    expect(horizontal).toHaveLength(1);
+    for (const annotation of plan.annotations)
+      for (const row of rows)
+        expect(
+          overlaps(layer.boxes.get(annotation.annotationId)!, row),
+          annotation.annotationId
+        ).toBe(false);
+    // It still goes below the view, past the stack, rather than giving up.
+    const span = layer.boxes.get(horizontal[0]!.annotationId)!;
+    expect(span.y + span.height).toBeLessThan(rows[1]!.y);
+  });
+
+  it('gives a frame the sheet leaves undrawn no row in the stack', async () => {
+    // Datum A's symbol points at the back bottom edge, which the front view
+    // (hidden lines off) does not draw: the symbol is broken there, the
+    // first frame cites A and is broken with it, and the second frame takes
+    // the first row, as on the sheet.
+    const at = { x: -1, y: -32 };
+    const broken = {
+      ...frame('f1', 0.1, at),
+      characteristic: 'parallelism',
+      datums: [{ letter: 'A' }]
+    } as DrawingAnnotation;
+    const withBroken = await plannedAround((_, body, bodyId) => {
+      const { min, max } = body.bbox;
+      const near = (a: number, b: number) => Math.abs(a - b) < 1e-6;
+      const backBottom = body.topology!.edges.filter((edge) => {
+        const p = edge.points;
+        return (
+          edge.displayRole !== 'seam' &&
+          [p[1]!, p[p.length - 2]!].every((y) => near(y, max.y)) &&
+          [p[2]!, p[p.length - 1]!].every((z) => near(z, min.z))
+        );
+      });
+      expect(backBottom).toHaveLength(1);
+      const datum = {
+        annotationId: id('a'),
+        kind: 'datum-feature',
+        viewId: frontId,
+        leader: {
+          bodyId,
+          hash: backBottom[0]!.hash,
+          ...(backBottom[0]!.reference
+            ? { reference: backBottom[0]!.reference }
+            : {})
+        },
+        letter: 'A',
+        placementMm: { x: -60, y: 60 }
+      } as DrawingAnnotation;
+      return [broken, frame('f2', 0.2, at), datum];
+    });
+    expect(withBroken.resolutions.get(id('a'))).toMatchObject({
+      ok: false,
+      reason: 'leader-hidden'
+    });
+    expect(withBroken.resolutions.get(id('f1'))).toMatchObject({ ok: false });
+    expect(withBroken.layer.boxes.has(id('f1'))).toBe(false);
+    const alone = await plannedAround(() => [frame('f2', 0.2, at)]);
+    expect(withBroken.layer.boxes.get(id('f2'))).toEqual(
+      alone.layer.boxes.get(id('f2'))
+    );
+    // Placed exactly as if the undrawn frame were not on the sheet (each
+    // build names its body afresh, so only the placements compare).
+    const placements = (plan: { annotations: DrawingAnnotation[] }) =>
+      plan.annotations.map((a) => [a.annotationId, a.kind, a.placementMm]);
+    expect(placements(withBroken.plan)).toEqual(placements(alone.plan));
+  });
+
+  it('measures a single frame under its host, not at a distant click point', async () => {
+    const { plan, layer, views } = await plannedAround(() => [
+      frame('f1', 0.1, { x: -80, y: 150 })
+    ]);
+    const drawn = layer.boxes.get(id('f1'))!;
+    // The click point is nowhere near where the frame is drawn.
+    const front = views.find((entry) => entry.view.viewId === frontId)!.view;
+    expect(
+      Math.hypot(
+        front.centerMm.x - 80 - drawn.x,
+        front.centerMm.y + 150 - drawn.y
+      )
+    ).toBeGreaterThan(100);
+    for (const annotation of plan.annotations)
+      expect(
+        overlaps(layer.boxes.get(annotation.annotationId)!, drawn),
+        annotation.annotationId
+      ).toBe(false);
+  });
 });
