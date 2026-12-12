@@ -9,7 +9,11 @@ import {
   type SectionPlaneGeometry
 } from '../sectionPlane';
 import { findBodyId, isViewerMesh, type ViewerMesh } from '../pick/meshes';
-import { geometryBounds, updateSectionCap } from './sectionCaps';
+import {
+  geometryBounds,
+  sectionFaceInPlane,
+  updateSectionCap
+} from './sectionCaps';
 import {
   applySectionOverlapOverlay,
   sectionOverlaps,
@@ -354,26 +358,52 @@ export function applySectionPlane(
     }
     clippedObjects.push({ child, bodyId });
   });
-  // The GPU clips each body with the plane moved a hair onto the cut-away
-  // side, by that body's own scale, so a face lying in the cut is drawn
-  // whole; caps and overlaps below use the true plane. Edges, fills and
-  // highlights take their body's plane.
-  // Sized for the body's own scale until the next frame sizes it for its
-  // camera (updateSectionDisplayPlanes).
-  const planesByBody = new Map<string | null, THREE.Plane[]>();
+  // Adding/removing children during traverse would skip siblings.
+  const showExact =
+    plane !== null && exact !== null && exact.regions.length > 0;
+  const exactBodyIds = new Set(
+    showExact ? exact.regions.map((region) => region.bodyId) : []
+  );
+  const bodyColors = new Map<string, THREE.Color>();
+  const bodyOpacities = new Map<string, Pick<THREE.Material, 'opacity'>>();
+  // Caps first: their scan of each mesh also finds a face lying in the cut.
+  for (const mesh of meshes) {
+    const bodyId = findBodyId(mesh) ?? '';
+    const replaced = exactBodyIds.has(bodyId);
+    updateSectionCap(mesh, replaced ? null : plane);
+    if (replaced && !bodyColors.has(bodyId)) {
+      bodyColors.set(bodyId, mesh.material.color);
+      bodyOpacities.set(bodyId, mesh.material);
+    }
+  }
+  // A body with a face lying in the cut is clipped with the plane moved a
+  // hair onto the cut-away side, so the GPU's float32 rounding draws that
+  // face whole rather than as a speckle; its edges, fills and highlights
+  // take the same plane. Every other body is clipped at the true plane, as
+  // caps, overlaps and exact sections are: a margin there could only draw
+  // geometry the cut removes. The margin is sized for the body's own scale
+  // until the next frame sizes it for its camera
+  // (updateSectionDisplayPlanes).
+  const truePlanes = plane ? [plane] : null;
+  const planesByBody = new Map<string | null, THREE.Plane[] | null>();
   const displays: SectionDisplayPlane[] = [];
   const planesFor = (bodyId: string | null): THREE.Plane[] | null => {
     if (!plane) return null;
     let planes = planesByBody.get(bodyId);
-    if (!planes) {
-      const display: SectionDisplayPlane = {
-        plane: new THREE.Plane(),
-        cut: plane.clone(),
-        meshes: meshesByBody.get(bodyId) ?? []
-      };
-      keepPast(display, null);
-      displays.push(display);
-      planes = [display.plane];
+    if (planes === undefined) {
+      const own = meshesByBody.get(bodyId) ?? [];
+      if (own.some((mesh) => sectionFaceInPlane(mesh, plane))) {
+        const display: SectionDisplayPlane = {
+          plane: new THREE.Plane(),
+          cut: plane.clone(),
+          meshes: own
+        };
+        keepPast(display, null);
+        displays.push(display);
+        planes = [display.plane];
+      } else {
+        planes = truePlanes;
+      }
       planesByBody.set(bodyId, planes);
     }
     return planes;
@@ -407,23 +437,6 @@ export function applySectionPlane(
   }
   if (plane) sectionDisplayPlanes.set(root, displays);
   else sectionDisplayPlanes.delete(root);
-  // Adding/removing children during traverse would skip siblings.
-  const showExact =
-    plane !== null && exact !== null && exact.regions.length > 0;
-  const exactBodyIds = new Set(
-    showExact ? exact.regions.map((region) => region.bodyId) : []
-  );
-  const bodyColors = new Map<string, THREE.Color>();
-  const bodyOpacities = new Map<string, Pick<THREE.Material, 'opacity'>>();
-  for (const mesh of meshes) {
-    const bodyId = findBodyId(mesh) ?? '';
-    const replaced = exactBodyIds.has(bodyId);
-    updateSectionCap(mesh, replaced ? null : plane);
-    if (replaced && !bodyColors.has(bodyId)) {
-      bodyColors.set(bodyId, mesh.material.color);
-      bodyOpacities.set(bodyId, mesh.material);
-    }
-  }
   applyExactSection(root, showExact ? exact : null, bodyColors, bodyOpacities);
   if (options.overlaps === false) {
     applySectionOverlapOverlay(root, meshes, null);

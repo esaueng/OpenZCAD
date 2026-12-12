@@ -261,7 +261,7 @@ describe('a face lying in the section plane', () => {
     }
   );
 
-  it('builds the cap on the true plane, not the GPU plane', () => {
+  it('cuts a body no face of which lies in the cut at the true plane', () => {
     const { group, body } = part();
     const plane = sectionClippingPlane({ plane: 'YZ', offset: -50 });
     applySectionPlane(group, plane);
@@ -273,9 +273,8 @@ describe('a face lying in the section plane', () => {
       const point = new THREE.Vector3().fromBufferAttribute(position, i);
       expect(Math.abs(plane.distanceToPoint(point))).toBeLessThan(1e-9);
     }
-    expect(body.material.clippingPlanes![0]!.constant).toBeGreaterThan(
-      plane.constant
-    );
+    // No face lies at x = -50, so nothing is kept past the cut.
+    expect(body.material.clippingPlanes).toEqual([plane]);
   });
 });
 
@@ -305,10 +304,52 @@ describe('the GPU plane of each body', () => {
     const nearest = new THREE.Vector3(0.025, 0, 0);
     expect(plane.distanceToPoint(nearest)).toBeLessThan(0);
     expect(clip.distanceToPoint(nearest)).toBeLessThan(0);
-    // The far body keeps the larger margin its distance needs.
-    expect(far.material.clippingPlanes![0]!.constant).toBeGreaterThan(
-      clip.constant
+    // Neither has a face in the cut, so both are cut at the true plane.
+    expect(clip).toBe(plane);
+    expect(far.material.clippingPlanes![0]).toBe(plane);
+  });
+
+  it('keeps nothing past the cut of a thin body lying just beyond it', () => {
+    // Re-check of the far-side view cap: a 4 m sheet at x = 0.003 to
+    // 0.006 mm, cut at x = 0 and seen from 10 mm, kept 0.0078 mm past the
+    // cut and so drew the whole sheet. It has no face in the cut.
+    const group = new THREE.Group();
+    const sheet = new THREE.Mesh(
+      new THREE.BoxGeometry(0.003, 4000, 4000).translate(0.0045, 0, 0),
+      new THREE.MeshPhongMaterial()
     );
+    sheet.userData.bodyId = 'sheet';
+    group.add(sheet);
+    const plane = sectionClippingPlane({ plane: 'YZ', offset: 0 });
+    applySectionPlane(group, plane);
+    updateSectionDisplayPlanes(group, cameraAt(new THREE.Vector3(), 10));
+    const clip = sheet.material.clippingPlanes![0]!;
+    expect(clip.distanceToPoint(new THREE.Vector3(0.003, 0, 0))).toBeLessThan(
+      0
+    );
+  });
+
+  it('keeps a margin only for the body with a face in the cut', () => {
+    const group = new THREE.Group();
+    const touching = new THREE.Mesh(
+      new THREE.BoxGeometry(10, 10, 10).translate(-5, 0, 0),
+      new THREE.MeshPhongMaterial()
+    );
+    touching.userData.bodyId = 'touching';
+    const crossing = new THREE.Mesh(
+      new THREE.BoxGeometry(10, 10, 10).translate(0, 50, 0),
+      new THREE.MeshPhongMaterial()
+    );
+    crossing.userData.bodyId = 'crossing';
+    group.add(touching, crossing);
+    const plane = sectionClippingPlane({ plane: 'YZ', offset: 0 });
+    applySectionPlane(group, plane);
+    updateSectionDisplayPlanes(group, cameraAt(new THREE.Vector3(), 400));
+    const clip = touching.material.clippingPlanes![0]!;
+    expect(clip.distanceToPoint(new THREE.Vector3())).toBeGreaterThanOrEqual(
+      neededKeep(400)
+    );
+    expect(crossing.material.clippingPlanes).toEqual([plane]);
   });
 
   it("keeps a small body's face in the cut whole when seen from far off", () => {
@@ -367,16 +408,18 @@ describe('the GPU plane in an orthographic view', () => {
     return { group, mesh };
   }
 
-  it('never keeps a body lying wholly past the cut at a tight zoom', () => {
+  it('keeps under half a pixel past the cut at a tight zoom', () => {
     // Re-check of the camera-sized margin: zoomed to 12 mm tall with the
-    // camera 40 m out, the margin of 0.125 mm kept the whole shim drawn
-    // (x = 0.025 to 0.075) though the cut at x = 0 removes it.
+    // camera 40 m out, the margin was 0.125 mm, many pixels there. Cut in
+    // the shim's near face at x = 0.025, the rest of it (to x = 0.075) is
+    // cut away and must not be drawn.
     const { group, mesh } = shim();
-    const plane = sectionClippingPlane({ plane: 'YZ', offset: 0 });
+    const plane = sectionClippingPlane({ plane: 'YZ', offset: 0.025 });
     applySectionPlane(group, plane);
     updateSectionDisplayPlanes(group, orthoAt(new THREE.Vector3(), 40_000, 12));
     const clip = mesh.material.clippingPlanes![0]!;
-    expect(clip.distanceToPoint(new THREE.Vector3(0.025, 0, 0))).toBeLessThan(
+    expect(clip).not.toBe(plane);
+    expect(clip.distanceToPoint(new THREE.Vector3(0.035, 0, 0))).toBeLessThan(
       0
     );
     // Under half a pixel of a 1000 pixel tall view.

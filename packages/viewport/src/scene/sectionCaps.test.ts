@@ -407,9 +407,7 @@ describe('display-only solid section caps', () => {
     applySectionPlane(root, xy(1));
     applySectionPlane(root, xy(2));
     expect(mesh.material.version).toBe(on);
-    // The moved plane, kept a hair past the cut (updateSectionDisplayPlanes).
-    expect(mesh.material.clippingPlanes![0]!.constant).toBeGreaterThan(2);
-    expect(mesh.material.clippingPlanes![0]!.constant).toBeCloseTo(2, 3);
+    expect(mesh.material.clippingPlanes![0]!.constant).toBe(2);
     applySectionPlane(root, null);
     expect(mesh.material.version).toBeGreaterThan(on);
     expect(mesh.material.clippingPlanes).toBeNull();
