@@ -4743,6 +4743,8 @@ export function App() {
    * status is set, not when the toast is raised.
    */
   const lastStatusAtRef = useRef(statusEntry.at);
+  /** Its text, which a Library import that added nothing restates. */
+  const lastStatusTextRef = useRef(statusEntry.text);
   /** The status stamp of a commit's outcome, which offers Undo while shown. */
   const [undoableStatusAt, setUndoableStatusAt] = useState<number | null>(null);
   /**
@@ -4766,6 +4768,7 @@ export function App() {
     ) => {
       const at = Date.now();
       lastStatusAtRef.current = at;
+      lastStatusTextRef.current = text;
       const next: StatusEntry = {
         text,
         ...(options?.detail ? { detail: options.detail } : {}),
@@ -5074,6 +5077,8 @@ export function App() {
    * pending from `cancelRequested`, and the run itself learns from the signal.
    */
   const importAbortRef = useRef<AbortController | null>(null);
+  /** The project each import under way started in. */
+  const importsInFlightRef = useRef<Array<string | null>>([]);
   const cancelImportRun = useCallback(() => {
     importAbortRef.current?.abort();
     // Flipped synchronously so the card acknowledges the press while worker
@@ -9476,7 +9481,35 @@ export function App() {
     }
     if (editDisabledReason) return;
     pendingStartImportRef.current = null;
-    void handleImportFiles(pending.files);
+    const made = managerRef.current?.document ?? doc;
+    const statusAt = lastStatusAtRef.current;
+    void handleImportFiles(pending.files).then(async () => {
+      // #2246: nothing imported leaves no empty project behind.
+      const { discardEmptyStartScreenImport } = await import(
+        './lib/startScreenImport'
+      );
+      await discardEmptyStartScreenImport(
+        {
+          current: () => managerRef.current?.document ?? null,
+          importRunning: () =>
+            importAbortRef.current !== null ||
+            importsInFlightRef.current.includes(made.projectId),
+          savedVersion: async () =>
+            (await loadLocalProjectSummary(made.projectId))?.documentVersion,
+          lastStatus: () => ({
+            text: lastStatusTextRef.current,
+            at: lastStatusAtRef.current
+          }),
+          goHome: () => handleGoHome(),
+          destroy: () => destroyProjects([summarizeLocalDocument(made)]),
+          setStatus,
+          warn: (message) => announce(message, undefined, { tone: 'warning' })
+        },
+        made,
+        pending.files,
+        statusAt
+      );
+    });
     // handleImportFiles is this render's, which holds the new document.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [doc?.projectId, editDisabledReason]);
@@ -23491,7 +23524,19 @@ export function App() {
     return false;
   }
 
+  /** Imports under way, which a Library import's cleanup waits out. */
   async function handleImportFiles(files: File[]) {
+    const inFlight = importsInFlightRef.current;
+    const projectId = managerRef.current?.document.projectId ?? null;
+    inFlight.push(projectId);
+    try {
+      await importFiles(files);
+    } finally {
+      inFlight.splice(inFlight.indexOf(projectId), 1);
+    }
+  }
+
+  async function importFiles(files: File[]) {
     // The files belong to the project on screen now. Loading the naming
     // helper can outlast a switch to another project, whose manager the
     // import below would otherwise read and write. A newer revision of the

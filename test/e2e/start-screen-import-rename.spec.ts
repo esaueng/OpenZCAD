@@ -363,6 +363,116 @@ test('a file the import cannot take makes no project', async ({ page }) => {
   await expect(page.locator('.start-screen')).toBeVisible();
 });
 
+// #2246: a DXF whose only entity the sketch importer refuses was reported
+// correctly, but the project made for it stayed saved in the Library as
+// "No geometry", one more each time.
+const DEGREE_FOUR_SPLINE_DXF = [
+  ['0', 'SECTION'],
+  ['2', 'HEADER'],
+  ['9', '$INSUNITS'],
+  ['70', '4'],
+  ['0', 'ENDSEC'],
+  ['0', 'SECTION'],
+  ['2', 'ENTITIES'],
+  ['0', 'SPLINE'],
+  ['70', '8'],
+  ['71', '4'],
+  ['72', '10'],
+  ['73', '5'],
+  ['74', '0'],
+  ...[0, 0, 0, 0, 0, 1, 1, 1, 1, 1].map((knot) => ['40', String(knot)]),
+  ...[
+    [0, 0],
+    [10, 4],
+    [20, 12],
+    [30, 8],
+    [40, 0]
+  ].flatMap(([x, y]) => [
+    ['10', String(x)],
+    ['20', String(y)],
+    ['30', '0']
+  ]),
+  ['0', 'ENDSEC'],
+  ['0', 'EOF']
+]
+  .flat()
+  .join('\r\n');
+
+for (const account of [false, true]) {
+  test(
+    `a Library DXF import with nothing to sketch leaves no project behind${account ? ' in the account' : ''}`,
+    { tag: '@ci-smoke' },
+    async ({ page }) => {
+      test.setTimeout(90_000);
+      if (account) await stubApi(page);
+      else await stubAnonymousApi(page);
+      // The account's copy is destroyed too, not just this device's.
+      const destroyed: string[] = [];
+      page.on('request', (request) => {
+        const { pathname } = new URL(request.url());
+        if (request.method() === 'DELETE' && pathname.startsWith('/api/projects/'))
+          destroyed.push(pathname);
+      });
+      await page.goto('/');
+      await page.getByLabel('Project name').fill('Existing part');
+      await page.getByRole('button', { name: 'New project' }).click();
+      await expect(
+        page.getByRole('button', { name: 'Rename project Existing part' })
+      ).toBeVisible();
+      await page.getByTitle('Back to projects').click();
+      await expect(
+        page.locator('.start-screen > .file-drop-target')
+      ).toHaveCount(1);
+      const tiles = page.locator('.start-tile-project');
+      await expect(tiles).toHaveCount(1);
+
+      expect(
+        await dropOnStartScreen(page, 'spline.dxf', DEGREE_FOUR_SPLINE_DXF)
+      ).toBe(false);
+      let splineProjectId: string | null = null;
+      if (account) {
+        const created = page.waitForResponse(
+          (response) =>
+            new URL(response.url()).pathname === '/api/projects' &&
+            response.request().method() === 'POST'
+        );
+        await page
+          .getByRole('dialog', { name: 'Where should spline be kept?' })
+          .getByRole('button', { name: 'Save to my account' })
+          .click();
+        const body = (await (await created).json()) as {
+          project: { projectId: string; name: string };
+        };
+        expect(body.project.name).toBe('spline');
+        splineProjectId = body.project.projectId;
+      }
+      // Back on the Library with the importer's own reason.
+      await expect(page.locator('.toast.warning')).toContainText(
+        'SPLINE (degree 4)',
+        { timeout: 30_000 }
+      );
+      await expect(page.locator('.start-screen')).toBeVisible();
+      await expect(tiles).toHaveCount(1);
+      await expect(tiles).toContainText(['Existing part']);
+      await expect(
+        page.locator('.start-tile-name', { hasText: 'spline' })
+      ).toHaveCount(0);
+      // Exactly the project made for the file, never the one before it.
+      expect(destroyed).toEqual(
+        splineProjectId
+          ? [`/api/projects/${encodeURIComponent(splineProjectId)}`]
+          : []
+      );
+
+      // Nothing was saved either: a reload lists the same one project.
+      await page.reload();
+      await expect(page.locator('.start-screen')).toBeVisible();
+      await expect(tiles).toHaveCount(1);
+      await expect(tiles).toContainText(['Existing part']);
+    }
+  );
+}
+
 // I14: renaming meant opening the project; copies of a sample kept "Demo ·".
 test(
   'a project is renamed from its tile menu, with a hint at a taken name',
