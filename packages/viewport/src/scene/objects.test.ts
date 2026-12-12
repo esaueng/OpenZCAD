@@ -396,3 +396,28 @@ describe('the GPU plane in an orthographic view', () => {
     ).toBeGreaterThanOrEqual(neededKeep(2000));
   });
 });
+
+describe('the GPU plane with the camera inside a body', () => {
+  it('keeps a face in the cut across the body whole', () => {
+    // Re-check of the view-height cap: with the camera at the centre of a
+    // 1 m cube, the cap measured beside the lens came to 2.3e-6 mm, which
+    // float32 rounds away, and the cut face 500 mm off speckled again.
+    const group = new THREE.Group();
+    const cube = new THREE.Mesh(
+      new THREE.BoxGeometry(1000, 1000, 1000),
+      new THREE.MeshPhongMaterial()
+    );
+    cube.userData.bodyId = 'cube';
+    group.add(cube);
+    const plane = sectionClippingPlane({ plane: 'YZ', offset: 500 });
+    applySectionPlane(group, plane);
+    const camera = new THREE.PerspectiveCamera(45, 4 / 3, 0.1, 100_000);
+    camera.lookAt(new THREE.Vector3(10, 3, 4));
+    camera.updateMatrixWorld();
+    updateSectionDisplayPlanes(group, camera);
+    const clip = cube.material.clippingPlanes![0]!;
+    expect(
+      clip.distanceToPoint(new THREE.Vector3(500, 0, 0))
+    ).toBeGreaterThanOrEqual(neededKeep(1000));
+  });
+});

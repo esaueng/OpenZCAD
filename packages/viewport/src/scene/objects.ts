@@ -208,7 +208,7 @@ const keepCamera = new THREE.Vector3();
 
 /**
  * The most the display keeps past the cut, as a fraction of the height of
- * the view at the body: about a quarter to half a pixel on a 1000 to 2000
+ * the view at the body (its far side, in a perspective view): about a quarter to half a pixel on a 1000 to 2000
  * pixel viewport. An orthographic view zooms without moving its camera in,
  * so at a tight zoom the camera's distance alone asked for a keep distance
  * of many pixels and drew a thin body lying wholly past the cut. Past about
@@ -231,7 +231,7 @@ export function sectionKeepDistance(
   camera: THREE.Camera | null
 ): number {
   let scale = 1;
-  let nearest = Infinity;
+  let farthest = 0;
   if (camera) keepCamera.setFromMatrixPosition(camera.matrixWorld);
   for (const mesh of meshes) {
     const position = mesh.geometry.getAttribute('position');
@@ -244,15 +244,21 @@ export function sectionKeepDistance(
     if (camera) {
       const distance = center.distanceTo(keepCamera);
       scale = Math.max(scale, distance + radius);
-      nearest = Math.min(nearest, distance);
+      farthest = Math.max(farthest, distance + radius);
     }
   }
   const keep = 2 ** Math.ceil(Math.log2(scale * SECTION_DISPLAY_KEEP_FRACTION));
-  const height = camera ? viewHeightAt(camera, nearest) : Infinity;
+  const height = camera ? viewHeightAt(camera, farthest) : Infinity;
   return Math.min(keep, height * SECTION_DISPLAY_KEEP_VIEW_FRACTION);
 }
 
-/** The height the view spans `distance` from `camera`, Infinity if unknown. */
+/**
+ * The height the view spans `distance` from `camera`, Infinity if unknown.
+ * A perspective view is measured at the body's far side, as the camera's
+ * distance is: a camera inside a large body would otherwise cap the keep
+ * distance by the view's height beside the lens, below what float32 can
+ * hold, and a face lying in the cut across the body would speckle again.
+ */
 function viewHeightAt(camera: THREE.Camera, distance: number): number {
   if ((camera as THREE.OrthographicCamera).isOrthographicCamera) {
     const ortho = camera as THREE.OrthographicCamera;
@@ -260,7 +266,7 @@ function viewHeightAt(camera: THREE.Camera, distance: number): number {
   }
   if ((camera as THREE.PerspectiveCamera).isPerspectiveCamera) {
     const perspective = camera as THREE.PerspectiveCamera;
-    if (!Number.isFinite(distance)) return Infinity;
+    if (!(distance > 0)) return Infinity;
     return (
       (2 *
         Math.max(distance, perspective.near) *
