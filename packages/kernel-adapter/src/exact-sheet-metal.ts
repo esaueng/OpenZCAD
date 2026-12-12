@@ -1311,13 +1311,19 @@ function zonePieces(
  * some it cannot give a complete lineage (a zone crossing a window). The
  * plain cut builds those; each face-connected lump of its result is then
  * rebuilt as its own solid from copies of its faces, and the lumps' volumes
- * must add up to the whole.
+ * must add up to the whole. Sewing rebuilds only straight-edged faces with
+ * no holes (#2137, #2138); `flat` is a prism from `z0` to `z1`, so such a
+ * lump is its one top face extruded through the thickness instead, which
+ * keeps its circle edges and inner wires exact.
  */
 function cutRegions(
   kernel: RemusKernel,
   flat: number,
   boxes: readonly number[],
-  millimetres: number
+  millimetres: number,
+  z0: number,
+  z1: number,
+  tolerance: number
 ): number[] {
   if (boxes.length === 0) return [kernel.copySolid(flat)];
   let remaining = flat;
@@ -1331,11 +1337,31 @@ function cutRegions(
     const cut = kernel.cut(remaining, last);
     const lumps = faceComponentsOf(kernel, cut);
     if (!lumps || lumps.length <= 1) return [cut];
-    const solids = lumps.map((faces) =>
-      kernel.makeSolid(
-        Uint32Array.from(faces.map((face) => kernel.copyFace(face)))
-      )
-    );
+    const solids = lumps.map((faces) => {
+      try {
+        return kernel.makeSolid(
+          Uint32Array.from(faces.map((face) => kernel.copyFace(face)))
+        );
+      } catch (error) {
+        const tops = faces.filter(
+          (face) =>
+            kernel.getSurfaceType(face) === 'plane' &&
+            kernel.getFaceNormal(face)[2]! > 1 - DIRECTION_TOLERANCE &&
+            vertexPositions(kernel, kernel.getFaceVertices(face)).every(
+              (point) => Math.abs(point[2] - z1) <= tolerance
+            )
+        );
+        if (tops.length !== 1) throw error;
+        // Along its outward normal, from z0: extruded the other way the
+        // lump's faces point inward, and the fold's fuse refuses them.
+        const top = kernel.copyFace(tops[0]!);
+        kernel.transformFace(
+          top,
+          affineMatrix([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, z0 - z1])
+        );
+        return kernel.extrude(top, 0, 0, 1, z1 - z0);
+      }
+    });
     const whole = volumeOf(kernel, cut, millimetres);
     const parts = solids.reduce(
       (sum, solid) => sum + volumeOf(kernel, solid, millimetres),
@@ -1713,7 +1739,7 @@ function discoverSides(
   );
   let solids: number[];
   try {
-    solids = cutRegions(kernel, blank, boxes, millimetres);
+    solids = cutRegions(kernel, blank, boxes, millimetres, z0, z1, tolerance);
   } catch {
     // A zone that misses the sheet is reported by the build proper.
     return new Map();
@@ -2091,7 +2117,15 @@ function planWithSides(
 
   let regionSolids: number[];
   try {
-    regionSolids = cutRegions(kernel, flat, boxes, millimetres);
+    regionSolids = cutRegions(
+      kernel,
+      flat,
+      boxes,
+      millimetres,
+      z0,
+      z1,
+      tolerance
+    );
   } catch (error) {
     refuse(
       'fold-failed',

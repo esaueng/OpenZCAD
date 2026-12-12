@@ -2637,3 +2637,181 @@ describe(
     );
   }
 );
+
+/**
+ * #2137, #2138: when the kernel's region boolean declines a split, its
+ * fallback sewed each region back from copies of its faces, and sewing
+ * rebuilds only straight-edged faces with no holes. A relief cap or a hole
+ * anywhere on a region then refused the whole part.
+ */
+describe(
+  'bend-zone splitting keeps circle edges and holes (#2137, #2138)',
+  { timeout: 240_000 },
+  () => {
+    const BA = BA90;
+    const segments = (pattern: SheetMetalFlatPattern) =>
+      pattern.bends.map((entry) => [entry.bendId, entry.lineLength]);
+    const arcs = (pattern: SheetMetalFlatPattern) =>
+      pattern.loops.flatMap((loop) =>
+        loop.entities.flatMap((entity) =>
+          entity.kind === 'arc' || entity.kind === 'circle' ? [entity] : []
+        )
+      );
+
+    // A 40 × 60 plate with a 30 × 20 tab at y ∈ [20, 40]: a down bend across
+    // the plate at x = 24 and an up bend across the tab at x = 39, held at
+    // (10, 30). The tab's bend has a 3 mm obround relief.
+    const outline: [number, number][] = [
+      [0, 0],
+      [40, 0],
+      [40, 20],
+      [70, 20],
+      [70, 40],
+      [40, 40],
+      [40, 60],
+      [0, 60]
+    ];
+    const plateWithTab = (extension: number) =>
+      sheet(
+        outline.map(([x, y], index): SketchObjectData => {
+          const [nextX, nextY] = outline[(index + 1) % outline.length]!;
+          return { objectKind: 'line', x1: x, y1: y, x2: nextX, y2: nextY };
+        }),
+        [line(24, 0, 24, 60), line(39, 20, 39, 40)],
+        ([plate, tab], sketchId) => [
+          bend('b1', sketchId, plate!, { direction: 'down' }),
+          bend('b2', sketchId, tab!, {
+            relief: { shape: 'obround', width: 3, extension }
+          })
+        ],
+        { fixedPoint: [10, 30] },
+        [{ x: 5, y: 5 }]
+      );
+
+    it('builds an obround relief shorter than half its width (#2137)', async () => {
+      // 0 and 1.5 failed; 2 and 2.5 are the controls that always built.
+      for (const extension of [0, 1.5, 2, 2.5]) {
+        const part = plateWithTab(extension);
+        const derived = await adapter.syncDocument(part.document);
+        expect(derived.warnings, `extension ${extension}`).toEqual([]);
+        // The straight part runs from max(e − w/2, 0) behind the zone to the
+        // plate's edge at x = 40, closed by a semicircle of radius w/2 on
+        // the fixed side: below w/2 the semicircle is centred on the zone's
+        // fixed edge.
+        const back = 39 - BA / 2 - Math.max(extension - 1.5, 0);
+        const slot = 3 * (40 - back) + (Math.PI * 1.5 ** 2) / 2;
+        expect(
+          derived.bodyRepresentations[part.bodyId]!.volume,
+          `extension ${extension}`
+        ).toBeCloseTo(
+          foldedVolume((40 * 60 + 30 * 20 - 2 * slot) * T, [
+            { angleDeg: 90, width: 60 },
+            { angleDeg: 90, width: 20 }
+          ]),
+          5
+        );
+        expect(faceNames(derived, part.bodyId)).toEqual(
+          expect.arrayContaining([
+            'sheet.face.edge[b1].relief[b2].start.round',
+            'sheet.face.edge[b1].relief[b2].end.round'
+          ])
+        );
+
+        const pattern = await adapter.sheetMetalFlatPattern(
+          part.document,
+          part.featureId
+        );
+        expect(segments(pattern)).toEqual([
+          ['b1', expect.closeTo(60, 9)],
+          ['b2', expect.closeTo(20, 9)]
+        ]);
+        // Each cap is a semicircle on the fixed side (the outline writes it
+        // as two quarter arcs, as it always has for these reliefs).
+        const caps = arcs(pattern);
+        for (const y of [18.5, 41.5]) {
+          const cap = caps.filter((arc) => Math.abs(arc.center[1] - y) < 1);
+          let sweep = 0;
+          for (const arc of cap) {
+            if (arc.kind !== 'arc') throw new Error('a cap is not an arc');
+            expect(arc.radius).toBeCloseTo(1.5, 9);
+            expect(arc.center[0]).toBeCloseTo(back, 9);
+            expect(arc.center[1]).toBeCloseTo(y, 9);
+            const span =
+              (((arc.endAngleDeg - arc.startAngleDeg) % 360) + 360) % 360;
+            const middle = (arc.startAngleDeg + span / 2) * DEG;
+            expect(Math.cos(middle)).toBeLessThan(0);
+            sweep += span;
+          }
+          expect(sweep).toBeCloseTo(180, 9);
+        }
+        // No other curve: the outline is otherwise straight.
+        expect(
+          caps.every((arc) =>
+            [18.5, 41.5].some((y) => Math.abs(arc.center[1] - y) < 1)
+          )
+        ).toBe(true);
+      }
+    });
+
+    it('keeps a hole away from a bend that a window interrupts (#2138)', async () => {
+      // 120 × 100 with a window x ∈ [28, 88], y ∈ [22, 65]; one bend at
+      // x = 60 across it. The Ø8 hole at (18, 75) failed; without it is the
+      // control that always built.
+      for (const hole of [true, false]) {
+        const part = sheet(
+          [
+            rectangle(0, 0, 120, 100),
+            rectangle(28, 22, 88, 65),
+            ...(hole ? [circle(18, 75, 4)] : [])
+          ],
+          [line(60, 0, 60, 100)],
+          ([lineId], sketchId) => [bend('b1', sketchId, lineId!)],
+          {},
+          [{ x: 5, y: 5 }]
+        );
+        const derived = await adapter.syncDocument(part.document);
+        expect(derived.warnings, `hole ${hole}`).toEqual([]);
+        const holeArea = hole ? Math.PI * 16 : 0;
+        expect(
+          derived.bodyRepresentations[part.bodyId]!.volume,
+          `hole ${hole}`
+        ).toBeCloseTo(
+          foldedVolume((120 * 100 - 60 * 43 - holeArea) * T, [
+            { angleDeg: 90, width: 22 },
+            { angleDeg: 90, width: 35 }
+          ]),
+          5
+        );
+        const names = faceNames(derived, part.bodyId);
+        expect(names).not.toContain('(unnamed)');
+        if (hole) {
+          expect(
+            names.filter((name) =>
+              name.endsWith(`.${part.objectIds[2]}.circle`)
+            )
+          ).toHaveLength(1);
+        }
+
+        const pattern = await adapter.sheetMetalFlatPattern(
+          part.document,
+          part.featureId
+        );
+        expect(segments(pattern)).toEqual([
+          ['b1', expect.closeTo(22, 9)],
+          ['b1', expect.closeTo(35, 9)]
+        ]);
+        expect(pattern.loops.map((loop) => loop.outer)).toEqual(
+          hole ? [true, false, false] : [true, false]
+        );
+        const circles = arcs(pattern);
+        expect(circles).toHaveLength(hole ? 1 : 0);
+        if (hole) {
+          expect(circles[0]).toMatchObject({ kind: 'circle' });
+          expect(circles[0]!.radius).toBeCloseTo(4, 9);
+          expect(circles[0]!.center[0]).toBeCloseTo(18, 9);
+          expect(circles[0]!.center[1]).toBeCloseTo(75, 9);
+        }
+      }
+    });
+  }
+);
