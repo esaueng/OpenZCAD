@@ -631,13 +631,8 @@ import {
   committedFaceForPreviewPick,
   previewedMove
 } from './lib/inPlace/faceAlign';
-import {
-  documentSuppressionRecords,
-  presentedDiagnostics,
-  shownFeatureWarnings
-} from './lib/diagnosticsRows';
-import { sweepFacetingAdvisories } from './lib/sweepFaceting';
-import { loftFacetingAdvisories } from './lib/loftFaceting';
+import { shownFeatureWarnings } from './lib/diagnosticsRows';
+import { workspaceDiagnostics } from './lib/workspaceDiagnostics';
 import { primitiveDimensionLabel } from './lib/primitiveDimensionLabel';
 import { useRememberedSection } from './hooks/useRememberedSection';
 import { newBlendFacePick } from './lib/blendRearm';
@@ -11951,30 +11946,12 @@ export function App() {
       currentFaceGeometryPreview?.geometry.bodyRepresentations ??
       currentGeometrySnapshot?.bodyRepresentations ??
       shown?.derived.bodyRepresentations;
-    const faceting = shown
-      ? [
-          ...sweepFacetingAdvisories(shown, shownBodies),
-          ...loftFacetingAdvisories(shown, shownBodies)
-        ]
-      : [];
     const featureWarnings = currentFaceGeometryPreview
       ? currentFaceGeometryPreview.geometry.featureWarnings
       : currentGeometrySnapshot
         ? currentGeometrySnapshot.featureWarnings
         : shownFeatureWarnings(shown?.derived, featureAttribution);
-    // Without the rebuild's record (a reopen that reused ready geometry), the
-    // document still says which features are paused on purpose (#2248).
-    const typed =
-      featureWarnings ??
-      (shown ? documentSuppressionRecords(shown, warnings) : undefined);
-    return presentedDiagnostics(
-      [...warnings, ...faceting.map((advisory) => advisory.message)],
-      faceting.length ? [...(typed ?? []), ...faceting] : typed,
-      shown ?? null,
-      shown && featureWarnings
-        ? blockedFailures(shown, featureWarnings)
-        : undefined
-    );
+    return workspaceDiagnostics(shown, shownBodies, warnings, featureWarnings);
   }, [
     warnings,
     currentGeometrySnapshot,

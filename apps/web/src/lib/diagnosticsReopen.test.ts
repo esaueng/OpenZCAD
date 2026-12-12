@@ -16,12 +16,9 @@ import {
   type FeatureWarning,
   type ProjectDocument
 } from '@openzcad/shared';
-import {
-  documentSuppressionRecords,
-  presentedDiagnostics,
-  shownFeatureWarnings
-} from './diagnosticsRows';
+import { shownFeatureWarnings } from './diagnosticsRows';
 import { loadLocalProject, saveLocalProject } from './localProjectStore';
+import { workspaceDiagnostics } from './workspaceDiagnostics';
 
 /**
  * #2248: the Diagnostics rows of one saved state must not depend on how it
@@ -30,7 +27,9 @@ import { loadLocalProject, saveLocalProject } from './localProjectStore';
  * whose geometry is still ready reuses it without a rebuild, so the stored
  * `derived` arrives with its `warnings` and no record; the session record
  * belongs to the `derived` object it was taken from and no longer applies.
- * These read both surfaces the way the workspace does (App's diagnostics).
+ * Both surfaces are read through `workspaceDiagnostics`, the function the
+ * workspace's Diagnostics list and warning badge are built from, with the
+ * record App selects for the model on screen when no preview is up.
  */
 function shownRows(
   document: ProjectDocument,
@@ -39,11 +38,12 @@ function shownRows(
     featureWarnings: readonly FeatureWarning[];
   } | null
 ) {
-  const warnings = document.derived.warnings;
-  const typed =
-    shownFeatureWarnings(document.derived, attribution) ??
-    documentSuppressionRecords(document, warnings);
-  return presentedDiagnostics(warnings, typed, document);
+  return workspaceDiagnostics(
+    document,
+    document.derived.bodyRepresentations,
+    document.derived.warnings,
+    shownFeatureWarnings(document.derived, attribution)
+  );
 }
 
 describe('diagnostics after a reopen (#2248)', { timeout: 60_000 }, () => {
