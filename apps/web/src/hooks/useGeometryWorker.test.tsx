@@ -693,7 +693,11 @@ describe('useGeometryWorker', () => {
         kind: 'refusal'
       }
     ];
-    const live = { ...document.derived, featureWarnings };
+    const live = {
+      ...document.derived,
+      warnings: ['Feature "Join": refused.'],
+      featureWarnings
+    };
     act(() => {
       result.current.sync(document);
       worker.emit({
@@ -720,11 +724,23 @@ describe('useGeometryWorker', () => {
     });
     expect(result.current.retainReadyGeometry(edited)).toBe(false);
     expect(onRetained).not.toHaveBeenCalled();
-    // The stored copy: the same inputs under a new `derived`, no record.
-    const reopened = {
+    // A copy that arrived without the warnings (a room echo): the record
+    // would mark a failure its Diagnostics list cannot show.
+    const echoed = {
       ...document,
       version: document.version + 1,
-      derived: { ...document.derived }
+      derived: { ...document.derived, warnings: [] }
+    };
+    act(() => {
+      expect(result.current.retainReadyGeometry(echoed)).toBe(true);
+    });
+    expect(onRetained).not.toHaveBeenCalled();
+    // The stored copy: the same inputs and warnings under a new `derived`,
+    // no record.
+    const reopened = {
+      ...document,
+      version: document.version + 2,
+      derived: { ...document.derived, warnings: [...live.warnings] }
     };
     act(() => {
       expect(result.current.retainReadyGeometry(reopened)).toBe(true);

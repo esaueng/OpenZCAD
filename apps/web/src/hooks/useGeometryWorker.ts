@@ -261,10 +261,10 @@ export interface GeometryWorkerHost {
   onDerived(derived: DerivedState): void;
   /**
    * `retainReadyGeometry` kept the live result for `document` (the same
-   * project and geometry inputs as the revision it was built for), whose
-   * `derived` is a new object. `live` is that worker result, so its typed
-   * record (`featureWarnings`, which a committed document never carries)
-   * still describes `document` and can be re-keyed onto it (#3149).
+   * project, geometry inputs and warnings as the revision it was built
+   * for), whose `derived` is a new object. `live` is that worker result, so
+   * its typed record (`featureWarnings`, which a committed document never
+   * carries) still describes `document` and can be re-keyed onto it (#3149).
    */
   onRetained?(document: ProjectDocument, live: DerivedState): void;
   /** Ephemeral upstream display only. Never commits derived state or marks ready. */
@@ -2664,8 +2664,16 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
         lastDemandRef.current ?? []
       );
       setState((current) => ({ ...current, version: document.version }));
-      if (readyDerived.current)
-        hostRef.current.onRetained?.(document, readyDerived.current);
+      // The typed record annotates `warnings`: re-key it only onto the same
+      // list, never onto a copy that arrived without it (a room echo).
+      const retained = readyDerived.current;
+      const warnings = document.derived.warnings;
+      if (
+        retained &&
+        retained.warnings.length === warnings.length &&
+        retained.warnings.every((warning, index) => warning === warnings[index])
+      )
+        hostRef.current.onRetained?.(document, retained);
       return true;
     },
     prewarmFirstStepImport,
