@@ -29,6 +29,7 @@ import {
   drawingPointInView,
   drawnCoincidence,
   layoutAnnotation,
+  markBrokenHosts,
   markHiddenLeaders,
   resolveDrawingAnnotation,
   resolveSheetAnnotations,
@@ -1987,12 +1988,17 @@ function placeAll(
 
   // Everything already on the sheet is in the way.
   const taken: Footprint[] = [];
-  const resolutions = markHiddenLeaders(
+  // As the editor resolves them: what a hidden leader or a broken host or
+  // datum leaves undrawn takes no room, nor a row in a frame stack.
+  const resolutions = markBrokenHosts(
     sheet,
-    resolveSheetAnnotations(sheet, sheetBodies, units),
-    views,
-    units,
-    sheetBodies
+    markHiddenLeaders(
+      sheet,
+      resolveSheetAnnotations(sheet, sheetBodies, units),
+      views,
+      units,
+      sheetBodies
+    )
   );
   // #3167: laid out as the sheet draws them, so an attached frame or datum
   // symbol counts under its host (and a frame in its stacked row), not at

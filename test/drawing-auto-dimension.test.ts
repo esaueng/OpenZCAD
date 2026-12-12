@@ -12,6 +12,8 @@ import {
   annotationAnchor,
   composeSheetAnnotations,
   layoutAnnotation,
+  markBrokenHosts,
+  markHiddenLeaders,
   resolveDrawingAnnotation,
   resolveSheetAnnotations,
   type AnnotationBox
@@ -692,7 +694,11 @@ describe('#3167: Auto-dimension keeps clear of attached frames where the sheet d
    * text, where the longer span would otherwise go.
    */
   const plannedAround = async (
-    frames: (host: DrawingAnnotation) => DrawingAnnotation[]
+    frames: (
+      host: DrawingAnnotation,
+      body: BodyRepresentation,
+      bodyId: BodyId
+    ) => DrawingAnnotation[]
   ) => {
     const { bodies, bodyId } = await buildPart(adapter, stepOperations());
     const first = autoDimension(sheetOf(bodyId), bodies);
@@ -704,20 +710,29 @@ describe('#3167: Auto-dimension keeps clear of attached frames where the sheet d
       annotationId: id('host'),
       placementMm: { x: short.placementMm.x, y: -28 }
     };
-    const sheet = sheetOf(bodyId, [host, ...frames(host)]);
+    const sheet = sheetOf(bodyId, [
+      host,
+      ...frames(host, bodies[bodyId]!, bodyId)
+    ]);
     const views = drawnViews(sheet, bodies);
     const plan = planAutoDimensions(sheet, views, bodies, 'mm', counter());
     const after = {
       ...sheet,
       annotations: [...sheet.annotations!, ...plan.annotations]
     };
-    const layer = composeSheetAnnotations(
+    // Resolved as the editor resolves the sheet it draws.
+    const resolutions = markBrokenHosts(
       after,
-      views,
-      resolveSheetAnnotations(after, bodies, 'mm'),
-      'mm'
+      markHiddenLeaders(
+        after,
+        resolveSheetAnnotations(after, bodies, 'mm'),
+        views,
+        'mm',
+        bodies
+      )
     );
-    return { plan, layer, views };
+    const layer = composeSheetAnnotations(after, views, resolutions, 'mm');
+    return { plan, layer, views, resolutions };
   };
 
   it('treats both stacked rows on a dimension as occupied', async () => {
@@ -743,6 +758,62 @@ describe('#3167: Auto-dimension keeps clear of attached frames where the sheet d
     // It still goes below the view, past the stack, rather than giving up.
     const span = layer.boxes.get(horizontal[0]!.annotationId)!;
     expect(span.y + span.height).toBeLessThan(rows[1]!.y);
+  });
+
+  it('gives a frame the sheet leaves undrawn no row in the stack', async () => {
+    // Datum A's symbol points at the back bottom edge, which the front view
+    // (hidden lines off) does not draw: the symbol is broken there, the
+    // first frame cites A and is broken with it, and the second frame takes
+    // the first row, as on the sheet.
+    const at = { x: -1, y: -32 };
+    const broken = {
+      ...frame('f1', 0.1, at),
+      characteristic: 'parallelism',
+      datums: [{ letter: 'A' }]
+    } as DrawingAnnotation;
+    const withBroken = await plannedAround((_, body, bodyId) => {
+      const { min, max } = body.bbox;
+      const near = (a: number, b: number) => Math.abs(a - b) < 1e-6;
+      const backBottom = body.topology!.edges.filter((edge) => {
+        const p = edge.points;
+        return (
+          edge.displayRole !== 'seam' &&
+          [p[1]!, p[p.length - 2]!].every((y) => near(y, max.y)) &&
+          [p[2]!, p[p.length - 1]!].every((z) => near(z, min.z))
+        );
+      });
+      expect(backBottom).toHaveLength(1);
+      const datum = {
+        annotationId: id('a'),
+        kind: 'datum-feature',
+        viewId: frontId,
+        leader: {
+          bodyId,
+          hash: backBottom[0]!.hash,
+          ...(backBottom[0]!.reference
+            ? { reference: backBottom[0]!.reference }
+            : {})
+        },
+        letter: 'A',
+        placementMm: { x: -60, y: 60 }
+      } as DrawingAnnotation;
+      return [broken, frame('f2', 0.2, at), datum];
+    });
+    expect(withBroken.resolutions.get(id('a'))).toMatchObject({
+      ok: false,
+      reason: 'leader-hidden'
+    });
+    expect(withBroken.resolutions.get(id('f1'))).toMatchObject({ ok: false });
+    expect(withBroken.layer.boxes.has(id('f1'))).toBe(false);
+    const alone = await plannedAround(() => [frame('f2', 0.2, at)]);
+    expect(withBroken.layer.boxes.get(id('f2'))).toEqual(
+      alone.layer.boxes.get(id('f2'))
+    );
+    // Placed exactly as if the undrawn frame were not on the sheet (each
+    // build names its body afresh, so only the placements compare).
+    const placements = (plan: { annotations: DrawingAnnotation[] }) =>
+      plan.annotations.map((a) => [a.annotationId, a.kind, a.placementMm]);
+    expect(placements(withBroken.plan)).toEqual(placements(alone.plan));
   });
 
   it('measures a single frame under its host, not at a distant click point', async () => {
