@@ -1,15 +1,18 @@
+import { placeDirectEditCandidate } from '@openzcad/command-system';
 import { describe, expect, it } from 'vitest';
 import {
   addPrimitiveFeature,
   booleanBodies,
   createProjectDocument,
-  directEditBody
+  directEditBody,
+  listFeaturesInOrder
 } from '@openzcad/document-core';
 import {
   createExactKernelAdapter,
   type ExactKernelAdapter
 } from '@openzcad/kernel-adapter/exact';
 import {
+  FEATURE_ROLLBACK_SUPPRESSED_METADATA_KEY,
   toUserId,
   type BodyId,
   type BodyRepresentation,
@@ -142,6 +145,33 @@ async function withAdapters<T>(
 }
 
 describe('draft display on a released direct edit', () => {
+  it('matches the drag mesh across placement before a paused suffix', async () => {
+    await withAdapters(async (dragged, plain) => {
+      const model = await filletedUnion(dragged, { heightEdit: false });
+      const top = faceNamed(model.body, TOP);
+      const base = offsetTop(model.document, model.bodyId, top, 1);
+      const paused = listFeaturesInOrder(base).at(-1)!;
+      base.nodes[paused.id] = {
+        ...paused,
+        metadata: { [FEATURE_ROLLBACK_SUPPRESSED_METADATA_KEY]: true }
+      };
+      const frame = offsetTop(base, model.bodyId, top, -3);
+      const release = placeDirectEditCandidate(
+        base,
+        offsetTop(base, model.bodyId, top, -3)
+      );
+      expect(release.featureOrder.at(-1)).toBe(paused.featureId);
+      await dragged.previewGeometry(frame, { deferTopology: true });
+      const draft = await dragged.syncDocument(release);
+      expect(draft.bodyRepresentations[model.bodyId]!.displayQuality).toBe(
+        'draft'
+      );
+      expect(exactParts(draft)).toEqual(
+        exactParts(await plain.syncDocument(release))
+      );
+    });
+  }, 60_000);
+
   it('accepts a face drag with its drag mesh, then refines to the full-quality result', async () => {
     await withAdapters(async (dragged, plain) => {
       const model = await filletedUnion(dragged, { heightEdit: false });

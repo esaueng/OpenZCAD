@@ -287,6 +287,7 @@ import {
   bodyDisplayColor,
   DEFAULT_BODY_COLOR,
   importedSourceReferenceOf,
+  isFeatureRollbackSuppressed,
   isFeatureSuppressed,
   isReadOnlyRecognizedImportedFeature,
   nowIso,
@@ -8147,7 +8148,14 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       // was a drag mesh, the commit draws the moved body with the same drag
       // tessellation (the kernel's per-face meshes of it are warm) and a
       // later complete sync refines it; see `exact-display-refinement.ts`.
-      const draftCandidate = draftDisplayCandidate(document);
+      // A release checked at the marker has a paused suffix. Ignore only
+      // that suffix, including when a preview still follows the marker.
+      const orderedFeatures = listFeaturesInOrder(document);
+      let last = orderedFeatures.length - 1;
+      while (last >= 0 && isFeatureRollbackSuppressed(orderedFeatures[last]!))
+        last--;
+      const terminalDimension = orderedFeatures[last];
+      const draftCandidate = draftDisplayCandidate(document, terminalDimension);
       let draftBodyId: BodyId | undefined;
       if (geometryOnly) {
         this.draftDisplaySource =
@@ -8173,7 +8181,6 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           draftBodyId = draftCandidate.bodyId;
       }
       const bodies = listNodesByKind(document, 'body');
-      const terminalDimension = listFeaturesInOrder(document).at(-1);
       const features = new Map(
         listNodesByKind(document, 'feature').map((feature) => [
           feature.featureId,
@@ -13116,9 +13123,9 @@ export async function createExactKernelAdapter(
  * display mesh, so it is always meshed at full quality.
  */
 function draftDisplayCandidate(
-  document: ProjectDocument
+  document: ProjectDocument,
+  terminal: FeatureNode | undefined
 ): { source: string; bodyId: BodyId } | null {
-  const terminal = listFeaturesInOrder(document).at(-1);
   const data = terminal?.data;
   if (
     !terminal ||
@@ -13145,7 +13152,9 @@ function draftDisplayCandidate(
   )
     return null;
   return {
-    source: document.featureOrder.slice(0, -1).join(','),
+    source: document.featureOrder
+      .filter((id) => id !== terminal.featureId)
+      .join(','),
     bodyId: data.targetBodyId
   };
 }

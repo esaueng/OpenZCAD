@@ -2,6 +2,7 @@ import { useRef } from 'react';
 import { refusalOfWorkerError } from '../lib/workerRefusal';
 import type { BodyId, ProjectDocument } from '@openzcad/shared';
 import {
+  placeDirectEditCandidate,
   resolveCommand,
   type AnyCommand,
   type CommandManager
@@ -383,7 +384,7 @@ export function useDirectEditCommit<Context = void>(
     try {
       const checked = resolvedOn(command, current);
       checked.validate(current);
-      const preview = checked.apply(current);
+      const preview = placeDirectEditCandidate(current, checked.apply(current));
       const shared = reusable ? precomputed.derived : undefined;
       const pending =
         shared === undefined
@@ -463,7 +464,7 @@ export function useDirectEditCommit<Context = void>(
             ) {
               route.command.validate(current);
               const routed = await host.derive(
-                route.command.apply(current),
+                placeDirectEditCandidate(current, route.command.apply(current)),
                 abort.signal,
                 context
               );

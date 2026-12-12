@@ -452,6 +452,8 @@ declare global {
     /** While set, edit validations (tagged syncs) wait in `__heldChecks`. */
     __holdChecks?: boolean;
     __heldChecks?: (() => void)[];
+    __heldSideFrames?: (() => void)[];
+    __framesBehindCheck?: number;
   }
 }
 
@@ -639,6 +641,16 @@ test(
         const posted = message as { type?: string; requestId?: string } | null;
         const forward = () =>
           send.call(this, message, transfer as StructuredSerializeOptions);
+        if (posted?.type === 'sync' && !posted.requestId)
+          window.__liveSyncs = (window.__liveSyncs ?? 0) + 1;
+        if (posted?.type === 'preview-geometry') {
+          if (window.__heldChecks?.length) {
+            window.__framesBehindCheck = (window.__framesBehindCheck ?? 0) + 1;
+          } else if (window.__heldSideFrames) {
+            window.__heldSideFrames.push(forward);
+            return;
+          }
+        }
         if (
           window.__holdChecks &&
           posted?.type === 'sync' &&
@@ -713,6 +725,9 @@ test(
     const answerChecks = () =>
       page.evaluate(() => {
         window.__holdChecks = false;
+        const frames = window.__heldSideFrames;
+        window.__heldSideFrames = undefined;
+        for (const forward of frames ?? []) forward();
         for (const forward of window.__heldChecks!.splice(0)) forward();
       });
     /**
@@ -843,5 +858,78 @@ test(
     await undo.click();
     await expect.poll(endX, { timeout: 30_000 }).toBeCloseTo(30, 4);
     await expect(undo).toBeDisabled();
+
+    // A different pick waits behind the release. Building a frame on the
+    // old document here would evict the checked result before re-planning.
+    await pickSide();
+    await switchFaceOffsetToTotal(page);
+    await page.evaluate(() => {
+      window.__holdChecks = true;
+      // Model a slow first drag. A completed display-only frame holds
+      // topology picks until validation, which this test deliberately
+      // blocks. Only hold frames before the first check is posted.
+      window.__heldSideFrames = [];
+      window.__framesBehindCheck = 0;
+      window.__liveSyncs = 0;
+    });
+    await press(30, -7);
+    await page.mouse.up();
+    await expect.poll(heldChecks).toBe(1);
+    const topZ = (select = false): Promise<number | null> =>
+      canvas.evaluate((element, select) => {
+        let z: number | null = null;
+        element.dispatchEvent(
+          new CustomEvent('openzcad:e2e-select-planar-face', {
+            detail: {
+              normal: { x: 0, y: 0, z: 1 },
+              lineageName: 'boolean.face.operand.1.primitive.box.face.z-max',
+              select,
+              resolve: (face: { center: { z: number } } | null) => {
+                z = face?.center.z ?? null;
+              }
+            }
+          })
+        );
+        return z;
+      }, select);
+    const beforeTop = await topZ(true);
+    expect(beforeTop).not.toBeNull();
+    await expect(page.locator('body')).toContainText('Top face');
+    const top = await canvas.evaluate((element) => ({
+      x: Number(element.dataset.e2eHandleX),
+      y: Number(element.dataset.e2eHandleY),
+      dx: Number(element.dataset.e2eHandleDx),
+      dy: Number(element.dataset.e2eHandleDy),
+      scale: Number(element.dataset.e2eHandlePixelsPerUnit)
+    }));
+    const box = (await canvas.boundingBox())!;
+    const x = box.x + top.x;
+    const y = box.y + top.y;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(
+      x + top.dx * top.scale * 2,
+      y + top.dy * top.scale * 2,
+      { steps: 8 }
+    );
+    await page.mouse.up();
+    await expect(
+      page.getByRole('region', { name: 'Edit check' })
+    ).toContainText('1 more edit waits');
+    expect(await page.evaluate(() => window.__framesBehindCheck)).toBe(0);
+    await answerChecks();
+    await expect.poll(endX, { timeout: 30_000 }).toBeCloseTo(23, 4);
+    await expect(page.getByRole('region', { name: 'Edit check' })).toBeHidden({
+      timeout: 30_000
+    });
+    await expect
+      .poll(() => topZ(), { timeout: 30_000 })
+      .toBeCloseTo(beforeTop! + 2, 4);
+    expect(await page.evaluate(() => window.__liveSyncs)).toBe(0);
+    await undo.click();
+    await expect
+      .poll(() => topZ(), { timeout: 30_000 })
+      .toBeCloseTo(beforeTop!, 4);
+    await expect.poll(endX, { timeout: 30_000 }).toBeCloseTo(23, 4);
   }
 );
