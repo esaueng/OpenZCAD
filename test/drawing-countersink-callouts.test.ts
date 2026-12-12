@@ -102,11 +102,11 @@ async function drilledFromTop(
   }).document;
 }
 
-const plate = (depth: number) =>
+const plate = (depth: number, height = 30) =>
   addPrimitiveFeature(createProjectDocument('Plate', toUserId('test')), {
     name: 'Plate',
     primitiveKind: 'box',
-    dimensions: { width: 40, height: 30, depth }
+    dimensions: { width: 40, height, depth }
   });
 
 /** A 20 plate with a Ø6 × 8 Hole from the top, countersunk Ø12 × `angle`. */
@@ -399,21 +399,34 @@ describe('#3165 a countersink keeps its own cones', () => {
       1
     ]);
   }, 180_000);
-  it('still credits a counted chamfer dimension saved over both holes’ cones (#3165 review)', async () => {
-    // A drawing made before the fix: plain Ø6 and Ø8, and "2× 2 × 45°" on
-    // one of the cones, which then stated both.
-    const { bodyId, bodies } = await twoSizes();
-    const cone = bodies[bodyId]!.topology!.faces.find(
-      (face) => face.geometry?.surfaceType === 'cone'
+  /** Its plain diameter on the circle of `radius` where its bore starts. */
+  const plain = (
+    bodies: Bodies,
+    bodyId: BodyId,
+    radius: number
+  ): DrawingAnnotation => ({
+    annotationId: `dann_d${radius}` as DrawingAnnotationId,
+    kind: 'diameter',
+    viewId: topId,
+    edge: ref(bodyId, topCircle(bodies, bodyId, radius)),
+    placementMm: { x: 20, y: 20 + radius }
+  });
+
+  /** "2× 2 × 45°" on the cone that opens to `rimRadius`. */
+  function counted(
+    bodies: Bodies,
+    bodyId: BodyId,
+    rimRadius: number
+  ): DrawingAnnotation {
+    const { faces } = bodies[bodyId]!.topology!;
+    const rim = topCircle(bodies, bodyId, rimRadius);
+    const cone = faces.find(
+      (face) =>
+        face.geometry?.surfaceType === 'cone' &&
+        (rim.adjacentFaceHashes ?? []).includes(face.hash)
     )!;
-    const plain = (radius: number): DrawingAnnotation => ({
-      annotationId: `dann_d${radius}` as DrawingAnnotationId,
-      kind: 'diameter',
-      viewId: topId,
-      edge: ref(bodyId, topCircle(bodies, bodyId, radius)),
-      placementMm: { x: 20, y: 20 + radius }
-    });
-    const chamfer: DrawingAnnotation = {
+    expect(cone, `the cone at Ø${2 * rimRadius}`).toBeDefined();
+    return {
       annotationId: 'dann_chamfer' as DrawingAnnotationId,
       kind: 'chamfer',
       viewId: frontId,
@@ -425,17 +438,91 @@ describe('#3165 a countersink keeps its own cones', () => {
       count: 2,
       placementMm: { x: 40, y: 40 }
     };
+  }
+
+  const chamfersMissing = (audit: ReturnType<typeof auditDrawingDimensions>) =>
+    audit.missing
+      .map((finding) => finding.message)
+      .filter((message) => /chamfer/.test(message));
+
+  it('still credits a counted chamfer dimension saved over both holes’ cones (#3165 review)', async () => {
+    // A drawing made before the fix: plain Ø6 and Ø8, and "2× 2 × 45°" on
+    // one of the cones, which then stated both.
+    const { bodyId, bodies } = await twoSizes();
     const audit = auditDrawingDimensions(
-      sheetOf(bodyId, [plain(3), plain(4), chamfer], ['front', 'top']),
+      sheetOf(
+        bodyId,
+        [
+          plain(bodies, bodyId, 3),
+          plain(bodies, bodyId, 4),
+          counted(bodies, bodyId, 5)
+        ],
+        ['front', 'top']
+      ),
       bodies,
       'mm'
     );
     expect(audit.unchecked).toEqual([]);
     expect(audit.redundant).toEqual([]);
     // Without it, the other hole's cone read as an unstated chamfer.
-    expect(
-      audit.missing.filter((finding) => /chamfer/.test(finding.message))
-    ).toEqual([]);
+    expect(chamfersMissing(audit)).toEqual([]);
+  }, 180_000);
+
+  it('credits the counted chamfer’s other cone whichever annotation comes first (#3165 re-check)', async () => {
+    // A Ø6 countersink callout states its own cone; the saved "2×" on that
+    // cone still states the Ø8's, before or after it.
+    const { bodyId, bodies } = await twoSizes();
+    const csk = callout(bodies, bodyId, 3, 5);
+    const d8 = plain(bodies, bodyId, 4);
+    const chamfer = counted(bodies, bodyId, 5);
+    const audits = [
+      [csk, d8, chamfer],
+      [chamfer, d8, csk]
+    ].map((annotations) =>
+      auditDrawingDimensions(
+        sheetOf(bodyId, annotations, ['front', 'top']),
+        bodies,
+        'mm'
+      )
+    );
+    for (const audit of audits) {
+      expect(audit.unchecked).toEqual([]);
+      expect(chamfersMissing(audit)).toEqual([]);
+    }
+    expect(audits[0]!.stated).toBe(audits[1]!.stated);
+  }, 180_000);
+
+  it('credits no more cones than a counted chamfer dimension counts (#3165 re-check)', async () => {
+    // Ø6 CSK Ø10 and two Ø8 CSK Ø12 on a 40 × 50 plate: three 2 × 45°
+    // cones, the Ø8s' a "2×" group of their own. "2×" on the Ø6's cone
+    // states it and cannot also state both Ø8s'.
+    let document = await drilledFromTop(
+      plate(20, 50),
+      { countersinkDiameter: 10, countersinkAngleDeg: 90 },
+      10
+    );
+    for (const y of [25, 40])
+      document = await drilledFromTop(
+        document,
+        { diameter: 8, countersinkDiameter: 12, countersinkAngleDeg: 90 },
+        y
+      );
+    const bodyId = document.bodyOrder.at(-1)!;
+    const bodies = await synced(document);
+    const audit = auditDrawingDimensions(
+      sheetOf(
+        bodyId,
+        [
+          plain(bodies, bodyId, 3),
+          plain(bodies, bodyId, 4),
+          counted(bodies, bodyId, 5)
+        ],
+        ['front', 'top']
+      ),
+      bodies,
+      'mm'
+    );
+    expect(chamfersMissing(audit)).toEqual(['2× 2 × 45° chamfer.']);
   }, 180_000);
 });
 
@@ -493,6 +580,37 @@ describe('#3165 review: where a countersink’s cone meets its bore', () => {
     ];
     const reading = readCountersink(edges[3]!, edges[0]!, edges, faces);
     expect(reading).toMatchObject({ ok: true, angleDeg: 90, holeDepth: 13 });
+    // The join between its patches is no rim it opens from.
+    expect(readCountersink(edges[3]!, edges[1]!, edges, faces)).toEqual({
+      ok: false,
+      reason: 'not-a-countersink'
+    });
+  });
+
+  it('reads a countersink whole without another piece of its cone’s surface', () => {
+    // A 90° countersink Ø12 at z 13 to a Ø6 blind bore at z 10 that ends
+    // at z 9.5, and below it a boss on the same cone surface (apex z 7),
+    // Ø4 at z 9 to Ø2 at z 8, joined to the countersink by no edge.
+    const faces = [
+      coneFace('sink', 7),
+      coneFace('boss', 7),
+      plainFace('top'),
+      plainFace('bore'),
+      plainFace('floor'),
+      plainFace('under'),
+      plainFace('tip')
+    ];
+    const edges = [
+      circle('rim', 6, 13, ['top', 'sink']),
+      circle('neck', 3, 10, ['sink', 'bore']),
+      circle('end', 3, 9.5, ['bore', 'floor']),
+      circle('bossFoot', 2, 9, ['under', 'boss']),
+      circle('bossTip', 1, 8, ['boss', 'tip'])
+    ];
+    expect(readCountersink(edges[2]!, edges[0]!, edges, faces)).toMatchObject({
+      ok: true,
+      angleDeg: 90
+    });
   });
 
   it('refuses an exterior chamfer that ends level with a counterbore’s floor', () => {

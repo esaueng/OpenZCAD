@@ -4023,9 +4023,11 @@ export function readCountersink(
   if (!cone) return { ok: false, reason: 'not-a-countersink' };
   const opening = dot(sub(rim.center, hole.center), axis);
   // The cone whole: a file may split it into patches along its length,
-  // faces of the same apex and angle, joined by circles of their own.
+  // faces of the same apex and angle joined by circles of their own. Only
+  // those it reaches across such joins: another piece of the same surface
+  // elsewhere on the part is not this countersink's.
   const g = cone.geometry!;
-  const patches = new Set(
+  const sameSurface = new Set(
     faces
       .filter((face) => {
         const other = face.geometry;
@@ -4038,9 +4040,29 @@ export function readCountersink(
       })
       .map((face) => face.hash)
   );
+  const patches = new Set([cone.hash]);
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const edge of edges) {
+      const adjacent = edge.adjacentFaceHashes ?? [];
+      if (
+        adjacent.length < 2 ||
+        !adjacent.every((hash) => sameSurface.has(hash)) ||
+        !adjacent.some((hash) => patches.has(hash))
+      )
+        continue;
+      for (const hash of adjacent)
+        if (!patches.has(hash)) {
+          patches.add(hash);
+          grew = true;
+        }
+    }
+  }
   const between = (edge: EdgeTopology) =>
     (edge.adjacentFaceHashes ?? []).length > 1 &&
     (edge.adjacentFaceHashes ?? []).every((hash) => patches.has(hash));
+  // A join between patches is no rim it opens from.
+  if (between(rimEdge)) return { ok: false, reason: 'not-a-countersink' };
   // Its narrow end: the cone's other coaxial circles. One narrower than the
   // hole ends on a floor or a point inside the hole's radius, with the
   // part between it and the bore (#2842).

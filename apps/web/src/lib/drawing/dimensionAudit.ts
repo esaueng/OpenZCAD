@@ -1545,8 +1545,27 @@ export function readDimensionState(
         });
         continue;
       }
+      // A counted dimension made before countersinks took their cones
+      // apart (#3165), "2× 2 × 45°" over two holes' cones, still states as
+      // many of its size and angle as its count holds: the groups split
+      // from one share both, which no two others do.
+      const count = annotation.kind === 'chamfer' ? (annotation.count ?? 1) : 1;
+      let covered = group.faces.length;
+      const siblings: ChamferGroup[] = [];
+      for (const sibling of chamfers) {
+        if (
+          sibling === group ||
+          chamferStatedBy.has(sibling) ||
+          !same(sibling.size, group.size) ||
+          !same(sibling.angleDeg, group.angleDeg) ||
+          covered + sibling.faces.length > count
+        )
+          continue;
+        siblings.push(sibling);
+        covered += sibling.faces.length;
+      }
       const earlier = chamferStatedBy.get(group);
-      if (earlier) {
+      if (earlier && siblings.length === 0) {
         audit.redundant.push({
           annotationId: id,
           reason: 'duplicate-size',
@@ -1555,26 +1574,9 @@ export function readDimensionState(
         });
         continue;
       }
-      chamferStatedBy.set(group, id);
-      audit.stated += 1;
-      // A counted dimension made before countersinks took their cones
-      // apart (#3165), "2× 2 × 45°" over two holes' cones, still states
-      // as many of its size and angle: the groups split from one share
-      // both, which no two others do.
-      const count = annotation.kind === 'chamfer' ? (annotation.count ?? 1) : 1;
-      let covered = group.faces.length;
-      for (const sibling of chamfers) {
-        if (covered >= count) break;
-        if (
-          sibling === group ||
-          chamferStatedBy.has(sibling) ||
-          !same(sibling.size, group.size) ||
-          !same(sibling.angleDeg, group.angleDeg)
-        )
-          continue;
-        chamferStatedBy.set(sibling, id);
+      for (const stated of earlier ? siblings : [group, ...siblings]) {
+        chamferStatedBy.set(stated, id);
         audit.stated += 1;
-        covered += sibling.faces.length;
       }
       continue;
     }
