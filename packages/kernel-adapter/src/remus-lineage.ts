@@ -2579,7 +2579,9 @@ function operandSlot(operand: RemusBooleanOperand, index: number): string {
  * a slot cut across a plate's top leaves two faces both honestly descended
  * from the top — and neither piece is "the" original, so nothing is published.
  * Faces with no analytic carrier (free-form surfaces) cannot be verified under
- * ADR-013 and stay hash-only, exactly as the carrier rule leaves them.
+ * ADR-013 and stay hash-only, exactly as the carrier rule leaves them. A cone
+ * face is carried only when its exact witness is unchanged: the boolean did
+ * not touch it (a bore down a frustum's axis), so nothing needs a carrier.
  *
  * Edges are carried for the `preserved` and `modified` events, and only when
  * the result edge's witness is exactly the operand edge's: that is the kernel
@@ -2714,7 +2716,22 @@ export function deriveRemusBooleanEvolutionLineage(input: {
         sphereCarriers.get(sourceHandle),
         sphereCarriers.get(resultHandle)
       );
-    if (verification.status !== 'verified' && !sphereVerified) {
+    // A cone face, whose witness has no carrier term either, only when the
+    // boolean left it exactly as it was: the bored frustum's wall (#2200).
+    const coneUntouched =
+      reference.witness.surfaceType === 'cone' &&
+      verifyTopologyEvolution({
+        operation: 'boolean',
+        kind: 'face',
+        sourceWitness: reference.witness,
+        resultWitness: result.witness,
+        relation: { kind: 'unchanged' }
+      }).status === 'verified';
+    if (
+      verification.status !== 'verified' &&
+      !sphereVerified &&
+      !coneUntouched
+    ) {
       diagnostics.push({
         code: 'boolean-evolution-unverified',
         operation: 'boolean',
