@@ -480,17 +480,20 @@ describe(
       expect(names).toContain('boolean');
     });
 
-    it('is invited by the refusal to carry a blend, and never hides it', async () => {
+    it('does not retry past the measured travel of a junction fillet', async () => {
       // Twelve past the front face swallows the cylinder's junction: the
       // local move cannot carry the junction blend, and the same move before
       // the two later fillets still has to. Both are refused, so the first
       // refusal is the one that stands.
       const plan = route('y-min', 12);
       const local = await judged(plan.command);
-      expect(local.verdict?.detail).toMatch(/^resize blend: /);
+      expect(local.verdict?.detail).toContain(
+        'the blend leaves the wall at a move of 6, and 12 was asked'
+      );
+      expect(local.verdict?.limit).toBe(6);
       expect(
         local.verdict && refusalInvitesOffsetBeforeBlends(local.verdict)
-      ).toBe(true);
+      ).toBe(false);
       expect(await settled(plan.beforeBlends!()!)).toBeNull();
     });
 
