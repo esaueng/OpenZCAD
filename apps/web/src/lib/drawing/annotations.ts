@@ -1546,6 +1546,9 @@ export function brokenAnnotationAdvice(
     return 'Repair that datum first (its own message says how), or delete this frame.';
   if (resolution.reason === 'host-broken')
     return 'Repair what it hangs from first, or delete it.';
+  // #2213: its target is right; only the class it takes is not there.
+  if (resolution.reason === 'not-threaded')
+    return 'Set Thread class to None, or delete it.';
   // #2168: its target is right; only its class is in the other system.
   if (resolution.reason === 'thread-class-mismatch' && annotation.threadClass) {
     const system = otherThreadSystem(threadClassSystem(annotation.threadClass));
@@ -1582,12 +1585,22 @@ function otherThreadSystem(system: ThreadSystem): ThreadSystem {
 }
 
 /**
- * #2168: the thread classes a diameter may take: its thread's system's, or
- * every class while its thread is not known.
+ * #2213: what a diameter's Thread class menu reads of its thread: the
+ * system of the tapped hole whose bore it measures, `'none'` where it
+ * measures no tapped hole's bore (a plain bore, a modeled Thread's rim: any
+ * class breaks it), or null while that is not known.
+ */
+export type DiameterThread = ThreadSystem | 'none' | null;
+
+/**
+ * #2168: the thread classes a diameter may take: its thread's system's,
+ * none where it is on no tapped hole (#2213), or every class while its
+ * thread is not known.
  */
 export function threadClassOptions(
-  system: ThreadSystem | null
+  system: DiameterThread
 ): readonly DrawingThreadClass[] {
+  if (system === 'none') return [];
   return system
     ? DRAWING_THREAD_CLASSES.filter((c) => threadClassSystem(c) === system)
     : DRAWING_THREAD_CLASSES;
@@ -1595,21 +1608,25 @@ export function threadClassOptions(
 
 /**
  * #2168: the thread system of the tapped hole a diameter measures, as its
- * resolution read it, or null when it did not read one. A class in the
- * other system breaks it, so its stored class says which system it is not.
+ * resolution read it. A class in the other system breaks it, so its stored
+ * class says which system it is not. #2213: `'none'` where the resolution
+ * read the diameter and found no tapped hole's bore there, or broke on a
+ * class for that reason; null where it did not read the bore (it is broken
+ * otherwise, or a fit, which is read before the bore, states it).
  */
 export function annotationThreadSystem(
   annotation: DrawingAnnotation,
   resolution: AnnotationResolution | undefined
-): ThreadSystem | null {
-  if (!resolution) return null;
-  if (resolution.ok)
-    return resolution.resolved.kind === 'diameter'
-      ? (resolution.resolved.threadSystem ?? null)
-      : null;
-  return resolution.reason === 'thread-class-mismatch' &&
-    annotation.kind === 'diameter' &&
-    annotation.threadClass
+): DiameterThread {
+  if (!resolution || annotation.kind !== 'diameter') return null;
+  if (resolution.ok) {
+    if (resolution.resolved.kind !== 'diameter') return null;
+    if (resolution.resolved.threadSystem)
+      return resolution.resolved.threadSystem;
+    return annotation.fit ? null : 'none';
+  }
+  if (resolution.reason === 'not-threaded') return 'none';
+  return resolution.reason === 'thread-class-mismatch' && annotation.threadClass
     ? otherThreadSystem(threadClassSystem(annotation.threadClass))
     : null;
 }
