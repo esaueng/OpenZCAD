@@ -174,32 +174,86 @@ export function parseStepMetadata(
   fileName: string,
   text: string
 ): ParsedStepMetadata {
+  return scanMetadata(fileName, text, false);
+}
+
+/** Import naming needs only the first usable identifier, often before the geometry. */
+export function firstStepProductName(text: string): string | undefined {
+  return scanMetadata('', text, true).products[0];
+}
+
+/**
+ * Check the gap before a prospective keyword. A literal or comment spanning
+ * the keyword moves the cursor past it. Search only this gap, so an early
+ * product does not cost a scan of the remaining geometry. Empty string
+ * arguments are very common on geometry records: use indexOf for those
+ * instead of allocating a regex match per vertex.
+ */
+function skipLiterals(text: string, from: number, to: number): number {
+  const gap = text.slice(from, to);
+  const special = /["</]/g;
+  let at = from;
+  let nextSpecial = from - 1;
+  let quote = from - 1;
+  while (at < to) {
+    if (nextSpecial < at) {
+      special.lastIndex = at - from;
+      nextSpecial = special.test(gap) ? from + special.lastIndex - 1 : to;
+    }
+    if (quote < at) {
+      const index = gap.indexOf("'", at - from);
+      quote = index < 0 ? to : from + index;
+    }
+    if (quote < nextSpecial) {
+      at = text[quote + 1] === "'" ? quote + 2 : afterString(text, quote);
+    } else if (nextSpecial === to) {
+      return to;
+    } else if (text[nextSpecial] === '/') {
+      const end = commentEnd(text, nextSpecial);
+      at = end === -1 ? nextSpecial + 1 : end;
+    } else {
+      const end = text.indexOf(
+        text[nextSpecial] === '"' ? '"' : '>',
+        nextSpecial + 1
+      );
+      if (end === -1) return text.length;
+      at = end + 1;
+    }
+  }
+  return at;
+}
+
+function scanMetadata(
+  fileName: string,
+  text: string,
+  firstOnly: boolean
+): ParsedStepMetadata {
   const products: string[] = [];
   const colors: string[] = [];
-  // Where the scan stops: strings, binaries, edition 3 URIs and comments are
-  // skipped whole, so a keyword inside one is never read as an entity; `\b`
-  // keeps PRODUCT_DEFINITION, APPLIED_PRODUCT and the like from reading as
-  // PRODUCT.
-  const markers = /['"</]|\b(?:PRODUCT|COLOUR_RGB)\b/gi;
-  for (let match; (match = markers.exec(text));) {
+  // Once there are no more candidate keywords, the remaining geometry
+  // never needs tokenizing. Each gap is checked only once.
+  const product = /\bPRODUCT\b/gi;
+  const colour = /\bCOLOUR_RGB\b/gi;
+  const both = /\b(?:PRODUCT|COLOUR_RGB)\b/gi;
+  let cursor = 0;
+  while (
+    products.length < MAX_METADATA_MATCHES ||
+    colors.length < MAX_METADATA_MATCHES
+  ) {
+    const markers =
+      firstOnly || colors.length === MAX_METADATA_MATCHES
+        ? product
+        : products.length === MAX_METADATA_MATCHES
+          ? colour
+          : both;
+    markers.lastIndex = cursor;
+    const match = markers.exec(text);
+    if (!match) break;
     const at = match.index;
     const token = match[0];
-    if (token === "'") {
-      markers.lastIndex = afterString(text, at);
-      continue;
-    }
-    if (token === '"' || token === '<') {
-      const end = text.indexOf(token === '"' ? '"' : '>', at + 1);
-      if (end === -1) break;
-      markers.lastIndex = end + 1;
-      continue;
-    }
-    if (token === '/') {
-      const end = commentEnd(text, at);
-      if (end > text.length) break;
-      if (end !== -1) markers.lastIndex = end;
-      continue;
-    }
+    cursor = skipLiterals(text, cursor, at);
+    if (cursor > at) continue;
+    cursor = markers.lastIndex;
     // `!PRODUCT` names a user-defined entity, not the AP's PRODUCT.
     if (text[at - 1] === '!') continue;
     const isProduct = token.toUpperCase() === 'PRODUCT';
@@ -207,7 +261,7 @@ export function parseStepMetadata(
     const open = nextToken(text, markers.lastIndex);
     if (text[open] !== '(') continue;
     const quote = nextToken(text, open + 1);
-    markers.lastIndex = quote;
+    cursor = quote;
     if (text[quote] !== "'") continue;
     let end = text.indexOf("'", quote + 1);
     while (end !== -1 && text[end + 1] === "'") {
@@ -216,19 +270,11 @@ export function parseStepMetadata(
     // An unterminated string runs to the end of the file: nothing follows.
     if (end === -1) break;
     const close = end + 1;
-    markers.lastIndex = close;
-    if (target.length >= MAX_METADATA_MATCHES) {
-      if (
-        products.length >= MAX_METADATA_MATCHES &&
-        colors.length >= MAX_METADATA_MATCHES
-      ) {
-        break;
-      }
-      continue;
-    }
+    cursor = close;
     const label = productLabel(text.slice(quote, close));
     if (label) target.push(boundedName(label));
     else if (!isProduct) target.push('unnamed');
+    if (firstOnly && products.length) break;
   }
   return { name: fileName, products, colors };
 }

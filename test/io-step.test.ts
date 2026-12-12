@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { parseStepMetadata } from '@openzcad/io-step';
+import { firstStepProductName, parseStepMetadata } from '@openzcad/io-step';
 
 /**
  * `parseStepMetadata` is the cheap textual scan the upload flow runs before any
@@ -9,6 +9,30 @@ import { parseStepMetadata } from '@openzcad/io-step';
  * must never claim geometry it has not read.
  */
 describe('STEP metadata parsing', () => {
+  it('skips false candidates across geometry and stops naming at the first usable product', () => {
+    const text = [
+      "#1=PRODUCT('','empty','',(#1));",
+      "#2=COLOUR_RGB('PRODUCT(''red'')',1.,0.,0.);",
+      "#3=CARTESIAN_POINT('',(1.,2.,3.));\n".repeat(10_000),
+      "/* ' PRODUCT('old') */",
+      "<PRODUCT('uri')>",
+      `"PRODUCT('binary')"`,
+      "#4=PRODUCT /* comment */ ( 'O''Ring','seal','',(#1));",
+      "#5=PRODUCT('Plate','plate','',(#1));"
+    ].join('\n');
+    expect(firstStepProductName(text)).toBe("O'Ring");
+    expect(parseStepMetadata('assembly.step', text)).toEqual({
+      name: 'assembly.step',
+      products: ["O'Ring", 'Plate'],
+      colors: ["PRODUCT('red')"]
+    });
+  });
+
+  it('leaves file-stem fallback to the importer when there is no usable product', () => {
+    expect(firstStepProductName("/* PRODUCT('old') */ PRODUCT('')")).toBeUndefined();
+    expect(firstStepProductName("#1=COLOUR_RGB('blue',0.,0.,1.);")).toBeUndefined();
+  });
+
   it('extracts product names from a kernel-written export', () => {
     const text = readFileSync(resolve('samples/parametric-bracket.step'), 'utf8');
     const metadata = parseStepMetadata('parametric-bracket.step', text);
@@ -60,6 +84,7 @@ describe('STEP metadata parsing', () => {
     expect(metadata.colors.length).toBe(1_000);
     expect(metadata.colors.at(-1)).toBe('C999');
     expect(metadata.products).toEqual(['Late product']);
+    expect(firstStepProductName(text)).toBe('Late product');
   });
 
   it('reads only entity records, not comments, strings or longer keywords', () => {

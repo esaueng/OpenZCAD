@@ -42,7 +42,7 @@ import {
   type ImportedStepInput
 } from '@openzcad/document-core';
 import {
-  parseStepMetadata,
+  firstStepProductName,
   sanitizeStepHeaderPrivacy,
   stepSemanticPmiNotice
 } from '@openzcad/io-step';
@@ -772,14 +772,11 @@ export async function runStepImport(
       }
     }
     stopIfCancelled();
-    // Measured at about 0.15 s for 250 MB — decode and header scan together;
-    // taken when the ceiling was 250 MB, so it bounds today's 128 MB too —
-    // so this reports no fraction. There is nothing to watch.
+    // The identifier can occur anywhere. Stop at the first usable one.
     progress?.update({ phase: 'reading', fraction: null });
-    const metadata = parseStepMetadata(file.name, stepText);
+    const productName = firstStepProductName(stepText)?.trim();
     // Last boundary before the disposable exact-rebuild worker is created.
     stopIfCancelled();
-    const productName = metadata.products[0]?.trim();
     const fileStem = file.name.replace(/\.(step|stp|igs|iges)$/i, '');
     const importName = productName || fileStem;
     // Numbered like every other new feature: importing the same file twice
