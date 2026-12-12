@@ -94,6 +94,12 @@ export interface HistoryTextDraft {
    * passes: edits keep the mark, and so does closing the dialog.
    */
   refused?: boolean;
+  /**
+   * The exact check refused this text at its last Apply, in its own words
+   * (#2141): kept through Check, Copy and closing the dialog, dropped with
+   * any edit.
+   */
+  rebuildRefusal?: string;
 }
 
 /**

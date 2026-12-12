@@ -354,8 +354,12 @@ describe('HistoryTextDialog', () => {
     );
   });
 
-  it('keeps the exact rebuild refusal in the dialog until the draft changes (#2141)', async () => {
+  it('keeps the exact rebuild refusal with the draft it refused (#2141)', async () => {
     const user = userEvent.setup();
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: vi.fn().mockResolvedValue(undefined) }
+    });
     const document = block('40 mm');
     const reason =
       'Feature "Path pattern": 8 copies 25 apart need 175 of path, and the path is 173.664 long all the way round.';
@@ -371,15 +375,55 @@ describe('HistoryTextDialog', () => {
     type(edited);
     await user.click(screen.getByRole('button', { name: 'Apply' }));
     expect(onApply).toHaveBeenCalledOnce();
-    // Read in the dialog's own live region, beside the retained draft.
-    const dialog = screen.getByRole('dialog', { name: 'History as text' });
-    expect(within(dialog).getByRole('status')).toHaveTextContent(
-      `Not applied. ${reason}`
-    );
+    // Shown in the dialog itself, as an alert beside the retained draft.
+    const refusal = () =>
+      within(
+        screen.getByRole('dialog', { name: 'History as text' })
+      ).queryByRole('alert');
+    expect(refusal()).toHaveTextContent(`Apply refused: ${reason}`);
+    expect(screen.getByRole('status')).toHaveTextContent('Not applied.');
     expect(textArea().value).toBe(edited);
+    // Check passes the text again but does not rebuild it, Copy only
+    // copies, and closing keeps the draft: none of them drops the reason.
+    await user.click(screen.getByRole('button', { name: 'Check' }));
+    expect(screen.getByRole('status')).toHaveTextContent('ready to apply');
+    expect(refusal()).toHaveTextContent(reason);
+    await user.click(screen.getByRole('button', { name: 'Copy' }));
+    expect(refusal()).toHaveTextContent(reason);
+    await user.click(screen.getByRole('button', { name: 'Close' }));
+    await user.click(screen.getByRole('button', { name: 'Open history text' }));
+    expect(refusal()).toHaveTextContent(reason);
     // A correction clears it: the reason belongs to the text refused.
     type(edited.replace('height: 25', 'height: 24'));
-    expect(within(dialog).getByRole('status')).toBeEmptyDOMElement();
+    expect(refusal()).toBeNull();
+  });
+
+  it('drops a refusal whose draft was reloaded while it was checked (#2141)', async () => {
+    const user = userEvent.setup();
+    const document = block('40 mm');
+    let settle!: () => void;
+    const onApply = vi.fn(
+      (_proposal: CadPatchProposal, source: PatchSource) =>
+        new Promise<boolean>((resolve) => {
+          settle = () => {
+            source.refused?.(
+              'Feature "Hole": A selected face no longer exists.'
+            );
+            resolve(false);
+          };
+        })
+    );
+    const view = render(<Held document={document} onApply={onApply} />);
+    await user.click(screen.getByRole('button', { name: 'Open history text' }));
+    type(textArea().value.replace('height: 20', 'height: 25'));
+    await user.click(screen.getByRole('button', { name: 'Apply' }));
+    // A collaborator's edit lands meanwhile, and the draft is reloaded.
+    const moved = { ...document, version: document.version + 1 };
+    view.rerender(<Held document={moved} onApply={onApply} />);
+    await user.click(screen.getByRole('button', { name: 'Reload text' }));
+    await act(async () => settle());
+    expect(screen.queryByText(/A selected face no longer exists/)).toBeNull();
+    expect(textArea().value).toMatch(/height: 20/);
   });
 
   it('shows how an Apply ended in a dialog opened again while it ran', async () => {

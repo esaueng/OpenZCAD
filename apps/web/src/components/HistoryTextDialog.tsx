@@ -140,11 +140,9 @@ export default function HistoryTextDialog({
     }
     const result = check();
     if (!result.proposal) return;
-    const finish = startApply(draft.text);
+    const appliedText = draft.text;
+    const finish = startApply(appliedText);
     let applied = false;
-    // #2141: the exact refusal, shown here and kept until the draft changes
-    // or applies. The status bar's copy expires, and at tablet width it sits
-    // inert under this modal.
     let refusal = null as string | null;
     try {
       applied = await onApply(result.proposal, {
@@ -166,9 +164,19 @@ export default function HistoryTextDialog({
         applied
           ? 'Applied as one undo step.'
           : refusal
-            ? `Not applied. ${refusal}`
+            ? 'Not applied.'
             : 'Not applied. The status bar says why.'
       );
+      // #2141: the exact refusal stays with the text it refused, shown here
+      // until that text changes: the status bar's copy expires, and at
+      // tablet width it sits inert under this modal.
+      if (!applied) {
+        setDraft((held) => {
+          if (held?.text !== appliedText) return held;
+          const { rebuildRefusal: _previous, ...rest } = held;
+          return refusal ? { ...rest, rebuildRefusal: refusal } : rest;
+        });
+      }
     }
     if (applied) setChecked(null);
   }
@@ -196,6 +204,8 @@ export default function HistoryTextDialog({
   // Once Check found a problem, Apply waits for a Check that passes
   // (#2303), however the draft changed since or the dialog reopened.
   const refused = draft?.refused === true;
+  // The exact check's refusal of this very text at its last Apply (#2141).
+  const rebuildRefusal = applying ? undefined : draft?.rebuildRefusal;
   // Why Apply is unavailable, shown in the status line: a tooltip alone
   // never shows on a phone.
   const blocked = editable && editBlocked !== null ? editBlocked : null;
@@ -292,8 +302,13 @@ export default function HistoryTextDialog({
             }}
           />
         )}
-        {diagnostics.length > 0 && (
+        {(diagnostics.length > 0 || rebuildRefusal) && (
           <ul className="history-text-diagnostics" aria-label="Problems">
+            {rebuildRefusal && (
+              <li data-severity="error">
+                <span role="alert">Apply refused: {rebuildRefusal}</span>
+              </li>
+            )}
             {diagnostics.map((diagnostic, index) => (
               <li key={index} data-severity={diagnostic.severity}>
                 <button
