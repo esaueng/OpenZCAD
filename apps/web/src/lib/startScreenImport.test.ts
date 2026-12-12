@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  discardEmptyStartScreenImport,
   planStartScreenImport,
   projectNameForFile,
+  type StartScreenImportCleanupHost,
   type StartScreenImportHost
 } from './startScreenImport';
 
@@ -190,5 +192,123 @@ describe('importStartScreenFiles', () => {
     expect(run.statuses).toEqual([]);
     expect(run.host.importBackup).not.toHaveBeenCalled();
     expect(run.host.createProject).not.toHaveBeenCalled();
+  });
+});
+
+// #2246: a Library import that added nothing (a DXF whose only entity the
+// sketch importer refuses) left a saved "No geometry" project named after
+// the file, and the Library count went up by one.
+describe('discardEmptyStartScreenImport', () => {
+  const made = { projectId: 'project_made', version: 1 };
+  const refusal =
+    'spline.dxf has no importable sketch geometry: SPLINE (degree 4).';
+
+  function harness(
+    options: {
+      open?: { projectId: string; version: number } | null;
+      running?: boolean;
+      status?: { text: string; at: number };
+      homeLeaves?: boolean;
+      destroyFails?: boolean;
+    } = {}
+  ) {
+    // The Library's projects: the one made for the file and one before it.
+    const library = new Set(['project_before', made.projectId]);
+    let open: { projectId: string; version: number } | null =
+      options.open === undefined ? made : options.open;
+    const statuses: string[] = [];
+    const warnings: string[] = [];
+    const host: StartScreenImportCleanupHost = {
+      current: () => open,
+      importRunning: () => options.running ?? false,
+      lastStatus: () => options.status ?? { text: refusal, at: 2 },
+      goHome: vi.fn(async () => {
+        if (options.homeLeaves ?? true) open = null;
+      }),
+      destroy: vi.fn(async () => {
+        if (options.destroyFails) throw new Error('offline');
+        library.delete(made.projectId);
+      }),
+      setStatus: (text) => statuses.push(text),
+      warn: (message) => warnings.push(message)
+    };
+    return { host, library, statuses, warnings };
+  }
+
+  it('removes the project a refused DXF made and keeps the refusal on the Library', async () => {
+    const run = harness();
+    const discarded = await discardEmptyStartScreenImport(
+      run.host,
+      made,
+      [file('spline.dxf')],
+      1
+    );
+    expect(discarded).toBe(true);
+    expect(run.host.goHome).toHaveBeenCalledOnce();
+    // The Library count is what it was before the import.
+    expect([...run.library]).toEqual(['project_before']);
+    expect(run.statuses).toEqual([refusal]);
+    expect(run.warnings).toEqual([refusal]);
+  });
+
+  it('keeps a project the import added to', async () => {
+    const run = harness({ open: { ...made, version: 2 } });
+    expect(
+      await discardEmptyStartScreenImport(run.host, made, [file('a.dxf')], 1)
+    ).toBe(false);
+    expect(run.host.goHome).not.toHaveBeenCalled();
+    expect(run.library.size).toBe(2);
+  });
+
+  it('keeps the project when another one is open', async () => {
+    const run = harness({ open: { projectId: 'project_before', version: 1 } });
+    expect(
+      await discardEmptyStartScreenImport(run.host, made, [file('a.step')], 1)
+    ).toBe(false);
+    expect(run.host.destroy).not.toHaveBeenCalled();
+  });
+
+  it('waits out an import still running', async () => {
+    const run = harness({ running: true });
+    expect(
+      await discardEmptyStartScreenImport(run.host, made, [file('a.stl')], 1)
+    ).toBe(false);
+    expect(run.host.destroy).not.toHaveBeenCalled();
+  });
+
+  it('leaves a Shapr3D pair at its preview', async () => {
+    const run = harness();
+    expect(
+      await discardEmptyStartScreenImport(
+        run.host,
+        made,
+        [file('Gearbox.shapr'), file('export.step')],
+        1
+      )
+    ).toBe(false);
+    expect(run.host.goHome).not.toHaveBeenCalled();
+  });
+
+  it('keeps the project when Home could not close it', async () => {
+    const run = harness({ homeLeaves: false });
+    expect(
+      await discardEmptyStartScreenImport(run.host, made, [file('a.dxf')], 1)
+    ).toBe(false);
+    expect(run.host.destroy).not.toHaveBeenCalled();
+    expect(run.statuses).toEqual([]);
+  });
+
+  it('says the file was not imported when the import said nothing', async () => {
+    const run = harness({ status: { text: 'Created a.', at: 1 } });
+    await discardEmptyStartScreenImport(run.host, made, [file('a.dxf')], 1);
+    expect(run.statuses).toEqual(['a.dxf was not imported.']);
+  });
+
+  it('still restates the refusal when the project could not be removed', async () => {
+    const run = harness({ destroyFails: true });
+    expect(
+      await discardEmptyStartScreenImport(run.host, made, [file('a.dxf')], 1)
+    ).toBe(true);
+    expect(run.statuses).toEqual([refusal]);
   });
 });

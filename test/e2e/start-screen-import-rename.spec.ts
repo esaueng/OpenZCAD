@@ -363,6 +363,83 @@ test('a file the import cannot take makes no project', async ({ page }) => {
   await expect(page.locator('.start-screen')).toBeVisible();
 });
 
+// #2246: a DXF whose only entity the sketch importer refuses was reported
+// correctly, but the project made for it stayed saved in the Library as
+// "No geometry", one more each time.
+const DEGREE_FOUR_SPLINE_DXF = [
+  ['0', 'SECTION'],
+  ['2', 'HEADER'],
+  ['9', '$INSUNITS'],
+  ['70', '4'],
+  ['0', 'ENDSEC'],
+  ['0', 'SECTION'],
+  ['2', 'ENTITIES'],
+  ['0', 'SPLINE'],
+  ['70', '8'],
+  ['71', '4'],
+  ['72', '10'],
+  ['73', '5'],
+  ['74', '0'],
+  ...[0, 0, 0, 0, 0, 1, 1, 1, 1, 1].map((knot) => ['40', String(knot)]),
+  ...[
+    [0, 0],
+    [10, 4],
+    [20, 12],
+    [30, 8],
+    [40, 0]
+  ].flatMap(([x, y]) => [
+    ['10', String(x)],
+    ['20', String(y)],
+    ['30', '0']
+  ]),
+  ['0', 'ENDSEC'],
+  ['0', 'EOF']
+]
+  .flat()
+  .join('\r\n');
+
+test(
+  'a Library DXF import with nothing to sketch leaves no project behind',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    test.setTimeout(90_000);
+    await stubAnonymousApi(page);
+    await page.goto('/');
+    await page.getByLabel('Project name').fill('Existing part');
+    await page.getByRole('button', { name: 'New project' }).click();
+    await expect(
+      page.getByRole('button', { name: 'Rename project Existing part' })
+    ).toBeVisible();
+    await page.getByTitle('Back to projects').click();
+    await expect(page.locator('.start-screen > .file-drop-target')).toHaveCount(
+      1
+    );
+    const tiles = page.locator('.start-tile-project');
+    await expect(tiles).toHaveCount(1);
+
+    expect(
+      await dropOnStartScreen(page, 'spline.dxf', DEGREE_FOUR_SPLINE_DXF)
+    ).toBe(false);
+    // Back on the Library with the importer's own reason.
+    await expect(page.locator('.toast.warning')).toContainText(
+      'SPLINE (degree 4)',
+      { timeout: 30_000 }
+    );
+    await expect(page.locator('.start-screen')).toBeVisible();
+    await expect(tiles).toHaveCount(1);
+    await expect(tiles).toContainText(['Existing part']);
+    await expect(
+      page.locator('.start-tile-name', { hasText: 'spline' })
+    ).toHaveCount(0);
+
+    // Nothing was saved either: a reload lists the same one project.
+    await page.reload();
+    await expect(page.locator('.start-screen')).toBeVisible();
+    await expect(tiles).toHaveCount(1);
+    await expect(tiles).toContainText(['Existing part']);
+  }
+);
+
 // I14: renaming meant opening the project; copies of a sample kept "Demo ·".
 test(
   'a project is renamed from its tile menu, with a hint at a taken name',

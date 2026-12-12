@@ -4743,6 +4743,8 @@ export function App() {
    * status is set, not when the toast is raised.
    */
   const lastStatusAtRef = useRef(statusEntry.at);
+  /** Its text, which a Library import that added nothing restates. */
+  const lastStatusTextRef = useRef(statusEntry.text);
   /** The status stamp of a commit's outcome, which offers Undo while shown. */
   const [undoableStatusAt, setUndoableStatusAt] = useState<number | null>(null);
   /**
@@ -4766,6 +4768,7 @@ export function App() {
     ) => {
       const at = Date.now();
       lastStatusAtRef.current = at;
+      lastStatusTextRef.current = text;
       const next: StatusEntry = {
         text,
         ...(options?.detail ? { detail: options.detail } : {}),
@@ -9476,7 +9479,31 @@ export function App() {
     }
     if (editDisabledReason) return;
     pendingStartImportRef.current = null;
-    void handleImportFiles(pending.files);
+    const made = managerRef.current?.document ?? doc;
+    const statusAt = lastStatusAtRef.current;
+    void handleImportFiles(pending.files).then(async () => {
+      // #2246: nothing imported leaves no empty project behind.
+      const { discardEmptyStartScreenImport } = await import(
+        './lib/startScreenImport'
+      );
+      await discardEmptyStartScreenImport(
+        {
+          current: () => managerRef.current?.document ?? null,
+          importRunning: () => importAbortRef.current !== null,
+          lastStatus: () => ({
+            text: lastStatusTextRef.current,
+            at: lastStatusAtRef.current
+          }),
+          goHome: () => handleGoHome(),
+          destroy: () => destroyProjects([summarizeLocalDocument(made)]),
+          setStatus,
+          warn: (message) => announce(message, undefined, { tone: 'warning' })
+        },
+        made,
+        pending.files,
+        statusAt
+      );
+    });
     // handleImportFiles is this render's, which holds the new document.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [doc?.projectId, editDisabledReason]);
