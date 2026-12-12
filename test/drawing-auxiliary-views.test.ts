@@ -25,6 +25,8 @@ import {
 import { projectView } from '../apps/web/src/lib/drawing/projectView';
 import { projectionBodyInput } from '../apps/web/src/lib/drawing/sheetSources';
 import {
+  auxiliaryEdgeAnchor,
+  composeAuxiliaryMarks,
   composeSheetPage,
   viewPageBox
 } from '../apps/web/src/lib/drawing/sheetPage';
@@ -79,6 +81,35 @@ async function tilted() {
   const bodies = (await adapter.syncDocument(document)).bodyRepresentations;
   const bodyId = document.bodyOrder.at(-1)!;
   return { document, bodies, bodyId };
+}
+
+/**
+ * #2106: a plain block at the origin and, well to its right, the tilted box,
+ * so the front view's middle is nowhere near the tilted box's edges.
+ */
+async function separated() {
+  let document = addPrimitiveFeature(
+    createProjectDocument('Separated', toUserId('test')),
+    {
+      name: 'Datum',
+      primitiveKind: 'box',
+      dimensions: { width: 30, height: 40, depth: 30 }
+    }
+  );
+  document = addPrimitiveFeature(document, {
+    name: 'Box',
+    primitiveKind: 'box',
+    dimensions: { width: 20, height: 10, depth: 6 }
+  });
+  document = transformBody(document, {
+    name: 'Turn',
+    targetBodyId: document.bodyOrder.at(-1)!,
+    translation: { x: 90, y: 0, z: 0 },
+    rotationDeg: { x: 0, y: 30, z: 0 }
+  }).document;
+  const bodies = (await adapter.syncDocument(document)).bodyRepresentations;
+  const [datumId, bodyId] = document.bodyOrder as [BodyId, BodyId];
+  return { bodies, datumId, bodyId };
 }
 
 function front(bodyId: BodyId): DrawingView {
@@ -315,6 +346,133 @@ describe('D03 auxiliary views (schema v81)', () => {
         'mm'
       )?.view.viewId
     ).not.toBe(auxId);
+  });
+
+  it('anchors the source arrow on the picked edge, not the view’s middle (#2106)', async () => {
+    const { bodies, datumId, bodyId } = await separated();
+    for (const projectionAngle of ['third', 'first'] as const) {
+      const base: DrawingSheet = {
+        ...sheetOf([{ ...front(bodyId), bodyIds: [datumId, bodyId] }]),
+        projectionAngle
+      };
+      const views = composed(base, bodies);
+      const edge = slopingEdge(bodies[bodyId]!);
+      const hit = pickableEdges(base, views, bodies, 'mm').find(
+        (entry) => entry.edge === edge
+      )!;
+      const first = hit.page[0]!;
+      const last = hit.page[hit.page.length - 1]!;
+      const mid: [number, number] = [
+        (first[0] + last[0]) / 2,
+        (first[1] + last[1]) / 2
+      ];
+      const draft = auxiliaryDraft(base, hit, [mid[0] + 40, mid[1] + 60])!;
+      const sheet: DrawingSheet = {
+        ...base,
+        views: [...base.views, { ...draft, viewId: auxId }]
+      };
+      const drawn = composed(sheet, bodies);
+      const source = drawn[0]!;
+      const box = viewPageBox(
+        source.view,
+        source.projection.bounds!,
+        sheet,
+        'mm'
+      );
+      // The front's middle is far from the tilted box's edge.
+      expect(
+        Math.hypot(
+          box.x + box.width / 2 - mid[0],
+          box.y + box.height / 2 - mid[1]
+        )
+      ).toBeGreaterThan(30);
+      const { strokes } = composeAuxiliaryMarks(sheet, drawn, 'mm');
+      const shaft = strokes.find((stroke) => stroke.kind === 'thin')!;
+      const [tx, ty, bx, by] = shaft.points;
+      const along = Math.hypot(bx! - tx!, by! - ty!);
+      const sx = (bx! - tx!) / along;
+      const sy = (by! - ty!) / along;
+      // The arrow runs square to the edge, on the line through its middle…
+      expect(
+        Math.abs(sx * (last[0] - first[0]) + sy * (last[1] - first[1]))
+      ).toBeLessThan(1e-6);
+      expect(Math.abs((mid[0] - tx!) * sy - (mid[1] - ty!) * sx)).toBeLessThan(
+        1e-6
+      );
+      // …pointing at the edge from outside the front's footprint…
+      expect((mid[0] - tx!) * sx + (mid[1] - ty!) * sy).toBeGreaterThan(0);
+      const tip = strokes.find((stroke) => stroke.filled)!.points;
+      const outside = (x: number, y: number) =>
+        x < box.x ||
+        x > box.x + box.width ||
+        y < box.y ||
+        y > box.y + box.height;
+      expect(outside(tip[0]!, tip[1]!)).toBe(true);
+      // …and, seen the same way in both angles, from the view's side in
+      // third angle and the far side in first.
+      const towardView =
+        (sheet.views[1]!.centerMm.x - mid[0]) * sx +
+        (sheet.views[1]!.centerMm.y - mid[1]) * sy;
+      expect(towardView < 0).toBe(projectionAngle === 'third');
+      // The sheet (and so its SVG and PDF) draws that same shaft.
+      const page = composeSheetPage(sheet, drawn, {
+        projectName: 'Separated',
+        units: 'mm'
+      });
+      expect(
+        page.strokes.some(
+          (stroke) =>
+            stroke.kind === 'thin' &&
+            stroke.points.length === 4 &&
+            stroke.points.every((value, i) => near(value, shaft.points[i]!))
+        )
+      ).toBe(true);
+      expect(sheetPageToSvg(page, 'Sheet 1')).toContain('>VIEW A</text>');
+    }
+  });
+
+  it('never anchors the arrow on a chord of a curve (#2106)', () => {
+    // A straight edge from (0, 0) to (10, 10), and a sampled curve whose
+    // middle chord runs the same way, nearer the auxiliary view.
+    const source = {
+      view: { ...front('body_x' as BodyId), centerMm: { x: 200, y: 150 } },
+      projection: {
+        visible: [
+          Float64Array.from([0, 0, 10, 10]),
+          Float64Array.from([30, 20, 31, 22, 35, 26, 37, 27])
+        ],
+        hidden: [],
+        visibleStraight: Uint8Array.from([1, 0]),
+        bounds: { minU: 0, minV: 0, maxU: 37, maxV: 27 }
+      }
+    };
+    const sight: [number, number] = [Math.SQRT1_2, -Math.SQRT1_2];
+    const sheet = sheetOf([source.view]);
+    const anchor = auxiliaryEdgeAnchor(
+      source,
+      sight,
+      { x: 214.5, y: 160.5 },
+      sheet,
+      'mm'
+    )!;
+    expect(anchor[0]).toBeCloseTo(200 + 5 - 18.5, 9);
+    expect(anchor[1]).toBeCloseTo(150 + 5 - 13.5, 9);
+    // With no straight line square to the sight there is no anchor.
+    expect(
+      auxiliaryEdgeAnchor(
+        {
+          ...source,
+          projection: {
+            ...source.projection,
+            visibleStraight: Uint8Array.from([0, 0])
+          }
+        },
+        sight,
+        { x: 214.5, y: 160.5 },
+        sheet,
+        'mm'
+      )
+    ).toBeNull();
   });
 
   it('follows its source’s bodies, goes with it, and is gated below v81', async () => {
