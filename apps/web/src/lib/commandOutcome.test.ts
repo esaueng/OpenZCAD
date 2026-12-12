@@ -272,6 +272,30 @@ describe('a history step another workspace owns (#2114)', () => {
     );
   });
 
+  it('never sends a seat to a workspace it cannot open', () => {
+    // An editor downgraded to viewer in Draw: Assemble is locked, so the
+    // assembly reset ahead is not offered as somewhere to go.
+    const reset = history({ Assembly: true }, null, {
+      undo: 'Reset exploded view'
+    });
+    expect(
+      historyStepElsewhere(
+        'undo',
+        'drawing',
+        reset,
+        (owner) => owner === 'assemble'
+      )
+    ).toBeNull();
+    expect(
+      historyStepElsewhere(
+        'undo',
+        'drawing',
+        reset,
+        (owner) => owner === 'build'
+      )
+    ).toBe("Undo the assembly's Reset exploded view in Assemble first");
+  });
+
   it('reads the entry Redo applies, not the one Undo would', () => {
     const source = history(
       { Assembly: true },

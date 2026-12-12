@@ -135,19 +135,23 @@ export type HistoryStepSource = Record<
  * #2114: Draw and Assemble step only their own history entries, and Tweak
  * only parameter edits, so an entry made elsewhere hides every step behind
  * it. Names that entry and the workspace that steps it, or null when this
- * workspace can step it (or there is nothing to step).
+ * workspace can step it, nothing is left to step, or that workspace is
+ * `locked` here (a seat cannot be sent where it cannot go).
  */
 export function historyStepElsewhere(
   step: 'undo' | 'redo',
   mode: WorkspaceMode,
-  source: HistoryStepSource
+  source: HistoryStepSource,
+  locked: (owner: WorkspaceMode) => boolean = () => false
 ): string | null {
   if (
     !source[step === 'undo' ? 'canUndo' : 'canRedo'] ||
     source[`${step}IsDisplayUnitsOnly`]
   )
     return null;
-  const [owner, noun, place] = source[`${step}IsDrawingOnly`]
+  const [owner, noun, place]: [WorkspaceMode, string, string] = source[
+    `${step}IsDrawingOnly`
+  ]
     ? ['drawing', 'drawing', 'Draw']
     : source[`${step}IsAssemblyOnly`]
       ? ['assemble', 'assembly', 'Assemble']
@@ -155,7 +159,8 @@ export function historyStepElsewhere(
         ? ['tweak', 'model', 'Tweak']
         : ['build', 'model', 'Build'];
   // Build steps every entry; View steps none and says so itself.
-  if (mode === owner || mode === 'build' || mode === 'view') return null;
+  if (mode === owner || mode === 'build' || mode === 'view' || locked(owner))
+    return null;
   const label = source[`${step}Label`]?.trim().replace(/[.!?]+$/, '');
   return `${step === 'undo' ? 'Undo' : 'Redo'} the ${noun}'s ${label || 'last change'} in ${place} first`;
 }
