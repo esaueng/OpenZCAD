@@ -246,6 +246,7 @@ test(
   'Tablet keeps the model clear through rotation and the same viewer in Split View',
   { tag: '@ci-smoke' },
   async ({ page }) => {
+    test.setTimeout(120_000);
     await stubApi(page);
     await page.addInitScript(() =>
       localStorage.setItem('openzcad.layout:v1', 'tablet')
@@ -261,10 +262,31 @@ test(
     await expect(canvas).toBeVisible();
     const original = await canvas.elementHandle();
     await restingModel(page);
+    // Gaps between controls are part of the actual canvas. They must
+    // accept a drag, including the empty area above the rail.
+    expect(
+      await canvas.evaluate(
+        (el) =>
+          document.elementFromPoint(24, 150) === el &&
+          document.elementFromPoint(330, 30) === el
+      )
+    ).toBe(true);
+    const ruler = await box(page.locator('.viewport-scale-indicator'));
+    const undo = page.locator('.compact-history');
+    expect(overlaps(ruler, await box(panelBar(page)))).toBe(false);
+    expect(overlaps(ruler, await box(undo))).toBe(false);
+    expect(await smallTargets(page, '.compact-tabs')).toEqual([]);
+    const rail = await box(panelBar(page));
     await openPanel(page, 'History');
+    expect(await box(panelBar(page))).toEqual(rail);
+    const switches = page.getByRole('tablist', { name: 'Panels' });
+    const pinned = page.locator('.compact-stage-controls .compact-tray');
     for (const size of [
       { width: 1180, height: 820 },
-      { width: 768, height: 1024 }
+      { width: 900, height: 600 },
+      { width: 768, height: 1024 },
+      { width: 744, height: 1024 },
+      { width: 600, height: 900 }
     ]) {
       await page.setViewportSize(size);
       await settled(page);
@@ -273,25 +295,112 @@ test(
       expect(stage.right - stage.left).toBeGreaterThanOrEqual(
         Math.max(360, size.width * 0.4)
       );
-      expect(stage.right).toBeLessThanOrEqual(sheet.left);
-      expect((await box(panelBar(page))).right).toBeLessThanOrEqual(stage.left);
+      expect(stage.left).toBe(0);
+      expect(stage.top).toBe(0);
+      if (size.width > size.height) {
+        expect(stage.right).toBeLessThanOrEqual(sheet.left);
+        await expect(
+          panelBar(page).getByRole('button', { name: 'History', exact: true })
+        ).toHaveAttribute('aria-pressed', 'true');
+        expect(await smallTargets(page, '.compact-tabs')).toEqual([]);
+      } else {
+        await expect(switches).toBeVisible();
+        await expect(switches.getByRole('tab')).toHaveCount(5);
+        expect(
+          await switches
+            .locator('.compact-segment-label')
+            .evaluateAll((labels) =>
+              labels
+                .filter((label) => label.scrollWidth > label.clientWidth + 1)
+                .map((label) => label.textContent)
+            )
+        ).toEqual([]);
+
+        expect(stage.right).toBe(size.width);
+        expect(stage.bottom).toBeLessThanOrEqual(sheet.top + 1);
+      }
+      await expect(pinned).toBeVisible();
+      expect(overlaps(await box(pinned), sheet)).toBe(false);
+      expect(
+        overlaps(await box(pinned), await box(page.locator('.compact-history')))
+      ).toBe(false);
       expect(await smallTargets(page, '.compact-header')).toEqual([]);
-      expect(await smallTargets(page, '.compact-tabs')).toEqual([]);
+      expect(await smallTargets(page, '.compact-segments')).toEqual([]);
+      expect(await smallTargets(page, '.compact-stage-controls')).toEqual([]);
       await expect
         .poll(
           async () => {
             const model = await restingModel(page);
-            return model.left >= stage.left && model.right <= stage.right;
+            return (
+              model.left >=
+                (size.width > size.height
+                  ? (await box(panelBar(page))).right
+                  : stage.left) &&
+              model.right <= stage.right &&
+              model.top >=
+                (await box(page.locator('.compact-header'))).bottom &&
+              model.bottom <= (await box(pinned)).top
+            );
           },
           { timeout: 20000 }
         )
         .toBe(true);
     }
+    await switches.getByRole('tab', { name: 'Objects' }).tap();
+    await expect(page.locator('.compact-sheet-title')).toHaveText('Objects');
+    await pinned.getByRole('button', { name: 'All tools' }).tap();
+    await expect(
+      page.getByRole('searchbox', { name: 'Search tools' })
+    ).toBeVisible();
+    expect(overlaps(await box(panelBar(page)), await box(undo))).toBe(false);
+    expect(
+      overlaps(
+        await box(panelBar(page)),
+        await box(page.locator('.compact-sheet'))
+      )
+    ).toBe(false);
+    await page.getByRole('button', { name: 'Back', exact: true }).tap();
+    await switches.getByRole('tab', { name: 'History' }).tap();
     await page.setViewportSize({ width: 390, height: 844 });
     await expect(compactModePill(page)).toBeVisible();
     await expect(page.locator('.compact-sheet-title')).toHaveText('History');
+    await expect
+      .poll(
+        async () => {
+          const model = await restingModel(page);
+          return (
+            model.left >= 8 &&
+            model.right <= 382 &&
+            model.bottom <= (await box(page.locator('.compact-sheet'))).top
+          );
+        },
+        { timeout: 20000 }
+      )
+      .toBe(true);
     await page.getByRole('button', { name: 'Close sheet' }).tap();
+    // The viewer made room for History. Return to the larger stage when
+    // the user has left the automatic framing alone.
+    await expect
+      .poll(
+        async () => {
+          const model = await restingModel(page);
+          return (model.top + model.bottom) / 2;
+        },
+        { timeout: 20000 }
+      )
+      .toBeGreaterThan(300);
+    expect((await restingModel(page)).right).toBeLessThan(382);
+    // After a second automatic move, an explicit Fit owns the camera.
+    // Closing the panel must leave that view where the user put it.
+    await openPanel(page, 'History');
+    await expect
+      .poll(async () => (await restingModel(page)).bottom, { timeout: 20000 })
+      .toBeLessThan(419);
     await page.locator('.compact-fit').tap();
+    const chosen = await restingModel(page);
+    await page.getByRole('button', { name: 'Close sheet' }).tap();
+    await settled(page);
+    expect((await restingModel(page)).top).toBeCloseTo(chosen.top, 0);
     await page.locator('.compact-quick-search').tap();
     await expect(
       page.getByRole('combobox', { name: 'Search commands' })
@@ -314,5 +423,12 @@ test(
     expect(
       await canvas.evaluate((node, first) => node === first, original)
     ).toBe(true);
+    await page.getByRole('button', { name: 'Close sheet' }).tap();
+    await openPanel(page, 'History');
+    await pinned.getByRole('button', { name: 'Fillet', exact: true }).tap();
+    await expect(
+      page.getByRole('group', { name: 'Fillet command' })
+    ).toBeVisible();
+    await expect(switches).toBeHidden();
   }
 );

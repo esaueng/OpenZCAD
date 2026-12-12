@@ -170,6 +170,34 @@ const angleBetween = (a: number[], b: number[]) =>
 test.describe('touch on the 3D viewport', () => {
   test.use({ hasTouch: true, isMobile: true });
 
+  test('phone controls quiet only during a sustained orbit and recover on cancellation', async ({
+    page
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.addInitScript(
+      (key) => localStorage.setItem(key, 'compact'),
+      LAYOUT_PREFERENCE_STORAGE_KEY
+    );
+    const canvas = await openBlock(page, { compact: true });
+    const cdp = await page.context().newCDPSession(page);
+    const header = page.locator('.compact-header');
+    const { empty } = await points(canvas);
+    await touch(cdp, 'touchStart', [empty]);
+    await expect(header).toHaveCSS('opacity', '1');
+    await touch(cdp, 'touchMove', [[empty[0] + 80, empty[1]]]);
+    await expect(header).toHaveCSS('opacity', '0.28');
+    await touch(cdp, 'touchCancel', []);
+    await expect(header).toHaveCSS('opacity', '1');
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await touch(cdp, 'touchStart', [empty]);
+    await touch(cdp, 'touchMove', [[empty[0] + 80, empty[1]]]);
+    await expect(canvas).toHaveAttribute('data-touch-orbit', 'true');
+    await expect(header).toHaveCSS('transition-delay', '0s');
+    await expect(header).toHaveCSS('opacity', '1');
+    await touch(cdp, 'touchEnd', []);
+    await cdp.detach();
+  });
+
   test(
     'one finger on empty space orbits instead of drawing a selection band',
     { tag: '@ci-smoke' },

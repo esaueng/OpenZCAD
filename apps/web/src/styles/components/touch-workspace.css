@@ -22,14 +22,19 @@
   box-shadow: none;
 }
 
-.compact-tab.active,
-.compact-tray-button.compact-tray-all,
+.compact-tray-button.compact-tray-all {
+  background: var(--color-surface-2);
+  color: var(--color-accent);
+}
+
 .compact-library-top .compact-library-new:not(:disabled) {
   background: var(--color-accent-dim);
   color: var(--color-accent);
 }
 
 .compact-tab.active {
+  background: var(--color-accent);
+  color: var(--color-on-accent);
   box-shadow: inset 0 0 0 var(--sp-1) var(--color-surface);
 }
 
@@ -134,9 +139,20 @@
   --compact-tabs-h: 0px;
   --compact-cube-clear: 120px;
   --tablet-rail: 88px;
-  --tablet-panel: min(396px, 100vw - 448px);
-  --tablet-inset: 0px;
+  --tablet-panel: min(396px, 40vw);
+  --tablet-tray: 456px;
   --tablet-gap: var(--sp-3);
+}
+
+/* Only painted controls consume taps. The gaps between the groups and
+   above and below the panel switch are working parts of the viewport. */
+.compact-project-group {
+  display: contents;
+}
+
+.app-shell[data-floating-header] > .workspace {
+  grid-column: 1;
+  grid-row: 1 / 3;
 }
 
 .app-shell[data-tablet] .compact-header {
@@ -145,25 +161,58 @@
   gap: var(--sp-2);
 }
 
-.app-shell[data-tablet] .compact-history {
-  flex: none;
-  background: var(--color-surface-2);
-  box-shadow: none;
+.app-shell[data-floating-header] .compact-header {
+  grid-column: 1;
+  background: transparent;
+  border: none;
+  pointer-events: none;
+}
+
+.app-shell[data-floating-header] .compact-header > * {
+  pointer-events: auto;
+  box-shadow: var(--surface-rim), var(--shadow-2);
+}
+
+.app-shell[data-floating-header] .compact-header > .compact-icon-button,
+.app-shell[data-floating-header] .compact-project-group,
+.tablet-modes {
+  background: var(--color-surface);
+  border-radius: 999px;
+}
+
+.app-shell[data-floating-header] .compact-project-group,
+.tablet-modes {
+  display: flex;
+  align-items: center;
+  padding: var(--sp-1);
+}
+
+.app-shell[data-floating-header]:not([data-tablet]) .compact-project-group {
+  flex: 1;
+  min-width: 0;
+  max-width: max-content;
+  margin-right: auto;
+  padding: 0 var(--sp-2) 0 0;
+}
+.app-shell[data-floating-header] .compact-mode-switch {
+  background: var(--color-surface);
+  border-radius: 999px;
+}
+
+.app-shell[data-tablet][data-floating-header] .compact-project-group {
+  min-width: 116px;
+  max-width: 30%;
+  margin-right: auto;
+  padding-right: var(--sp-3);
+}
+
+.app-shell[data-floating-header] .compact-project-name {
+  font-size: 15px;
 }
 
 .tablet-modes {
   flex: none;
-  display: flex;
-  align-items: center;
-  padding: var(--sp-1);
-  background: var(--color-surface-2);
-  border-radius: 999px;
-  margin-inline-end: auto;
-}
-
-.compact-header:has(.tablet-modes) .compact-title {
-  flex: 1 1 0;
-  max-width: calc(50% - 290px);
+  margin-right: auto;
 }
 
 .tablet-modes button {
@@ -202,26 +251,30 @@
   .tablet-modes button > svg {
     display: none;
   }
+}
 
-  .compact-header:has(.tablet-modes) .compact-title {
-    max-width: calc(50% - 210px);
+@media (max-width: 699px) {
+  .app-shell[data-tablet] {
+    --tablet-tray: 360px;
   }
 }
-
-/* A vertical panel switch keeps the bottom edge free for tools. Reserve a
-   strip of stage on its left so Fit and picking see the same canvas. */
-.app-shell[data-tablet]:has(.compact-tabs:not(.is-empty)) {
-  --tablet-inset: var(--tablet-rail);
-}
-
-.app-shell[data-tablet] > .workspace {
-  margin-left: var(--tablet-inset);
+.app-shell[data-floating-header] .workspace.column-layout .viewer-rail-stack,
+.app-shell[data-floating-header]
+  .workspace.column-layout
+  :is(.workspace-toast, .activity-lane) {
+  top: calc(var(--compact-header-h) + env(safe-area-inset-top) + var(--sp-2));
 }
 
 .app-shell[data-tablet] .compact-tabs:not(.is-empty) {
   position: absolute;
   grid-row: 2;
-  align-self: center;
+  top: var(--tablet-gap);
+  bottom: calc(var(--tablet-foot, 0px) + 84px);
+  margin-block: auto;
+  height: fit-content;
+  max-height: calc(100% - var(--tablet-foot, 0px) - 96px);
+  overflow-y: auto;
+  justify-content: flex-start;
   left: var(--sp-2);
   width: calc(var(--tablet-rail) - var(--sp-2) * 2);
   flex-direction: column;
@@ -242,8 +295,48 @@
   box-shadow: none;
 }
 
-.app-shell[data-tablet] .compact-stage-layer {
-  left: var(--tablet-inset);
+.app-shell[data-tablet]:has(.compact-tabs:not(.is-empty))
+  .compact-sheet[data-detent='full'] {
+  left: var(--tablet-rail);
+}
+
+.app-shell[data-tablet] .compact-segments {
+  border-radius: var(--radius-lg);
+}
+
+.app-shell[data-tablet] .compact-segments > .compact-segment {
+  flex: 1 1 0;
+  flex-direction: column;
+  gap: var(--sp-1);
+  min-height: 56px;
+  padding: 0;
+  border-radius: var(--radius-md);
+}
+
+.app-shell[data-tablet] .compact-segment .compact-segment-label {
+  max-width: 100%;
+  font-size: 11px;
+}
+
+.app-shell[data-tablet] .compact-stage-controls > .compact-tray {
+  pointer-events: auto;
+  min-width: 0;
+  flex: 1 1 200px;
+  max-width: var(--tablet-tray);
+  padding: 0 var(--sp-2);
+  border-radius: var(--radius-xl);
+  background: var(--color-surface);
+  box-shadow: var(--surface-rim), var(--shadow-2);
+}
+
+.app-shell[data-tablet]
+  .compact-stage-controls:has(> .compact-tray)
+  .compact-fit {
+  margin-left: 0;
+}
+
+.app-shell[data-tablet] .compact-stage-controls > .compact-history {
+  flex: none;
 }
 
 .app-shell[data-tablet] .compact-sheet {
@@ -257,8 +350,25 @@
 }
 
 .app-shell[data-tablet] .compact-sheet[data-detent='peek'] {
-  width: min(560px, 100% - 2 * var(--tablet-gap));
+  width: min(var(--tablet-tray), 100% - 2 * var(--tablet-gap));
   margin-inline: auto;
+}
+
+/* A single bottom row at rest. Selection and command controls still get
+   their own line so they can grow without covering the tray. */
+.app-shell[data-tablet]:has(
+    .compact-sheet[data-detent='peek'].is-row
+      .compact-tray-slot:not([hidden])
+      .compact-tray-verbs
+  )
+  .compact-stage-controls:not(
+    :has(
+      .compact-selection-chip,
+      .compact-analysis-chip,
+      .compact-stage-tray:not(:empty)
+    )
+  ) {
+  bottom: calc(var(--tablet-gap) + 10px);
 }
 
 /* Give the sheet its own column. WebGL's own ResizeObserver centres the
@@ -290,7 +400,43 @@
 
 .app-shell[data-tablet]:has(.compact-sheet[data-detent='half'])
   .compact-stage-controls {
-  bottom: var(--tablet-gap);
+  bottom: calc(var(--tablet-foot, 0px) + var(--tablet-gap));
+}
+
+/* A long, narrow stage makes the part tiny. Use the longer axis for the
+   inspector and leave the full width to both the model and the rows. */
+@media (orientation: portrait), (max-width: 899px) {
+  .app-shell[data-tablet] .compact-sheet {
+    --compact-side-sheet: 0;
+  }
+
+  .app-shell[data-tablet]:has(.compact-sheet[data-detent='half']) {
+    --tablet-reserve: 0px;
+    --tablet-foot: 40dvh;
+  }
+
+  .app-shell[data-tablet]:has(.compact-sheet[data-detent='half']) > .workspace {
+    margin-bottom: var(--tablet-foot);
+  }
+
+  .app-shell[data-tablet] .compact-sheet[data-detent='half'] {
+    left: var(--tablet-gap);
+    width: auto;
+    height: calc(var(--tablet-foot) - var(--tablet-gap));
+  }
+
+  .app-shell[data-tablet]
+    .compact-segments:not(:has(:nth-child(6)))
+    > .compact-segment {
+    flex-direction: row;
+    min-height: var(--compact-target);
+  }
+
+  .app-shell[data-tablet]
+    .compact-segments:not(:has(:nth-child(6)))
+    .compact-segment-label {
+    font-size: clamp(11px, 1.75vw, 13px);
+  }
 }
 
 .app-shell[data-tablet] .compact-notice-host {
@@ -298,7 +444,8 @@
 }
 
 .app-shell[data-tablet] .workspace.column-layout .viewport-scale-indicator {
-  bottom: calc(var(--compact-sheet-h, 0px) + 2 * var(--tablet-gap));
+  bottom: calc(var(--compact-sheet-h, 0px) + 76px);
+  left: var(--tablet-rail);
 }
 
 .app-shell[data-tablet] .compact-tray-caption {
@@ -308,6 +455,24 @@
 
 .app-shell[data-tablet] .compact-tray-all {
   padding-inline: var(--sp-4);
+}
+
+/* The orbit recognizer has already distinguished motion from a tap.
+   Keep targets in place, restore immediately on release or cancellation. */
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-reduced-motion='true'])
+    .app-shell[data-shell='compact']:not([data-tablet]):has(
+      canvas[data-touch-orbit]
+    )
+    :is(
+      .compact-header,
+      .compact-stage-controls,
+      .viewer-rail-stack,
+      .compact-tabs:not(.is-empty)
+    ) {
+    opacity: 0.28;
+    transition: opacity var(--dur-fast) var(--ease-out) 140ms;
+  }
 }
 
 /* Larger shelves make room for more projects and keep demo names near

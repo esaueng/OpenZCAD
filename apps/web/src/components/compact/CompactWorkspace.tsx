@@ -68,7 +68,7 @@ import {
   type CompactPanelId
 } from './panelSheet';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
-import { TrayCaption } from './CompactTray';
+import { TrayCaption, whenSheetSettles } from './CompactTray';
 import { SheetHeadAction } from './sheetHeadAction';
 import { ContextTray } from './ContextTray';
 import { ProjectSheet, SheetRows, type ProjectSheetRow } from './ProjectSheet';
@@ -127,6 +127,8 @@ function FilePage({
 export interface CompactWorkspaceProps extends CompactChromeProps {
   /** Enough space for the tablet rail, mode switch and side inspector. */
   tablet?: boolean;
+  /** Still true while Split View narrows the tablet to the phone frame. */
+  tabletLayout?: boolean;
   /** The sheet's root page: what the workspace puts in it now. */
   sheetContent: ReactNode;
   /** Whether that page holds anything. */
@@ -206,6 +208,7 @@ const TRAY_PAGE = 'tray:';
  */
 export default function CompactWorkspace({
   tablet = false,
+  tabletLayout = tablet,
   projectName,
   saveState,
   workspaceMode,
@@ -519,30 +522,44 @@ export default function CompactWorkspace({
     ],
     []
   );
-  // A side inspector narrows the canvas itself. Ask the viewer to check
-  // the new bounds after opening and rotation, yielding to manual camera
-  // input. Do not replay a request once the inspector has gone away.
+  // Keep checking the same model across the Split View boundary, including
+  // when a narrow pane shrinks further. A manual camera move takes priority.
   const requestClearStage = panels.onStageCovered;
-  const checkSidePanel =
-    tablet &&
-    state.detent === 'half' &&
+  const checkTabletStage =
+    tabletLayout &&
+    state.detent !== 'full' &&
     !sketch &&
     workspaceMode !== 'drawing' &&
     !commandRowPresent &&
     !keypadUp;
   useEffect(() => {
-    if (!checkSidePanel || !requestClearStage) return;
-    let withdraw = requestClearStage();
+    if (!checkTabletStage || !requestClearStage) return;
+    let withdraw: (() => void) | undefined;
+    let stop: (() => void) | undefined;
     const resize = () => {
-      withdraw();
-      withdraw = requestClearStage();
+      stop?.();
+      withdraw?.();
+      // Below the tablet breakpoint the sheet animates to its new height.
+      // Measure after that transition, but respect camera input during it.
+      const since = performance.now();
+      const request = () => {
+        withdraw = requestClearStage({ since });
+      };
+      if (tablet) request();
+      else
+        stop = whenSheetSettles(
+          chromeRef.current?.querySelector('.compact-sheet') ?? null,
+          request
+        );
     };
+    resize();
     window.addEventListener('resize', resize);
     return () => {
       window.removeEventListener('resize', resize);
-      withdraw();
+      stop?.();
+      withdraw?.();
     };
-  }, [checkSidePanel, requestClearStage]);
+  }, [checkTabletStage, requestClearStage, tablet, state.detent]);
 
   // The notice host stands beside the sheet, outside the stage it makes
   // inert at full height: its Undo (a toast's, the status line's) is part
@@ -735,6 +752,16 @@ export default function CompactWorkspace({
   const panelsInStack = state.stack.some(
     (page) => page.key === PANEL_SHEET_PAGE
   );
+  // Keep the left thumb's targets stationary beside a side inspector.
+  // When docked below, put the switcher in reach on the sheet instead.
+  const wide = useMediaQuery('(min-width: 900px) and (orientation: landscape)');
+  const panelInspector =
+    tablet &&
+    state.stack.at(-1)?.key === PANEL_SHEET_PAGE &&
+    (state.detent === 'half' || state.detent === 'full');
+  const panelSegments = panelInspector && !wide;
+  const pinBuild =
+    panelInspector && state.detent === 'half' && build !== null && trayOnly;
   const panelsWereInStack = useRef(false);
   const panelOpen = panels.open;
   const onPanelOpen = panels.onOpen;
@@ -1044,7 +1071,17 @@ export default function CompactWorkspace({
                   </button>
                 </SheetHeadAction>
               ) : null}
-              <CompactPanelSheet panels={panels} segments={!panelBarShown} />
+              <CompactPanelSheet
+                panels={
+                  panelSegments &&
+                  panels.warningCount === 0 &&
+                  panels.open !== 'diagnostics'
+                    ? { ...panels, available: panelTabs }
+                    : panels
+                }
+                segments={panelSegments || !panelBarShown}
+                showLabels={panelSegments}
+              />
             </>
           )
         };
@@ -1167,52 +1204,54 @@ export default function CompactWorkspace({
         />
       ) : null}
       <header ref={headerRef} className="compact-header" {...OWN_ENTER}>
-        <button
-          type="button"
-          className="compact-icon-button"
-          aria-label="Back to projects"
-          onClick={onHome}
-        >
-          <ChevronLeft size={24} aria-hidden="true" />
-        </button>
-        {sketch ? (
-          <div className="compact-title">
-            <h1 className="compact-project-name">{sketch.name}</h1>
-            <span
-              className={`compact-save-dot compact-solve-dot is-${
-                sketch.solve?.tone ?? 'unsolved'
-              }`}
-              role="img"
-              aria-label={`Sketch state: ${sketch.solve?.label ?? 'not solved yet'}`}
-              title={sketch.solve?.label ?? 'Not solved yet'}
-            />
-          </div>
-        ) : (
-          <div className="compact-title">
-            <h1 className="compact-project-name">
-              {/* The name opens the project sheet: rename, properties,
+        <div className="compact-project-group">
+          <button
+            type="button"
+            className="compact-icon-button"
+            aria-label="Back to projects"
+            onClick={onHome}
+          >
+            <ChevronLeft size={24} aria-hidden="true" />
+          </button>
+          {sketch ? (
+            <div className="compact-title">
+              <h1 className="compact-project-name">{sketch.name}</h1>
+              <span
+                className={`compact-save-dot compact-solve-dot is-${
+                  sketch.solve?.tone ?? 'unsolved'
+                }`}
+                role="img"
+                aria-label={`Sketch state: ${sketch.solve?.label ?? 'not solved yet'}`}
+                title={sketch.solve?.label ?? 'Not solved yet'}
+              />
+            </div>
+          ) : (
+            <div className="compact-title">
+              <h1 className="compact-project-name">
+                {/* The name opens the project sheet: rename, properties,
                 sharing, revisions, export and import, units, storage. */}
-              <button
-                type="button"
-                className="compact-project-button"
-                aria-expanded={projectOpen}
-                aria-describedby={projectNameHintId}
-                onClick={() => (projectOpen ? closePages() : push('project'))}
-              >
-                {projectName}
-              </button>
-            </h1>
-            <span id={projectNameHintId} className="visually-hidden">
-              Opens the project sheet
-            </span>
-            <span
-              className={`compact-save-dot is-${saveTone(saveState)}`}
-              role="img"
-              aria-label={presentation.topBarLabel}
-              title={presentation.title}
-            />
-          </div>
-        )}
+                <button
+                  type="button"
+                  className="compact-project-button"
+                  aria-expanded={projectOpen}
+                  aria-describedby={projectNameHintId}
+                  onClick={() => (projectOpen ? closePages() : push('project'))}
+                >
+                  {projectName}
+                </button>
+              </h1>
+              <span id={projectNameHintId} className="visually-hidden">
+                Opens the project sheet
+              </span>
+              <span
+                className={`compact-save-dot is-${saveTone(saveState)}`}
+                role="img"
+                aria-label={presentation.topBarLabel}
+                title={presentation.title}
+              />
+            </div>
+          )}
+        </div>
         {sketch ? (
           <button
             type="button"
@@ -1288,7 +1327,6 @@ export default function CompactWorkspace({
             })}
           </div>
         ) : null}
-        {tablet && historyButtons}
         {!searchOpen && !editRefusal && !panels.warningCount ? (
           <button
             type="button"
@@ -1418,7 +1456,15 @@ export default function CompactWorkspace({
 
       <div className="compact-stage-layer">
         <div ref={floatRef} className="compact-stage-controls" {...OWN_ENTER}>
-          {!tablet && historyButtons}
+          {historyButtons}
+          {pinBuild ? (
+            <ContextTray
+              build={build}
+              allToolsOpen={false}
+              onAllTools={() => push('all-tools', 'half')}
+              onLaunch={closePages}
+            />
+          ) : null}
           {onFit &&
           !sketch &&
           workspaceMode !== 'drawing' &&
@@ -1484,7 +1530,7 @@ export default function CompactWorkspace({
               running command's bar brings its own row, which stands in for
               it: Build's tray goes, and View's or Tweak's waits, hidden,
               with its state, until the command ends. */}
-          {trayShown ? (
+          {trayShown && !pinBuild ? (
             <CompactTrayContext.Provider value={trayValue}>
               <div
                 ref={traySlotRef}
@@ -1539,7 +1585,7 @@ export default function CompactWorkspace({
         />
       </div>
 
-      {panelBarShown && !commentsInTray ? (
+      {panelBarShown && !commentsInTray && !panelSegments ? (
         <nav
           ref={tabsRef}
           className="compact-tabs"
