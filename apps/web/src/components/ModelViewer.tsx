@@ -1420,6 +1420,11 @@ export interface CommentPin {
 /** D07: one model PMI label, as the PMI module draws it. */
 export interface ViewerPmiLabel {
   pmiId: string;
+  /**
+   * The body the entry's face is on. Assemble draws the label through that
+   * body's pose (#2263); `anchor` is where it sits on the body as modelled.
+   */
+  bodyId: string;
   anchor: { x: number; y: number; z: number };
   /** Standalone SVG markup the PMI module generated (escaped text). */
   svg: string;
@@ -2615,6 +2620,13 @@ interface PmiCardBinding {
   frame: HTMLDivElement;
   /** The line from the dot to a card raised off its usual place. */
   leader: HTMLDivElement;
+  /** The label object, placed at `anchor`. */
+  label: CSS2DObject;
+  /** The body the entry's face is on, by the id the viewer draws it under. */
+  bodyId: string;
+  /** Where the dot sits on the body as modelled. */
+  modelAnchor: THREE.Vector3;
+  /** Where the dot is drawn: `modelAnchor` through the body's shown pose. */
   anchor: THREE.Vector3;
   /**
    * The card's size, CSS px, read once it is laid out. Its SVG carries a
@@ -2623,6 +2635,26 @@ interface PmiCardBinding {
    * force a layout to read it again.
    */
   size: { width: number; height: number } | null;
+}
+
+/**
+ * #2263: draws each model PMI label through its body's shown pose. Assemble
+ * draws a component body by an object matrix (its solved joint pose, any
+ * explode offset included) rather than rebuilding it, so a dot left at its
+ * modelled anchor stays behind while the part moves. A body Assemble does
+ * not pose — Build, or a body that is no component — keeps its anchor.
+ */
+function posePmiCards(
+  bindings: readonly PmiCardBinding[],
+  matrices: ReadonlyMap<string, readonly number[]> | undefined
+) {
+  const pose = new THREE.Matrix4();
+  for (const binding of bindings) {
+    const matrix = matrices?.get(binding.bodyId);
+    binding.anchor.copy(binding.modelAnchor);
+    if (matrix) binding.anchor.applyMatrix4(pose.fromArray(matrix));
+    binding.label.position.copy(binding.anchor);
+  }
 }
 
 /**
@@ -16667,19 +16699,34 @@ export function ModelViewer({
       element.append(leader, frame);
       const label = new CSS2DObject(element);
       label.name = 'pmi-label';
-      label.position.set(entry.anchor.x, entry.anchor.y, entry.anchor.z);
+      const modelAnchor = new THREE.Vector3(
+        entry.anchor.x,
+        entry.anchor.y,
+        entry.anchor.z
+      );
+      label.position.copy(modelAnchor);
       group.add(label);
       cards.push({
         element,
         frame,
         leader,
-        anchor: label.position.clone(),
+        label,
+        bodyId: entry.bodyId,
+        modelAnchor,
+        anchor: modelAnchor.clone(),
         size: null
       });
     }
     pmiCardsRef.current = cards;
     context.requestRender();
   }, [pmiLabels]);
+
+  // #2263: the labels follow their bodies' Assemble poses. Apart from the
+  // labels themselves, so a playback frame moves them without rebuilding.
+  useEffect(() => {
+    posePmiCards(pmiCardsRef.current, assemblyView?.matrices);
+    contextRef.current?.requestRender();
+  }, [pmiLabels, assemblyView]);
 
   // Measurements are session-owned overlays. They use their own group so an
   // exact body refresh cannot remove a pinned result between React commits.

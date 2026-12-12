@@ -334,6 +334,8 @@ export function modelPmiSvg(
 /** One viewport label: where it anchors, what it draws, and its state. */
 export interface PmiViewportLabel {
   pmiId: string;
+  /** The body the entry's face is on: Assemble poses the label with it. */
+  bodyId: string;
   anchor: Vector3;
   svg: string;
   name: string;
@@ -437,6 +439,7 @@ export function pmiViewportLabels(
     const resolution = resolutions.get(annotation.pmiId);
     return {
       pmiId: annotation.pmiId,
+      bodyId: annotation.face.bodyId,
       anchor: resolution?.ok
         ? pmiAnchorOnFace(
             bodies[annotation.face.bodyId],
