@@ -22,11 +22,16 @@ import {
   type DrawingSheet,
   type DrawingSheetId,
   type DrawingViewId,
+  type EdgeTopology,
   type ProjectDocument
 } from '@openzcad/shared';
 import { projectView } from '../apps/web/src/lib/drawing/projectView';
 import { projectionBodyInput } from '../apps/web/src/lib/drawing/sheetSources';
-import { resolveSheetAnnotations } from '../apps/web/src/lib/drawing/annotations';
+import {
+  markBrokenHosts,
+  markHiddenLeaders,
+  resolveSheetAnnotations
+} from '../apps/web/src/lib/drawing/annotations';
 import {
   drawingAssistantDigest,
   type DrawingAssistantSource
@@ -106,7 +111,7 @@ async function drawnPlate() {
     autoDimension: () =>
       planAutoDimensions(doc.drawings!.sheets[0]!, views, bodies, doc.units)
   });
-  return { base, document, manager, bodies, bodyId, source };
+  return { base, document, manager, bodies, bodyId, source, views };
 }
 
 // An edge running into the view draws as a point: neither level nor plumb.
@@ -595,5 +600,102 @@ describe('assistant drawing operations (D06 slice E)', () => {
         )
       ).toThrow('Wait for every view to be drawn, then ask again.');
     });
+  });
+
+  it('reports a datum whose leader its view hides, and the frame citing it, as broken (#3172)', async () => {
+    const { bodies, bodyId, views } = await drawnPlate();
+    const body = bodies[bodyId]!;
+    const { min, max } = body.bbox;
+    const near = (a: number, b: number) => Math.abs(a - b) < 1e-6;
+    // The top edge at depth y: the front view looks along +Y, so with
+    // hidden lines off the back one lies behind the front one and the view
+    // draws nothing of it.
+    const topAt = (y: number): EdgeTopology => {
+      const found = body.topology!.edges.filter((edge) => {
+        if (edge.displayRole === 'seam') return false;
+        const p = edge.points;
+        return [p.slice(0, 3), p.slice(p.length - 3)].every(
+          (point) => near(point[1]!, y) && near(point[2]!, max.z)
+        );
+      });
+      expect(found).toHaveLength(1);
+      return found[0]!;
+    };
+    const refOf = (edge: EdgeTopology) => ({
+      bodyId,
+      hash: edge.hash,
+      ...(edge.reference ? { reference: edge.reference } : {})
+    });
+    const annotations: DrawingAnnotation[] = [
+      {
+        annotationId: 'dan_a' as DrawingAnnotation['annotationId'],
+        kind: 'datum-feature',
+        viewId: frontId,
+        letter: 'A',
+        leader: refOf(topAt(max.y)),
+        placementMm: { x: -30, y: 20 }
+      },
+      {
+        annotationId: 'dan_pos' as DrawingAnnotation['annotationId'],
+        kind: 'feature-control-frame',
+        viewId: frontId,
+        leader: refOf(topAt(min.y)),
+        characteristic: 'parallelism',
+        amount: 0.05,
+        datums: [{ letter: 'A' }],
+        placementMm: { x: 30, y: 20 }
+      }
+    ];
+    const sheet: DrawingSheet = {
+      sheetId,
+      name: 'Sheet 1',
+      paper: { size: 'A3', orientation: 'landscape' },
+      scale: { numerator: 2, denominator: 1 },
+      projectionAngle: 'third',
+      titleBlock: {},
+      source: { fingerprint: 'v1:test' },
+      views: [views[0]!.view],
+      annotations
+    };
+    // The workspace's resolutions: the datum's leader is hidden, and the
+    // frame citing it waits on it.
+    const workspace = markBrokenHosts(
+      sheet,
+      markHiddenLeaders(
+        sheet,
+        resolveSheetAnnotations(sheet, bodies, 'mm'),
+        views,
+        'mm',
+        bodies
+      )
+    );
+    const broken = (id: DrawingAnnotation['annotationId']) => {
+      const entry = workspace.get(id);
+      return entry && !entry.ok ? entry : null;
+    };
+    expect(broken(annotations[0]!.annotationId)?.reason).toBe('leader-hidden');
+    expect(broken(annotations[1]!.annotationId)?.reason).toBe('datum-broken');
+    // The digest says the same, whether it resolves the sheet itself or is
+    // handed the workspace's resolutions.
+    const expected = annotations.map(({ annotationId }) => ({
+      annotationId,
+      broken: broken(annotationId)!.message
+    }));
+    for (const resolutions of [undefined, workspace]) {
+      const digest = drawingAssistantDigest({
+        sheet,
+        views,
+        bodies,
+        units: 'mm',
+        ready: true,
+        ...(resolutions ? { resolutions } : {})
+      });
+      expect(
+        digest.annotations.map(({ annotationId, broken }) => ({
+          annotationId,
+          broken
+        }))
+      ).toEqual(expected);
+    }
   });
 });
