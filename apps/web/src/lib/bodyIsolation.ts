@@ -1,3 +1,6 @@
+import { toBodyId, type ProjectDocument } from '@openzcad/shared';
+import { drawingBodyReplacements } from './drawing/bodySuccessors';
+
 /**
  * Isolation is a temporary view over the user's own hidden set: entering it
  * remembers that set, and leaving it puts the set back rather than showing
@@ -13,6 +16,18 @@ export interface BodyIsolation {
   readonly priorHidden: ReadonlySet<string>;
   /** The hidden set isolation itself applied. */
   readonly appliedHidden: ReadonlySet<string>;
+  /**
+   * Bodies this isolation followed to `bodyId`, oldest first: each was
+   * replaced one-to-one by the next (a Fillet consumes its body and makes a
+   * successor). Undoing that feature brings the earlier body back.
+   */
+  readonly followed?: readonly string[];
+  /**
+   * Every body this isolation has been on, the one the user isolated first.
+   * Unlike `followed` it keeps the bodies an Undo moved back from, so a
+   * Redo finds them as isolation left them.
+   */
+  readonly visited?: readonly string[];
 }
 
 export interface IsolationStep {
@@ -33,15 +48,26 @@ export interface IsolationStep {
  *   the user's, so the record is dropped and the set left as it is.
  * - `suspended`: a preview stands in for the model and has removed or hidden
  *   the isolated body. A preview is not a change yet, so the record waits.
+ * - `moved`: the committed model replaced the isolated body one-to-one (a
+ *   Fillet, Chamfer, Hole and the like consume it and make one successor),
+ *   or an Undo brought back a body isolation followed from. It is still the
+ *   body the user isolated, so isolation carries over to `bodyId` (#2268).
  * - `ended`: the committed model no longer shows the isolated body (deleted,
- *   consumed by a boolean, undone, or switched off by a parameter). Ending
- *   puts back the hidden set from before isolation began.
+ *   consumed by a boolean, undone, or switched off by a parameter) and it has
+ *   no unambiguous successor. Ending puts back the hidden set from before
+ *   isolation began.
  */
 export type IsolationState =
   | { readonly kind: 'none' }
   | { readonly kind: 'active'; readonly bodyId: string }
   | { readonly kind: 'replaced' }
   | { readonly kind: 'suspended' }
+  | {
+      readonly kind: 'moved';
+      readonly bodyId: string;
+      readonly followed: readonly string[];
+      readonly visited: readonly string[];
+    }
   | {
       readonly kind: 'ended';
       readonly reason: 'removed' | 'hidden';
@@ -53,7 +79,13 @@ export function bodyIsolationState(
   hidden: ReadonlySet<string>,
   localHidden: ReadonlySet<string>,
   recorded: BodyIsolation | null,
-  previewing: boolean
+  previewing: boolean,
+  /**
+   * The one body that replaced `bodyId` through one-to-one features in the
+   * committed model, or null when it has none or more than one. Never
+   * guessed from names or geometry.
+   */
+  successorOf: (bodyId: string) => string | null = () => null
 ): IsolationState {
   if (!recorded) return { kind: 'none' };
   if (!sameSet(recorded.appliedHidden, localHidden))
@@ -62,10 +94,31 @@ export function bodyIsolationState(
   if (!removed && !hidden.has(recorded.bodyId))
     return { kind: 'active', bodyId: recorded.bodyId };
   if (previewing) return { kind: 'suspended' };
+  if (removed) {
+    const followed = recorded.followed ?? [];
+    const visited = recorded.visited ?? [recorded.bodyId];
+    const move = (bodyId: string, path: readonly string[]): IsolationState => ({
+      kind: 'moved',
+      bodyId,
+      followed: path,
+      visited: visited.includes(bodyId) ? visited : [...visited, bodyId]
+    });
+    const successor = successorOf(recorded.bodyId);
+    if (successor !== null && bodyIds.includes(successor))
+      return move(successor, [...followed, recorded.bodyId]);
+    // An Undo, a rollback or a deleted Fillet brings back a body isolation
+    // followed from, or another one-to-one result of it.
+    for (let index = followed.length - 1; index >= 0; index -= 1) {
+      const from = followed[index]!;
+      const at = bodyIds.includes(from) ? from : successorOf(from);
+      if (at !== null && bodyIds.includes(at))
+        return move(at, followed.slice(0, at === from ? index : index + 1));
+    }
+  }
   return {
     kind: 'ended',
     reason: removed ? 'removed' : 'hidden',
-    hidden: new Set(recorded.priorHidden)
+    hidden: new Set(restoredHidden(recorded))
   };
 }
 
@@ -95,7 +148,7 @@ export function persistedHiddenBodyIds(
   recorded: BodyIsolation | null
 ): ReadonlySet<string> {
   return recorded && sameSet(recorded.appliedHidden, localHidden)
-    ? recorded.priorHidden
+    ? restoredHidden(recorded)
     : localHidden;
 }
 
@@ -121,7 +174,7 @@ export function toggleBodyIsolation(
     activeIsolatedBodyId(bodyIds, hidden, localHidden, isolation) === bodyId
   ) {
     return {
-      hidden: new Set(isolation.priorHidden),
+      hidden: new Set(restoredHidden(isolation)),
       isolation: null,
       entered: false
     };
@@ -132,7 +185,7 @@ export function toggleBodyIsolation(
     // Isolating a second body keeps the set from before the first.
     isolation: {
       bodyId,
-      priorHidden: new Set(isolation?.priorHidden ?? localHidden),
+      priorHidden: new Set(isolation ? restoredHidden(isolation) : localHidden),
       appliedHidden: hiddenNow
     },
     entered: true
@@ -152,13 +205,67 @@ export function releaseIsolationToParameter<T extends BodyIsolation>(
   bodyIds: readonly string[]
 ): T | null {
   if (!recorded) return recorded;
-  const keep = (set: ReadonlySet<string>) =>
-    new Set([...set].filter((id) => !bodyIds.includes(id)));
+  const keep = (set: ReadonlySet<string>, drop: readonly string[]) =>
+    new Set([...set].filter((id) => !drop.includes(id)));
+  // The user's hide of the body they isolated spreads to every body
+  // isolation followed (`restoredHidden`). A parameter taking over any of
+  // them takes over that one choice, so it is released for all of them, as
+  // it would be for one id. A body isolated while shown spreads nothing, so
+  // the other ids keep the choices the user made for them.
+  const visited = recorded.visited ?? [recorded.bodyId];
+  const released =
+    recorded.priorHidden.has(visited[0]!) &&
+    visited.some((id) => bodyIds.includes(id))
+      ? [...bodyIds, ...visited]
+      : bodyIds;
   return {
     ...recorded,
-    priorHidden: keep(recorded.priorHidden),
-    appliedHidden: keep(recorded.appliedHidden)
+    priorHidden: keep(recorded.priorHidden, released),
+    appliedHidden: keep(recorded.appliedHidden, bodyIds)
   };
+}
+
+/**
+ * The successor `bodyIsolationState` follows in `document`: the one body a
+ * chain of one-to-one features (Fillet, Chamfer, Hole, Shell, Draft and the
+ * like) made from it, as a drawing's Update proposes. A boolean, split,
+ * pattern or copy has no single successor, so isolating its input still ends.
+ */
+export function isolatedBodySuccessor(
+  document: ProjectDocument
+): (bodyId: string) => string | null {
+  return (bodyId) => {
+    const replacements = drawingBodyReplacements(
+      document,
+      document.derived.bodyRepresentations,
+      [toBodyId(bodyId)]
+    );
+    return replacements?.length === 1 ? replacements[0]!.to : null;
+  };
+}
+
+const restoredBySession = new WeakMap<BodyIsolation, ReadonlySet<string>>();
+
+/**
+ * The hidden set leaving `recorded` puts back: the one from before it began,
+ * adjusted for the bodies isolation followed (#2268). When the user had
+ * hidden the body they isolated, every body isolation has been on is hidden
+ * again, so an Undo or a Redo brings each back hidden. When it was shown,
+ * the body isolated now is shown and every other id keeps its own choice,
+ * so a result the user had hidden stays hidden when a Redo brings it back.
+ */
+function restoredHidden(recorded: BodyIsolation): ReadonlySet<string> {
+  const visited = recorded.visited ?? [recorded.bodyId];
+  if (visited.length < 2) return recorded.priorHidden;
+  // The view's save effect re-runs when this set's identity changes, and a
+  // record is never changed in place, so each record keeps one.
+  const cached = restoredBySession.get(recorded);
+  if (cached) return cached;
+  const hidden = new Set(recorded.priorHidden);
+  if (hidden.has(visited[0]!)) for (const id of visited) hidden.add(id);
+  else hidden.delete(recorded.bodyId);
+  restoredBySession.set(recorded, hidden);
+  return hidden;
 }
 
 function sameSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
