@@ -182,7 +182,7 @@ test('a drawing view on a failed row is drawn from the active row for one export
   const { drawings, canvas, panel } = await openDraw(page, false);
   const front = canvas.locator('[data-view="front"]');
   await expect(front.locator('.drawing-view-label')).toHaveText(
-    'Front — Not built',
+    'Front · Large — Not built',
     BUILT
   );
   const pdf = drawings.getByRole('button', { name: 'Export PDF' });
@@ -212,7 +212,7 @@ test('a drawing view on a failed row is drawn from the active row for one export
     'The next export draws Front view, Top view, Left view using the active configuration “Small”'
   );
   // The mass readout still weighs Large, which has none: export only.
-  await canvas.getByRole('button', { name: 'Front view' }).click();
+  await canvas.getByRole('button', { name: 'Front · Large view' }).click();
   await expect(
     panel
       .getByRole('group', { name: 'Mass properties · Large' })
@@ -235,7 +235,7 @@ test('a drawing view on a failed row is drawn from the active row for one export
 
   // One export: the sheet is refused again afterwards.
   await expect(front.locator('.drawing-view-label')).toHaveText(
-    'Front — Not built',
+    'Front · Large — Not built',
     BUILT
   );
   await expect(pdf).toBeDisabled();
