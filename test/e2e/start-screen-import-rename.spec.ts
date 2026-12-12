@@ -398,47 +398,56 @@ const DEGREE_FOUR_SPLINE_DXF = [
   .flat()
   .join('\r\n');
 
-test(
-  'a Library DXF import with nothing to sketch leaves no project behind',
-  { tag: '@ci-smoke' },
-  async ({ page }) => {
-    test.setTimeout(90_000);
-    await stubAnonymousApi(page);
-    await page.goto('/');
-    await page.getByLabel('Project name').fill('Existing part');
-    await page.getByRole('button', { name: 'New project' }).click();
-    await expect(
-      page.getByRole('button', { name: 'Rename project Existing part' })
-    ).toBeVisible();
-    await page.getByTitle('Back to projects').click();
-    await expect(page.locator('.start-screen > .file-drop-target')).toHaveCount(
-      1
-    );
-    const tiles = page.locator('.start-tile-project');
-    await expect(tiles).toHaveCount(1);
+for (const account of [false, true]) {
+  test(
+    `a Library DXF import with nothing to sketch leaves no project behind${account ? ' in the account' : ''}`,
+    { tag: '@ci-smoke' },
+    async ({ page }) => {
+      test.setTimeout(90_000);
+      if (account) await stubApi(page);
+      else await stubAnonymousApi(page);
+      await page.goto('/');
+      await page.getByLabel('Project name').fill('Existing part');
+      await page.getByRole('button', { name: 'New project' }).click();
+      await expect(
+        page.getByRole('button', { name: 'Rename project Existing part' })
+      ).toBeVisible();
+      await page.getByTitle('Back to projects').click();
+      await expect(
+        page.locator('.start-screen > .file-drop-target')
+      ).toHaveCount(1);
+      const tiles = page.locator('.start-tile-project');
+      await expect(tiles).toHaveCount(1);
 
-    expect(
-      await dropOnStartScreen(page, 'spline.dxf', DEGREE_FOUR_SPLINE_DXF)
-    ).toBe(false);
-    // Back on the Library with the importer's own reason.
-    await expect(page.locator('.toast.warning')).toContainText(
-      'SPLINE (degree 4)',
-      { timeout: 30_000 }
-    );
-    await expect(page.locator('.start-screen')).toBeVisible();
-    await expect(tiles).toHaveCount(1);
-    await expect(tiles).toContainText(['Existing part']);
-    await expect(
-      page.locator('.start-tile-name', { hasText: 'spline' })
-    ).toHaveCount(0);
+      expect(
+        await dropOnStartScreen(page, 'spline.dxf', DEGREE_FOUR_SPLINE_DXF)
+      ).toBe(false);
+      if (account) {
+        await page
+          .getByRole('dialog', { name: 'Where should spline be kept?' })
+          .getByRole('button', { name: 'Save to my account' })
+          .click();
+      }
+      // Back on the Library with the importer's own reason.
+      await expect(page.locator('.toast.warning')).toContainText(
+        'SPLINE (degree 4)',
+        { timeout: 30_000 }
+      );
+      await expect(page.locator('.start-screen')).toBeVisible();
+      await expect(tiles).toHaveCount(1);
+      await expect(tiles).toContainText(['Existing part']);
+      await expect(
+        page.locator('.start-tile-name', { hasText: 'spline' })
+      ).toHaveCount(0);
 
-    // Nothing was saved either: a reload lists the same one project.
-    await page.reload();
-    await expect(page.locator('.start-screen')).toBeVisible();
-    await expect(tiles).toHaveCount(1);
-    await expect(tiles).toContainText(['Existing part']);
-  }
-);
+      // Nothing was saved either: a reload lists the same one project.
+      await page.reload();
+      await expect(page.locator('.start-screen')).toBeVisible();
+      await expect(tiles).toHaveCount(1);
+      await expect(tiles).toContainText(['Existing part']);
+    }
+  );
+}
 
 // I14: renaming meant opening the project; copies of a sample kept "Demo ·".
 test(

@@ -210,6 +210,7 @@ describe('discardEmptyStartScreenImport', () => {
       status?: { text: string; at: number };
       homeLeaves?: boolean;
       destroyFails?: boolean;
+      saved?: number | undefined;
     } = {}
   ) {
     // The Library's projects: the one made for the file and one before it.
@@ -221,6 +222,8 @@ describe('discardEmptyStartScreenImport', () => {
     const host: StartScreenImportCleanupHost = {
       current: () => open,
       importRunning: () => options.running ?? false,
+      savedVersion: async () =>
+        'saved' in options ? options.saved : made.version,
       lastStatus: () => options.status ?? { text: refusal, at: 2 },
       goHome: vi.fn(async () => {
         if (options.homeLeaves ?? true) open = null;
@@ -289,6 +292,33 @@ describe('discardEmptyStartScreenImport', () => {
     expect(run.host.goHome).not.toHaveBeenCalled();
   });
 
+  it('removes the project a lone .shapr made, refused for its missing STEP', async () => {
+    const run = harness({
+      status: {
+        text: 'Shapr3D migration requires exactly one .shapr project and one companion .step or .stp file.',
+        at: 2
+      }
+    });
+    expect(
+      await discardEmptyStartScreenImport(
+        run.host,
+        made,
+        [file('Gearbox.shapr')],
+        1
+      )
+    ).toBe(true);
+    expect([...run.library]).toEqual(['project_before']);
+  });
+
+  it('keeps a project edited and saved while Home closed it', async () => {
+    const run = harness({ saved: 2 });
+    expect(
+      await discardEmptyStartScreenImport(run.host, made, [file('a.dxf')], 1)
+    ).toBe(false);
+    expect(run.host.destroy).not.toHaveBeenCalled();
+    expect(run.statuses).toEqual([]);
+  });
+
   it('keeps the project when Home could not close it', async () => {
     const run = harness({ homeLeaves: false });
     expect(
@@ -304,11 +334,13 @@ describe('discardEmptyStartScreenImport', () => {
     expect(run.statuses).toEqual(['a.dxf was not imported.']);
   });
 
-  it('still restates the refusal when the project could not be removed', async () => {
+  it('says so when the project could not be removed', async () => {
     const run = harness({ destroyFails: true });
     expect(
       await discardEmptyStartScreenImport(run.host, made, [file('a.dxf')], 1)
     ).toBe(true);
-    expect(run.statuses).toEqual([refusal]);
+    const said = `${refusal} Its empty project could not be removed.`;
+    expect(run.statuses).toEqual([said]);
+    expect(run.warnings).toEqual([said]);
   });
 });

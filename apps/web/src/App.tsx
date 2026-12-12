@@ -5077,6 +5077,7 @@ export function App() {
    * pending from `cancelRequested`, and the run itself learns from the signal.
    */
   const importAbortRef = useRef<AbortController | null>(null);
+  const importsInFlightRef = useRef(0);
   const cancelImportRun = useCallback(() => {
     importAbortRef.current?.abort();
     // Flipped synchronously so the card acknowledges the press while worker
@@ -9489,7 +9490,10 @@ export function App() {
       await discardEmptyStartScreenImport(
         {
           current: () => managerRef.current?.document ?? null,
-          importRunning: () => importAbortRef.current !== null,
+          importRunning: () =>
+            importAbortRef.current !== null || importsInFlightRef.current > 0,
+          savedVersion: async () =>
+            (await loadLocalProjectSummary(made.projectId))?.documentVersion,
           lastStatus: () => ({
             text: lastStatusTextRef.current,
             at: lastStatusAtRef.current
@@ -23516,7 +23520,17 @@ export function App() {
     return false;
   }
 
+  /** Imports under way, which a Library import's cleanup waits out. */
   async function handleImportFiles(files: File[]) {
+    importsInFlightRef.current += 1;
+    try {
+      await importFiles(files);
+    } finally {
+      importsInFlightRef.current -= 1;
+    }
+  }
+
+  async function importFiles(files: File[]) {
     // The files belong to the project on screen now. Loading the naming
     // helper can outlast a switch to another project, whose manager the
     // import below would otherwise read and write. A newer revision of the

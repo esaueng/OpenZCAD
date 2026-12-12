@@ -135,6 +135,8 @@ export interface StartScreenImportCleanupHost {
   current(): { projectId: string; version: number } | null;
   /** True while another import run holds the workspace. */
   importRunning(): boolean;
+  /** The version of the project's saved device copy, once Home closed it. */
+  savedVersion(): Promise<number | undefined>;
   /** The last status line written, and when. */
   lastStatus(): { text: string; at: number };
   /** Closes the project for the Library, as Home does. */
@@ -162,8 +164,14 @@ export async function discardEmptyStartScreenImport(
   files: File[],
   statusAtStart: number
 ): Promise<boolean> {
-  // A Shapr3D pair stops at its preview card and applies later.
-  if (files.some((file) => /\.shapr$/i.test(file.name))) return false;
+  // A Shapr3D pair stops at its preview card and applies later; a lone
+  // .shapr or a wrong set is refused before any preview, like a bad file.
+  if (
+    files.length === 2 &&
+    files.some((file) => /\.shapr$/i.test(file.name)) &&
+    files.some((file) => /\.(?:step|stp)$/i.test(file.name))
+  )
+    return false;
   const untouched = () => {
     const open = host.current();
     return (
@@ -182,12 +190,16 @@ export async function discardEmptyStartScreenImport(
   // Home stops when the save failed or another navigation took over: the
   // project is then still open, or another one is, and either way kept.
   if (host.current() !== null) return false;
+  // Home saved whatever was edited while it closed the project: kept then.
+  if ((await host.savedVersion()) !== made.version) return false;
+  let said = message;
   try {
     await host.destroy();
   } catch {
     // Still listed: the Library shows the empty project it could not remove.
+    said = `${message} Its empty project could not be removed.`;
   }
-  host.setStatus(message, { refusal: true });
-  host.warn(message);
+  host.setStatus(said, { refusal: true });
+  host.warn(said);
   return true;
 }
