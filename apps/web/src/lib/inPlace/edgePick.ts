@@ -57,7 +57,15 @@ export function edgePickOf(
     bodyId,
     hash: edge.hash,
     topologyId: edge.topologyId,
-    ...(edge.reference ? { reference: edge.reference } : {}),
+    ...(edge.reference
+      ? {
+          reference: edge.reference,
+          curve: {
+            curveType: edge.reference.witness.curveType,
+            closed: edge.reference.witness.closed
+          }
+        }
+      : {}),
     faces: edgeFacesInKernelOrder(body, edge),
     ...(middle && away
       ? {
@@ -110,7 +118,8 @@ export function refreshedEdgePicks(
       pick.outward,
       pick.end,
       pick.start,
-      pick.faces
+      pick.faces,
+      pick.curve
     ]);
   const edges = picks.flatMap((pick) => {
     const body = representations[pick.bodyId];
@@ -127,9 +136,12 @@ export function refreshedEdgePicks(
     );
     // An input that publishes no drawn edge keeps the blend face anchor
     // its seed placed the handle on.
+    // The curve is the live edge's alone (#3171): one the body no longer
+    // names is not kept from the held pick.
+    const { curve: _held, ...held } = pick;
     const next: EdgePick = fresh
       ? {
-          ...pick,
+          ...held,
           ...(Object.fromEntries(
             Object.entries(fresh).filter(([, part]) => part !== undefined)
           ) as EdgePick),

@@ -1147,7 +1147,9 @@ export function inPlaceEditSeed(
         }
         const { reference: _current, ...placed } = edge;
         // Placed where the edge is now (found by name if its hash moved),
-        // but stored back as it was stored.
+        // but stored back as it was stored. Its live curve stays, so a
+        // hash-only variable fillet on a rim still meets the straight-edge
+        // gate (#3171).
         seed.slots.edges.push({
           ...placed,
           hash,

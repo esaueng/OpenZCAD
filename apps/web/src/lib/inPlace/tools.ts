@@ -367,6 +367,12 @@ export interface EdgePick {
   topologyId: string;
   /** Its lineage name, when the body publishes one. */
   reference?: EdgeTopologyReferenceV5;
+  /**
+   * #3171: the curve the body names the edge on now (its live witness),
+   * read afresh where `reference` may stay the stored one, or none: a
+   * reopened hash-only fillet still knows a rim is not straight.
+   */
+  curve?: { curveType: string; closed: boolean };
   /** The middle of its drawn polyline, and the way out of the body there. */
   middle?: Vector3;
   outward?: Vector3;
@@ -8584,10 +8590,10 @@ export function filletEdgeRuns(
  * curve the body does not name, which the kernel then judges.
  */
 export function filletVariableSpineProblem(
-  edges: readonly Pick<EdgePick, 'reference'>[]
+  edges: readonly Pick<EdgePick, 'reference' | 'curve'>[]
 ): string | null {
   for (const pick of edges) {
-    const witness = pick.reference?.witness;
+    const witness = pick.curve ?? pick.reference?.witness;
     const type = witness?.curveType.toUpperCase();
     if (!type || type === 'LINE') continue;
     const curve =
