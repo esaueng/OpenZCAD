@@ -2703,6 +2703,29 @@ describe('an untouched edit writes the feature back as stored', () => {
       // body's current name for the new hash.
       expect(request.edgeHashes).toEqual([21]);
       expect(request.edgeRuns).toEqual([true]);
+      // A request without the runs (another Radius at), or without names (an
+      // unnamed edge picked beside it), has no stored name to keep: each
+      // edge goes by its hash now, as the build finds it (review).
+      const hashes = (
+        options: Record<string, string>,
+        picked: InPlaceSlots['edges']
+      ) =>
+        (
+          spec.request(
+            { ...slots, edges: picked },
+            armed.seed.values,
+            options,
+            ctx,
+            armed.seed.values
+          ) as { edgeHashes: number[] }
+        ).edgeHashes;
+      expect(hashes({ law: 'scurve', radiusAt: 'ends' }, edges)).toEqual([31]);
+      expect(
+        hashes({ law: 'constant' }, [
+          ...edges,
+          { bodyId: BODY, hash: 45, topologyId: 'e45' }
+        ])
+      ).toEqual([31, 45]);
       expect(
         refreshEdgeFormReferencesForCommit(
           body as never,

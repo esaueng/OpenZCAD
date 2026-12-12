@@ -8451,9 +8451,13 @@ const fillet: InPlaceToolSpec = {
       // name carries, as an untouched edit stores it, so Done keeps that
       // name beside the run measured against it: a rebuilt edge's hash
       // would have Done write the body's current name instead (#2286
-      // review).
+      // review). Only while the request carries both the runs and the
+      // names: without them the build finds each edge by its hash now.
       edgeHashes: slots.edges.map((edge) =>
-        edge.run !== undefined && edge.reference?.lineageName
+        runs &&
+        references &&
+        edge.run !== undefined &&
+        edge.reference?.lineageName
           ? edge.reference.currentHash
           : edge.hash
       ),
