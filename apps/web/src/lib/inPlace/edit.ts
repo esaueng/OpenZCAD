@@ -161,7 +161,9 @@ export function inPlaceEditFacePick(
         ...pick,
         hash: reference.currentHash,
         reference,
-        ...(saved ? { savedReference: reference } : {})
+        ...(saved
+          ? { savedReference: { reference, topologyId: pick.topologyId } }
+          : {})
       }
     : pick;
 }

@@ -299,12 +299,30 @@ export interface FacePick {
    */
   reference?: FaceTopologyReferenceV5;
   /**
-   * The edited feature's saved reference for this face, which the
-   * submission binds as replay does (#2131, #2117). It counts only while the
-   * pick's hash is still the saved one: a click merged over the pick brings
-   * its own hash and reference, and is bound by its hash.
+   * The edited feature's saved reference for this face and the live face it
+   * was found on, which the submission binds as replay does (#2131, #2117).
+   * See {@link keptSavedReference}.
    */
-  savedReference?: FaceTopologyReferenceV5;
+  savedReference?: {
+    reference: FaceTopologyReferenceV5;
+    topologyId: string;
+  };
+}
+
+/**
+ * The saved reference a pick still holds: only while it is the live face
+ * the reference was found on, at the saved hash. A click merged over the
+ * pick (a Draft hinge placed on it) brings its own face and hash, and is
+ * bound by its hash as any click is.
+ */
+export function keptSavedReference(
+  face: Pick<FacePick, 'hash' | 'topologyId' | 'savedReference'>
+): FaceTopologyReferenceV5 | undefined {
+  const saved = face.savedReference;
+  return saved?.topologyId === face.topologyId &&
+    saved.reference.currentHash === face.hash
+    ? saved.reference
+    : undefined;
 }
 
 /** A picked model edge, with where its handles stand. */
@@ -4974,9 +4992,8 @@ function faceReferences<K extends string>(
 function savedReference(face: FacePick): {
   faceReference?: FaceTopologyReferenceV5;
 } {
-  return face.savedReference?.currentHash === face.hash
-    ? { faceReference: face.savedReference }
-    : {};
+  const reference = keptSavedReference(face);
+  return reference ? { faceReference: reference } : {};
 }
 
 const shell: InPlaceToolSpec = {

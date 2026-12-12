@@ -623,7 +623,10 @@ describe('which picks carry a saved reference into the submission', () => {
 
   it('passes the saved pair of a pick an edit seeded, and nothing for a click', () => {
     const seeded = inPlaceEditFacePick(live, saved)!;
-    expect(seeded).toMatchObject({ hash: 11, savedReference: saved });
+    expect(seeded).toMatchObject({
+      hash: 11,
+      savedReference: { reference: saved, topologyId: 'f12' }
+    });
     expect(shellState([seeded])).toMatchObject({
       openingFaceHashes: [11],
       openingFaceReferences: [saved]
@@ -648,8 +651,24 @@ describe('which picks carry a saved reference into the submission', () => {
     expect(shellState([sameFace]).openingFaceReferences).toEqual([saved]);
     // Another hash: the click is bound by its hash alone.
     const merged = { ...seeded, ...live };
-    expect(merged.savedReference).toBe(saved);
+    expect(merged.savedReference?.reference).toBe(saved);
     expect(shellState([merged])).not.toHaveProperty('openingFaceReferences');
+    // Another face that an upstream edit gave the saved hash (a turned copy's
+    // opposite side): the click is that face, bound by its hash, never by the
+    // saved face's lineage.
+    const opposite: FacePick = {
+      ...live,
+      hash: 11,
+      topologyId: 'f11-opposite',
+      reference: {
+        ...saved,
+        lineageName: 'primitive.box.face.z-min',
+        currentHash: 11
+      }
+    };
+    expect(shellState([{ ...seeded, ...opposite }])).not.toHaveProperty(
+      'openingFaceReferences'
+    );
     // With a saved face beside it, the click's slot holds no reference.
     const other = inPlaceEditFacePick(
       { ...live, hash: 13, topologyId: 'f13' },
