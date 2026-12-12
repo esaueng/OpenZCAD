@@ -14,12 +14,14 @@ import type {
   Vector3
 } from '@openzcad/shared';
 import { TOOL_META } from '../tools';
+import { trayStep } from '../compactTray';
 import { placementFrame } from './primitives';
 import {
   IN_PLACE_TOOL_SPECS,
   holdSplitTool,
   splitToolLabel,
   filletSelectionVertices,
+  filletVariableSpineProblem,
   axisCandidatesFor,
   clampValue,
   displayedValue,
@@ -3924,6 +3926,73 @@ describe('fillet and chamfer run in place', () => {
           { law: 'scurve', radiusAt: 'ends' }
         )
       ).toBe(true);
+    });
+
+    it('offers no variable radius on an arc, and says so up front (#2285)', () => {
+      const spec = IN_PLACE_TOOL_SPECS.fillet;
+      const curve = (curveType: string, closed = false) =>
+        ({
+          ...A,
+          reference: {
+            kind: 'edge',
+            currentHash: 0,
+            witness: closed
+              ? { curveType, length: 1, closed, center: [0, 0, 0], axis: null }
+              : {
+                  curveType,
+                  length: 1,
+                  closed,
+                  endpoints: [
+                    [0, 0, 4e6],
+                    [20e6, 0, 4e6]
+                  ],
+                  midpoint: [0, 0, 0]
+                }
+          } as never
+        }) as EdgePick;
+      const arc = { ...EMPTY, edges: [curve('CIRCLE')] };
+      for (const options of [
+        { law: 'linear', radiusAt: 'ends' },
+        { law: 'scurve', radiusAt: 'ends' },
+        { law: 'scurve', radiusAt: 'along' },
+        { law: 'linear', radiusAt: 'vertices' }
+      ]) {
+        expect(spec.ready(arc, options)).toBe(false);
+        const hint = spec.hint(arc, options);
+        expect(hint).toBe(
+          'Use Constant on this arc: Linear and Eased need straight edges.'
+        );
+        // The compact tray shows only its chip, which keeps the way out.
+        expect(trayStep(hint)).toBe('Use Constant');
+        // Only R stands: no end, station or corner handle to set.
+        expect(
+          spec.handles(arc, { midAt: 50 }, CTX, options).map((h) => h.valueId)
+        ).toEqual(['radius']);
+      }
+      // Constant on the same arc is untouched.
+      const constant = { law: 'constant' };
+      expect(spec.ready(arc, constant)).toBe(true);
+      expect(spec.hint(arc, constant)).not.toMatch(/straight/);
+      // A full circle and other curves are named too, and one curved edge
+      // among straight ones blocks the set.
+      expect(filletVariableSpineProblem([curve('CIRCLE', true)])).toMatch(
+        /^Use Constant on this circle:/
+      );
+      expect(filletVariableSpineProblem([A, curve('BSPLINE')])).toMatch(
+        /^Use Constant on a picked curved edge:/
+      );
+      // Straight edges, and edges the body does not name, keep every mode.
+      const { reference: _named, ...unnamed } = A;
+      expect(
+        filletVariableSpineProblem([A, B, unnamed as EdgePick])
+      ).toBeNull();
+      const along = { law: 'scurve', radiusAt: 'along' };
+      expect(spec.ready({ ...EMPTY, edges: [A] }, along)).toBe(true);
+      expect(
+        spec
+          .handles({ ...EMPTY, edges: [A] }, { midAt: 50 }, CTX, along)
+          .map((h) => h.valueId)
+      ).toEqual(['radius', 'endRadius', 'midRadius']);
     });
 
     it('keys each corner value by its body and where its corner stands (review)', () => {

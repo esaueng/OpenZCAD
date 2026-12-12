@@ -8281,6 +8281,33 @@ export function filletEdgeRuns(
   return runs;
 }
 
+/**
+ * #2285: why a variable radius cannot run along the picked edges, naming the
+ * first that is not straight: the exact variable path needs a straight
+ * spine, as Constant does not. Null for straight edges, and for edges whose
+ * curve the body does not name, which the kernel then judges.
+ */
+export function filletVariableSpineProblem(
+  edges: readonly Pick<EdgePick, 'reference'>[]
+): string | null {
+  for (const pick of edges) {
+    const witness = pick.reference?.witness;
+    const type = witness?.curveType.toUpperCase();
+    if (!type || type === 'LINE') continue;
+    const curve =
+      type === 'CIRCLE' ? (witness?.closed ? 'circle' : 'arc') : 'curved edge';
+    // Led by what to do, which the compact tray's chip keeps ("Use
+    // Constant") where it hides the rest of the hint (review).
+    return `Use Constant on ${edges.length === 1 ? 'this' : 'a picked'} ${curve}: Linear and Eased need straight edges.`;
+  }
+  return null;
+}
+
+/** A variable-radius law: Linear or Eased. */
+function variableLaw(options: Readonly<Record<string, string>> | undefined) {
+  return options?.law === 'linear' || options?.law === 'scurve';
+}
+
 /** A per-vertex fillet: the law is variable and its radius is set by corner. */
 function perVertex(options: Readonly<Record<string, string>>): boolean {
   return (
@@ -8401,6 +8428,10 @@ const fillet: InPlaceToolSpec = {
     )
   }),
   hint: (slots, options) => {
+    const spine = variableLaw(options)
+      ? filletVariableSpineProblem(slots.edges)
+      : null;
+    if (spine) return spine;
     if (
       options &&
       (perVertex(options) || alongEdge(options)) &&
@@ -8420,6 +8451,8 @@ const fillet: InPlaceToolSpec = {
   },
   ready: (slots, options) => {
     if (slots.edges.length === 0) return false;
+    if (variableLaw(options) && filletVariableSpineProblem(slots.edges))
+      return false;
     if (!options || !(perVertex(options) || alongEdge(options))) return true;
     const vertices = filletSelectionVertices(slots.edges);
     return (
@@ -8514,6 +8547,10 @@ const fillet: InPlaceToolSpec = {
     return keys;
   },
   handles: (slots, values, _ctx, options) => {
+    // A variable radius the edges cannot take shows no end or station
+    // handles to set, only R, for the Constant fillet the hint offers.
+    if (variableLaw(options) && filletVariableSpineProblem(slots.edges))
+      return edgeSizeHandle('radius', slots);
     if (alongEdge(options)) {
       const station = filletStationPoint(
         slots.edges[0],
