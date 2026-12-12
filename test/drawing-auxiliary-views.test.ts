@@ -25,6 +25,7 @@ import {
 import { projectView } from '../apps/web/src/lib/drawing/projectView';
 import { projectionBodyInput } from '../apps/web/src/lib/drawing/sheetSources';
 import {
+  auxiliaryEdgeAnchor,
   composeAuxiliaryMarks,
   composeSheetPage,
   viewPageBox
@@ -428,6 +429,50 @@ describe('D03 auxiliary views (schema v81)', () => {
       ).toBe(true);
       expect(sheetPageToSvg(page, 'Sheet 1')).toContain('>VIEW A</text>');
     }
+  });
+
+  it('never anchors the arrow on a chord of a curve (#2106)', () => {
+    // A straight edge from (0, 0) to (10, 10), and a sampled curve whose
+    // middle chord runs the same way, nearer the auxiliary view.
+    const source = {
+      view: { ...front('body_x' as BodyId), centerMm: { x: 200, y: 150 } },
+      projection: {
+        visible: [
+          Float64Array.from([0, 0, 10, 10]),
+          Float64Array.from([30, 20, 31, 22, 35, 26, 37, 27])
+        ],
+        hidden: [],
+        visibleStraight: Uint8Array.from([1, 0]),
+        bounds: { minU: 0, minV: 0, maxU: 37, maxV: 27 }
+      }
+    };
+    const sight: [number, number] = [Math.SQRT1_2, -Math.SQRT1_2];
+    const sheet = sheetOf([source.view]);
+    const anchor = auxiliaryEdgeAnchor(
+      source,
+      sight,
+      { x: 214.5, y: 160.5 },
+      sheet,
+      'mm'
+    )!;
+    expect(anchor[0]).toBeCloseTo(200 + 5 - 18.5, 9);
+    expect(anchor[1]).toBeCloseTo(150 + 5 - 13.5, 9);
+    // With no straight line square to the sight there is no anchor.
+    expect(
+      auxiliaryEdgeAnchor(
+        {
+          ...source,
+          projection: {
+            ...source.projection,
+            visibleStraight: Uint8Array.from([0, 0])
+          }
+        },
+        sight,
+        { x: 214.5, y: 160.5 },
+        sheet,
+        'mm'
+      )
+    ).toBeNull();
   });
 
   it('follows its source’s bodies, goes with it, and is gated below v81', async () => {

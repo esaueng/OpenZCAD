@@ -3606,10 +3606,15 @@ export function auxiliaryEdgeAnchor(
       best = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
     }
   };
-  for (const line of [
-    ...source.projection.visible,
-    ...source.projection.hidden
-  ]) {
+  // Only lines drawn from straight edges, where the projection says which
+  // (a chord of a sampled curve is never the picked edge).
+  const { visible, hidden, visibleStraight, hiddenStraight } =
+    source.projection;
+  const lines = [
+    ...visible.filter((_, i) => visibleStraight?.[i] !== 0),
+    ...hidden.filter((_, i) => hiddenStraight?.[i] !== 0)
+  ];
+  for (const line of lines) {
     // Runs of segments square to the sight, so a chain of straight edges
     // gives each its own run.
     let start = -1;
