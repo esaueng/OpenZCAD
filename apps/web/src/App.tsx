@@ -545,6 +545,7 @@ import type { SketchSnapHint } from './lib/sketch/inference';
 import type { DrawnEntity } from './lib/sketch/inferenceCommit';
 import {
   currentSketchRefusal,
+  sketchEditFailureBadge,
   sketchFinishStatus,
   startedSketchWork,
   type SketchEditRefusalRecord,
@@ -30637,9 +30638,10 @@ export function App() {
     } catch (error) {
       if (error instanceof FeatureBuildError) recordHistoryFailure(error, base);
       // The badge and error describe the open sketch, not one opened since
-      // (#2998).
+      // (#2998). A dependent feature's refusal keeps its badge (#2160).
       if (sketchEntryRef.current === opening) {
-        setSketchSolveStatus({ label: 'Solve failed', tone: 'warn' });
+        const badge = sketchEditFailureBadge(error);
+        if (badge) setSketchSolveStatus(badge);
         setSketchEditError(
           errorMessage(error, 'The sketch could not be solved.')
         );
@@ -31469,10 +31471,11 @@ export function App() {
         openingStatus('The sketch changed while the solver ran. Solve again.');
         return;
       }
-      setSketchSolveStatus(
-        solveStatusFor(outcome, findSketch(base, startedSketchId))
-      );
+      // The badge moves only with what the sketch keeps: a solved result a
+      // dependent feature refuses leaves the committed one showing (#2160).
+      const solved = solveStatusFor(outcome, findSketch(base, startedSketchId));
       if (!outcome.converged || outcome.rolledBack) {
+        setSketchSolveStatus(solved);
         setSketchEditError(
           'Constraints did not solve. Edit or remove a conflicting constraint; no geometry was changed.'
         );
@@ -31487,6 +31490,7 @@ export function App() {
         outcome
       );
       if (commands.length === 0) {
+        setSketchSolveStatus(solved);
         openingStatus('Sketch already satisfies its constraints.');
         return;
       }
@@ -31499,9 +31503,7 @@ export function App() {
           'Solve sketch'
         )
       ) {
-        setSketchSolveStatus(
-          solveStatusFor(outcome, findSketch(base, startedSketchId))
-        );
+        setSketchSolveStatus(solved);
         openingStatus(
           `Solved sketch · ${commands.length} ${commands.length === 1 ? 'entity' : 'entities'} updated · ${solveStatusLabel(outcome)}.`
         );
@@ -31509,17 +31511,18 @@ export function App() {
     } catch (error) {
       if (error instanceof FeatureBuildError) recordHistoryFailure(error, base);
       // The badge and error describe the open sketch, not one opened since
-      // (#2998).
+      // (#2998). A dependent feature's refusal keeps its badge (#2160).
+      const badge = sketchEditFailureBadge(error);
       if (sketchEntryRef.current === opening) {
-        setSketchSolveStatus({ label: 'Solve failed', tone: 'warn' });
+        if (badge) setSketchSolveStatus(badge);
         setSketchEditError(
           errorMessage(error, 'The sketch could not be solved.')
         );
       }
       openingStatus(
-        error instanceof Error
+        badge && error instanceof Error
           ? `Sketch solve failed: ${error.message}`
-          : 'Sketch solve failed.'
+          : errorMessage(error, 'Sketch solve failed.')
       );
     } finally {
       setSketchSolving(false, opening);

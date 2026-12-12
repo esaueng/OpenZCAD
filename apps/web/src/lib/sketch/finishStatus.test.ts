@@ -1,8 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import type { FeatureId } from '@openzcad/shared';
+import { FeatureBuildError } from '../featureValidation';
 import {
   currentSketchRefusal,
+  sketchEditFailureBadge,
   sketchFinishStatus,
   startedSketchWork,
   type SketchEditRefusalRecord,
@@ -140,6 +143,29 @@ describe('startedSketchWork (review of #2934)', () => {
   });
 });
 
+describe('sketchEditFailureBadge (#2160)', () => {
+  it('marks a solver failure as Solve failed', () => {
+    expect(
+      sketchEditFailureBadge(new Error('Constraint solver did not converge.'))
+    ).toEqual({ label: 'Solve failed', tone: 'warn' });
+    expect(sketchEditFailureBadge('worker crashed')).toEqual({
+      label: 'Solve failed',
+      tone: 'warn'
+    });
+  });
+
+  it('keeps the committed badge when a dependent feature rejects the solved edit', () => {
+    // The capsule's R3 -> R4 edit solves, then the concentric bore cut
+    // refuses the rebuild: the sketch's constraint status is unchanged.
+    const refusal = new FeatureBuildError(
+      'Mounting bore through cut: the cut no longer meets the pad. The sketch edit was not saved.',
+      'feat_cut' as FeatureId,
+      'Mounting bore through cut'
+    );
+    expect(sketchEditFailureBadge(refusal)).toBeUndefined();
+  });
+});
+
 describe('Finish Sketch wiring (#2471)', () => {
   const app = readFileSync(resolve(__dirname, '../../App.tsx'), 'utf8');
   const between = (from: string, to: string) =>
@@ -260,10 +286,37 @@ describe('Finish Sketch wiring (#2471)', () => {
       'async function handleCommitSketchDimension(',
       'async function handleSolveSketch('
     ]) {
-      expect(between(from, 'finally {')).toMatch(
-        /catch \(error\) \{[^}]*\}?\s*(?:\/\/[^\n]*\n\s*)*if \(sketchEntryRef\.current === opening\) \{\s*setSketchSolveStatus\(\{ label: 'Solve failed'/
+      const handler = between(from, 'finally {');
+      const failure = handler.slice(handler.lastIndexOf('catch (error) {'));
+      expect(failure).toMatch(
+        /^catch \(error\) \{[^}]*\}?\s*(?:\/\/[^\n]*\n\s*)*(?:const badge = sketchEditFailureBadge\(error\);\s*)?if \(sketchEntryRef\.current === opening\) \{\s*(?:const badge = sketchEditFailureBadge\(error\);\s*)?if \(badge\) setSketchSolveStatus\(badge\);/
+      );
+      // #2160: a dependent feature's refusal is not a solve failure.
+      expect(failure).not.toMatch(/Solve failed/);
+      expect(failure).not.toMatch(
+        /[^&] error instanceof Error\s*\? `Sketch solve failed/
       );
     }
+    expect(app).not.toMatch(/setSketchSolveStatus\(\{ label: 'Solve failed'/);
+    // Review of #2160: Solve paints its result only where the sketch keeps
+    // it. Before the commit, only the unsolved and already-solved exits set
+    // the badge, so a refused commit leaves the committed badge showing.
+    const solve = between('async function handleSolveSketch(', 'catch (error)');
+    const beforeCommit = solve.slice(
+      0,
+      solve.indexOf('await commitSketchEdit(')
+    );
+    expect(
+      [...beforeCommit.matchAll(/setSketchSolveStatus\(([^)]*)\)/g)].map(
+        (match) => match[1]
+      )
+    ).toEqual(['solved', 'solved']);
+    expect(beforeCommit).toMatch(
+      /if \(!outcome\.converged \|\| outcome\.rolledBack\) \{\s*setSketchSolveStatus\(solved\);/
+    );
+    expect(beforeCommit).toMatch(
+      /if \(commands\.length === 0\) \{\s*setSketchSolveStatus\(solved\);/
+    );
     expect(app).not.toMatch(
       /recordHistoryFailure\(error, base\);\s*setSketchSolveStatus\(\{ label: 'Solve failed'/
     );
