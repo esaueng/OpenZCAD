@@ -323,6 +323,22 @@ describe("a gear's thin-tip and thin-rim advice in a diagnostics row", () => {
     ]);
   });
 
+  // Review of #3199: a colon inside the name is not where the lead ends.
+  it.each(['Worm "Fine":Mk II', 'Worm "Fine":', 'Worm: "Fine"'])(
+    'reads the whole of a name like %j without a record',
+    (name) => {
+      const [row] = presentedDiagnostics(
+        [`Feature "${name}": The rim under the teeth is thin (0.51).`],
+        undefined,
+        { units: 'mm', displayUnits: 'inch' }
+      );
+      expect(row).toMatchObject({
+        featureName: name,
+        message: 'The rim under the teeth is thin (0.02008 in).'
+      });
+    }
+  );
+
   it('reads an unquoted name without a record as before', () => {
     expect(
       presentedDiagnostics([tip, rim], undefined, {
@@ -365,6 +381,8 @@ describe('the detail of a row whose sizes gained a unit', () => {
     expect(row).not.toHaveProperty('detail');
   });
 
+  // Its lead is not removed as a known name, so its sizes stay bare for any
+  // name (see `withoutFeatureLead`); a quoted one now reads the same.
   it('reads a quoted name without a record as an unquoted one', () => {
     const row = (name: string) => {
       const [only] = presentedDiagnostics(

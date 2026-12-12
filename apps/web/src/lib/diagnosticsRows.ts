@@ -40,11 +40,12 @@ export interface DiagnosticRow {
 }
 
 /**
- * A lead the rebuild did not attribute. The name ends at the first `":`, so
- * a name holding quotes (`Worm "Fine"`) is read whole (#3199); a name
- * without one ends where it always did.
+ * A lead the rebuild did not attribute. The name ends at the first `": `,
+ * where the writer closes it, so a name holding quotes (`Worm "Fine"`, or
+ * `Worm "Fine":Mk II`) is read whole (#3199); a name without one ends
+ * where it always did.
  */
-const FEATURE_PREFIX = /^Feature "((?:[^"]|"(?!:))+)":\s*/u;
+const FEATURE_PREFIX = /^Feature "((?:[^"]|"(?!:\s))+)":\s+/u;
 const INTERNAL_ID = /\s*\b(?:body|feat|feature|sketch|node)_[0-9a-f-]{8,}\b/gi;
 
 const REWRITES: { pattern: RegExp; sentence: string }[] = [
