@@ -287,6 +287,64 @@ describe('featureValueSummary', () => {
     ).toBe('R 1 → 4 → 3 in · station 33.333%');
   });
 
+  // #2283 review: `at` runs from witness end 0, which holds endRadius on an
+  // edge run backwards; positions read from the end radius holds.
+  it('reads fillet stations from the start radius on an edge run backwards', () => {
+    const summary = (edgeRuns: boolean[]) =>
+      featureValueSummary(
+        feature({
+          featureKind: 'fillet',
+          edgeHashes: edgeRuns.map((_, i) => 7 + i),
+          radius: 1,
+          endRadius: 3,
+          radiusStations: [
+            { at: 0.3, radius: 4 },
+            { at: 0.6, radius: 2 }
+          ],
+          edgeRuns
+        }),
+        {},
+        'mm'
+      );
+    expect(summary([false])).toBe('R 1 → 2 → 4 → 3 mm · stations 40%, 70%');
+    expect(summary([true])).toBe('R 1 → 4 → 2 → 3 mm · stations 30%, 60%');
+    // Edges run both ways share no start: the range the stations span.
+    expect(summary([true, false])).toBe('2 edges · R 1–4 mm · 2 stations');
+  });
+
+  // #2283 review: a station typed with a unit reads as it builds.
+  it('reads a unit-suffixed fillet station', () => {
+    expect(
+      featureValueSummary(
+        feature({
+          featureKind: 'fillet',
+          edgeHashes: [7],
+          radius: 1,
+          endRadius: 3,
+          radiusStations: [{ at: 0.3, radius: '4 mm' }]
+        }),
+        {},
+        'mm'
+      )
+    ).toBe('R 1 → 4 → 3 mm · station 30%');
+    expect(
+      featureValueSummary(
+        feature({
+          featureKind: 'fillet',
+          edgeHashes: [7],
+          radius: 1,
+          endRadius: 1,
+          vertexRadii: [
+            { edge: 0, end: 0, radius: '0.5 mm' },
+            { edge: 0, end: 1, radius: '0.2 in' }
+          ]
+        }),
+        {},
+        'mm'
+      )
+    ).toBe('R 0.5–5.08 mm by corner');
+  });
+
   // #2283: a per-corner range counts the ends no corner names and the
   // stations, not just the named corners.
   it('reads a per-corner fillet range over every radius it reaches', () => {

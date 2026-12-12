@@ -525,14 +525,22 @@ export function featureValueSummary(
       return angle === null ? null : `${angle}°`;
     }
     case 'fillet': {
-      const radius = len(data.radius);
+      // Typed lengths, so a suffixed station ("4 mm") reads as it builds.
+      const radius = lengthValue(data.radius);
       if (radius === null) {
         return null;
       }
-      const end = data.endRadius === undefined ? null : len(data.endRadius);
-      const stations = [...(data.radiusStations ?? [])].sort(
-        (a, b) => a.at - b.at
-      );
+      const end =
+        data.endRadius === undefined ? null : lengthValue(data.endRadius);
+      // A station's `at` runs from witness end 0; read it from the end
+      // `radius` holds, which is witness end 1 on an edge run backwards
+      // (#2283 review). Edges run both ways have no one such end.
+      const runs = data.edgeRuns ?? [];
+      const back = runs.includes(false);
+      const mixed = back && runs.includes(true);
+      const stations = (data.radiusStations ?? [])
+        .map((s) => ({ radius: s.radius, at: back ? 1 - s.at : s.at }))
+        .sort((a, b) => a.at - b.at);
       const vertexRadii = data.vertexRadii ?? [];
       // M03 (v151): a per-corner fillet's range is every radius it reaches:
       // its corners', an end no corner names (#2283) and its stations'.
@@ -554,24 +562,36 @@ export function featureValueSummary(
                 )
             )
           : []),
-        ...(vertexRadii.length > 0 ? stations.map((s) => s.radius) : [])
-      ]
-        .map((value) => evalParamValue(value, scope))
+        ...(vertexRadii.length > 0 || mixed
+          ? stations.map((s) => s.radius)
+          : [])
+      ];
+      // Stations on edges run both ways read as the range they span.
+      const reached = (
+        mixed && vertexRadii.length === 0 && stations.length > 0
+          ? [data.radius, data.endRadius, ...corners]
+          : corners
+      )
+        .map(storedLength)
         .filter((value): value is number => value !== null);
-      if (corners.length > 0) {
-        const low = formatNumber(shown(Math.min(...corners)));
-        const high = formatNumber(shown(Math.max(...corners)));
+      if (reached.length > 0) {
+        const low = formatNumber(shown(Math.min(...reached)));
+        const high = formatNumber(shown(Math.max(...reached)));
+        const count = stations.length;
         return withEdgeCount(
           data.edgeHashes,
           data.edgeReferences,
-          low === high
-            ? `R ${low} ${unit} at each corner`
-            : `R ${low}–${high} ${unit} by corner`
+          vertexRadii.length === 0
+            ? `R ${low}–${high} ${unit} · ${count} station${count > 1 ? 's' : ''}`
+            : low === high
+              ? `R ${low} ${unit} at each corner`
+              : `R ${low}–${high} ${unit} by corner`
         );
       }
       // #2283: interior stations read in order along the edge, with where
       // they sit, so a station outside the end radii is never hidden.
-      const via = end === null ? [] : stations.map((s) => len(s.radius) ?? '?');
+      const via =
+        end === null ? [] : stations.map((s) => lengthValue(s.radius) ?? '?');
       return withEdgeCount(
         data.edgeHashes,
         data.edgeReferences,
