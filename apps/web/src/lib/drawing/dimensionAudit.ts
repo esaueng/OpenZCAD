@@ -32,6 +32,7 @@ import { edgeRefFor } from './annotationPicking';
 import {
   chamferCorner,
   chamferEnds,
+  coneAngleToAxis,
   readChamfer,
   type ChamferReading
 } from './surfaceSharps';
@@ -307,6 +308,26 @@ export interface SizeGroup {
 
 function format(value: number, units: UnitSystem): string {
   return formatDrawingNumber(value, defaultDimensionDecimals('linear', units));
+}
+
+/**
+ * A taper on a stated basis: its half-angle to the axis, and its change in
+ * diameter against length: "1.79° taper to the axis (1:16 on diameter)" for
+ * BSPT. A taper whose diameter changes faster than its length reads the
+ * other way round ("480:1"), so rounding never states a ratio of 0.
+ */
+function taperLabel(halfAngle: number | undefined, units: UnitSystem): string {
+  if (halfAngle === undefined) return 'a taper';
+  const toAxis = coneAngleToAxis(halfAngle);
+  const angle = `${format((toAxis * 180) / Math.PI, units)}° taper to the axis`;
+  // Diameter gained per unit of length.
+  const diametral = 2 * Math.tan(toAxis);
+  if (!(diametral > 0) || !Number.isFinite(diametral)) return angle;
+  const ratio =
+    diametral <= 1
+      ? `1:${format(1 / diametral, units)}`
+      : `${format(diametral, units)}:1`;
+  return `${angle} (${ratio} on diameter)`;
 }
 
 /** Whether a circle is one of `group`'s: its radius, about one of its axes. */
@@ -606,7 +627,8 @@ function bodyRequirements(
     } else if (type.includes('cone') && geometry.apex && geometry.axis) {
       addAxisPositions(geometry.apex, geometry.axis, 'turned', positions);
       // A chamfer runs between virtual sharps with the faces either side;
-      // a cone that does not is a taper, which nothing states yet.
+      // a cone that does not, a frustum's wall from one end face to the
+      // other among them, is a taper, which nothing states yet.
       const chamfer = readChamfer(face, faces, edges);
       if (chamfer.ok && chamfer.kind === 'cone') {
         // Grouped once every cone is read: a step chamfer takes its size
@@ -614,7 +636,7 @@ function bodyRequirements(
         cones.push({ face, reading: chamfer });
       } else {
         note(
-          `${format(((geometry.halfAngle ?? 0) * 180) / Math.PI, units)}° taper: its size and position need a dimension this check does not read yet`
+          `${taperLabel(geometry.halfAngle, units)}: its size and position need a dimension this check does not read yet`
         );
       }
     } else {

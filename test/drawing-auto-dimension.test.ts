@@ -27,6 +27,7 @@ import {
   flangeOperations,
   footOperations,
   frontId,
+  frustumOperations,
   plateOperations,
   roundedOperations,
   sheetOf,
@@ -634,4 +635,28 @@ describe('#2891: Auto-dimension reads each body by its own coincidence', () => {
     expect(mixed.onHiddenLines).toBe(alone.onHiddenLines);
     expect(mixed.annotations).toEqual(alone.annotations);
   });
+});
+
+describe('#2214: Auto-dimension and a frustum', () => {
+  it.each([
+    ['widening downward', 13, 12],
+    ['widening upward', 12, 13]
+  ])(
+    'plans no chamfer for a 1:16 Cone primitive %s, as the check reads it',
+    async (_, bottom, top) => {
+      const { bodies, bodyId } = await buildPart(
+        adapter,
+        frustumOperations(bottom, top)
+      );
+      const { plan, audit } = autoDimension(sheetOf(bodyId), bodies);
+      expect(kinds(plan.annotations)).toEqual(['vertical']);
+      expect(plan.annotations.some((a) => a.kind === 'chamfer')).toBe(false);
+      // The taper it leaves is the check's own note, not a chamfer it could
+      // not place.
+      expect(plan.skipped.map((entry) => entry.message)).toEqual([
+        '1.79° taper to the axis (1:16 on diameter): its size and position need a dimension this check does not read yet.'
+      ]);
+      expect(audit).toMatchObject({ missing: [], redundant: [] });
+    }
+  );
 });

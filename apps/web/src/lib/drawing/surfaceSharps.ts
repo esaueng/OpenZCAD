@@ -27,8 +27,9 @@ type Surface =
       kind: 'cone';
       apex: Vector3;
       axis: Vector3;
-      /** Tangent of the half-angle. */
+      /** Tangent of the half-angle: radius gained per unit along the axis. */
       slope: number;
+      /** The half-angle to the axis (not Remus's, from the radial plane). */
       halfAngle: number;
       /** +1 when the face lies along `axis` from the apex, −1 behind it. */
       sense: 1 | -1;
@@ -69,6 +70,15 @@ function tolerance(...values: number[]): number {
   return 1e-6 * Math.max(1, ...values.map(Math.abs));
 }
 
+/**
+ * A cone's half-angle to its axis, in radians. Remus publishes `halfAngle`
+ * from the radial plane to the generator; the angle to the axis, the one a
+ * chamfer or taper states, is its complement.
+ */
+export function coneAngleToAxis(halfAngle: number): number {
+  return Math.PI / 2 - halfAngle;
+}
+
 function surfaceOf(face: FaceTopology): Surface | null {
   const g = face.geometry;
   if (!g) return null;
@@ -89,14 +99,15 @@ function surfaceOf(face: FaceTopology): Surface | null {
     if (!g.apex || !g.axis || g.halfAngle === undefined) return null;
     const axis = unit(g.axis);
     if (!axis || !(g.halfAngle > 0 && g.halfAngle < Math.PI / 2)) return null;
+    const halfAngle = coneAngleToAxis(g.halfAngle);
     // Which nappe the face is on: its vertex mean lies on the face.
     const along = dot(sub(g.center, g.apex), axis);
     return {
       kind: 'cone',
       apex: g.apex,
       axis,
-      slope: Math.tan(g.halfAngle),
-      halfAngle: g.halfAngle,
+      slope: Math.tan(halfAngle),
+      halfAngle,
       sense: along >= 0 ? 1 : -1
     };
   }
@@ -304,6 +315,13 @@ export function readChamfer(
     circles.sort((p, q) => p.t - q.t);
     const low = circles[0]!;
     const high = circles[circles.length - 1]!;
+    // A cone from one end face to another bevels no edge: two planes square
+    // to one axis never meet, so it is a frustum's whole wall, a taper.
+    if (
+      surfaceOf(low.face)?.kind === 'plane' &&
+      surfaceOf(high.face)?.kind === 'plane'
+    )
+      return { ok: false, reason: 'not-a-chamfer' };
     return {
       ok: true,
       kind: 'cone',
