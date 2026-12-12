@@ -44918,9 +44918,7 @@ export function App() {
         selectedId={selectedFeatureNodeId}
         failedFeatureIds={failedHistoryFeatureIds}
         blockedFailures={blockedHistoryFailures}
-        {...(featureAttribution?.derived === doc.derived
-          ? { featureWarnings: featureAttribution.featureWarnings }
-          : {})}
+        attribution={featureAttribution}
         failure={
           historyFailure?.projectId === doc.projectId &&
           historyFailure.version === doc.version
