@@ -1272,6 +1272,9 @@ export function inPlaceEditSeed(
         }
         if (data.path?.orientation === 'tangent')
           seed.options.orient = 'tangent';
+        // Start names an end of the path as it stands, read once the picks
+        // do (the tool's editOptions); until then the stored start holds.
+        delete seed.options.start;
         break;
       }
       if (data.patternKind === 'linear') {

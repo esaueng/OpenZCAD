@@ -2862,6 +2862,112 @@ describe('M02 feature patterns and skipped copies', () => {
     expect(run(['r_3', 'r_4', 'r_2', 'r_1'], ring)).toEqual(kept);
   });
 
+  it('Path pattern: an edit opens Start on the end its saved start stands at (#2127)', () => {
+    const spec = IN_PLACE_TOOL_SPECS['path-pattern'];
+    const SKETCH = 'sketch_path' as SketchId;
+    const basis = {
+      origin: { x: 0, y: 0, z: 0 },
+      u: { x: 1, y: 0, z: 0 },
+      v: { x: 0, y: 1, z: 0 },
+      normal: { x: 0, y: 0, z: 1 }
+    };
+    // The report's plate: a Ø7 seed at (80, 55), a line from it to
+    // (116, 55) joining an R24 quarter arc up to (140, 79).
+    const seed: BodyPick = {
+      bodyId: 'body_a' as BodyId,
+      min: { x: 76.5, y: 51.5, z: 0 },
+      max: { x: 83.5, y: 58.5, z: 12 }
+    };
+    const curves = {
+      line: {
+        kind: 'line' as const,
+        id: 'line',
+        start: { x: 80, y: 55 },
+        end: { x: 116, y: 55 }
+      },
+      arc: {
+        kind: 'arc' as const,
+        id: 'arc',
+        center: { x: 116, y: 79 },
+        radius: 24,
+        startAngle: -Math.PI / 2,
+        sweep: Math.PI / 2
+      }
+    };
+    const ctx = (path: PatternPath): InPlaceContext => ({
+      ...CTX,
+      sketchPath: (_sketchId, entityIds) => ({
+        basis,
+        curves: entityIds.map((id) => curves[id as 'line' | 'arc'])
+      }),
+      saved: {
+        featureKind: 'pattern',
+        targetBodyId: 'body_a' as BodyId,
+        patternKind: 'path',
+        count: 7,
+        axis: 'x',
+        spacing: 12,
+        angleDeg: 360,
+        path
+      }
+    });
+    const numbers = { count: 7, spacing: 12 };
+    const reopen = (path: PatternPath) => {
+      const slots = {
+        ...EMPTY,
+        bodies: [seed],
+        path: path.entityIds.map((entityId) => ({
+          sketchId: SKETCH,
+          entityId
+        }))
+      };
+      const shown = spec.editOptions!(slots, {}, ctx(path));
+      const applied = (options: Record<string, string>) => {
+        const request = spec.request(
+          slots,
+          numbers,
+          options,
+          ctx(path),
+          numbers
+        );
+        return request?.tool === 'pattern' ? request.path : null;
+      };
+      return { shown, applied };
+    };
+    // Listed line first, the path runs from the seed: Other end, saved,
+    // reopens as Other end, and applying it again changes nothing.
+    const far: PatternPath = {
+      sketchId: SKETCH,
+      entityIds: ['line', 'arc'],
+      reversed: true
+    };
+    const reversed = reopen(far);
+    expect(reversed.shown).toEqual({ start: 'far' });
+    expect(reversed.applied(reversed.shown!)).toEqual(far);
+    // Until Start is read, the stored start holds; Near end is the seed's.
+    expect(reversed.applied({})).toEqual(far);
+    expect(reversed.applied({ start: 'near' })).toEqual({
+      sketchId: SKETCH,
+      entityIds: ['line', 'arc']
+    });
+    const near = reopen({ sketchId: SKETCH, entityIds: ['line', 'arc'] });
+    expect(near.shown).toEqual({ start: 'near' });
+    // Listed arc first, the stored order runs from (140, 79): its reversal
+    // starts at the seed, so it reopens as Near end, and stays put.
+    const fromSeed: PatternPath = {
+      sketchId: SKETCH,
+      entityIds: ['arc', 'line'],
+      reversed: true
+    };
+    const listed = reopen(fromSeed);
+    expect(listed.shown).toEqual({ start: 'near' });
+    expect(listed.applied(listed.shown!)).toEqual(fromSeed);
+    expect(listed.applied({ start: 'far' })).toEqual({
+      sketchId: SKETCH,
+      entityIds: ['arc', 'line']
+    });
+  });
+
   it('Mirror pattern: repeats the picked features reflected in a picked plane', () => {
     const spec = IN_PLACE_TOOL_SPECS['mirror-pattern'];
     const bore: FacePick = {

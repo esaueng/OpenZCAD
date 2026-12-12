@@ -2045,6 +2045,86 @@ describe('review: option and plane resets', () => {
   });
 });
 
+describe('a Path Pattern edit (#2127)', () => {
+  // Saved with Other end: the stored order runs from the original at
+  // (0, 0), reversed to start at (100, 50).
+  const PATH = 'sketch_path' as SketchId;
+  const data = {
+    featureKind: 'pattern' as const,
+    targetBodyId: BODY,
+    patternKind: 'path' as const,
+    count: 3,
+    axis: 'x' as const,
+    spacing: 20,
+    angleDeg: 360,
+    path: { sketchId: PATH, entityIds: ['l_a', 'l_b'], reversed: true }
+  };
+  const seed: InPlaceEditSeed = {
+    featureId: 'feature_path' as FeatureId,
+    nodeId: 'node_path',
+    name: 'Path pattern 1',
+    data,
+    resultBodyId: BODY,
+    ownBodyIds: [],
+    slots: {
+      profiles: [],
+      axisId: null,
+      path: [
+        { sketchId: PATH, entityId: 'l_a' },
+        { sketchId: PATH, entityId: 'l_b' }
+      ],
+      guide: [],
+      faces: [],
+      bodies: [
+        {
+          bodyId: BODY,
+          min: { x: -2, y: -2, z: 0 },
+          max: { x: 2, y: 2, z: 4 }
+        }
+      ],
+      plane: null,
+      edges: []
+    },
+    values: { spacing: 20, count: 3 },
+    raws: {},
+    touched: ['spacing', 'count'],
+    options: { repeat: 'body', orient: 'moved' },
+    axes: [],
+    choices: {},
+    lockedOptions: [],
+    notice: null
+  };
+  const sketchPath: UseInPlaceCommandOptions['sketchPath'] = (
+    _sketchId,
+    entityIds
+  ) => ({
+    basis: TOP,
+    curves: entityIds.map((id) =>
+      id === 'l_a'
+        ? {
+            kind: 'line' as const,
+            id,
+            start: { x: 0, y: 0 },
+            end: { x: 100, y: 0 }
+          }
+        : {
+            kind: 'line' as const,
+            id,
+            start: { x: 100, y: 0 },
+            end: { x: 100, y: 50 }
+          }
+    )
+  });
+
+  it('reopens Start on the end in use, and keeps a choice made over it', () => {
+    const { hook } = setup({ sketchPath });
+    act(() => hook.result.current.edit('path-pattern', seed));
+    expect(hook.result.current.options.start).toBe('far');
+    act(() => hook.result.current.setOption('start', 'near'));
+    expect(hook.result.current.options.start).toBe('near');
+  });
+});
+
 describe('review: a sweep guide rail', () => {
   it('curve clicks build the rail while Options say so', () => {
     const { hook } = setup();

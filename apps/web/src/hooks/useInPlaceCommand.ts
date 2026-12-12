@@ -1062,6 +1062,33 @@ export function useInPlaceCommand(
     return out;
   }, [heldValues, session?.raws]);
   const chosen = useMemo(() => session?.options ?? {}, [session?.options]);
+  // An edit's options the model decides (a path pattern's Start) land on
+  // each the user has not changed, and become its baseline.
+  const editOptionsKey = JSON.stringify(
+    Object.entries(
+      (editSeed && spec?.editOptions?.(slots, chosen, ctx)) ?? {}
+    ).filter(
+      ([id, value]) =>
+        chosen[id] !== value && chosen[id] === seededRef.current?.options[id]
+    )
+  );
+  useEffect(() => {
+    const add = Object.fromEntries(
+      JSON.parse(editOptionsKey) as [string, string][]
+    );
+    if (Object.keys(add).length === 0) return;
+    const baseline = seededRef.current;
+    if (baseline) {
+      seededRef.current = {
+        ...baseline,
+        options: { ...baseline.options, ...add }
+      };
+    }
+    setSession(
+      (current) =>
+        current && { ...current, options: { ...current.options, ...add } }
+    );
+  }, [editOptionsKey]);
   const request = useMemo<InPlaceRequest | null>(() => {
     if (!spec || targetMissingSentence || !spec.ready(slots, chosen, ctx))
       return null;
