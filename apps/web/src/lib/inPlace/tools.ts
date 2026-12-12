@@ -1534,7 +1534,9 @@ const revolve: InPlaceToolSpec = {
   ],
   hint(slots) {
     if (slots.profiles.length === 0) return 'Pick a profile';
-    if (!slots.axis) return 'Pick an axis: sketch line, edge or cylinder';
+    if (!slots.axis) {
+      return 'Pick an axis: datum axis, sketch line, edge or cylinder';
+    }
     return 'Drag the angle, or tap it to type';
   },
   ready: (slots) => slots.profiles.length > 0 && slots.axis !== null,
