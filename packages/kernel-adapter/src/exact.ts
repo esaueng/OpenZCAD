@@ -458,6 +458,7 @@ import {
   type ExportUnitOptions,
   type MeshExportTolerances
 } from './export-units';
+import { scaleExportBodies, type ExportBodySolids } from './export-scale';
 import {
   finishStepExport,
   stepPmiPartsOf,
@@ -532,7 +533,7 @@ export {
   type MeshExportFormat,
   type MeshQualityReport
 };
-import { dot, length, subtract, uniformScaleMatrix } from './exact-math';
+import { dot, length, subtract } from './exact-math';
 import { previewDisplayTessellation } from './display-tessellation';
 import {
   publishedSolidBounds,
@@ -4291,7 +4292,7 @@ function writeStepBodies(
   kernel: RemusKernel,
   io: RemusIo,
   document: ProjectDocument,
-  bodies: readonly { bodyId: BodyId; solids: number[] }[],
+  bodies: readonly ExportBodySolids<BodyId>[],
   options: StepExportOptions,
   /** The build the bodies came from, where the model's PMI faces resolve. */
   build?: ExactBuildResult,
@@ -4375,7 +4376,13 @@ function writeStepBodies(
           decodeText(
             io.exportStepWithOptions(solids, stepWriterOptions(metadata))
           ),
-          units
+          units,
+          // #2307: an uncertainty taken from restated stamps is in file units.
+          {
+            stampsInFileUnits: bodies.some(
+              (body) => body.stampsInExportUnits === true
+            )
+          }
         ),
         metadata
       )
@@ -10163,7 +10170,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
      * is restored.
      */
     rowSolids: ReadonlyMap<BodyId, RowWrittenBody> = NO_ROW_SOLIDS
-  ): { bodyId: BodyId; solids: number[] }[] {
+  ): ExportBodySolids<BodyId>[] {
     const hidden = getParameterHiddenBodyIds(document);
     // Consumed operands keep their retained shapes in the build, but they are
     // superseded bodies — exporting one would ship a dead body as if it were
@@ -10201,12 +10208,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     const scaled =
       scale === 1
         ? bodies
-        : bodies.map(({ bodyId, solids }) => ({
-            bodyId,
-            solids: solids.map((solid) =>
-              kernel.copyAndTransformSolid(solid, uniformScaleMatrix(scale))
-            )
-          }));
+        : // #2307: restating tolerance stamps where the scale needs it.
+          scaleExportBodies(kernel, bodies, scale);
     if (!posed) return scaled;
     const placements = bakedExportPlacements(
       document,
@@ -10218,13 +10221,13 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     if (placements.size === 0) return scaled;
     // Like the unit-scaled copies, these are retired when the export build
     // is restored.
-    return scaled.map(({ bodyId, solids }) => {
-      const placement = placements.get(bodyId);
-      if (!placement) return { bodyId, solids };
+    return scaled.map((body) => {
+      const placement = placements.get(body.bodyId);
+      if (!placement) return body;
       const matrix = rowMajorMatrix(placement);
       return {
-        bodyId,
-        solids: solids.map((solid) =>
+        ...body,
+        solids: body.solids.map((solid) =>
           kernel.copyAndTransformSolid(solid, matrix)
         )
       };

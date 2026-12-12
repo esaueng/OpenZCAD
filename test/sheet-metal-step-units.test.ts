@@ -1,0 +1,254 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { CommandManager, commandFactories } from '@openzcad/command-system';
+import {
+  addSketchFeature,
+  createProjectDocument,
+  findSketch,
+  sheetMetalBody
+} from '@openzcad/document-core';
+import {
+  createExactKernelAdapter,
+  type ExactKernelAdapter
+} from '@openzcad/kernel-adapter/exact';
+import {
+  millimetresPerUnit,
+  toUserId,
+  type SketchObjectData,
+  type UnitSystem
+} from '@openzcad/shared';
+import {
+  RemusKernel,
+  loadRemusTranslators,
+  type RemusIo
+} from '../packages/kernel-adapter/src/remus-runtime';
+
+/**
+ * #2307: a metre-stored sheet with an obround relief failed STEP export to
+ * millimetres. Scaling the solids ×1000 left every tolerance stamp at its
+ * metre value, so a folded relief-cap edge the kernel placed 1.26e-9 m off
+ * its vertex (inside its 1e-7 m stamp) read as 1.26e-6 mm against 1e-7 and
+ * the writer refused it. The same part stored in centimetres or millimetres
+ * exported. Every storage unit must write the same closed millimetre solid.
+ */
+
+let adapter: ExactKernelAdapter;
+let io: RemusIo;
+let kernel: RemusKernel;
+
+beforeAll(async () => {
+  adapter = await createExactKernelAdapter();
+  io = await loadRemusTranslators();
+  kernel = new RemusKernel();
+}, 60_000);
+
+afterAll(() => {
+  adapter.dispose();
+  kernel.free();
+});
+
+function segment(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  construction = false
+): SketchObjectData {
+  return { objectKind: 'line', x1, y1, x2, y2, construction };
+}
+
+/** The issue's tabbed blank and bends, given in millimetres, stored in `units`. */
+function tabbedSheet(units: UnitSystem) {
+  const k = 1 / millimetresPerUnit(units);
+  const outline = [
+    [0, 0],
+    [40, 0],
+    [40, 17],
+    [70, 17],
+    [70, 43],
+    [40, 43],
+    [40, 60],
+    [0, 60]
+  ] as const;
+  const blank: SketchObjectData[] = outline.map(([x, y], i) => {
+    const [nx, ny] = outline[(i + 1) % outline.length]!;
+    return segment(x * k, y * k, nx * k, ny * k);
+  });
+  blank.push({
+    objectKind: 'circle',
+    radius: 2.5 * k,
+    centerX: 12 * k,
+    centerY: 16 * k
+  });
+  const lines = [
+    segment(24 * k, 0, 24 * k, 60 * k, true),
+    segment(39 * k, 17 * k, 39 * k, 43 * k, true)
+  ];
+  const { document: withSketch, sketchId } = addSketchFeature(
+    createProjectDocument('Tabbed blank', toUserId('user_2307'), units),
+    {
+      name: 'Blank',
+      planeRef: { type: 'canonical', plane: 'XY', offset: 0 },
+      objects: [...blank, ...lines]
+    }
+  );
+  const ids = findSketch(withSketch, sketchId)!.objectIds;
+  return sheetMetalBody(withSketch, {
+    name: 'Sheet metal 1',
+    sketchId,
+    profiles: [{ all: true, sourceEntityIds: ids.slice(0, blank.length) }],
+    thickness: 1.9812 * k,
+    bendRadius: 2.5654 * k,
+    kFactor: 0.41,
+    relief: { shape: 'none' },
+    fixedPoint: [10 * k, 30 * k],
+    bends: [
+      {
+        id: 'b1',
+        line: { sketchId, objectId: ids[blank.length]! },
+        angleDeg: 72,
+        direction: 'down',
+        position: 'outside-mold-line',
+        radius: 2.5654 * k,
+        kFactor: 0.41
+      },
+      {
+        id: 'b2',
+        line: { sketchId, objectId: ids[blank.length + 1]! },
+        angleDeg: 55,
+        direction: 'up',
+        position: 'centerline',
+        radius: 2.921 * k,
+        kFactor: 0.37,
+        relief: { shape: 'obround', width: 3.429 * k, extension: 4.445 * k }
+      }
+    ]
+  });
+}
+
+/**
+ * The physical length, in millimetres, of `step`'s declared uncertainty,
+ * read through the length unit the file declares for it.
+ */
+function uncertaintyMillimetres(step: string): number {
+  const match =
+    /UNCERTAINTY_MEASURE_WITH_UNIT\(\s*LENGTH_MEASURE\(\s*([^\s)]+)\s*\)\s*,\s*(#\d+)/.exec(
+      step
+    );
+  expect(match, 'uncertainty').not.toBeNull();
+  const unit = new RegExp(`^${match![2]}\\s*=\\s*(.*);\\s*$`, 'm').exec(
+    step
+  )![1]!;
+  const perUnit = /CONVERSION_BASED_UNIT\(\s*'INCH'/.test(unit)
+    ? 25.4
+    : /SI_UNIT\(\s*\.MILLI\./.test(unit)
+      ? 1
+      : /SI_UNIT\(\s*\.CENTI\./.test(unit)
+        ? 10
+        : /SI_UNIT\(\s*\$/.test(unit)
+          ? 1000
+          : Number.NaN;
+  return Number(match![1]) * perUnit;
+}
+
+/** The millimetre STEP of `units`'s sheet, read back as the file says it. */
+async function exportedSolid(units: UnitSystem) {
+  const { document, bodyId } = tabbedSheet(units);
+  const derived = await adapter.syncDocument(document);
+  expect(derived.warnings).toEqual([]);
+  const step = await adapter.exportStep(document, [bodyId], { units: 'mm' });
+  const uncertainty = uncertaintyMillimetres(step);
+  expect(step).toMatch(/SI_UNIT\(\.MILLI\.,\.METRE\.\)/);
+  const solids = kernel.deserializeSolids(
+    io.importStep(new TextEncoder().encode(step))
+  );
+  expect(solids).toHaveLength(1);
+  const solid = solids[0]!;
+  const radii = [
+    ...step.matchAll(/CYLINDRICAL_SURFACE\([^,]*,[^,]*,\s*([^)\s]+)\s*\)/g)
+  ]
+    .map((match) => Number(match[1]))
+    .sort((a, b) => a - b);
+  return {
+    valid: kernel.validateSolid(solid),
+    faces: kernel.getSolidFaces(solid).length,
+    box: [...kernel.boundingBox(solid)],
+    volume: kernel.volume(solid, 0.01),
+    radii,
+    uncertainty
+  };
+}
+
+describe('sheet-metal STEP export across storage units (#2307)', () => {
+  it('writes a metre-stored sheet with obround reliefs as the same closed millimetre solid as a centimetre control', async () => {
+    const control = await exportedSolid('cm');
+    const metre = await exportedSolid('m');
+    for (const part of [control, metre]) {
+      expect(part.valid).toBe(0);
+      expect(part.faces).toBe(22);
+      // Both bends' inner and outer radii, in physical millimetres.
+      for (const radius of [2.5654, 4.5466, 2.921, 4.9022]) {
+        expect(
+          part.radii.some((value) => Math.abs(value - radius) < 1e-6),
+          `radius ${radius} in ${part.radii.join(', ')}`
+        ).toBe(true);
+      }
+    }
+    expect(metre.radii).toHaveLength(control.radii.length);
+    metre.radii.forEach((radius, i) =>
+      expect(radius).toBeCloseTo(control.radii[i]!, 6)
+    );
+    metre.box.forEach((value, i) =>
+      expect(value).toBeCloseTo(control.box[i]!, 6)
+    );
+    // 60 mm along the bend axes.
+    expect(metre.box[4]! - metre.box[1]!).toBeCloseTo(60, 6);
+    expect(
+      Math.abs(metre.volume - control.volume) / control.volume
+    ).toBeLessThan(1e-6);
+    // The control writes as before; the metre file declares the 1e-7 m its
+    // model was built to, which covers the 1.26e-9 m relief-cap residual.
+    expect(control.uncertainty).toBeCloseTo(1e-7, 15);
+    expect(metre.uncertainty).toBeGreaterThan(1.27e-6);
+    expect(metre.uncertainty).toBeLessThanOrEqual(1e-4 * (1 + 1e-12));
+  }, 120_000);
+
+  it('declares the same physical uncertainty in a centimetre file, and an inch file as before', async () => {
+    const { document, bodyId } = tabbedSheet('m');
+    await adapter.syncDocument(document);
+    const [mm, cm, inch] = await Promise.all(
+      (['mm', 'cm', 'inch'] as const).map(async (units) =>
+        uncertaintyMillimetres(
+          await adapter.exportStep(document, [bodyId], { units })
+        )
+      )
+    );
+    // ×100 takes the residual to 1.26e-7 cm, past the gate: restated, and
+    // the same 1e-7 m within the restatement's 1e-8 rounding headroom (the
+    // millimetre stamps lose it to the kernel's maximum).
+    expect(Math.abs(cm! / mm! - 1)).toBeLessThan(2e-8);
+    // ×39.37 leaves it at 5e-8 in, inside the gate: nothing restated, so
+    // the file is the one main wrote, at the writer's 1e-7 mm floor.
+    expect(inch).toBeCloseTo(1e-7, 15);
+  }, 120_000);
+
+  it('keeps the writer floor on a metre export that already wrote', async () => {
+    const manager = new CommandManager(
+      createProjectDocument('Plate', toUserId('user_2307'), 'm')
+    );
+    manager.execute(
+      commandFactories.addPrimitive({
+        name: 'Plate',
+        primitiveKind: 'cylinder',
+        dimensions: { radius: 0.012, height: 0.002 }
+      })
+    );
+    const document = manager.document;
+    await adapter.syncDocument(document);
+    const step = await adapter.exportStep(document, document.bodyOrder, {
+      units: 'mm'
+    });
+    // The writer's own 1e-7 mm floor: no stamp was restated.
+    expect(uncertaintyMillimetres(step)).toBeCloseTo(1e-7, 15);
+    expect(step).toMatch(/LENGTH_MEASURE\(1\.E-0?7\)/);
+  }, 120_000);
+});
