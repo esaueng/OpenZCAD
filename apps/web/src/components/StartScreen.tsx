@@ -3595,6 +3595,22 @@ export function StartScreen({
   // A filter or search that hides every picked project ends selection mode
   // rather than leaving a bar that acts on nothing.
   const selecting = selectedOnScreen().length > 0;
+  // ...and drops the picks it hid, however they left (a filter, a search, a
+  // rename out of it): kept, they came back checked when the view widened,
+  // and bulk actions took projects the narrowed bar never counted (#2147).
+  // Loading too: local cards can be picked before the account answers.
+  const shownKey = visibleProjectIds().sort().join('\n');
+  useEffect(() => {
+    const shown = new Set(shownKey.split('\n'));
+    if (!shown.has(selectionAnchor.current ?? '')) {
+      selectionAnchor.current = null;
+    }
+    setSelected((current) =>
+      [...current].every((id) => shown.has(id))
+        ? current
+        : new Set([...current].filter((id) => shown.has(id)))
+    );
+  }, [shownKey]);
   const shownProjectCount = shelfGroups.reduce(
     (count, group) => count + group.items.filter((item) => item.project).length,
     0
