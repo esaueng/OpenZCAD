@@ -452,6 +452,7 @@ declare global {
     /** While set, edit validations (tagged syncs) wait in `__heldChecks`. */
     __holdChecks?: boolean;
     __heldChecks?: (() => void)[];
+    __heldSideFrames?: (() => void)[];
     __framesBehindCheck?: number;
   }
 }
@@ -642,8 +643,14 @@ test(
           send.call(this, message, transfer as StructuredSerializeOptions);
         if (posted?.type === 'sync' && !posted.requestId)
           window.__liveSyncs = (window.__liveSyncs ?? 0) + 1;
-        if (window.__heldChecks?.length && posted?.type === 'preview-geometry')
-          window.__framesBehindCheck = (window.__framesBehindCheck ?? 0) + 1;
+        if (posted?.type === 'preview-geometry') {
+          if (window.__heldChecks?.length) {
+            window.__framesBehindCheck = (window.__framesBehindCheck ?? 0) + 1;
+          } else if (window.__heldSideFrames) {
+            window.__heldSideFrames.push(forward);
+            return;
+          }
+        }
         if (
           window.__holdChecks &&
           posted?.type === 'sync' &&
@@ -718,6 +725,9 @@ test(
     const answerChecks = () =>
       page.evaluate(() => {
         window.__holdChecks = false;
+        const frames = window.__heldSideFrames;
+        window.__heldSideFrames = undefined;
+        for (const forward of frames ?? []) forward();
         for (const forward of window.__heldChecks!.splice(0)) forward();
       });
     /**
@@ -855,6 +865,10 @@ test(
     await switchFaceOffsetToTotal(page);
     await page.evaluate(() => {
       window.__holdChecks = true;
+      // Model a slow first drag. A completed display-only frame holds
+      // topology picks until validation, which this test deliberately
+      // blocks. Only hold frames before the first check is posted.
+      window.__heldSideFrames = [];
       window.__framesBehindCheck = 0;
       window.__liveSyncs = 0;
     });
