@@ -287,6 +287,7 @@ import {
   bodyDisplayColor,
   DEFAULT_BODY_COLOR,
   importedSourceReferenceOf,
+  isFeatureRollbackSuppressed,
   isFeatureSuppressed,
   isReadOnlyRecognizedImportedFeature,
   nowIso,
@@ -8173,7 +8174,13 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           draftBodyId = draftCandidate.bodyId;
       }
       const bodies = listNodesByKind(document, 'body');
-      const terminalDimension = listFeaturesInOrder(document).at(-1);
+      // A release checked at the marker has a paused suffix. Ignore only
+      // that suffix, including when a preview still follows the marker.
+      const dimensionHistory = listFeaturesInOrder(document);
+      let last = dimensionHistory.length - 1;
+      while (last >= 0 && isFeatureRollbackSuppressed(dimensionHistory[last]!))
+        last--;
+      const terminalDimension = dimensionHistory[last];
       const features = new Map(
         listNodesByKind(document, 'feature').map((feature) => [
           feature.featureId,

@@ -296,6 +296,7 @@ import {
   CommandManager,
   assertFeatureReorderCommits,
   commandFactories,
+  placeDirectEditCandidate,
   composeCommands,
   resolveCommand,
   foldedFaceOffset,
@@ -7396,9 +7397,12 @@ export function App() {
       // Rest validates the actual candidate completely. The same result can
       // answer a release; a display-only snapshot cannot author a commit.
       derive: async (candidate) => {
+        const base = managerRef.current?.document;
         const derived = await radiusRestRebuilds.start(candidate, () =>
           syncCandidate(
-            candidate.document,
+            base && previewBaseIsCurrent(candidate)
+              ? placeDirectEditCandidate(base, candidate.document)
+              : candidate.document,
             undefined,
             geometry.liveLineageDemand()
           )

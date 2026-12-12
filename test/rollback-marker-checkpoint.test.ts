@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { CommandManager, commandFactories } from '@openzcad/command-system';
+import {
+  CommandManager,
+  commandFactories,
+  placeDirectEditCandidate
+} from '@openzcad/command-system';
 import {
   addPrimitiveFeature,
   booleanBodies,
@@ -275,6 +279,50 @@ describe('endsWithPausedTail', () => {
 });
 
 describe('an edit at the rollback marker', () => {
+  it('reuses a checked release for the next queued edit without rebuilding the first', async () => {
+    const { document, bodyId, marker } = await rolledBackUnion();
+    const events: RebuildCacheEvent[] = [];
+    const live = await adapter(events);
+    const derived = await live.syncDocument(
+      document,
+      undefined,
+      undefined,
+      undefined,
+      IDLE
+    );
+    const base = { ...document, derived };
+    const first = withEdit(base, bodyId, 1);
+    const candidate = placeDirectEditCandidate(base, first.candidate);
+    expect(candidate.featureOrder).toEqual(first.placed.featureOrder);
+    expect(candidate.commandLog).toEqual(base.commandLog);
+    const checked = await live.syncDocument(
+      candidate,
+      undefined,
+      undefined,
+      undefined,
+      CHECK
+    );
+    const committed = { ...first.placed, derived: checked };
+    const second = withEdit(committed, bodyId, -0.5);
+    const next = placeDirectEditCandidate(committed, second.candidate);
+    const work = replayWork(live);
+    const result = await live.syncDocument(
+      next,
+      undefined,
+      undefined,
+      undefined,
+      CHECK
+    );
+    expect(events.at(-1)).toMatchObject({
+      kind: 'prefix-restore',
+      restored: marker + 1
+    });
+    expect(replayWork(live) - work).toBe(1);
+    expect(exactResult(result)).toEqual(
+      exactResult(await freshCheck(second.placed))
+    );
+  }, 120_000);
+
   it('restores the marker for its drag frames, its release check and its commit', async () => {
     const { document, bodyId, marker } = await rolledBackUnion();
     const events: RebuildCacheEvent[] = [];

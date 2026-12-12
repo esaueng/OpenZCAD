@@ -6776,6 +6776,18 @@ export function rollbackPlacementCommands(
     );
 }
 
+/** @internal Validate new direct edits in the order execute will commit.
+ * A checked append after the paused tail cannot seed the next edit's
+ * checkpoint at the marker. Keep the moves out of the candidate's log. */
+export function placeDirectEditCandidate(
+  previous: ProjectDocument,
+  candidate: ProjectDocument
+): ProjectDocument {
+  return candidate.featureOrder.length > previous.featureOrder.length
+    ? applyRollbackPlacement(previous, candidate, [])
+    : candidate;
+}
+
 /** Applies each placement move the reorder rules accept, in order. */
 function applyRollbackPlacement(
   previous: ProjectDocument,
