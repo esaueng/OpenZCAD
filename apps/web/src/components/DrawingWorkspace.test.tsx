@@ -59,6 +59,7 @@ import {
 import { ANNOTATION_TOOL_LABELS } from '../lib/drawing/annotationPicking';
 import { DrawingProjectionClient } from '../lib/drawing/projectionClient';
 import { WHEEL_DEVICE_STORAGE_KEY } from '../lib/wheelDeviceMemory';
+import { ACTIVE_SHEET_STORAGE_KEY } from '../lib/drawing/activeSheetMemory';
 import {
   rowFencedFingerprint,
   viewConfigurationRows
@@ -382,9 +383,7 @@ describe('DrawingWorkspace', () => {
     later.views[0]!.scale = { numerator: 50, denominator: 1 };
     const { onStatus } = setup({ sheet, additionalSheets: [later] });
     await waitFor(() =>
-      expect(
-        screen.getByRole('button', { name: 'Export PDF' })
-      ).toBeEnabled()
+      expect(screen.getByRole('button', { name: 'Export PDF' })).toBeEnabled()
     );
     savePdf.mockClear();
     fireEvent.click(
@@ -823,6 +822,118 @@ describe('DrawingWorkspace', () => {
     } finally {
       project.mockRestore();
     }
+  });
+
+  it('reopens a project on the sheet last shown on this device (#2104)', async () => {
+    window.localStorage.removeItem(ACTIVE_SHEET_STORAGE_KEY);
+    const fingerprint = drawingSourceFingerprint({ [bodyId]: cube() }, [
+      bodyId
+    ])!;
+    const sheets = [
+      starter(fingerprint),
+      { ...starter(fingerprint), name: 'Sheet 2' },
+      { ...starter(fingerprint), name: 'Sheet 3' }
+    ];
+    const project = (name: string, shown: DrawingSheet[]): ProjectDocument => ({
+      ...createProjectDocument(name, toUserId('test')),
+      bodyOrder: [bodyId],
+      drawings: { sheets: shown }
+    });
+    const bracket = project('Bracket', sheets);
+    const workspace = (shown: ProjectDocument) => (
+      <DrawingWorkspace
+        document={shown}
+        bodies={{ [bodyId]: cube() }}
+        geometryPending={false}
+        defaultBodyIds={[bodyId]}
+        requestTessellation={displayTessellation({ [bodyId]: cube() })}
+        editDisabledReason={null}
+        onCommand={vi.fn(() => true)}
+        onStatus={vi.fn()}
+      />
+    );
+    const shownSheet = () =>
+      within(screen.getByRole('tablist', { name: 'Drawing sheets' })).getByRole(
+        'tab',
+        { selected: true }
+      );
+    // Opening another project drops this visit's memory of the first, as a
+    // reload does: only what this device remembers can bring Sheet 3 back.
+    const reopen = (shown: ProjectDocument) => {
+      render(workspace(project('Other', [starter(fingerprint)]))).unmount();
+      return render(workspace(shown));
+    };
+    const first = render(workspace(bracket));
+    expect(shownSheet()).toHaveAccessibleName('Sheet 1');
+    await userEvent.click(screen.getByRole('tab', { name: 'Sheet 3' }));
+    expect(shownSheet()).toHaveAccessibleName('Sheet 3');
+    first.unmount();
+    // Again and again: every reopening keeps it.
+    for (let reload = 0; reload < 3; reload += 1) {
+      const again = reopen(bracket);
+      expect(shownSheet()).toHaveAccessibleName('Sheet 3');
+      // The sheet shown is the one drawn and exported.
+      expect(
+        screen.getByRole('application', { name: 'Sheet Sheet 3' })
+      ).toBeInTheDocument();
+      again.unmount();
+    }
+    // Deleted since: a remaining sheet opens instead.
+    const trimmed = reopen({
+      ...bracket,
+      drawings: { sheets: sheets.slice(0, 2) }
+    });
+    expect(shownSheet()).toHaveAccessibleName('Sheet 1');
+    expect(
+      screen.getByRole('application', { name: 'Sheet Sheet 1' })
+    ).toBeInTheDocument();
+    trimmed.unmount();
+  });
+
+  it('opens another project in the same workspace on its own remembered sheet (#2104)', async () => {
+    window.localStorage.removeItem(ACTIVE_SHEET_STORAGE_KEY);
+    const fingerprint = drawingSourceFingerprint({ [bodyId]: cube() }, [
+      bodyId
+    ])!;
+    const project = (name: string): ProjectDocument => ({
+      ...createProjectDocument(name, toUserId('test')),
+      bodyOrder: [bodyId],
+      drawings: {
+        sheets: [
+          starter(fingerprint),
+          { ...starter(fingerprint), name: 'Sheet 2' },
+          { ...starter(fingerprint), name: 'Sheet 3' }
+        ]
+      }
+    });
+    const workspace = (shown: ProjectDocument) => (
+      <DrawingWorkspace
+        document={shown}
+        bodies={{ [bodyId]: cube() }}
+        geometryPending={false}
+        defaultBodyIds={[bodyId]}
+        requestTessellation={displayTessellation({ [bodyId]: cube() })}
+        editDisabledReason={null}
+        onCommand={vi.fn(() => true)}
+        onStatus={vi.fn()}
+      />
+    );
+    const shownSheet = () =>
+      within(screen.getByRole('tablist', { name: 'Drawing sheets' })).getByRole(
+        'tab',
+        { selected: true }
+      );
+    const bracket = project('Bracket');
+    const plate = project('Plate');
+    const first = render(workspace(plate));
+    await userEvent.click(screen.getByRole('tab', { name: 'Sheet 2' }));
+    first.unmount();
+    const { rerender } = render(workspace(bracket));
+    await userEvent.click(screen.getByRole('tab', { name: 'Sheet 3' }));
+    rerender(workspace(plate));
+    expect(shownSheet()).toHaveAccessibleName('Sheet 2');
+    rerender(workspace(bracket));
+    expect(shownSheet()).toHaveAccessibleName('Sheet 3');
   });
 
   it('asks again for views whose projection was cut off when Draw closed', async () => {

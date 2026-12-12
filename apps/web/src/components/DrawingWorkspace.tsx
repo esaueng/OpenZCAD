@@ -166,6 +166,10 @@ import {
 } from '../lib/drawing/sheetEdits';
 import { pruneProjectionCache } from '../lib/drawing/projectionCache';
 import {
+  loadActiveSheet,
+  rememberActiveSheet
+} from '../lib/drawing/activeSheetMemory';
+import {
   DrawingProjectionClient,
   type DrawingProjectionViewRequest
 } from '../lib/drawing/projectionClient';
@@ -1237,6 +1241,18 @@ function retainedFor(projectId: string) {
       kept: new Map()
     };
   return retainedProjections;
+}
+
+/**
+ * The sheet to show on opening `projectId`: the one shown in this visit, else
+ * the one last shown on this device (#2104). An id no sheet has any more
+ * falls back to the project's opening sheet.
+ */
+function shownSheetFor(projectId: string): DrawingSheetId | null {
+  return (
+    retainedFor(projectId).selectedSheetId ??
+    (loadActiveSheet(projectId) as DrawingSheetId | null)
+  );
 }
 
 function projectionCacheFor(projectId: string): Map<string, ViewState> {
@@ -5256,8 +5272,17 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   const geometryPending = props.geometryPending || hasDraftDisplay(bodies);
   const sheets = document.drawings?.sheets ?? NO_SHEETS;
   const [selectedSheetId, setSelectedSheetId] = useState<DrawingSheetId | null>(
-    () => retainedFor(document.projectId).selectedSheetId ?? null
+    () => shownSheetFor(document.projectId)
   );
+  // #2104: another project opened in this mount starts from its own sheet,
+  // not from an id of the last one that would fall back to its first sheet.
+  const [selectionProjectId, setSelectionProjectId] = useState(
+    document.projectId
+  );
+  if (selectionProjectId !== document.projectId) {
+    setSelectionProjectId(document.projectId);
+    setSelectedSheetId(shownSheetFor(document.projectId));
+  }
   // Resolve first entry after geometry is ready too: a project restored in
   // Draw initially has no visible bodies until its rebuild completes.
   const initialSheet = useMemo(() => {
@@ -5330,6 +5355,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   useEffect(() => {
     if (geometryPending || !editingSheet) return;
     retainedFor(document.projectId).selectedSheetId = editingSheet.sheetId;
+    rememberActiveSheet(document.projectId, editingSheet.sheetId);
     if (selectedSheetId !== editingSheet.sheetId)
       setSelectedSheetId(editingSheet.sheetId);
   }, [document.projectId, geometryPending, selectedSheetId, editingSheet]);
