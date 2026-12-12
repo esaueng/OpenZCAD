@@ -1,0 +1,359 @@
+/* Phone and Tablet use the same commands and sheet. Keep the most likely
+   next action visually distinct from the panel navigation underneath it. */
+.compact-quick-search {
+  display: none;
+}
+
+@media (min-width: 375px) {
+  .compact-quick-search {
+    display: inline-grid;
+  }
+}
+
+.compact-history {
+  gap: 0;
+  background: var(--color-surface);
+  border-radius: 999px;
+  box-shadow: var(--surface-rim), var(--shadow-2);
+}
+
+.compact-history .compact-float-button {
+  background: transparent;
+  box-shadow: none;
+}
+
+.compact-tab.active,
+.compact-tray-button.compact-tray-all,
+.compact-library-top .compact-library-new:not(:disabled) {
+  background: var(--color-accent-dim);
+  color: var(--color-accent);
+}
+
+.compact-tab.active {
+  box-shadow: inset 0 0 0 var(--sp-1) var(--color-surface);
+}
+
+.compact-sheet-grabber:active .compact-sheet-grip {
+  background: var(--color-accent);
+}
+
+.compact-tray-verbs > .compact-tray-button:has(.compact-tray-caption) {
+  flex-grow: 1;
+}
+
+.compact-tray-verbs
+  > .compact-tray-button:has(.compact-tray-caption):not(
+    .is-confirm,
+    .active,
+    [aria-pressed='true']
+  ) {
+  background: transparent;
+}
+
+.compact-tab,
+.compact-icon-button,
+.compact-float-button,
+.compact-mode-button,
+.tablet-modes button {
+  transition:
+    background-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out);
+}
+
+:is(
+    .compact-tab,
+    .compact-icon-button,
+    .compact-float-button,
+    .compact-mode-button,
+    .tablet-modes button
+  ):enabled:active {
+  background-color: var(--color-surface-hover);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-reduced-motion='true']) .compact-tab > svg {
+    transition: transform var(--dur-base) var(--ease-out);
+  }
+
+  :root:not([data-reduced-motion='true']) .compact-tab:active > svg {
+    transform: scale(0.88);
+  }
+}
+
+/* The empty stage has no desktop rails. Centre the three starters in the
+   usable space, leave the origin free, and keep the grid out of the text. */
+.app-shell[data-shell='compact'] .workspace .viewer-area .stage-empty {
+  left: var(--sp-2);
+  right: var(--sp-2);
+  gap: var(--sp-2);
+}
+
+.app-shell[data-shell='compact'] .stage-empty-actions {
+  flex-flow: row nowrap;
+  gap: var(--sp-1);
+  padding: var(--sp-1);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  box-shadow: var(--surface-rim), var(--shadow-2);
+}
+
+.app-shell[data-shell='compact'] .stage-empty-action {
+  justify-content: center;
+  gap: var(--sp-1);
+  min-height: var(--compact-target);
+  padding-inline: var(--sp-2);
+  background: var(--color-surface-2);
+  border: none;
+  box-shadow: none;
+}
+
+.app-shell[data-shell='compact'] .stage-empty-action:active {
+  background: var(--color-accent-dim);
+}
+
+.app-shell[data-shell='compact'] .stage-empty-action > svg {
+  display: block;
+  width: 18px;
+  height: 18px;
+}
+
+.app-shell[data-shell='compact']
+  .stage-empty
+  :is(.stage-empty-key, .stage-empty-wide) {
+  display: none;
+}
+
+.compact-fit {
+  margin-left: auto;
+}
+
+/* The tablet keeps its viewport and sheet mounted through rotation and
+   Split View. Only this arrangement depends on space (CompactAppShell). */
+.app-shell[data-tablet] {
+  --compact-header-h: 64px;
+  --compact-tabs-h: 0px;
+  --compact-cube-clear: 120px;
+  --tablet-rail: 88px;
+  --tablet-panel: min(396px, 100vw - 448px);
+  --tablet-inset: 0px;
+  --tablet-gap: var(--sp-3);
+}
+
+.app-shell[data-tablet] .compact-header {
+  padding-inline: max(var(--tablet-gap), env(safe-area-inset-left))
+    max(var(--tablet-gap), env(safe-area-inset-right));
+  gap: var(--sp-2);
+}
+
+.app-shell[data-tablet] .compact-history {
+  flex: none;
+  background: var(--color-surface-2);
+  box-shadow: none;
+}
+
+.tablet-modes {
+  flex: none;
+  display: flex;
+  align-items: center;
+  padding: var(--sp-1);
+  background: var(--color-surface-2);
+  border-radius: 999px;
+  margin-inline-end: auto;
+}
+
+.compact-header:has(.tablet-modes) .compact-title {
+  flex: 1 1 0;
+  max-width: calc(50% - 290px);
+}
+
+.tablet-modes button {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  min-height: var(--compact-target);
+  min-width: var(--compact-target);
+  gap: 6px;
+  padding: 0 var(--sp-3);
+  font-size: 15px;
+  font-weight: var(--fw-semibold);
+  color: var(--color-text-muted);
+  background: transparent;
+  border: none;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.tablet-modes button[aria-pressed='true'] {
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+}
+
+.tablet-modes button:disabled {
+  opacity: var(--opacity-disabled);
+  cursor: not-allowed;
+}
+
+@media (max-width: 999px) {
+  .tablet-modes button {
+    padding-inline: var(--sp-2);
+    font-size: 13px;
+  }
+
+  .tablet-modes button > svg {
+    display: none;
+  }
+
+  .compact-header:has(.tablet-modes) .compact-title {
+    max-width: calc(50% - 210px);
+  }
+}
+
+/* A vertical panel switch keeps the bottom edge free for tools. Reserve a
+   strip of stage on its left so Fit and picking see the same canvas. */
+.app-shell[data-tablet]:has(.compact-tabs:not(.is-empty)) {
+  --tablet-inset: var(--tablet-rail);
+}
+
+.app-shell[data-tablet] > .workspace {
+  margin-left: var(--tablet-inset);
+}
+
+.app-shell[data-tablet] .compact-tabs:not(.is-empty) {
+  position: absolute;
+  grid-row: 2;
+  align-self: center;
+  left: var(--sp-2);
+  width: calc(var(--tablet-rail) - var(--sp-2) * 2);
+  flex-direction: column;
+  gap: var(--sp-1);
+  padding: var(--sp-1);
+  border: none;
+  border-radius: var(--radius-xl);
+  box-shadow: var(--surface-rim), var(--shadow-2);
+}
+
+.app-shell[data-tablet] .compact-tab {
+  flex: none;
+  min-height: 60px;
+  gap: var(--sp-1);
+}
+
+.app-shell[data-tablet] .compact-tab.active {
+  box-shadow: none;
+}
+
+.app-shell[data-tablet] .compact-stage-layer {
+  left: var(--tablet-inset);
+}
+
+.app-shell[data-tablet] .compact-sheet {
+  --compact-side-sheet: 1;
+  /* A return to the centred tray changes its anchor as well as its size.
+     Interpolating height would briefly cover the entire model. */
+  transition: none;
+  bottom: var(--tablet-gap);
+  max-height: calc(100% - var(--tablet-gap) * 2);
+  border-radius: var(--radius-xl);
+}
+
+.app-shell[data-tablet] .compact-sheet[data-detent='peek'] {
+  width: min(560px, 100% - 2 * var(--tablet-gap));
+  margin-inline: auto;
+}
+
+/* Give the sheet its own column. WebGL's own ResizeObserver centres the
+   scene in the remaining canvas without moving the camera or replacing it. */
+.app-shell[data-tablet]:has(.compact-sheet[data-detent='half']) {
+  --tablet-reserve: var(--tablet-panel);
+}
+
+.app-shell[data-tablet]:has(.compact-sheet[data-detent='half']) > .workspace {
+  margin-right: var(--tablet-reserve);
+  --compact-sheet-h: 0px;
+}
+
+.app-shell[data-tablet] .compact-sheet[data-detent='half'] {
+  left: auto;
+  right: var(--tablet-gap);
+  width: calc(var(--tablet-panel) - var(--tablet-gap));
+  height: 100%;
+}
+
+.app-shell[data-tablet] .compact-sheet[data-detent='full'] {
+  inset-inline: var(--tablet-gap);
+}
+
+.app-shell[data-tablet] .compact-stage-controls {
+  right: calc(var(--tablet-reserve, 0px) + var(--tablet-gap));
+  bottom: calc(var(--compact-sheet-h, 0px) + 2 * var(--tablet-gap));
+}
+
+.app-shell[data-tablet]:has(.compact-sheet[data-detent='half'])
+  .compact-stage-controls {
+  bottom: var(--tablet-gap);
+}
+
+.app-shell[data-tablet] .compact-notice-host {
+  right: var(--tablet-reserve, 0px);
+}
+
+.app-shell[data-tablet] .workspace.column-layout .viewport-scale-indicator {
+  bottom: calc(var(--compact-sheet-h, 0px) + 2 * var(--tablet-gap));
+}
+
+.app-shell[data-tablet] .compact-tray-caption {
+  font-size: 13px;
+  line-height: 15px;
+}
+
+.app-shell[data-tablet] .compact-tray-all {
+  padding-inline: var(--sp-4);
+}
+
+/* Larger shelves make room for more projects and keep demo names near
+   their actions. Split View returns to the phone's two-column grid. */
+@media (min-width: 768px) {
+  .compact-library-head {
+    grid-template-columns: 1fr minmax(260px, 36%);
+    align-items: center;
+    gap: var(--sp-4);
+    padding-top: calc(env(safe-area-inset-top) + var(--sp-3));
+  }
+
+  .start-screen[data-shell='compact'] .start-tile-grid:not(.is-list) {
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    gap: var(--sp-3);
+  }
+
+  .start-screen[data-shell='compact'] .demo-list {
+    grid-template-columns: repeat(auto-fit, minmax(330px, 1fr));
+    background: transparent;
+    border: none;
+    gap: var(--sp-2);
+  }
+
+  .start-screen[data-shell='compact'] .demo-list .demo-item {
+    background: var(--color-surface);
+    border: var(--border-thin);
+    border-radius: var(--radius-lg);
+  }
+
+  .start-screen[data-shell='compact'] .demo-card {
+    min-height: 80px;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-reduced-motion='true'])
+    .app-shell[data-tablet]
+    .compact-sheet[data-detent='half']:not(.is-reduced-motion) {
+    animation: tablet-panel-in var(--dur-base) var(--ease-out);
+  }
+}
+
+@keyframes tablet-panel-in {
+  from {
+    opacity: 0;
+    transform: translateX(14px);
+  }
+}

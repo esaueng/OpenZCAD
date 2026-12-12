@@ -14,6 +14,8 @@ import {
   type ParameterDefinition
 } from './forms/parameterDefinition';
 import { lazyWithStaleChunkNotice } from '../lib/staleChunk';
+import { useLayoutPreference } from '../hooks/useWorkspaceShell';
+import { useMediaQuery } from '../hooks/useMediaQuery';
 import { markDocumentCompact } from '../lib/compactDocument';
 import {
   CompactAnalysisSlotContext,
@@ -309,6 +311,11 @@ function CompactAppShell({
 }: AppShellProps & {
   compact: NonNullable<AppShellProps['compact']>;
 }) {
+  // Leave at least 360px for the stage alongside the rail and inspector.
+  // Only the chrome changes when a Split View pane crosses this boundary.
+  const [layout] = useLayoutPreference();
+  const roomy = useMediaQuery('(min-width: 768px) and (min-height: 600px)');
+  const tablet = layout === 'tablet' && roomy;
   const [commandRowHost, setCommandRowHost] = useState<HTMLElement | null>(
     null
   );
@@ -364,7 +371,11 @@ function CompactAppShell({
           <CompactAnalysisSlotContext.Provider value={analysisSlot}>
             <CompactTrayHostContext.Provider value={trayHostSlot}>
               <CompactNoticeHostContext.Provider value={noticeHost}>
-                <div className="app-shell column-layout" data-shell="compact">
+                <div
+                  className="app-shell column-layout"
+                  data-shell="compact"
+                  data-tablet={tablet || undefined}
+                >
                   {/* Kept mounted for what it owns (its menus' file inputs, the
               rename field), and hidden: the compact header stands in. */}
                   {topBar}
@@ -403,6 +414,7 @@ function CompactAppShell({
                   </main>
                   <Suspense fallback={null}>
                     <LazyCompactWorkspace
+                      tablet={tablet}
                       {...chrome}
                       sheetKey={`${sheetKey}|${commandRowPresent ? 'row' : ''}`}
                       hasSheetContent={hasSheetContent}

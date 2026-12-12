@@ -190,6 +190,9 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
       'preview size',
       'phone',
       'mobile',
+      'iphone layout',
+      'ipad layout',
+      'tablet layout',
       'compact layout'
     ]
   },

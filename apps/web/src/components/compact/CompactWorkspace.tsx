@@ -10,6 +10,7 @@ import {
   FolderOpen,
   PanelsTopLeft,
   Map as MapIcon,
+  Maximize2,
   Redo2,
   Search,
   Settings,
@@ -70,11 +71,7 @@ import { useMediaQuery } from '../../hooks/useMediaQuery';
 import { TrayCaption } from './CompactTray';
 import { SheetHeadAction } from './sheetHeadAction';
 import { ContextTray } from './ContextTray';
-import {
-  ProjectSheet,
-  SheetRows,
-  type ProjectSheetRow
-} from './ProjectSheet';
+import { ProjectSheet, SheetRows, type ProjectSheetRow } from './ProjectSheet';
 import { shortLabel } from './shortLabels';
 
 /** The save dot's tone: settled, under way, or worth a look. */
@@ -128,6 +125,8 @@ function FilePage({
 }
 
 export interface CompactWorkspaceProps extends CompactChromeProps {
+  /** Enough space for the tablet rail, mode switch and side inspector. */
+  tablet?: boolean;
   /** The sheet's root page: what the workspace puts in it now. */
   sheetContent: ReactNode;
   /** Whether that page holds anything. */
@@ -206,6 +205,7 @@ const TRAY_PAGE = 'tray:';
  * handler that workspace already has.
  */
 export default function CompactWorkspace({
+  tablet = false,
   projectName,
   saveState,
   workspaceMode,
@@ -216,6 +216,7 @@ export default function CompactWorkspace({
   canRedo,
   onUndo,
   onRedo,
+  onFit,
   onHome,
   onSearch,
   onSettings,
@@ -518,6 +519,31 @@ export default function CompactWorkspace({
     ],
     []
   );
+  // A side inspector narrows the canvas itself. Ask the viewer to check
+  // the new bounds after opening and rotation, yielding to manual camera
+  // input. Do not replay a request once the inspector has gone away.
+  const requestClearStage = panels.onStageCovered;
+  const checkSidePanel =
+    tablet &&
+    state.detent === 'half' &&
+    !sketch &&
+    workspaceMode !== 'drawing' &&
+    !commandRowPresent &&
+    !keypadUp;
+  useEffect(() => {
+    if (!checkSidePanel || !requestClearStage) return;
+    let withdraw = requestClearStage();
+    const resize = () => {
+      withdraw();
+      withdraw = requestClearStage();
+    };
+    window.addEventListener('resize', resize);
+    return () => {
+      window.removeEventListener('resize', resize);
+      withdraw();
+    };
+  }, [checkSidePanel, requestClearStage]);
+
   // The notice host stands beside the sheet, outside the stage it makes
   // inert at full height: its Undo (a toast's, the status line's) is part
   // of the sheet's focus trap there.
@@ -851,7 +877,7 @@ export default function CompactWorkspace({
             <MenuList
               label="More"
               rows={[
-                // The command bar: the header's mode menu took its button.
+                // Always reachable here, even when the header is crowded.
                 {
                   id: 'search',
                   label: 'Search',
@@ -1044,8 +1070,8 @@ export default function CompactWorkspace({
       document.removeEventListener('pointerdown', onPointerDown, true);
   }, [modeMenuOpen]);
   useEffect(() => {
-    if (sketch) setModeMenuOpen(false);
-  }, [sketch]);
+    if (sketch || tablet) setModeMenuOpen(false);
+  }, [sketch, tablet]);
   useEffect(() => {
     if (!modeMenuOpen) return;
     // The current mode first; a list's querySelector would take the first
@@ -1102,6 +1128,28 @@ export default function CompactWorkspace({
           ({ mode }) => modeLockedReason(mode) === null
         )
       : WORKSPACE_MODE_OPTIONS;
+  const historyButtons = (
+    <div className="compact-history" role="group" aria-label="History">
+      <button
+        type="button"
+        className="compact-float-button"
+        aria-label="Undo"
+        disabled={!canUndo}
+        onClick={onUndo}
+      >
+        <Undo2 size={20} aria-hidden="true" />
+      </button>
+      <button
+        type="button"
+        className="compact-float-button"
+        aria-label="Redo"
+        disabled={!canRedo}
+        onClick={onRedo}
+      >
+        <Redo2 size={20} aria-hidden="true" />
+      </button>
+    </div>
+  );
   const presentation = WORKSPACE_SAVE_STATE_PRESENTATION[saveState];
   const currentMode =
     WORKSPACE_MODE_OPTIONS.find(({ mode }) => mode === workspaceMode) ??
@@ -1210,6 +1258,50 @@ export default function CompactWorkspace({
             </span>
           </button>
         ) : null}
+        {tablet && modes.length > 1 ? (
+          <div
+            className="tablet-modes"
+            role="group"
+            aria-label="Workspace mode"
+          >
+            {modes.map(({ mode, label, Icon }) => {
+              const reason = modeLockedReason(mode);
+              return (
+                <button
+                  type="button"
+                  key={mode}
+                  disabled={reason !== null}
+                  aria-label={label}
+                  aria-pressed={workspaceMode === mode}
+                  title={reason ?? MODE_MENU_HINTS[mode]}
+                  onClick={() => {
+                    if (mode !== workspaceMode) {
+                      closePages();
+                      onWorkspaceMode(mode);
+                    }
+                  }}
+                >
+                  <Icon size={20} aria-hidden="true" />
+                  <span>{label}</span>
+                </button>
+              );
+            })}
+          </div>
+        ) : null}
+        {tablet && historyButtons}
+        {!searchOpen && !editRefusal && !panels.warningCount ? (
+          <button
+            type="button"
+            className="compact-icon-button compact-quick-search"
+            aria-label="Search commands"
+            onClick={() => {
+              closePages();
+              onSearch();
+            }}
+          >
+            <Search size={21} aria-hidden="true" />
+          </button>
+        ) : null}
         {searchOpen && onCloseSearch ? (
           // The full-screen search covers the stage and the tabs: its way
           // out by touch stands where it was opened.
@@ -1223,7 +1315,7 @@ export default function CompactWorkspace({
             <X size={22} aria-hidden="true" />
           </button>
         ) : null}
-        {modes.length > 1 ? (
+        {!tablet && modes.length > 1 ? (
           // The mode, as a menu in the header: the bottom bar is the
           // panels' now.
           <div
@@ -1326,26 +1418,23 @@ export default function CompactWorkspace({
 
       <div className="compact-stage-layer">
         <div ref={floatRef} className="compact-stage-controls" {...OWN_ENTER}>
-          <div className="compact-history" role="group" aria-label="History">
+          {!tablet && historyButtons}
+          {onFit &&
+          !sketch &&
+          workspaceMode !== 'drawing' &&
+          !selectionLabel &&
+          !analysisKind &&
+          !trayPage &&
+          !commandRowPresent ? (
             <button
               type="button"
-              className="compact-float-button"
-              aria-label="Undo"
-              disabled={!canUndo}
-              onClick={onUndo}
+              className="compact-float-button compact-fit"
+              aria-label="Fit view"
+              onClick={onFit}
             >
-              <Undo2 size={20} aria-hidden="true" />
+              <Maximize2 size={20} aria-hidden="true" />
             </button>
-            <button
-              type="button"
-              className="compact-float-button"
-              aria-label="Redo"
-              disabled={!canRedo}
-              onClick={onRedo}
-            >
-              <Redo2 size={20} aria-hidden="true" />
-            </button>
-          </div>
+          ) : null}
           {analysisKind && !analysisPanelShown ? (
             <button
               type="button"
@@ -1417,7 +1506,9 @@ export default function CompactWorkspace({
                       build={build}
                       allToolsOpen={allToolsOpen}
                       onAllTools={() =>
-                        allToolsOpen ? closePages() : push('all-tools', 'full')
+                        allToolsOpen
+                          ? closePages()
+                          : push('all-tools', tablet ? 'half' : 'full')
                       }
                       onReason={onTrayReason}
                     />

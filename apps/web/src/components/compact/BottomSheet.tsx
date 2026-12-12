@@ -17,6 +17,7 @@ import {
   SHEET_DETENT_NAMES,
   SHEET_PEEK_PX,
   nearestDetent,
+  flickDetent,
   sheetEscape,
   sheetReducer,
   type SheetAction,
@@ -257,6 +258,7 @@ export function BottomSheet({
     pointerId: number;
     startY: number;
     startHeight: number;
+    touchStart: number | null;
     moved: boolean;
     /**
      * A tap (no drag) is nothing: started on the row's surface, or on the
@@ -604,10 +606,11 @@ export function BottomSheet({
   };
 
   const onGrabberPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0 || !sheetRef.current) return;
+    if (event.button !== 0 || dragRef.current || !sheetRef.current) return;
     dragRef.current = {
       pointerId: event.pointerId,
       startY: event.clientY,
+      touchStart: event.pointerType === 'touch' ? event.timeStamp : null,
       startHeight: sheetRef.current.getBoundingClientRect().height,
       moved: false,
       tapIsNothing: asRow,
@@ -642,7 +645,18 @@ export function BottomSheet({
       setDragHeight(null);
       setDragMorph(null);
       if (drag.hold) return;
-      const next = nearestDetent(height, hostHeight(), canClose, isSideSheet());
+      const side = isSideSheet();
+      const nearest = nearestDetent(height, hostHeight(), canClose, side);
+      const next =
+        drag.touchStart === null
+          ? nearest
+          : flickDetent(
+              detent,
+              nearest,
+              drag.startY - event.clientY,
+              event.timeStamp - drag.touchStart,
+              side
+            );
       if (rowRaised(next, true)) return;
       if (drag.morph === 'lower' && pageLowered(next, true)) return;
       dispatch({ type: 'set-detent', detent: next });
@@ -654,7 +668,8 @@ export function BottomSheet({
       });
     }
   };
-  const onGrabberPointerCancel = () => {
+  const onGrabberPointerCancel = (event: ReactPointerEvent<HTMLElement>) => {
+    if (dragRef.current?.pointerId !== event.pointerId) return;
     dragRef.current = null;
     setDragHeight(null);
     setDragMorph(null);
@@ -664,12 +679,13 @@ export function BottomSheet({
   // A tap there is nothing; only a drag moves the sheet.
   const onSurfacePointerDown = (event: PointerEvent) => {
     const sheet = sheetRef.current;
-    if (!asRow || event.button !== 0 || !sheet) return;
+    if (!asRow || event.button !== 0 || dragRef.current || !sheet) return;
     const target = event.target as Element | null;
     if (target?.closest(SURFACE_DRAG_EXCLUDED)) return;
     dragRef.current = {
       pointerId: event.pointerId,
       startY: event.clientY,
+      touchStart: event.pointerType === 'touch' ? event.timeStamp : null,
       startHeight: sheet.getBoundingClientRect().height,
       moved: false,
       tapIsNothing: true,

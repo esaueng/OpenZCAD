@@ -318,6 +318,22 @@ describe('measureClearStage', () => {
     expect(measureClearStage(canvas)!.rect.bottom).toBe(900);
   });
 
+  it('checks for clipping after a tablet inspector narrows the canvas without covering it', () => {
+    const shell = document.createElement('div');
+    shell.className = 'app-shell';
+    shell.dataset.tablet = 'true';
+    const { workspace, canvas } = workspaceStage();
+    shell.append(workspace);
+    document.body.append(shell);
+    const sheet = document.createElement('section');
+    sheet.className = 'compact-sheet';
+    sheet.dataset.detent = 'half';
+    shell.append(placed(sheet, 448, 64, 768, 1024));
+    placed(canvas, 88, 64, 448, 1024);
+    expect(cornersClearOfStage(canvas, [{ x: 1.2, y: 0, z: 0 }])).toBe(false);
+    expect(cornersClearOfStage(canvas, [{ x: 0, y: 0, z: 0 }])).toBe(true);
+  });
+
   it('frames beside the compact sheet a landscape phone stands at the side', () => {
     // U12 slice 4: held landscape, the sheet stands the stage's full height
     // at its right; Measure's page there (I47) asks for the model beside it.

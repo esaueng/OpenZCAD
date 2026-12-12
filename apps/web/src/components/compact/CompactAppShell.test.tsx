@@ -142,7 +142,7 @@ describe('AppShell in the compact workspace', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
     expect(props.onUndo).toHaveBeenCalledTimes(1);
     expect(screen.getByRole('button', { name: 'Redo' })).toBeDisabled();
-    // The command bar is More's first row; the header has no search button.
+    // More keeps Search even where the header has room for it.
     fireEvent.click(screen.getByRole('button', { name: 'More' }));
     fireEvent.click(screen.getByRole('button', { name: 'Search' }));
     expect(props.onSearch).toHaveBeenCalledTimes(1);
