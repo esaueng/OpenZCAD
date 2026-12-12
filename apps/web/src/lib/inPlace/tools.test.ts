@@ -4496,6 +4496,21 @@ describe('axes and directions picked in the model', () => {
     expect(resolveNewAxis(request, null)).toBeNull();
   });
 
+  it('revolve: the axis prompt names datum axes among its picks (#2129)', () => {
+    const spec = IN_PLACE_TOOL_SPECS.revolve;
+    const profile: ProfilePick = {
+      sketchId: 'sketch_1' as SketchId,
+      reference: { all: true, sourceEntityIds: ['a'] },
+      regionFingerprint: 1
+    };
+    // A datum axis in the profile's plane is taken as the axis, so the
+    // prompt that waits for one lists it beside the other picks.
+    const hint = spec.hint({ ...EMPTY, profiles: [profile] }, {}, CTX);
+    expect(hint).toBe(
+      'Pick an axis: datum axis, sketch line, edge or cylinder'
+    );
+  });
+
   it('revolve: offers a world axis in the sketch plane that is not its own', () => {
     const view = {
       sketchId: 'sketch_1' as SketchId,

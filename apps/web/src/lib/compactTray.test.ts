@@ -36,7 +36,7 @@ const IDLE = commandContextFor({
 describe('the step chip', () => {
   it.each([
     ['Pick a profile', 'Profile'],
-    ['Pick an axis: sketch line, edge or cylinder', 'Axis'],
+    ['Pick an axis: datum axis, sketch line, edge or cylinder', 'Axis'],
     ['Drag the angle, or tap it to type', 'Angle'],
     ['Click the faces to open', 'Faces'],
     ['Click the body to rotate', 'Body'],
