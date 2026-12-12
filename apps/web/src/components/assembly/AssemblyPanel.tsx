@@ -46,7 +46,10 @@ import {
   useAssemblyRuntime
 } from '../../lib/assembly/assemblyRuntime';
 import type { InterferenceRows } from '../../lib/assembly/interferenceRows';
-import type { AssemblyUnavailablePart } from '../../lib/assembly/componentRows';
+import type {
+  AssemblyRowFailedPart,
+  AssemblyUnavailablePart
+} from '../../lib/assembly/componentRows';
 import {
   assemblyStaleSource,
   staleSourceFlag
@@ -150,6 +153,12 @@ export interface AssemblyPanelProps {
    */
   unavailableParts?: ReadonlyMap<string, AssemblyUnavailablePart>;
   /**
+   * #3196: parts pinned to a configuration row that built, but not them: a
+   * feature that makes their body failed there. They need repair in that
+   * row, as its own failure record says.
+   */
+  rowFailedParts?: ReadonlyMap<string, AssemblyRowFailedPart>;
+  /**
    * F06 (#2463): parts pinned to a configuration row that is still being
    * built, by part id. The view leaves them out until it lands rather than
    * draw the active row in its place.
@@ -198,6 +207,10 @@ export type AssemblyPanelSection =
 
 type MenuTarget =
   { kind: 'component'; id: string } | { kind: 'joint'; id: string };
+
+/** A pinned part's row is still being built (`checkingParts`). */
+const CHECKING_NOTE =
+  'Its configuration is still being built; the part shows once it is';
 
 /**
  * Assemble's one sidebar (AS01/AS02/AS06/AS07), on the left like every
@@ -294,6 +307,7 @@ function AssemblyLists({
   checkInterferenceSweep,
   interferenceRows,
   unavailableParts,
+  rowFailedParts,
   checkingParts,
   checkingStalled,
   featureWarnings,
@@ -560,19 +574,33 @@ function AssemblyLists({
               const missing = bodyByComponent.get(component.id) === null;
               const unavailable = unavailableParts?.get(component.id);
               const checking = checkingParts?.has(component.id) ?? false;
+              const checkingNote = checking
+                ? (checkingStalled ?? CHECKING_NOTE)
+                : undefined;
+              const rowFailed = rowFailedParts?.get(component.id);
               // #2185: a deleted source and one that failed to rebuild
               // differ: repairing the latter brings the same part back. A
               // part pinned to its own row says that row's state instead,
               // and the record describes only `document`'s own build.
-              const staleSource = missing
-                ? assemblyStaleSource(
-                    shownDocument,
-                    component.bodyId,
-                    unavailable || checking || bomRowParts?.has(component.id)
-                      ? undefined
-                      : shownWarnings
-                  )
-                : null;
+              // #3196: that row's own record names what failed there, even
+              // when the active row builds the part.
+              const staleSource = rowFailed
+                ? ({
+                    kind: 'failed',
+                    featureId: rowFailed.featureId,
+                    featureName:
+                      rowFailed.featureName.trim() || 'Its source feature',
+                    rowName: rowFailed.rowName
+                  } as const)
+                : missing
+                  ? assemblyStaleSource(
+                      shownDocument,
+                      component.bodyId,
+                      unavailable || checking || bomRowParts?.has(component.id)
+                        ? undefined
+                        : shownWarnings
+                    )
+                  : null;
               const stale =
                 staleSource &&
                 (staleSource.kind === 'deleted' || (!unavailable && !checking))
@@ -664,7 +692,7 @@ function AssemblyLists({
                           checkingStalled ? (
                             <span
                               className="assembly-row-flag"
-                              title={checkingStalled}
+                              title={checkingNote}
                             >
                               <TriangleAlert size={12} aria-hidden="true" />
                               Not loaded
@@ -672,7 +700,7 @@ function AssemblyLists({
                           ) : (
                             <span
                               className="assembly-row-value"
-                              title="Its configuration is still being built; the part shows once it is"
+                              title={checkingNote}
                             >
                               Checking
                             </span>
@@ -698,7 +726,9 @@ function AssemblyLists({
                       }}
                       aria-label={`Activate ${component.name}`}
                       aria-pressed={expanded}
-                      disabled={missing || !!unavailable || checking}
+                      disabled={
+                        missing || !!unavailable || !!rowFailed || checking
+                      }
                       onClick={() =>
                         assemblyRuntime.selectComponent(component.id)
                       }
@@ -734,6 +764,7 @@ function AssemblyLists({
                         assemblyRuntime.selectComponent(id);
                       }}
                       {...(unavailable ? { unavailable } : {})}
+                      {...(checkingNote ? { checking: checkingNote } : {})}
                       {...(bomRowParts?.has(component.id)
                         ? { rowPart: bomRowParts.get(component.id)! }
                         : {})}

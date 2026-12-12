@@ -7,6 +7,7 @@ import {
 import type {
   BodyId,
   DerivedBodyRepresentation,
+  FeatureId,
   ProjectDocument
 } from '@openzcad/shared';
 import type { ConfigurationRowFailure } from '../configurationRowHealth';
@@ -18,6 +19,18 @@ export interface AssemblyUnavailablePart {
   rowName: string;
   /** Why the row failed (`describeRowHealth` words it). */
   failure: ConfigurationRowFailure;
+}
+
+/**
+ * #3196: a part whose own row built, but not the part: a feature that makes
+ * its body failed to rebuild there (that row's own failure record), so it
+ * needs repair in that row rather than having a stale source.
+ */
+export interface AssemblyRowFailedPart {
+  rowId: string;
+  rowName: string;
+  featureId: FeatureId;
+  featureName: string;
 }
 
 /**
@@ -66,6 +79,11 @@ export interface AssemblyComponentRows {
   orphaned: Set<BodyId>;
   draw: AssemblyRowDraw;
   unavailable: Map<string, AssemblyUnavailablePart>;
+  /**
+   * #3196: parts whose own row built without them because a feature failed
+   * there, by part id, with that feature (`AssemblyRowFailedPart`).
+   */
+  rowFailed: Map<string, AssemblyRowFailedPart>;
   /** Parts left out while their row is still being built, by part id. */
   checking: Set<string>;
   /**
@@ -89,6 +107,7 @@ export const NO_COMPONENT_ROWS: AssemblyComponentRows = {
   orphaned: new Set(),
   draw: NO_ROW_DRAW,
   unavailable: new Map(),
+  rowFailed: new Map(),
   checking: new Set(),
   bom: new Map()
 };
@@ -119,6 +138,7 @@ export function pendingComponentRows(
     ...ownRowBodies(draw, () => null),
     draw,
     unavailable: new Map(),
+    rowFailed: new Map(),
     checking: new Set(parts.map((part) => part.componentId)),
     bom: new Map(
       parts.map((part) => [
