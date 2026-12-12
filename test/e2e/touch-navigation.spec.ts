@@ -326,6 +326,67 @@ test.describe('touch on the 3D viewport', () => {
     }
   );
 
+  test(
+    'tablet pinch zoom survives rotation, panel changes and Split View',
+    { tag: '@ci-smoke' },
+    async ({ page }) => {
+      test.setTimeout(120_000);
+      await page.setViewportSize({ width: 1180, height: 820 });
+      await page.addInitScript(
+        (key) => localStorage.setItem(key, 'tablet'),
+        LAYOUT_PREFERENCE_STORAGE_KEY
+      );
+      const canvas = await openBlock(page, { compact: true });
+      const cdp = await page.context().newCDPSession(page);
+      const {
+        body: [x, y]
+      } = await points(canvas);
+      const before = await cameraState(canvas);
+      await swipe(
+        cdp,
+        [
+          [x - 40, y],
+          [x + 40, y]
+        ],
+        [
+          [x - 160, y],
+          [x + 160, y]
+        ]
+      );
+      await waitForStillViewport(page);
+      const zoom = (await cameraState(canvas)).distance;
+      expect(zoom).toBeLessThan(before.distance * 0.5);
+      const expectCloseUp = async () => {
+        await waitForStillViewport(page);
+        expect((await cameraState(canvas)).distance).toBeCloseTo(zoom, 3);
+      };
+      await page.getByRole('button', { name: 'Fillet', exact: true }).tap();
+      const command = page.getByRole('group', { name: 'Fillet command' });
+      await expect(command).toBeVisible();
+      await page
+        .locator('.compact-command-row')
+        .getByRole('button', { name: 'Cancel' })
+        .tap();
+      await expect(command).toBeHidden();
+      await expectCloseUp();
+      await page.setViewportSize({ width: 820, height: 1180 });
+      await expectCloseUp();
+      await page
+        .locator('.compact-tabs')
+        .getByRole('button', { name: 'History' })
+        .tap();
+      await expect(page.locator('.compact-sheet-title')).toHaveText('History');
+      await expectCloseUp();
+      // The short landscape fallback also has a side-sheet fit on phones.
+      await page.setViewportSize({ width: 844, height: 390 });
+      await expectCloseUp();
+      await page.getByRole('button', { name: 'Close sheet' }).tap();
+      await expectCloseUp();
+      await page.setViewportSize({ width: 390, height: 844 });
+      await expectCloseUp();
+    }
+  );
+
   for (const dropEnding of [false, true]) {
     test(
       dropEnding

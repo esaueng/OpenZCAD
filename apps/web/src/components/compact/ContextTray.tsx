@@ -54,7 +54,7 @@ export function ContextTray({
   build: CompactBuildProps;
   allToolsOpen: boolean;
   onAllTools(): void;
-  /** Release the tablet inspector only when a tool can actually run. */
+  /** Release the inspector for an enabled tool or selection action. */
   onLaunch?(): void;
   /**
    * A disabled verb's reason came (true) or went (false). The reason stands

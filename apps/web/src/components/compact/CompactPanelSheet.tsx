@@ -39,10 +39,13 @@ export const PANEL_ICONS: Readonly<Record<CompactPanelId, LucideIcon>> = {
  */
 export function CompactPanelSheet({
   panels,
+  stageManaged = false,
   showLabels = false,
   segments = true
 }: {
   panels: CompactPanels;
+  /** Tablet manages its own fitting even in a phone-sized window. */
+  stageManaged?: boolean;
   /**
    * Draw the segmented control. Off where the bottom panel bar already
    * switches panels, so the page is the panel's body alone.
@@ -63,7 +66,8 @@ export function CompactPanelSheet({
   // The request belongs to the side sheet standing there: turned upright or
   // closed before the viewer acts on it, it is taken back; turned to
   // landscape with the sheet open, it is asked for then (review of #2712).
-  const standing = useMediaQuery(COMPACT_SIDE_SHEET_MEDIA) && open !== null;
+  const standing =
+    useMediaQuery(COMPACT_SIDE_SHEET_MEDIA) && open !== null && !stageManaged;
   useEffect(() => {
     if (!standing) return;
     const since = performance.now();

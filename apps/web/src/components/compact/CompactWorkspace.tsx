@@ -539,13 +539,15 @@ export default function CompactWorkspace({
     const resize = () => {
       stop?.();
       withdraw?.();
-      // Below the tablet breakpoint the sheet animates to its new height.
-      // Measure after that transition, but respect camera input during it.
-      const since = performance.now();
       const request = () => {
-        withdraw = requestClearStage({ since });
+        // Layout changes continue the viewer's opening fit. They never
+        // supersede a gesture or an explicit view, even one made before
+        // the resize or command ended. The viewer starts with both camera
+        // timestamps at -Infinity and records input on the page clock.
+        withdraw = requestClearStage({ since: 0 });
       };
       if (tablet) request();
+      // Below the tablet breakpoint the sheet animates to its new height.
       else
         stop = whenSheetSettles(
           chromeRef.current?.querySelector('.compact-sheet') ?? null,
@@ -1072,6 +1074,7 @@ export default function CompactWorkspace({
                 </SheetHeadAction>
               ) : null}
               <CompactPanelSheet
+                stageManaged={tabletLayout}
                 panels={
                   panelSegments &&
                   panels.warningCount === 0 &&
