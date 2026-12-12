@@ -1202,6 +1202,110 @@ describe('SketchEntityEditor I01 curves', () => {
   });
 });
 
+describe('a closed fit spline in the entity card (#2208)', () => {
+  const closedFit = (
+    first: { x: string | number; y: string | number } = { x: 0, y: 0 }
+  ): Extract<SketchObjectData, { objectKind: 'spline' }> => ({
+    objectKind: 'spline',
+    method: 'fit',
+    closed: true,
+    points: [first, { x: 20, y: 0 }, { x: 20, y: 15 }, { x: 0, y: 15 }]
+  });
+
+  function renderSpline(data: SketchObjectData, scope = {}) {
+    render(
+      <SketchEntityEditor
+        data={data}
+        scope={scope}
+        onApply={vi.fn()}
+        onDelete={vi.fn()}
+        onClose={vi.fn()}
+      />
+    );
+  }
+
+  async function setFields(entries: [string, string][]) {
+    const user = userEvent.setup();
+    for (const [label, value] of entries) {
+      const field = screen.getByLabelText(label);
+      await user.clear(field);
+      await user.type(field, value);
+    }
+  }
+
+  function expectClosureRefused() {
+    expect(screen.getByRole('button', { name: /apply/i })).toBeDisabled();
+    expect(
+      screen.getByText(
+        'Point 4 matches Point 1. This spline is closed, so the curve already joins Point 4 back to Point 1: move one of them.'
+      )
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/twice in a row/)).not.toBeInTheDocument();
+    for (const label of ['Point 1 X', 'Point 1 Y', 'Point 4 X', 'Point 4 Y']) {
+      expect(screen.getByLabelText(label)).toHaveAttribute(
+        'aria-invalid',
+        'true'
+      );
+    }
+    expect(screen.getByLabelText('Point 2 X')).not.toHaveAttribute(
+      'aria-invalid'
+    );
+    expect(screen.getAllByText('Same as Point 1')).toHaveLength(2);
+    expect(screen.getAllByText('Same as Point 4')).toHaveLength(2);
+  }
+
+  it('names the curve a closed fit spline', () => {
+    renderSpline(closedFit());
+    expect(screen.getByText('closed fit spline')).toBeInTheDocument();
+  });
+
+  it('names an open control spline without claiming closure', () => {
+    renderSpline({ ...closedFit(), method: 'control', closed: false });
+    expect(screen.getByText('control spline')).toBeInTheDocument();
+  });
+
+  it('names both points when the last one is typed onto the first', async () => {
+    renderSpline(closedFit());
+    await setFields([
+      ['Point 4 X', '0'],
+      ['Point 4 Y', '0']
+    ]);
+    expectClosureRefused();
+  });
+
+  it('names both points when an expression puts the last one on the first', async () => {
+    renderSpline(closedFit({ x: 'left', y: 0 }), { left: 0 });
+    await setFields([
+      ['Point 4 X', 'left'],
+      ['Point 4 Y', '0']
+    ]);
+    expectClosureRefused();
+  });
+
+  it('does not claim a match for a Point 1 only shown rounded onto it', async () => {
+    // Point 1 Y = 0.0004 shows as 0. The fields are checked as shown, as
+    // before, but the card does not say the two points match.
+    renderSpline(closedFit({ x: 0, y: 0.0004 }));
+    await setFields([['Point 4 Y', '0']]);
+    expect(screen.getByText(/same point twice in a row/)).toBeInTheDocument();
+    expect(screen.queryByText(/matches Point 1/)).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Point 1 Y')).not.toHaveAttribute(
+      'aria-invalid'
+    );
+  });
+
+  it('keeps the in-a-row message for a repeat inside the list', async () => {
+    renderSpline(closedFit());
+    await setFields([
+      ['Point 3 X', '20'],
+      ['Point 3 Y', '0']
+    ]);
+    expect(screen.getByRole('button', { name: /apply/i })).toBeDisabled();
+    expect(screen.getByText(/same point twice in a row/)).toBeInTheDocument();
+    expect(screen.queryByText(/This spline is closed/)).not.toBeInTheDocument();
+  });
+});
+
 describe('the construction toggle (ZC-024)', () => {
   it('names the selection it toggles when several entities are selected', () => {
     render(

@@ -442,12 +442,28 @@ function nextData(
   }
 }
 
+/**
+ * What the card header calls the entity. A spline says how it is built and
+ * whether it closes (#2208): a closed one joins its last point back to its
+ * first, which the numbered point list alone does not show.
+ */
+function entityTitle(data: SketchObjectData): string {
+  if (data.objectKind !== 'spline') return data.objectKind;
+  return `${data.closed === true ? 'closed ' : ''}${data.method} spline`;
+}
+
+/** A refusal about particular fields, each marked with its own note. */
+interface FieldsError {
+  message: string;
+  fields: Record<string, string>;
+}
+
 function geometryError(
   data: SketchObjectData,
   values: Record<string, string>,
   scope: Record<string, number>,
   units: UnitSystem
-): string | null {
+): string | FieldsError | null {
   const kind = data.objectKind;
   let resolved: Record<string, number>;
   try {
@@ -493,18 +509,55 @@ function geometryError(
     }
   }
   if (kind === 'spline') {
+    const points = data.points.map((_, index) => ({
+      x: resolved[`points.${index}.x`]!,
+      y: resolved[`points.${index}.y`]!
+    }));
     try {
-      resolveSplineGeometry(
-        {
-          ...data,
-          points: data.points.map((_, index) => ({
-            x: resolved[`points.${index}.x`]!,
-            y: resolved[`points.${index}.y`]!
-          }))
-        },
-        (value) => Number(value)
-      );
+      resolveSplineGeometry({ ...data, points }, (value) => Number(value));
     } catch (error) {
+      // #2208: a closed fit curve runs from its last point back to its
+      // first, so those two are neighbours although the form lists them at
+      // opposite ends. When that closing step is the only repeat, name both
+      // points instead of the generic "twice in a row".
+      const last = points.length - 1;
+      const repeats = (a: number, b: number) =>
+        points[a]!.x === points[b]!.x && points[a]!.y === points[b]!.y;
+      // The check runs on the values as shown. An untouched field showing a
+      // rounded value (0.0004 as 0) is not claimed to match: only the
+      // wording changes here, never whether Apply is allowed.
+      const stored = rawValues(data);
+      const shown = initialValues(data);
+      const exact = (key: string, value: number) => {
+        const raw = stored[key];
+        return typeof raw === 'number' && values[key] === shown[key]
+          ? raw
+          : value;
+      };
+      const exactly = (axis: 'x' | 'y') =>
+        exact(`points.0.${axis}`, points[0]![axis]) ===
+        exact(`points.${last}.${axis}`, points[last]![axis]);
+      if (
+        data.closed === true &&
+        data.method === 'fit' &&
+        last >= 2 &&
+        repeats(last, 0) &&
+        exactly('x') &&
+        exactly('y') &&
+        points.every((_, index) => index === 0 || !repeats(index - 1, index))
+      ) {
+        const firstName = 'Point 1';
+        const lastName = `Point ${last + 1}`;
+        return {
+          message: `${lastName} matches ${firstName}. This spline is closed, so the curve already joins ${lastName} back to ${firstName}: move one of them.`,
+          fields: {
+            'points.0.x': `Same as ${lastName}`,
+            'points.0.y': `Same as ${lastName}`,
+            [`points.${last}.x`]: `Same as ${firstName}`,
+            [`points.${last}.y`]: `Same as ${firstName}`
+          }
+        };
+      }
       return error instanceof Error ? error.message : 'Invalid spline.';
     }
   }
@@ -596,6 +649,10 @@ export function SketchEntityEditor({
     ? geometryError(data, values, scope, units)
     : null;
   const valid = expressionsValid && !semanticError;
+  const semanticMessage =
+    typeof semanticError === 'string' ? semanticError : semanticError?.message;
+  const fieldErrors =
+    typeof semanticError === 'object' ? semanticError?.fields : undefined;
   const committedValues = initialValues(data);
   const committedText = textAttributes(data);
   // #2209: an editor still showing the stored object has nothing to write.
@@ -633,7 +690,7 @@ export function SketchEntityEditor({
         <header>
           <div>
             <span className="eyebrow">Sketch entity</span>
-            <strong>{data.objectKind}</strong>
+            <strong>{entityTitle(data)}</strong>
           </div>
           <button
             type="button"
@@ -674,6 +731,7 @@ export function SketchEntityEditor({
                 value={values[key] ?? ''}
                 scope={scope}
                 quantity={{ documentUnits: units, dimension }}
+                error={fieldErrors?.[key]}
                 onChange={(value) =>
                   setValues((current) => ({ ...current, [key]: value }))
                 }
@@ -682,7 +740,8 @@ export function SketchEntityEditor({
           </fieldset>
           {!valid && (
             <p className="form-error" role="alert">
-              {semanticError ?? 'Fix invalid values before applying this edit.'}
+              {semanticMessage ??
+                'Fix invalid values before applying this edit.'}
             </p>
           )}
           {/* An Apply the document refused reads as an error, beside the
