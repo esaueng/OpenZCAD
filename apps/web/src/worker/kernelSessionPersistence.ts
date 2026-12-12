@@ -9,7 +9,8 @@
  *   someone else's project and one-off rebuilds never offer or capture, and
  *   such a sync (or a `session-policy` turning it off for the live
  *   project) {@link KernelSessionPersistence.forget}s whatever was
- *   scheduled, as closing the project does.
+ *   scheduled. Returning to the library after a save can instead finish
+ *   the last eligible capture (see {@link KernelSessionPersistence.close}).
  * - **Offer**: the first sync of a project this worker's history kernel does
  *   not hold reads the stored session for that exact content and build, and
  *   hands it to the adapter, which restores it only if it matches and
@@ -28,7 +29,7 @@
  *   write stands, as for any capture.
  * - **Capture**: off the critical path. After a live, complete result
  *   (never a draft display or a transient one) the worker waits until it
- *   has been idle for {@link KERNEL_SESSION_IDLE_MS}, at most once per
+ *   has been idle for {@link KERNEL_SESSION_IDLE_MS}, normally at most once per
  *   {@link KERNEL_SESSION_MIN_INTERVAL_MS} per project, then asks the
  *   adapter for its state. The adapter answers null unless the history
  *   kernel is still exactly that result. Content already stored is not
@@ -73,7 +74,8 @@ export interface KernelSessionPersistenceDeps {
   load(
     projectId: string,
     contentKey: string,
-    identity: string
+    identity: string,
+    observe: (writeId: string | undefined) => void
   ): Promise<PersistedHistorySession | null>;
   save(entry: {
     projectId: string;
@@ -81,6 +83,8 @@ export interface KernelSessionPersistenceDeps {
     identity: string;
     bytes: number;
     session: PersistedHistorySession;
+    writeId: string;
+    expectedWriteId?: string | null;
   }): Promise<boolean>;
   /**
    * The stored session of that content and build failed to restore: counts
@@ -104,6 +108,8 @@ export interface KernelSessionPersistenceDeps {
   maxBytes?: number;
   /** Counts work requests; idle work stops when it changes. */
   workSerial(): number;
+  /** Resolves behind messages already posted by the foreground. */
+  readBarrier(): Promise<void>;
   /** Lets the worker receive messages between a warm-up's features. */
   yieldControl(): () => Promise<void> | void;
   now(): number;
@@ -121,10 +127,14 @@ interface PendingCapture {
   adapter: SessionAdapter;
   document: ProjectDocument;
   contentKey: string;
+  /** On close, any further foreground request preempts the snapshot. */
+  closeSerial?: number;
 }
 
 export class KernelSessionPersistence {
   /** Content this worker knows the store holds, per project. */
+  // A failed restore invalidates reuse, but its row can still be replaced.
+  private readonly observedWrites = new Map<string, string>();
   private readonly stored = new Map<string, string>();
   /**
    * Content the store rejected, per project: a capture of it refused after
@@ -142,7 +152,7 @@ export class KernelSessionPersistence {
    */
   private lastRequested: PendingCapture | null = null;
   private timer: unknown;
-  private capturing = false;
+  private capturing: (PendingCapture & { generation: number }) | null = null;
   private warmup: {
     adapter: SessionAdapter;
     document: ProjectDocument;
@@ -171,8 +181,11 @@ export class KernelSessionPersistence {
     if (identity === null) return undefined;
     let timer: unknown;
     try {
+      let observed: string | undefined;
       const session = await Promise.race([
-        this.deps.load(document.projectId, contentKey, identity),
+        this.deps.load(document.projectId, contentKey, identity, (id) => {
+          observed = id;
+        }),
         new Promise<null>((resolve) => {
           timer = this.deps.setTimer(
             () => resolve(null),
@@ -180,6 +193,9 @@ export class KernelSessionPersistence {
           );
         })
       ]);
+      // A late read after the load deadline must not authorize a write.
+      if (observed) this.observedWrites.set(document.projectId, observed);
+      else this.observedWrites.delete(document.projectId);
       if (!session || !this.deps.isSession(session)) return undefined;
       this.stored.set(document.projectId, contentKey);
       // A stored session, not a rejection marker, is the project's row.
@@ -247,6 +263,37 @@ export class KernelSessionPersistence {
     this.lastRequested = null;
     this.cancel();
     this.dropWarmup();
+  }
+
+  /**
+   * Returning to the library after saving: take the last complete result
+   * now, outside the idle throttle. A different write may already be in
+   * storage: keep just this target until it settles, without racing writes.
+   */
+  close(projectId: string, contentKey: string): void {
+    const active = this.capturing;
+    const pending = this.pending;
+    this.lastRequested = null;
+    this.dropWarmup();
+    if (
+      active?.generation === this.generation &&
+      active.document.projectId === projectId &&
+      active.contentKey === contentKey
+    ) {
+      active.closeSerial = this.deps.workSerial();
+      this.cancel();
+      return;
+    }
+    if (
+      pending?.document.projectId !== projectId ||
+      pending.contentKey !== contentKey
+    ) {
+      this.forget();
+      return;
+    }
+    this.cancel();
+    this.pending = { ...pending, closeSerial: this.deps.workSerial() };
+    if (!active) void this.capture();
   }
 
   /**
@@ -407,19 +454,30 @@ export class KernelSessionPersistence {
 
   private async capture(): Promise<void> {
     const pending = this.pending;
-    this.pending = null;
+    this.cancel();
     if (!pending) return;
     const identity = this.deps.identity();
     if (identity === null) return;
     const { adapter, document, contentKey } = pending;
-    const generation = this.generation;
-    this.capturing = true;
+    const active = { ...pending, generation: this.generation };
+    const current = () =>
+      active.generation === this.generation &&
+      (active.closeSerial === undefined ||
+        active.closeSerial === this.deps.workSerial());
+    if (!current()) return;
+    this.capturing = active;
     try {
-      let session = await adapter.captureHistorySession!(document);
+      // Even a capture started at idle can become a close capture while
+      // the adapter awaits its module. Read queued input before serializing.
+      let session = await adapter.captureHistorySession!(document, async () => {
+        if (!current()) return false;
+        if (active.closeSerial !== undefined) await this.deps.readBarrier();
+        return current();
+      });
       // Not the kernel's current state any more, or not snapshotable: the
       // next complete result schedules again. Forgotten meanwhile (closed,
       // or no longer a document to persist): nothing is stored.
-      if (!session || generation !== this.generation) return;
+      if (!session || !current()) return;
       this.lastWriteAt.set(document.projectId, this.deps.now());
       let bytes = this.deps.estimateBytes(session);
       if (
@@ -436,12 +494,22 @@ export class KernelSessionPersistence {
         bytes = this.deps.estimateBytes(session);
       }
       const started = this.deps.now();
+      const writeId = crypto.randomUUID();
       const saved = await this.deps.save({
+        writeId,
         projectId: document.projectId,
         contentKey,
         identity,
         bytes,
-        session
+        session,
+        // Once the tab releases its claim, only replace the row this
+        // worker restored or wrote, including a just-settled older write.
+        ...(active.closeSerial === undefined
+          ? {}
+          : {
+              expectedWriteId:
+                this.observedWrites.get(document.projectId) ?? null
+            })
       });
       this.deps.report?.({
         kind: 'capture',
@@ -450,6 +518,7 @@ export class KernelSessionPersistence {
         ms: Math.round(this.deps.now() - started)
       });
       if (saved) {
+        this.observedWrites.set(document.projectId, writeId);
         this.stored.set(document.projectId, contentKey);
         // The saved row replaced any rejection marker: content rejected
         // before is an ordinary capture again.
@@ -459,7 +528,8 @@ export class KernelSessionPersistence {
     } catch {
       // Storage is best effort; a reopen without a session replays.
     } finally {
-      this.capturing = false;
+      this.capturing = null;
+      if (this.pending?.closeSerial !== undefined) void this.capture();
     }
   }
 }

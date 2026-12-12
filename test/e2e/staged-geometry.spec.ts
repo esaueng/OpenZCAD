@@ -70,7 +70,7 @@ async function importUnvalidatedPrimitive(
 /**
  * Holds the worker's completed (analysed) live projections while
  * `holdAnalysis` is set, counting them in `heldAnalysis`. With `holdChecks`
- * also set, a user edit's exact commit check (`sync` with `proposeCarry`) is
+ * also set, a user edit's exact commit check is
  * held and counted the same way: a validated edit commits that result and
  * the live view adopts it, so the check is where its analysis waits.
  */
@@ -107,8 +107,17 @@ async function installAnalysisGate(page: Page) {
         type?: string;
         requestId?: string;
         proposeCarry?: boolean;
+        lineageDemand?: unknown[];
+        analysis?: unknown;
       } | null;
-      if (request?.type === 'sync' && request.requestId && request.proposeCarry)
+      // Direct edits without legacy edge picks validate with live lineage
+      // demand alone. Exclude broadcasts and separate edit-analysis probes.
+      if (
+        request?.type === 'sync' &&
+        request.requestId &&
+        (request.proposeCarry ||
+          (Array.isArray(request.lineageDemand) && !request.analysis))
+      )
         checks.add(request.requestId);
       return (post as (...args: unknown[]) => void).call(
         this,

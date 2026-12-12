@@ -19,6 +19,7 @@ import {
   type FeatureNode,
   type ProjectDocument
 } from '@openzcad/shared';
+import { nurbsSurfaceParityOf } from './exact-sync-memo';
 import type { RemusKernel } from './remus-runtime';
 import type { ExactBuildResult, ExactShape } from './exact-types';
 import type { IdleLineageView } from './exact-idle-lineage-view';
@@ -237,9 +238,7 @@ function carrierInterval(
       : null;
   }
   if (p.type === 'nurbs') {
-    const data = record(
-      JSON.parse(kernel.getNurbsSurfaceDataParity(face)) as unknown
-    );
+    const data = record(nurbsSurfaceParityOf(kernel, face));
     return data ? poleBounds(data.poles, data.weights, true) : null;
   }
   return null;
@@ -311,6 +310,10 @@ export class AxialExtentTracker {
           (start === 0 && width !== null && rootKey
             ? { width, rootKey, fixedLimit: 0, influenced: [], occupied: [] }
             : null));
+  }
+
+  get tracking(): boolean {
+    return this.certificate !== null;
   }
 
   observe(index: number, result: ExactBuildResult): void {

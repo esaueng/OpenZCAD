@@ -39,7 +39,11 @@ import {
   type FaceTopologyResolutionCandidate,
   type TopologyLineageIdentity
 } from './topology-lineage';
-import { surfaceTypeOf, syncReadMemoFor } from './exact-sync-memo';
+import {
+  nurbsSurfaceParityOf,
+  surfaceTypeOf,
+  syncReadMemoFor
+} from './exact-sync-memo';
 import { referenceRecaptureHooks } from './reference-recapture-slot';
 
 /** Chord tolerance for identity sampling; mirrors the display default. */
@@ -386,9 +390,7 @@ export function remusFaceClosure(
     case 'bspline':
     case 'nurbs': {
       try {
-        const decoded: unknown = JSON.parse(
-          kernel.getNurbsSurfaceDataParity(face)
-        );
+        const decoded = nurbsSurfaceParityOf(kernel, face);
         if (!decoded || typeof decoded !== 'object' || Array.isArray(decoded)) {
           return { u: 'unknown', v: 'unknown' };
         }
