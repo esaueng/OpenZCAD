@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   CURRENT_CANONICAL_BASIS_REVISION,
   canonicalPlaneBasis,
-  planeIntersectionDatumAxis
+  planeIntersectionDatumAxis,
+  type PathCurve2
 } from '@openzcad/geometry';
 import type {
   BodyId,
@@ -2648,6 +2649,84 @@ describe('M02 feature patterns and skipped copies', () => {
     };
     expect(spec.ready(slots, {}, apart)).toBe(false);
     expect(spec.hint(slots, {}, apart)).toMatch(/join end to end/);
+  });
+
+  it('Path pattern: a last copy back on the original at a closed seam is named (#2140)', () => {
+    const spec = IN_PLACE_TOOL_SPECS['path-pattern'];
+    const SKETCH = 'sketch_path' as SketchId;
+    const basis = {
+      origin: { x: 0, y: 0, z: 0 },
+      u: { x: 1, y: 0, z: 0 },
+      v: { x: 0, y: 1, z: 0 },
+      normal: { x: 0, y: 0, z: 1 }
+    };
+    // The issue's stadium: 40 straights at y 55 and 95, R20 ends about
+    // (120, 75) and (80, 75), picked from the bottom straight.
+    const stadium: PathCurve2[] = [
+      {
+        kind: 'line',
+        id: 'l_b',
+        start: { x: 80, y: 55 },
+        end: { x: 120, y: 55 }
+      },
+      {
+        kind: 'arc',
+        id: 'a_r',
+        center: { x: 120, y: 75 },
+        radius: 20,
+        startAngle: -Math.PI / 2,
+        sweep: Math.PI
+      },
+      {
+        kind: 'line',
+        id: 'l_t',
+        start: { x: 120, y: 95 },
+        end: { x: 80, y: 95 }
+      },
+      {
+        kind: 'arc',
+        id: 'a_l',
+        center: { x: 80, y: 75 },
+        radius: 20,
+        startAngle: Math.PI / 2,
+        sweep: Math.PI
+      }
+    ];
+    const ctx: InPlaceContext = {
+      ...CTX,
+      sketchPath: (sketchId, entityIds) =>
+        sketchId === SKETCH
+          ? {
+              basis,
+              curves: entityIds.map((id) =>
+                stadium.find((curve) => curve.id === id)!
+              )
+            }
+          : null
+    };
+    const slots = {
+      ...EMPTY,
+      bodies: [BODY],
+      path: stadium.map((curve) => ({ sketchId: SKETCH, entityId: curve.id }))
+    };
+    const hint = (count: number, spacing: number) => {
+      const numbers = { count, spacing };
+      return spec.hint(
+        slots,
+        {},
+        ctx,
+        spec.request(slots, numbers, {}, ctx, numbers)
+      );
+    };
+    const spacing = 25.707963267948966; // (80 + 40π) / 8
+    expect(hint(9, spacing)).toBe(
+      'Copy 9 would land on the original where the path starts: 9 copies 25.708 apart go exactly once round the 205.664 path, and Count includes the original. Use 8 copies, or a spacing of 22.852 for 9.'
+    );
+    const eight = { count: 8, spacing };
+    expect(spec.request(slots, eight, {}, ctx, eight)).toMatchObject({
+      patternKind: 'path',
+      count: 8
+    });
   });
 
   it('Path pattern: an edit that re-picks the same curves keeps the stored start (#2128)', () => {

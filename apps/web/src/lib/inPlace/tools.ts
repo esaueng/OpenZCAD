@@ -4,7 +4,7 @@ import {
   planeIntersectionDatumAxis,
   requireRevolveAxisInPlane,
   chainPathCurves,
-  pathPatternFitProblem,
+  pathPatternFitWarning,
   pathStationAt,
   pathTurnDeg,
   type PathChain,
@@ -7579,7 +7579,7 @@ function pathPatternPlan(
   const turning = options.orient === 'tangent';
   const count = wholeCount(values.count, 3);
   const spacing = values.spacing ?? 20;
-  const problem = pathPatternFitProblem(chain, count, spacing);
+  const problem = pathPatternFitWarning(chain, count, spacing);
   const start = pathStationAt(chain, 0)!;
   const from = world(start.point);
   const normal = unit({
