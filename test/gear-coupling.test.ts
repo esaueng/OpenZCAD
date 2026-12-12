@@ -462,6 +462,152 @@ describe('Place gears, turning together', () => {
     );
   });
 
+  it('repairs a pair edited out of mesh as the warning says (#2158)', () => {
+    const fixture = assembled([PINION, WHEEL, PLATE]);
+    const first = place(fixture, draft('pinion', 'wheel', 'plate'));
+    const wheelTurn = first.coupling.driven.jointId;
+    const pinionTurn = first.coupling.driver.jointId;
+    // The wheel's turn is animated: the repair must keep that track.
+    const track = {
+      jointId: wheelTurn,
+      dof: 0,
+      keys: [
+        { t: 0, value: 0, easing: 'linear' as const },
+        { t: 1, value: 90, easing: 'linear' as const }
+      ]
+    };
+    fixture.manager.execute(
+      commandFactories.setAssemblyStudy({
+        study: {
+          id: 'study_wheel',
+          name: 'Spin',
+          durationS: 1,
+          playback: 'once',
+          tracks: [track]
+        }
+      })
+    );
+    // Module 2, 20 → 24 teeth on the pinion: 0.6 turns per turn now.
+    const pinion = Object.values(fixture.manager.document.nodes).find(
+      (node) => node.kind === 'feature' && node.name === 'Pinion'
+    ) as FeatureNode;
+    fixture.manager.execute(
+      commandFactories.updateFeature({
+        featureId: pinion.featureId,
+        data: { teeth: 24 }
+      })
+    );
+    expect(
+      gearCouplingMismatch(fixture.context(), fixture.set().couplings![0]!)
+    ).toMatch(/give 0\.6 turns per turn.*placed for 0\.5 turns per turn/);
+    // While the coupling stays, its joints are not moved.
+    expect(refusal(fixture, draft('pinion', 'wheel')).error).toBe(
+      'These components are already joined by Wheel turn.'
+    );
+
+    // Remove it, as the warning says, and place the gears again.
+    fixture.manager.execute(
+      commandFactories.deleteAssemblyCoupling({
+        couplingId: first.coupling.id
+      })
+    );
+    const before = fixture.set().joints.find((j) => j.id === wheelTurn)!;
+    const again = place(fixture, draft('pinion', 'wheel'));
+    expect(again.replacesJoint).toBe(true);
+    expect(again.mesh.centerDistance).toBeCloseTo(64, 9);
+    expect(again.coupling.ratio).toBeCloseTo(-0.6, 12);
+    expect(again.coupling.driver.jointId).toBe(pinionTurn);
+    expect(again.coupling.driven.jointId).toBe(wheelTurn);
+    expect(fixture.status.at(-1)).toBe(
+      'Gear ratio is in place: moving one gear moves the other. Wheel turn moved into mesh.'
+    );
+    // The same two joints, the wheel's moved out to the new distance.
+    const set = fixture.set();
+    expect(set.joints.map((j) => [j.id, j.name])).toEqual([
+      [pinionTurn, 'Pinion turn'],
+      [wheelTurn, 'Wheel turn']
+    ]);
+    const after = set.joints.find((j) => j.id === wheelTurn)!;
+    expect(after.parent.frame).not.toEqual(before.parent.frame);
+    expect(set.studies[0]?.tracks).toEqual([track]);
+    expect(solveAssembly(set).unsolved.size).toBe(0);
+    expectNoSlip(fixture, again, 'pinion', 'wheel');
+    expect(
+      gearCouplingMismatch(fixture.context(), set.couplings![0]!)
+    ).toBeNull();
+    // One undo step puts the uncoupled joints back as they were.
+    fixture.manager.undo();
+    expect(fixture.set().couplings ?? []).toEqual([]);
+    expect(fixture.set().joints.find((j) => j.id === wheelTurn)).toEqual(
+      before
+    );
+  });
+
+  it('never moves a follower a loop closes across, or one made by hand', () => {
+    // The wheel also turns in a bearing fixed to the plate: moving Wheel
+    // turn into the new mesh would open that loop.
+    const bearing: Part = { id: 'bearing', name: 'Bearing' };
+    const looped = assembled([PINION, WHEEL, PLATE, bearing]);
+    const first = place(looped, draft('pinion', 'wheel', 'plate'));
+    const wheelTurn = looped
+      .set()
+      .joints.find((j) => j.id === first.coupling.driven.jointId)!;
+    looped.manager.execute(
+      commandFactories.addAssemblyJoint({
+        joint: {
+          ...revolute('mount', 'bearing', MID),
+          kind: 'rigid',
+          values: [],
+          limits: []
+        }
+      })
+    );
+    looped.manager.execute(
+      commandFactories.addAssemblyJoint({
+        joint: {
+          ...revolute('bore', 'wheel', MID, 'bearing'),
+          parent: { componentId: 'bearing', frame: wheelTurn.parent.frame },
+          child: { componentId: 'wheel', frame: wheelTurn.child.frame }
+        }
+      })
+    );
+    const pinion = Object.values(looped.manager.document.nodes).find(
+      (node) => node.kind === 'feature' && node.name === 'Pinion'
+    ) as FeatureNode;
+    looped.manager.execute(
+      commandFactories.updateFeature({
+        featureId: pinion.featureId,
+        data: { teeth: 24 }
+      })
+    );
+    looped.manager.execute(
+      commandFactories.deleteAssemblyCoupling({
+        couplingId: first.coupling.id
+      })
+    );
+    const joints = looped.set().joints;
+    expect(refusal(looped, draft('pinion', 'wheel')).error).toBe(
+      'These components are already joined by Wheel turn.'
+    );
+    expect(looped.set().joints).toEqual(joints);
+
+    // A joint made by hand keeps its place, whatever its label says.
+    const byHand = assembled([PINION, WHEEL, PLATE]);
+    const spoof = { kind: 'circle' as const, label: 'Gear axis · meshed' };
+    byHand.manager.execute(
+      commandFactories.addAssemblyJoint({
+        joint: {
+          ...revolute('other', 'wheel', MID),
+          parent: { componentId: 'plate', frame: MID, source: spoof },
+          child: { componentId: 'wheel', frame: MID, source: spoof }
+        }
+      })
+    );
+    expect(refusal(byHand, draft('pinion', 'wheel', 'plate')).error).toBe(
+      'These components are already joined by other.'
+    );
+  });
+
   it('checks the gears it was placed for, also keyed to a shared shaft', () => {
     // plate → revolute shaft → rigid pinion, and a second gear (a cog)
     // keyed to the same shaft, each meshing its own wheel. Neither gear is

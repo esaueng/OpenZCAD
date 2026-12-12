@@ -475,6 +475,66 @@ describe('Place gears card', () => {
   );
 
   it(
+    'places the pair again after Remove, as the mismatch warning says (#2158)',
+    { timeout: LAZY_TEST_TIMEOUT_MS },
+    async () => {
+      const { manager, rerender } = renderGears();
+      fireEvent.click(screen.getByRole('button', { name: 'Place gears' }));
+      fireEvent.click(
+        within(await card()).getByRole('button', { name: 'Place' })
+      );
+      rerender();
+      const wheelTurn = manager.document.assembly!.joints.find(
+        (j) => j.name === 'Wheel turn'
+      )!.id;
+      // Module 2 throughout; the pinion goes from 20 to 24 teeth.
+      const pinion = Object.values(manager.document.nodes).find(
+        (node) => node.kind === 'feature' && node.name === 'Pinion'
+      ) as FeatureNode;
+      manager.execute(
+        commandFactories.updateFeature({
+          featureId: pinion.featureId,
+          data: { teeth: 24 }
+        })
+      );
+      rerender();
+      const details = screen.getByLabelText('Pinion turn details');
+      expect(within(details).getByRole('status')).toHaveTextContent(
+        /give 0\.6 turns per turn.*Remove it and place the gears again/
+      );
+      fireEvent.click(
+        within(details).getByRole('button', { name: 'Remove Gear ratio' })
+      );
+      rerender();
+      expect(manager.document.assembly!.couplings ?? []).toEqual([]);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Place gears' }));
+      const form = await card();
+      expect(
+        within(form).getByRole('combobox', { name: 'How the pair moves' })
+      ).toHaveValue('coupled');
+      expect(within(form).queryByRole('alert')).toBeNull();
+      expect(
+        within(form).getByText(
+          'Place moves Wheel turn so Wheel meshes again; it keeps its name and motion tracks.'
+        )
+      ).toBeVisible();
+      const readout = within(form).getByLabelText('Mesh');
+      expect(readout).toHaveTextContent('Centre distance64 mm');
+      expect(readout).toHaveTextContent('0.6, the other way');
+      fireEvent.click(within(form).getByRole('button', { name: 'Place' }));
+      const set = manager.document.assembly!;
+      expect(set.joints.map((j) => j.name)).toEqual([
+        'Pinion turn',
+        'Wheel turn'
+      ]);
+      expect(set.couplings).toHaveLength(1);
+      expect(set.couplings![0]!.driven.jointId).toBe(wheelTurn);
+      expect(set.couplings![0]!.ratio).toBeCloseTo(-0.6, 12);
+    }
+  );
+
+  it(
     'warns for a gear keyed to its shaft, on the shaft’s joint and in the card',
     { timeout: LAZY_TEST_TIMEOUT_MS },
     async () => {
