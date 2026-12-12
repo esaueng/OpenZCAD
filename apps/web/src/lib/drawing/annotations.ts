@@ -1200,6 +1200,11 @@ export type AnnotationBreak =
   | 'datum-undefined'
   /** v98: two datum feature symbols on the drawing share a letter. */
   | 'datum-duplicate'
+  /**
+   * #2257: a frame cites a datum whose symbol on the sheet is broken, so
+   * the frame cannot say what it is measured from either.
+   */
+  | 'datum-broken'
   /** v105: a fit's size is outside the ISO 286 tables (0 to 500 mm). */
   | 'fit-out-of-range'
   /** v105: a thread class on a bore that is not a tapped hole's. */
@@ -1503,6 +1508,8 @@ export function annotationBreakMessage(reason: AnnotationBreak): string {
       return 'This frame names a datum that no datum feature symbol on the drawing declares.';
     case 'datum-duplicate':
       return 'Another datum feature symbol on the drawing has the same letter; each datum is declared once.';
+    case 'datum-broken':
+      return 'A datum this frame references is broken; repair that datum first.';
     case 'fit-out-of-range':
       return 'This diameter is outside the ISO 286 fit tables (over 0 up to 500 mm), so its fit has no stated limits.';
     case 'not-threaded':
@@ -7242,26 +7249,74 @@ export function resolveSheetAnnotations(
 /**
  * v98: `resolutions` with every attachment whose host is broken marked
  * `host-broken`: it has nowhere to be drawn, and export must wait for the
- * host's repair. A datum symbol may hang from a frame that hangs from a
- * dimension, so this runs until nothing changes (at most twice).
+ * host's repair. #2257: a frame citing a datum whose symbol on this sheet
+ * is broken is `datum-broken`, naming the datum, and that symbol's message
+ * names the frames waiting on it: a frame never reads as resolved while
+ * its datum does not. A datum symbol may hang from a frame that hangs from
+ * a dimension, and a frame may cite a datum hanging from another frame, so
+ * this runs until nothing changes.
  */
 export function markBrokenHosts(
   sheet: Pick<DrawingSheet, 'annotations'>,
   resolutions: ReadonlyMap<DrawingAnnotationId, AnnotationResolution>
 ): Map<DrawingAnnotationId, AnnotationResolution> {
   const out = new Map(resolutions);
+  const annotations = sheet.annotations ?? [];
+  const datums = annotations.filter(
+    (annotation) => annotation.kind === 'datum-feature'
+  );
   let changed = true;
   while (changed) {
     changed = false;
-    for (const annotation of sheet.annotations ?? []) {
+    const brokenLetters = new Set(
+      datums
+        .filter((datum) => out.get(datum.annotationId)?.ok === false)
+        .map((datum) => datum.letter)
+    );
+    for (const annotation of annotations) {
+      if (!out.get(annotation.annotationId)?.ok) continue;
       const hostId = drawingAnnotationHost(annotation);
-      if (!hostId || !out.get(annotation.annotationId)?.ok) continue;
-      const host = out.get(hostId);
+      const host = hostId ? out.get(hostId) : undefined;
       if (host && !host.ok) {
         out.set(annotation.annotationId, failure('host-broken'));
         changed = true;
+        continue;
       }
+      if (annotation.kind !== 'feature-control-frame') continue;
+      const letter = (annotation.datums ?? []).find((reference) =>
+        brokenLetters.has(reference.letter)
+      )?.letter;
+      if (letter === undefined) continue;
+      out.set(annotation.annotationId, {
+        ok: false,
+        reason: 'datum-broken',
+        message: `Datum ${letter}, which this frame references, is broken; repair datum ${letter} first.`
+      });
+      changed = true;
     }
+  }
+  for (const datum of datums) {
+    const resolution = out.get(datum.annotationId);
+    if (!resolution || resolution.ok) continue;
+    const waiting = annotations.filter(
+      (annotation) =>
+        annotation.kind === 'feature-control-frame' &&
+        (annotation.datums ?? []).some(
+          (reference) => reference.letter === datum.letter
+        )
+    ).length;
+    if (waiting === 0) continue;
+    const named =
+      waiting === 1
+        ? `A feature control frame references datum ${datum.letter} and is broken until it is repaired.`
+        : `${waiting} feature control frames reference datum ${datum.letter} and are broken until it is repaired.`;
+    // The workspace marks a sheet's resolutions again after hiding
+    // leaders: say it once.
+    if (!resolution.message.endsWith(named))
+      out.set(datum.annotationId, {
+        ...resolution,
+        message: `${resolution.message} ${named}`
+      });
   }
   return out;
 }
