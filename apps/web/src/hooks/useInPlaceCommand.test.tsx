@@ -6,7 +6,7 @@ import {
   screen,
   waitFor
 } from '@testing-library/react';
-import { useEffect, useLayoutEffect, useRef } from 'react';
+import { StrictMode, useEffect, useLayoutEffect, useRef } from 'react';
 import { flushSync } from 'react-dom';
 import { InPlaceCommandBar } from '../components/InPlaceCommandBar';
 import { cancelCommandChipEntry } from '../lib/inPlace/chipCancel';
@@ -2165,8 +2165,52 @@ describe('a Path Pattern edit (#2127)', () => {
       shown = command.options.start;
       return null;
     }
-    render(<Editing />);
+    render(
+      <StrictMode>
+        <Editing />
+      </StrictMode>
+    );
     expect(shown).toBe('far');
+  });
+
+  it("opens the next edit's Start on its own end when one arms over a pending Start", () => {
+    const next: InPlaceEditSeed = {
+      ...seed,
+      featureId: 'feature_next' as FeatureId,
+      nodeId: 'node_next'
+    };
+    const options = { ...setupOptions([], vi.fn()), sketchPath };
+    let shown: { edit: string | undefined; start: string | undefined } = {
+      edit: undefined,
+      start: undefined
+    };
+    // Arms the next edit in the effects of the commit that first reads the
+    // first one's path, after its Start was scheduled and before it lands.
+    function Editing() {
+      const command = useInPlaceCommand(options);
+      const armed = useRef(false);
+      useEffect(() => {
+        command.edit('path-pattern', seed);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+      }, []);
+      useEffect(() => {
+        if (command.editing === seed && !armed.current) {
+          armed.current = true;
+          command.edit('path-pattern', next);
+        }
+      });
+      shown = {
+        edit: command.editing?.featureId,
+        start: command.options.start
+      };
+      return null;
+    }
+    render(
+      <StrictMode>
+        <Editing />
+      </StrictMode>
+    );
+    expect(shown).toEqual({ edit: 'feature_next', start: 'far' });
   });
 });
 
