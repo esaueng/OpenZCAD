@@ -1523,9 +1523,10 @@ export function readDimensionState(
     // anything is still listed above, for repair.
     if (annotation.reference) continue;
     if (reading.kind === 'chamfer') {
-      const group = requirements
-        .get(reading.bodyId)
-        ?.chamfers.find((candidate) => candidate.faces.includes(reading.face));
+      const chamfers = requirements.get(reading.bodyId)?.chamfers ?? [];
+      const group = chamfers.find((candidate) =>
+        candidate.faces.includes(reading.face)
+      );
       if (!group) {
         audit.unchecked.push({
           annotationId: id,
@@ -1556,6 +1557,25 @@ export function readDimensionState(
       }
       chamferStatedBy.set(group, id);
       audit.stated += 1;
+      // A counted dimension made before countersinks took their cones
+      // apart (#3165), "2× 2 × 45°" over two holes' cones, still states
+      // as many of its size and angle: the groups split from one share
+      // both, which no two others do.
+      const count = annotation.kind === 'chamfer' ? (annotation.count ?? 1) : 1;
+      let covered = group.faces.length;
+      for (const sibling of chamfers) {
+        if (covered >= count) break;
+        if (
+          sibling === group ||
+          chamferStatedBy.has(sibling) ||
+          !same(sibling.size, group.size) ||
+          !same(sibling.angleDeg, group.angleDeg)
+        )
+          continue;
+        chamferStatedBy.set(sibling, id);
+        audit.stated += 1;
+        covered += sibling.faces.length;
+      }
       continue;
     }
     if (reading.kind === 'linear') {

@@ -22,7 +22,10 @@ import {
   type FaceTopology,
   type ProjectDocument
 } from '@openzcad/shared';
-import { resolveDrawingAnnotation } from '../apps/web/src/lib/drawing/annotations';
+import {
+  readCountersink,
+  resolveDrawingAnnotation
+} from '../apps/web/src/lib/drawing/annotations';
 import { pickableFaces } from '../apps/web/src/lib/drawing/annotationPicking';
 import {
   auditDrawingDimensions,
@@ -259,8 +262,8 @@ describe('#3162 a cone’s outline follows the cone', () => {
 });
 
 describe('#3165 a countersink keeps its own cones', () => {
-  it('calls out two hole sizes whose countersink cones are alike (#3165)', async () => {
-    // Ø6 CSK Ø10 and Ø8 CSK Ø12, both 90°: two 2 × 45° cones.
+  /** Ø6 CSK Ø10 and Ø8 CSK Ø12 through a 20 plate: two 2 × 45° cones. */
+  async function twoSizes() {
     let document = await drilledFromTop(
       plate(20),
       { countersinkDiameter: 10, countersinkAngleDeg: 90 },
@@ -272,7 +275,11 @@ describe('#3165 a countersink keeps its own cones', () => {
       22.5
     );
     const bodyId = document.bodyOrder.at(-1)!;
-    const bodies = await synced(document);
+    return { bodyId, bodies: await synced(document) };
+  }
+
+  it('calls out two hole sizes whose countersink cones are alike (#3165)', async () => {
+    const { bodyId, bodies } = await twoSizes();
     const { requirements } = readDimensionState(
       sheetOf(bodyId, [], ['top', 'front']),
       bodies,
@@ -392,4 +399,135 @@ describe('#3165 a countersink keeps its own cones', () => {
       1
     ]);
   }, 180_000);
+  it('still credits a counted chamfer dimension saved over both holes’ cones (#3165 review)', async () => {
+    // A drawing made before the fix: plain Ø6 and Ø8, and "2× 2 × 45°" on
+    // one of the cones, which then stated both.
+    const { bodyId, bodies } = await twoSizes();
+    const cone = bodies[bodyId]!.topology!.faces.find(
+      (face) => face.geometry?.surfaceType === 'cone'
+    )!;
+    const plain = (radius: number): DrawingAnnotation => ({
+      annotationId: `dann_d${radius}` as DrawingAnnotationId,
+      kind: 'diameter',
+      viewId: topId,
+      edge: ref(bodyId, topCircle(bodies, bodyId, radius)),
+      placementMm: { x: 20, y: 20 + radius }
+    });
+    const chamfer: DrawingAnnotation = {
+      annotationId: 'dann_chamfer' as DrawingAnnotationId,
+      kind: 'chamfer',
+      viewId: frontId,
+      face: {
+        bodyId,
+        hash: cone.hash,
+        ...(cone.reference ? { reference: cone.reference } : {})
+      },
+      count: 2,
+      placementMm: { x: 40, y: 40 }
+    };
+    const audit = auditDrawingDimensions(
+      sheetOf(bodyId, [plain(3), plain(4), chamfer], ['front', 'top']),
+      bodies,
+      'mm'
+    );
+    expect(audit.unchecked).toEqual([]);
+    expect(audit.redundant).toEqual([]);
+    // Without it, the other hole's cone read as an unstated chamfer.
+    expect(
+      audit.missing.filter((finding) => /chamfer/.test(finding.message))
+    ).toEqual([]);
+  }, 180_000);
+});
+
+/** A circle about the z axis at height z, between the given faces. */
+const circle = (
+  hash: string,
+  radius: number,
+  z: number,
+  faces: string[]
+): EdgeTopology =>
+  ({
+    hash,
+    adjacentFaceHashes: faces,
+    curve: {
+      circle: { center: { x: 0, y: 0, z }, axis: { x: 0, y: 0, z: 1 }, radius }
+    },
+    points: [radius, 0, z, -radius, 0, z]
+  }) as unknown as EdgeTopology;
+
+/** A 45° cone about the z axis, apex at z, narrowing downward to it. */
+const coneFace = (hash: string, apexZ: number): FaceTopology =>
+  ({
+    hash,
+    geometry: {
+      surfaceType: 'cone',
+      apex: { x: 0, y: 0, z: apexZ },
+      axis: { x: 0, y: 0, z: 1 },
+      halfAngle: Math.PI / 4,
+      center: { x: 0, y: 0, z: apexZ + 4 }
+    }
+  }) as unknown as FaceTopology;
+
+const plainFace = (hash: string): FaceTopology =>
+  ({
+    hash,
+    geometry: { surfaceType: 'plane', center: { x: 0, y: 0, z: 0 } }
+  }) as unknown as FaceTopology;
+
+describe('#3165 review: where a countersink’s cone meets its bore', () => {
+  it('reads a countersink a file splits into two patches along its length', () => {
+    // A Ø6 bore from z 0 to 10 under a 90° countersink Ø12 at z 13, split
+    // at Ø9: one cone surface (apex z 7) in two faces.
+    const faces = [
+      coneFace('mouth', 7),
+      coneFace('throat', 7),
+      plainFace('top'),
+      plainFace('bore'),
+      plainFace('bottom')
+    ];
+    const edges = [
+      circle('rim', 6, 13, ['top', 'mouth']),
+      circle('split', 4.5, 11.5, ['mouth', 'throat']),
+      circle('neck', 3, 10, ['throat', 'bore']),
+      circle('foot', 3, 0, ['bore', 'bottom'])
+    ];
+    const reading = readCountersink(edges[3]!, edges[0]!, edges, faces);
+    expect(reading).toMatchObject({ ok: true, angleDeg: 90, holeDepth: 13 });
+  });
+
+  it('refuses an exterior chamfer that ends level with a counterbore’s floor', () => {
+    // A turned tube: Ø12 counterbore from z 20 to its floor at z 15, a Ø6
+    // bore on to z 0; outside, Ø40 down to z 18 and a 45° chamfer in to
+    // Ø34 at z 15, then Ø34 down. The chamfer ends level with the floor
+    // but on the Ø34 wall, not on it.
+    const faces = [
+      coneFace('chamfer', -2),
+      plainFace('outer40'),
+      plainFace('outer34'),
+      plainFace('top'),
+      plainFace('counterbore'),
+      plainFace('floor'),
+      plainFace('bore'),
+      plainFace('bottom')
+    ];
+    const edges = {
+      rim40: circle('rim40', 20, 20, ['top', 'outer40']),
+      chamferTop: circle('chamferTop', 20, 18, ['outer40', 'chamfer']),
+      chamferFoot: circle('chamferFoot', 17, 15, ['chamfer', 'outer34']),
+      foot34: circle('foot34', 17, 0, ['outer34', 'bottom']),
+      cbTop: circle('cbTop', 6, 20, ['top', 'counterbore']),
+      cbFloor: circle('cbFloor', 6, 15, ['counterbore', 'floor']),
+      boreTop: circle('boreTop', 3, 15, ['floor', 'bore']),
+      boreFoot: circle('boreFoot', 3, 0, ['bore', 'bottom'])
+    };
+    // On main: "Ø6 THRU, CSK Ø40 × 90°".
+    expect(
+      readCountersink(
+        edges.boreFoot,
+        edges.chamferTop,
+        Object.values(edges),
+        faces
+      )
+    ).toEqual({ ok: false, reason: 'not-a-countersink' });
+  });
 });

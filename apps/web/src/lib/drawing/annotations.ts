@@ -4022,25 +4022,52 @@ export function readCountersink(
   });
   if (!cone) return { ok: false, reason: 'not-a-countersink' };
   const opening = dot(sub(rim.center, hole.center), axis);
+  // The cone whole: a file may split it into patches along its length,
+  // faces of the same apex and angle, joined by circles of their own.
+  const g = cone.geometry!;
+  const patches = new Set(
+    faces
+      .filter((face) => {
+        const other = face.geometry;
+        return (
+          other?.apex !== undefined &&
+          other.halfAngle !== undefined &&
+          Math.abs(other.halfAngle - g.halfAngle!) <= 1e-9 &&
+          norm(sub(other.apex, g.apex!)) <= tol
+        );
+      })
+      .map((face) => face.hash)
+  );
+  const between = (edge: EdgeTopology) =>
+    (edge.adjacentFaceHashes ?? []).length > 1 &&
+    (edge.adjacentFaceHashes ?? []).every((hash) => patches.has(hash));
   // Its narrow end: the cone's other coaxial circles. One narrower than the
   // hole ends on a floor or a point inside the hole's radius, with the
   // part between it and the bore (#2842).
   let narrowest = Infinity;
-  // Where along the axis it narrows to that.
+  // Where along the axis it narrows to that, and the circles there.
   let narrowAt = opening;
+  let narrowEdges: EdgeTopology[] = [];
   for (const edge of edges) {
     const c = edge.curve?.circle;
     if (
       !c ||
-      !(edge.adjacentFaceHashes ?? []).includes(cone.hash) ||
+      !(edge.adjacentFaceHashes ?? []).some((hash) => patches.has(hash)) ||
+      between(edge) ||
       !coaxial(c.axis, c.center) ||
       Math.abs(dot(sub(c.center, hole.center), axis) - opening) <= tol
     )
       continue;
-    if (c.radius < narrowest) {
+    const t = dot(sub(c.center, hole.center), axis);
+    if (c.radius < narrowest - tol) {
       narrowest = c.radius;
-      narrowAt = dot(sub(c.center, hole.center), axis);
-    }
+      narrowAt = t;
+      narrowEdges = [edge];
+    } else if (
+      Math.abs(c.radius - narrowest) <= tol &&
+      Math.abs(t - narrowAt) <= tol
+    )
+      narrowEdges.push(edge);
   }
   if (!(narrowest >= hole.radius - tol))
     return { ok: false, reason: 'not-a-countersink' };
@@ -4097,15 +4124,31 @@ export function readCountersink(
     .reduce((far, t) =>
       (t - opening) * away > (far - opening) * away ? t : far
     );
-  // The bore starts where the cone narrows, at one of its rims, and runs
-  // on past it. A coaxial cone that does not, a turned part's end chamfer
-  // or shoulder round a bore through it, is no countersink (#3165).
-  if (
-    narrowest !== Infinity &&
-    (!holeRims.some((t) => Math.abs(t - narrowAt) <= tol) ||
-      (end - narrowAt) * away <= tol)
-  )
-    return { ok: false, reason: 'not-a-countersink' };
+  // The bore starts where the cone narrows and runs on past it: the cone
+  // ends on the bore's rim, or on a floor that the bore's rim there also
+  // bounds. A coaxial cone that does not, a turned part's end chamfer or
+  // shoulder round a bore through it, is no countersink (#3165).
+  if (narrowest !== Infinity) {
+    const floors = new Set(
+      narrowEdges.flatMap((edge) =>
+        (edge.adjacentFaceHashes ?? []).filter((hash) => !patches.has(hash))
+      )
+    );
+    const meets =
+      Math.abs(narrowest - hole.radius) <= tol ||
+      edges.some((edge) => {
+        const c = edge.curve?.circle;
+        return (
+          c !== undefined &&
+          Math.abs(c.radius - hole.radius) <= tol &&
+          coaxial(c.axis, c.center) &&
+          Math.abs(dot(sub(c.center, hole.center), axis) - narrowAt) <= tol &&
+          (edge.adjacentFaceHashes ?? []).some((hash) => floors.has(hash))
+        );
+      });
+    if (!meets || (end - narrowAt) * away <= tol)
+      return { ok: false, reason: 'not-a-countersink' };
+  }
   let extreme = end;
   for (const edge of edges) {
     const p = edge.points;
