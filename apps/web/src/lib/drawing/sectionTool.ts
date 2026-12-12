@@ -2,6 +2,7 @@ import {
   drawingViewFrame,
   DRAWING_VIEW_FRAMES,
   drawingSectionOrientations,
+  drawingViewOrientationLabel,
   nextDrawingSectionLabel,
   projectedViewSide,
   projectToView,
@@ -65,6 +66,56 @@ export type SectionLine =
  */
 export const SECTION_FREE_MIN_DEG = 10;
 
+const SECTION_SOURCES =
+  'sections are cut only from a front, top or side view. Start the line on one.';
+
+/**
+ * Why a section cannot be cut from `view`, naming it as the editor does, or
+ * null when it can. The sheet validator's rule (`drawingSheetError`): a
+ * section's source is a principal view, never another section, a detail or
+ * an auxiliary view, the isometric or a custom view (v171), or an exploded
+ * view (v114). The press that starts the line asks this, so a drag the
+ * sheet would refuse never draws a preview it cannot place.
+ */
+export function sectionSourceRefusal(view: DrawingView): string | null {
+  const name = drawingViewOrientationLabel(view);
+  if (view.customFrame)
+    return `A custom view looks along no model axis; ${SECTION_SOURCES}`;
+  if (view.section)
+    return `Section ${view.section.label}-${view.section.label} is a section view; ${SECTION_SOURCES}`;
+  if (view.detail)
+    return `Detail ${view.detail.label} is a detail view; ${SECTION_SOURCES}`;
+  if (view.auxiliary)
+    return `View ${view.auxiliary.label} is an auxiliary view; ${SECTION_SOURCES}`;
+  if (view.orientation === 'iso')
+    return `The ${name.toLowerCase()} view looks along no model axis; ${SECTION_SOURCES}`;
+  if (view.exploded)
+    return `The ${name.toLowerCase()} view is drawn exploded; sections are cut from the assembled parts. Start the line on a view that is not exploded.`;
+  return null;
+}
+
+/** The drawn views whose box (padded by `padMm`) holds `point`, in order. */
+function viewsUnder(
+  sheet: Pick<DrawingSheet, 'scale'>,
+  views: readonly ComposedView[],
+  point: XY,
+  units: UnitSystem,
+  padMm: number
+): ComposedView[] {
+  return views.filter(({ view, projection }) => {
+    if (!projection.bounds) return false;
+    const toPage = viewPageTransform(view, projection.bounds, sheet, units);
+    const [x0, y0] = toPage(projection.bounds.minU, projection.bounds.minV);
+    const [x1, y1] = toPage(projection.bounds.maxU, projection.bounds.maxV);
+    return (
+      point[0] >= x0 - padMm &&
+      point[0] <= x1 + padMm &&
+      point[1] >= y0 - padMm &&
+      point[1] <= y1 + padMm
+    );
+  });
+}
+
 /** The view a press lands in, if it may take a section line. */
 export function sectionSourceAt(
   sheet: Pick<DrawingSheet, 'scale'>,
@@ -73,28 +124,29 @@ export function sectionSourceAt(
   units: UnitSystem,
   padMm = 3
 ): ComposedView | null {
-  for (const entry of views) {
-    const { view, projection } = entry;
-    // AS03 (v114): an exploded view's parts are pulled apart; none is cut.
-    if (
-      view.section ||
-      view.orientation === 'iso' ||
-      view.exploded ||
-      !projection.bounds
-    )
-      continue;
-    const toPage = viewPageTransform(view, projection.bounds, sheet, units);
-    const [x0, y0] = toPage(projection.bounds.minU, projection.bounds.minV);
-    const [x1, y1] = toPage(projection.bounds.maxU, projection.bounds.maxV);
-    if (
-      point[0] >= x0 - padMm &&
-      point[0] <= x1 + padMm &&
-      point[1] >= y0 - padMm &&
-      point[1] <= y1 + padMm
-    )
-      return entry;
+  return (
+    viewsUnder(sheet, views, point, units, padMm).find(
+      ({ view }) => sectionSourceRefusal(view) === null
+    ) ?? null
+  );
+}
+
+/**
+ * What a press {@link sectionSourceAt} refuses is told: why the view under
+ * it cannot take a section line, or where to start one off every view.
+ */
+export function sectionSourceRefusalAt(
+  sheet: Pick<DrawingSheet, 'scale'>,
+  views: readonly ComposedView[],
+  point: XY,
+  units: UnitSystem,
+  padMm = 3
+): string {
+  for (const { view } of viewsUnder(sheet, views, point, units, padMm)) {
+    const refusal = sectionSourceRefusal(view);
+    if (refusal) return refusal;
   }
-  return null;
+  return 'Start the section line inside a front, top or side view.';
 }
 
 /**
