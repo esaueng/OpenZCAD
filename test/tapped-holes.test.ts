@@ -4,6 +4,7 @@ import {
   addSketchFeature,
   assertDocumentContentSchema,
   createProjectDocument,
+  extrudeSketch,
   featureReadsPrintClearance,
   findSketch,
   holeBody,
@@ -348,6 +349,89 @@ describe('M01 tapped holes: exact build', () => {
     expect(Math.abs(removed - 3 * one)).toBeLessThan(0.5);
     const plainBore = Math.PI * 2.5 ** 2 * 10;
     expect(removed - (one + 2 * plainBore)).toBeGreaterThan(50);
+  }, 180_000);
+
+  /** A 10 mm plate, 6 mm thick past x = 24 (a pocket from underneath). */
+  function steppedPlate(): ProjectDocument {
+    const pocket = addSketchFeature(plate('mm', 40, 10), {
+      name: 'Pocket',
+      planeRef: { type: 'canonical', plane: 'XY', offset: 0 },
+      objects: [
+        {
+          objectKind: 'rectangle',
+          width: 16,
+          height: 44,
+          centerX: 32,
+          centerY: 20
+        }
+      ]
+    });
+    return extrudeSketch(pocket.document, {
+      name: 'Pocket',
+      sketchId: pocket.sketchId,
+      distance: 4,
+      operation: 'cut',
+      targetBodyId: last(pocket.document)
+    }).document;
+  }
+
+  // #2124: a copy whose thread fails is named as its chip reads, with the
+  // point its bore copies, never by an internal id.
+  it('refuses a point pattern copy that cannot be tapped by its chip name', async () => {
+    const stepped = steppedPlate();
+    const sketched = addSketchFeature(stepped, {
+      name: 'Points',
+      planeRef: { type: 'canonical', plane: 'XY', offset: 10 },
+      objects: [
+        { objectKind: 'point', x: 10, y: 20 },
+        { objectKind: 'point', x: 30, y: 20 }
+      ]
+    });
+    const ids = findSketch(sketched.document, sketched.sketchId)!.objectIds.map(
+      String
+    );
+    const tapped = await tapDrill(sketched.document, {
+      points: { sketchId: sketched.sketchId, pointIds: [ids[0]!] },
+      tapped: { length: 9 }
+    });
+    expect(failures(await adapter.syncDocument(tapped))).toBe('');
+    const holeId = listFeaturesInOrder(tapped).at(-1)!.featureId;
+    const onPoints = patternBody(tapped, {
+      name: 'On points',
+      targetBodyId: last(tapped),
+      patternKind: 'points',
+      count: 2,
+      axis: 'x',
+      points: {
+        sketchId: sketched.sketchId,
+        pointIds: ids,
+        referencePointId: ids[0]!
+      },
+      sourceFeatureIds: [holeId]
+    }).document;
+    const text = failures(await adapter.syncDocument(onPoints));
+    expect(text).toContain(
+      'At copy at Point 1 of Hole (point (10, 20) mm in Points): '
+    );
+    expect(text).toMatch(/runs past an end/);
+    for (const id of ids) expect(text).not.toContain(id);
+  }, 180_000);
+
+  it("keeps a positioned hole copy's tap refusal as it was (review)", async () => {
+    const tapped = await tapDrill(steppedPlate(), { tapped: { length: 9 } });
+    expect(failures(await adapter.syncDocument(tapped))).toBe('');
+    const row = patternBody(tapped, {
+      name: 'Row',
+      targetBodyId: last(tapped),
+      patternKind: 'linear',
+      count: 2,
+      axis: 'x',
+      spacing: 10,
+      sourceFeatureIds: [listFeaturesInOrder(tapped).at(-1)!.featureId]
+    }).document;
+    const text = failures(await adapter.syncDocument(row));
+    expect(text).toMatch(/runs past an end/);
+    expect(text).not.toMatch(/At copy/);
   }, 180_000);
 
   it('refuses a thread longer than its bore, by the thread generator', async () => {

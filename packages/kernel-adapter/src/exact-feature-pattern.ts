@@ -100,6 +100,8 @@ export function mirroredHand(
 export interface FeaturePatternCopy {
   /** Its instance label: `"3"`, or `"1-2"` in a grid. */
   label: string;
+  /** #2124: its chip's name ("Point 2") where the label is a point's id. */
+  display?: string;
   /** Its rigid placement, row-major 4 × 4, as the body pattern's. */
   matrix: Float64Array;
 }
@@ -327,12 +329,31 @@ function throughAllToolFeature(
   return { ...source, data: { ...rest, ...extent } };
 }
 
+/**
+ * How a copy is named to people (#2124): as its chip reads ("at Point 2")
+ * where its label is a point's id, otherwise by its label ("3", "1-2").
+ */
+function shownCopy(copy: FeaturePatternCopy): string {
+  return copy.display ? `at ${copy.display}` : copy.label;
+}
+
+/** A hole's bore as the pattern repeats it, with how a refusal names it. */
+type PatternBore = {
+  spec: HoleToolSpec;
+  pointId: string | null;
+  station?: string;
+};
+
 interface RepeatedHole {
   label: string;
+  /** #2124: the copy as {@link shownCopy} names it. */
+  shown: string;
   /** The hole feature it copies: two repeated holes share every label. */
   source: FeatureNode['featureId'];
   /** M01: the sketch point of the hole's bore it copies, or null. */
   pointId: string | null;
+  /** #2124: the copy, and the point its bore copies, as a refusal names them. */
+  station?: string;
   spec: HoleToolSpec;
   /** M01: threaded, so no plain bore is left to prove or name. */
   tapped: boolean;
@@ -347,11 +368,11 @@ function requirePatternBores(
   // The solid stays fixed throughout this check. A later cut or thread
   // operation gets a fresh set of face measurements.
   const cylinders = measureCylinderFaces(kernel, solid);
-  for (const { label, spec } of holes) {
+  for (const { shown, spec } of holes) {
     const missing = missingHoleBore(cylinders, spec);
     if (missing !== null) {
       throw new Error(
-        `Copy ${label}'s ${missing * 2} bore did not come back as an analytic cylinder.`
+        `Copy ${shown}'s ${missing * 2} bore did not come back as an analytic cylinder.`
       );
     }
   }
@@ -369,13 +390,13 @@ function sourceTools(
   targetBounds: ArrayLike<number>,
   copies: readonly FeaturePatternCopy[],
   holeSpec: (data: FeatureDataOf<'hole'>) => {
-    bores: readonly { spec: HoleToolSpec; pointId: string | null }[];
+    bores: readonly PatternBore[];
   },
   warn: (message: string) => void
 ): {
   seed: number[];
   operation: 'add' | 'cut';
-  bores: { spec: HoleToolSpec; pointId: string | null }[];
+  bores: PatternBore[];
   /** A boss, cut, wrap or rib, whose copies' faces are named after its. */
   shaped: boolean;
 } {
@@ -383,14 +404,14 @@ function sourceTools(
   const sourceData = source.data;
   let seed: number[];
   let operation: 'add' | 'cut';
-  let bores: { spec: HoleToolSpec; pointId: string | null }[] = [];
+  let bores: PatternBore[] = [];
   let shaped = false;
   if (sourceData.featureKind === 'hole') {
     // A through hole drills clear of the body from its own entry point; a
     // copy needs the same from where it lands, so the one tool all copies
     // share reaches the furthest of those. A hole on sketch points (M01)
     // brings one tool per bore, all repeated together.
-    bores = holeSpec(sourceData).bores.map(({ spec, pointId }) => {
+    bores = holeSpec(sourceData).bores.map(({ spec, ...point }) => {
       let depth = spec.depth;
       if (sourceData.depthMode === 'through') {
         for (const copy of copies) {
@@ -411,7 +432,7 @@ function sourceTools(
           }
         }
       }
-      return { spec: { ...spec, depth }, pointId };
+      return { ...point, spec: { ...spec, depth } };
     });
     seed = bores.flatMap(({ spec }) => holeToolSolids(kernel, spec));
     operation = 'cut';
@@ -514,7 +535,7 @@ export function featurePatternAnchor(
   data: FeatureDataOf<'pattern'>,
   target: ExactShape,
   holeSpec: (data: FeatureDataOf<'hole'>) => {
-    bores: readonly { spec: HoleToolSpec; pointId: string | null }[];
+    bores: readonly PatternBore[];
   }
 ): Vec3 {
   const { kernel, result } = ctx;
@@ -572,7 +593,7 @@ export function buildFeaturePattern(
   copies: readonly FeaturePatternCopy[],
   repeat: RepeatTools,
   holeSpec: (data: FeatureDataOf<'hole'>) => {
-    bores: readonly { spec: HoleToolSpec; pointId: string | null }[];
+    bores: readonly PatternBore[];
   },
   /**
    * M01 (schema v66): threads `bores` of a tapped hole into `solid`, as the
@@ -581,7 +602,7 @@ export function buildFeaturePattern(
   tapHole?: (
     data: FeatureDataOf<'hole'>,
     solid: number,
-    bores: readonly { spec: HoleToolSpec; pointId: string | null }[]
+    bores: readonly PatternBore[]
   ) => number,
   /**
    * M02: rounds or bevels `edges` of `solid` as a repeated fillet or
@@ -601,8 +622,8 @@ export function buildFeaturePattern(
   // skipping it would leave no copy, so a refusal names what can change
   // instead: the plane, or the repeated feature (#2396).
   const mirror = data.patternKind === 'mirror';
-  const copyOf = (label: string, name: string) =>
-    mirror ? `The reflection of ${name}` : `Copy ${label} of ${name}`;
+  const copyOf = (copy: FeaturePatternCopy, name: string) =>
+    mirror ? `The reflection of ${name}` : `Copy ${shownCopy(copy)} of ${name}`;
   const recover = (name: string) =>
     mirror
       ? `move the mirror plane, or stop repeating ${name}.`
@@ -642,14 +663,14 @@ export function buildFeaturePattern(
         const edges = copiedEdges(kernel, solid, witnesses, copy.matrix);
         if (typeof edges === 'number') {
           throw new Error(
-            `${copyOf(copy.label, source.name)} finds no edge where ${source.name}'s edge ${edges + 1} would be; ${mirror ? 'move the mirror plane' : 'skip it'}, or repeat the feature it rounds first.`
+            `${copyOf(copy, source.name)} finds no edge where ${source.name}'s edge ${edges + 1} would be; ${mirror ? 'move the mirror plane' : 'skip it'}, or repeat the feature it rounds first.`
           );
         }
         try {
           solid = blendEdges(sourceData, solid, edges);
         } catch (error) {
           throw new Error(
-            `Copy ${copy.label} of ${source.name}: ${error instanceof Error ? error.message : String(error)}`,
+            `Copy ${shownCopy(copy)} of ${source.name}: ${error instanceof Error ? error.message : String(error)}`,
             { cause: error }
           );
         }
@@ -698,7 +719,7 @@ export function buildFeaturePattern(
       );
       if (!boxesTouch(toolBounds, currentBounds)) {
         throw new Error(
-          `${copyOf(copy.label, source.name)} misses ${targetName}; ${recover(source.name)}`
+          `${copyOf(copy, source.name)} misses ${targetName}; ${recover(source.name)}`
         );
       }
     });
@@ -733,22 +754,30 @@ export function buildFeaturePattern(
               solid,
               tool,
               ctx.cancellation,
-              [targetName, `${source.name} copy ${copy.label}`]
+              [targetName, `${source.name} copy ${shownCopy(copy)}`]
             );
           }
           const after = kernel.volume(solid, MEASUREMENT_DEFLECTION);
           if (!(after < before - targetVolume * REMOVED_VOLUME_FRACTION)) {
             throw new Error(
-              `${copyOf(copy.label, source.name)} removes nothing from ${targetName}; ${recover(source.name)}`
+              `${copyOf(copy, source.name)} removes nothing from ${targetName}; ${recover(source.name)}`
             );
           }
           prefix?.capture(index + 1, solid);
         }
-        for (const { spec, pointId } of bores) {
+        for (const { spec, pointId, station } of bores) {
           holes.push({
             label: copy.label,
+            shown: shownCopy(copy),
             source: source.featureId,
             pointId,
+            // Only a bore on a sketch point names its copy (#2124); a
+            // positioned hole's copies refuse as they always have.
+            ...(station
+              ? {
+                  station: `${mirror ? 'the reflection' : `copy ${shownCopy(copy)}`} of ${source.name} (${station})`
+                }
+              : {}),
             spec: {
               ...spec,
               surfacePoint: applyPoint(copy.matrix, spec.surfacePoint),
@@ -809,19 +838,19 @@ export function buildFeaturePattern(
       const batches =
         sourceData.featureKind === 'wrap' || sourceData.featureKind === 'rib'
           ? copies.map((copy, index) => ({
-              copy: copy.label,
+              copy,
               tools: repeated.solids[index] ?? [],
               labels: (repeated.solids[index] ?? []).map(
-                () => `${source.name} copy ${copy.label}`
+                () => `${source.name} copy ${shownCopy(copy)}`
               )
             }))
           : [
               {
-                copy: null as string | null,
+                copy: null as FeaturePatternCopy | null,
                 tools: repeated.solids.flat(),
                 labels: copies.flatMap((copy, index) =>
                   (repeated.solids[index] ?? []).map(
-                    () => `${source.name} copy ${copy.label}`
+                    () => `${source.name} copy ${shownCopy(copy)}`
                   )
                 )
               }

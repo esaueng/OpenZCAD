@@ -2696,7 +2696,7 @@ function tapHoleBores(
     : undefined;
   let advised = false;
   let tappedSolid = solid;
-  for (const { spec, pointId } of bores) {
+  for (const { spec, pointId, station } of bores) {
     try {
       const { face, geometry } = boreFaceOf(kernel, tappedSolid, spec);
       // The thread starts at the bore's end nearer the entry face.
@@ -2742,10 +2742,13 @@ function tapHoleBores(
         }
       }
     } catch (error) {
-      if (pointId === null || !(error instanceof Error)) throw error;
-      throw new Error(`At sketch point ${pointId}: ${error.message}`, {
-        cause: error
-      });
+      if (!(station ?? pointId) || !(error instanceof Error)) throw error;
+      throw new Error(
+        `At ${station ?? `sketch point ${pointId}`}: ${error.message}`,
+        {
+          cause: error
+        }
+      );
     }
   }
   return tappedSolid;
@@ -2756,6 +2759,8 @@ export interface HoleBore {
   spec: HoleToolSpec;
   /** M01 (schema v64): the point entity, or null for the stored position. */
   pointId: string | null;
+  /** #2124: how a refusal names the point: its name, or where it stands. */
+  station?: string;
 }
 
 /** Below this the sketch plane is parallel to the entry face. */
@@ -2772,7 +2777,7 @@ function holePointEntries(
   points: NonNullable<FeatureDataOf<'hole'>['points']>,
   planePoint: Vec3,
   normal: Vec3
-): { pointId: string; at: Vec3 }[] {
+): { pointId: string; station: string; at: Vec3 }[] {
   const sketch = findSketch(ctx.document, points.sketchId);
   const basis = ctx.result.sketchBases.get(points.sketchId);
   if (!sketch || !basis) {
@@ -2818,8 +2823,20 @@ function holePointEntries(
       z: basis.origin.z + basis.u.z * x + basis.v.z * y
     };
     const height = dot(subtract(world, planePoint), normal);
+    // #2124: a refusal names the point as people see it, never by its id.
+    // A name another object of the sketch shares adds where it stands.
+    const name = node.name !== 'point profile' ? node.name : '';
+    const shown = (value: number) => String(Number(value.toFixed(3)));
+    const where = `(${shown(x)}, ${shown(y)}) ${ctx.document.units === 'inch' ? 'in' : ctx.document.units}`;
+    const shared =
+      !!name &&
+      sketch.objectIds.some(
+        (id) =>
+          id !== pointId && ownEntry(ctx.document.nodes, id)?.name === name
+      );
     return {
       pointId,
+      station: `${!name ? `point ${where}` : shared ? `${name} at ${where}` : name} in ${sketch.name}`,
       at: {
         x: world.x - normal.x * height,
         y: world.y - normal.y * height,
@@ -2876,7 +2893,7 @@ export function holeToolSpecFor(
     y: -zAxis.y,
     z: -zAxis.z
   };
-  let entries: { pointId: string | null; at: Vec3 }[];
+  let entries: { pointId: string | null; station?: string; at: Vec3 }[];
   if (data.points) {
     // M01 (schema v64): the stored position is not read.
     entries = holePointEntries(ctx, data.points, geometry.center, zAxis);
@@ -2998,7 +3015,7 @@ export function holeToolSpecFor(
     data.countersinkDiameter,
     'countersink diameter'
   );
-  const bores = entries.map(({ pointId, at: surfacePoint }): HoleBore => {
+  const bores = entries.map(({ at: surfacePoint, ...point }): HoleBore => {
     // A through hole drills far enough to clear the body from this entry
     // point, however the body sits relative to the face.
     const depth =
@@ -3019,7 +3036,7 @@ export function holeToolSpecFor(
       diameter * 0.01
     );
     return {
-      pointId,
+      ...point,
       spec: {
         surfacePoint,
         axis,
@@ -4635,6 +4652,8 @@ interface KernelPatternCopies {
 interface PatternArm {
   readonly total: number;
   readonly label: (index: number) => string;
+  /** #2124: the name a copy's chip shows, where its label is an id. */
+  readonly display?: (index: number) => string;
   readonly matrix: (index: number) => Float64Array;
   readonly kernelCopies: ((solid: number) => KernelPatternCopies) | null;
 }
@@ -5276,6 +5295,8 @@ function pointsPatternArm(
   return {
     total: order.length,
     label: (index) => order[index]!,
+    // The chip's name: picks in order, the reference left out (#2124).
+    display: (index) => `Point ${index}`,
     matrix: (index) =>
       transformMatrix(
         {
@@ -5660,6 +5681,7 @@ function buildPatternFeature(
       target,
       copyIndices.map((index) => ({
         label: arm.label(index),
+        ...(arm.display ? { display: arm.display(index) } : {}),
         matrix: matrices[index]!
       })),
       (seed) => {

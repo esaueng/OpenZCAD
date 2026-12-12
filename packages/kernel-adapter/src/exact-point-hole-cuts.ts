@@ -94,14 +94,17 @@ export function drillFeatureBores(
     }
   }
   for (let i = start; i < bores.length; i++) {
-    const { spec, pointId } = bores[i]!;
+    const { spec, pointId, station } = bores[i]!;
     try {
       solid = drillHole(kernel, solid, spec);
     } catch (error) {
       if (pointId === null || !(error instanceof Error)) throw error;
-      throw new Error(`At sketch point ${pointId}: ${error.message}`, {
-        cause: error
-      });
+      throw new Error(
+        `At ${station ?? `sketch point ${pointId}`}: ${error.message}`,
+        {
+          cause: error
+        }
+      );
     }
     if (
       stock &&
