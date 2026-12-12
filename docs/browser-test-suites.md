@@ -1,21 +1,20 @@
 # Browser test suites
 
-Regular CI runs a focused **smoke suite**, selected by the `@ci-smoke` tag.
-This intentionally trades the extended regression matrix for a faster check:
-startup and sign-in, desktop and phone entry, create/edit/cancel/undo, a few
-representative exact operations, import/export, save/reload, cloud sync and
-encrypted sharing. Assertions within those journeys remain unchanged.
+Routine PRs run tagged cases from [the core file list](../test/e2e/pr-critical.json)
+on three runners. Those cover startup, desktop and touch input, modeling,
+assembly, drawing, import/export, history, local recovery, cloud sync and
+encrypted sharing. Every changed browser spec also runs in its entirety,
+including untagged cases. The sharder deduplicates the two lists.
 
-The full suite still contains the detailed geometry, interaction races,
-breakpoint/theme combinations and historical regressions. It is not run on
-ordinary PRs. An untagged new regression is therefore full-suite coverage only.
-Tag a representative user journey when adding a major capability; keep the
-smoke suite small instead of tagging every variant.
-The staged v8 workflow additionally selects changed regression files and
-runs all their cases, including untagged cases. It adds combined-tree queue
-journeys and daily full qualification; see [CI qualification](ci-qualification.md)
-for the activation sequence. The active v6 workflow retains its current
-selection until the separate activation PR lands.
+If the plan requires full unit coverage (including kernel bumps, dependency
+updates and unknown inputs), PRs keep the seven-runner smoke suite across
+all files tagged `@ci-smoke`. A browser spec deletion, `ci:full` or a manual
+CI dispatch runs the full browser suite on seven runners. Daily qualification
+runs every case independently. See [CI qualification](ci-qualification.md).
+
+Add a focused regression to its relevant spec. Use the smoke tag for a
+representative journey and reserve the core list for common workflows or
+high-consequence failures. A new smoke tag alone joins broad PR coverage.
 
 ## Running a suite
 
@@ -92,11 +91,15 @@ and records whether the worker reused the validated result. Each run attaches
 
 ## Sharding and timing
 
-Both suites use the same seven shards and required E2E completion gate.
-The sharder selects files containing the smoke tag, and Playwright selects
-tagged cases within those files. An empty shard fails rather than publishing
-an empty success. Merge candidates run five tagged save/history canaries
-against the combined tree instead of the seven shards.
+All PR matrices feed the same required E2E completion gate. Empty shards
+fail. Merge candidates run five tagged save/history canaries against the
+combined tree unless the plan requires full browser coverage.
+
+To inspect a routine PR locally, set `CI_BASE_SHA` to the exact base commit,
+`OPENZCAD_PR_CRITICAL=true` and `OPENZCAD_E2E_SUITE=smoke`. Run
+`node scripts/e2e-shards.mjs 1/3` for each shard and pass the printed filters
+to Playwright with the same environment. The file list is applied by the
+sharder, while Playwright applies the case filter.
 
 Full measurements live in `test/e2e/shard-weights.json`; smoke measurements
 live in `test/e2e/smoke-shard-weights.json`. Initial smoke weights sum the

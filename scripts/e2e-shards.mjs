@@ -47,8 +47,7 @@ export const SPEC_PATTERN = /\.spec\.ts$/;
  */
 export const SAFE_SPEC_PATH = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
 /**
- * Browser shards in `.github/workflows/checks.yml` (the PR and manual sets
- * share one matrix); `test/e2e-shards.test.ts` keeps them equal. `--update`
+ * Browser shards in `.github/workflows/checks.yml` (broad PR and manual runs); `test/e2e-shards.test.ts` keeps them equal. `--update`
  * previews the balance at this count.
  */
 export const CI_SHARDS = 7;
@@ -97,16 +96,26 @@ export function suiteSpecs(suite, dir = SPEC_DIR, env = process.env) {
     throw new Error(`Unknown browser suite "${suite}"; use smoke or full.`);
   }
   const specs = listSpecs(dir);
-  return suite === 'full'
-    ? specs
-    : [
-        ...new Set([
-          ...specs.filter((spec) =>
-            readFileSync(join(dir, spec), 'utf8').includes(SMOKE_TAG)
-          ),
-          ...changedBrowserSpecs(env.CI_BASE_SHA, specs)
-        ])
-      ].sort();
+  if (suite === 'full') return specs;
+  const tagged = specs.filter((spec) =>
+    readFileSync(join(dir, spec), 'utf8').includes(SMOKE_TAG)
+  );
+  let selected = tagged;
+  if (env.OPENZCAD_PR_CRITICAL === 'true') {
+    if (!env.CI_BASE_SHA)
+      throw new Error('Critical PR selection requires a base.');
+    selected = JSON.parse(readFileSync(join(dir, 'pr-critical.json'), 'utf8'));
+    if (
+      !Array.isArray(selected) ||
+      !selected.length ||
+      new Set(selected).size !== selected.length ||
+      selected.some((spec) => !tagged.includes(spec))
+    )
+      throw new Error('Expected unique tagged files in pr-critical.json.');
+  }
+  return [
+    ...new Set([...selected, ...changedBrowserSpecs(env.CI_BASE_SHA, specs)])
+  ].sort();
 }
 
 /** Changed regression files run every case, including cases without a smoke tag. */

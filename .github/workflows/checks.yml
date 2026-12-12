@@ -9,16 +9,15 @@ permissions:
   contents: read
 jobs:
   plan:
-    # Kernel declaration and the browser-suite choice for queue and manual
-    # runs. It runs beside the checks, not ahead of them: a job that waited on
-    # it paid for a second hosted-runner wait before starting. `validate` and
-    # `e2e` still require it, and each job selects its own suites below.
+    # Start lint, typecheck, unit and validation concurrently. Browser jobs
+    # share this selection so every shard agrees on the suite and base.
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
       base: ${{ steps.select.outputs.base }}
       unit: ${{ steps.select.outputs.unit }}
       e2e: ${{ steps.select.outputs.e2e }}
+      critical: ${{ github.event_name == 'pull_request' && steps.select.outputs.unit == 'smoke' && steps.select.outputs.e2e == 'smoke' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -239,20 +238,9 @@ jobs:
     needs: plan
     if: ${{ !cancelled() && needs.plan.result == 'success' && github.event_name != 'pull_request' && (github.event_name != 'merge_group' || needs.plan.outputs.e2e == 'full') }}
     runs-on: ubuntu-24.04
-    # Hosted shards ran 14-21 minutes on 19 Oct, against the ~7 the weights
-    # below were balanced for; rebalance with `scripts/e2e-shards.mjs --update`.
     timeout-minutes: 45
-    strategy: &e2e-strategy
+    strategy:
       fail-fast: false
-      # The smoke suite is ~117 test-minutes of browser work (December 2026)
-      # at Playwright's two workers per hosted runner, so it runs as parallel
-      # shards. Each shard takes the spec files `scripts/e2e-shards.mjs`
-      # assigns it by recorded duration rather than Playwright's `--shard`,
-      # which slices the alphabetical test list into equal counts: that put
-      # the slow c* and g* specs on one shard, which then ran 19.7 minutes
-      # while the others ran 6 to 8. Seven file-balanced shards come out near
-      # 8 minutes of tests each; the count is mirrored in
-      # `test/e2e-shards.test.ts`.
       matrix:
         shard: [1, 2, 3, 4, 5, 6, 7]
     steps: &e2e-steps
@@ -267,11 +255,6 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      # The same selection `plan` reports, computed on this runner so the job
-      # does not wait for another one.
-      - name: Select affected suites
-        id: select
-        run: node scripts/ci-selection.mjs
       # The Chromium download is ~30 s per shard on every run; the browser
       # directory is versioned (chromium-<build>), so restoring a stale cache
       # after a Playwright bump is safe — the install step then downloads only
@@ -290,8 +273,9 @@ jobs:
       # The Playwright webServer builds and serves the app inside the job. The
       # JSON report is what `scripts/e2e-shards.mjs --update` rebalances from.
       - env:
-          OPENZCAD_E2E_SUITE: ${{ steps.select.outputs.e2e }}
-          CI_BASE_SHA: ${{ steps.select.outputs.base }}
+          OPENZCAD_E2E_SUITE: ${{ needs.plan.outputs.e2e }}
+          CI_BASE_SHA: ${{ needs.plan.outputs.base }}
+          OPENZCAD_PR_CRITICAL: ${{ needs.plan.outputs.critical }}
           PLAYWRIGHT_JSON_OUTPUT_FILE: ${{ runner.temp }}/e2e-report-${{ matrix.shard }}.json
         run: |
           spec_selection="$(node scripts/e2e-shards.mjs "${{ matrix.shard }}/${{ strategy.job-total }}")"
@@ -314,12 +298,16 @@ jobs:
           if-no-files-found: warn
           retention-days: ${{ job.status == 'success' && 7 || 14 }}
 
-  # PR shards run beside lint, typecheck, units and build.
+  # Broad changes and full qualifications retain the seven-runner matrix.
   e2e-tests-pr:
-    if: github.event_name == 'pull_request'
+    needs: plan
+    if: github.event_name == 'pull_request' && needs.plan.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-    strategy: *e2e-strategy
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.critical == 'true' && '[1,2,3]' || '[1,2,3,4,5,6,7]') }}
     steps: *e2e-steps
 
   # A single stable check context for branch protection, so the required-check
