@@ -41178,7 +41178,7 @@ export function App() {
       // global command bound to a bare key waits for the field to let go;
       // a function key types nothing and still runs.
       const global =
-        chord && (!typing || chordLeavesTypingAlone(chord))
+        chord && (!typing || chordLeavesTypingAlone(chord, event))
           ? keymap.commandFor(chord, ['global'])?.id
           : undefined;
       // Over the full compact sheet only a global command goes on, through
