@@ -6,6 +6,8 @@
  * into the sentence the user would expect, leaving the label itself alone.
  */
 
+import type { WorkspaceMode } from './panelState';
+
 export const PAST_TENSE: Readonly<Record<string, string>> = {
   add: 'Added',
   chamfer: 'Chamfered',
@@ -118,4 +120,42 @@ export function discardedRefusalMessage(
   title: string
 ): string {
   return `Discarded the failed ${title} · nothing was ${step === 'undo' ? 'undone' : 'redone'}.`;
+}
+
+/** The CommandManager getters `historyStepElsewhere` reads. */
+export type HistoryStepSource = Record<
+  | 'canUndo'
+  | 'canRedo'
+  | `${'undo' | 'redo'}Is${'Drawing' | 'Assembly' | 'Parameter' | 'DisplayUnits'}Only`,
+  boolean
+> &
+  Record<'undoLabel' | 'redoLabel', string | null>;
+
+/**
+ * #2114: Draw and Assemble step only their own history entries, and Tweak
+ * only parameter edits, so an entry made elsewhere hides every step behind
+ * it. Names that entry and the workspace that steps it, or null when this
+ * workspace can step it (or there is nothing to step).
+ */
+export function historyStepElsewhere(
+  step: 'undo' | 'redo',
+  mode: WorkspaceMode,
+  source: HistoryStepSource
+): string | null {
+  if (
+    !source[step === 'undo' ? 'canUndo' : 'canRedo'] ||
+    source[`${step}IsDisplayUnitsOnly`]
+  )
+    return null;
+  const [owner, noun, place] = source[`${step}IsDrawingOnly`]
+    ? ['drawing', 'drawing', 'Draw']
+    : source[`${step}IsAssemblyOnly`]
+      ? ['assemble', 'assembly', 'Assemble']
+      : source[`${step}IsParameterOnly`]
+        ? ['tweak', 'model', 'Tweak']
+        : ['build', 'model', 'Build'];
+  // Build steps every entry; View steps none and says so itself.
+  if (mode === owner || mode === 'build' || mode === 'view') return null;
+  const label = source[`${step}Label`]?.trim().replace(/[.!?]+$/, '');
+  return `${step === 'undo' ? 'Undo' : 'Redo'} the ${noun}'s ${label || 'last change'} in ${place} first`;
 }

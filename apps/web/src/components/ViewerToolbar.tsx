@@ -101,6 +101,12 @@ interface ViewerToolbarProps {
    * its limits: the button's help says so instead of leaving a bare "Undo".
    */
   undoFloorTrimmed?: boolean;
+  /**
+   * #2114: the next Undo or Redo is another workspace's entry, which this
+   * one cannot step; the spent button names it and where it steps.
+   */
+  undoElsewhere?: string | null;
+  redoElsewhere?: string | null;
   canRedo: boolean;
   /** Slider bounds for the active section plane's axis; null with no bodies. */
   sectionRange: { min: number; max: number } | null;
@@ -262,6 +268,8 @@ export function ViewerToolbar({
   projection,
   canUndo,
   undoFloorTrimmed = false,
+  undoElsewhere = null,
+  redoElsewhere = null,
   canRedo,
   sectionRange,
   onUndo,
@@ -620,9 +628,11 @@ export function ViewerToolbar({
           shortcut={keymap.label('edit-undo')}
           {...(!canUndo
             ? {
-                description: undoFloorTrimmed
-                  ? UNDO_FLOOR_TRIMMED_REASON
-                  : 'Nothing to undo'
+                description:
+                  undoElsewhere ??
+                  (undoFloorTrimmed
+                    ? UNDO_FLOOR_TRIMMED_REASON
+                    : 'Nothing to undo')
               }
             : {})}
         >
@@ -641,7 +651,9 @@ export function ViewerToolbar({
         <Tooltip
           label="Redo"
           shortcut={keymap.label('edit-redo')}
-          {...(!canRedo ? { description: 'Nothing to redo' } : {})}
+          {...(!canRedo
+            ? { description: redoElsewhere ?? 'Nothing to redo' }
+            : {})}
         >
           <button
             type="button"

@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest';
 import {
   commandOutcomeMessage,
   discardedRefusalMessage,
+  historyStepElsewhere,
   historyStepMessage,
-  PAST_TENSE
+  PAST_TENSE,
+  type HistoryStepSource
 } from './commandOutcome';
 
 // Every imperative verb the status line knows, with the past tense it must
@@ -206,5 +208,87 @@ describe('history step messages', () => {
     expect(discardedRefusalMessage('redo', 'Fillet')).toBe(
       'Discarded the failed Fillet · nothing was redone.'
     );
+  });
+});
+
+describe('a history step another workspace owns (#2114)', () => {
+  /** A history whose next undo and redo carry the given kinds. */
+  const history = (
+    undo: Partial<
+      Record<'Drawing' | 'Assembly' | 'Parameter' | 'Units', boolean>
+    > | null,
+    redo: typeof undo = null,
+    labels: { undo?: string | null; redo?: string | null } = {}
+  ): HistoryStepSource => ({
+    canUndo: undo !== null,
+    canRedo: redo !== null,
+    undoLabel: labels.undo ?? null,
+    redoLabel: labels.redo ?? null,
+    undoIsDrawingOnly: undo?.Drawing ?? false,
+    undoIsAssemblyOnly: undo?.Assembly ?? false,
+    undoIsParameterOnly: undo?.Parameter ?? false,
+    undoIsDisplayUnitsOnly: undo?.Units ?? false,
+    redoIsDrawingOnly: redo?.Drawing ?? false,
+    redoIsAssemblyOnly: redo?.Assembly ?? false,
+    redoIsParameterOnly: redo?.Parameter ?? false,
+    redoIsDisplayUnitsOnly: redo?.Units ?? false
+  });
+
+  it('names a drawing step ahead of an assembly reset, and where it undoes', () => {
+    // Assemble → Reset, Draw → Update, back in Assemble: the reset is hidden
+    // behind the drawing's step, which read as "Nothing to undo".
+    const ahead = history({ Drawing: true }, null, { undo: 'Update drawing' });
+    expect(historyStepElsewhere('undo', 'assemble', ahead)).toBe(
+      "Undo the drawing's Update drawing in Draw first"
+    );
+    // Draw undoes it itself, and Build undoes everything.
+    expect(historyStepElsewhere('undo', 'drawing', ahead)).toBeNull();
+    expect(historyStepElsewhere('undo', 'build', ahead)).toBeNull();
+    // View says why it steps nothing on its own.
+    expect(historyStepElsewhere('undo', 'view', ahead)).toBeNull();
+  });
+
+  it('names an assembly, parameter or model step from Draw, Tweak or Assemble', () => {
+    expect(
+      historyStepElsewhere(
+        'undo',
+        'drawing',
+        history({ Assembly: true }, null, { undo: 'Reset exploded view.' })
+      )
+    ).toBe("Undo the assembly's Reset exploded view in Assemble first");
+    expect(
+      historyStepElsewhere(
+        'undo',
+        'assemble',
+        history({ Parameter: true }, null, { undo: 'Set width' })
+      )
+    ).toBe("Undo the model's Set width in Tweak first");
+    // Tweak steps its own parameter edits.
+    expect(
+      historyStepElsewhere('undo', 'tweak', history({ Parameter: true }))
+    ).toBeNull();
+    expect(historyStepElsewhere('undo', 'tweak', history({}))).toBe(
+      "Undo the model's last change in Build first"
+    );
+  });
+
+  it('reads the entry Redo applies, not the one Undo would', () => {
+    const source = history(
+      { Assembly: true },
+      { Drawing: true },
+      { undo: 'Reset exploded view', redo: 'Update drawing' }
+    );
+    expect(historyStepElsewhere('redo', 'assemble', source)).toBe(
+      "Redo the drawing's Update drawing in Draw first"
+    );
+    expect(historyStepElsewhere('undo', 'assemble', source)).toBeNull();
+  });
+
+  it('stays quiet with nothing to step, or a display-units switch any workspace steps', () => {
+    expect(historyStepElsewhere('undo', 'assemble', history(null))).toBeNull();
+    expect(historyStepElsewhere('redo', 'drawing', history({}))).toBeNull();
+    expect(
+      historyStepElsewhere('undo', 'drawing', history({ Units: true }))
+    ).toBeNull();
   });
 });

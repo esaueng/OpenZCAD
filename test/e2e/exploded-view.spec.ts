@@ -3,7 +3,8 @@ import {
   addAssemblyComponents,
   addAssemblyJoint,
   addPrimitiveFeature,
-  createProjectDocument
+  createProjectDocument,
+  setAssemblyExplode
 } from '@openzcad/document-core';
 import {
   toUserId,
@@ -285,5 +286,76 @@ test(
     await expect
       .poll(async () => sameBox(await bodiesOnScreen(page), reopenedBox))
       .toBe(true);
+  }
+);
+
+test(
+  'names a drawing step ahead of an assembly reset, then undoes the reset (#2114)',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    test.setTimeout(120_000);
+    await openDocument(
+      page,
+      setAssemblyExplode(blades('Reset blades'), {
+        offsets: { comp_b: { x: 30, y: 0, z: 0 } }
+      })
+    );
+    const modes = page.getByRole('group', { name: 'Workspace mode' });
+    const assemble = modes.getByRole('button', {
+      name: 'Assemble',
+      exact: true
+    });
+    const draw = modes.getByRole('button', { name: 'Draw', exact: true });
+    const status = page.getByRole('contentinfo');
+    await assemble.click();
+    const section = page
+      .getByRole('complementary', { name: 'Assembly' })
+      .getByRole('region', { name: 'Exploded view' });
+    const count = section.locator('.assembly-count');
+    await expect(count).toHaveText('1');
+    await section.getByRole('button', { name: 'Reset' }).click();
+    await expect(count).toHaveText('0');
+
+    // A drawing edit lands on top of the reset in the shared history.
+    await draw.click();
+    const drawings = page.getByRole('region', { name: 'Drawings' });
+    await drawings.getByRole('button', { name: 'New drawing sheet' }).click();
+    await expect(
+      drawings.getByRole('application', { name: 'Sheet Sheet 1' })
+    ).toBeVisible();
+
+    // Back in Assemble, Undo names that step and where it undoes rather than
+    // claiming there is nothing to undo; Ctrl+Z says so and moves nothing.
+    await assemble.click();
+    const undoGuidance = "Undo the drawing's Add drawing Sheet 1 in Draw first";
+    await page.keyboard.press('ControlOrMeta+k');
+    const search = page.getByRole('combobox', {
+      name: 'Search commands',
+      exact: true
+    });
+    await search.fill('undo');
+    const undoRow = page.getByRole('option', { name: /^Undo/ }).first();
+    await expect(undoRow).toContainText(undoGuidance);
+    await expect(undoRow).not.toContainText('Nothing to undo');
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('ControlOrMeta+z');
+    await expect(status).toContainText(undoGuidance);
+    await expect(count).toHaveText('0');
+
+    // Undone in Draw, the reset is Assemble's next step: the offset returns.
+    await draw.click();
+    await page.keyboard.press('ControlOrMeta+z');
+    await expect(status).toContainText('Undid Add drawing Sheet 1.');
+    await assemble.click();
+    await page.keyboard.press('ControlOrMeta+z');
+    await expect(count).toHaveText('1');
+
+    // Redo puts the reset back, then names the drawing step it reaches next.
+    await page.keyboard.press('ControlOrMeta+Shift+z');
+    await expect(count).toHaveText('0');
+    await page.keyboard.press('ControlOrMeta+Shift+z');
+    await expect(status).toContainText(
+      "Redo the drawing's Add drawing Sheet 1 in Draw first"
+    );
   }
 );

@@ -448,7 +448,12 @@ describe('Undo at the oldest kept step', () => {
   // The history drops its oldest steps past its limits. That used to be a
   // toast that never left the screen; now the spent Undo button says it, and
   // only when someone reaches for it.
-  function undoHelp(canUndo: boolean, undoFloorTrimmed: boolean) {
+  function undoHelp(
+    canUndo: boolean,
+    undoFloorTrimmed: boolean,
+    elsewhere: { undo?: string; redo?: string } = {},
+    button: 'Undo' | 'Redo' = 'Undo'
+  ) {
     vi.useFakeTimers();
     const noop = () => undefined;
     try {
@@ -458,6 +463,8 @@ describe('Undo at the oldest kept step', () => {
           projection="perspective"
           canUndo={canUndo}
           undoFloorTrimmed={undoFloorTrimmed}
+          undoElsewhere={elsewhere.undo ?? null}
+          redoElsewhere={elsewhere.redo ?? null}
           canRedo={false}
           sectionRange={null}
           onUndo={noop}
@@ -477,7 +484,7 @@ describe('Undo at the oldest kept step', () => {
           units="mm"
         />
       );
-      fireEvent.pointerEnter(screen.getByRole('button', { name: 'Undo' }));
+      fireEvent.pointerEnter(screen.getByRole('button', { name: button }));
       act(() => {
         vi.advanceTimersByTime(TOOLTIP_OPEN_DELAY_MS);
       });
@@ -496,6 +503,17 @@ describe('Undo at the oldest kept step', () => {
   it('keeps the plain label while undo is live or nothing was ever dropped', () => {
     expect(undoHelp(true, true)).not.toContain(UNDO_FLOOR_TRIMMED_REASON);
     expect(undoHelp(false, false)).not.toContain(UNDO_FLOOR_TRIMMED_REASON);
+  });
+
+  it("names another workspace's step that is ahead in the history (#2114)", () => {
+    const undo = "Undo the drawing's Update drawing in Draw first";
+    const redo = "Redo the drawing's Update drawing in Draw first";
+    expect(undoHelp(false, false, { undo })).toContain(undo);
+    expect(undoHelp(false, false, { undo })).not.toContain('Nothing to undo');
+    expect(undoHelp(false, false, { redo }, 'Redo')).toContain(redo);
+    expect(undoHelp(false, false, {}, 'Redo')).toContain('Nothing to redo');
+    // A live Undo keeps its plain label.
+    expect(undoHelp(true, false, { undo })).not.toContain(undo);
   });
 });
 

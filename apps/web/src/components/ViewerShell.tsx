@@ -271,6 +271,9 @@ interface ViewerShellProps {
   canUndo: boolean;
   /** Undo is spent because older steps were dropped, not because none exist. */
   undoFloorTrimmed?: boolean;
+  /** #2114: the next step is another workspace's (see `ViewerToolbar`). */
+  undoElsewhere?: string | null;
+  redoElsewhere?: string | null;
   canRedo: boolean;
   onUndo(): void;
   onRedo(): void;
@@ -619,6 +622,8 @@ export function ViewerShell({
   measureHighlights,
   canUndo,
   undoFloorTrimmed = false,
+  undoElsewhere = null,
+  redoElsewhere = null,
   canRedo,
   onUndo,
   onRedo,
@@ -1042,6 +1047,8 @@ export function ViewerShell({
       projection={projection}
       canUndo={canUndo}
       undoFloorTrimmed={undoFloorTrimmed}
+      undoElsewhere={undoElsewhere}
+      redoElsewhere={redoElsewhere}
       canRedo={canRedo}
       onUndo={onUndo}
       onRedo={onRedo}
