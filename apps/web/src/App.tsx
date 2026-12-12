@@ -44978,6 +44978,7 @@ export function App() {
                 ? { interferenceRows: assemblyInterferenceRows }
                 : {}),
               unavailableParts: componentRows.unavailable,
+              rowFailedParts: componentRows.rowFailed,
               checkingParts: componentRows.checking,
               featureWarnings: attributedFeatureWarnings(),
               bomRowParts: componentRows.bom,
@@ -47041,6 +47042,7 @@ export function App() {
                   ? { interferenceRows: assemblyInterferenceRows }
                   : {})}
                 unavailableParts={componentRows.unavailable}
+                rowFailedParts={componentRows.rowFailed}
                 checkingParts={componentRows.checking}
                 featureWarnings={attributedFeatureWarnings()}
                 bomRowParts={componentRows.bom}

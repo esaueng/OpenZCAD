@@ -25,7 +25,16 @@ import { failedFeatureIds, failureLineage } from '../featureRepair';
  */
 export type AssemblyStaleSource =
   | { kind: 'deleted' }
-  | { kind: 'failed'; featureId: FeatureId; featureName: string }
+  | {
+      kind: 'failed';
+      featureId: FeatureId;
+      featureName: string;
+      /**
+       * #3196: the configuration row it failed in, for a part pinned to a
+       * row other than the active one (that row's own failure record).
+       */
+      rowName?: string;
+    }
   | { kind: 'unresolved' };
 
 /**
@@ -83,7 +92,9 @@ export function staleSourceFlag(stale: AssemblyStaleSource): {
     case 'failed':
       return {
         label: 'Needs repair',
-        title: `${stale.featureName} failed to rebuild. Repair it in Build to bring this part back.`
+        title: stale.rowName
+          ? `${stale.featureName} failed to rebuild in configuration “${stale.rowName}”. Repair it there in Build to bring this part back.`
+          : `${stale.featureName} failed to rebuild. Repair it in Build to bring this part back.`
       };
     case 'unresolved':
       return {

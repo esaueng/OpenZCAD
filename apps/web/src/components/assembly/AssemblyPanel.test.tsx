@@ -39,7 +39,11 @@ function renderPanel(
     touch?: boolean;
   } & Pick<
     AssemblyPanelProps,
-    'featureWarnings' | 'checkingParts' | 'unavailableParts'
+    | 'featureWarnings'
+    | 'checkingParts'
+    | 'checkingStalled'
+    | 'unavailableParts'
+    | 'rowFailedParts'
   > = {}
 ) {
   const recorder = recordingExecute(manager.manager);
@@ -187,6 +191,119 @@ describe('AssemblyPanel (one left sidebar)', () => {
     });
     expect(within(bladeARow()).getByText('Checking')).toBeVisible();
     expect(within(bladeARow()).queryByText('Needs repair')).toBeNull();
+  });
+
+  // #3196: Blade A is pinned to row "B", which built without it.
+  const rowBFailed = () => {
+    const { fixture, failed } = bladeAFailed();
+    return {
+      fixture,
+      failed,
+      rowFailedParts: new Map([
+        [
+          'comp_a',
+          {
+            rowId: 'row_b',
+            rowName: 'B',
+            featureId: failed[0]!.featureId,
+            featureName: 'Blade A'
+          }
+        ]
+      ])
+    };
+  };
+  const ROW_REPAIR =
+    'Blade A failed to rebuild in configuration “B”. Repair it there in Build to bring this part back.';
+
+  it('names the feature that failed in a pinned part’s own row, not a stale source (#3196)', () => {
+    const { fixture, rowFailedParts } = rowBFailed();
+    // The active row's record says nothing failed there.
+    renderPanel(fixture, { featureWarnings: [], rowFailedParts });
+    const row = bladeARow();
+    const flag = within(row).getByText('Needs repair');
+    expect(flag).toHaveAttribute('title', ROW_REPAIR);
+    expect(within(row).queryByText('Stale source')).toBeNull();
+    expect(
+      within(row).getByRole('button', { name: 'Activate Blade A' })
+    ).toBeDisabled();
+    fireEvent.click(within(row).getByText('Blade A', { exact: true }));
+    expect(within(row).getByText(ROW_REPAIR)).toBeVisible();
+    expect(within(row).queryByText(/stale source/)).toBeNull();
+  });
+
+  it('flags a pinned row’s failure even when the active row builds the part (#3196)', () => {
+    const fixture = scissorsManager({ joint: true });
+    const { rowFailedParts } = rowBFailed();
+    renderPanel(fixture, { rowFailedParts });
+    const row = bladeARow();
+    expect(within(row).getByText('Needs repair')).toHaveAttribute(
+      'title',
+      ROW_REPAIR
+    );
+    expect(
+      within(row).getByRole('button', { name: 'Activate Blade A' })
+    ).toBeDisabled();
+    fireEvent.click(within(row).getByText('Blade A', { exact: true }));
+    expect(within(row).getByText(ROW_REPAIR)).toBeVisible();
+    expect(within(row).queryByText(/^Source body:/)).toBeNull();
+  });
+
+  it('details say the pinned row is checking, as its badge does (#3196)', () => {
+    const { fixture, failed } = bladeAFailed();
+    renderPanel(fixture, {
+      featureWarnings: failed,
+      checkingParts: new Set(['comp_a'])
+    });
+    const row = bladeARow();
+    expect(within(row).getByText('Checking')).toBeVisible();
+    fireEvent.click(within(row).getByText('Blade A', { exact: true }));
+    expect(
+      within(row).getByText(
+        'Its configuration is still being built; the part shows once it is'
+      )
+    ).toBeVisible();
+    expect(within(row).queryByText(/stale source/)).toBeNull();
+  });
+
+  it('details say why a pinned row can’t be loaded, as its badge does (#3196)', () => {
+    const { fixture } = bladeAFailed();
+    const stalled = 'Configurations did not load. Trying again.';
+    renderPanel(fixture, {
+      checkingParts: new Set(['comp_a']),
+      checkingStalled: stalled
+    });
+    const row = bladeARow();
+    expect(within(row).getByText('Not loaded')).toHaveAttribute(
+      'title',
+      stalled
+    );
+    fireEvent.click(within(row).getByText('Blade A', { exact: true }));
+    expect(within(row).getByText(stalled)).toBeVisible();
+    expect(within(row).queryByText(/stale source/)).toBeNull();
+  });
+
+  it('details give a pinned row’s build failure, as its badge does (#3196)', () => {
+    const { fixture, failed } = bladeAFailed();
+    renderPanel(fixture, {
+      featureWarnings: failed,
+      unavailableParts: new Map([
+        [
+          'comp_a',
+          {
+            rowId: 'row_b',
+            rowName: 'B',
+            failure: { stage: 'build' as const, reason: 'Kernel refused.' }
+          }
+        ]
+      ])
+    });
+    const row = bladeARow();
+    expect(within(row).getByText('Not built')).toBeVisible();
+    fireEvent.click(within(row).getByText('Blade A', { exact: true }));
+    expect(
+      within(row).getByText(/Not shown: configuration “B” can't be built\./)
+    ).toBeVisible();
+    expect(within(row).queryByText(/stale source/)).toBeNull();
   });
 
   it('lists the bill of materials and downloads it as CSV (AS03)', () => {
