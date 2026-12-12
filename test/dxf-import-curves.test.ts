@@ -490,6 +490,294 @@ describe('DXF SPLINE import (D04)', () => {
     }
   );
 
+  /** Boehm insertion of `u` once, generic over any knot vector. */
+  function insertKnot(
+    degree: number,
+    knots: number[],
+    controls: P[],
+    u: number
+  ): { knots: number[]; controls: P[] } {
+    let span = degree;
+    while (knots[span + 1]! <= u) span += 1;
+    const next: P[] = [];
+    for (let i = 0; i <= controls.length; i += 1) {
+      if (i <= span - degree) next.push(controls[i]!);
+      else if (i > span) next.push(controls[i - 1]!);
+      else {
+        const a = (u - knots[i]!) / (knots[i + degree]! - knots[i]!);
+        next.push([
+          a * controls[i]![0] + (1 - a) * controls[i - 1]![0],
+          a * controls[i]![1] + (1 - a) * controls[i - 1]![1]
+        ]);
+      }
+    }
+    return {
+      knots: [...knots.slice(0, span + 1), u, ...knots.slice(span + 1)],
+      controls: next
+    };
+  }
+
+  /**
+   * A closed uniform B-spline over `ring` written both ways a DXF carries
+   * it: wrapped (the first `degree` controls appended, uniform knots) and
+   * seam-clamped (the same curve with its period's ends inserted to full
+   * multiplicity, so `ring.length + degree` controls whose ends coincide).
+   */
+  function closedEncodings(degree: number, ring: P[]) {
+    const m = ring.length;
+    const wrapped = [...ring, ...ring.slice(0, degree)];
+    const wrappedKnots = Array.from(
+      { length: wrapped.length + degree + 1 },
+      (_, i) => i - degree
+    );
+    // Inserting at the period's end needs it inside the domain: one more
+    // period's worth of controls past the wrapped form's.
+    const longer = Array.from(
+      { length: m + 2 * degree },
+      (_, i): P => ring[i % m]!
+    );
+    let form = {
+      knots: Array.from(
+        { length: longer.length + degree + 1 },
+        (_, i) => i - degree
+      ),
+      controls: longer
+    };
+    for (let r = 1; r < degree; r += 1) {
+      form = insertKnot(degree, form.knots, form.controls, 0);
+      form = insertKnot(degree, form.knots, form.controls, m);
+    }
+    const first = form.knots.indexOf(0);
+    const clamped = form.controls.slice(first - 1, first - 1 + m + degree);
+    const clampedKnots = [
+      ...Array<number>(degree + 1).fill(0),
+      ...Array.from({ length: m - 1 }, (_, i) => i + 1),
+      ...Array<number>(degree + 1).fill(m)
+    ];
+    // The two encodings are one curve: check the generator itself.
+    for (let step = 0; step <= 4 * m; step += 1) {
+      const u = Math.min((m * step) / (4 * m), m - 1e-12);
+      const a = deBoor(degree, wrappedKnots, wrapped, u);
+      const b = deBoor(degree, clampedKnots, clamped, u);
+      expect(Math.hypot(a[0] - b[0], a[1] - b[1])).toBeLessThan(1e-12);
+    }
+    return { wrapped, wrappedKnots, clamped, clampedKnots };
+  }
+
+  const ringOf = (count: number): P[] =>
+    Array.from({ length: count }, (_, i): P => {
+      const t = (2 * Math.PI * i) / count;
+      return [40 * Math.cos(t), 25 * Math.sin(t) + 3 * Math.cos(3 * t)];
+    });
+
+  it.each([
+    ['cubic, 62 controls (#2245)', 3, 62],
+    ['cubic at the 64-control limit', 3, 64],
+    ['quadratic, 62 controls', 2, 62],
+    ['small cubic', 3, 5]
+  ])(
+    'reads a seam-clamped closed spline (%s) as the closed spline its wrapped form gives',
+    (_, degree, count) => {
+      const ring = ringOf(count);
+      const { wrapped, wrappedKnots, clamped, clampedKnots } = closedEncodings(
+        degree,
+        ring
+      );
+      expect(clamped).toHaveLength(count + degree);
+      expect(clamped[0]).toEqual(clamped.at(-1));
+      const fromWrapped = importDxfSketch(
+        dxf(
+          splineEntity({
+            degree,
+            knots: wrappedKnots,
+            controls: wrapped,
+            flags: 11
+          })
+        ),
+        'mm'
+      );
+      // Scaled knots: an affine change of parameter is the same curve.
+      const fromClamped = importDxfSketch(
+        dxf(
+          splineEntity({
+            degree,
+            knots: clampedKnots.map((knot) => knot / count),
+            controls: clamped,
+            flags: 9
+          })
+        ),
+        'mm'
+      );
+      expect(fromWrapped.refused).toEqual({});
+      expect(fromClamped.refused).toEqual({});
+      const expected = only(fromWrapped.objects, 'spline');
+      const spline = only(fromClamped.objects, 'spline');
+      expect(spline).toMatchObject({
+        method: 'control',
+        degree,
+        closed: true
+      });
+      expect(spline.points).toHaveLength(count);
+      spline.points.forEach((point, index) => {
+        const want = expected.points[index]!;
+        expect(Number(point.x)).toBeCloseTo(Number(want.x), 12);
+        expect(Number(point.y)).toBeCloseTo(Number(want.y), 12);
+      });
+      // And the imported curve is the clamped file's, point for point.
+      const geometry = resolveSplineGeometry(spline, resolve);
+      const [low, high] = splineDomain(geometry);
+      for (let step = 0; step <= 4 * count; step += 1) {
+        const u = (count * step) / (4 * count);
+        const file = deBoor(
+          degree,
+          clampedKnots,
+          clamped,
+          Math.min(u, count - 1e-12)
+        );
+        const sketch = splinePoint(geometry, low + ((high - low) * u) / count);
+        expect(sketch.x).toBeCloseTo(file[0], 10);
+        expect(sketch.y).toBeCloseTo(file[1], 10);
+      }
+      expect(regionsOf(fromClamped.objects)).toHaveLength(1);
+    }
+  );
+
+  it('still refuses a seam-clamped closed spline of 65 distinct controls', () => {
+    const { clamped, clampedKnots } = closedEncodings(3, ringOf(65));
+    const result = importDxfSketch(
+      dxf(
+        splineEntity({
+          degree: 3,
+          knots: clampedKnots,
+          controls: clamped,
+          flags: 9
+        })
+      ),
+      'mm'
+    );
+    expect(result.refused).toEqual({
+      'SPLINE (more than 64 control points)': 1
+    });
+    expect(result.objects).toEqual([]);
+  });
+
+  it('keeps splitting a clamped loop whose seam is a corner, not a periodic join', () => {
+    // Smooth everywhere but the seam: one control moved off the periodic
+    // curve's clamped form by far more than the 1e-9 conversion tolerance.
+    const { clamped, clampedKnots } = closedEncodings(3, ringOf(8));
+    const cornered = clamped.map((point, index): P =>
+      index === 1 ? [point[0] + 1e-3, point[1]] : point
+    );
+    const { objects, refused } = importDxfSketch(
+      dxf(
+        splineEntity({
+          degree: 3,
+          knots: clampedKnots,
+          controls: cornered,
+          flags: 9
+        })
+      ),
+      'mm'
+    );
+    expect(refused).toEqual({});
+    expect(objects).toHaveLength(2);
+    expect(
+      objects.every(
+        (object) => object.objectKind === 'spline' && !object.closed
+      )
+    ).toBe(true);
+  });
+
+  describe('converts a clamped loop only when it is exactly periodic', () => {
+    const knots = [0, 0, 0, 1, 2, 3, 3, 3];
+    const shape = (objects: SketchObjectData[]) =>
+      objects.map((object) =>
+        object.objectKind === 'spline'
+          ? { closed: object.closed ?? false, points: object.points.length }
+          : object.objectKind
+      );
+
+    it('leaves an open curve with a gap at its ends open', () => {
+      // 2.5e-5 mm apart: within 1e-9 of the extent, still not a loop.
+      const { objects, refused } = importDxfSketch(
+        dxf(
+          splineEntity({
+            degree: 2,
+            knots,
+            controls: [
+              [10000, 0],
+              [20000, 0],
+              [10000, 20000],
+              [0, 0],
+              [10000.000025, 0]
+            ]
+          })
+        ),
+        'mm'
+      );
+      expect(refused).toEqual({});
+      expect(shape(objects)).toEqual([{ closed: false, points: 5 }]);
+    });
+
+    it('measures the seam match as a distance, not per coordinate', () => {
+      // Each coordinate 2.5e-9 off the periodic seam (1, 0): within the
+      // 2.83e-9 tolerance alone, 3.54e-9 away together.
+      const end: P = [1.0000000025, 0.0000000025];
+      const { objects } = importDxfSketch(
+        dxf(
+          splineEntity({
+            degree: 2,
+            knots,
+            controls: [end, [2, 0], [1, 2], [0, 0], end],
+            flags: 9
+          })
+        ),
+        'mm'
+      );
+      expect(shape(objects)).toEqual([
+        { closed: false, points: 3 },
+        { closed: false, points: 4 }
+      ]);
+    });
+
+    it('does not let an overflowing extent drop out-of-range ends', () => {
+      const end: P = [1.3e308, -1.3e308];
+      expect(() =>
+        importDxfSketch(
+          dxf(
+            splineEntity({
+              degree: 2,
+              knots,
+              controls: [end, [2, 0], [1, 2], [0, 0], end],
+              flags: 9
+            })
+          ),
+          'mm'
+        )
+      ).toThrow(DxfImportError);
+    });
+
+    it('still refuses a 65-entry clamped spline with every control at one point', () => {
+      const { objects, refused } = importDxfSketch(
+        dxf(
+          splineEntity({
+            degree: 3,
+            knots: [
+              ...Array<number>(4).fill(0),
+              ...Array.from({ length: 61 }, (_, i) => i + 1),
+              ...Array<number>(4).fill(62)
+            ],
+            controls: Array.from({ length: 65 }, (): P => [0, 0]),
+            flags: 9
+          })
+        ),
+        'mm'
+      );
+      expect(refused).toEqual({ 'SPLINE (more than 64 control points)': 1 });
+      expect(objects).toEqual([]);
+    });
+  });
+
   it('reads a degree-1 spline as the lines through its control points', () => {
     const { objects } = importDxfSketch(
       dxf(
