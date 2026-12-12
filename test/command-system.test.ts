@@ -20,6 +20,7 @@ import {
   type ExactKernelAdapter
 } from '@openzcad/kernel-adapter/exact';
 import {
+  PROJECT_DOCUMENT_SCHEMA_VERSION,
   toBodyId,
   toFeatureId,
   toSketchId,
@@ -515,8 +516,14 @@ describe('command-system', () => {
   });
 
   it('takes a Shell set that names some openings, never a reference beside none (#3245)', () => {
+    // A project saved before v174, opened as the workspace opens it: stamped
+    // with the current schema, so a v173 client refuses what this edit saves.
+    const legacy = createProjectDocument(
+      'Partial openings',
+      toUserId('user_test')
+    );
     const manager = new CommandManager(
-      createProjectDocument('Partial openings', toUserId('user_test'))
+      normalizeDocument({ ...legacy, schemaVersion: 173 } as never)
     );
     manager.execute(
       commandFactories.addPrimitive({
@@ -542,7 +549,10 @@ describe('command-system', () => {
       openingFaceReferences: [faceReference]
     });
     // v174 holds such a set: a v173 editor would drop the named face.
-    expect(manager.document.schemaVersion).toBeGreaterThanOrEqual(174);
+    expect(manager.document.schemaVersion).toBe(
+      PROJECT_DOCUMENT_SCHEMA_VERSION
+    );
+    expect(PROJECT_DOCUMENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(174);
     const commandCount = manager.document.commandLog.length;
     // A reference whose hash the set does not hold, or two at one hash.
     for (const openingFaceReferences of [
