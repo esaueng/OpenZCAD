@@ -5117,14 +5117,19 @@ export function layoutAnnotation(
   k: number,
   anchor: XY,
   /** v98: the laid-out box of the dimension or frame this is attached to. */
-  host?: AnnotationBox
+  host?: AnnotationBox,
+  /**
+   * #2237: the box of the frame laid out last on the same dimension, which
+   * a frame attached to it stacks beneath.
+   */
+  above?: AnnotationBox
 ): AnnotationLayout {
   if (resolved.kind === 'note') return noteLayout(resolved, toPage, anchor);
   if (
     resolved.kind === 'datum-feature' ||
     resolved.kind === 'feature-control-frame'
   )
-    return toleranceLayout(resolved, toPage, anchor, host);
+    return toleranceLayout(resolved, toPage, anchor, host, above);
   if (resolved.kind === 'bom-table' || resolved.kind === 'general-tolerance')
     return bomTableLayout(resolved, anchor);
   if (resolved.kind === 'hole-table') {
@@ -6841,7 +6846,9 @@ const FRAME_BELOW_HOST_MM = 1;
  * from its nearer side to the nearest drawn point of its edge; a frame
  * attached to a dimension sits just below the dimension's text, left
  * aligned, and moves with it (Y14.5 fig. 3-25: a feature of size's frame
- * under its size). A datum symbol is centred on its placement, its
+ * under its size); a further frame on the same dimension (#2237) stacks
+ * directly under the one `above` it, sharing its border, still aligned
+ * with the dimension's text. A datum symbol is centred on its placement, its
  * triangle on the nearest drawn point of its edge or of its host's box.
  */
 function toleranceLayout(
@@ -6851,7 +6858,8 @@ function toleranceLayout(
   >,
   toPage: ((u: number, v: number) => XY) | null,
   anchor: XY,
-  host: AnnotationBox | undefined
+  host: AnnotationBox | undefined,
+  above?: AnnotationBox
 ): AnnotationLayout {
   const pieces = toPage ? leaderPagePieces(resolved, toPage) : [];
   if (resolved.kind === 'datum-feature') {
@@ -6863,7 +6871,7 @@ function toleranceLayout(
   }
   const topLeft: XY =
     resolved.attached && host
-      ? [host.x, host.y - FRAME_BELOW_HOST_MM]
+      ? [host.x, above ? above.y : host.y - FRAME_BELOW_HOST_MM]
       : [anchor[0], anchor[1] + FRAME_HEIGHT_MM / 2];
   const frame = featureControlFrameLayout(resolved.cells, topLeft);
   if (!resolved.attached) {
@@ -7548,12 +7556,22 @@ export function previewAnnotationLayer(
   draft: DrawingAnnotation,
   views: readonly ComposedView[],
   bodies: AnnotationBodies,
-  units: UnitSystem
+  units: UnitSystem,
+  /**
+   * #2237: the drawing's datum letters (drawingDatumLetters), as the sheet
+   * resolves against them; absent, this sheet's alone.
+   */
+  datums: DatumLetters = drawingDatumLetters([sheet]),
+  /**
+   * The sheet's own resolutions: a placed dimension takes its own, read
+   * through the marks and hole callouts the preview does not lay out.
+   */
+  placed?: ReadonlyMap<DrawingAnnotationId, AnnotationResolution>
 ): ReturnType<typeof composeSheetAnnotations> {
   // v98: an attachment is laid out against its host, so the host (and a
   // frame's own host) is laid out with it.
   const byId = sheetMarkLookup(sheet);
-  const hosts: DrawingAnnotation[] = [];
+  const hosts = new Set<DrawingAnnotationId>();
   for (
     let hostId = drawingAnnotationHost(draft), depth = 0;
     hostId && depth < 2;
@@ -7561,28 +7579,76 @@ export function previewAnnotationLayer(
   ) {
     const host = byId(hostId);
     if (!host) break;
-    hosts.unshift(host);
+    hosts.add(hostId);
     hostId = drawingAnnotationHost(host);
   }
-  const withDraft = { ...sheet, annotations: [...hosts, draft] };
+  // #2237: a frame's row on its dimension depends on the frames before it
+  // in sheet order, so they are laid out with it: those before a frame
+  // draft (all of them) or before the frame a datum symbol hangs from.
+  const draftHost = drawingAnnotationHost(draft);
+  const hostFrame = draftHost ? byId(draftHost) : undefined;
+  const stack =
+    draft.kind === 'feature-control-frame'
+      ? draftHost
+      : hostFrame?.kind === 'feature-control-frame'
+        ? drawingAnnotationHost(hostFrame)
+        : undefined;
+  const all = sheet.annotations ?? [];
+  const until =
+    hostFrame?.kind === 'feature-control-frame'
+      ? all.indexOf(hostFrame)
+      : all.length;
+  const kept = all.filter(
+    (entry, index) =>
+      entry.annotationId !== draft.annotationId &&
+      (hosts.has(entry.annotationId) ||
+        (stack !== undefined &&
+          index < until &&
+          entry.kind === 'feature-control-frame' &&
+          drawingAnnotationHost(entry) === stack))
+  );
+  const withDraft = { ...sheet, annotations: [...kept, draft] };
+  // The placed frames resolve as they will once the draft is placed: a
+  // datum symbol's letter may mend a frame that names it, which then takes
+  // its row. A placed dimension takes the sheet's own resolution, read
+  // through marks and hole callouts the preview does not lay out. The
+  // draft itself is checked against the letters once placed.
+  const letters = new Map(datums);
+  if (draft.kind === 'datum-feature')
+    letters.set(draft.letter, (letters.get(draft.letter) ?? 0) + 1);
+  const viewsById = new Map(sheet.views.map((view) => [view.viewId, view]));
+  const marks = sheetMarkLookup(withDraft);
+  const format = sheetNumberFormat(sheet, units);
+  const resolutions = new Map(
+    withDraft.annotations.map((entry) => {
+      const own =
+        entry === draft || isDrawingToleranceAnnotation(entry)
+          ? undefined
+          : placed?.get(entry.annotationId);
+      return [
+        entry.annotationId,
+        own ??
+          resolveDrawingAnnotation(
+            entry,
+            entry.viewId ? viewsById.get(entry.viewId) : undefined,
+            bodies,
+            units,
+            undefined,
+            format,
+            marks,
+            undefined,
+            undefined,
+            entry === draft ? undefined : letters
+          )
+      ] as const;
+    })
+  );
   return composeSheetAnnotations(
     withDraft,
     views,
-    markHiddenLeaders(
+    markBrokenHosts(
       withDraft,
-      resolveSheetAnnotations(
-        withDraft,
-        bodies,
-        units,
-        undefined,
-        undefined,
-        undefined,
-        // A draft is checked against the letters once it is placed.
-        null
-      ),
-      views,
-      units,
-      bodies
+      markHiddenLeaders(withDraft, resolutions, views, units, bodies)
     ),
     units
   );
@@ -7617,6 +7683,9 @@ export function composeSheetAnnotations(
   const offPaper: DrawingAnnotationId[] = [];
   const paper = drawingPaperMm(sheet.paper);
   const drawn = new Map(views.map((entry) => [entry.view.viewId, entry]));
+  // #2237: the lowest frame laid out so far on each dimension; the next
+  // frame on it stacks beneath, in sheet order, so frames never overdraw.
+  const stacks = new Map<DrawingAnnotationId, AnnotationBox>();
   // v98: attachments after their hosts (a datum symbol may hang from a
   // frame on a dimension), each in sheet order; a sheet without them keeps
   // its order, so it lays out byte-identical.
@@ -7652,13 +7721,19 @@ export function composeSheetAnnotations(
       // A detail (v78) draws its circles at its own scale.
       k = viewPaperPerModelUnit(view, sheet, units);
     }
+    const stacked =
+      hostId && annotation.kind === 'feature-control-frame'
+        ? hostId
+        : undefined;
     const layout = layoutAnnotation(
       resolution.resolved,
       toPage,
       k,
       annotationAnchor(annotation, view),
-      host
+      host,
+      stacked && stacks.get(stacked)
     );
+    if (stacked) stacks.set(stacked, layout.box);
     strokes.push(...layout.strokes);
     texts.push(...layout.texts);
     if (layout.images) images.push(...layout.images);

@@ -688,6 +688,269 @@ describe('D07 geometric tolerancing (schema v98)', () => {
     expect(svgAgain).toBe(svg);
   });
 
+  it('stacks frames on one dimension under each other on the sheet and in every export (#2237)', async () => {
+    const m = await model();
+    const annotations = bracketAnnotations(m);
+    // A second frame on the diameter, placed at a different click point.
+    const flat = {
+      annotationId: id('flat'),
+      kind: 'feature-control-frame',
+      viewId: topId,
+      attachedTo: id('dia'),
+      characteristic: 'flatness',
+      amount: 0.2,
+      placementMm: { x: 40, y: -15 }
+    } as DrawingAnnotation;
+    const sheet = sheetOf([m.boxId, m.pinId], [...annotations, flat]);
+    const resolutions = resolveSheetAnnotations(sheet, m.bodies, 'mm');
+    expect(reason(resolutions, 'flat')).toBe('ok');
+    const views = drawnViews(sheet, m.bodies);
+    const layer = composeSheetAnnotations(sheet, views, resolutions, 'mm');
+    const dia = layer.boxes.get(id('dia'))!;
+    const pos = layer.boxes.get(id('pos'))!;
+    const second = layer.boxes.get(id('flat'))!;
+    // The first frame keeps its place under the text; the second sits
+    // directly beneath it, sharing its border, both aligned with the text.
+    expect(pos.x).toBeCloseTo(dia.x, 9);
+    expect(pos.y + pos.height).toBeCloseTo(dia.y - 1, 9);
+    expect(second.x).toBeCloseTo(dia.x, 9);
+    expect(second.y + second.height).toBeCloseTo(pos.y, 9);
+    expect(second.height).toBe(FRAME_HEIGHT_MM);
+    // The two frames' tolerance texts sit at distinct points.
+    const amountAt = (text: string) => {
+      const found = layer.texts.filter((entry) => entry.text === text);
+      expect(found).toHaveLength(1);
+      return found[0]!;
+    };
+    const first = amountAt('Ø0.1');
+    const below = amountAt('0.2');
+    expect(below.y).toBeCloseTo(first.y - FRAME_HEIGHT_MM, 9);
+    // The placement preview of the second frame lands where it is placed.
+    const preview = previewAnnotationLayer(
+      { ...sheet, annotations },
+      flat,
+      views,
+      m.bodies,
+      'mm'
+    );
+    const previewed = preview.boxes.get(id('flat'))!;
+    expect(previewed.x).toBeCloseTo(second.x, 9);
+    expect(previewed.y).toBeCloseTo(second.y, 9);
+    // SVG and DXF draw both tolerance strings, at distinct positions.
+    const page = composeSheetPage(
+      sheet,
+      views,
+      { projectName: m.document.name, units: 'mm' },
+      layer
+    );
+    const svg = sheetPageToSvg(page, sheet.name);
+    const svgAt = (text: string) => {
+      const match = new RegExp(
+        `<text x="([^"]+)" y="([^"]+)"[^>]*>${text}</text>`
+      ).exec(svg);
+      expect(match).not.toBeNull();
+      return [Number(match![1]), Number(match![2])];
+    };
+    const [svgX1, svgY1] = svgAt('Ø0.1');
+    const [svgX2, svgY2] = svgAt('0.2');
+    expect(svgX2).toBeCloseTo(svgX1!, 3);
+    expect(svgY2! - svgY1!).toBeCloseTo(FRAME_HEIGHT_MM, 3);
+    const pairs = sheetPageToDxf(page).split(/\r?\n/);
+    const dxfTexts: { text: string; x: number; y: number }[] = [];
+    for (let i = 0; i + 1 < pairs.length; i += 2) {
+      if (pairs[i]!.trim() !== '0' || pairs[i + 1]!.trim() !== 'TEXT') continue;
+      const entity: Record<string, string> = {};
+      for (let j = i + 2; j + 1 < pairs.length; j += 2) {
+        const code = pairs[j]!.trim();
+        if (code === '0') break;
+        entity[code] ??= pairs[j + 1]!.trim();
+      }
+      dxfTexts.push({
+        text: entity['1'] ?? '',
+        x: Number(entity['10']),
+        y: Number(entity['20'])
+      });
+    }
+    const dxfAt = (text: string) => {
+      const found = dxfTexts.filter((entry) => entry.text === text);
+      expect(found).toHaveLength(1);
+      return found[0]!;
+    };
+    const flatText = dxfAt('0.2');
+    const posTexts = dxfTexts.filter((entry) => entry.text.endsWith('0.1'));
+    expect(posTexts).toHaveLength(1);
+    expect(flatText.x).toBeCloseTo(posTexts[0]!.x, 3);
+    expect(posTexts[0]!.y - flatText.y).toBeCloseTo(FRAME_HEIGHT_MM, 3);
+  });
+
+  it('previews against the stack as the sheet lays it out (#2237)', async () => {
+    const m = await model();
+    const annotations = bracketAnnotations(m);
+    const flat = {
+      annotationId: id('flat'),
+      kind: 'feature-control-frame',
+      viewId: topId,
+      attachedTo: id('dia'),
+      characteristic: 'flatness',
+      amount: 0.2,
+      placementMm: at
+    } as DrawingAnnotation;
+    // A frame naming an undeclared datum is broken on the sheet, so it
+    // takes no row in the stack.
+    const broken = {
+      annotationId: id('broken'),
+      kind: 'feature-control-frame',
+      viewId: topId,
+      attachedTo: id('dia'),
+      characteristic: 'parallelism',
+      amount: 0.3,
+      datums: [{ letter: 'Z' }],
+      placementMm: at
+    } as DrawingAnnotation;
+    const sheet = sheetOf([m.boxId, m.pinId], [...annotations, broken, flat]);
+    const views = drawnViews(sheet, m.bodies);
+    const resolutions = resolveSheetAnnotations(sheet, m.bodies, 'mm');
+    expect(reason(resolutions, 'broken')).toBe('datum-undefined');
+    const layer = composeSheetAnnotations(sheet, views, resolutions, 'mm');
+    const pos = layer.boxes.get(id('pos'))!;
+    const second = layer.boxes.get(id('flat'))!;
+    expect(second.y + second.height).toBeCloseTo(pos.y, 9);
+    // The second frame's preview, beside the broken one, lands where it is
+    // placed: the broken frame takes no row there either.
+    const before = { ...sheet, annotations: [...annotations, broken] };
+    const preview = previewAnnotationLayer(before, flat, views, m.bodies, 'mm');
+    expect(preview.boxes.has(id('broken'))).toBe(false);
+    expect(preview.boxes.get(id('flat'))!.y).toBeCloseTo(second.y, 9);
+    // A datum symbol on the second frame previews against that frame where
+    // it is stacked, not in the first row.
+    const datum = {
+      annotationId: id('c'),
+      kind: 'datum-feature',
+      viewId: topId,
+      attachedTo: id('flat'),
+      letter: 'C',
+      placementMm: { x: 60, y: -10 }
+    } as DrawingAnnotation;
+    const onSecond = previewAnnotationLayer(
+      sheet,
+      datum,
+      views,
+      m.bodies,
+      'mm'
+    );
+    const host = onSecond.boxes.get(id('flat'))!;
+    expect(host.x).toBeCloseTo(second.x, 9);
+    expect(host.y).toBeCloseTo(second.y, 9);
+    const placedSheet = {
+      ...sheet,
+      annotations: [...sheet.annotations!, datum]
+    };
+    const placedLayer = composeSheetAnnotations(
+      placedSheet,
+      views,
+      resolveSheetAnnotations(placedSheet, m.bodies, 'mm'),
+      'mm'
+    );
+    expect(onSecond.boxes.get(id('c'))).toEqual(placedLayer.boxes.get(id('c')));
+    // A datum symbol whose letter mends the broken frame before the second
+    // one: placed, the mended frame takes its row and pushes the second
+    // frame down, so the preview's host is there too and the symbol's foot
+    // (on the nearest point of that box) lands where it will.
+    const mending = { ...datum, letter: 'Z' } as DrawingAnnotation;
+    const mendedSheet = {
+      ...sheet,
+      annotations: [...sheet.annotations!, mending]
+    };
+    const mended = composeSheetAnnotations(
+      mendedSheet,
+      views,
+      resolveSheetAnnotations(mendedSheet, m.bodies, 'mm'),
+      'mm'
+    );
+    const third = mended.boxes.get(id('flat'))!;
+    expect(third.y + third.height).toBeCloseTo(
+      mended.boxes.get(id('broken'))!.y,
+      9
+    );
+    const mendPreview = previewAnnotationLayer(
+      sheet,
+      mending,
+      views,
+      m.bodies,
+      'mm'
+    );
+    expect(mendPreview.boxes.get(id('flat'))).toEqual(third);
+    expect(mendPreview.boxes.get(id('c'))).toEqual(mended.boxes.get(id('c')));
+    const foot = (layer: {
+      strokes: { filled?: boolean; points: number[] }[];
+    }) =>
+      layer.strokes
+        .filter((stroke) => stroke.filled && stroke.points.length === 6)
+        .map((stroke) => stroke.points);
+    expect(foot(mended)).toEqual(expect.arrayContaining(foot(mendPreview)));
+    // A datum symbol on the dimension itself lays out no frame with it.
+    const onDimension = previewAnnotationLayer(
+      sheet,
+      { ...datum, attachedTo: id('dia') } as DrawingAnnotation,
+      views,
+      m.bodies,
+      'mm'
+    );
+    expect([...onDimension.boxes.keys()].sort()).toEqual([id('c'), id('dia')]);
+  });
+
+  it('previews a frame on a dimension read through a mark the preview does not lay out (#2237)', async () => {
+    const m = await model();
+    const mark = {
+      annotationId: id('mark'),
+      kind: 'center-mark',
+      viewId: topId,
+      edge: m.rim,
+      placementMm: at
+    } as DrawingAnnotation;
+    const span = {
+      annotationId: id('span'),
+      kind: 'linear',
+      viewId: topId,
+      direction: 'horizontal',
+      from: { anchor: 'mark', annotationId: id('mark') },
+      to: { edge: m.bottom, anchor: 'first' },
+      placementMm: { x: 0, y: 30 }
+    } as DrawingAnnotation;
+    const frame = {
+      annotationId: id('frame'),
+      kind: 'feature-control-frame',
+      viewId: topId,
+      attachedTo: id('span'),
+      characteristic: 'flatness',
+      amount: 0.2,
+      placementMm: at
+    } as DrawingAnnotation;
+    const sheet = sheetOf([m.boxId, m.pinId], [mark, span]);
+    const views = drawnViews(sheet, m.bodies);
+    const resolutions = resolveSheetAnnotations(sheet, m.bodies, 'mm');
+    expect(reason(resolutions, 'span')).toBe('ok');
+    const placedSheet = { ...sheet, annotations: [mark, span, frame] };
+    const placed = composeSheetAnnotations(
+      placedSheet,
+      views,
+      resolveSheetAnnotations(placedSheet, m.bodies, 'mm'),
+      'mm'
+    );
+    const preview = previewAnnotationLayer(
+      sheet,
+      frame,
+      views,
+      m.bodies,
+      'mm',
+      undefined,
+      resolutions
+    );
+    expect(preview.boxes.get(id('frame'))).toEqual(
+      placed.boxes.get(id('frame'))
+    );
+  });
+
   it('previews an attached frame against its host', async () => {
     const m = await model();
     const [, , dia, pos] = bracketAnnotations(m);
