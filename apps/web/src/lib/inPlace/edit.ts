@@ -43,7 +43,6 @@ import { editOperandMissingNotice } from '../refusalLanguage';
 import {
   FILLET_VERTEX_SLOTS,
   IN_PLACE_TOOL_SPECS,
-  filletEdgeRuns,
   filletSelectionVertices,
   filletVertexValueId,
   runsDown,
@@ -1167,23 +1166,19 @@ export function inPlaceEditSeed(
             value('midRadius', data.radiusStations[0].radius);
             value('midAt', data.radiusStations[0].at * 100);
           }
-          // An edge that now runs the other way from when its corners or
-          // stations were set keeps its stored run (review): Done then writes
-          // the same fillet back, which the build refuses by name, rather
-          // than a run read off the turned edge that would swap its radii
-          // end for end. Picking the edge again sets them afresh.
+          // Each edge keeps its stored run (review), over the way it is
+          // drawn now, until it is picked again: an edge an upstream edit
+          // turned then writes the same fillet back, which the build refuses
+          // by name, rather than a run read off the turned edge that would
+          // swap its radii end for end. Kept on the pick, not by moving its
+          // drawn ends, so the pick refresh after a rebuild keeps it too, and
+          // the handles stand on the edge as it is (#2286). Each edge by its
+          // own stored hash: an edge that no longer resolves leaves the
+          // list, and the rest keep their own runs (review).
           if (data.vertexRadii || data.radiusStations) {
-            // Each edge by its own stored hash: an edge that no longer
-            // resolves leaves the list, and the rest must keep their own
-            // runs, not their neighbours' (review).
-            const live = filletEdgeRuns(seed.slots.edges);
-            seed.slots.edges.forEach((pick, index) => {
+            seed.slots.edges.forEach((pick) => {
               const run = data.edgeRuns?.[data.edgeHashes.indexOf(pick.hash)];
-              const witness = pick.reference?.witness;
-              if (run === undefined || !witness || witness.closed) return;
-              if (live?.[index] === run) return;
-              const [x, y, z] = witness.endpoints[run ? 1 : 0];
-              pick.end = { x: x * 1e-6, y: y * 1e-6, z: z * 1e-6 };
+              if (run !== undefined) pick.run = run;
             });
           }
           if (data.vertexRadii && vertices) {

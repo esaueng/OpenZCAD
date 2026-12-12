@@ -107,6 +107,7 @@ import { chamferSetbackLabels, chamferSetbackSummary } from './chamferSetbacks';
 import type { InPlaceReferenceAlign } from './referenceAlign';
 import { bendSpec, sheetMetalSpec, type SheetMetalRequest } from './sheetMetal';
 import { standardPartSpec, type StandardPartRequest } from './standardPart';
+import { filletStationPoint } from './blendEdgeRemap';
 
 export type { RefPick } from './datums';
 export type { ThreadRequest } from './thread';
@@ -311,6 +312,16 @@ export interface EdgePick {
   outward?: Vector3;
   /** Its far end, where a variable fillet reaches its end radius. */
   end?: Vector3;
+  /** Its near end, the first point of its drawn polyline. */
+  start?: Vector3;
+  /**
+   * The way a reopened fillet stored it running (its `edgeRuns` entry),
+   * against the witness of `reference`, which the edge is stored back
+   * with, kept over the drawn ends until the edge is picked again: an edge an
+   * upstream edit turned is then refused by the build, not built with its
+   * radii swapped end for end (#2286 review).
+   */
+  run?: boolean;
   /**
    * #2273: the names of the two faces it borders, in the kernel's order
    * (`edgeFacesInKernelOrder`); null when that order is not known.
@@ -8233,42 +8244,39 @@ function alongEdge(options: Readonly<Record<string, string>>): boolean {
 }
 
 /**
- * M03 (v152): where the interior radius stands on the first picked edge, at
- * `fraction` from its witness end 0, and the way into the body there. Null
- * without an open lineage witness to measure along.
- */
-function filletStationPoint(
-  edge: Pick<EdgePick, 'reference' | 'outward'> | undefined,
-  fraction: number
-): { point: Vector3; inward: Vector3 } | null {
-  const witness = edge?.reference?.witness;
-  if (!witness || witness.closed || !edge?.outward) return null;
-  const [a, b] = witness.endpoints;
-  const at = (i: 0 | 1 | 2) => (a[i] + (b[i] - a[i]) * fraction) * 1e-6;
-  return {
-    point: { x: at(0), y: at(1), z: at(2) },
-    inward: scaled(unit(edge.outward), -1)
-  };
-}
-
-/**
  * M03: for each picked edge, whether it runs from its witness end 0 to end 1
  * as the kernel built it (its drawn far end, `end`, at witness end 1). Null
  * when an edge has no drawn end or no open witness.
+ *
+ * Read, as the build reads it, from the way the edge is drawn against the
+ * way its witness runs: a reopened edit's witness may be from before an
+ * upstream resize, and a far end measured against its ends would read an
+ * edge shrunk past half its stored length as turned (#2286). Only an edge
+ * without a drawn near end falls back to the nearer witness end. A run a
+ * reopened edit kept (`run`) stands until the edge is picked again.
  */
 export function filletEdgeRuns(
-  edges: readonly Pick<EdgePick, 'reference' | 'end'>[]
+  edges: readonly Pick<EdgePick, 'reference' | 'start' | 'end' | 'run'>[]
 ): boolean[] | null {
   const runs: boolean[] = [];
   for (const pick of edges) {
     const witness = pick.reference?.witness;
     const far = pick.end;
     if (!witness || witness.closed || !far) return null;
-    const distance = (end: 0 | 1) => {
-      const [x, y, z] = witness.endpoints[end];
-      return Math.hypot(far.x - x * 1e-6, far.y - y * 1e-6, far.z - z * 1e-6);
-    };
-    runs.push(distance(1) < distance(0));
+    if (pick.run !== undefined) {
+      runs.push(pick.run);
+      continue;
+    }
+    const [a, b] = witness.endpoints;
+    const near = pick.start;
+    const along = near
+      ? (far.x - near.x) * (b[0] - a[0]) +
+        (far.y - near.y) * (b[1] - a[1]) +
+        (far.z - near.z) * (b[2] - a[2])
+      : 0;
+    const distance = ([x, y, z]: typeof a) =>
+      Math.hypot(far.x - x * 1e-6, far.y - y * 1e-6, far.z - z * 1e-6);
+    runs.push(along !== 0 ? along > 0 : distance(b) < distance(a));
   }
   return runs;
 }
@@ -8445,7 +8453,20 @@ const fillet: InPlaceToolSpec = {
       tool: 'edge-modifier',
       kind: 'fillet',
       targetBodyId: first.bodyId,
-      edgeHashes: slots.edges.map((edge) => edge.hash),
+      // An edge that keeps its stored run goes back by the hash its stored
+      // name carries, as an untouched edit stores it, so Done keeps that
+      // name beside the run measured against it: a rebuilt edge's hash
+      // would have Done write the body's current name instead (#2286
+      // review). Only while the request carries both the runs and the
+      // names: without them the build finds each edge by its hash now.
+      edgeHashes: slots.edges.map((edge) =>
+        runs &&
+        references &&
+        edge.run !== undefined &&
+        edge.reference?.lineageName
+          ? edge.reference.currentHash
+          : edge.hash
+      ),
       ...(references ? { edgeReferences: references } : {}),
       size: radius,
       ...(variable

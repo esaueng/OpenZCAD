@@ -1,4 +1,4 @@
-import type { BodyId, EdgeTopology } from '@openzcad/shared';
+import type { BodyId, EdgeTopology, Vector3 } from '@openzcad/shared';
 import type { EdgePick } from './tools';
 
 /**
@@ -111,4 +111,53 @@ export function blendInputPredecessor(
   });
   if (holders.length > 1) return 'ambiguous';
   return holders[0] ?? null;
+}
+
+/**
+ * M03 (v152): where a fillet's interior radius stands on `edge`, at
+ * `fraction` from its witness end 0, and the way into the body there. Null
+ * without an open lineage witness to orient by.
+ *
+ * The build measures the fraction along the edge as it is now, run the way
+ * the stored witness ran (see `perEdgeVertexRadii`). A reopened edit keeps
+ * the witness its edge was stored with, which an upstream resize leaves
+ * behind, so the station stands between the edge's drawn ends, taken in the
+ * witness's direction; only an edge without both drawn ends falls back to
+ * the witness's own (#2286).
+ */
+export function filletStationPoint(
+  edge: Pick<EdgePick, 'reference' | 'outward' | 'start' | 'end'> | undefined,
+  fraction: number
+): { point: Vector3; inward: Vector3 } | null {
+  const witness = edge?.reference?.witness;
+  const outward = edge?.outward;
+  if (!witness || witness.closed || !outward) return null;
+  const [w0, w1] = witness.endpoints.map(([x, y, z]) => ({
+    x: x * 1e-6,
+    y: y * 1e-6,
+    z: z * 1e-6
+  })) as [Vector3, Vector3];
+  const { start, end } = edge;
+  const [a, b] =
+    start && end
+      ? (end.x - start.x) * (w1.x - w0.x) +
+          (end.y - start.y) * (w1.y - w0.y) +
+          (end.z - start.z) * (w1.z - w0.z) <
+        0
+        ? [end, start]
+        : [start, end]
+      : [w0, w1];
+  const reach = Math.hypot(outward.x, outward.y, outward.z) || 1;
+  return {
+    point: {
+      x: a.x + (b.x - a.x) * fraction,
+      y: a.y + (b.y - a.y) * fraction,
+      z: a.z + (b.z - a.z) * fraction
+    },
+    inward: {
+      x: -outward.x / reach,
+      y: -outward.y / reach,
+      z: -outward.z / reach
+    }
+  };
 }

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type {
   BodyId,
   BodyRepresentation,
+  EdgeTopology,
   FaceTopology
 } from '@openzcad/shared';
 import { edgePickOf, refreshedEdgePicks } from './edgePick';
@@ -96,6 +97,52 @@ describe('edge picks name their faces in the kernel order (#2273)', () => {
     expect(edges[0]?.faces).toEqual(['Right face', 'Top face']);
     // Nothing changed: the held pick stands.
     const again = refreshedEdgePicks(edges, after, pick);
+    expect(again.moved).toBe(false);
+    expect(again.edges[0]).toBe(edges[0]);
+  });
+});
+
+describe('edge picks follow the near end too (#2286)', () => {
+  const line = (from: number[], to: number[]): EdgeTopology => ({
+    topologyId: 'e1',
+    hash: 1,
+    curve: { type: 'LINE' },
+    points: [...from, ...to]
+  });
+  const pickOn = (edge: EdgeTopology) =>
+    edgePickOf(
+      BODY,
+      { topology: { edges: [edge], faces: [] } } as never,
+      undefined,
+      edge.hash,
+      () => null
+    );
+
+  it('records both drawn ends of the edge', () => {
+    expect(pickOn(line([0, 0, 44], [60, 0, 44]))).toMatchObject({
+      start: { x: 0, y: 0, z: 44 },
+      end: { x: 60, y: 0, z: 44 }
+    });
+  });
+
+  it('re-places a pick whose near end alone moved', () => {
+    // A two-point polyline's middle sample is its far end, so only the near
+    // end says the edge grew: without it the pick, and the fillet station
+    // placed from it, stayed where the edge was.
+    const stored = pickOn(line([0, 0, 44], [60, 0, 44]))!;
+    const grown = line([-20, 0, 44], [60, 0, 44]);
+    const representations = {
+      [BODY]: { topology: { edges: [grown], faces: [] } }
+    } as never;
+    const pick = () => pickOn(grown);
+    const { edges, moved } = refreshedEdgePicks(
+      [stored],
+      representations,
+      pick
+    );
+    expect(moved).toBe(true);
+    expect(edges[0]?.start).toEqual({ x: -20, y: 0, z: 44 });
+    const again = refreshedEdgePicks(edges, representations, pick);
     expect(again.moved).toBe(false);
     expect(again.edges[0]).toBe(edges[0]);
   });
