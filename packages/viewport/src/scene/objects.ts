@@ -170,61 +170,88 @@ export function sectionClippingPlaneFor(
 }
 
 /**
- * How far past the cut the display keeps geometry, as a fraction of a
- * body's scale (its size or distance from the origin, whichever is larger).
- * Display-only: caps, exact sections and every visibility test still use
- * the true plane.
+ * How far past the cut the display keeps a body's geometry, per unit of the
+ * farther of the camera's distance to the body and the body's own distance
+ * from the origin (or its size). Display-only: caps, exact sections and
+ * every visibility test still use the true plane.
  *
- * The GPU tests each fragment's interpolated float32 position against the
- * plane, so a face lying in the plane (the face a section is picked on, at
- * the slider's end, or any planar face the cut lands on) came out a random
- * speckle of kept and discarded pixels that shimmered as the view moved.
- * Headless Chromium on a 181 mm part needed a keep distance of about
- * 1e-3 mm at a 2 m camera distance and 3e-4 mm at 1 m; 1e-5 of the scale
- * (about 2e-3 mm there) holds such a face whole out to some forty times the
- * part's size, and moves the drawn cut by about a tenth of a pixel at a
- * framed zoom.
+ * The GPU tests each fragment's interpolated float32 position, in camera
+ * space, against the plane, so a face lying in the plane (the face a
+ * section is picked on, at the slider's end, or any planar face the cut
+ * lands on) came out a random speckle of kept and discarded pixels that
+ * shimmered as the view moved. That rounding grows with the camera's
+ * distance: headless Chromium on a 181 mm part needed a keep distance of
+ * about 3e-4 mm with the camera 1 m away and 1e-3 mm at 2 m, so 2e-6 of
+ * the distance (rounded up to a power of two) keeps such a face whole with
+ * a margin of two to eight.
  *
- * Each body takes its own scale, never the model's: a body far from the
- * origin or a large one must not widen the keep distance of a small body
- * near the cut, which a shared margin could keep whole although all of it
- * lies past the plane.
+ * Neither a margin from the model's size nor one from each body's size
+ * alone will do. A model-wide one set by a large or distant body kept a
+ * thin body near the cut drawn though all of it lay past the plane; a body's
+ * own size left a small body seen from far off speckled again. Sized by the
+ * camera, the margin is only ever a fraction of a pixel.
  */
-export const SECTION_DISPLAY_KEEP_FRACTION = 1e-5;
+export const SECTION_DISPLAY_KEEP_FRACTION = 2e-6;
 
-const sectionScaleBox = new THREE.Box3();
+/** A body's display clip plane: `cut` moved its keep distance past. */
+interface SectionDisplayPlane {
+  plane: THREE.Plane;
+  cut: THREE.Plane;
+  meshes: readonly ViewerMesh[];
+}
+const sectionDisplayPlanes = new WeakMap<
+  THREE.Object3D,
+  SectionDisplayPlane[]
+>();
+const keepSphere = new THREE.Sphere();
+const keepCamera = new THREE.Vector3();
 
 /**
- * The plane the GPU clips a body's displayed geometry with for a cut at
- * `plane`: the same plane moved {@link SECTION_DISPLAY_KEEP_FRACTION} of the
- * scale of `meshes` (the body's own display meshes) onto the cut-away side,
- * so geometry lying in the cut is kept whole rather than clipped pixel by
- * pixel. With no meshes the scale is 1 (a keep distance of 1e-5).
+ * The keep distance for a body drawn by `meshes` and seen from `camera`
+ * (none: the body's own scale alone): {@link SECTION_DISPLAY_KEEP_FRACTION}
+ * of the farthest any of its points lies from the camera or the origin,
+ * rounded up to a power of two so a zoom changes it only at each doubling.
  */
-export function sectionDisplayClippingPlane(
-  plane: THREE.Plane,
-  meshes: readonly ViewerMesh[]
-): THREE.Plane {
+export function sectionKeepDistance(
+  meshes: readonly ViewerMesh[],
+  camera: THREE.Camera | null
+): number {
   let scale = 1;
+  if (camera) keepCamera.setFromMatrixPosition(camera.matrixWorld);
   for (const mesh of meshes) {
     const position = mesh.geometry.getAttribute('position');
     if (!position) continue;
-    const box = sectionScaleBox
-      .copy(geometryBounds(mesh.geometry, position))
-      .applyMatrix4(mesh.matrixWorld);
+    const box = geometryBounds(mesh.geometry, position);
     if (box.isEmpty()) continue;
-    scale = Math.max(
-      scale,
-      box.min.length(),
-      box.max.length(),
-      box.min.distanceTo(box.max)
-    );
+    box.getBoundingSphere(keepSphere).applyMatrix4(mesh.matrixWorld);
+    const { center, radius } = keepSphere;
+    scale = Math.max(scale, center.length() + radius);
+    if (camera) scale = Math.max(scale, center.distanceTo(keepCamera) + radius);
   }
-  const keep = scale * SECTION_DISPLAY_KEEP_FRACTION;
-  return new THREE.Plane(
-    plane.normal.clone(),
-    plane.constant + keep * plane.normal.length()
-  );
+  return 2 ** Math.ceil(Math.log2(scale * SECTION_DISPLAY_KEEP_FRACTION));
+}
+
+function keepPast(display: SectionDisplayPlane, camera: THREE.Camera | null) {
+  const { plane, cut, meshes } = display;
+  plane.normal.copy(cut.normal);
+  plane.constant =
+    cut.constant + sectionKeepDistance(meshes, camera) * cut.normal.length();
+}
+
+/**
+ * Sizes every body's display clip plane under `root` for the frame `camera`
+ * is about to draw. three.js reads the planes as it draws, so this runs
+ * before each frame (and before any pass, such as ambient occlusion, that
+ * draws the bodies with their planes); it allocates nothing.
+ */
+export function updateSectionDisplayPlanes(
+  root: THREE.Object3D,
+  camera: THREE.Camera
+) {
+  const displays = sectionDisplayPlanes.get(root);
+  if (!displays) return;
+  camera.updateMatrixWorld();
+  for (const display of displays) keepPast(display, camera);
 }
 
 /**
@@ -285,14 +312,22 @@ export function applySectionPlane(
   // side, by that body's own scale, so a face lying in the cut is drawn
   // whole; caps and overlaps below use the true plane. Edges, fills and
   // highlights take their body's plane.
+  // Sized for the body's own scale until the next frame sizes it for its
+  // camera (updateSectionDisplayPlanes).
   const planesByBody = new Map<string | null, THREE.Plane[]>();
+  const displays: SectionDisplayPlane[] = [];
   const planesFor = (bodyId: string | null): THREE.Plane[] | null => {
     if (!plane) return null;
     let planes = planesByBody.get(bodyId);
     if (!planes) {
-      planes = [
-        sectionDisplayClippingPlane(plane, meshesByBody.get(bodyId) ?? [])
-      ];
+      const display: SectionDisplayPlane = {
+        plane: new THREE.Plane(),
+        cut: plane.clone(),
+        meshes: meshesByBody.get(bodyId) ?? []
+      };
+      keepPast(display, null);
+      displays.push(display);
+      planes = [display.plane];
       planesByBody.set(bodyId, planes);
     }
     return planes;
@@ -324,6 +359,8 @@ export function applySectionPlane(
       if (changed) material.needsUpdate = true;
     }
   }
+  if (plane) sectionDisplayPlanes.set(root, displays);
+  else sectionDisplayPlanes.delete(root);
   // Adding/removing children during traverse would skip siblings.
   const showExact =
     plane !== null && exact !== null && exact.regions.length > 0;

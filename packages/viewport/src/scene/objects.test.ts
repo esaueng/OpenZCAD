@@ -4,7 +4,8 @@ import { createFatLine } from '../render/scene';
 import {
   applyDisplayMode,
   applySectionPlane,
-  sectionClippingPlane
+  sectionClippingPlane,
+  updateSectionDisplayPlanes
 } from './objects';
 import { SECTION_CAP } from './sectionCaps';
 import { isViewerMesh } from '../pick/meshes';
@@ -173,16 +174,34 @@ describe('a hovered measurement highlight (M13)', () => {
   });
 });
 
+/**
+ * The keep distance a face lying in the cut needs with the camera
+ * `distance` away: headless Chromium on a 181 mm part needed 3e-4 mm at
+ * 1 m and 1e-3 mm at 2 m, about 5e-7 of the distance.
+ */
+const neededKeep = (distance: number) => 5e-7 * distance;
+
+/** A camera `distance` from `target`, looking at it obliquely. */
+function cameraAt(target: THREE.Vector3, distance: number) {
+  const camera = new THREE.PerspectiveCamera(45, 4 / 3, 0.1, 100_000);
+  const direction = new THREE.Vector3(-1, -0.6, 0.4).normalize();
+  camera.position.copy(target).addScaledVector(direction, distance);
+  camera.lookAt(target);
+  camera.updateMatrixWorld();
+  return camera;
+}
+
 describe('a face lying in the section plane', () => {
   // The recording: Section on a part's end face with the slider at its end
   // put the plane exactly in that face. The GPU compared each fragment's
-  // float32 position with the plane and kept a random half of its pixels,
+  // float32 position with the plane and kept a random part of its pixels,
   // a speckle that shimmered whenever the view moved.
   function part() {
     // 181 x 36 x 22.5 mm, spanning x = -147 to 34 as the recorded part did.
     const geometry = new THREE.BoxGeometry(181, 36, 22.5);
     geometry.translate(-56.5, 0, 11.25);
     const body = new THREE.Mesh(geometry, new THREE.MeshPhongMaterial());
+    body.userData.bodyId = 'part';
     const edges = new THREE.LineSegments(
       new THREE.EdgesGeometry(geometry),
       new THREE.LineBasicMaterial()
@@ -207,33 +226,46 @@ describe('a face lying in the section plane', () => {
   // Each end of the YZ slider puts the plane in one end face: at -147 the
   // cut keeps only that face, at 34 it keeps the whole part.
   it.each([
-    ['cuts away all but it', -147],
-    ['keeps the whole part', 34]
-  ] as const)('is kept whole by the GPU plane when the cut %s', (_, x) => {
-    const { group, body, edges } = part();
-    const plane = sectionClippingPlane({ plane: 'YZ', offset: x });
-    expect(plane.distanceToPoint(new THREE.Vector3(x, 0, 0))).toBe(0);
-    applySectionPlane(group, plane);
-    const clip = body.material.clippingPlanes![0]!;
-    // Body and edges clip with the same plane.
-    expect(edges.material.clippingPlanes).toEqual([clip]);
-    expect(clip.normal.toArray()).toEqual(plane.normal.toArray());
-    // Kept by a margin the GPU's float32 rounding cannot cross: the face
-    // sits inside the clip plane, not on it. Headless Chromium needed
-    // 1e-3 mm for this part with the camera 2 m away.
-    for (const point of faceAt(body, x)) {
-      expect(clip.distanceToPoint(point)).toBeGreaterThanOrEqual(1e-3);
+    ['cuts away all but it', -147, 400],
+    ['cuts away all but it', -147, 2000],
+    ['keeps the whole part', 34, 400],
+    ['keeps the whole part', 34, 8000]
+  ] as const)(
+    'is kept whole by the GPU plane when the cut %s (camera %s mm away)',
+    (_, x, distance) => {
+      const { group, body, edges } = part();
+      const plane = sectionClippingPlane({ plane: 'YZ', offset: x });
+      expect(plane.distanceToPoint(new THREE.Vector3(x, 0, 0))).toBe(0);
+      applySectionPlane(group, plane);
+      updateSectionDisplayPlanes(
+        group,
+        cameraAt(new THREE.Vector3(x, 0, 11), distance)
+      );
+      const clip = body.material.clippingPlanes![0]!;
+      // Body and edges clip with the same plane.
+      expect(edges.material.clippingPlanes).toEqual([clip]);
+      expect(clip.normal.toArray()).toEqual(plane.normal.toArray());
+      // Kept by a margin the GPU's float32 rounding cannot cross: the face
+      // sits inside the clip plane, not on it.
+      for (const point of faceAt(body, x)) {
+        expect(clip.distanceToPoint(point)).toBeGreaterThanOrEqual(
+          neededKeep(distance + 200)
+        );
+      }
+      // ...and only by a fraction of a pixel: the drawn cut stays put.
+      expect(clip.constant - plane.constant).toBeLessThan(
+        16 * neededKeep(distance + 200)
+      );
+      // At either end the face is the boundary, so no cap is drawn over it.
+      expect(body.getObjectByName(SECTION_CAP)).toBeUndefined();
     }
-    // ...and only by that hair: the drawn cut stays where it was put.
-    expect(clip.constant - plane.constant).toBeLessThan(0.01);
-    // At either end the face is the boundary, so no cap is drawn over it.
-    expect(body.getObjectByName(SECTION_CAP)).toBeUndefined();
-  });
+  );
 
   it('builds the cap on the true plane, not the GPU plane', () => {
     const { group, body } = part();
     const plane = sectionClippingPlane({ plane: 'YZ', offset: -50 });
     applySectionPlane(group, plane);
+    updateSectionDisplayPlanes(group, cameraAt(new THREE.Vector3(), 400));
     const cap = body.getObjectByName(SECTION_CAP) as THREE.Mesh | undefined;
     expect(cap).toBeDefined();
     const position = cap!.geometry.getAttribute('position');
@@ -266,14 +298,46 @@ describe('the GPU plane of each body', () => {
     group.add(shim, far);
     const plane = sectionClippingPlane({ plane: 'YZ', offset: 0 });
     applySectionPlane(group, plane);
+    // Close enough to the shim to see it at all.
+    updateSectionDisplayPlanes(group, cameraAt(new THREE.Vector3(), 1000));
     const clip = shim.material.clippingPlanes![0]!;
     // Every point of the shim, x = 0.025 to 0.075, is cut away on the GPU.
     const nearest = new THREE.Vector3(0.025, 0, 0);
     expect(plane.distanceToPoint(nearest)).toBeLessThan(0);
     expect(clip.distanceToPoint(nearest)).toBeLessThan(0);
-    // The far body keeps the larger margin its coordinates need.
+    // The far body keeps the larger margin its distance needs.
     expect(far.material.clippingPlanes![0]!.constant).toBeGreaterThan(
       clip.constant
+    );
+  });
+
+  it("keeps a small body's face in the cut whole when seen from far off", () => {
+    // Re-check of the per-body margin: two 10 mm cubes 1 m apart, cut in
+    // the near cube's end face at x = 0 and seen from 2.6 m. A margin from
+    // the cube's own size alone (2e-4 mm) let half that face speckle.
+    const group = new THREE.Group();
+    const near = new THREE.Mesh(
+      new THREE.BoxGeometry(10, 10, 10).translate(-5, 0, 0),
+      new THREE.MeshPhongMaterial()
+    );
+    near.userData.bodyId = 'near';
+    const other = new THREE.Mesh(
+      new THREE.BoxGeometry(10, 10, 10).translate(-1000, 0, 0),
+      new THREE.MeshPhongMaterial()
+    );
+    other.userData.bodyId = 'other';
+    group.add(near, other);
+    const plane = sectionClippingPlane({ plane: 'YZ', offset: 0 });
+    applySectionPlane(group, plane);
+    updateSectionDisplayPlanes(group, cameraAt(new THREE.Vector3(), 2600));
+    const clip = near.material.clippingPlanes![0]!;
+    expect(clip.distanceToPoint(new THREE.Vector3(0, 0, 0))).toBeGreaterThan(
+      neededKeep(2600)
+    );
+    // Moving the camera in sizes the margin down with it, without a new cut.
+    updateSectionDisplayPlanes(group, cameraAt(new THREE.Vector3(), 100));
+    expect(clip.distanceToPoint(new THREE.Vector3(0, 0, 0))).toBeLessThan(
+      neededKeep(2600)
     );
   });
 });

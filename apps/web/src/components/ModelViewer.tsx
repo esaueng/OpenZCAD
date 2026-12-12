@@ -132,6 +132,7 @@ import {
   type SectionOverlapPair,
   exactSectionSnapshot,
   sectionClippingPlane,
+  updateSectionDisplayPlanes,
   CameraController,
   ANGLE_RIG_KIND,
   buildAngleHandle,
@@ -16141,6 +16142,10 @@ export function ModelViewer({
         cubeLinkFresh = false;
       }
       aimCameraKey(cameraKey, context.activeCamera.quaternion);
+      // A section's clip planes keep a face lying in the cut whole by a
+      // margin sized for this frame's camera; before the occlusion pass,
+      // which draws the bodies with those planes too.
+      updateSectionDisplayPlanes(bodyGroup, context.activeCamera);
       // After everything above has posed the bodies and the camera: a change
       // to either hides the occlusion until the view rests again.
       const occlusion = ambientOcclusion?.beforeRender({

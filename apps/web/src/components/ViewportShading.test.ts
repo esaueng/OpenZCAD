@@ -328,7 +328,7 @@ describe('CAD viewport shading', () => {
       }
       materials += 1;
       // Every material shares one plane: the cut, kept a hair past it so a
-      // face lying in it is drawn whole (see sectionDisplayClippingPlane).
+      // face lying in it is drawn whole (see updateSectionDisplayPlanes).
       expect(material.clippingPlanes).toHaveLength(1);
       clip ??= material.clippingPlanes![0]!;
       expect(material.clippingPlanes![0]).toBe(clip);
