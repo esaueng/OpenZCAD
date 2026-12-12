@@ -179,14 +179,24 @@ function capture(element: HTMLElement, pointerId: number) {
   }
 }
 
-/** The edit values `showAt` last set: anything else is an edit over them. */
+/** Which parts are not built, as a key: loops through them are open. */
+function staleKeyOf(stale: ReadonlySet<string> | undefined): string {
+  return JSON.stringify([...(stale ?? [])].sort());
+}
+
+/**
+ * The edit values `showAt` last set, and the parts not built then
+ * (#3190): other values are an edit over the study's pose.
+ */
 let shownPose: ReadonlyMap<string, readonly number[]> | null = null;
+let shownStale = '';
 
 /** Shows the study's pose at `t` with the clock stopped, its loops closed. */
 function showAt(set: AssemblySet, study: AssemblyMotionStudy, t: number) {
   assemblyRuntime.setStudyTime(t);
   const pose = loopStudyPose(set, study, t);
   shownPose = pose.overrides;
+  shownStale = staleKeyOf(loopStudyContext().staleComponents);
   assemblyRuntime.setOverrides(pose.overrides, pose.drivers, [], pose.notice);
 }
 
@@ -225,8 +235,12 @@ export function MotionStudyTimeline({
     shownAssemblyDocument
   );
   const stale = loopStudyContext().staleComponents;
-  // A loop through a part that is not built is not closed (#3190).
-  const staleKey = JSON.stringify([...(stale ?? [])].sort());
+  const staleKey = staleKeyOf(stale);
+  // Whether the parts show the study's pose with nothing over it: no
+  // drag, slider step or player preview (#3190).
+  const poseShown = useAssemblyRuntime(
+    (s) => s.editOverrides === shownPose && s.preview === null
+  );
 
   const [speed, setSpeed] = useState<number>(1);
   const [selection, setSelection] = useState<KeySelection | null>(null);
@@ -265,10 +279,12 @@ export function MotionStudyTimeline({
         : '',
     [assembly]
   );
-  // The loops the study keys on one motion (AS09 slice 4).
+  // The loops the study keys on one motion (AS09 slice 4): a loop through
+  // a part that is not built is not one.
   const drivenLoops = useMemo(
     () => (assembly ? studyLoopBlocks(assembly) : []),
-    [assembly]
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [assembly, staleKey]
   );
 
   // Paused, the parts show the study at the playhead: on open, after every
@@ -277,7 +293,6 @@ export function MotionStudyTimeline({
   const shownForRef = useRef({
     studyKey,
     poseKey,
-    staleKey,
     playing,
     editPause: getAssemblyRuntime().studyEditPause
   });
@@ -287,7 +302,6 @@ export function MotionStudyTimeline({
     shownForRef.current = {
       studyKey,
       poseKey,
-      staleKey,
       playing,
       editPause: runtime.studyEditPause
     };
@@ -305,22 +319,26 @@ export function MotionStudyTimeline({
       runtime.studyEditPause !== before.editPause
     )
       return;
-    // Only which parts are built changed (#3190): the shown pose is solved
-    // again, its loops closed with them, unless an edit or a preview is
-    // over it (a drag, a slider step). Its commit keys it, and the changed
-    // study is then shown.
-    if (
-      before.staleKey !== staleKey &&
-      before.studyKey === studyKey &&
-      before.poseKey === poseKey &&
-      !before.playing &&
-      (runtime.editOverrides !== shownPose || runtime.preview)
-    )
-      return;
     const t = Math.min(runtime.studyTimeS, saved.durationS);
     showAt(set, saved, t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [studyKey, poseKey, staleKey, playing]);
+  }, [studyKey, poseKey, playing]);
+
+  // Paused, a part that builds (or stops building) changes the loops the
+  // shown pose closes: it is solved again with them (#3190). Not over an
+  // edit (a drag, a slider step, a preview), which its commit keys; if it
+  // is cancelled instead, the pose is solved then.
+  useEffect(() => {
+    const set = setRef.current;
+    if (!set || !saved || playing || !poseShown || staleKey === shownStale)
+      return;
+    showAt(
+      set,
+      saved,
+      Math.min(getAssemblyRuntime().studyTimeS, saved.durationS)
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [staleKey, playing, poseShown]);
 
   // A study removed under the timeline (undo, another tab) closes it.
   useEffect(() => {

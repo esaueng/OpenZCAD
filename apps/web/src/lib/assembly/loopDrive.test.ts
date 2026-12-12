@@ -976,8 +976,8 @@ describe('motion studies of loops in Assemble (AS09 slice 4)', () => {
 
   /**
    * #3190: the four-bar keyed 0 → 120° with the crank's maximum at 110°,
-   * paused at 1.00 s while the viewport draws `drawn` (the rocker stale at
-   * first), as the workspace wires it.
+   * paused at 1.00 s with the crank's panel open, while the viewport draws
+   * the rocker stale, as the workspace wires it. `build` draws it built.
    */
   function pausedPastReach() {
     const { manager, live } = fourBarDocument(triple, 0, 1);
@@ -996,22 +996,34 @@ describe('motion studies of loops in Assemble (AS09 slice 4)', () => {
       })
     );
     const { plain, stale } = staleRocker(live());
-    const hook = renderHook(
-      ({ drawn }) => {
-        useAssembleWorkspace(true, workspaceApp(stale));
-        return useAssemblyView(drawn);
-      },
-      { initialProps: { drawn: stale } }
-    );
+    function Workspace({ drawn }: { drawn: ProjectDocument }) {
+      useAssembleWorkspace(true, workspaceApp(stale));
+      const model = useAssemblyView(drawn);
+      const crank = model?.set.joints.find((j) => j.id === 'crank');
+      return model && crank
+        ? createElement(JointDetails, {
+            document: drawn,
+            execute: () => true,
+            onStatus: () => {},
+            model,
+            joint: crank
+          })
+        : null;
+    }
+    const workspace = render(createElement(Workspace, { drawn: stale }));
     // Opening Assemble resets the runtime: the study is opened after.
     act(() => {
       assemblyRuntime.selectStudy('study');
       assemblyRuntime.setStudyTime(1);
     });
+    const keyed: AssemblyMotionStudy[] = [];
     const timeline = render(
       createElement(MotionStudyTimeline, {
         assembly: plain.assembly,
-        execute: () => true
+        execute: (command) => {
+          keyed.push((command.payload as { study: AssemblyMotionStudy }).study);
+          return true;
+        }
       })
     );
     const set = plain.assembly;
@@ -1026,10 +1038,14 @@ describe('motion studies of loops in Assemble (AS09 slice 4)', () => {
     return {
       plain,
       reach,
-      build: () => act(() => hook.rerender({ drawn: plain })),
+      keyed,
+      build: () =>
+        act(() =>
+          workspace.rerender(createElement(Workspace, { drawn: plain }))
+        ),
       unmount: () => {
         timeline.unmount();
-        hook.unmount();
+        workspace.unmount();
       }
     };
   }
@@ -1047,12 +1063,25 @@ describe('motion studies of loops in Assemble (AS09 slice 4)', () => {
     expect(crankShown()).toBe(reach);
     expect(getAssemblyRuntime().loopNotice?.message).toMatch(/stops at/);
     expectClosedView(view(paused.plain));
+    // A move then keys the loop on its one motion, the crank: the loop
+    // the study drives now includes the built rocker.
+    act(() => {
+      assemblyRuntime.setOverride('crank', [50], 0);
+      assemblyRuntime.commitOverrides();
+    });
+    expect(paused.keyed.at(-1)?.tracks.map((t) => t.jointId)).toEqual([
+      'crank'
+    ]);
+    expect(paused.keyed.at(-1)?.tracks[0]?.keys.at(-1)?.value).toBe(
+      crankShown()
+    );
     paused.unmount();
   });
 
-  it('keeps an edit over a paused study when a part of its loop builds (#3190)', () => {
+  it('keeps a drag over a paused study when a part of its loop builds, and re-solves once it is cancelled (#3190)', () => {
     const paused = pausedPastReach();
-    // The crank is moved and not yet committed (a drag, a slider step).
+    const shown = getAssemblyRuntime().editOverrides;
+    // The crank is dragged and not yet released.
     act(() => {
       assemblyRuntime.setOverride('crank', [50], 0);
     });
@@ -1060,6 +1089,10 @@ describe('motion studies of loops in Assemble (AS09 slice 4)', () => {
     expect(edit.get('crank')).toEqual([50]);
     paused.build();
     expect(getAssemblyRuntime().editOverrides).toBe(edit);
+    // Escape puts back the values from before the drag: the study's pose,
+    // solved without the rocker. It is solved again with it.
+    act(() => assemblyRuntime.setOverrides(shown));
+    expect(crankShown()).toBe(paused.reach());
     paused.unmount();
   });
 
@@ -1072,6 +1105,21 @@ describe('motion studies of loops in Assemble (AS09 slice 4)', () => {
     });
     paused.build();
     expect(getAssemblyRuntime().previewId).toBe(previewId);
+    paused.unmount();
+  });
+
+  it('keys a value typed once a part of its loop builds under a paused study (#3190)', () => {
+    const paused = pausedPastReach();
+    paused.build();
+    // The pose is solved with the rocker, so its loop closes and a value
+    // typed for the crank keys at the playhead.
+    const field = screen.getByRole<HTMLInputElement>('textbox', {
+      name: dofLabel('revolute', 0)
+    });
+    expect(Number(field.value)).toBeCloseTo(paused.reach(), 2);
+    fireEvent.change(field, { target: { value: '90' } });
+    fireEvent.keyDown(field, { key: 'Enter' });
+    expect(paused.keyed.at(-1)?.tracks[0]?.keys.at(-1)?.value).toBe(90);
     paused.unmount();
   });
 
