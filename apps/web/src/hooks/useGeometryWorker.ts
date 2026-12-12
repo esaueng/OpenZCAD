@@ -2146,7 +2146,12 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
           worker.postMessage({
             type: 'cancel',
             ...(persistSessionFor(persistSessionRef, closing) &&
-            sameLocalProjectContent(options?.savedOnClose ?? null, closing)
+            options?.savedOnClose &&
+            // Local save points retain the broadcast's geometry and version.
+            sameLocalProjectContent(options.savedOnClose, {
+              ...closing,
+              checkpoints: options.savedOnClose.checkpoints
+            })
               ? { saveSessionFor: closing.projectId }
               : {})
           } satisfies GeometryWorkerRequest);

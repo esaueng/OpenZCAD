@@ -292,6 +292,8 @@ function pruneMarkers(
 export function saveKernelSession(
   entry: Omit<KernelSessionIndexRecord, 'savedAt' | 'usedAt' | 'marker'> & {
     session: PersistedHistorySession;
+    /** A close may outlive the writer claim. Null expects an empty row. */
+    expectedPreviousContent?: string | null;
   },
   now = Date.now()
 ): Promise<boolean> {
@@ -307,6 +309,17 @@ export function saveKernelSession(
       indexStore.getAll()
     )) as KernelSessionIndexRecord[];
     const current = rows.find((row) => row.projectId === entry.projectId);
+    // Compare in this transaction, before oversized captures can evict
+    // anything. A new owner can have saved while this worker was closing.
+    if (
+      entry.expectedPreviousContent !== undefined &&
+      current &&
+      (current.identity !== entry.identity ||
+        current.contentKey !== entry.expectedPreviousContent)
+    ) {
+      await completed;
+      return false;
+    }
     if (refuses(current, entry.contentKey, entry.identity, now)) {
       await completed;
       return false;

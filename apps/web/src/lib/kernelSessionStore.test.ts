@@ -484,6 +484,7 @@ describe('kernel sessions across tabs', () => {
       isSession: (value): value is PersistedHistorySession => !!value,
       estimateBytes: () => 1024,
       workSerial: () => 0,
+      readBarrier: async () => undefined,
       yieldControl: () => () => undefined,
       now: () => Date.now(),
       setTimer: (callback, ms) => setTimeout(callback, idle ? 0 : ms),
@@ -541,6 +542,28 @@ describe('kernel sessions across tabs', () => {
       (entry) => entry.projectId === 'proj-a'
     );
   }
+
+  it('does not replace a new owner’s session when an older close finally writes', async () => {
+    await save('proj-a', 1024, 1, 'previous');
+    const closing = {
+      projectId: 'proj-a',
+      contentKey: 'closing',
+      identity: IDENTITY,
+      bytes: 1024,
+      session: session('proj-a', 8),
+      expectedPreviousContent: 'previous'
+    };
+    expect(await saveKernelSession(closing, 2)).toBe(true);
+    await save('proj-a', 1024, 3, 'new-owner');
+    for (const expectedPreviousContent of [null, 'closing']) {
+      expect(
+        await saveKernelSession({ ...closing, expectedPreviousContent }, 4)
+      ).toBe(false);
+    }
+    expect(await loadKernelSession('proj-a', 'new-owner', IDENTITY)).toEqual(
+      session('proj-a')
+    );
+  });
 
   it('replaces a session that failed once; the replacement restores', async () => {
     await save('proj-a', 1024, 1);

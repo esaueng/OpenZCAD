@@ -39,6 +39,7 @@ function harness(overrides: Partial<KernelSessionPersistenceDeps> = {}) {
       value === SESSION,
     estimateBytes: () => 10,
     workSerial: () => serial,
+    readBarrier: async () => undefined,
     yieldControl: () => () => undefined,
     now: () => Date.now(),
     setTimer: (callback: () => void, ms: number) => setTimeout(callback, ms),
@@ -346,7 +347,10 @@ describe('capture', () => {
     persistence.schedule(adapter, other, 'other-key');
     persistence.retain(other.projectId);
     await vi.advanceTimersByTimeAsync(KERNEL_SESSION_IDLE_MS);
-    expect(adapter.captureHistorySession).toHaveBeenCalledWith(other);
+    expect(adapter.captureHistorySession).toHaveBeenCalledWith(
+      other,
+      expect.any(Function)
+    );
     expect(deps.save).toHaveBeenCalledOnce();
   });
 
@@ -356,7 +360,10 @@ describe('capture', () => {
     await vi.advanceTimersByTimeAsync(KERNEL_SESSION_IDLE_MS - 1);
     expect(adapter.captureHistorySession).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
-    expect(adapter.captureHistorySession).toHaveBeenCalledWith(document);
+    expect(adapter.captureHistorySession).toHaveBeenCalledWith(
+      document,
+      expect.any(Function)
+    );
     expect(deps.save).toHaveBeenCalledWith({
       projectId: document.projectId,
       contentKey: 'key',
@@ -446,12 +453,50 @@ describe('capture', () => {
         expect(save).toHaveBeenLastCalledWith(
           expect.objectContaining({
             projectId: edit.projectId,
-            contentKey: 'edited'
+            contentKey: 'edited',
+            expectedPreviousContent: 'previous'
           })
         );
       }
       await vi.advanceTimersByTimeAsync(KERNEL_SESSION_MIN_INTERVAL_MS * 2);
       expect(save).toHaveBeenCalledTimes(outcome === 'save' ? 2 : 1);
+    }
+  );
+
+  it.each([false, true])(
+    'waits for posted work even when the snapshot started at idle (%s)',
+    async (idle) => {
+      let echo!: () => void;
+      const readBarrier = vi.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            echo = resolve;
+          })
+      );
+      const { persistence, adapter, deps, work } = harness({ readBarrier });
+      let loaded!: () => void;
+      const moduleReady = new Promise<void>((resolve) => {
+        loaded = resolve;
+      });
+      const serialize = vi.fn(() => SESSION);
+      adapter.captureHistorySession.mockImplementationOnce(
+        async (_, before) => {
+          await moduleReady;
+          return before && !(await before()) ? null : serialize();
+        }
+      );
+      persistence.schedule(adapter, document, 'edit');
+      if (idle) await vi.advanceTimersByTimeAsync(KERNEL_SESSION_IDLE_MS);
+      persistence.close(document.projectId, 'edit');
+      loaded();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(readBarrier).toHaveBeenCalledOnce();
+      expect(serialize).not.toHaveBeenCalled();
+      work();
+      echo();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(serialize).not.toHaveBeenCalled();
+      expect(deps.save).not.toHaveBeenCalled();
     }
   );
 

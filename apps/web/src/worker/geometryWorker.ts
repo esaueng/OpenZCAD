@@ -1463,6 +1463,7 @@ const kernelSessions = new KernelSessionPersistence({
     sessionModule?.estimateStructuredBytes(session) ?? Number.POSITIVE_INFINITY,
   maxBytes: MAX_KERNEL_SESSION_BYTES,
   workSerial: () => workRequestSerial,
+  readBarrier: () => messageBarrier.wait(),
   yieldControl: () => geometryYield(),
   now: () => performance.now(),
   setTimer: (callback, ms) => setTimeout(callback, ms),

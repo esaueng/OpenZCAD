@@ -245,7 +245,8 @@ describe('geometry worker persisted sessions', { timeout: 15_000 }, () => {
     await vi.waitFor(
       () =>
         expect(adapter.captureHistorySession).toHaveBeenCalledWith(
-          expect.objectContaining({ version: retained.version })
+          expect.objectContaining({ version: retained.version }),
+          expect.any(Function)
         ),
       { timeout: KERNEL_SESSION_IDLE_MS + 2_000 }
     );
@@ -703,7 +704,9 @@ describe('geometry worker persisted sessions', { timeout: 15_000 }, () => {
     // The switch re-arms A's idle wait: past it twice over.
     await settle();
     await settle();
-    expect(adapter.captureHistorySession).not.toHaveBeenCalledWith(document);
+    expect(
+      adapter.captureHistorySession.mock.calls.map((args) => args.at(0))
+    ).not.toContainEqual(document);
     expect(store.save).not.toHaveBeenCalledWith(
       expect.objectContaining({ projectId: document.projectId })
     );
@@ -994,7 +997,12 @@ describe('geometry worker persisted sessions', { timeout: 15_000 }, () => {
     'rechecks live ownership before flushing a library close (persist=%s)',
     async (persistSession) => {
       const { scope, adapter } = await installWorker();
-      post(scope, { type: 'sync', document, lineageDemand: [], persistSession });
+      post(scope, {
+        type: 'sync',
+        document,
+        lineageDemand: [],
+        persistSession
+      });
       await vi.waitFor(() =>
         expect(published(scope, document.version)).toBe(true)
       );

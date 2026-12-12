@@ -2,6 +2,7 @@ import { act, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createProjectDocument,
+  createCheckpoint,
   addPrimitiveFeature,
   booleanBodies
 } from '@openzcad/document-core';
@@ -139,6 +140,23 @@ describe('useGeometryWorker persisted kernel sessions', () => {
     result.current.sync(document, [], { persistSession: false });
     result.current.sync(null, [], { savedOnClose: document });
     expect(worker.postMessage).toHaveBeenLastCalledWith({ type: 'cancel' });
+  });
+
+  it('keeps an eligible close after a device save point without another broadcast', () => {
+    installWorker();
+    const document = createProjectDocument('Closing', toUserId('user'));
+    const saved = createCheckpoint(document, 'Local save point');
+    const host = { manager: () => null, onDerived: vi.fn(), onError: vi.fn() };
+    const { result } = renderHook(() => useGeometryWorker(host));
+    const worker = FakeWorker.instances[0]!;
+    result.current.sync(document, [], { persistSession: true });
+    result.current.sync(saved, [], { persistSession: true });
+    expect(broadcasts(worker)).toBe(1);
+    result.current.sync(null, [], { savedOnClose: saved });
+    expect(worker.postMessage).toHaveBeenLastCalledWith({
+      type: 'cancel',
+      saveSessionFor: document.projectId
+    });
   });
 
   it('drops the original session when a refused edit was saved only as a copy', () => {

@@ -82,6 +82,7 @@ export interface KernelSessionPersistenceDeps {
     identity: string;
     bytes: number;
     session: PersistedHistorySession;
+    expectedPreviousContent?: string | null;
   }): Promise<boolean>;
   /**
    * The stored session of that content and build failed to restore: counts
@@ -105,6 +106,8 @@ export interface KernelSessionPersistenceDeps {
   maxBytes?: number;
   /** Counts work requests; idle work stops when it changes. */
   workSerial(): number;
+  /** Resolves behind messages already posted by the foreground. */
+  readBarrier(): Promise<void>;
   /** Lets the worker receive messages between a warm-up's features. */
   yieldControl(): () => Promise<void> | void;
   now(): number;
@@ -454,15 +457,13 @@ export class KernelSessionPersistence {
     if (!current()) return;
     this.capturing = active;
     try {
-      let session = await (active.closeSerial === undefined
-        ? adapter.captureHistorySession!(document)
-        : adapter.captureHistorySession!(document, async () => {
-            // Even a cached import can resume before an already posted sync.
-            await new Promise<void>((resolve) =>
-              this.deps.setTimer(resolve, 0)
-            );
-            return current();
-          }));
+      // Even a capture started at idle can become a close capture while
+      // the adapter awaits its module. Read queued input before serializing.
+      let session = await adapter.captureHistorySession!(document, async () => {
+        if (!current()) return false;
+        if (active.closeSerial !== undefined) await this.deps.readBarrier();
+        return current();
+      });
       // Not the kernel's current state any more, or not snapshotable: the
       // next complete result schedules again. Forgotten meanwhile (closed,
       // or no longer a document to persist): nothing is stored.
@@ -488,7 +489,15 @@ export class KernelSessionPersistence {
         contentKey,
         identity,
         bytes,
-        session
+        session,
+        // Once the tab releases its claim, only replace the row this
+        // worker restored or wrote, including a just-settled older write.
+        ...(active.closeSerial === undefined
+          ? {}
+          : {
+              expectedPreviousContent:
+                this.stored.get(document.projectId) ?? null
+            })
       });
       this.deps.report?.({
         kind: 'capture',
