@@ -5221,13 +5221,14 @@ describe('DrawingWorkspace geometric tolerancing (D07 v98)', () => {
       ['Tertiary', 'C', 'mmc']
     ] as const;
     for (const [slot, letter, material] of expected) {
+      const select = within(datums).getByRole<HTMLSelectElement>('combobox', {
+        name: slot
+      });
+      expect(select.value).toBe(letter);
+      // The modifier named for this slot sits in this slot's row.
+      const row = select.closest<HTMLElement>('.drawing-field-row')!;
       expect(
-        within(datums).getByRole<HTMLSelectElement>('combobox', {
-          name: slot
-        }).value
-      ).toBe(letter);
-      expect(
-        within(datums).getByRole<HTMLSelectElement>('combobox', {
+        within(row).getByRole<HTMLSelectElement>('combobox', {
           name: `${slot} datum modifier`
         }).value
       ).toBe(material);
