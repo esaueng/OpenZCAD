@@ -506,7 +506,7 @@ export function JointDetails({
                 aria-label={`${label} slider`}
                 min={track.min}
                 max={track.max}
-                step={step}
+                step={track.step}
                 value={sliderTrackPosition(value, range, track)}
                 disabled={unsolved !== null || lockedDof(dof)}
                 onChange={(event) => {

@@ -360,29 +360,37 @@ export function sliderRange(
   };
 }
 
+/** A slider's range input: its own ends and the step it moves in. */
+export interface SliderTrack extends AssemblyDofLimit {
+  step: number | 'any';
+}
+
 /**
- * The range input's own ends for a slider travelling `range` in `step`s:
+ * The range input for a slider travelling `range` in `step`s: its ends
  * widened to whole steps from zero. A browser keeps a range input on the
  * step grid its `min` starts, so a span that is no whole number of steps
  * (a gear pair's −32.398…43 mm) left End a fraction of a step short of the
  * maximum (#2180). On this grid both ends are a step, and
- * {@link sliderTrackValue} maps each back to the exact limit.
+ * {@link sliderTrackValue} maps each back to the exact limit. A span that
+ * fits in one step has no step between its ends to show a value at, so it
+ * runs between the exact limits without a grid.
  */
 export function sliderTrack(
   range: AssemblyDofLimit,
   step: number
-): AssemblyDofLimit {
-  const onGrid = (value: number, outward: (steps: number) => number) => {
+): SliderTrack {
+  // Whole steps from zero to a limit, rounded outward.
+  const stepsTo = (value: number, outward: (steps: number) => number) => {
     const steps = value / step;
     const whole = Math.round(steps);
     // A limit already on the grid (2, 0.3) stays put, not a step out.
-    const n = Math.abs(steps - whole) < 1e-9 ? whole : outward(steps);
-    return Number((n * step).toPrecision(12)) || 0;
+    return Math.abs(steps - whole) < 1e-9 ? whole : outward(steps);
   };
-  return {
-    min: onGrid(range.min, Math.floor),
-    max: onGrid(range.max, Math.ceil)
-  };
+  const min = stepsTo(range.min, Math.floor);
+  const max = stepsTo(range.max, Math.ceil);
+  if (max - min < 2) return { ...range, step: 'any' };
+  const at = (n: number) => Number((n * step).toPrecision(12)) || 0;
+  return { min: at(min), max: at(max), step };
 }
 
 /** A value the slider landed on: an end of its track is the exact limit. */
@@ -397,19 +405,26 @@ export function sliderTrackValue(
 }
 
 /**
- * Where the slider's thumb shows a value: a value at a limit sits at that
- * end of the track. A browser rounds the thumb to the nearest step, which
- * for a limit between steps can be a step short (123.2° shown at 123°) or,
- * on a span under a step, the other end, where End would move nothing.
+ * Where the slider's thumb shows a value. A browser rounds the thumb to the
+ * nearest step: a limit between steps would show a step short (123.2° at
+ * 123°), and a value within half a step of an end would show at that end,
+ * where End (or Home) moves nothing. So a value at a limit sits at that end
+ * of the track, and any other at least a step inside it.
  */
 export function sliderTrackPosition(
   value: number,
   range: AssemblyDofLimit,
-  track: AssemblyDofLimit
+  track: SliderTrack
 ): number {
   if (value >= range.max) return track.max;
   if (value <= range.min) return track.min;
-  return value;
+  if (track.step === 'any') return value;
+  const inside = (end: number, by: number) =>
+    Number((end + by).toPrecision(12));
+  return Math.min(
+    inside(track.max, -track.step),
+    Math.max(inside(track.min, track.step), value)
+  );
 }
 
 /** A stored name: trimmed and within the schema's length. */
