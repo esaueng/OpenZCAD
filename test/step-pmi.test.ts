@@ -1,8 +1,10 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   addPrimitiveFeature,
+  assertStorableDocument,
   createObjectFolder,
   createProjectDocument,
+  normalizeDocument,
   transformBody
 } from '@openzcad/document-core';
 import { createExactKernelAdapter } from '@openzcad/kernel-adapter/exact';
@@ -392,6 +394,85 @@ describe('D07 AP242 semantic PMI (slice D)', () => {
     // part's datum is not in its frame, so it is left out.
     expect(file.all(/POSITION_TOLERANCE/)).toHaveLength(0);
     expect(file.all(/FLATNESS_TOLERANCE/)).toHaveLength(1);
+  }, 120_000);
+
+  it('keeps each datum boundary of A | C(L) | B(M) through a native reload and into its compartment (#2259)', async () => {
+    const base = await bracket();
+    const bodies = (await adapter.syncDocument(base)).bodyRepresentations;
+    const boxId = base.bodyOrder[0] as BodyId;
+    const plane = (axis: 'x' | 'y', sign: 1 | -1) =>
+      pmiFaceRef(
+        bodies,
+        boxId,
+        bodies[boxId]!.topology!.faces.find(
+          (face) =>
+            face.geometry?.surfaceType === 'plane' &&
+            Math.abs((face.geometry.normal?.[axis] ?? 0) - sign) < 1e-9
+        )!.hash
+      )!;
+    const [datumA, , position] = base.pmi!.annotations as [
+      ModelPmiAnnotation,
+      ModelPmiAnnotation,
+      ModelPmiAnnotation & { kind: 'feature-control-frame' }
+    ];
+    const authored: ProjectDocument = {
+      ...base,
+      pmi: {
+        annotations: [
+          datumA,
+          {
+            pmiId: id('b'),
+            kind: 'datum-feature',
+            face: plane('x', -1),
+            anchor: { x: 0, y: 0, z: 3 },
+            letter: 'B'
+          },
+          {
+            pmiId: id('c'),
+            kind: 'datum-feature',
+            face: plane('y', 1),
+            anchor: { x: 10, y: 10, z: 3 },
+            letter: 'C'
+          },
+          {
+            ...position,
+            amount: 0.2032,
+            datums: [
+              { letter: 'A' },
+              { letter: 'C', material: 'lmc' },
+              { letter: 'B', material: 'mmc' }
+            ]
+          }
+        ]
+      }
+    };
+    expect(() => assertStorableDocument(authored)).not.toThrow();
+    const reloaded = normalizeDocument(
+      JSON.parse(JSON.stringify(authored)) as ProjectDocument
+    );
+    expect(reloaded.pmi).toEqual(authored.pmi);
+    const file = parse(
+      await adapter.exportStep(reloaded, [...reloaded.bodyOrder], {
+        protocol: 'ap242',
+        timestamp: '2026-11-17T00:00:00'
+      })
+    );
+    const [pds] = file.all(/^PRODUCT_DEFINITION_SHAPE\(/)[0]!;
+    const datum = (letter: string) =>
+      file.all(new RegExp(`^DATUM\\('datum ${letter}'`))[0]![0];
+    const [, position242] = file.all(/POSITION_TOLERANCE\(\)/)[0]!;
+    const system = file.entities.get(file.refs(position242)[2]!)!;
+    expect(system).toMatch(/^DATUM_SYSTEM\('A\|C\(L\)\|B\(M\)', /);
+    expect(
+      file
+        .refs(system)
+        .slice(1)
+        .map((ref) => file.entities.get(ref))
+    ).toEqual([
+      `DATUM_REFERENCE_COMPARTMENT('', $, ${pds}, .F., ${datum('A')}, $)`,
+      `DATUM_REFERENCE_COMPARTMENT('', $, ${pds}, .F., ${datum('C')}, (SIMPLE_DATUM_REFERENCE_MODIFIER(.LEAST_MATERIAL_REQUIREMENT.)))`,
+      `DATUM_REFERENCE_COMPARTMENT('', $, ${pds}, .F., ${datum('B')}, (SIMPLE_DATUM_REFERENCE_MODIFIER(.MAXIMUM_MATERIAL_REQUIREMENT.)))`
+    ]);
   }, 120_000);
 
   it('refuses a shell that is not the kernel’s faces', () => {

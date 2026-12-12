@@ -449,6 +449,10 @@ function FrameFields(props: {
   const required = DRAWING_DATUM_REQUIRED_CHARACTERISTICS.includes(
     frame.characteristic
   );
+  // #2259: per-reference material boundary, as on a drawing frame.
+  const datumModifiers = DRAWING_DATUM_MATERIAL_CHARACTERISTICS.includes(
+    frame.characteristic
+  );
   const withDatums = (list: Frame['datums'] & object) => {
     const { datums: _previous, ...rest } = frame;
     return list.length ? { ...rest, datums: list } : rest;
@@ -586,7 +590,7 @@ function FrameFields(props: {
           const others = datums
             .filter((_, other) => other !== index)
             .map((entry) => entry.letter);
-          return (
+          return [
             <label key={index} className="pmi-field">
               <span>{PRECEDENCE[index]} datum</span>
               <select
@@ -623,8 +627,38 @@ function FrameFields(props: {
                     </option>
                   ))}
               </select>
-            </label>
-          );
+            </label>,
+            datumModifiers ? (
+              <label key={`${index}m`} className="pmi-field">
+                <span>Modifier</span>
+                <select
+                  aria-label={`${PRECEDENCE[index]} datum modifier`}
+                  value={reference?.material ?? ''}
+                  disabled={disabled || !reference}
+                  onChange={(event) => {
+                    const material = event.target.value as
+                      DrawingMaterialCondition | '';
+                    props.onUpdate(
+                      withDatums(
+                        datums.map((entry, at) =>
+                          at === index
+                            ? material
+                              ? { letter: entry.letter, material }
+                              : { letter: entry.letter }
+                            : entry
+                        )
+                      ),
+                      'Change frame datums'
+                    );
+                  }}
+                >
+                  <option value="">RMB</option>
+                  <option value="mmc">MMB (M)</option>
+                  <option value="lmc">LMB (L)</option>
+                </select>
+              </label>
+            ) : null
+          ];
         })
       )}
     </>
