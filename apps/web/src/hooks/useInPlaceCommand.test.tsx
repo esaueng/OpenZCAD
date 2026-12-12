@@ -991,7 +991,7 @@ describe('useInPlaceCommand: thread', () => {
     });
     expect(taken).toBe(false);
     expect(hook.result.current.refusal).toMatch(
-      /^20; a thread here runs at most 12/
+      /^20; A thread here runs at most 12/
     );
     expect(hook.result.current.canFinish).toBe(false);
     expect(hook.result.current.values.length).toBe(12);
@@ -1032,7 +1032,7 @@ describe('useInPlaceCommand: thread', () => {
     });
     expect(taken).toBe(false);
     expect(hook.result.current.refusal).toMatch(
-      /^3; with the length at 10, the offset can be at most 2\./
+      /^3; With the length at 10, the offset can be at most 2\./
     );
     expect(hook.result.current.values.offset).toBe(0);
     expect(hook.result.current.values.length).toBe(10);
@@ -1089,7 +1089,7 @@ describe('useInPlaceCommand: thread', () => {
       'length'
     ]);
     expect(hook.result.current.refusal).toMatch(
-      /^12; the face is only 12 long\./
+      /^12; The face is only 12 long\./
     );
     expect(hook.result.current.canFinish).toBe(false);
     act(() => {
@@ -1155,20 +1155,26 @@ describe('useInPlaceCommand: thread', () => {
     // 1. Length 13 on its chip: refused, Done held.
     fireEvent.click(screen.getByRole('button', { name: 'Chip length 13' }));
     await waitFor(() => expect(done).toBeDisabled());
-    expect(bar()).toContain('a thread here runs at most 12');
+    expect(bar()).toContain('A thread here runs at most 12');
     // 2. Offset 12 typed in Options, refused, then abandoned by leaving.
     const field = screen.getByRole('textbox', { name: 'Offset' });
     fireEvent.focus(field);
     fireEvent.change(field, { target: { value: '12' } });
     fireEvent.keyDown(field, { key: 'Enter' });
-    expect(bar()).toContain('the face is only 12 long');
+    expect(bar()).toContain('The face is only 12 long');
     fireEvent.blur(field);
     expect(field).toHaveValue('0');
+    // #2211: the field says why its entry was put back, and only there.
+    const restored = screen.getByRole('alert');
+    expect(restored).toHaveTextContent(
+      'The face is only 12 long. 12 was not applied; Offset is 0 again.'
+    );
+    const barRefusal = () => bar().replace(restored.textContent ?? '', '');
     // 3. The length's refusal still stands: shown, and Done held.
     await waitFor(() =>
-      expect(bar()).toContain('a thread here runs at most 12')
+      expect(barRefusal()).toContain('A thread here runs at most 12')
     );
-    expect(bar()).not.toContain('the face is only 12 long');
+    expect(barRefusal()).not.toContain('The face is only 12 long');
     expect(done).toBeDisabled();
     // The length fixed on its chip: nothing refused, Done back.
     fireEvent.click(screen.getByRole('button', { name: 'Chip length 8' }));
@@ -1189,7 +1195,7 @@ describe('useInPlaceCommand: thread', () => {
       expect(done).toBeDisabled();
       expect(
         screen.getByRole('group', { name: 'Thread command' }).textContent
-      ).toContain('the face is only 12 long');
+      ).toContain('The face is only 12 long');
     };
     // Escape puts the field back to 0: Done no longer waits on the 12.
     refuse();
@@ -1222,13 +1228,13 @@ describe('useInPlaceCommand: thread', () => {
     act(() => {
       hook.result.current.restoreValue('length', 12, undefined, false);
     });
-    expect(hook.result.current.refusal).toMatch(/^13; a thread here runs/);
+    expect(hook.result.current.refusal).toMatch(/^13; A thread here runs/);
     expect(hook.result.current.canFinish).toBe(false);
     // An offset refused in Options as well: its refusal is its own.
     act(() => {
       hook.result.current.setValue('offset', 12);
     });
-    expect(hook.result.current.refusal).toMatch(/^12; the face is only/);
+    expect(hook.result.current.refusal).toMatch(/^12; The face is only/);
     // The length chip reopened and canceled (Escape, untyped): its refusal
     // goes, and only its own; the offset's still holds Done.
     act(() => {
@@ -1240,7 +1246,7 @@ describe('useInPlaceCommand: thread', () => {
         false
       );
     });
-    expect(hook.result.current.refusal).toMatch(/^12; the face is only/);
+    expect(hook.result.current.refusal).toMatch(/^12; The face is only/);
     expect(hook.result.current.canFinish).toBe(false);
     expect(hook.result.current.values.length).toBe(12);
     act(() => {
@@ -1566,7 +1572,7 @@ describe('useInPlaceCommand: thread', () => {
     });
     expect(taken).toBe(false);
     expect(hook.result.current.refusal).toMatch(
-      /^3; with the length at 10, the offset can be at most 2\./
+      /^3; With the length at 10, the offset can be at most 2\./
     );
     expect(hook.result.current.values.length).toBe(10);
     expect(hook.result.current.values.offset).toBe(2);
@@ -1601,7 +1607,7 @@ describe('useInPlaceCommand: thread', () => {
     });
     expect(taken).toBe(false);
     expect(hook.result.current.refusal).toMatch(
-      /^3; the length is face_h \(12\), so the offset can be at most 0; change the length too\./
+      /^3; The length is face_h \(12\), so the offset can be at most 0; change the length too\./
     );
     expect(hook.result.current.values.length).toBe(12);
     expect(hook.result.current.raws.length).toBe('face_h');

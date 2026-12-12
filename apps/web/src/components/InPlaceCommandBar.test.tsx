@@ -1477,6 +1477,185 @@ describe('Done with a number still being typed in Options', () => {
   });
 });
 
+describe('a refused Options entry given up on leaving the field (#2211)', () => {
+  // A two-start internal thread on an 18 mm bore face, Length 10 at Offset
+  // 1.5: the face leaves at most 16.5 mm. As the app holds them, a typed
+  // value the thread refuses stands as the bar's refusal and holds Done
+  // until it is taken or given up (`refuseEntry` / `dropRefusal`).
+  function ThreadEdit({
+    onRefusal,
+    hideRef
+  }: {
+    onRefusal?(refusal: string | null): void;
+    hideRef?: { current: (() => void) | null };
+  } = {}) {
+    const [length, setLength] = useState(10);
+    const [starts, setStarts] = useState(2);
+    const [refusal, setRefusal] = useState<string | null>(null);
+    const [hidden, setHidden] = useState(false);
+    if (hideRef) hideRef.current = () => setHidden(true);
+    onRefusal?.(refusal);
+    if (hidden) return null;
+    return (
+      <InPlaceCommandBar
+        title="Thread"
+        hint="Drag the arrow for a partial thread"
+        canFinish={refusal === null}
+        refusal={refusal}
+        unitLabel="mm"
+        values={[
+          {
+            id: 'length',
+            label: 'Length',
+            text: String(length),
+            suffix: 'mm',
+            value: length,
+            min: 0
+          },
+          {
+            id: 'starts',
+            label: 'Starts',
+            text: String(starts),
+            value: starts,
+            min: 1,
+            max: 16,
+            integer: true
+          }
+        ]}
+        onValueCommit={(id, text) => {
+          const next = Number(text);
+          if (id === 'starts') {
+            if (!Number.isInteger(next) || next < 1 || next > 16) {
+              setRefusal(`${text}; Thread starts takes whole numbers 1 to 16.`);
+              return false;
+            }
+            setStarts(next);
+          } else {
+            if (next > 16.5) {
+              setRefusal(
+                `${text}; A thread here runs at most 16.5, to the face's far end.`
+              );
+              return false;
+            }
+            setLength(next);
+          }
+          setRefusal(null);
+          return true;
+        }}
+        onValueRestore={() => setRefusal(null)}
+        onDone={vi.fn()}
+        onCancel={vi.fn()}
+      />
+    );
+  }
+
+  /** Types `text` into the field and tabs out of it. */
+  function typeAndLeave(field: HTMLElement, text: string) {
+    fireEvent.focus(field);
+    fireEvent.input(field, { target: { value: text } });
+    fireEvent.blur(field);
+  }
+
+  it.each([
+    ['2.5', 'a fraction'],
+    ['17', 'more than 16']
+  ])('says why Starts %s (%s) was put back, and what it holds', (entry) => {
+    render(<ThreadEdit />);
+    const field = screen.getByRole('textbox', { name: 'Starts' });
+    typeAndLeave(field, entry);
+    // Put back, as before: the last valid value stands and Done takes it.
+    expect(field).toHaveValue('2');
+    expect(field).not.toHaveAttribute('aria-invalid');
+    expect(screen.getByRole('button', { name: /Done/ })).toBeEnabled();
+    // But not silently: the field says the rule, the entry and the value.
+    const note = screen.getByRole('alert');
+    expect(note).toHaveTextContent(
+      `Starts must be a whole number from 1 to 16. ${entry} was not applied; Starts is 2 again.`
+    );
+    expect(field).toHaveAttribute('aria-describedby', note.id);
+  });
+
+  it('says the most the face leaves for a Length past it, from the bar refusal', () => {
+    render(<ThreadEdit />);
+    const field = screen.getByRole('textbox', { name: 'Length' });
+    typeAndLeave(field, '16.51');
+    expect(field).toHaveValue('10');
+    expect(screen.getByRole('button', { name: /Done/ })).toBeEnabled();
+    const note = screen.getByRole('alert');
+    // The bar's reason, as it reads there (it is no kernel failure).
+    expect(note).toHaveTextContent(
+      "A thread here runs at most 16.5, to the face's far end. 16.51 mm was not applied; Length is 10 mm again."
+    );
+    expect(field).toHaveAttribute('aria-describedby', note.id);
+    // Entering the field again starts a new entry: the note goes.
+    fireEvent.focus(field);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(field).not.toHaveAttribute('aria-describedby');
+  });
+
+  it('keeps the same reason when Enter refused the entry before Tab', () => {
+    render(<ThreadEdit />);
+    const field = screen.getByRole('textbox', { name: 'Length' });
+    fireEvent.focus(field);
+    fireEvent.input(field, { target: { value: '16.51' } });
+    fireEvent.keyDown(field, { key: 'Enter' });
+    expect(field).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByRole('button', { name: /Done/ })).toBeDisabled();
+    fireEvent.blur(field);
+    expect(field).toHaveValue('10');
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      "A thread here runs at most 16.5, to the face's far end. 16.51 mm was not applied; Length is 10 mm again."
+    );
+  });
+
+  it.each(['16.49', '16.5'])(
+    'takes Length %s, up to the face end, with no note',
+    (entry) => {
+      render(<ThreadEdit />);
+      const field = screen.getByRole('textbox', { name: 'Length' });
+      typeAndLeave(field, entry);
+      expect(field).toHaveValue(entry);
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(field).not.toHaveAttribute('aria-describedby');
+    }
+  );
+
+  it('still gives the entry up when the field goes in the same update', () => {
+    // The note is read a layout pass later; a field gone by then must not
+    // leave its refusal holding Done.
+    let refusal: string | null = null;
+    const hideRef: { current: (() => void) | null } = { current: null };
+    render(
+      <ThreadEdit
+        hideRef={hideRef}
+        onRefusal={(next) => {
+          refusal = next;
+        }}
+      />
+    );
+    const field = screen.getByRole('textbox', { name: 'Starts' });
+    fireEvent.focus(field);
+    fireEvent.input(field, { target: { value: '17' } });
+    act(() => {
+      field.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+      hideRef.current?.();
+    });
+    expect(screen.queryByRole('textbox', { name: 'Starts' })).toBeNull();
+    expect(refusal).toBeNull();
+  });
+
+  it('says nothing when Escape gives the entry up', () => {
+    render(<ThreadEdit />);
+    const field = screen.getByRole('textbox', { name: 'Starts' });
+    fireEvent.focus(field);
+    fireEvent.input(field, { target: { value: '2.5' } });
+    fireEvent.keyDown(field, { key: 'Escape' });
+    fireEvent.blur(field);
+    expect(field).toHaveValue('2');
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+});
+
 describe('the state pill', () => {
   it('counts the seconds of a preview that takes a while', () => {
     // QA 2026-11-14 #16: a 10 x 10 grid's preview built for 72 s behind a

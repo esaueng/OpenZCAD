@@ -3849,7 +3849,7 @@ const gear: InPlaceToolSpec = {
  * v55) from the end picked nearer, the rest left as collars. Their length
  * drags and types as a thread's does.
  */
-const gearTeethSpan = faceSpan('faceWidth', 'teeth here run');
+const gearTeethSpan = faceSpan('faceWidth', 'Teeth here run');
 
 const gearTeeth: InPlaceToolSpec = {
   id: 'gear-teeth',

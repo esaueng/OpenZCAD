@@ -733,10 +733,10 @@ describe('face tools build the card state', () => {
     });
     // Neither may run the teeth past the face.
     expect(spec.refuseValue!('faceWidth', 11, values, slots, ctx)).toBe(
-      "teeth here run at most 10, to the face's far end."
+      "Teeth here run at most 10, to the face's far end."
     );
     expect(spec.refuseValue!('offset', 12, values, slots, ctx)).toBe(
-      'the face is only 12 long.'
+      'The face is only 12 long.'
     );
     // An offset alone keeps them running to the far end.
     expect(
