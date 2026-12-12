@@ -429,11 +429,22 @@ for (const account of [false, true]) {
       expect(
         await dropOnStartScreen(page, 'spline.dxf', DEGREE_FOUR_SPLINE_DXF)
       ).toBe(false);
+      let splineProjectId: string | null = null;
       if (account) {
+        const created = page.waitForResponse(
+          (response) =>
+            new URL(response.url()).pathname === '/api/projects' &&
+            response.request().method() === 'POST'
+        );
         await page
           .getByRole('dialog', { name: 'Where should spline be kept?' })
           .getByRole('button', { name: 'Save to my account' })
           .click();
+        const body = (await (await created).json()) as {
+          project: { projectId: string; name: string };
+        };
+        expect(body.project.name).toBe('spline');
+        splineProjectId = body.project.projectId;
       }
       // Back on the Library with the importer's own reason.
       await expect(page.locator('.toast.warning')).toContainText(
@@ -446,7 +457,12 @@ for (const account of [false, true]) {
       await expect(
         page.locator('.start-tile-name', { hasText: 'spline' })
       ).toHaveCount(0);
-      expect(destroyed).toHaveLength(account ? 1 : 0);
+      // Exactly the project made for the file, never the one before it.
+      expect(destroyed).toEqual(
+        splineProjectId
+          ? [`/api/projects/${encodeURIComponent(splineProjectId)}`]
+          : []
+      );
 
       // Nothing was saved either: a reload lists the same one project.
       await page.reload();
