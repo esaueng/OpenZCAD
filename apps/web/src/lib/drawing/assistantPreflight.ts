@@ -213,7 +213,8 @@ export function preflightDrawingPatch(
     before,
     after: sheet,
     bodies: source.bodies,
-    units: base.units
+    units: base.units,
+    holes: source.holeCallouts
   });
   // The generator's own plan passes by construction; the check stays as
   // the gate for it too, so the two can never disagree silently.
