@@ -54,7 +54,9 @@ export function prepareCommandChip(
   chip.setAttribute('role', 'button');
   chip.tabIndex = 0;
   chip.addEventListener('click', (event) => {
-    if (passClick?.(event)) return;
+    // Only a pointer's click has a place to pass on: `element.click()` and
+    // assistive activation (detail 0) carry no coordinates of their own.
+    if (event.detail > 0 && passClick?.(event)) return;
     markKeypadOpener(chip, false);
     open();
   });

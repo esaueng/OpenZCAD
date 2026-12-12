@@ -65,17 +65,23 @@ describe('command chip controls', () => {
     let pointUnder = true;
     const passClick = vi.fn(() => pointUnder);
     prepareCommandChip(chip, open, passClick);
+    const pointerClick = () =>
+      chip.dispatchEvent(new MouseEvent('click', { detail: 1 }));
     // A sketch point under the chip is picked; the keypad stays shut.
-    chip.click();
+    pointerClick();
     expect(passClick).toHaveBeenCalledTimes(1);
     expect(open).not.toHaveBeenCalled();
-    // Nothing under it: the chip opens its keypad as before.
-    pointUnder = false;
+    // A click with no pointer behind it (assistive activation) opens it.
     chip.click();
     expect(open).toHaveBeenCalledTimes(1);
+    expect(passClick).toHaveBeenCalledTimes(1);
+    // Nothing under it: the chip opens its keypad as before.
+    pointUnder = false;
+    pointerClick();
+    expect(open).toHaveBeenCalledTimes(2);
     // The keyboard always opens the keypad.
     chip.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
-    expect(open).toHaveBeenCalledTimes(2);
+    expect(open).toHaveBeenCalledTimes(3);
     expect(passClick).toHaveBeenCalledTimes(2);
   });
 

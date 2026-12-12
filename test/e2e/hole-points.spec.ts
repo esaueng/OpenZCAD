@@ -203,7 +203,11 @@ test(
     await expect(chip).toHaveCount(1);
     await waitForStillViewport(page);
     const under = await projected(canvas, [...POINTS[1]!, PLATE.z]);
-    await chip.dispatchEvent('click', { clientX: under.x, clientY: under.y });
+    await chip.dispatchEvent('click', {
+      clientX: under.x,
+      clientY: under.y,
+      detail: 1
+    });
     await expect(bar).toContainText('Click more points · 2 picked');
     await expect(page.locator('.numeric-keypad')).toHaveCount(0);
     await clickPoint(POINTS[2]!);
