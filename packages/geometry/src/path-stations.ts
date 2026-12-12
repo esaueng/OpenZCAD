@@ -264,9 +264,14 @@ export function pathPatternFitWarning(
   const { length, closed } = chain;
   const reach = spacing * (count - 1);
   const slack = 1e-9 * Math.max(1, length);
-  const scale = shown?.scale ?? 1;
-  const at = (value: number, places = 3) =>
-    `${Number((value * scale).toFixed(places))}${shown ? ` ${shown.unit}` : ''}`;
+  // A shown length too small or large for three places is written as the
+  // workspace writes it (`formatNumber`): in exponent notation.
+  const at = (value: number, places = 3) => {
+    if (!shown) return String(Number(value.toFixed(places)));
+    const scaled = value * shown.scale;
+    const abs = Math.abs(scaled);
+    return `${abs !== 0 && (abs < 1e-3 || abs >= 1e7) ? scaled.toExponential(places) : Number(scaled.toFixed(places))} ${shown.unit}`;
+  };
   if (closed && reach <= length + slack) {
     // Each way out is offered only if the fit takes it: one copy fewer
     // at this spacing, or `count` copies evenly round the loop, said as a
@@ -282,10 +287,7 @@ export function pathPatternFitWarning(
   }
   // At three places, and with no `shown`, this is the plain problem.
   let places = 3;
-  while (
-    places < 12 &&
-    (reach * scale).toFixed(places) === (length * scale).toFixed(places)
-  ) {
+  while (places < 12 && at(reach, places) === at(length, places)) {
     places += 1;
   }
   return `${count} copies ${at(spacing)} apart need ${at(reach, places)} of path, and the path is ${at(length, places)} long${closed ? ' all the way round' : ''}. Lower the count or the spacing.`;

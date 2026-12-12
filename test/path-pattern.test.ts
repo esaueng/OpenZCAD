@@ -465,6 +465,31 @@ describe('M02 patterns along a path: stations', () => {
       );
       expect(Number(amounts?.[1])).toBeGreaterThan(Number(amounts?.[2]));
       expect(pathPatternFitWarning(open, 5, 10, inch)).toBeNull();
+      // Shown in a larger unit, a length under a thousandth keeps its
+      // figure in exponent notation, as the workspace writes it.
+      const metres = { scale: 0.001, unit: 'm' };
+      expect(pathPatternFitWarning(small, 9, 0.4 / 1000, mm)).toMatch(
+        /9 copies 0\.4 mm apart /
+      );
+      const loop = chain([
+        {
+          kind: 'arc',
+          id: 'c',
+          center: { x: 0, y: 0 },
+          radius: 3.2 / (2 * Math.PI),
+          startAngle: 0,
+          sweep: 2 * Math.PI
+        }
+      ]);
+      expect(pathPatternFitWarning(loop, 9, 0.4, metres)).toMatch(
+        /^Copy 9 would land on the original where the path starts: 9 copies 4\.000e-4 m apart go exactly once round the 0\.003 m path, /
+      );
+      const short = chain([
+        { kind: 'line', id: 'a', start: { x: 0, y: 0 }, end: { x: 0.8, y: 0 } }
+      ]);
+      expect(pathPatternFitWarning(short, 3, 0.5, metres)).toBe(
+        '3 copies 5.000e-4 m apart need 0.001 m of path, and the path is 8.000e-4 m long. Lower the count or the spacing.'
+      );
     });
   });
 });
