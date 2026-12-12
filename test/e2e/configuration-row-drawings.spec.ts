@@ -65,10 +65,12 @@ test(
     // Labelled short, so it never runs off the paper; the reason is the
     // view's tooltip. Outlined only, with no tint.
     await expect(front.locator('.drawing-view-label')).toHaveText(
-      'Front — Not built',
+      'Front · Large — Not built',
       BUILT
     );
-    await expect(front.locator('title')).toContainText(`Front — ${reason}`);
+    await expect(front.locator('title')).toContainText(
+      `Front · Large — ${reason}`
+    );
     await expect(front).toHaveClass(/is-placeholder/);
     await expect(front.locator('.drawing-view-outline')).toHaveCSS(
       'fill',
@@ -94,7 +96,7 @@ test(
     ).toBeDisabled();
 
     // Its mass readout says the same, with no number.
-    await canvas.getByRole('button', { name: 'Front view' }).click();
+    await canvas.getByRole('button', { name: 'Front · Large view' }).click();
     const large = panel.getByRole('group', {
       name: 'Mass properties · Large'
     });

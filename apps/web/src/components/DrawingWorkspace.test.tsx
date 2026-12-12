@@ -1717,6 +1717,70 @@ describe('DrawingWorkspace', () => {
     expect(largeCalls).toHaveLength(0);
   });
 
+  it('names the configuration of two Front views pinned to different rows (#2112)', async () => {
+    const fingerprint = drawingSourceFingerprint({ [bodyId]: cube() }, [
+      bodyId
+    ])!;
+    let base = createConfigurations(
+      createProjectDocument('Bracket', toUserId('test')),
+      { rowId: 'row_narrow', name: 'Narrow' }
+    );
+    base = addConfigurationRow(base, { rowId: 'row_wide', name: 'Wide' });
+    const sheet = starter(fingerprint);
+    const [first, ...rest] = sheet.views;
+    expect(first!.orientation).toBe('front');
+    // A second, independent Front view: one pinned to each row.
+    const views = [
+      { ...first!, configurationId: 'row_narrow' },
+      ...rest,
+      {
+        ...first!,
+        viewId: 'dvw_front_wide' as DrawingViewId,
+        centerMm: { x: first!.centerMm.x + 120, y: first!.centerMm.y },
+        configurationId: 'row_wide'
+      }
+    ];
+    const document = { ...base, bodyOrder: [bodyId] };
+    const rowSheet: DrawingSheet = {
+      ...sheet,
+      source: {
+        fingerprint: rowFencedFingerprint(fingerprint, { views }, document)
+      },
+      views
+    };
+    const bodies = { [bodyId]: cube() };
+    render(
+      <DrawingWorkspace
+        document={{ ...document, drawings: { sheets: [rowSheet] } }}
+        bodies={bodies}
+        geometryPending={false}
+        defaultBodyIds={[bodyId]}
+        requestTessellation={vi.fn(displayTessellation(bodies))}
+        requestDrawRow={rowBuildOf(bodies)}
+        editDisabledReason={null}
+        onCommand={vi.fn(() => true)}
+        onStatus={vi.fn()}
+      />
+    );
+    // The view list tells the two Front views apart without selecting one.
+    const list = screen.getByRole('listbox', { name: 'Views on this sheet' });
+    expect(
+      within(list).getByRole('option', { name: 'Front · Narrow' })
+    ).toBeTruthy();
+    expect(
+      within(list).getByRole('option', { name: 'Front · Wide' })
+    ).toBeTruthy();
+    expect(within(list).queryByRole('option', { name: 'Front' })).toBeNull();
+    // So does each view's name on the sheet.
+    const canvas = screen.getByRole('application', { name: 'Sheet Sheet 1' });
+    for (const row of ['Narrow', 'Wide'])
+      await waitFor(() =>
+        expect(
+          within(canvas).getAllByText(new RegExp(`^Front · ${row}\\b`)).length
+        ).toBe(1)
+      );
+  });
+
   it('fails only the active row’s views when the active row cannot be meshed', async () => {
     const fingerprint = drawingSourceFingerprint({ [bodyId]: cube() }, [
       bodyId

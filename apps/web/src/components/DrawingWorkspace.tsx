@@ -394,6 +394,7 @@ import {
   partSheetFingerprint,
   projectionViewPartRows,
   sheetNamedRows,
+  viewConfigurationNames,
   viewConfigurationRows,
   viewNamedRows,
   type ProjectionView
@@ -2411,6 +2412,18 @@ function statusMessage(status: SheetStatus): string | null {
     case 'missing':
       return `${status.bodyNames.join(', ')} no longer exists. Remove it from its views.`;
   }
+}
+
+/**
+ * #2112: a view's name with the configuration it draws, "Front · Wide",
+ * where the sheet's views draw several (`viewConfigurationNames`).
+ */
+function configuredViewLabel(
+  view: DrawingView,
+  names: ReadonlyMap<DrawingViewId, string>
+): string {
+  const name = names.get(view.viewId);
+  return name ? `${viewLabel(view)} · ${name}` : viewLabel(view);
 }
 
 /** "The Front view", "The Front and Top views", "The Front, Top and Left views". */
@@ -6511,6 +6524,17 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
             (entry) => withoutActiveDraw(entry.fingerprint) === storedFence
           ) ?? null)
       : null;
+  // #2112: views told apart by the configuration each draws: as kept,
+  // while a stale sheet shows the drawing from before a row switch.
+  const keptConfigurations = keptDrawing?.configurations;
+  const configurationNames = useMemo(
+    () =>
+      sheet
+        ? viewConfigurationNames(sheet, document, keptConfigurations)
+        : new Map<DrawingViewId, string>(),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [sheet, document.configurations, keptConfigurations]
+  );
   /**
    * #2463: the views this sheet draws from a row that cannot be built (its
    * build failed, or it stood in for a failed feature), each as the
@@ -8639,7 +8663,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         const issue = placements.get(view.viewId);
         return issue === 'off-page' || issue === 'partly-off-page';
       })
-      .map((view) => viewLabel(view));
+      .map((view) => configuredViewLabel(view, configurationNames));
     const marks = annotationIds.flatMap((annotationId) => {
       const annotation = sheet.annotations?.find(
         (entry) => entry.annotationId === annotationId
@@ -10139,7 +10163,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         const issue = placements.get(view.viewId);
         return issue === 'past-border' || issue === 'over-title-block';
       })
-      .map((view) => viewLabel(view));
+      .map((view) => configuredViewLabel(view, configurationNames));
     const parts =
       names.length === 0
         ? []
@@ -10148,7 +10172,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
           ];
     if (overlaps.length > 0)
       parts.push(
-        `${overlaps.map(([a, b]) => `The ${viewLabel(a)} and ${viewLabel(b)} views overlap`).join('; ')} and would print over each other. Move them apart, or change a scale, before printing.`
+        `${overlaps.map(([a, b]) => `The ${configuredViewLabel(a, configurationNames)} and ${configuredViewLabel(b, configurationNames)} views overlap`).join('; ')} and would print over each other. Move them apart, or change a scale, before printing.`
       );
     return parts.length === 0 ? null : parts.join(' ');
   })();
@@ -11118,7 +11142,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
                 setSelectedAnnotationId(null);
               }}
             >
-              {viewLabel(view)}
+              {configuredViewLabel(view, configurationNames)}
               {issue ? ` (${PLACEMENT_LABELS[issue]})` : ''}
             </button>
           );
@@ -12028,7 +12052,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
               const box = viewPageBox(view, extent, shownSheet, document.units);
               const pad = 3;
               const ready = state?.state === 'ready';
-              const name = viewLabel(view);
+              const name = configuredViewLabel(view, configurationNames);
               const scale = differingViewScale(view, shownSheet);
               const label = scale ? `${name} (${scale})` : name;
               const notBuilt =
