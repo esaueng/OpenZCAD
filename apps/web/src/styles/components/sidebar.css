@@ -625,7 +625,7 @@
 }
 
 /* ── History timeline ────────────────────────────────────────
-   Features on one vertical line, one 30px line each: the step's icon, its
+   Features on one vertical line, one 26px line each: the step's icon, its
    name, its value and, when it has one, a status glyph. The value is never
    replaced by a status; the rail dot's shape and the glyph carry the state,
    and the words are spoken after the name. The row's actions take no room
@@ -924,7 +924,7 @@
   /* Three 24px actions and the 1px between them. */
   --history-actions-w: 74px;
   position: relative;
-  min-height: 30px;
+  min-height: 26px;
   /* Scrolled into view clear of the sticky batch bar above and the
      Latest button below. */
   scroll-margin-top: calc(2em + 16px);

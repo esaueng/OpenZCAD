@@ -4163,7 +4163,7 @@ button.command-rail.is-suggested {
 
 .model-panel-header {
   flex: 0 0 auto;
-  height: 32px;
+  height: 28px;
   box-sizing: border-box;
   display: flex;
   align-items: center;

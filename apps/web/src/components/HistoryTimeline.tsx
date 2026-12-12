@@ -1301,10 +1301,8 @@ export function HistoryTimeline({
 
   /**
    * Drops the New shortcut once its row is in view: its middle, where a
-   * click lands, lies in the visible part of the panel. The shortcut floats
-   * over the panel's foot, which is where a just-appended row usually is:
-   * left up, it took the first click meant for that row (an active
-   * command's plane pick included).
+   * click lands, lies in the visible part of the panel. Check before
+   * mounting the footer too, or it can push that very row out of view.
    */
   const dropPendingInView = useCallback(() => {
     const id = pendingAppendRef.current;
@@ -1789,7 +1787,9 @@ export function HistoryTimeline({
       setPendingAppendId(null);
       revealOperation(localAppend.nodeId);
     } else {
-      setPendingAppendId(localAppend.nodeId);
+      pendingAppendRef.current = localAppend.nodeId;
+      dropPendingInView();
+      setPendingAppendId(pendingAppendRef.current);
     }
   }, [
     localAppend,
@@ -1799,6 +1799,7 @@ export function HistoryTimeline({
     renamingId,
     draggingHandle,
     dragFeatureId,
+    dropPendingInView,
     revealOperation
   ]);
 
