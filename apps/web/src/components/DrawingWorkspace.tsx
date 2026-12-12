@@ -3766,6 +3766,7 @@ function ToleranceAnnotationFields(props: {
                   <label className="drawing-field">
                     <span>Modifier</span>
                     <select
+                      aria-label={`${DATUM_PRECEDENCE[index]} datum modifier`}
                       value={reference?.material ?? ''}
                       disabled={!editable || !reference}
                       onChange={(event) => {

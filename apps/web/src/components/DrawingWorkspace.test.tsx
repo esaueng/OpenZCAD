@@ -5172,6 +5172,71 @@ describe('DrawingWorkspace geometric tolerancing (D07 v98)', () => {
       [...secondary.options].find((option) => option.value === '')!.disabled
     ).toBe(false);
   });
+
+  it('names each datum modifier by its precedence slot (#2256)', async () => {
+    const sheet = starter(
+      drawingSourceFingerprint({ [bodyId]: cube() }, [bodyId])!
+    );
+    const front = sheet.views.find((view) => view.orientation === 'front')!;
+    const edge = { bodyId, hash: 210 };
+    sheet.annotations = [
+      ...(['A', 'B', 'C'] as const).map((letter, index): DrawingAnnotation => ({
+        annotationId: `dann_${letter}` as DrawingAnnotationId,
+        kind: 'datum-feature',
+        viewId: front.viewId,
+        leader: edge,
+        letter,
+        placementMm: { x: 20 * index, y: -30 }
+      })),
+      {
+        annotationId: 'dann_f' as DrawingAnnotationId,
+        kind: 'feature-control-frame',
+        viewId: front.viewId,
+        leader: edge,
+        characteristic: 'position',
+        amount: 0.1,
+        // Secondary and tertiary share a value, so only the name tells
+        // them apart.
+        datums: [
+          { letter: 'A' },
+          { letter: 'B', material: 'mmc' },
+          { letter: 'C', material: 'mmc' }
+        ],
+        placementMm: { x: 30, y: 0 }
+      }
+    ];
+    setup({ sheet });
+    const canvas = screen.getByRole('application', {
+      name: 'Sheet Sheet 1'
+    });
+    await userEvent.click(
+      await within(canvas).findByRole('button', {
+        name: /^Feature control frame Position/
+      })
+    );
+    const datums = screen.getByRole('group', { name: 'Datums' });
+    const expected = [
+      ['Primary', 'A', ''],
+      ['Secondary', 'B', 'mmc'],
+      ['Tertiary', 'C', 'mmc']
+    ] as const;
+    for (const [slot, letter, material] of expected) {
+      const select = within(datums).getByRole<HTMLSelectElement>('combobox', {
+        name: slot
+      });
+      expect(select.value).toBe(letter);
+      // The modifier named for this slot sits in this slot's row.
+      const row = select.closest<HTMLElement>('.drawing-field-row')!;
+      expect(
+        within(row).getByRole<HTMLSelectElement>('combobox', {
+          name: `${slot} datum modifier`
+        }).value
+      ).toBe(material);
+    }
+    expect(
+      within(datums).queryByRole('combobox', { name: 'Modifier' })
+    ).toBeNull();
+  });
 });
 
 describe('DrawingWorkspace dimension check (D06)', () => {
