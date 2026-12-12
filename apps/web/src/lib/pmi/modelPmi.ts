@@ -13,9 +13,14 @@ import {
   type ModelPmiAnnotation,
   type ModelPmiId,
   type ModelPmiSet,
+  type ProjectDocument,
   type UnitSystem,
   type Vector3
 } from '@openzcad/shared';
+import {
+  assemblyComponentBodies,
+  objectFolderPlacements
+} from '@openzcad/document-core';
 import { resolveFace, topologyResolutionMessage } from '../topologyResolution';
 
 import type {
@@ -43,8 +48,23 @@ export interface PmiFrameLayouts {
  * none of it weighs on the entry chunk.
  */
 
+/**
+ * #2262: a resolved frame that an AP242 export of the model, as Objects
+ * now arranges it, leaves out because a datum it names is on another
+ * product. The frame, its datum and both solids stay on the model and in
+ * the file; only this frame is not written.
+ */
+export interface ModelPmiProductScope {
+  /** The datum on another product, and its slot (0: primary). */
+  letter: string;
+  slot: number;
+  /** The body the datum is on, which the file writes as its own part. */
+  datumBodyId: BodyId;
+  message: string;
+}
+
 export type ModelPmiResolution =
-  | { ok: true; face: FaceTopology }
+  | { ok: true; face: FaceTopology; productScope?: ModelPmiProductScope }
   | {
       ok: false;
       /**
@@ -86,10 +106,112 @@ function nextDatumLetter(used: Iterable<string>): string {
   return 'A';
 }
 
-/** Each entry's face now, or why it has none. */
+/**
+ * #2262: the products an AP242 export of the whole model writes, as the
+ * export decides them (`stepPmiPartsOf`): one product for every body, or,
+ * once a body the model shows sits in an Objects folder or is shown by an
+ * assembly part, each body its own part named after it. Null for the one
+ * product. A frame is written only with datums on its own product, so a
+ * datum on another body is then out of its reference frame.
+ */
+export interface ModelPmiProducts {
+  /** What splits the bodies into parts. */
+  cause: 'folders' | 'assembly';
+  /** Each body's name, which its part in the file takes. */
+  names: ReadonlyMap<string, string>;
+}
+
+export function modelPmiProducts(
+  document: ProjectDocument | undefined,
+  bodies: Bodies
+): ModelPmiProducts | null {
+  if (!document || (!document.objectFolders && !document.assembly)) return null;
+  const shown = (bodyId: BodyId) => bodies[bodyId] !== undefined;
+  const folders = objectFolderPlacements(document);
+  // An empty folder, or one holding no body the model shows, writes no
+  // product tree: the file stays one product.
+  const foldered = document.bodyOrder.some(
+    (bodyId) => shown(bodyId) && (folders.get(bodyId) ?? null) !== null
+  );
+  // A part placing a body makes a product tree whatever the folders are,
+  // so taking bodies out of folders is no remedy there.
+  const placed =
+    (document.assembly?.components.length ?? 0) > 0 &&
+    [...assemblyComponentBodies(document, shown).values()].some(
+      (bodyId) => bodyId !== null
+    );
+  const cause = placed ? 'assembly' : foldered ? 'folders' : null;
+  if (!cause) return null;
+  const names = new Map<string, string>();
+  for (const node of Object.values(document.nodes))
+    if (node.kind === 'body') names.set(node.bodyId, node.name);
+  return { cause, names };
+}
+
+/**
+ * #2262: each declared datum letter's body, where its face resolves: the
+ * last datum feature with that letter, as the export keeps it.
+ */
+function datumBodies(
+  annotations: readonly ModelPmiAnnotation[],
+  resolutions: ReadonlyMap<ModelPmiId, ModelPmiResolution>
+): Map<string, BodyId> {
+  const at = new Map<string, BodyId>();
+  for (const entry of annotations)
+    if (entry.kind === 'datum-feature') {
+      if (resolutions.get(entry.pmiId)?.ok)
+        at.set(entry.letter, entry.face.bodyId);
+      else at.delete(entry.letter);
+    }
+  return at;
+}
+
+/**
+ * #2262: for the frame editor, each declared datum letter a frame on
+ * `bodyId` could name but an AP242 export would leave out, with the name of
+ * the body (the separate part) it is on.
+ */
+export function datumsOnOtherProducts(
+  pmi: ModelPmiSet | undefined,
+  resolutions: ReadonlyMap<ModelPmiId, ModelPmiResolution>,
+  products: ModelPmiProducts | null,
+  bodyId: BodyId
+): Map<string, string> {
+  const out = new Map<string, string>();
+  if (!products) return out;
+  for (const [letter, datumBody] of datumBodies(
+    pmi?.annotations ?? [],
+    resolutions
+  ))
+    if (datumBody !== bodyId)
+      out.set(letter, products.names.get(datumBody) ?? 'another body');
+  return out;
+}
+
+function productScopeMessage(
+  products: ModelPmiProducts,
+  letter: string,
+  slot: number,
+  datumBodyId: BodyId,
+  frameBodyId: BodyId
+): string {
+  const datumBody = products.names.get(datumBodyId) ?? 'another body';
+  const frameBody = products.names.get(frameBodyId) ?? 'its body';
+  const which = `${(PMI_DATUM_SLOTS[slot] ?? 'Datum').toLowerCase()} datum ${letter}`;
+  return products.cause === 'folders'
+    ? `AP242 leaves this frame out: its ${which} is on ${datumBody}, and with Objects folders the file writes ${datumBody} and ${frameBody} as separate parts. Choose a datum on ${frameBody}, or take the bodies out of folders so the file writes one part.`
+    : `AP242 leaves this frame out: its ${which} is on ${datumBody}, and the assembly's parts make the file write ${datumBody} and ${frameBody} as separate parts. Choose a datum on ${frameBody}.`;
+}
+
+/**
+ * Each entry's face now, or why it has none. With `products` (#2262), a
+ * resolved frame whose datum is on another product carries the AP242
+ * export constraint as `productScope`.
+ */
 export function resolveModelPmi(
   pmi: ModelPmiSet | undefined,
-  bodies: Bodies
+  bodies: Bodies,
+  products: ModelPmiProducts | null = null
 ): Map<ModelPmiId, ModelPmiResolution> {
   const annotations = pmi?.annotations ?? [];
   const letters = new Set(
@@ -139,6 +261,36 @@ export function resolveModelPmi(
       }
     }
     out.set(annotation.pmiId, { ok: true, face: found.entry });
+  }
+  if (!products) return out;
+  const datumAt = datumBodies(annotations, out);
+  for (const annotation of annotations) {
+    const resolution = out.get(annotation.pmiId);
+    if (annotation.kind !== 'feature-control-frame' || !resolution?.ok)
+      continue;
+    const frameBody = annotation.face.bodyId;
+    const slot = (annotation.datums ?? []).findIndex((reference) => {
+      const datumBody = datumAt.get(reference.letter);
+      return datumBody !== undefined && datumBody !== frameBody;
+    });
+    if (slot < 0) continue;
+    const letter = annotation.datums![slot]!.letter;
+    const datumBodyId = datumAt.get(letter)!;
+    out.set(annotation.pmiId, {
+      ...resolution,
+      productScope: {
+        letter,
+        slot,
+        datumBodyId,
+        message: productScopeMessage(
+          products,
+          letter,
+          slot,
+          datumBodyId,
+          frameBody
+        )
+      }
+    });
   }
   return out;
 }
@@ -338,6 +490,11 @@ export interface PmiViewportLabel {
   svg: string;
   name: string;
   broken: boolean;
+  /**
+   * #2262: why an AP242 export leaves this resolved frame out (its datum
+   * is on another product); absent when it is written.
+   */
+  exportNote?: string;
   selected: boolean;
 }
 
@@ -430,9 +587,10 @@ export function pmiViewportLabels(
   pmi: ModelPmiSet | undefined,
   bodies: Bodies,
   selectedPmiId: string | null,
-  layouts: PmiFrameLayouts
+  layouts: PmiFrameLayouts,
+  products: ModelPmiProducts | null = null
 ): PmiViewportLabel[] {
-  const resolutions = resolveModelPmi(pmi, bodies);
+  const resolutions = resolveModelPmi(pmi, bodies, products);
   return (pmi?.annotations ?? []).map((annotation) => {
     const resolution = resolutions.get(annotation.pmiId);
     return {
@@ -447,6 +605,9 @@ export function pmiViewportLabels(
       svg: modelPmiSvg(annotation, layouts),
       name: modelPmiName(annotation),
       broken: !resolution?.ok,
+      ...(resolution?.ok && resolution.productScope
+        ? { exportNote: resolution.productScope.message }
+        : {}),
       selected: annotation.pmiId === selectedPmiId
     };
   });

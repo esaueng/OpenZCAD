@@ -263,6 +263,97 @@ describe('PmiRows', () => {
       expect(disabled(characteristic)).toBe(false);
   });
 
+  it('shows a frame out of AP242 when Objects folders put its datum on another part (#2262)', () => {
+    const PLATE = 'body_plate';
+    const TOP = 303;
+    const twoBodies = {
+      ...representations,
+      [PLATE]: { topology: { faces: [face(TOP, 'plane')], edges: [] } }
+    } as unknown as Record<string, GeometryBodyRepresentation>;
+    const annotations: ModelPmiAnnotation[] = [
+      {
+        pmiId: id('a'),
+        kind: 'datum-feature',
+        face: { bodyId: PLATE, hash: TOP } as ModelPmiAnnotation['face'],
+        anchor: { x: 0, y: 0, z: 0 },
+        letter: 'A'
+      },
+      {
+        pmiId: id('d'),
+        kind: 'datum-feature',
+        face: { bodyId: BODY, hash: BARREL } as ModelPmiAnnotation['face'],
+        anchor: { x: 0, y: 0, z: 8 },
+        letter: 'D'
+      },
+      {
+        pmiId: id('par'),
+        kind: 'feature-control-frame',
+        face: { bodyId: BODY, hash: CAP } as ModelPmiAnnotation['face'],
+        anchor: { x: 0, y: 0, z: 16 },
+        characteristic: 'parallelism',
+        amount: 0.1,
+        datums: [{ letter: 'A' }]
+      }
+    ];
+    const document = (folders: boolean) =>
+      ({
+        units: 'mm',
+        bodyOrder: [PLATE, BODY],
+        nodes: {
+          plate: { kind: 'body', bodyId: PLATE, name: 'Datum plate' },
+          pin: { kind: 'body', bodyId: BODY, name: 'Gauge block' }
+        },
+        objectFolders: {
+          folders: folders
+            ? [
+                { id: 'f_plate', name: 'Fixture', parentId: null },
+                { id: 'f_gauge', name: 'Gauge', parentId: null }
+              ]
+            : [],
+          placements: folders ? { [PLATE]: 'f_plate', [BODY]: 'f_gauge' } : {}
+        },
+        pmi: { annotations },
+        derived: { bodyRepresentations: twoBodies }
+      }) as unknown as ProjectDocument;
+    act(() => setSelectedPmiId(id('par')));
+    const props = {
+      representations: twoBodies,
+      bodyNames: new Map([
+        [PLATE, 'Datum plate'],
+        [BODY, 'Gauge block']
+      ]),
+      editable: true,
+      onCommand: () => true
+    };
+    const { rerender } = render(
+      <PmiRows document={document(false)} {...props} />
+    );
+    // Ungrouped: one product, the frame plainly resolved.
+    const plain = screen.getByRole('button', { name: 'Parallelism | 0.1 | A' });
+    expect(plain.closest('.pmi-row')).not.toHaveClass('is-out-of-scope');
+    expect(
+      screen.getByRole('combobox', { name: 'Primary datum' })
+    ).toHaveTextContent(/^NoneAD$/);
+
+    rerender(<PmiRows document={document(true)} {...props} />);
+    const row = screen
+      .getByRole('button', { name: 'Parallelism | 0.1 | A (not in AP242)' })
+      .closest('.pmi-row');
+    expect(row).toHaveClass('is-out-of-scope');
+    expect(row).not.toHaveClass('is-broken');
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'AP242 leaves this frame out: its primary datum A is on Datum plate, and with Objects folders the file writes Datum plate and Gauge block as separate parts. Choose a datum on Gauge block, or take the bodies out of folders so the file writes one part.'
+    );
+    // The editor still offers A, and says what choosing it means; D, on the
+    // gauge itself, is offered plainly.
+    const primary = screen.getByRole('combobox', { name: 'Primary datum' });
+    const option = (value: string) =>
+      primary.querySelector<HTMLOptionElement>(`option[value="${value}"]`)!;
+    expect(option('A')).toHaveTextContent('A (on Datum plate: not in AP242)');
+    expect(option('D')).toHaveTextContent(/^D$/);
+  });
+
   it('keeps judging a frame by its face while a datum it names is undeclared', () => {
     act(() => setSelectedPmiId(id('pos')));
     // Position on the flat cap, its datum A deleted.
