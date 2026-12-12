@@ -1273,7 +1273,17 @@ export function faceSpan(lengthId: SpanLengthId, runs: string) {
               {
                 valueId: lengthId,
                 kind: 'chip',
-                key: `${key}:${face.bodyId}:${face.hash}:${lengthId}`,
+                // Where it stands, too: the viewport places a chip once
+                // per key (#2270).
+                key: [
+                  key,
+                  face.bodyId,
+                  face.hash,
+                  lengthId,
+                  anchor.x,
+                  anchor.y,
+                  anchor.z
+                ].join(':'),
                 params: { anchor }
               }
             ]
@@ -1293,6 +1303,15 @@ export function faceSpan(lengthId: SpanLengthId, runs: string) {
         geometry.radius
       );
       const round = (value: number) => Math.round(value * 1e6) / 1e6;
+      // #2270: the viewport keeps a rig while its key holds, so the key
+      // names where the arrow stands and points. An upstream transform
+      // moves the face without changing its stored hash, its length or
+      // (for a tilt about X) its radial; the arrow must still follow it.
+      const xyz = (vector: Vector3) => [
+        round(vector.x),
+        round(vector.y),
+        round(vector.z)
+      ];
       return [
         {
           valueId: lengthId,
@@ -1305,9 +1324,9 @@ export function faceSpan(lengthId: SpanLengthId, runs: string) {
             from,
             round(offset),
             round(geometry.length),
-            round(geometry.radial.x),
-            round(geometry.radial.y),
-            round(geometry.radial.z)
+            ...xyz(geometry.radial),
+            ...xyz(origin),
+            ...xyz(direction)
           ].join(':'),
           params: { origin, direction },
           max: reach
