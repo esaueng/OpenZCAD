@@ -13,6 +13,7 @@ import {
   FEATURE_SUPPRESSED_METADATA_KEY,
   toUserId,
   type FeatureNode,
+  type FeatureWarning,
   type ProjectDocument
 } from '@openzcad/shared';
 import { FeatureHistoryPanel } from './FeatureHistoryPanel';
@@ -739,6 +740,118 @@ describe('an untyped warning on the History details', () => {
     );
     show(document, plate.id);
     expect(screen.queryByText('Needs repair')).toBeNull();
+  });
+});
+
+// #2269: the app keeps the rebuild's typed record beside the exact
+// `derived` it came from. A retained rebuild, a normalization or a save echo
+// re-attaches the same build under a new `derived`, and History then matched
+// the strings by name: a thread's print advisory read as "Needs repair".
+describe("a thread's print advisory after its derived state is re-attached", () => {
+  const advisory =
+    'Feature "Thread 1": Printed upright, a 30° flank overhangs 60° from vertical, past 45°. The Printable profile keeps both flanks at 45°.';
+  const refusal = 'Feature "Thread 1": A thread needs a cylindrical face.';
+  function thread(warnings: string[]) {
+    const { document, fillet } = plateAndFillet();
+    const named = withFeature(document, fillet.id, (feature) => ({
+      ...feature,
+      name: 'Thread 1'
+    }));
+    const built = { ...named.derived, warnings: [advisory] };
+    // The same build under a new `derived`, as a commit leaves it: the
+    // strings only.
+    const shown: ProjectDocument = {
+      ...named,
+      derived: { ...built, warnings }
+    };
+    expect(shown.derived.featureWarnings).toBeUndefined();
+    return { shown, built, thread: fillet };
+  }
+  const show = (
+    document: ProjectDocument,
+    selectedId: string,
+    attribution: { derived: object; featureWarnings: FeatureWarning[] }
+  ) =>
+    render(
+      <FeatureHistoryPanel
+        document={document}
+        selectedId={selectedId}
+        attribution={attribution}
+        failure={null}
+        onSelect={vi.fn()}
+        onDismissFailure={vi.fn()}
+      />
+    );
+
+  it('keeps an advisory-only thread resolved', () => {
+    const { shown, built, thread: step } = thread([advisory]);
+    show(shown, step.id, {
+      derived: built,
+      featureWarnings: [
+        {
+          featureId: step.featureId,
+          featureName: 'Thread 1',
+          kind: 'advisory',
+          message: advisory
+        }
+      ]
+    });
+    expect(screen.queryByText('Needs repair')).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('still names a thread refusal the record never typed', () => {
+    const { shown, built, thread: step } = thread([advisory, refusal]);
+    show(shown, step.id, {
+      derived: built,
+      featureWarnings: [
+        {
+          featureId: step.featureId,
+          featureName: 'Thread 1',
+          kind: 'advisory',
+          message: advisory
+        }
+      ]
+    });
+    expect(screen.getByText('Needs repair')).toBeVisible();
+    const alert = screen.getByRole('alert');
+    expect(alert).toHaveTextContent('A thread needs a cylindrical face.');
+    expect(alert).not.toHaveTextContent('overhangs');
+  });
+
+  it("does not take another step's advice as this step's", () => {
+    const { shown, built, thread: step } = thread([advisory]);
+    show(shown, step.id, {
+      derived: built,
+      featureWarnings: [
+        {
+          featureId: 'feature_other' as FeatureWarning['featureId'],
+          featureName: 'Thread 1',
+          kind: 'advisory',
+          message: advisory
+        }
+      ]
+    });
+    expect(screen.getByText('Needs repair')).toBeVisible();
+  });
+
+  it('reads a refusal from the record of the derived state shown', () => {
+    const { shown, thread: step } = thread([refusal]);
+    show(shown, step.id, {
+      derived: shown.derived,
+      featureWarnings: [
+        {
+          featureId: step.featureId,
+          featureName: 'Thread 1',
+          kind: 'build-failed',
+          message: refusal
+        }
+      ]
+    });
+    expect(screen.getByText('Needs repair')).toBeVisible();
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'A thread needs a cylindrical face.'
+    );
   });
 });
 
