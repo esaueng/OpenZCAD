@@ -2428,6 +2428,51 @@ describe('StartScreen folders and selection', () => {
     expect(screen.queryByRole('toolbar')).toBeNull();
   });
 
+  // #2147: Bravo picked, then Pinned hid it and the bar; a pick restarted
+  // there came back to All as "2 selected" with Bravo checked again, so
+  // Archive and Move to trash took a project the filter never showed.
+  it('drops picks a filter or search hides, so bulk actions never take them', () => {
+    const onMoveManyToShelf = vi.fn();
+    const mixed = parts.map((part, index) =>
+      index === 2
+        ? { ...part, organization: { ...part.organization!, pinned: true } }
+        : part
+    );
+    renderStartScreen({ projects: mixed, onMoveManyToShelf });
+    const filters = () =>
+      within(screen.getByRole('group', { name: 'Show projects' }));
+    const pick = (name: string) =>
+      fireEvent.click(screen.getByRole('checkbox', { name: `Select ${name}` }));
+    pick('Bravo plate');
+    fireEvent.click(filters().getByRole('button', { name: /^Pinned/ }));
+    expect(screen.queryByRole('toolbar')).toBeNull();
+    pick('Charlie plate');
+    expect(
+      screen.getByRole('toolbar', { name: '1 project selected' })
+    ).toBeInTheDocument();
+
+    fireEvent.click(filters().getByRole('button', { name: /^All/ }));
+    const bar = screen.getByRole('toolbar', { name: '1 project selected' });
+    expect(
+      screen.getByRole('checkbox', { name: 'Select Bravo plate' })
+    ).not.toBeChecked();
+    fireEvent.click(within(bar).getByRole('button', { name: 'Move to trash' }));
+    expect(onMoveManyToShelf).toHaveBeenCalledWith([mixed[2]], 'deleted');
+
+    // A search that hides a pick drops it the same way.
+    pick('Alpha plate');
+    pick('Delta plate');
+    const search = screen.getByRole('textbox', { name: 'Search projects' });
+    fireEvent.change(search, { target: { value: 'delta' } });
+    fireEvent.change(search, { target: { value: '' } });
+    expect(
+      screen.getByRole('toolbar', { name: '1 project selected' })
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('checkbox', { name: 'Select Alpha plate' })
+    ).not.toBeChecked();
+  });
+
   it('makes room under the shelf while the selection bar shows', () => {
     const { container } = renderStartScreen({ projects: parts });
     const screenElement = container.querySelector('.start-screen')!;

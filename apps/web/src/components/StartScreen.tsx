@@ -3595,6 +3595,18 @@ export function StartScreen({
   // A filter or search that hides every picked project ends selection mode
   // rather than leaving a bar that acts on nothing.
   const selecting = selectedOnScreen().length > 0;
+  // ...and drops the picks it hid (#2147): kept, they came back checked when
+  // the filter widened, and bulk actions took projects the narrowed bar
+  // never counted.
+  useEffect(() => {
+    const shown = new Set(visibleProjectIds());
+    setSelected((current) =>
+      [...current].every((id) => shown.has(id))
+        ? current
+        : new Set([...current].filter((id) => shown.has(id)))
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only a view change prunes
+  }, [activeFilter, search]);
   const shownProjectCount = shelfGroups.reduce(
     (count, group) => count + group.items.filter((item) => item.project).length,
     0
