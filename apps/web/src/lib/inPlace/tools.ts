@@ -313,6 +313,13 @@ export interface EdgePick {
   end?: Vector3;
   /** Its near end, the first point of its drawn polyline. */
   start?: Vector3;
+  /**
+   * The way a reopened fillet stored it running (its `edgeRuns` entry),
+   * kept over the drawn ends until the edge is picked again: an edge an
+   * upstream edit turned is then refused by the build, not built with its
+   * radii swapped end for end (#2286 review).
+   */
+  run?: boolean;
 }
 
 /** A picked body, with the box its handles are placed from. */
@@ -8238,16 +8245,21 @@ function alongEdge(options: Readonly<Record<string, string>>): boolean {
  * way its witness runs: a reopened edit's witness may be from before an
  * upstream resize, and a far end measured against its ends would read an
  * edge shrunk past half its stored length as turned (#2286). Only an edge
- * without a drawn near end falls back to the nearer witness end.
+ * without a drawn near end falls back to the nearer witness end. A run a
+ * reopened edit kept (`run`) stands until the edge is picked again.
  */
 export function filletEdgeRuns(
-  edges: readonly Pick<EdgePick, 'reference' | 'start' | 'end'>[]
+  edges: readonly Pick<EdgePick, 'reference' | 'start' | 'end' | 'run'>[]
 ): boolean[] | null {
   const runs: boolean[] = [];
   for (const pick of edges) {
     const witness = pick.reference?.witness;
     const far = pick.end;
     if (!witness || witness.closed || !far) return null;
+    if (pick.run !== undefined) {
+      runs.push(pick.run);
+      continue;
+    }
     const [a, b] = witness.endpoints;
     const near = pick.start;
     const along = near

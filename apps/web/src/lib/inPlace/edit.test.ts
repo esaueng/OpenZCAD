@@ -20,6 +20,7 @@ import {
 import type { FeatureUpdateInput } from '@openzcad/document-core';
 import type {
   BodyId,
+  EdgeTopology,
   EntityId,
   FaceTopologyReferenceV5,
   FeatureData,
@@ -52,6 +53,7 @@ import {
 } from './edit';
 import {
   IN_PLACE_TOOL_SPECS,
+  filletEdgeRuns,
   type FacePick,
   type InPlaceContext,
   type ResolvedInPlaceRequest,
@@ -60,6 +62,7 @@ import {
   resolveNewAxis
 } from './tools';
 import { inPlacePanelState } from './panel';
+import { edgePickOf, refreshedEdgePicks } from './blendEdgeRemap';
 
 const BODY = 'body_a' as BodyId;
 const SKETCH = 'sketch_1' as SketchId;
@@ -2540,6 +2543,66 @@ describe('an untouched edit writes the feature back as stored', () => {
       expect(station([fresh])).toEqual(station(armed.seed.slots.edges));
     }
   );
+
+  it('fillet: an edge an upstream edit turned keeps its stored run across the pick refresh (#2286 review)', () => {
+    const named = (from: number[], to: number[]) => ({
+      kind: 'edge',
+      currentHash: 21,
+      stored: true,
+      witness: {
+        curveType: 'LINE',
+        length: 1,
+        closed: false,
+        endpoints: [from.map((v) => v * 1e6), to.map((v) => v * 1e6)],
+        midpoint: [0, 0, 0]
+      }
+    });
+    // Stored drawn x = 0 → 10, witness end 0 to end 1; an upstream edit has
+    // redrawn the same named edge from x = 16 back to x = 12.
+    const turned = {
+      topologyId: 'e21',
+      hash: 21,
+      curve: { type: 'LINE' },
+      points: [16, 0, 0, 12, 0, 0],
+      reference: named([12, 0, 0], [16, 0, 0])
+    } as unknown as EdgeTopology;
+    const live = (bodyId: string) => edgePickOf(bodyId as BodyId, turned, null);
+    const context: InPlaceEditContext = {
+      ...EDIT_CTX,
+      edge: (bodyId, hash) => (hash === 21 ? live(bodyId) : null)
+    };
+    const data: FeatureData = {
+      featureKind: 'fillet',
+      targetBodyId: BODY,
+      edgeHashes: [21],
+      edgeReferences: [named([0, 0, 0], [10, 0, 0])] as never[],
+      radius: 1,
+      endRadius: 3,
+      radiusLaw: 'scurve',
+      radiusStations: [{ at: 0.625, radius: 4 }],
+      edgeRuns: [true]
+    };
+    const node = feature(data, 'body_f' as BodyId);
+    const armed = inPlaceEditSeed(node, context)!;
+    // The refresh after a rebuild places the pick on the edge as drawn now.
+    const { edges } = refreshedEdgePicks(
+      armed.seed.slots.edges,
+      { [BODY]: { topology: { edges: [turned] } } } as never,
+      (bodyId) => live(bodyId)
+    );
+    expect(edges[0]).toMatchObject({
+      start: { x: 16, y: 0, z: 0 },
+      end: { x: 12, y: 0, z: 0 }
+    });
+    // Seeded and refreshed, the edge keeps the run it was stored with, so
+    // Done writes it back and the build refuses the turned edge by name
+    // rather than reading the station from the other end (37.5 %).
+    expect(filletEdgeRuns(armed.seed.slots.edges)).toEqual([true]);
+    expect(filletEdgeRuns(edges)).toEqual([true]);
+    expect(untouched(node, {}, context)).toMatchObject({ edgeRuns: [true] });
+    // Picked again, the edge reads the way it is drawn now.
+    expect(filletEdgeRuns([live(BODY)])).toEqual([false]);
+  });
 
   it('fillet: an untouched sparse per-vertex fillet writes the same radii back (review)', () => {
     const named = (hash: number, from: number[], to: number[]) => ({
