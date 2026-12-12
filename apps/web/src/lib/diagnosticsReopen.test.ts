@@ -1,6 +1,16 @@
 import 'fake-indexeddb/auto';
 import { IDBFactory } from 'fake-indexeddb';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { act, renderHook } from '@testing-library/react';
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi
+} from 'vitest';
 import { CommandManager, commandFactories } from '@openzcad/command-system';
 import {
   createProjectDocument,
@@ -16,9 +26,34 @@ import {
   type FeatureWarning,
   type ProjectDocument
 } from '@openzcad/shared';
+import { useGeometryWorker } from '../hooks/useGeometryWorker';
+import type { GeometryWorkerResult } from '../worker/geometryWorker';
 import { shownFeatureWarnings } from './diagnosticsRows';
+import {
+  failedHistoryExportBodies,
+  failedHistoryFeatures
+} from './failedHistoryExport';
+import { omittedFailedHistoryBodies } from './exportOmissions';
+import { blockedFailures, failedFeatureIds } from './featureRepair';
 import { loadLocalProject, saveLocalProject } from './localProjectStore';
 import { workspaceDiagnostics } from './workspaceDiagnostics';
+
+/** Stands in for the geometry worker; results are posted by the test. */
+class FakeWorker {
+  static instances: FakeWorker[] = [];
+  onmessage: ((event: MessageEvent<GeometryWorkerResult>) => void) | null =
+    null;
+  onerror: ((event: ErrorEvent) => void) | null = null;
+  onmessageerror: ((event: MessageEvent) => void) | null = null;
+  postMessage = vi.fn();
+  terminate = vi.fn();
+  constructor() {
+    FakeWorker.instances.push(this);
+  }
+  emit(message: GeometryWorkerResult) {
+    this.onmessage?.({ data: message } as MessageEvent<GeometryWorkerResult>);
+  }
+}
 
 /**
  * #2248: the Diagnostics rows of one saved state must not depend on how it
@@ -59,6 +94,10 @@ describe('diagnostics after a reopen (#2248)', { timeout: 60_000 }, () => {
 
   beforeEach(() => {
     globalThis.indexedDB = new IDBFactory();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
   });
 
   /** Rebuilds and commits like the workspace, then saves and reopens. */
@@ -151,7 +190,8 @@ describe('diagnostics after a reopen (#2248)', { timeout: 60_000 }, () => {
     expect(live.length).toBeGreaterThan(0);
     expect(live.every((row) => row.featureName === 'Join sources')).toBe(true);
     // The same rows, read as a person reads them. (The kernel's category
-    // rides on the session record only, so a reopen cannot group by it.)
+    // rides on the session record, which these reads never re-key; a reopen
+    // onto retained geometry does, see #3149.)
     const seen = (rows: typeof live) =>
       rows.map(({ key, featureName, message }) => ({
         key,
@@ -160,5 +200,118 @@ describe('diagnostics after a reopen (#2248)', { timeout: 60_000 }, () => {
       }));
     expect(seen(shownRows(reopened, attribution))).toEqual(seen(live));
     expect(seen(shownRows(reopened, null))).toEqual(seen(live));
+  });
+
+  it('keeps the typed record when a reopen retains the ready geometry (#3149)', async () => {
+    const manager = new CommandManager(
+      createProjectDocument('Reopen retained', toUserId('user_reopen'))
+    );
+    const primary = cylinder(manager, 'Primary source');
+    const spare = cylinder(manager, 'Spare source');
+    manager.execute(
+      commandFactories.booleanBodies({
+        name: 'Join sources',
+        operation: 'union',
+        targetBodyIds: [primary, spare]
+      })
+    );
+    suppress(manager, 'Primary source');
+
+    // The workspace's live rebuild: the worker posts the kernel's result,
+    // the host commits it and records it beside the committed `derived`.
+    FakeWorker.instances = [];
+    vi.stubGlobal('Worker', FakeWorker);
+    const derived = await kernel.syncDocument(manager.document);
+    let attribution: {
+      derived: ProjectDocument['derived'];
+      featureWarnings: readonly FeatureWarning[];
+    } | null = null;
+    // As App's `recordFeatureAttribution`.
+    const record = (
+      document: ProjectDocument,
+      live: ProjectDocument['derived']
+    ) => {
+      attribution = {
+        derived: document.derived,
+        featureWarnings: live.featureWarnings ?? []
+      };
+    };
+    const { result } = renderHook(() =>
+      useGeometryWorker({
+        manager: () => manager,
+        onDerived: (live) => record(manager.commitDerivedState(live), live),
+        onRetained: record,
+        onError: (message) => {
+          throw new Error(message);
+        }
+      })
+    );
+    const worker = FakeWorker.instances[0]!;
+    act(() => {
+      result.current.sync(manager.document);
+      worker.emit({
+        type: 'sync',
+        ok: true,
+        projectId: manager.document.projectId,
+        version: manager.document.version,
+        derived
+      });
+      worker.emit({
+        type: 'state',
+        phase: 'ready',
+        projectId: manager.document.projectId,
+        version: manager.document.version,
+        stale: false
+      });
+    });
+    const committed = manager.document;
+    expect(attribution!.derived).toBe(committed.derived);
+    // What App reads for the document on screen: the record of exactly
+    // its `derived`, or none.
+    const recordOf = (document: ProjectDocument) =>
+      attribution?.derived === document.derived
+        ? attribution.featureWarnings
+        : undefined;
+    const marks = (document: ProjectDocument) => {
+      const warnings = recordOf(document);
+      return {
+        rows: workspaceDiagnostics(
+          document,
+          document.derived.bodyRepresentations,
+          document.derived.warnings,
+          shownFeatureWarnings(document.derived, attribution)
+        ),
+        failed: [...failedFeatureIds(warnings)],
+        failedHistory: failedHistoryFeatures(warnings),
+        blocked: [...blockedFailures(document, warnings)],
+        withheld: [...failedHistoryExportBodies(document, warnings)],
+        omitted: omittedFailedHistoryBodies(document, warnings)
+      };
+    };
+    const live = marks(committed);
+    // The live record types the union's failure, with the kernel's category,
+    // and marks its row failed.
+    expect(live.failed).toHaveLength(1);
+    expect(live.failedHistory).toEqual([
+      { featureId: live.failed[0], featureName: 'Join sources' }
+    ]);
+    expect(live.rows).toEqual([
+      expect.objectContaining({
+        featureName: 'Join sources',
+        category: 'invalid_input'
+      })
+    ]);
+
+    await saveLocalProject(committed);
+    const reopened = await loadLocalProject(committed.projectId);
+    if (!reopened) throw new Error('The saved project did not reopen.');
+    expect(reopened.derived).not.toBe(committed.derived);
+    expect(reopened.derived.featureWarnings).toBeUndefined();
+    act(() => {
+      expect(result.current.retainReadyGeometry(reopened)).toBe(true);
+    });
+
+    // The reopened document presents the same, category and marks included.
+    expect(marks(reopened)).toEqual(live);
   });
 });

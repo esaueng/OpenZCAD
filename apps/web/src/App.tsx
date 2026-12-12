@@ -6362,6 +6362,8 @@ export function App() {
       const document = managerRef.current?.document;
       if (document) setParameterPreviewBase({ ...document, derived });
     },
+    // #3149: a reopen onto ready geometry keeps the typed record a rebuild set.
+    onRetained: recordFeatureAttribution,
     onDerived: (derived) => {
       setGeometrySnapshot(null);
       const manager = managerRef.current;
