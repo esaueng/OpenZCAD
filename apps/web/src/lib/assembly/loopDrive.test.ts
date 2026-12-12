@@ -974,6 +974,107 @@ describe('motion studies of loops in Assemble (AS09 slice 4)', () => {
     timeline.unmount();
   });
 
+  /**
+   * #3190: the four-bar keyed 0 → 120° with the crank's maximum at 110°,
+   * paused at 1.00 s while the viewport draws `drawn` (the rocker stale at
+   * first), as the workspace wires it.
+   */
+  function pausedPastReach() {
+    const { manager, live } = fourBarDocument(triple, 0, 1);
+    manager.execute(
+      commandFactories.setAssemblyStudy({
+        study: crankStudy([
+          [0, 0],
+          [1, 120]
+        ])
+      })
+    );
+    manager.execute(
+      commandFactories.updateAssemblyJoint({
+        jointId: 'crank',
+        limits: [{ min: -180, max: 110 }]
+      })
+    );
+    const { plain, stale } = staleRocker(live());
+    const hook = renderHook(
+      ({ drawn }) => {
+        useAssembleWorkspace(true, workspaceApp(stale));
+        return useAssemblyView(drawn);
+      },
+      { initialProps: { drawn: stale } }
+    );
+    // Opening Assemble resets the runtime: the study is opened after.
+    act(() => {
+      assemblyRuntime.selectStudy('study');
+      assemblyRuntime.setStudyTime(1);
+    });
+    const timeline = render(
+      createElement(MotionStudyTimeline, {
+        assembly: plain.assembly,
+        execute: () => true
+      })
+    );
+    const set = plain.assembly;
+    const study = set?.studies[0];
+    if (!set || !study) throw new Error('no study');
+    /** The crank where the loop, solved with what is drawn, stops it. */
+    const reach = () => {
+      const crank = loopStudyPose(set, study, 1).overrides.get('crank')?.[0];
+      if (crank === undefined) throw new Error('no crank');
+      return crank;
+    };
+    return {
+      plain,
+      reach,
+      build: () => act(() => hook.rerender({ drawn: plain })),
+      unmount: () => {
+        timeline.unmount();
+        hook.unmount();
+      }
+    };
+  }
+
+  it('re-solves a paused study when a part of its loop builds (#3190)', () => {
+    const paused = pausedPastReach();
+    // The rocker is stale: the loop is not solved, so the parts show the
+    // keys' 120°, which the crank's maximum stops at 110°.
+    expect(crankShown()).toBe(120);
+    // The rocker builds (a rebuild, a pinned row) without a scrub: the loop
+    // closes at its reach, well short of the maximum, and the parts show it.
+    paused.build();
+    const reach = paused.reach();
+    expect(reach).toBeLessThan(109);
+    expect(crankShown()).toBe(reach);
+    expect(getAssemblyRuntime().loopNotice?.message).toMatch(/stops at/);
+    expectClosedView(view(paused.plain));
+    paused.unmount();
+  });
+
+  it('keeps an edit over a paused study when a part of its loop builds (#3190)', () => {
+    const paused = pausedPastReach();
+    // The crank is moved and not yet committed (a drag, a slider step).
+    act(() => {
+      assemblyRuntime.setOverride('crank', [50], 0);
+    });
+    const edit = getAssemblyRuntime().editOverrides;
+    expect(edit.get('crank')).toEqual([50]);
+    paused.build();
+    expect(getAssemblyRuntime().editOverrides).toBe(edit);
+    paused.unmount();
+  });
+
+  it('keeps a preview over a paused study when a part of its loop builds (#3190)', () => {
+    const paused = pausedPastReach();
+    // The player previews over the study's pose (AS06).
+    let previewId = 0;
+    act(() => {
+      previewId = assemblyRuntime.startPreview();
+    });
+    paused.build();
+    expect(getAssemblyRuntime().previewId).toBe(previewId);
+    paused.unmount();
+  });
+
   it('keys an independent motion of a joint coupled to a loop', () => {
     const { live } = fourBarDocument(grashof, 40, 1);
     const plain = live().assembly;

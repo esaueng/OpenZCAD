@@ -179,10 +179,14 @@ function capture(element: HTMLElement, pointerId: number) {
   }
 }
 
+/** The edit values `showAt` last set: anything else is an edit over them. */
+let shownPose: ReadonlyMap<string, readonly number[]> | null = null;
+
 /** Shows the study's pose at `t` with the clock stopped, its loops closed. */
 function showAt(set: AssemblySet, study: AssemblyMotionStudy, t: number) {
   assemblyRuntime.setStudyTime(t);
   const pose = loopStudyPose(set, study, t);
+  shownPose = pose.overrides;
   assemblyRuntime.setOverrides(pose.overrides, pose.drivers, [], pose.notice);
 }
 
@@ -220,6 +224,9 @@ export function MotionStudyTimeline({
     shownAssemblyDocument,
     shownAssemblyDocument
   );
+  const stale = loopStudyContext().staleComponents;
+  // A loop through a part that is not built is not closed (#3190).
+  const staleKey = JSON.stringify([...(stale ?? [])].sort());
 
   const [speed, setSpeed] = useState<number>(1);
   const [selection, setSelection] = useState<KeySelection | null>(null);
@@ -270,6 +277,7 @@ export function MotionStudyTimeline({
   const shownForRef = useRef({
     studyKey,
     poseKey,
+    staleKey,
     playing,
     editPause: getAssemblyRuntime().studyEditPause
   });
@@ -279,6 +287,7 @@ export function MotionStudyTimeline({
     shownForRef.current = {
       studyKey,
       poseKey,
+      staleKey,
       playing,
       editPause: runtime.studyEditPause
     };
@@ -296,10 +305,22 @@ export function MotionStudyTimeline({
       runtime.studyEditPause !== before.editPause
     )
       return;
+    // Only which parts are built changed (#3190): the shown pose is solved
+    // again, its loops closed with them, unless an edit or a preview is
+    // over it (a drag, a slider step). Its commit keys it, and the changed
+    // study is then shown.
+    if (
+      before.staleKey !== staleKey &&
+      before.studyKey === studyKey &&
+      before.poseKey === poseKey &&
+      !before.playing &&
+      (runtime.editOverrides !== shownPose || runtime.preview)
+    )
+      return;
     const t = Math.min(runtime.studyTimeS, saved.durationS);
     showAt(set, saved, t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [studyKey, poseKey, playing]);
+  }, [studyKey, poseKey, staleKey, playing]);
 
   // A study removed under the timeline (undo, another tab) closes it.
   useEffect(() => {
@@ -391,19 +412,15 @@ export function MotionStudyTimeline({
   // Keyed by motion, not row: a draft's rows need not line up with the
   // saved study's (a track removed mid-drag).
   const readouts = new Map(
-    trackReadouts(
-      set,
-      saved,
-      t,
-      loopStudyPose(set, saved, t),
-      loopStudyContext().staleComponents
-    ).map((readout, index) => {
-      const track = saved.tracks[index] as AssemblyTrack;
-      return [
-        `${track.jointId}/${track.dof}`,
-        { readout, keys: JSON.stringify(track.keys) }
-      ] as const;
-    })
+    trackReadouts(set, saved, t, loopStudyPose(set, saved, t), stale).map(
+      (readout, index) => {
+        const track = saved.tracks[index] as AssemblyTrack;
+        return [
+          `${track.jointId}/${track.dof}`,
+          { readout, keys: JSON.stringify(track.keys) }
+        ] as const;
+      }
+    )
   );
   /** "Gear B" or "Spindle · Slide": how a track is named on its row. */
   function trackName(track: AssemblyTrack): string {
@@ -418,11 +435,7 @@ export function MotionStudyTimeline({
   // edit to them says it changes only those keys.
   // The parts the viewport solves as stale: a coupling through one ties
   // nothing there, so it overrides nothing here.
-  const overridden = overriddenTracks(
-    set,
-    study,
-    loopStudyContext().staleComponents
-  );
+  const overridden = overriddenTracks(set, study, stale);
   const focusedTrack = selection?.trackIndex ?? selectedTrack;
   const focusedLead =
     focusedTrack === null ? undefined : overridden.get(focusedTrack);
