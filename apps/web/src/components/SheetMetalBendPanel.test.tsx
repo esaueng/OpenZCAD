@@ -279,6 +279,20 @@ describe('SheetMetalBendPanel: lengths in the display unit (#2159)', () => {
     );
   });
 
+  it('takes the rounded text pasted over itself as a new entry (re-check)', async () => {
+    const user = userEvent.setup();
+    const props = inches();
+    const width = screen.getByLabelText('Bend 1 relief width (in)');
+    await user.tripleClick(width);
+    await user.paste('0.118');
+    expect(width).toHaveValue('0.118');
+    await user.keyboard('{Enter}');
+    expect(props.onOption).toHaveBeenLastCalledWith(
+      'bend.ent_a.reliefWidth',
+      String(0.118 * 25.4)
+    );
+  });
+
   it('shows the value again after an entry that stores what it held (review)', async () => {
     const user = userEvent.setup();
     const props = inches();

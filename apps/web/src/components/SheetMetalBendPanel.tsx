@@ -187,10 +187,14 @@ function ExprField({
       placeholder={placeholder}
       disabled={locked}
       spellCheck={false}
-      onChange={(event) => {
-        setDraft(event.target.value);
+      onInput={(event) => {
+        // Every keystroke, paste or cut, as an Options field takes it: React
+        // holds onChange back when the text ends up as it was (0.118 pasted
+        // over a selected 0.118), which is a new entry of a rounded value.
+        setDraft(event.currentTarget.value);
         setTyped(true);
       }}
+      onChange={(event) => setDraft(event.target.value)}
       onBlur={commit}
       onKeyDown={(event) => {
         if (event.key === 'Enter') {
