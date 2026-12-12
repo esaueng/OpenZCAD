@@ -34109,8 +34109,10 @@ export function App() {
   // M01: where the Hole tool places its hole; sketch points are picked.
   const inPlacePlace = inPlace.options.place;
   const inPlaceSections = inPlace.slots.profiles;
+  const inPlacePathOffered =
+    inPlaceSpec?.offersPath?.(inPlace.slots, inPlace.options) !== false;
   const inPlaceCurveCandidates = useMemo(() => {
-    if (!doc || !inPlaceSpec?.wantsPath) return null;
+    if (!doc || !inPlaceSpec?.wantsPath || !inPlacePathOffered) return null;
     const resolve = sketchValueResolver(parameterScope.scope, doc.units);
     // M16: Bend offers the straight lines on the blank's plane, the
     // construction lines a bend is usually drawn as among them.
@@ -34214,7 +34216,8 @@ export function App() {
     parameterScope,
     inPlaceEditing,
     inPlacePlace,
-    inPlaceSections
+    inPlaceSections,
+    inPlacePathOffered
   ]);
   const inPlaceCurvePicker = useMemo(
     () =>

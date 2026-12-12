@@ -27,9 +27,9 @@ import {
 /**
  * M02 patterns on sketch points, with U11's pick-and-drag interaction: a
  * Point pattern set to Repeat Features takes the hole a click on its bore
- * names, then clicks on a sketch's points; the original stays on the point
- * it stands on, every other clicked point takes a copy, and a copy's chip
- * skips it. Beyond the hole's own diameter, nothing is typed.
+ * names (through the visible sketch point drawn over it, #2125), then
+ * clicks on a sketch's points; the original stays on the point it stands
+ * on, every other clicked point takes a copy, and a copy's chip skips it. Beyond the hole's own diameter, nothing is typed.
  */
 
 const PLATE = { x: 100, y: 40, z: 10 };
@@ -152,23 +152,6 @@ async function projected(
   );
 }
 
-/** Clicks the hole's bore, the way the viewport's own pick reaches it. */
-async function pickBore(canvas: Locator): Promise<boolean> {
-  return canvas.evaluate(
-    (element) =>
-      new Promise<boolean>((resolve) =>
-        element.dispatchEvent(
-          new CustomEvent('openzcad:e2e-select-cylinder', {
-            detail: {
-              surface: 'wall',
-              resolve: (value: unknown) => resolve(value !== null)
-            }
-          })
-        )
-      )
-  );
-}
-
 function patterns(document: ProjectDocument): FeatureNode[] {
   return listFeaturesInOrder(document).filter(
     (feature) => feature.data.featureKind === 'pattern'
@@ -201,13 +184,33 @@ test(
     await bar.getByRole('radio', { name: 'Features' }).click();
     await bar.locator('summary').click();
     await expect(bar).toContainText('Click a hole, boss or cut to repeat');
-    await expect.poll(() => pickBore(canvas), { timeout: 30_000 }).toBe(true);
-    await expect(bar).toContainText('Click the sketch points to repeat at');
+    // #2125: the sketch stays visible with its first point drawn over the
+    // hole. Until the hole is picked its points take no click, so a real
+    // click on that point reaches the bore under it and picks the hole.
+    await expect(canvas).not.toHaveAttribute('data-e2e-curve-picker');
+    const [holeX, holeY] = POINTS[0]!;
+    const bore = await projected(canvas, [holeX, holeY, PLATE.z]);
+    await page.mouse.move(bore.x, bore.y);
+    const seeded = 'Click the sketch points to repeat at';
+    await expect(async () => {
+      // Clicked again only while unpicked: a second click unpicks it.
+      if (!(await bar.textContent())?.includes(seeded)) {
+        await page.mouse.click(bore.x, bore.y);
+      }
+      await expect(bar).toContainText(seeded, { timeout: 3_000 });
+    }).toPass({ timeout: 30_000 });
 
     // Every point of the sketch is offered, each a click where it is drawn.
     await expect(canvas).toHaveAttribute(
       'data-e2e-curve-picker',
       String(POINTS.length)
+    );
+    // Now the same pixel is the point's, not the hole's: the hole stays
+    // picked and the click takes the point the original stands on.
+    await waitForStillViewport(page);
+    await page.mouse.click(bore.x, bore.y);
+    await expect(bar).toContainText(
+      'Click a point besides the one the original stands on'
     );
     for (const [x, y] of POINTS.slice(1)) {
       await waitForStillViewport(page);

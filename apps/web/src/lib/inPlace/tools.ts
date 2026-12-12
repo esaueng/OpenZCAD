@@ -1190,6 +1190,14 @@ export interface InPlaceToolSpec {
    */
   pathAcrossSketches?: boolean;
   /**
+   * False while its path's curves are not offered yet: they take a click
+   * before any face, so a step that wants a face hides them (#2125).
+   */
+  offersPath?(
+    slots: InPlaceSlots,
+    options?: Readonly<Record<string, string>>
+  ): boolean;
+  /**
    * Entries the command keeps beyond its handles and Options values (a bend
    * table's fields): a refused one holds Done while this says it applies.
    */
@@ -7577,6 +7585,9 @@ const pointPattern: InPlaceToolSpec = {
   wantsAxis: false,
   // Its path is the sketch points it repeats at, clicked one by one.
   wantsPath: true,
+  // Only once the seed is picked: a point drawn over a hole would take
+  // the click meant for the hole.
+  offersPath: (slots, options) => !patternHint(slots, options),
   values: [],
   options: [REPEAT_OPTION],
   hint(slots, options, ctx) {
