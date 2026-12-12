@@ -139,6 +139,8 @@ export interface ShellFormState {
   targetBodyId: BodyId | '';
   thickness: string;
   openingFaceHashes: number[];
+  /** Each opening's saved reference, beside its hash; see {@link requireFaces}. */
+  openingFaceReferences?: (FaceTopologyReferenceV5 | null)[];
 }
 
 export interface SolidOffsetFormState {
@@ -195,6 +197,8 @@ export interface DraftFormState {
   name: string;
   targetBodyId: BodyId | '';
   faceHashes: number[];
+  /** Each face's saved reference, beside its hash; see {@link requireFaces}. */
+  faceReferences?: (FaceTopologyReferenceV5 | null)[];
   pullDirection: { x: string; y: string; z: string };
   neutralPoint: { x: string; y: string; z: string };
   angleDeg: string;
@@ -205,6 +209,8 @@ export interface HoleFormState {
   targetBodyId: BodyId | '';
   /** The planar entry face; null until picked. */
   faceHash: number | null;
+  /** Its saved reference; see {@link requireFaces}. */
+  faceReference?: FaceTopologyReferenceV5;
   style: 'simple' | 'counterbore' | 'countersink';
   diameter: string;
   depthMode: 'blind' | 'through';
@@ -230,6 +236,8 @@ export interface ThickenFormState {
   name: string;
   targetBodyId: BodyId | '';
   faceHash: number | null;
+  /** Its saved reference; see {@link requireFaces}. */
+  faceReference?: FaceTopologyReferenceV5;
   thickness: string;
 }
 
@@ -1253,16 +1261,45 @@ function requirePath(
   return matches[0]!.path;
 }
 
+/**
+ * The live face each picked hash names. A pick that carries its reference
+ * (`currentHash` its hash: an edit's saved pair, or a click's own) is bound
+ * as the rebuild binds it, by lineage, so an upstream edit that renamed the
+ * hash does not strand it (#2131, #2117); the pair is kept as saved. Only
+ * one live face may answer: a lineage two faces share counts only when the
+ * hash picks one of them, and no two picks may land on one face.
+ */
 function requireFaces(
   hashes: readonly number[],
-  options: readonly ModelingFaceOption[]
+  options: readonly ModelingFaceOption[],
+  references?: readonly (FaceTopologyReferenceV5 | null | undefined)[]
 ): ModelingFaceOption[] {
-  return hashes.map((hash) => {
-    const matches = options.filter((face) => face.hash === hash);
-    if (matches.length !== 1) {
+  const taken = new Set<string>();
+  return hashes.map((hash, index) => {
+    const saved = references?.[index];
+    const reference =
+      saved?.kind === 'face' && saved.currentHash === hash ? saved : null;
+    const byHash = options.filter((face) => face.hash === hash);
+    const byLineage = reference
+      ? options.filter(
+          (face) =>
+            face.reference?.producingFeatureId ===
+              reference.producingFeatureId &&
+            face.reference.lineageName === reference.lineageName
+        )
+      : [];
+    const face =
+      byLineage.length === 1
+        ? byLineage[0]
+        : byHash.length === 1 &&
+            (byLineage.length === 0 || byLineage.includes(byHash[0]!))
+          ? byHash[0]
+          : undefined;
+    if (!face || taken.has(face.topologyId)) {
       throw new Error(`Face hash ${hash} did not resolve uniquely.`);
     }
-    return matches[0]!;
+    taken.add(face.topologyId);
+    return reference ? { ...face, hash, reference } : face;
   });
 }
 
@@ -1360,7 +1397,11 @@ export function buildModelingOperationSubmission(
     };
   }
   if (state.operation === 'shell') {
-    const selected = requireFaces(state.value.openingFaceHashes, faceOptions);
+    const selected = requireFaces(
+      state.value.openingFaceHashes,
+      faceOptions,
+      state.value.openingFaceReferences
+    );
     const references = selected.every((face) => face.reference)
       ? selected.map((face) => face.reference!)
       : undefined;
@@ -1386,7 +1427,11 @@ export function buildModelingOperationSubmission(
     };
   }
   if (state.operation === 'draft') {
-    const selected = requireFaces(state.value.faceHashes, faceOptions);
+    const selected = requireFaces(
+      state.value.faceHashes,
+      faceOptions,
+      state.value.faceReferences
+    );
     const references = selected.every((face) => face.reference)
       ? selected.map((face) => face.reference!)
       : undefined;
@@ -1412,7 +1457,9 @@ export function buildModelingOperationSubmission(
     };
   }
   if (state.operation === 'hole') {
-    const [entry] = requireFaces([state.value.faceHash!], faceOptions);
+    const [entry] = requireFaces([state.value.faceHash!], faceOptions, [
+      state.value.faceReference
+    ]);
     return {
       operation: 'hole',
       input: {
@@ -1488,7 +1535,9 @@ export function buildModelingOperationSubmission(
       }
     };
   }
-  const [selected] = requireFaces([state.value.faceHash!], faceOptions);
+  const [selected] = requireFaces([state.value.faceHash!], faceOptions, [
+    state.value.faceReference
+  ]);
   return {
     operation: 'thicken',
     input: {

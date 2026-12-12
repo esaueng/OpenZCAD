@@ -4463,6 +4463,7 @@ const hole: InPlaceToolSpec = {
           name: 'Hole',
           targetBodyId: face.bodyId,
           faceHash: face.hash,
+          ...(face.reference ? { faceReference: face.reference } : {}),
           style: (options.style ?? 'simple') as
             'simple' | 'counterbore' | 'countersink',
           diameter:
@@ -4946,6 +4947,21 @@ function holeStepSizes(diameter: number): {
   };
 }
 
+/**
+ * The picks' references beside their hashes, so a face an edit kept is bound
+ * by the lineage it was saved with (#2131, #2117); none when no pick has one.
+ */
+function faceReferences<K extends string>(
+  key: K,
+  faces: readonly FacePick[]
+): { [key in K]?: (FaceTopologyReferenceV5 | null)[] } {
+  return faces.some((face) => face.reference)
+    ? ({ [key]: faces.map((face) => face.reference ?? null) } as {
+        [key in K]: (FaceTopologyReferenceV5 | null)[];
+      })
+    : {};
+}
+
 const shell: InPlaceToolSpec = {
   id: 'shell',
   title: 'Shell',
@@ -4979,7 +4995,8 @@ const shell: InPlaceToolSpec = {
           name: 'Shell',
           targetBodyId: first.bodyId,
           thickness: text(values.thickness, 2),
-          openingFaceHashes: slots.faces.map((face) => face.hash)
+          openingFaceHashes: slots.faces.map((face) => face.hash),
+          ...faceReferences('openingFaceReferences', slots.faces)
         }
       }
     };
@@ -5369,6 +5386,7 @@ const thicken: InPlaceToolSpec = {
           name: 'Thicken',
           targetBodyId: face.bodyId,
           faceHash: face.hash,
+          ...(face.reference ? { faceReference: face.reference } : {}),
           thickness: text(values.thickness, 2)
         }
       }
@@ -5669,6 +5687,7 @@ const draft: InPlaceToolSpec = {
           name: 'Draft',
           targetBodyId: first.bodyId,
           faceHashes: slots.faces.map((face) => face.hash),
+          ...faceReferences('faceReferences', slots.faces),
           pullDirection: vectorText(
             customPull ? typedVector(values, 'pull', pull) : pull
           ),
