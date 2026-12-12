@@ -266,6 +266,57 @@ describe('MotionStudyTimeline', () => {
     fireEvent.pointerUp(last, { pointerId: 2 });
   });
 
+  it("never gives a row another motion's readout when a track goes mid-drag (#2155)", () => {
+    const manager = coupledPairProject({ limited: false, third: true });
+    manager.execute(
+      commandFactories.updateAssemblyJoint(
+        { jointId: 'turn_c', limits: [{ min: 0, max: 30 }] },
+        'Set joint limits'
+      )
+    );
+    // Turn A (free) and Turn C (held at 30°) keyed alike.
+    const keys = [
+      { t: 0, value: 0, easing: 'linear' as const },
+      { t: 2, value: 90, easing: 'linear' as const }
+    ];
+    manager.execute(
+      commandFactories.setAssemblyStudy({
+        study: {
+          id: 'study_1',
+          name: 'Motion 1',
+          durationS: 2,
+          playback: 'loop',
+          tracks: [
+            { jointId: 'turn_a', dof: 0, keys },
+            { jointId: 'turn_c', dof: 0, keys }
+          ]
+        }
+      })
+    );
+    mount(manager);
+    const value = (name: string) =>
+      screen
+        .getByRole('group', { name: `Track ${name}` })
+        .querySelector('.motion-track-value')?.textContent;
+    const row = lane(screen.getByTestId('motion-lane-0'));
+    fireEvent.pointerDown(row, { clientX: 100, pointerId: 1, button: 0 });
+    fireEvent.pointerUp(row, { pointerId: 1 });
+    expect(value('Turn A')).toBe('45°');
+    // A key on Turn C held mid-drag while Turn A's track is removed: the
+    // draft still draws Turn A first, where the saved study now has Turn
+    // C. Turn A must not read Turn C's hold.
+    const last = within(
+      screen.getByRole('group', { name: 'Track Turn C' })
+    ).getByRole('button', { name: 'Key at 2.00 s, 90°' });
+    fireEvent.pointerDown(last, { clientX: 200, pointerId: 2, button: 0 });
+    fireEvent.pointerMove(last, { clientX: 150, pointerId: 2 });
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Remove track Turn A' })
+    );
+    expect(manager.document.assembly?.studies[0]?.tracks).toHaveLength(1);
+    expect(value('Turn A')).toBe('45°');
+  });
+
   it('keys every track at the playhead as one study command', () => {
     const { executed, manager } = mount();
     const ruler = lane(screen.getByTestId('motion-ruler'));

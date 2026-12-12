@@ -388,12 +388,22 @@ export function MotionStudyTimeline({
   const untracked = untrackedMotions(set, saved, drivenLoops);
   // #2155: what each joint is solved to at the playhead, from the pose the
   // parts show there: the saved study's (loops closed, limits applied).
-  const readouts = trackReadouts(
-    set,
-    saved,
-    t,
-    loopStudyPose(set, saved, t),
-    loopStudyContext().staleComponents
+  // Keyed by motion, not row: a draft's rows need not line up with the
+  // saved study's (a track removed mid-drag).
+  const readouts = new Map(
+    trackReadouts(
+      set,
+      saved,
+      t,
+      loopStudyPose(set, saved, t),
+      loopStudyContext().staleComponents
+    ).map((readout, index) => {
+      const track = saved.tracks[index] as AssemblyTrack;
+      return [
+        `${track.jointId}/${track.dof}`,
+        { readout, keys: JSON.stringify(track.keys) }
+      ] as const;
+    })
   );
   /** "Gear B" or "Spindle · Slide": how a track is named on its row. */
   function trackName(track: AssemblyTrack): string {
@@ -1147,11 +1157,11 @@ export function MotionStudyTimeline({
               : trackName(study.tracks[leadIndex] as AssemblyTrack);
           // A key drag's draft is not shown until it lands: the track it
           // changes reads its keys alone; the others keep their readout.
-          const drafted =
-            draft !== null &&
-            JSON.stringify(track.keys) !==
-              JSON.stringify(saved.tracks[trackIndex]?.keys);
-          const readout = drafted ? undefined : readouts[trackIndex];
+          const shown = readouts.get(`${track.jointId}/${track.dof}`);
+          const readout =
+            shown && (!draft || JSON.stringify(track.keys) === shown.keys)
+              ? shown.readout
+              : undefined;
           const requested = readout?.requested ?? evaluateTrack(track, t);
           const authored = formatDofValue(requested, unit, lengthUnit);
           // #2155: a limit tightened after keying, or a loop's reach, holds
