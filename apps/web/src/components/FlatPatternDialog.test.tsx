@@ -13,7 +13,8 @@ const OTHER = 'feature_other' as FeatureId;
 /** The spec's L bracket as the adapter returns it (nominal 90° bend). */
 function bracket(
   changedBy: SheetMetalFlatPattern['changedBy'] = [],
-  scaledBy: SheetMetalFlatPattern['scaledBy'] = []
+  scaledBy: SheetMetalFlatPattern['scaledBy'] = [],
+  advisories: SheetMetalFlatPattern['advisories'] = []
 ): SheetMetalFlatPattern {
   const corners: [number, number][] = [
     [0, 0],
@@ -73,7 +74,8 @@ function bracket(
       }
     ],
     changedBy,
-    scaledBy
+    scaledBy,
+    advisories
   };
 }
 
@@ -162,6 +164,18 @@ describe('FlatPatternDialog', () => {
     expect(await screen.findByRole('note')).toHaveTextContent(
       '2 later features change this body; the flat pattern shows the sheet before them.'
     );
+  });
+
+  it("shows the sheet's near-bend advisory and keeps the exports on (#2121)", async () => {
+    const advisory =
+      'A hole or rounded cut-out is closer than 4 (2 × thickness) to the zone of bend 1; it may distort when the bend is made.';
+    renderDialog({
+      loadPattern: vi.fn(async () => bracket([], [], [advisory]))
+    });
+    await screen.findByRole('table', { name: 'Bend table' });
+    expect(screen.getByRole('note')).toHaveTextContent(advisory);
+    expect(screen.getByRole('button', { name: 'Export DXF' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Export SVG' })).toBeEnabled();
   });
 
   it('labels a pattern a later Scale already scaled (#2122)', async () => {
