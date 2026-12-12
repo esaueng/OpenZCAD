@@ -31471,10 +31471,11 @@ export function App() {
         openingStatus('The sketch changed while the solver ran. Solve again.');
         return;
       }
-      setSketchSolveStatus(
-        solveStatusFor(outcome, findSketch(base, startedSketchId))
-      );
+      // The badge moves only with what the sketch keeps: a solved result a
+      // dependent feature refuses leaves the committed one showing (#2160).
+      const solved = solveStatusFor(outcome, findSketch(base, startedSketchId));
       if (!outcome.converged || outcome.rolledBack) {
+        setSketchSolveStatus(solved);
         setSketchEditError(
           'Constraints did not solve. Edit or remove a conflicting constraint; no geometry was changed.'
         );
@@ -31489,6 +31490,7 @@ export function App() {
         outcome
       );
       if (commands.length === 0) {
+        setSketchSolveStatus(solved);
         openingStatus('Sketch already satisfies its constraints.');
         return;
       }
@@ -31501,9 +31503,7 @@ export function App() {
           'Solve sketch'
         )
       ) {
-        setSketchSolveStatus(
-          solveStatusFor(outcome, findSketch(base, startedSketchId))
-        );
+        setSketchSolveStatus(solved);
         openingStatus(
           `Solved sketch · ${commands.length} ${commands.length === 1 ? 'entity' : 'entities'} updated · ${solveStatusLabel(outcome)}.`
         );

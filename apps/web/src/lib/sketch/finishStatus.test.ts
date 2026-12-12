@@ -298,6 +298,25 @@ describe('Finish Sketch wiring (#2471)', () => {
       );
     }
     expect(app).not.toMatch(/setSketchSolveStatus\(\{ label: 'Solve failed'/);
+    // Review of #2160: Solve paints its result only where the sketch keeps
+    // it. Before the commit, only the unsolved and already-solved exits set
+    // the badge, so a refused commit leaves the committed badge showing.
+    const solve = between('async function handleSolveSketch(', 'catch (error)');
+    const beforeCommit = solve.slice(
+      0,
+      solve.indexOf('await commitSketchEdit(')
+    );
+    expect(
+      [...beforeCommit.matchAll(/setSketchSolveStatus\(([^)]*)\)/g)].map(
+        (match) => match[1]
+      )
+    ).toEqual(['solved', 'solved']);
+    expect(beforeCommit).toMatch(
+      /if \(!outcome\.converged \|\| outcome\.rolledBack\) \{\s*setSketchSolveStatus\(solved\);/
+    );
+    expect(beforeCommit).toMatch(
+      /if \(commands\.length === 0\) \{\s*setSketchSolveStatus\(solved\);/
+    );
     expect(app).not.toMatch(
       /recordHistoryFailure\(error, base\);\s*setSketchSolveStatus\(\{ label: 'Solve failed'/
     );
