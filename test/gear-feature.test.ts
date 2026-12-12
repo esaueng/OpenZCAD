@@ -1012,7 +1012,7 @@ describe('gear features on the exact kernel', { timeout: 60_000 }, () => {
   });
 
   // #2184: the same holds for a spur gear's root land.
-  it('advises more backlash, not less, on a spur gear whose root land closes', async () => {
+  it('advises more backlash, not less, and no fillet or dedendum on a spur gear whose root land closes', async () => {
     const spur: Partial<GearInput> = {
       teeth: 12,
       pressureAngleDeg: 25,
@@ -1021,9 +1021,12 @@ describe('gear features on the exact kernel', { timeout: 60_000 }, () => {
     expect(await refusalOf({ ...spur, backlash: 0.2 })).toEqual({
       code: 'gear:root-land-closed',
       advice:
-        'Feature "Gear 1": Gear: Neighbouring teeth meet at the root. Reduce the root fillet or the dedendum, or use more backlash.'
+        'Feature "Gear 1": Gear: Neighbouring teeth meet at the root. Use more backlash or a smaller pressure angle.'
     });
     expect(await refusalOf({ ...spur, backlash: 0.4 })).toBeNull();
+    expect(
+      await refusalOf({ ...spur, backlash: 0.2, pressureAngleDeg: 22 })
+    ).toBeNull();
   });
 
   it('keeps the spur wording for a pointed spur gear', async () => {
@@ -1051,13 +1054,13 @@ describe('gear features on the exact kernel', { timeout: 60_000 }, () => {
         teeth: 4,
         diameterFactor: 6,
         faceWidth: 26,
-        pressureAngleDeg: 30,
+        pressureAngleDeg: 29,
         backlash: 0
       },
       code: 'gear:root-land-closed',
       advice:
         'Worm: Neighbouring thread turns meet at the root. Use a smaller pressure angle, fewer starts or more backlash.',
-      remedies: [{ pressureAngleDeg: 25 }, { teeth: 1 }],
+      remedies: [{ pressureAngleDeg: 25 }, { teeth: 1 }, { backlash: 0.05 }],
       // A larger diameter factor can close a worm's root land further.
       unhelpful: [{ diameterFactor: 7 }]
     },
@@ -1140,8 +1143,8 @@ describe('gear features on the exact kernel', { timeout: 60_000 }, () => {
       },
       code: 'gear:root-land-closed',
       advice:
-        'Gear: Neighbouring teeth meet at the root. Reduce the root fillet or the dedendum, or use more backlash.',
-      remedies: [{ backlash: 0.3 }]
+        'Gear: Neighbouring teeth meet at the root. Use more backlash or a smaller pressure angle.',
+      remedies: [{ backlash: 0.3 }, { pressureAngleDeg: 18 }]
     }
   ])(
     'advises $label in remedies that build it',
