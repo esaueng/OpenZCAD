@@ -259,6 +259,20 @@ describe('a face set an edit submits replaces the saved references (#3245, #3264
       expect(kept).not.toHaveProperty('clearData');
       expect(JSON.stringify(kept.data)).toContain('"lineageName":"top"');
     }
+    // Nothing saved to clear: an edit writes no clearing at all.
+    const without = modelingFeatureUpdate(
+      'feat' as FeatureId,
+      { operation: 'shell', input: shell },
+      { featureKind: 'shell', ...shell }
+    );
+    expect(without).not.toHaveProperty('clearData');
+    expect(
+      modelingFeatureUpdate(
+        'feat' as FeatureId,
+        { operation: 'thicken', input: thicken },
+        { featureKind: 'thicken', ...thicken, faceReference: top }
+      )!.clearData
+    ).toEqual(['faceReference']);
     expect(
       update({
         operation: 'solid-offset',

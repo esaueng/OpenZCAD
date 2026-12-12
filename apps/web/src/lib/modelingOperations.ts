@@ -633,13 +633,18 @@ export function modelingFormStateFromFeature(
  * send. A patch skips absent keys, so without it the saved reference stayed
  * beside the new pick: a set with one reference too few was refused (#3245),
  * and replay bound a click whose hash a saved reference carried to that
- * reference's lineage, another face (#3264).
+ * reference's lineage, another face (#3264). Named only when the saved
+ * feature holds one (or is not given), so an edit of a feature that never
+ * had a reference writes nothing new.
  */
 function unreferenced(
   parameters: Record<string, unknown>,
-  key: string | undefined
+  key: string | undefined,
+  saved: object | undefined
 ): { clearData?: string[] } {
-  return key && parameters[key] === undefined ? { clearData: [key] } : {};
+  return key && parameters[key] === undefined && (!saved || key in saved)
+    ? { clearData: [key] }
+    : {};
 }
 
 /**
@@ -648,10 +653,13 @@ function unreferenced(
  * spread the input minus name and ids), so a round trip through the form
  * leaves an untouched feature unchanged. `positionAnchor` is left out of a
  * hole: it is not a patchable key, and re-anchoring would move the hole.
+ * `saved` is the feature's data as it stands, which says whether there is a
+ * face reference to clear.
  */
 export function modelingFeatureUpdate(
   featureId: FeatureId,
-  submission: ModelingOperationSubmission
+  submission: ModelingOperationSubmission,
+  saved?: object
 ): FeatureUpdateInput | null {
   switch (submission.operation) {
     case 'loft': {
@@ -731,7 +739,7 @@ export function modelingFeatureUpdate(
         featureId,
         name,
         data: { featureKind: 'hole', ...parameters },
-        ...unreferenced(parameters, 'faceReference')
+        ...unreferenced(parameters, 'faceReference', saved)
       };
     }
     case 'split': {
@@ -777,7 +785,8 @@ export function modelingFeatureUpdate(
               ? 'faceReferences'
               : submission.operation === 'thicken'
                 ? 'faceReference'
-                : undefined
+                : undefined,
+          saved
         )
       };
     }

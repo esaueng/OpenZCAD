@@ -229,7 +229,15 @@ describe(
         } as ModelingOperationFormState,
         modelingFaceOptions(body?.topology, body)
       );
-      const update = modelingFeatureUpdate(feature.featureId, submission)!;
+      // As the workspace passes it: the feature's data as it stands.
+      const saved = listFeaturesInOrder(manager.document).find(
+        (node) => node.featureId === feature.featureId
+      )!.data;
+      const update = modelingFeatureUpdate(
+        feature.featureId,
+        submission,
+        saved
+      )!;
       manager.execute(commandFactories.updateFeature(update));
       return submission;
     }

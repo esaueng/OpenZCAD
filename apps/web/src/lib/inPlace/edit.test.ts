@@ -3905,6 +3905,23 @@ describe('an untouched edit writes the feature back as stored', () => {
       ]);
       expect(armed.seed.slots.faces).toHaveLength(2);
     }
+    // Two references at one hash: replay keeps the last, and so does the
+    // seed.
+    const other = { ...reference, lineageName: 'bottom' };
+    asked.length = 0;
+    inPlaceEditSeed(
+      feature({
+        featureKind: 'draft',
+        targetBodyId: BODY,
+        faceHashes: [99],
+        faceReferences: [reference, other],
+        pullDirection: { x: 0, y: 0, z: 1 },
+        neutralPoint: { x: 0, y: 0, z: 0 },
+        angleDeg: 3
+      }),
+      ctx
+    );
+    expect(asked).toEqual([[99, other]]);
   });
 
   it('names what no longer resolves, and leaves that slot to pick again', () => {
