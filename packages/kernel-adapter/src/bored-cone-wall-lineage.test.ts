@@ -18,10 +18,20 @@ import {
   requireExactBody,
   toUserId,
   type BodyId,
+  type FaceWitnessV1,
+  type FeatureId,
   type ProjectDocument
 } from '@openzcad/shared';
 
 import { createExactKernelAdapter, type ExactKernelAdapter } from './exact';
+import { topologyCandidatesForSolid } from './exact-lineage-builders';
+import {
+  createRemusSemanticLineage,
+  decodeRemusBooleanEntityEvolution,
+  deriveRemusBooleanEvolutionLineage,
+  type RemusTopologyCandidate
+} from './remus-lineage';
+import { RemusKernel } from './remus-runtime';
 
 describe(
   'a bored frustum keeps its conical wall named (#2200)',
@@ -230,3 +240,100 @@ describe(
     });
   }
 );
+
+describe('the boolean evolution carries a cone wall only unchanged (#2200)', () => {
+  const FEATURE_ID = 'feature_bored_frustum' as FeatureId;
+  const named = (
+    candidates: readonly RemusTopologyCandidate[],
+    prefix: string
+  ) =>
+    createRemusSemanticLineage(
+      FEATURE_ID,
+      'primitive',
+      candidates.map((candidate, index) => ({
+        ...candidate,
+        lineageName: `${prefix}.${candidate.kind}.${index}`
+      }))
+    );
+  const isCone = (candidate: RemusTopologyCandidate) =>
+    candidate.kind === 'face' &&
+    (candidate.witness as FaceWitnessV1).surfaceType === 'cone';
+
+  /** The 30 mm r12 → r6 frustum minus a cylinder placed by `placement`. */
+  function derive(radius: number, placement: number[]) {
+    const kernel = new RemusKernel();
+    const frustum = kernel.makeCone(12, 6, 30);
+    const tool = kernel.makeCylinder(radius, 40);
+    kernel.transformSolid(tool, new Float64Array(placement));
+    const frustumCandidates = topologyCandidatesForSolid(kernel, frustum);
+    const toolCandidates = topologyCandidatesForSolid(kernel, tool);
+    const evolution = decodeRemusBooleanEntityEvolution(
+      kernel.cutWithEntityEvolution(frustum, tool)
+    );
+    const resultCandidates = topologyCandidatesForSolid(
+      kernel,
+      evolution.solid
+    );
+    const wall = frustumCandidates.find(isCone)!;
+    const derived = deriveRemusBooleanEvolutionLineage({
+      producingFeatureId: FEATURE_ID,
+      evolution,
+      resultSolid: evolution.solid,
+      operands: [
+        {
+          lineage: named(frustumCandidates, 'frustum'),
+          candidates: frustumCandidates,
+          role: 'target'
+        },
+        {
+          lineage: named(toolCandidates, 'bore'),
+          candidates: toolCandidates,
+          role: 'tool'
+        }
+      ],
+      resultCandidates
+    });
+    const walls = resultCandidates.filter(isCone);
+    return { wall, walls, derived, evolution };
+  }
+
+  it('names the wall a concentric bore leaves exactly as it was', () => {
+    // Along Z through the axis, from z -5 to 35.
+    const { wall, walls, derived } = derive(
+      2.5,
+      [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, -5, 0, 0, 0, 1]
+    );
+    expect(walls).toHaveLength(1);
+    expect(walls[0]!.witness).toEqual(wall.witness);
+    expect(derived.faceReferences.get(walls[0]!.handle)?.lineageName).toMatch(
+      /frustum\.face\.\d+$/
+    );
+  });
+
+  it('claims a cross-drilled wall but refuses it: its witness changed', () => {
+    // Along X at mid-height, from x -20 to 20: it pierces the wall twice.
+    const { wall, walls, derived, evolution } = derive(
+      2,
+      [0, 0, 1, -20, 0, 1, 0, 0, -1, 0, 0, 15, 0, 0, 0, 1]
+    );
+    expect(walls.length).toBeGreaterThan(0);
+    // The evolution does hand the cut wall back to the frustum's wall, so the
+    // refusal below is the cone check's, not a missing claim.
+    const claimed = walls.filter(
+      (face) => evolution.faces.get(face.handle) === wall.handle
+    );
+    expect(claimed.length).toBeGreaterThan(0);
+    for (const face of claimed) {
+      expect(face.witness).not.toEqual(wall.witness);
+      expect(derived.faceReferences.has(face.handle)).toBe(false);
+    }
+    expect(
+      derived.diagnostics.some(
+        (entry) =>
+          (entry.code === 'boolean-evolution-unverified' ||
+            entry.code === 'boolean-split-source') &&
+          entry.sourceHandle === wall.handle
+      )
+    ).toBe(true);
+  });
+});
