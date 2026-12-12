@@ -33491,6 +33491,7 @@ export function App() {
           {
             touched: inPlace.touched,
             raws: inPlace.raws,
+            sketchViews: availableSketchViews,
             ...(inPlace.editing ? { saved: inPlace.editing.data } : {})
           }
         ) ?? null
@@ -33507,7 +33508,8 @@ export function App() {
     inPlace.editing,
     inPlace.standingRefusal,
     inPlaceUnits,
-    inPlaceShownUnits
+    inPlaceShownUnits,
+    availableSketchViews
   ]);
   /**
    * A value typed in the Options panel: a number or an expression, as the

@@ -5075,3 +5075,220 @@ describe('M11: Mirror of several bodies', () => {
     }
   });
 });
+
+describe('#2118: a helix reads its rise apart from the spring end to end', () => {
+  // The issue's spring: a Ø3 mm wire in XZ, centred 12 mm out, coiled
+  // about the sketch's vertical axis (world Z), sampled as the sketch view
+  // samples a circle (64 points, from 0°).
+  const circle = (x: number, y: number, radius: number) =>
+    Array.from({ length: 64 }, (_, index) => {
+      const angle = (index / 64) * Math.PI * 2;
+      return {
+        x: x + radius * Math.cos(angle),
+        y: y + radius * Math.sin(angle)
+      };
+    });
+  const XZ = {
+    origin: { x: 0, y: 0, z: 0 },
+    u: { x: 1, y: 0, z: 0 },
+    v: { x: 0, y: 0, z: 1 },
+    normal: { x: 0, y: -1, z: 0 }
+  };
+  // The same sketch holds another circle, 20 mm up, that the coil does not
+  // take: its height is none of the spring's.
+  const sketchViews = [
+    {
+      sketchId: 'xz' as SketchId,
+      basis: XZ,
+      regions: [
+        {
+          regionFingerprint: 7,
+          outer: circle(12, 0, 1.5),
+          sourceEntityIds: ['wire']
+        },
+        {
+          regionFingerprint: 8,
+          outer: circle(12, 20, 1),
+          sourceEntityIds: ['other']
+        }
+      ]
+    }
+  ];
+  const slots: InPlaceSlots = {
+    ...EMPTY,
+    profiles: [
+      {
+        sketchId: 'xz' as SketchId,
+        reference: { all: true as const, sourceEntityIds: ['wire'] },
+        regionFingerprint: 7
+      }
+    ],
+    axis: {
+      id: 'vertical',
+      label: 'Vertical axis',
+      origin: { x: 0, y: 0, z: 0 },
+      direction: { x: 0, y: 0, z: 1 },
+      choice: { axis: 'vertical' as const }
+    }
+  };
+  const helix = IN_PLACE_TOOL_SPECS['helical-sweep'];
+
+  it('names the value the rise, and keeps pitch × turns as it', () => {
+    const rise = helix.values.find((value) => value.id === 'height')!;
+    expect(rise.label).toBe('Rise');
+    const sizeBy = helix.options!.find((option) => option.id === 'size')!;
+    expect(sizeBy.choices.map((choice) => [choice.label, choice.tip])).toEqual([
+      [
+        'Rise & turns',
+        'How far the coil climbs along its axis; the pitch follows'
+      ],
+      ['Pitch & turns', 'How far one turn climbs; the rise follows']
+    ]);
+  });
+
+  it('adds the profile’s axial height to the rise for the overall height', () => {
+    // 6.25 turns at 5.25 mm rise 32.8125 mm between the wire's centres;
+    // the wire stands 1.5 mm past each, so the spring is 35.8125 mm tall.
+    const byPitch = {
+      options: { size: 'pitch' },
+      numbers: { pitch: 5.25, turns: 6.25 }
+    };
+    expect(helix.summary?.(byPitch, 'mm', slots, { sketchViews })).toBe(
+      'Climbs 32.813 mm along its axis · about 35.81 mm overall'
+    );
+    const byRise = {
+      options: {},
+      numbers: { height: 32.8125, turns: 6.25 }
+    };
+    expect(helix.summary?.(byRise, 'mm', slots, { sketchViews })).toBe(
+      'Each turn climbs 5.25 mm · about 35.81 mm overall'
+    );
+    // A pitch running back climbs as far.
+    expect(
+      helix.summary?.(
+        { ...byPitch, numbers: { pitch: -5.25, turns: 6.25 } },
+        'mm',
+        slots,
+        { sketchViews }
+      )
+    ).toBe('Climbs 32.813 mm along its axis · about 35.81 mm overall');
+  });
+
+  it('reads only the regions the profile pick builds', () => {
+    const byPitch = {
+      options: { size: 'pitch' },
+      numbers: { pitch: 5.25, turns: 6.25 }
+    };
+    const region = (regionFingerprint: number, sourceEntityIds: string[]) => ({
+      ...slots,
+      profiles: [
+        {
+          sketchId: 'xz' as SketchId,
+          reference: {
+            regionFingerprint,
+            samplePoint: { x: 12, y: 0 },
+            sourceArea: Math.PI * 2.25,
+            sourceEntityIds
+          },
+          regionFingerprint
+        }
+      ]
+    });
+    // By its fingerprint, or by its own entities once renumbered.
+    for (const pick of [region(7, ['wire']), region(99, ['wire'])]) {
+      expect(helix.summary?.(byPitch, 'mm', pick, { sketchViews })).toBe(
+        'Climbs 32.813 mm along its axis · about 35.81 mm overall'
+      );
+    }
+    // A pick matching nothing is not read as the whole sketch.
+    expect(
+      helix.summary?.(byPitch, 'mm', region(99, ['gone']), { sketchViews })
+    ).toBe('Climbs 32.813 mm along its axis');
+    // A sweep takes exactly one closed profile: where the pick names two
+    // (a fingerprint they share, or an entity-wide pick of two glyphs)
+    // there is no single coil, and no overall height to read.
+    const twice = [
+      {
+        ...sketchViews[0]!,
+        regions: [
+          sketchViews[0]!.regions[0]!,
+          { ...sketchViews[0]!.regions[1]!, regionFingerprint: 7 }
+        ]
+      }
+    ];
+    expect(
+      helix.summary?.(byPitch, 'mm', region(7, ['wire']), {
+        sketchViews: twice
+      })
+    ).toBe('Climbs 32.813 mm along its axis');
+    const glyphs = [
+      {
+        ...sketchViews[0]!,
+        regions: sketchViews[0]!.regions.map((glyph) => ({
+          ...glyph,
+          sourceEntityIds: ['text']
+        }))
+      }
+    ];
+    expect(
+      helix.summary?.(
+        byPitch,
+        'mm',
+        {
+          ...slots,
+          profiles: [
+            {
+              sketchId: 'xz' as SketchId,
+              reference: { all: true as const, sourceEntityIds: ['text'] },
+              regionFingerprint: 7
+            }
+          ]
+        },
+        { sketchViews: glyphs }
+      )
+    ).toBe('Climbs 32.813 mm along its axis');
+  });
+
+  it('reads the overall height to four figures in any unit', () => {
+    // A Ø1 mm wire 10 mm out, in a metre document: one turn at 2 mm.
+    const metres = [
+      {
+        sketchId: 'xz' as SketchId,
+        basis: XZ,
+        regions: [
+          {
+            regionFingerprint: 7,
+            outer: circle(0.01, 0, 0.0005),
+            sourceEntityIds: ['wire']
+          }
+        ]
+      }
+    ];
+    expect(
+      helix.summary?.(
+        { options: { size: 'pitch' }, numbers: { pitch: 0.002, turns: 1 } },
+        'm',
+        slots,
+        { sketchViews: metres }
+      )
+    ).toBe('Climbs 0.002 m along its axis · about 0.003 m overall');
+  });
+
+  it('says only the rise where the profile or the build does not read', () => {
+    const byPitch = {
+      options: { size: 'pitch' },
+      numbers: { pitch: 5.25, turns: 6.25 }
+    };
+    // No sketch to read the profile from.
+    expect(helix.summary?.(byPitch, 'mm', slots, {})).toBe(
+      'Climbs 32.813 mm along its axis'
+    );
+    // A faceted helix saved before need not stand its profile upright.
+    expect(
+      helix.summary?.(byPitch, 'mm', slots, {
+        sketchViews,
+        saved: { featureKind: 'helical-sweep' } as never
+      })
+    ).toBe('Climbs 32.813 mm along its axis');
+  });
+});
