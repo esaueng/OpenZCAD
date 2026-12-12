@@ -187,6 +187,19 @@ OZ_PERF=1 OZ_PERF_ANGLE=gl STEP_PERF_FILE=/path/to/shapr3d_hammer_holder.step \
   pnpm exec playwright test perf-step-import.spec.ts --repeat-each=3 --workers=1
 ```
 
+### STEP import, save and reopen with a repository fixture
+
+Run the synthetic holder on the same renderer for both revisions. The probe
+times model visibility and input readiness from selection and again from
+reload. It also times the first local document write containing the imported
+body through the IndexedDB transaction completion callback. That interval
+includes any main-thread delay in delivering the event. It measures neither
+a physical disk flush nor an account upload.
+
+```bash
+OZ_PERF=1 pnpm exec playwright test perf-step-workspace.spec.ts --repeat-each=3 --workers=1
+```
+
 ### Project-card open benchmark
 
 Use a saved `.openzcad` file with solid geometry and a snapshot that fits the

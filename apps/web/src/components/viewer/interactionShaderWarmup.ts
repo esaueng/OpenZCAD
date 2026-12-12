@@ -12,7 +12,8 @@ export class InteractionShaderWarmup {
 
   constructor(
     private readonly renderer: THREE.WebGLRenderer,
-    private readonly scene: THREE.Scene
+    private readonly scene: THREE.Scene,
+    private readonly defer?: () => boolean
   ) {}
 
   get isScheduled() {
@@ -28,7 +29,15 @@ export class InteractionShaderWarmup {
     if (this.started || this.disposed) return;
     this.started = true;
     // Let the first model frame present before preparing interaction shaders.
-    this.timer = setTimeout(() => {
+    // Synchronous driver work can block the first local save's IndexedDB
+    // callbacks. Give that write priority, but bound the wait if a write
+    // stalls or edits arrive continuously. No visible draw waits for this.
+    const deadline = performance.now() + 500;
+    const start = () => {
+      if (this.defer?.() && performance.now() < deadline) {
+        this.timer = setTimeout(start, 32);
+        return;
+      }
       this.timer = undefined;
       void this.prepare(camera, faces, edges, bodyMaterial).catch(
         (error: unknown) => {
@@ -37,7 +46,8 @@ export class InteractionShaderWarmup {
           }
         }
       );
-    }, 0);
+    };
+    this.timer = setTimeout(start, 0);
   }
 
   private async prepare(

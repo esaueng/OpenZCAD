@@ -45480,6 +45480,7 @@ export function App() {
           resetKey={`${doc.projectId}:${doc.version}`}
         >
           <ViewerShell
+            deferShaderWarmup={localSaveDirty && !localSaveFailed}
             projectId={doc.projectId}
             geometryTrace={
               !previewDoc &&

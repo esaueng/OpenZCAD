@@ -168,6 +168,7 @@ type ProjectThumbnailSyncState = readonly [
 ];
 
 interface ViewerShellProps {
+  deferShaderWarmup?: boolean;
   projectId: string;
   /**
    * What the viewport is drawing, as the one value the workspace built it
@@ -570,6 +571,7 @@ const AnalysisPanel = createLazyPanel<
 );
 
 export function ViewerShell({
+  deferShaderWarmup = false,
   projectId,
   view,
   assemblyOwnRowParts,
@@ -1108,6 +1110,7 @@ export function ViewerShell({
         />
       ) : null}
       <ModelViewer
+        deferShaderWarmup={deferShaderWarmup}
         key={projectId}
         bodies={bodies}
         parameterVisualPreview={parameterVisualPreview}

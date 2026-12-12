@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { afterEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { InteractionShaderWarmup } from './interactionShaderWarmup';
 
-function fixture() {
+function fixture(defer?: () => boolean) {
   const scene = new THREE.Scene();
   const light = new THREE.DirectionalLight();
   light.castShadow = true;
@@ -39,7 +39,8 @@ function fixture() {
   };
   const warmup = new InteractionShaderWarmup(
     renderer as unknown as THREE.WebGLRenderer,
-    scene
+    scene,
+    defer
   );
   return { warmup, renderer, scene, camera, faces, edges };
 }
@@ -50,6 +51,34 @@ afterEach(() => {
 });
 
 describe('InteractionShaderWarmup', () => {
+  it('lets the first local write settle before preparing shaders', async () => {
+    vi.useFakeTimers();
+    let writing = true;
+    const f = fixture(() => writing);
+    f.warmup.schedule(f.camera, f.faces, f.edges);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(f.renderer.compileAsync).not.toHaveBeenCalled();
+    writing = false;
+    await vi.advanceTimersByTimeAsync(40);
+    expect(f.renderer.compileAsync).toHaveBeenCalledOnce();
+    f.warmup.dispose();
+  });
+
+  it('bounds deferral for a stalled write and cancels it on disposal', async () => {
+    vi.useFakeTimers();
+    const active = fixture(() => true);
+    const closed = fixture(() => true);
+    for (const f of [active, closed]) {
+      f.warmup.schedule(f.camera, f.faces, f.edges);
+    }
+    await vi.advanceTimersByTimeAsync(100);
+    closed.warmup.dispose();
+    await vi.advanceTimersByTimeAsync(450);
+    expect(active.renderer.compileAsync).toHaveBeenCalledOnce();
+    expect(closed.renderer.compileAsync).not.toHaveBeenCalled();
+    active.warmup.dispose();
+  });
+
   it('prepares the real face/line variants and first use without drawing or clearing the model', async () => {
     vi.useFakeTimers();
     const f = fixture();

@@ -1085,6 +1085,24 @@ describe('ModelViewer lifecycle', () => {
     expect(prepared).toEqual(drawnAtOnce);
   });
 
+  it('bakes the smooth studio light at a bounded resolution on each mount', () => {
+    const bake = vi.spyOn(gl.StubPmrem.prototype, 'fromScene');
+    try {
+      const view = render(createElement(ModelViewer, idleProps()));
+      expect(bake).toHaveBeenCalledOnce();
+      expect(bake).toHaveBeenCalledWith(
+        expect.any(THREE.Scene),
+        0.04,
+        0.1,
+        100,
+        { size: 64 }
+      );
+      view.unmount();
+    } finally {
+      bake.mockRestore();
+    }
+  });
+
   it('renders a high-DPI desktop without MSAA at a 2x backing store', () => {
     const descriptor = Object.getOwnPropertyDescriptor(
       window,
