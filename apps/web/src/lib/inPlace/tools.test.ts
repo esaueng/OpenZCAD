@@ -2726,14 +2726,21 @@ describe('M02 feature patterns and skipped copies', () => {
     expect(
       spec.standingRefusal?.({ count: 9, spacing }, {}, slots, ctx)
     ).toEqual({ valueIds: ['count', 'spacing'], message: hint(9, spacing) });
-    // A count the plan would clamp or round (an expression's 101 or 9.5) is
-    // the preview's to refuse as it is, not as the count the plan reads.
+    // A count out of range once the build rounds it (an expression's 101,
+    // 100.5 or 1.4) is the preview's to refuse as such, not as the count
+    // the plan clamps it to.
     const loop = 80 + 40 * Math.PI;
-    for (const count of [101, 9.5]) {
+    for (const count of [101, 100.5, 1.4]) {
       expect(
         spec.standingRefusal?.({ count, spacing: loop / 99 }, {}, slots, ctx)
       ).toBeNull();
     }
+    // A fraction is read as the build rounds it: 9.5 copies a ninth of the
+    // loop apart are 10, and the tenth lands on the original.
+    expect(
+      spec.standingRefusal?.({ count: 9.5, spacing: loop / 9 }, {}, slots, ctx)
+        ?.message
+    ).toMatch(/^Copy 10 would land on the original where the path starts: /);
     expect(
       spec.standingRefusal?.({ count: 8, spacing }, {}, slots, ctx)
     ).toBeNull();
