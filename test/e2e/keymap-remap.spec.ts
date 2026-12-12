@@ -235,9 +235,10 @@ for (const modifier of ['Control', 'Meta'] as const) {
     await page.keyboard.press(`${modifier}+a`);
     await expect(find).toBeFocused();
     await expect(options).toHaveCount(0);
-    // Chromium off macOS selects all on Ctrl only; Cmd spells the same chord
-    // to the keymap, so it is enough that the bar stayed shut.
-    if (modifier === 'Control') {
+    // Chromium selects all on Cmd on macOS and on Ctrl elsewhere (Control+A
+    // moves to the start there); both spell one chord to the keymap, so for
+    // the other modifier it is enough that the bar stayed shut.
+    if (modifier === (process.platform === 'darwin' ? 'Meta' : 'Control')) {
       expect(
         await find.evaluate((element: HTMLInputElement) => [
           element.selectionStart,

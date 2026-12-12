@@ -384,6 +384,7 @@ describe('typing and hints', () => {
       'Ctrl+X',
       'Ctrl+Z',
       'Ctrl+Y',
+      'Ctrl+Insert',
       'Ctrl+Shift+Z',
       'Ctrl+Shift+V',
       'Ctrl+Home',

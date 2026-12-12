@@ -489,7 +489,7 @@ export function chordFromEvent(
  */
 export function chordLeavesTypingAlone(chord: string): boolean {
   return (
-    !/^Ctrl\+([ACVXYZ]|Shift\+[VZ])$|^(Ctrl|Alt)\+(Shift\+)?(Home|End)$/.test(
+    !/^Ctrl\+([ACVXYZ]|Insert|Shift\+[VZ])$|^(Ctrl|Alt)\+(Shift\+)?(Home|End)$/.test(
       chord
     ) &&
     (chord.startsWith('Ctrl+') ||
