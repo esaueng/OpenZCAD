@@ -58,7 +58,8 @@ import {
 } from './exact-cylinder-ops';
 import {
   assignCarrierFace,
-  carryAnalyticFaces
+  carryAnalyticFaces,
+  withBoundaryEdgeLineage
 } from './exact-operation-lineage';
 import {
   cylinderCarrier,
@@ -906,33 +907,34 @@ export function buildFeaturePattern(
   // Faces the copies left alone keep their names; each copy's bore is named
   // by its own axis, the way a hole names its one.
   const lineage = carryAnalyticFaces(kernel, original, solid, target.lineage);
+  // #2164: the faces each copy was named after, as their identities.
+  const originals = new Set<string>();
   for (const { label, source, pointId, spec } of holes) {
     // Named by copy and by the hole it copies, so a pattern repeating two
     // holes gives each copy's bore a name of its own; a hole's bores on
     // sketch points (M01) by their point too.
-    const name = `pattern.face.instance.${label}.source.${source}.hole.face${
-      pointId === null ? '' : `.at.${pointId}`
-    }`;
-    assignCarrierFace(
-      kernel,
-      solid,
-      lineage,
-      feature.featureId,
-      `${name}.bore`,
-      cylinderCarrier(spec.surfacePoint, spec.axis, spec.radius)
-    );
+    const role = `hole.face${pointId === null ? '' : `.at.${pointId}`}`;
+    const name = `pattern.face.instance.${label}.source.${source}.${role}`;
+    // #2164: the hole's own wall counts as copied only once this copy's is
+    // named after it.
+    const copiedWall = (wall: string, radius: number) => {
+      if (
+        assignCarrierFace(
+          kernel,
+          solid,
+          lineage,
+          feature.featureId,
+          `${name}.${wall}`,
+          cylinderCarrier(spec.surfacePoint, spec.axis, radius)
+        )
+      )
+        originals.add(JSON.stringify([source, `${role}.${wall}`]));
+    };
+    copiedWall('bore', spec.radius);
     // A counterbore's shoulder is left unnamed: every copy's shoulder lies
     // on one plane, so a plane carrier cannot tell them apart.
-    if (spec.style === 'counterbore' && spec.counterboreRadius !== undefined) {
-      assignCarrierFace(
-        kernel,
-        solid,
-        lineage,
-        feature.featureId,
-        `${name}.counterbore`,
-        cylinderCarrier(spec.surfacePoint, spec.axis, spec.counterboreRadius)
-      );
-    }
+    if (spec.style === 'counterbore' && spec.counterboreRadius !== undefined)
+      copiedWall('counterbore', spec.counterboreRadius);
   }
   // M02: each boss and cut copy's faces, named after the faces of the
   // feature it copies where they come back congruent to them.
@@ -945,12 +947,39 @@ export function buildFeaturePattern(
       lineage,
       feature.featureId,
       source,
-      copies
+      copies,
+      originals
     );
   }
   if (declined) lineage.diagnostics.push(declined);
   result.consumed.add(data.targetBodyId);
-  result.shapes.set(feature.bodyId, { solids: [solid], lineage });
+  // #2164: a closed rim between two named faces, one of them a face the
+  // pattern copied (a copy's, or the original it was named after), is
+  // named by that pair, as a hole's is, so a drawing's diameter on a bore's
+  // rim follows the same bore through a resize. Only those: two stock
+  // faces can meet along another segment once a copy moves (review), and
+  // that segment is not the same edge.
+  const named = withBoundaryEdgeLineage(
+    kernel,
+    solid,
+    feature.featureId,
+    lineage
+  );
+  const copied = new Set(originals);
+  for (const face of lineage.faceReferences.values())
+    if (face.producingFeatureId === feature.featureId)
+      copied.add(JSON.stringify([face.producingFeatureId, face.lineageName]));
+  for (const [handle, reference] of named.edgeReferences) {
+    const pair = reference.lineageName.startsWith('boundary.edge.')
+      ? (JSON.parse(reference.lineageName.slice(14)) as string[])
+      : null;
+    if (
+      pair &&
+      (!reference.witness.closed || !pair.some((face) => copied.has(face)))
+    )
+      named.edgeReferences.delete(handle);
+  }
+  result.shapes.set(feature.bodyId, { solids: [solid], lineage: named });
   inheritMeshOrigin(result, data.targetBodyId, feature.bodyId);
   prefix?.commit();
 }
@@ -1071,7 +1100,9 @@ function nameCopiedFaces(
   lineage: RemusLineageState,
   producer: FeatureId,
   source: FeatureId,
-  copies: readonly FeaturePatternCopy[]
+  copies: readonly FeaturePatternCopy[],
+  /** #2164: gains each source face a copy is named after, as its identity. */
+  originals: Set<string>
 ): void {
   if (!before) return;
   const sourceFaces = topologyCandidatesForSolid(kernel, original).flatMap(
@@ -1101,7 +1132,7 @@ function nameCopiedFaces(
   const resultFaces = topologyCandidatesForSolid(kernel, solid).filter(
     (candidate) => candidate.kind === 'face'
   );
-  const assignments: { handle: number; name: string }[] = [];
+  const assignments: { handle: number; name: string; from: string }[] = [];
   for (const copy of copies) {
     for (const { name, witness, area } of sourceFaces) {
       const carrier = placedCarrier(witness.analytic, copy.matrix);
@@ -1125,7 +1156,8 @@ function nameCopiedFaces(
       if (lineage.faceReferences.has(handle)) continue;
       assignments.push({
         handle,
-        name: `pattern.face.instance.${copy.label}.source.${source}.${name}`
+        name: `pattern.face.instance.${copy.label}.source.${source}.${name}`,
+        from: name
       });
     }
   }
@@ -1136,6 +1168,7 @@ function nameCopiedFaces(
   }
   const unique = assignments.filter(({ handle }) => claims.get(handle) === 1);
   if (unique.length === 0) return;
+  for (const { from } of unique) originals.add(JSON.stringify([source, from]));
   const proven = createRemusSemanticLineage(
     producer,
     'boolean',
