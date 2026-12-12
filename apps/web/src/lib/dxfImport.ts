@@ -881,10 +881,13 @@ function splitClampedLoop(
  * inserted to full multiplicity), or null when it is not one. That is knot
  * removal at the seam: the clamped form's interior controls are the
  * periodic ones (C[i] = P[i] for degree − 1 ≤ i < m, C[m] = P[0]); a cubic's
- * P[1] is read from both ends. The removal is taken only when the periodic
- * curve, clamped back, gives every one of the file's controls within 1e-9 of
- * their extent (widened only to their own double rounding), and B-spline
- * bases sum to one, so the curve moves no further than that.
+ * P[1] is read from both ends. The removal is taken only for a loop (its
+ * ends the same point, as the split below asks) of finite, nonzero extent,
+ * and only when the periodic curve, clamped back, puts every one of the
+ * file's controls within 1e-9 of that extent of where it was (widened only
+ * to their own double rounding). B-spline bases are nonnegative and sum to
+ * one, so over the uniform knots the file is read as, the curve moves no
+ * further than that.
  */
 function periodicFromClamped(
   degree: number,
@@ -894,14 +897,19 @@ function periodicFromClamped(
   // The sketch lowers a closed spline's degree below `m - 1` points, and
   // holds no more than its limit (a longer curve is refused by its count).
   if (m < degree + 1 || m > MAX_SKETCH_SPLINE_POINTS) return null;
+  const first = controls[0]!;
+  const last = controls[controls.length - 1]!;
+  if (first.x !== last.x || first.y !== last.y) return null;
   const xs = controls.map((point) => point.x);
   const ys = controls.map((point) => point.y);
+  const extent = Math.hypot(
+    Math.max(...xs) - Math.min(...xs),
+    Math.max(...ys) - Math.min(...ys)
+  );
+  // An overflowing extent would accept anything; a zero one is no curve.
+  if (!(extent > 0 && extent < Infinity)) return null;
   const tolerance = Math.max(
-    1e-9 *
-      Math.hypot(
-        Math.max(...xs) - Math.min(...xs),
-        Math.max(...ys) - Math.min(...ys)
-      ),
+    1e-9 * extent,
     16 * Number.EPSILON * Math.max(...xs.map(Math.abs), ...ys.map(Math.abs))
   );
   const mix = (
@@ -934,8 +942,8 @@ function periodicFromClamped(
   }
   const exact = expected.every(
     ([index, point]) =>
-      Math.abs(controls[index]!.x - point.x) <= tolerance &&
-      Math.abs(controls[index]!.y - point.y) <= tolerance
+      Math.hypot(controls[index]!.x - point.x, controls[index]!.y - point.y) <=
+      tolerance
   );
   return exact ? points : null;
 }

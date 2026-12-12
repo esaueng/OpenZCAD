@@ -688,6 +688,96 @@ describe('DXF SPLINE import (D04)', () => {
     ).toBe(true);
   });
 
+  describe('converts a clamped loop only when it is exactly periodic', () => {
+    const knots = [0, 0, 0, 1, 2, 3, 3, 3];
+    const shape = (objects: SketchObjectData[]) =>
+      objects.map((object) =>
+        object.objectKind === 'spline'
+          ? { closed: object.closed ?? false, points: object.points.length }
+          : object.objectKind
+      );
+
+    it('leaves an open curve with a gap at its ends open', () => {
+      // 2.5e-5 mm apart: within 1e-9 of the extent, still not a loop.
+      const { objects, refused } = importDxfSketch(
+        dxf(
+          splineEntity({
+            degree: 2,
+            knots,
+            controls: [
+              [10000, 0],
+              [20000, 0],
+              [10000, 20000],
+              [0, 0],
+              [10000.000025, 0]
+            ]
+          })
+        ),
+        'mm'
+      );
+      expect(refused).toEqual({});
+      expect(shape(objects)).toEqual([{ closed: false, points: 5 }]);
+    });
+
+    it('measures the seam match as a distance, not per coordinate', () => {
+      // Each coordinate 2.5e-9 off the periodic seam (1, 0): within the
+      // 2.83e-9 tolerance alone, 3.54e-9 away together.
+      const end: P = [1.0000000025, 0.0000000025];
+      const { objects } = importDxfSketch(
+        dxf(
+          splineEntity({
+            degree: 2,
+            knots,
+            controls: [end, [2, 0], [1, 2], [0, 0], end],
+            flags: 9
+          })
+        ),
+        'mm'
+      );
+      expect(shape(objects)).toEqual([
+        { closed: false, points: 3 },
+        { closed: false, points: 4 }
+      ]);
+    });
+
+    it('does not let an overflowing extent drop out-of-range ends', () => {
+      const end: P = [1.3e308, -1.3e308];
+      expect(() =>
+        importDxfSketch(
+          dxf(
+            splineEntity({
+              degree: 2,
+              knots,
+              controls: [end, [2, 0], [1, 2], [0, 0], end],
+              flags: 9
+            })
+          ),
+          'mm'
+        )
+      ).toThrow(DxfImportError);
+    });
+
+    it('still refuses a 65-entry clamped spline with every control at one point', () => {
+      const { objects, refused } = importDxfSketch(
+        dxf(
+          splineEntity({
+            degree: 3,
+            knots: [
+              ...Array<number>(4).fill(0),
+              ...Array.from({ length: 61 }, (_, i) => i + 1),
+              ...Array<number>(4).fill(62)
+            ],
+            controls: Array.from({ length: 65 }, (): P => [0, 0]),
+            flags: 9
+          })
+        ),
+        'mm'
+      );
+      expect(refused).toEqual({ 'SPLINE (more than 64 control points)': 1 });
+      expect(objects).toEqual([]);
+    });
+  });
+
   it('reads a degree-1 spline as the lines through its control points', () => {
     const { objects } = importDxfSketch(
       dxf(
