@@ -899,6 +899,58 @@ describe('D07 geometric tolerancing (schema v98)', () => {
     expect([...onDimension.boxes.keys()].sort()).toEqual([id('c'), id('dia')]);
   });
 
+  it('previews a frame on a dimension read through a mark the preview does not lay out (#2237)', async () => {
+    const m = await model();
+    const mark = {
+      annotationId: id('mark'),
+      kind: 'center-mark',
+      viewId: topId,
+      edge: m.rim,
+      placementMm: at
+    } as DrawingAnnotation;
+    const span = {
+      annotationId: id('span'),
+      kind: 'linear',
+      viewId: topId,
+      direction: 'horizontal',
+      from: { anchor: 'mark', annotationId: id('mark') },
+      to: { edge: m.bottom, anchor: 'first' },
+      placementMm: { x: 0, y: 30 }
+    } as DrawingAnnotation;
+    const frame = {
+      annotationId: id('frame'),
+      kind: 'feature-control-frame',
+      viewId: topId,
+      attachedTo: id('span'),
+      characteristic: 'flatness',
+      amount: 0.2,
+      placementMm: at
+    } as DrawingAnnotation;
+    const sheet = sheetOf([m.boxId, m.pinId], [mark, span]);
+    const views = drawnViews(sheet, m.bodies);
+    const resolutions = resolveSheetAnnotations(sheet, m.bodies, 'mm');
+    expect(reason(resolutions, 'span')).toBe('ok');
+    const placedSheet = { ...sheet, annotations: [mark, span, frame] };
+    const placed = composeSheetAnnotations(
+      placedSheet,
+      views,
+      resolveSheetAnnotations(placedSheet, m.bodies, 'mm'),
+      'mm'
+    );
+    const preview = previewAnnotationLayer(
+      sheet,
+      frame,
+      views,
+      m.bodies,
+      'mm',
+      undefined,
+      resolutions
+    );
+    expect(preview.boxes.get(id('frame'))).toEqual(
+      placed.boxes.get(id('frame'))
+    );
+  });
+
   it('previews an attached frame against its host', async () => {
     const m = await model();
     const [, , dia, pos] = bracketAnnotations(m);

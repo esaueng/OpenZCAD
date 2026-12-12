@@ -7561,7 +7561,12 @@ export function previewAnnotationLayer(
    * #2237: the drawing's datum letters (drawingDatumLetters), as the sheet
    * resolves against them; absent, this sheet's alone.
    */
-  datums: DatumLetters = drawingDatumLetters([sheet])
+  datums: DatumLetters = drawingDatumLetters([sheet]),
+  /**
+   * The sheet's own resolutions: a placed dimension takes its own, read
+   * through the marks and hole callouts the preview does not lay out.
+   */
+  placed?: ReadonlyMap<DrawingAnnotationId, AnnotationResolution>
 ): ReturnType<typeof composeSheetAnnotations> {
   // v98: an attachment is laid out against its host, so the host (and a
   // frame's own host) is laid out with it.
@@ -7603,24 +7608,41 @@ export function previewAnnotationLayer(
           drawingAnnotationHost(entry) === stack))
   );
   const withDraft = { ...sheet, annotations: [...kept, draft] };
-  // The placed ones resolve as they will once the draft is placed: a datum
-  // symbol's letter may mend a frame that names it, which then takes its
-  // row. The draft itself is checked against the letters once placed.
+  // The placed frames resolve as they will once the draft is placed: a
+  // datum symbol's letter may mend a frame that names it, which then takes
+  // its row. A placed dimension takes the sheet's own resolution, read
+  // through marks and hole callouts the preview does not lay out. The
+  // draft itself is checked against the letters once placed.
   const letters = new Map(datums);
   if (draft.kind === 'datum-feature')
     letters.set(draft.letter, (letters.get(draft.letter) ?? 0) + 1);
-  const resolve = (checked: DatumLetters | null) =>
-    resolveSheetAnnotations(
-      withDraft,
-      bodies,
-      units,
-      undefined,
-      undefined,
-      undefined,
-      checked
-    );
-  const resolutions = resolve(letters);
-  resolutions.set(draft.annotationId, resolve(null).get(draft.annotationId)!);
+  const viewsById = new Map(sheet.views.map((view) => [view.viewId, view]));
+  const marks = sheetMarkLookup(withDraft);
+  const format = sheetNumberFormat(sheet, units);
+  const resolutions = new Map(
+    withDraft.annotations.map((entry) => {
+      const own =
+        entry === draft || isDrawingToleranceAnnotation(entry)
+          ? undefined
+          : placed?.get(entry.annotationId);
+      return [
+        entry.annotationId,
+        own ??
+          resolveDrawingAnnotation(
+            entry,
+            entry.viewId ? viewsById.get(entry.viewId) : undefined,
+            bodies,
+            units,
+            undefined,
+            format,
+            marks,
+            undefined,
+            undefined,
+            entry === draft ? undefined : letters
+          )
+      ] as const;
+    })
+  );
   return composeSheetAnnotations(
     withDraft,
     views,
