@@ -1377,6 +1377,7 @@ import { featurePaletteLabel, withDistinctLabels } from './lib/paletteLabels';
 import { DISPLAY_MODE_LABELS, DISPLAY_MODE_ORDER } from './lib/displayMode';
 import { ContextMenu, type ContextMenuState } from './components/ContextMenu';
 import {
+  EXPORT_FACE_DXF_ITEM_ID,
   FACE_VERB_PREFIX,
   LOOK_AT_FACE_ITEM_ID,
   selectOtherMenuItem,
@@ -43502,6 +43503,10 @@ export function App() {
         ]
       : [])
   ]);
+  // A planar face's menu offers this same command (#2101).
+  const faceDxfCommand = paletteCommands.find(
+    (command) => command.id === 'file-export-face-dxf'
+  );
 
   const directMode =
     tool === 'sketch' || (tool === 'transform' && movePreview !== null);
@@ -48436,6 +48441,10 @@ export function App() {
                     ? null
                     : 'The face is not flat',
                   shortcut: menuShortcut('view-normal-to-face')
+                },
+                // #2101: File's face outline export, with its own reason.
+                faceDxfCommand && {
+                  disabledReason: faceDxfCommand.disabledReason ?? null
                 }
               )}
               closing={contextMenuExit.closing}
@@ -48449,6 +48458,9 @@ export function App() {
                   );
                 } else if (itemId === LOOK_AT_FACE_ITEM_ID) {
                   requestNormalToSelectedFace();
+                } else if (itemId === EXPORT_FACE_DXF_ITEM_ID) {
+                  if (faceDxfCommand && !faceDxfCommand.disabledReason)
+                    faceDxfCommand.run();
                 } else if (liveRowMenu) {
                   // The item as the live document gives it, never as it was
                   // when the menu opened (U12 review).

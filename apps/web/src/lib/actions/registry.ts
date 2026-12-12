@@ -4,7 +4,11 @@ import { ANNOTATION_TOOLS } from '../drawing/toolKeys';
 import type { SelectionActionId } from '../interaction/capabilities';
 import { KEYMAP_COMMANDS, toolCommandId } from '../keymap';
 import { TOOL_GROUPS, type ToolId } from '../tools';
-import { LOOK_AT_FACE_ITEM_ID, SELECT_OTHER_ITEM_ID } from '../viewportMenu';
+import {
+  EXPORT_FACE_DXF_ITEM_ID,
+  LOOK_AT_FACE_ITEM_ID,
+  SELECT_OTHER_ITEM_ID
+} from '../viewportMenu';
 
 /**
  * Every user-reachable action, once (U12 slice 1; plan in
@@ -349,10 +353,12 @@ const MENU_ITEMS: readonly (readonly [
   ['viewport', 'projection', 'view-projection'],
   ['viewport', 'xray', 'view-xray'],
   ['viewport', 'showAll', 'view-show-all'],
-  // A selection's menu (`viewportMenu.ts` adds the face verbs and Look at
-  // face; Select other leads it over stacked targets).
+  // A selection's menu (`viewportMenu.ts` adds the face verbs, Look at
+  // face and the face outline export; Select other leads it over stacked
+  // targets).
   ['selection', SELECT_OTHER_ITEM_ID, 'selection-select-other'],
   ['selection', LOOK_AT_FACE_ITEM_ID, 'view-normal-to-face'],
+  ['selection', EXPORT_FACE_DXF_ITEM_ID, 'file-export-face-dxf'],
   ['selection', 'fillet', toolCommandId('fillet')],
   ['selection', 'chamfer', toolCommandId('chamfer')],
   ['selection', 'move', toolCommandId('transform')],

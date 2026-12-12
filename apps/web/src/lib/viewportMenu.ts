@@ -19,6 +19,8 @@ import type { SelectionCalloutVerb } from './selectionCallout';
 export const FACE_VERB_PREFIX = 'verb:';
 export const SELECT_OTHER_ITEM_ID = 'select-other';
 export const LOOK_AT_FACE_ITEM_ID = 'look-at-face';
+/** File's face outline export, offered on the face it would write (#2101). */
+export const EXPORT_FACE_DXF_ITEM_ID = 'export-face-dxf';
 
 /** The face a selection menu was opened for, which its verbs must match. */
 export interface ViewportMenuFace {
@@ -88,15 +90,18 @@ export function faceVerbMenuItems(
 }
 
 /**
- * The menu as drawn: a face's menu takes its verbs and Look at face after
- * Select other, while the face is still the one selected. Until then (or
- * once it is not) the menu is drawn as stored, body actions only.
+ * The menu as drawn: a face's menu takes its verbs, Look at face and, when
+ * given, the face outline export after Select other, while the face is
+ * still the one selected. Until then (or once it is not) the menu is drawn
+ * as stored, body actions only. The export's reason is the File command's
+ * own, so the menu and the palette refuse alike (#2101).
  */
 export function withFaceVerbs(
   menu: ViewportMenuState,
   selected: ViewportMenuFace | null,
   verbs: readonly SelectionCalloutVerb[] | null,
-  lookAtFace: { disabledReason: string | null; shortcut?: string | undefined }
+  lookAtFace: { disabledReason: string | null; shortcut?: string | undefined },
+  exportFaceDxf?: { disabledReason: string | null }
 ): ContextMenuState {
   const { face, ...shown } = menu;
   if (!face || !selected || !verbs || !sameFace(face, selected)) {
@@ -111,7 +116,18 @@ export function withFaceVerbs(
       ...(lookAtFace.disabledReason
         ? { disabled: true, detail: lookAtFace.disabledReason }
         : {})
-    }
+    },
+    ...(exportFaceDxf
+      ? [
+          {
+            id: EXPORT_FACE_DXF_ITEM_ID,
+            label: 'Export face outline as DXF',
+            ...(exportFaceDxf.disabledReason
+              ? { disabled: true, detail: exportFaceDxf.disabledReason }
+              : {})
+          }
+        ]
+      : [])
   ];
   const leading = shown.items[0]?.id === SELECT_OTHER_ITEM_ID ? 1 : 0;
   const rest = shown.items.slice(leading);
