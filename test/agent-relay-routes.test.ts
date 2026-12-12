@@ -200,7 +200,19 @@ describe('agent relay routes', () => {
     expect(plain.status).toBe(426);
   });
 
-  it('rate-limits slot openings per client address', async () => {
+  // The limiter counts fixed one-minute windows of `Date.now()`, so a burst
+  // on the real clock that crosses hh:mm:00 lands its eleventh opening in a
+  // fresh window (#3182). Freeze `Date` only — the route's async I/O keeps
+  // real timers — at an offset into the current minute: mid-minute, and
+  // hh:mm:59.9. SQLite's own `unixepoch()` stays real, so the frozen clock
+  // stays within a minute of it.
+  it.each([
+    ['mid-minute', 30_000],
+    ['at hh:mm:59.9', 59_900]
+  ])('rate-limits slot openings per client address (%s)', async (_, offset) => {
+    const minute = Math.floor(Date.now() / 60_000) * 60_000;
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(minute + offset);
     const { env } = harness();
     for (let index = 0; index < AGENT_RELAY_SLOT_OPENS_PER_MINUTE; index += 1) {
       const response = await worker.fetch(
@@ -216,6 +228,10 @@ describe('agent relay routes', () => {
       env
     );
     expect(elsewhere.status).toBe(101);
+    // The next window counts afresh.
+    vi.setSystemTime(minute + 60_000);
+    const nextWindow = await worker.fetch(shimRequest(slotId(202)), env);
+    expect(nextWindow.status).toBe(101);
   });
 
   it('refuses a signed-out or cross-site claim', async () => {
