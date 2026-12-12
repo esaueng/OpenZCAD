@@ -88,6 +88,7 @@ import {
   SKETCH_CURVE_WIDTH
 } from './viewer/sketchCurve';
 import { pointerSlack } from '../lib/pointerSlack';
+import { isAppleTouchDevice } from '../lib/appleTouch';
 import { renderChipText, setElementText } from '../lib/domText';
 import { TouchLoupe } from './viewer/touchLoupe';
 import { StationaryDrawTimer } from './viewer/stationaryDrawTimer';
@@ -229,6 +230,7 @@ import {
   keepProgram,
   createShadowCatcher,
   fitShadowRig,
+  groundShadowMapType,
   shadowCasterBounds,
   aimCameraKey,
   createCameraKeyLight,
@@ -4353,7 +4355,10 @@ export function ModelViewer({
     // silently substitutes this, warning on every renderer. Its sampler spreads
     // five Vogel-disk taps over `light.shadow.radius`, tuned in
     // tuneShadowFrustum — which is what PCFSoft used to be needed for.
-    renderer.shadowMap.type = THREE.PCFShadowMap;
+    // iOS and iPadOS WebKit fail that hardware depth comparison and painted
+    // the frustum's footprint as a flat dark square; there the catcher runs
+    // the same filter over a BasicShadowMap itself (groundShadowMapType).
+    renderer.shadowMap.type = groundShadowMapType(isAppleTouchDevice());
     host.appendChild(renderer.domElement);
 
     // Studio rig (viewport/render/studio.ts): the gradient environment gives
