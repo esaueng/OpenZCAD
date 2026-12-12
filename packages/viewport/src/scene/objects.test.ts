@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import { createFatLine } from '../render/scene';
-import { applyDisplayMode, applySectionPlane } from './objects';
+import {
+  applyDisplayMode,
+  applySectionPlane,
+  sectionClippingPlane
+} from './objects';
+import { SECTION_CAP } from './sectionCaps';
 import { isViewerMesh } from '../pick/meshes';
 import {
   EDGE_IDLE_COLOR,
@@ -126,7 +131,11 @@ describe('selected face section display', () => {
       applySectionPlane(group, plane);
       expect(body.material.side).toBe(THREE.DoubleSide);
       expect(selectedFace.material.side).toBe(THREE.DoubleSide);
-      expect(selectedFace.material.clippingPlanes).toEqual([plane]);
+      // The fill clips with the very plane its body does.
+      expect(selectedFace.material.clippingPlanes).toHaveLength(1);
+      expect(selectedFace.material.clippingPlanes![0]).toBe(
+        body.material.clippingPlanes![0]
+      );
       expect(isViewerMesh(selectedFace)).toBe(false);
       expect(selectedFace.children).toHaveLength(0);
 
@@ -161,5 +170,79 @@ describe('a hovered measurement highlight (M13)', () => {
       expect(line.visible).toBe(true);
       expect(line.material.color.getHex()).toBe(0xbfcfff);
     }
+  });
+});
+
+describe('a face lying in the section plane', () => {
+  // The recording: Section on a part's end face with the slider at its end
+  // put the plane exactly in that face. The GPU compared each fragment's
+  // float32 position with the plane and kept a random half of its pixels,
+  // a speckle that shimmered whenever the view moved.
+  function part() {
+    // 181 x 36 x 22.5 mm, spanning x = -147 to 34 as the recorded part did.
+    const geometry = new THREE.BoxGeometry(181, 36, 22.5);
+    geometry.translate(-56.5, 0, 11.25);
+    const body = new THREE.Mesh(geometry, new THREE.MeshPhongMaterial());
+    const edges = new THREE.LineSegments(
+      new THREE.EdgesGeometry(geometry),
+      new THREE.LineBasicMaterial()
+    );
+    body.add(edges);
+    const group = new THREE.Group().add(body);
+    return { group, body, edges };
+  }
+  /** Every vertex of the body's mesh on the face at `x`, in world space. */
+  function faceAt(body: THREE.Mesh, x: number) {
+    const position = body.geometry.getAttribute('position');
+    const points: THREE.Vector3[] = [];
+    for (let i = 0; i < position.count; i++) {
+      const point = new THREE.Vector3()
+        .fromBufferAttribute(position, i)
+        .applyMatrix4(body.matrixWorld);
+      if (point.x === x) points.push(point);
+    }
+    expect(points.length).toBeGreaterThan(0);
+    return points;
+  }
+  // Each end of the YZ slider puts the plane in one end face: at -147 the
+  // cut keeps only that face, at 34 it keeps the whole part.
+  it.each([
+    ['cuts away all but it', -147],
+    ['keeps the whole part', 34]
+  ] as const)('is kept whole by the GPU plane when the cut %s', (_, x) => {
+    const { group, body, edges } = part();
+    const plane = sectionClippingPlane({ plane: 'YZ', offset: x });
+    expect(plane.distanceToPoint(new THREE.Vector3(x, 0, 0))).toBe(0);
+    applySectionPlane(group, plane);
+    const clip = body.material.clippingPlanes![0]!;
+    // Body and edges clip with the same plane.
+    expect(edges.material.clippingPlanes).toEqual([clip]);
+    expect(clip.normal.toArray()).toEqual(plane.normal.toArray());
+    // Kept by a margin the GPU's float32 rounding cannot cross: the face
+    // sits inside the clip plane, not on it. Headless Chromium needed
+    // 1e-3 mm for this part with the camera 2 m away.
+    for (const point of faceAt(body, x)) {
+      expect(clip.distanceToPoint(point)).toBeGreaterThanOrEqual(1e-3);
+    }
+    // ...and only by that hair: the drawn cut stays where it was put.
+    expect(clip.constant - plane.constant).toBeLessThan(0.01);
+    // At either end the face is the boundary, so no cap is drawn over it.
+    expect(body.getObjectByName(SECTION_CAP)).toBeUndefined();
+  });
+
+  it('builds the cap on the true plane, not the GPU plane', () => {
+    const { group, body } = part();
+    const plane = sectionClippingPlane({ plane: 'YZ', offset: -50 });
+    applySectionPlane(group, plane);
+    const cap = body.getObjectByName(SECTION_CAP) as THREE.Mesh | undefined;
+    expect(cap).toBeDefined();
+    const position = cap!.geometry.getAttribute('position');
+    for (let i = 0; i < position.count; i++) {
+      const point = new THREE.Vector3().fromBufferAttribute(position, i);
+      expect(Math.abs(plane.distanceToPoint(point))).toBeLessThan(1e-9);
+    }
+    expect(body.material.clippingPlanes![0]!.constant).toBeGreaterThan(
+      plane.constant
+    );
   });
 });

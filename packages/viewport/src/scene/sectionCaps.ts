@@ -42,7 +42,7 @@ const boundsComputedFrom = new WeakMap<
     box: THREE.Box3;
   }
 >();
-function geometryBounds(
+export function geometryBounds(
   geometry: THREE.BufferGeometry,
   position: THREE.BufferAttribute | THREE.InterleavedBufferAttribute
 ): THREE.Box3 {

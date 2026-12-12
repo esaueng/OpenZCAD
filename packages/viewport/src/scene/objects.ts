@@ -9,7 +9,7 @@ import {
   type SectionPlaneGeometry
 } from '../sectionPlane';
 import { findBodyId, isViewerMesh, type ViewerMesh } from '../pick/meshes';
-import { updateSectionCap } from './sectionCaps';
+import { geometryBounds, updateSectionCap } from './sectionCaps';
 import {
   applySectionOverlapOverlay,
   sectionOverlaps,
@@ -170,6 +170,58 @@ export function sectionClippingPlaneFor(
 }
 
 /**
+ * How far past the cut the display keeps geometry, as a fraction of the
+ * bodies' scale (their size or distance from the origin, whichever is
+ * larger). Display-only: caps, exact sections and every visibility test
+ * still use the true plane.
+ *
+ * The GPU tests each fragment's interpolated float32 position against the
+ * plane, so a face lying in the plane (the face a section is picked on, at
+ * the slider's end, or any planar face the cut lands on) came out a random
+ * speckle of kept and discarded pixels that shimmered as the view moved.
+ * Headless Chromium on a 181 mm part needed a keep distance of about
+ * 1e-3 mm at a 2 m camera distance and 3e-4 mm at 1 m; 1e-5 of the scale
+ * (about 2e-3 mm there) holds such a face whole out to some forty times the
+ * part's size, and moves the drawn cut by about a tenth of a pixel at a
+ * framed zoom.
+ */
+export const SECTION_DISPLAY_KEEP_FRACTION = 1e-5;
+
+const sectionScaleBox = new THREE.Box3();
+
+/**
+ * The plane the GPU clips displayed geometry with for a cut at `plane`:
+ * the same plane moved {@link SECTION_DISPLAY_KEEP_FRACTION} of the bodies'
+ * scale onto the cut-away side, so geometry lying in the cut is kept whole
+ * rather than clipped pixel by pixel.
+ */
+export function sectionDisplayClippingPlane(
+  plane: THREE.Plane,
+  meshes: readonly ViewerMesh[]
+): THREE.Plane {
+  let scale = Math.abs(plane.constant);
+  for (const mesh of meshes) {
+    const position = mesh.geometry.getAttribute('position');
+    if (!position) continue;
+    const box = sectionScaleBox
+      .copy(geometryBounds(mesh.geometry, position))
+      .applyMatrix4(mesh.matrixWorld);
+    if (box.isEmpty()) continue;
+    scale = Math.max(
+      scale,
+      box.min.length(),
+      box.max.length(),
+      box.min.distanceTo(box.max)
+    );
+  }
+  const keep = Math.max(scale, 1) * SECTION_DISPLAY_KEEP_FRACTION;
+  return new THREE.Plane(
+    plane.normal.clone(),
+    plane.constant + keep * plane.normal.length()
+  );
+}
+
+/**
  * Applies (or clears, with `null`) a display-only section plane to every
  * material under `root` — body meshes, their edge overlays, and any
  * highlight geometry parented to them. Closed mesh cross-sections receive
@@ -203,8 +255,8 @@ export function applySectionPlane(
   exact: ExactSectionDisplay = null,
   options: { overlaps?: boolean } = {}
 ): SectionOverlapPair[] {
-  const planes = plane ? [plane] : null;
   const meshes: ViewerMesh[] = [];
+  const clippedObjects: THREE.Object3D[] = [];
   root.updateWorldMatrix(true, true);
   root.traverse((child: THREE.Object3D) => {
     if (child.userData.sectionCap === true) return;
@@ -214,6 +266,13 @@ export function applySectionPlane(
     // So does the display overlap overlay drawn on the cut.
     if (child.userData.sectionOverlap === true) return;
     if (isViewerMesh(child)) meshes.push(child);
+    clippedObjects.push(child);
+  });
+  // The GPU clips with the plane moved a hair onto the cut-away side, so a
+  // face lying in the cut is drawn whole; caps and overlaps below use the
+  // true plane.
+  const planes = plane ? [sectionDisplayClippingPlane(plane, meshes)] : null;
+  for (const child of clippedObjects) {
     const materials = (child as THREE.Mesh).material;
     for (const material of Array.isArray(materials)
       ? materials
@@ -238,7 +297,7 @@ export function applySectionPlane(
       // the renderer re-derive each one's program parameters.
       if (changed) material.needsUpdate = true;
     }
-  });
+  }
   // Adding/removing children during traverse would skip siblings.
   const showExact =
     plane !== null && exact !== null && exact.regions.length > 0;

@@ -319,6 +319,7 @@ describe('CAD viewport shading', () => {
 
     applySectionPlane(group, plane);
     let materials = 0;
+    let clip: THREE.Plane | undefined;
     group.traverse((child) => {
       const material = (child as THREE.Mesh).material as
         THREE.Material | undefined;
@@ -326,7 +327,14 @@ describe('CAD viewport shading', () => {
         return;
       }
       materials += 1;
-      expect(material.clippingPlanes).toEqual([plane]);
+      // Every material shares one plane: the cut, kept a hair past it so a
+      // face lying in it is drawn whole (see sectionDisplayClippingPlane).
+      expect(material.clippingPlanes).toHaveLength(1);
+      clip ??= material.clippingPlanes![0]!;
+      expect(material.clippingPlanes![0]).toBe(clip);
+      expect(clip.normal.toArray()).toEqual([0, 0, -1]);
+      expect(clip.constant).toBeGreaterThan(2);
+      expect(clip.constant).toBeCloseTo(2, 3);
       expect(material.clipShadows).toBe(true);
       if (isBodyMaterial(material)) {
         expect(material.side).toBe(THREE.DoubleSide);
