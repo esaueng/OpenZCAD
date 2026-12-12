@@ -205,6 +205,13 @@ test(
       'data-e2e-curve-picker',
       String(POINTS.length)
     );
+    // Now the same pixel is the point's, not the hole's: the hole stays
+    // picked and the click takes the point the original stands on.
+    await waitForStillViewport(page);
+    await page.mouse.click(bore.x, bore.y);
+    await expect(bar).toContainText(
+      'Click a point besides the one the original stands on'
+    );
     for (const [x, y] of POINTS.slice(1)) {
       await waitForStillViewport(page);
       const at = await projected(canvas, [x, y, PLATE.z]);
