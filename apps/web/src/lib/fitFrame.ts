@@ -48,6 +48,12 @@ const FOOT_GUIDE = '.workspace-tour';
  */
 const COMPACT_SHEET = ".compact-sheet:not([hidden]):not([data-detent='full'])";
 
+// The tablet's edge controls float over the canvas. Only the exposed
+// switcher reserves a side. The panel's own tabs live inside its bounds.
+const TABLET_RAIL = '.compact-tabs:not(.is-empty)';
+const TOUCH_HEADER = '.compact-header';
+const TOUCH_CONTROLS = '.compact-stage-controls';
+
 /**
  * Whether the modeling guide's card changes the clear stage on `canvas`: a
  * phone's across it, a wider stage's over its corner. The card asks for
@@ -149,6 +155,22 @@ export function measureClearStage(
     );
   const middle = bounds.left + width / 2;
   const sides: StageRect[] = [];
+  if (
+    canvas.closest('.app-shell[data-tablet], .app-shell[data-floating-header]')
+  ) {
+    const chrome = (selector: string) =>
+      panelsOver(canvas, selector, throughCover, '.app-shell');
+    if (canvas.closest('.app-shell[data-tablet]'))
+      sides.push(...chrome(TABLET_RAIL));
+    for (const header of chrome(TOUCH_HEADER)) {
+      top = Math.max(top, header.bottom + STAGE_FRAME_GAP_PX);
+    }
+    for (const controls of chrome(TOUCH_CONTROLS)) {
+      if (controls.bottom > controls.top && controls.top - top >= height / 3) {
+        bottom = Math.min(bottom, controls.top - STAGE_FRAME_GAP_PX);
+      }
+    }
+  }
   // Wide lower sheets and panels over the middle reserve height, while
   // narrow rails reserve width. Keep this UI projection local: the viewport
   // package's side-band API remains available unchanged to other consumers.
@@ -439,6 +461,16 @@ export function cornersClearOfStage(
     ?.getBoundingClientRect();
   const covers = [
     ...(topbar ? [topbar] : []),
+    ...(canvas.closest(
+      '.app-shell[data-tablet], .app-shell[data-floating-header]'
+    )
+      ? panelsOver(
+          canvas,
+          [TOUCH_HEADER, TABLET_RAIL, TOUCH_CONTROLS].join(', '),
+          false,
+          '.app-shell'
+        )
+      : []),
     ...panelsOver(canvas, FOOT_GUIDE),
     ...panelsOver(canvas, CLEAR_STAGE_OBSTACLES),
     ...panelsOver(canvas, WORKSPACE_STAGE_OBSTACLES, false, '.workspace'),
@@ -565,9 +597,16 @@ export function openingCoverHides(canvas: HTMLElement): boolean {
  * band counts — a profile and its arrow fit in far less than a model needs.
  */
 export function measurePickFrame(canvas: HTMLElement): NdcFrame | undefined {
+  const obstacles = panelsOver(
+    canvas,
+    `${SELECTION_CALLOUT_OBSTACLES}, .command-flyout`
+  );
+  if (canvas.closest('.app-shell[data-tablet]')) {
+    obstacles.push(...panelsOver(canvas, TABLET_RAIL, false, '.app-shell'));
+  }
   return clearStageFrame(
     canvas.getBoundingClientRect(),
-    panelsOver(canvas, `${SELECTION_CALLOUT_OBSTACLES}, .command-flyout`),
+    obstacles,
     STAGE_FRAME_GAP_PX,
     0
   );

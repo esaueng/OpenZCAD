@@ -318,6 +318,38 @@ describe('measureClearStage', () => {
     expect(measureClearStage(canvas)!.rect.bottom).toBe(900);
   });
 
+  it('frames a tablet inside the floating header, rail and tools', () => {
+    const shell = document.createElement('div');
+    shell.className = 'app-shell';
+    shell.dataset.tablet = 'true';
+    const { workspace, canvas } = workspaceStage();
+    shell.append(workspace);
+    document.body.append(shell);
+    placed(canvas, 0, 0, 1000, 800);
+    const chrome = (
+      name: string,
+      ...bounds: [number, number, number, number]
+    ) => {
+      const element = document.createElement('div');
+      element.className = name;
+      shell.append(placed(element, ...bounds));
+      return element;
+    };
+    chrome('compact-header', 0, 0, 1000, 64);
+    const tabs = chrome('compact-tabs', 8, 200, 80, 540);
+    chrome('compact-stage-controls', 12, 720, 988, 788);
+    const rect = measureClearStage(canvas)!.rect;
+    expect(rect.left).toBeCloseTo(92);
+    expect(measurePickFrame(canvas)?.minX).toBeCloseTo(-0.816);
+    expect(rect.top).toBe(76);
+    expect(rect.bottom).toBe(708);
+    expect(cornersClearOfStage(canvas, [{ x: -0.94, y: 0, z: 0 }])).toBe(false);
+    tabs.classList.add('is-empty');
+    expect(measureClearStage(canvas)?.rect.left).toBe(0);
+    expect(cornersClearOfStage(canvas, [{ x: -0.94, y: 0, z: 0 }])).toBe(true);
+    expect(measurePickFrame(canvas)).toBeUndefined();
+  });
+
   it('checks for clipping after a tablet inspector narrows the canvas without covering it', () => {
     const shell = document.createElement('div');
     shell.className = 'app-shell';

@@ -1726,6 +1726,7 @@ export interface ModelViewerProps {
    * refusal named one. The chip shows it beside the value it refused.
    */
   offsetPreviewLimit?: number | null;
+  offsetWallContact?: boolean;
   /**
    * The live preview gave up on this gesture: the handle still moves, the
    * geometry no longer follows. Shown on the value chip so frozen geometry
@@ -3311,6 +3312,7 @@ export function ModelViewer({
   onOffsetCancel,
   offsetPreviewInvalid,
   offsetPreviewLimit = null,
+  offsetWallContact = false,
   previewDeferred,
   onOpenOffsetKeypad,
   onOffsetTotalOffered,
@@ -3788,6 +3790,8 @@ export function ModelViewer({
   onOffsetCancelRef.current = onOffsetCancel;
   const offsetPreviewInvalidRef = useRef(offsetPreviewInvalid);
   offsetPreviewInvalidRef.current = offsetPreviewInvalid;
+  const offsetWallContactRef = useRef(offsetWallContact);
+  offsetWallContactRef.current = offsetWallContact;
   const offsetPreviewLimitRef = useRef(offsetPreviewLimit);
   offsetPreviewLimitRef.current = offsetPreviewLimit;
   const previewDeferredRef = useRef(previewDeferred);
@@ -10139,6 +10143,7 @@ export function ModelViewer({
             if (limit !== null && limit !== undefined) {
               text = `${text} · ${offsetLimitChipText({
                 limit: limit * shownScaleRef.current,
+                wallContact: offsetWallContactRef.current,
                 mode: offsetChipModeRef.current,
                 span:
                   spanShown === null || spanShown === undefined
@@ -15468,12 +15473,16 @@ export function ModelViewer({
       beginOrbit: (press) => {
         pivotOrbitOnCursor(press);
         cameraRig.beginOrbitDrag();
+        renderer.domElement.dataset.touchOrbit = 'true';
       },
       orbitBy: (deltaX, deltaY) => cameraRig.orbitByPixels(deltaX, deltaY),
       beginPinch: () => cameraRig.beginPinchDrag(),
       panBy: (deltaX, deltaY) => cameraRig.panByPixels(deltaX, deltaY),
       zoomBy: (scale, x, y) => cameraRig.zoomByPinch(scale, x, y),
-      endNavigation: () => cameraRig.endOrbitDrag(),
+      endNavigation: () => {
+        delete renderer.domElement.dataset.touchOrbit;
+        cameraRig.endOrbitDrag();
+      },
       longPress: openTouchContextMenu,
       doubleTap: handleDoubleClick,
       history: (step) => onTouchHistoryRef.current?.(step),
@@ -18701,7 +18710,7 @@ export function ModelViewer({
     offsetRigRef.current?.setWarning?.(offsetPreviewInvalid);
     edgeRigRef.current?.setWarning?.(offsetPreviewInvalid);
     contextRef.current?.requestRender();
-  }, [offsetPreviewInvalid, offsetPreviewLimit]);
+  }, [offsetPreviewInvalid, offsetPreviewLimit, offsetWallContact]);
   // The chip reads the deferred state in the frame loop. A hand at rest, or
   // a value typed into the keypad, asks for no frame of its own, so the
   // catching-up state would otherwise wait for an unrelated repaint.
@@ -21321,6 +21330,10 @@ export function ModelViewer({
   // its own to replay. One withdrawn before it ran (its sheet closed, or
   // stopped standing over the stage) is no longer listed and never runs.
   const handledClearStageRef = useRef(latestClearStageId(clearStageRequests));
+  // A tablet inspector can temporarily fit the part into a much smaller
+  // area. Only give that space back automatically if we moved the camera
+  // for the sheet and the user hasn't taken it since.
+  const panelFitAt = useRef<number | null>(null);
   useEffect(() => {
     const context = contextRef.current;
     if (
@@ -21401,15 +21414,32 @@ export function ModelViewer({
           index & 4 ? reached.max.z : reached.min.z
         ).project(camera)
       );
+      const canvas = context.renderer.domElement;
+      const sheet = canvas
+        .closest('.app-shell[data-tablet-layout]')
+        ?.querySelector('.compact-sheet')
+        ?.getAttribute('data-detent');
+      const panelClosed = sheet === 'peek' || sheet === 'closed';
+      const previousFit = panelFitAt.current;
+      if (panelClosed) panelFitAt.current = null;
+      const reclaim = panelClosed && previousFit !== null;
+      if (
+        reclaim &&
+        (context.cameraInputAt() >= previousFit ||
+          context.cameraRequestedAt >= previousFit)
+      )
+        return;
       // In plain view, beside the guide's card or above it, it stays.
-      if (cornersClearOfStage(context.renderer.domElement, corners)) {
+      if (!reclaim && cornersClearOfStage(canvas, corners)) {
         return;
       }
+      if (sheet === 'half') panelFitAt.current = pending.since;
       const pose = computeFitPose(
         context.camera,
         targets,
         context.viewDirection(),
-        0,
+        // Leave room to grab the edge of the part in a narrow Split View.
+        sheet ? 0.08 : 0,
         stage
       );
       context.startCameraTween(

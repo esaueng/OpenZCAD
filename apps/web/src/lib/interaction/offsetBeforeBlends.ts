@@ -23,6 +23,7 @@ import type {
   ProjectDocument
 } from '@openzcad/shared';
 
+import { namesBlendWallTravelLimit } from '../refusalLanguage';
 import type { CommandDiagnostic } from './machine';
 
 /**
@@ -636,7 +637,8 @@ export function rememberOffsetBeforeBlends(
  * blends: the kernel refused to carry or re-limit a blend beside the moved
  * face. A collision, a collapsed face, a stale pick, a question the user
  * must answer (an ambiguous rim) or a measured limit on the move (the blend
- * would collapse or reverse past a stated travel) are about the move itself,
+ * would collapse or reverse, or run off the wall it meets, past a stated
+ * travel) are about the move itself,
  * and the same move earlier in history would only be refused again or
  * answer for them.
  */
@@ -646,6 +648,10 @@ export function refusalInvitesOffsetBeforeBlends(
   if (rejection.code === 'ambiguous_rim_chamfer') return false;
   const text = `${rejection.detail ?? ''}\n${rejection.message}`;
   if (/would (?:collapse|reverse): a move of /.test(text)) return false;
+  // The fillet beside the face has no place past the travel the kernel
+  // measured: rebuilt after the move it would find no round touching both
+  // faces either. The limit is the answer, as for a collapse.
+  if (namesBlendWallTravelLimit(text)) return false;
   return (
     /(?:^|[\n:] ?)resize blend: /.test(text) ||
     /move-face does not support face [^:]*\((?:nurbs|bspline|torus|sphere|cone|cylinder)\): face is adjacent/.test(

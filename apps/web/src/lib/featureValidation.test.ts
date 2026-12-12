@@ -19,6 +19,32 @@ const safe = {
 };
 
 describe('validated feature warnings', () => {
+  it('keeps a later fillet limit out of the upstream resize handle', () => {
+    const featureName = 'Offset face';
+    const featureId = toFeatureId('later-offset');
+    const reason =
+      'resize blend: exact reconstruction refused: blend face 707 (radius 2) has no position tangent to both moved face 708 and cylindrical wall face 725 (radius 22.5) past it: the blend leaves the wall at a move of 17.5, and 18 was asked';
+    const input = {
+      ...safe,
+      featureName,
+      featureId,
+      unit: 'mm',
+      featureWarnings: [
+        {
+          kind: 'build-failed' as const,
+          featureName,
+          featureId,
+          message: `Feature "${featureName}": ${reason}`
+        }
+      ]
+    };
+    expect(validatedFeatureRejection(input)?.limit).toBe(17.5);
+    const later = validatedFeatureRejection({ ...input, dependent: true });
+    expect(later?.limit).toBeUndefined();
+    expect(later?.culprit?.featureId).toBe(featureId);
+    expect(later?.message).toContain('past 17.5 mm');
+  });
+
   it('preserves a typed diameter refusal across preview failure', () => {
     const diagnostic = validatedFeatureRejection({
       ...safe,

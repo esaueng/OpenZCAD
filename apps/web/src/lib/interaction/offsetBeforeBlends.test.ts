@@ -1235,6 +1235,24 @@ describe('refusalInvitesOffsetBeforeBlends', () => {
     }
   });
 
+  it('leaves a fillet that would run off the wall it meets alone', () => {
+    // Past the measured travel no round of the fillet's radius touches both
+    // faces, so the same move before the fillets cannot rebuild it either.
+    const LEAVES_WALL =
+      'resize blend: exact reconstruction refused: blend face 707 (radius 2) has no position tangent to both moved face 708 and cylindrical wall face 725 (radius 22.5) past it: the blend leaves the wall at a move of 17.5, and 18 was asked';
+    expect(
+      refusalInvitesOffsetBeforeBlends({
+        message: 'Refused.',
+        detail: LEAVES_WALL
+      })
+    ).toBe(false);
+    expect(
+      refusalInvitesOffsetBeforeBlends({
+        message: `Feature "Offset face": ${LEAVES_WALL}`
+      })
+    ).toBe(false);
+  });
+
   it('leaves a question the user must answer alone', () => {
     expect(
       refusalInvitesOffsetBeforeBlends({

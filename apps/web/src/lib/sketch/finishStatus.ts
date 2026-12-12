@@ -6,6 +6,9 @@
  * sketch closed without that edit, with the same reason History gives.
  */
 
+import type { SketchSolveStatus } from '../../components/SketchToolRail';
+import { FeatureBuildError } from '../featureValidation';
+
 /** The last edit of a sketch session that was refused (rolled back). */
 export interface SketchEditRefusalRecord {
   /** The sketch session it was refused in (`sketchSessionGenerationRef`). */
@@ -74,6 +77,22 @@ export function sketchFinishStatus(
   if (!reason) return { text: `${closed}.`, refusal: true };
   const sentence = /[.!?]$/.test(reason) ? reason : `${reason}.`;
   return { text: `${closed}: ${sentence}`, refusal: true };
+}
+
+/**
+ * The sketch badge a failed solve-then-commit edit leaves (#2160), or
+ * `undefined` to keep the one showing. A `FeatureBuildError` is a dependent
+ * feature refusing the rebuild after the solver succeeded: the edit was not
+ * saved, so the committed sketch and its constraint status stand, and the
+ * refusal names that feature (History files it as "Edit not saved"). Any
+ * other error is the solve's own failure.
+ */
+export function sketchEditFailureBadge(
+  error: unknown
+): SketchSolveStatus | undefined {
+  return error instanceof FeatureBuildError
+    ? undefined
+    : { label: 'Solve failed', tone: 'warn' };
 }
 
 /** An armed relation or modify tool and the picks it has collected. */

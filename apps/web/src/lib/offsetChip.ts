@@ -1,3 +1,8 @@
+import {
+  boundedLimitNumber,
+  refusalLimitText,
+  type RefusalSizeUnit
+} from './inPlace/sizeRefusal';
 import { formatNumber } from './model';
 import { roundShownLength } from './liveLabels';
 import { storedHundredthDecimals } from './displayUnits';
@@ -253,12 +258,19 @@ export function offsetLimitChipText(input: {
    * and Keep say it (`formatDocumentHundredths`): three significant figures
    * read "min 0.693 in" beside the keypad's "minimum 0.6929 in".
    */
+  wallContact?: boolean;
   scale?: number;
 }): string {
   const { limit, mode, span, sense, units, precise, scale } = input;
   const decimals =
     scale !== undefined && scale !== 1 ? storedHundredthDecimals(scale) : null;
   const shown = (value: number) => {
+    if (input.wallContact) {
+      const lower = mode === 'total' && span !== null && sense * limit < 0;
+      return (
+        boundedLimitNumber(value, lower ? 'lower' : 'upper') ?? String(value)
+      );
+    }
     if (decimals === null) return shownNumber(reading(value, precise), precise);
     const number = Number(value.toFixed(decimals));
     return String(Object.is(number, -0) ? 0 : number);
@@ -478,7 +490,11 @@ const OFFSET_LIMIT_SENTENCE =
  */
 export function offsetLimitInUnits<
   T extends { message: string; limit?: number }
->(error: T, formatLength: (value: number) => string): T {
+>(
+  error: T,
+  formatLength: (value: number) => string,
+  unit?: RefusalSizeUnit | null
+): T {
   const match = OFFSET_LIMIT_SENTENCE.exec(error.message);
   if (!match) return error;
   const stated = Number(match[1]!.replace('−', '-'));
@@ -489,17 +505,32 @@ export function offsetLimitInUnits<
       ? error.limit
       : stated;
   if (!Number.isFinite(limit)) return error;
+  const travel =
+    unit && FILLET_RADIUS_IN_LIMIT.test(error.message)
+      ? refusalLimitText(String(limit), unit, limit < 0 ? 'lower' : 'upper')
+      : formatLength(limit);
   // Unrounded: `formatLength` rounds once, in the unit it shows. Rounding
   // here first, in the stored unit, moved an inch limit off its millimetre
   // value (-0.2519685 in read -6.35 mm) and a small one to an unsigned 0.
   return {
     ...error,
-    message: error.message.replace(
-      OFFSET_LIMIT_SENTENCE,
-      ` past ${formatLength(limit)}$2`
-    )
+    message: error.message
+      .replace(OFFSET_LIMIT_SENTENCE, ` past ${travel}$2`)
+      .replace(
+        FILLET_RADIUS_IN_LIMIT,
+        (_, lead: string, radius: string) =>
+          `${lead}${formatLength(Number(radius))}`
+      )
   };
 }
+
+/**
+ * The fillet a face's travel limit is set by, named by its radius in
+ * document units without a unit (`blendLeavesWallSentence`), where it has
+ * no unit yet.
+ */
+const FILLET_RADIUS_IN_LIMIT =
+  /^(The fillet of radius )(\d+(?:\.\d+)?(?:e[+-]?\d+)?)(?= beside this face)/;
 
 /** A refused face offset's line, as the control that refused it says it. */
 export interface OffsetRefusalReading {
@@ -526,6 +557,7 @@ export function offsetRefusalInTotal<T extends OffsetRefusalReading['error']>(
     /** The span before this edit: the keypad's `totalBaseline`. */
     baseline: number;
     sense: number;
+    unit?: RefusalSizeUnit | null;
     /**
      * A stored-unit length in the document's display unit with its suffix
      * (`formatDocumentLength`), so a document shown in inches reads its
@@ -551,8 +583,20 @@ export function offsetRefusalInTotal<T extends OffsetRefusalReading['error']>(
     };
   }
   const shrinks = sense * limit < 0;
-  const bound = total(limit);
-  const move = formatLength(Math.abs(limit));
+  // A nearest-rounded inch value can fall past the measured contact.
+  // A shrinking span has a lower bound, so round it toward larger Totals.
+  const unit =
+    error.message.startsWith('The fillet of radius ') && reading.unit;
+  const bound = unit
+    ? refusalLimitText(
+        String(baseline + sense * limit),
+        unit,
+        shrinks ? 'lower' : 'upper'
+      )
+    : total(limit);
+  const move = unit
+    ? refusalLimitText(String(Math.abs(limit)), unit)
+    : formatLength(Math.abs(limit));
   return {
     error: {
       ...error,

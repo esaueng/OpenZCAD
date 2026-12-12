@@ -136,6 +136,18 @@ const BARE_GEAR_THICKNESS = new RegExp(
 );
 
 /**
+ * A face move's fillet travel limit ("The fillet of radius 2 beside this
+ * face would run off the round wall it meets past 17.5. Try a smaller
+ * offset. …"), where it has no unit yet. The whole of the product's own
+ * sentence (`blendLeavesWallSentence`), for the same reason. The limit is
+ * signed like the move.
+ */
+const BARE_BLEND_LEAVES_WALL = new RegExp(
+  String.raw`^(The fillet of radius )(${SIZE})( beside this face would run off the (?:round )?wall it meets past )(${SIZE})(\. Try a smaller offset\. For more travel, edit or remove the fillet in History\.)$`,
+  'u'
+);
+
+/**
  * A gear's thin-tip or thin-rim advice with its amount as `unit` shows it,
  * and any other text as it is. Unlike the other sizes, this one takes the
  * unit even where the feature lead could not be removed as a known name
@@ -247,31 +259,47 @@ export function reportedLengthText(
 }
 
 /**
- * A limit to stay under ("below 2.5 mm", "thinner than 14 mm") as `unit`
- * shows it, never written above the stored limit. Rounded to the nearest
+ * A limit in display units, rounded toward the permitted side (below an
+ * upper bound or above a lower Total bound). Rounded to the nearest
  * display digit a converted limit can read above it: a 12.69 mm bore is
  * 0.49961 in, which `formatNumber` writes as 0.5 in, and 0.4999 in still
  * closes it. A figure that would round up is given more digits until it
  * does not (0.4996 in). Shown in its own unit, the adapter's digits stay.
  */
-export function refusalLimitText(size: string, unit: RefusalSizeUnit): string {
+export function refusalLimitText(
+  size: string,
+  unit: RefusalSizeUnit,
+  direction: 'upper' | 'lower' = 'upper'
+): string {
   if (typeof unit === 'string') return `${size} ${unit}`;
   const shown = documentDisplayUnits(unit);
   if (shown === unit.units) return `${size} ${displayLengthName(shown)}`;
   const limit = convertLength(Number(size), unit.units, shown);
-  const name = displayLengthName(shown);
+  const written = boundedLimitNumber(limit, direction);
+  return written === null
+    ? `${size} ${displayLengthName(unit.units)}`
+    : `${written} ${displayLengthName(shown)}`;
+}
+
+/** A measured limit already in display units, rounded into the permitted range. */
+export function boundedLimitNumber(
+  limit: number,
+  direction: 'upper' | 'lower'
+): string | null {
   // Above it by no more than float noise in the conversion is not above it:
   // 4.7675999999999994 mm is 0.0047676 m.
   const under = (written: string) =>
-    Number(written) - limit <= Math.abs(limit) * 1e-12;
+    (direction === 'upper'
+      ? Number(written) - limit
+      : limit - Number(written)) <=
+    Math.abs(limit) * 1e-12;
   const plain = formatNumber(limit);
-  if (under(plain)) return `${plain} ${name}`;
+  if (under(plain)) return plain;
   for (let extra = 1; extra <= 14; extra += 1) {
     const written = preciseNumberText(limit, extra);
-    if (under(written)) return `${written} ${name}`;
+    if (under(written)) return written;
   }
-  // No display figure stays under it: the adapter's stored-unit digits do.
-  return `${size} ${displayLengthName(unit.units)}`;
+  return null;
 }
 
 /**
@@ -324,6 +352,26 @@ export function blendSizesWithUnit(
   }
   if (BARE_GEAR_THICKNESS.test(adapterText)) {
     return gearAdviceWithUnit(adapterText, unit);
+  }
+  if (BARE_BLEND_LEAVES_WALL.test(adapterText)) {
+    return adapterText.replace(
+      BARE_BLEND_LEAVES_WALL,
+      (
+        _,
+        lead: string,
+        radius: string,
+        middle: string,
+        limit: string,
+        tail: string
+      ) =>
+        // The travel is a limit: its magnitude is never shown past the
+        // stored one, whichever way the face moves.
+        `${lead}${refusalSizeText(radius, unit)}${middle}${
+          limit.startsWith('-')
+            ? `-${refusalLimitText(limit.slice(1), unit)}`
+            : refusalLimitText(limit, unit)
+        }${tail}`
+    );
   }
   if (BARE_WALL_THAT_BUILDS.test(adapterText)) {
     return adapterText.replace(
