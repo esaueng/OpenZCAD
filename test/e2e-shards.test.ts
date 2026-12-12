@@ -24,6 +24,7 @@ import {
   shardFilters,
   SPEC_DIR,
   SPEC_PATTERN,
+  smokeGrep,
   SMOKE_TAG,
   SMOKE_WEIGHTS_PATH,
   specFilter,
@@ -42,7 +43,7 @@ describe('balanced e2e shards', () => {
   const weights = readWeights();
 
   it('matches the browser shard matrix in the CI checks', () => {
-    // The PR and manual sets share one strategy anchor.
+    // Broad PRs and manual runs retain the full runner count.
     expect(readFileSync(CI_CHECKS_PATH, 'utf8')).toContain(
       `shard: [${Array.from({ length: CI_SHARDS }, (_, i) => i + 1).join(', ')}]\n`
     );
@@ -85,6 +86,61 @@ describe('balanced e2e shards', () => {
       );
     }
     expect(suiteSpecs('full')).toEqual(specs);
+  });
+
+  it('keeps the critical PR list tagged, balanced and limited to core journeys', () => {
+    const critical = JSON.parse(
+      readFileSync(join(SPEC_DIR, 'pr-critical.json'), 'utf8')
+    ) as string[];
+    const smoke = suiteSpecs('smoke', SPEC_DIR, {});
+    expect(critical).toEqual(
+      expect.arrayContaining([
+        'modeling.spec.ts',
+        'local-save-departure.spec.ts',
+        'save-state-history.spec.ts',
+        'feature-history.spec.ts',
+        'cloud-sync.spec.ts',
+        'encrypted-sharing.spec.ts',
+        'import-formats.spec.ts',
+        'export-package.spec.ts',
+        'tablet-layout.spec.ts'
+      ])
+    );
+    expect(new Set(critical).size).toBe(critical.length);
+    expect(critical.filter((name) => !smoke.includes(name))).toEqual([]);
+    const weights = readWeights(SMOKE_WEIGHTS_PATH);
+    const plans = partitionSpecs(critical, weights, 3);
+    expect(plans.flatMap((plan) => plan.files).sort()).toEqual(
+      [...critical].sort()
+    );
+    expect(plans.every((plan) => plan.seconds > 0)).toBe(true);
+    expect(critical.length).toBeLessThan(smoke.length / 3);
+    expect(() =>
+      suiteSpecs('smoke', SPEC_DIR, { OPENZCAD_PR_CRITICAL: 'true' })
+    ).toThrow('requires a base');
+  });
+
+  it('uses the plan inventory for both shard assignment and case filtering without fetching Git history', () => {
+    const env = {
+      CI_BASE_SHA: 'unavailable',
+      OPENZCAD_PR_CRITICAL: 'true',
+      CI_BROWSER_PATHS: JSON.stringify(['test/e2e/encrypted-room.spec.ts'])
+    };
+    const files = suiteSpecs('smoke', SPEC_DIR, env);
+    expect(files).toContain('encrypted-room.spec.ts');
+    expect(smokeGrep(env).test('encrypted-room.spec.ts untagged case')).toBe(
+      true
+    );
+    expect(smokeGrep(env).test('unrelated.spec.ts untagged case')).toBe(false);
+    for (const invalid of [
+      '',
+      '{}',
+      '["other.ts"]',
+      '["test/e2e/missing.spec.ts"]'
+    ])
+      expect(() =>
+        suiteSpecs('smoke', SPEC_DIR, { ...env, CI_BROWSER_PATHS: invalid })
+      ).toThrow();
   });
 
   it('runs unmeasured specs exactly once and refuses stale or invalid timing entries', () => {
@@ -152,6 +208,11 @@ describe('balanced e2e shards', () => {
     try {
       writeFileSync(join(specDir, 'tagged.spec.ts'), `tag: '${SMOKE_TAG}'`);
       writeFileSync(join(specDir, 'untagged.spec.ts'), '// regression');
+      writeFileSync(join(specDir, 'extended.spec.ts'), `tag: '${SMOKE_TAG}'`);
+      writeFileSync(
+        join(specDir, 'pr-critical.json'),
+        JSON.stringify(['tagged.spec.ts'])
+      );
       git('init', '--quiet');
       git('add', '.');
       git('commit', '--quiet', '-m', 'Synthetic browser baseline');
@@ -164,20 +225,43 @@ describe('balanced e2e shards', () => {
       git('add', '.');
       git('commit', '--quiet', '-m', 'Synthetic changed regressions');
       const env = { CI_BASE_SHA: base };
-      expect(select('smoke', env)).toEqual([
+      const focused = { ...env, OPENZCAD_PR_CRITICAL: 'true' };
+      expect(select('smoke', focused)).toEqual([
         'new.spec.ts',
         'tagged.spec.ts',
         'untagged.spec.ts'
       ]);
-      expect(select('smoke', {})).toEqual(['tagged.spec.ts']);
+      expect(select('full', focused)).toEqual([
+        'extended.spec.ts',
+        'new.spec.ts',
+        'tagged.spec.ts',
+        'untagged.spec.ts'
+      ]);
+      expect(select('smoke', env)).toEqual([
+        'extended.spec.ts',
+        'new.spec.ts',
+        'tagged.spec.ts',
+        'untagged.spec.ts'
+      ]);
+      expect(select('smoke', {})).toEqual([
+        'extended.spec.ts',
+        'tagged.spec.ts'
+      ]);
 
       rmSync(join(specDir, 'untagged.spec.ts'));
       git('add', '-u');
       git('commit', '--quiet', '-m', 'Synthetic regression deletion');
       // Deletions select the full browser project. The static contract still
       // runs in the same workers and must not try to select the deleted file.
-      expect(select('full', env)).toEqual(['new.spec.ts', 'tagged.spec.ts']);
-      expect(select('smoke', {})).toEqual(['tagged.spec.ts']);
+      expect(select('full', env)).toEqual([
+        'extended.spec.ts',
+        'new.spec.ts',
+        'tagged.spec.ts'
+      ]);
+      expect(select('smoke', {})).toEqual([
+        'extended.spec.ts',
+        'tagged.spec.ts'
+      ]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

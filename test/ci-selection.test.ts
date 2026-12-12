@@ -199,6 +199,7 @@ describe('critical and affected CI selection', () => {
         const eventPath = join(dir, `${eventName}.json`);
         writeFileSync(eventPath, JSON.stringify(payload));
         const outputs = join(dir, `${eventName}.out`);
+        writeFileSync(outputs, '');
         const result = spawnSync(
           process.execPath,
           [resolve('scripts/ci-selection.mjs')],
@@ -221,12 +222,42 @@ describe('critical and affected CI selection', () => {
         run('merge_group', {
           merge_group: { base_sha: base, head_sha: 'a'.repeat(40) }
         })
-      ).toBe(`base=${base}\nunit=full\ne2e=smoke\nseal2=false\n`);
+      ).toBe(
+        `base=${base}\nunit=full\ne2e=smoke\nseal2=false\nshared=false\nbrowser_paths=[]\n`
+      );
       expect(
         run('pull_request', {
           pull_request: { base: { sha: base }, labels: [] }
         })
-      ).toBe(`base=${base}\nunit=smoke\ne2e=smoke\nseal2=false\n`);
+      ).toBe(
+        `base=${base}\nunit=smoke\ne2e=smoke\nseal2=false\nshared=false\nbrowser_paths=[]\n`
+      );
+      mkdirSync(join(work, 'test'));
+      writeFileSync(
+        join(work, 'test/collaboration-room-harness.ts'),
+        'export {};'
+      );
+      git('add', '.');
+      git('commit', '--quiet', '-m', 'shared room harness');
+      expect(
+        run('pull_request', {
+          pull_request: { base: { sha: base }, labels: [] }
+        })
+      ).toContain('shared=true\nbrowser_paths=[]\n');
+      git('rm', 'test/collaboration-room-harness.ts');
+      mkdirSync(join(work, 'test/e2e'), { recursive: true });
+      writeFileSync(
+        join(work, 'test/e2e/encrypted-room-fixtures.ts'),
+        'export {};'
+      );
+      writeFileSync(join(work, 'test/e2e/new.spec.ts'), '// new');
+      git('add', '.');
+      git('commit', '--quiet', '-m', 'browser helper and regression');
+      expect(
+        run('pull_request', {
+          pull_request: { base: { sha: base }, labels: [] }
+        })
+      ).toContain('shared=true\nbrowser_paths=["test/e2e/new.spec.ts"]\n');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

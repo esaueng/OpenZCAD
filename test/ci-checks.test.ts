@@ -92,15 +92,8 @@ describe('required validation gate', () => {
     }
   );
 
-  it('starts every check without a serial preflight and selects suites in the job', () => {
-    for (const job of [
-      'plan',
-      'quality',
-      'typecheck',
-      'validation',
-      'unit',
-      'e2e-tests-pr'
-    ]) {
+  it('starts non-browser checks without a serial preflight', () => {
+    for (const job of ['plan', 'quality', 'typecheck', 'validation', 'unit']) {
       // A job that waited on `plan` paid for a second hosted-runner wait.
       expect(jobs[job], job).not.toMatch(/^ {4}needs:/m);
       expect(jobs[job], job).not.toContain('needs.plan');
@@ -109,8 +102,7 @@ describe('required validation gate', () => {
       '      - name: Select affected suites\n        id: select\n        run: node scripts/ci-selection.mjs\n';
     for (const [job, consumer] of [
       ['validation', 'node scripts/run-ci-units.mjs web'],
-      ['unit', 'node scripts/run-ci-units.mjs root'],
-      ['e2e-tests', 'node scripts/e2e-shards.mjs']
+      ['unit', 'node scripts/run-ci-units.mjs root']
     ] as const) {
       const body = jobs[job]!;
       expect(body.split(select), job).toHaveLength(2);
@@ -124,9 +116,11 @@ describe('required validation gate', () => {
       );
     }
     expect(jobs['e2e-tests']).toContain(
-      '          OPENZCAD_E2E_SUITE: ${{ steps.select.outputs.e2e }}\n          CI_BASE_SHA: ${{ steps.select.outputs.base }}\n'
+      '          OPENZCAD_E2E_SUITE: ${{ needs.plan.outputs.e2e }}\n          CI_BROWSER_PATHS: ${{ needs.plan.outputs.browser_paths }}\n          OPENZCAD_PR_CRITICAL: ${{ needs.plan.outputs.critical }}\n'
     );
-    expect(ci).not.toMatch(/needs\.plan\.outputs\.(?:unit|base)/);
+    expect(jobs.plan).toContain(
+      "critical: ${{ github.event_name == 'pull_request' && steps.select.outputs.unit == 'smoke' && steps.select.outputs.e2e == 'smoke' && steps.select.outputs.shared == 'false' }}"
+    );
   });
 
   it('keeps the kernel declaration in `plan`, which both required gates demand', () => {
@@ -168,7 +162,7 @@ describe('required validation gate', () => {
     expect(jobs.validate).toContain('test "$QUALITY_RESULT" = success');
   });
 
-  it('starts pull-request shards beside quality and runs only combined-tree canaries for queue candidates', () => {
+  it('sizes PR shards from the plan and runs only combined-tree canaries for queue candidates', () => {
     const direct = jobs['e2e-tests']!;
     const pr = jobs['e2e-tests-pr']!;
     const queue = jobs['e2e-queue']!;
@@ -183,12 +177,16 @@ describe('required validation gate', () => {
       "    if: ${{ !cancelled() && needs.plan.result == 'success' && github.event_name == 'merge_group' && needs.plan.outputs.e2e != 'full' }}\n"
     );
     expect(queue).toContain('    needs: plan\n');
-    expect(pr).toContain("    if: github.event_name == 'pull_request'\n");
+    expect(pr).toContain(
+      "    needs: plan\n    if: github.event_name == 'pull_request' && needs.plan.result == 'success'\n"
+    );
     expect(pr).not.toContain('quality');
-    // Both shard sets run the same matrix and steps, not drifting copies.
-    expect(direct).toContain('strategy: &e2e-strategy\n');
+    expect(direct).toContain('shard: [1, 2, 3, 4, 5, 6, 7]');
+    expect(pr).toContain(
+      "fromJSON(needs.plan.outputs.critical == 'true' && '[1,2,3]' || '[1,2,3,4,5,6,7]')"
+    );
+    for (const job of [direct, pr]) expect(job).toContain('fail-fast: false');
     expect(direct).toContain('steps: &e2e-steps\n');
-    expect(pr).toContain('strategy: *e2e-strategy\n');
     expect(pr).toContain('steps: *e2e-steps\n');
   });
 

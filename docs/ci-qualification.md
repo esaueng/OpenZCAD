@@ -1,7 +1,7 @@
 # Fast PR checks and complete qualification
 
 `.github/workflows/checks.yml` separates lint and typecheck, partitions root
-unit tests over three duration-balanced runners, and combines the critical unit manifest with
+unit tests over four duration-balanced runners, and combines the critical unit manifest with
 Vitest's affected-file inventory from the full project. Changed tests are
 eligible even when they are absent from the smoke manifest. Missing Git
 history, failed discovery and invalid inventories select the complete
@@ -9,14 +9,14 @@ project. Individual test deadlines, isolation and per-runner worker limits
 remain unchanged.
 
 Unknown inputs, deleted files, dependency/configuration changes and kernel
-updates select full unit suites. The browser gate runs critical journeys plus
-changed regression files. Scheduled qualification, manual dispatch, `ci:full`
+updates select full unit suites. Routine PRs run three browser shards from
+`test/e2e/pr-critical.json`. PRs touching shared browser helpers or requiring full units keep all seven smoke
+shards. Both include every changed regression file. Scheduled qualification, manual dispatch, `ci:full`
 requests and browser regression deletions select the full browser matrix.
 Changed browser regression files run every case, including untagged cases;
 the other browser files retain their smoke tags. Exact STEP parity, builds,
 bundle budgets and the existing privacy/security gates remain required.
-The `ci:full` label takes effect on the next push. To request full validation
-immediately, manually dispatch `ci` on the PR branch; a rerun retains its
+Adding or removing `ci:full` triggers a new check. A rerun retains its
 original event payload. Unit selection
 and timing artifacts identify the files executed by each partition.
 
@@ -28,14 +28,13 @@ units. The dependency-audit workflow, its selector and tool installer have
 dedicated tests in the critical manifest; other unknown scripts/workflows
 remain broad inputs. CSS class coverage stays critical.
 
-The v8 preflight runs the kernel declaration before application jobs. It remains
-inside required `checks / validate`, so activating v8 does not depend on a
-branch-protection setting change. Failed, missing or canceled preflights cannot
-start application jobs or satisfy the completion gates.
+The plan runs the kernel declaration alongside lint, typecheck, units and
+validation. Browser runners wait for the plan so they share the changed-spec inventory
+without fetching the base again. Both required gates require a successful plan.
 
 Merge candidates run the complete root and web unit suites (so a test the
 pull-request selection missed, such as one that reads a source file as text,
-cannot reach main), build/parity and browser
+cannot reach main), build/parity and
 five tagged history/save canaries against the combined tree. They are a bounded
 selection, not all cases in those two files. Queue reports retain the source
 run and failure context. Explicit full requests and
