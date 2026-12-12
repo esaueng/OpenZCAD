@@ -797,6 +797,7 @@ import {
 } from './lib/libraryRefresh';
 import { rateLimitOf, type RateLimit } from './lib/rateLimit';
 import {
+  pinProjectStorageAcquisition,
   projectStorageWriteAccess,
   writeLocalProjectUnderClaim,
   writeUnclaimedProjectStorage,
@@ -10653,6 +10654,12 @@ export function App() {
       if (!controller || !current) {
         return;
       }
+      // The tenure this pull's device writes belong to, fixed with the
+      // document it compares against: a takeover during the fetch or a
+      // quota wait, even one this tab later takes back, refuses them.
+      const refreshClaim = pinProjectStorageAcquisition(
+        readWritableProjectClaim
+      );
       // Asked on every tick rather than once when the effect was set up. Both
       // answers change without anything here changing with them: saving the
       // open project to the account makes it worth polling, and resolving a
@@ -10729,10 +10736,7 @@ export function App() {
         // opens, like autosave: a write delayed (by quota relief, say) past
         // a takeover must not land on the next owner's save. Refused, the
         // pull neither hydrates nor acknowledges the account version.
-        saveLocal: refresh.ownedRefreshWrite(
-          readWritableProjectClaim,
-          saveLocalProject
-        ),
+        saveLocal: refresh.ownedRefreshWrite(refreshClaim, saveLocalProject),
         apply: (document) => {
           controller.adoptAccountVersion(document.projectId, document.version);
           remoteVersionsRef.current.set(document.projectId, document.version);

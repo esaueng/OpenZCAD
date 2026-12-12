@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createProjectDocument } from '@openzcad/document-core';
 import { toUserId, type ProjectDocument } from '@openzcad/shared';
 import {
@@ -15,7 +15,17 @@ import {
   LocalProjectSaveSupersededError,
   LocalProjectWriteFencedError
 } from '../apps/web/src/lib/localProjectStore';
-import type { ProjectStorageOwnership } from '../apps/web/src/lib/projectTabOwnership';
+import {
+  pinProjectStorageAcquisition,
+  trackProjectStorage,
+  writeOwnedProjectStorage,
+  type ProjectStorageOwnership
+} from '../apps/web/src/lib/projectTabOwnership';
+import { withLockManager } from '../apps/web/src/test/fakeLockManager';
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 function gate() {
   let open!: () => void;
@@ -167,6 +177,7 @@ function claim(projectId: string, owned = true) {
     projectId,
     settled: Promise.resolve(),
     owned,
+    acquisition: 1,
     retain: () => {
       holds += 1;
       return () => {
@@ -285,6 +296,23 @@ describe('account freshness pull under the storage claim', () => {
     h.controller.dispose();
   });
 
+  it('does not adopt a write that finished after a loss and regain', async () => {
+    const h = harness();
+    const ownership = claim(h.before.projectId);
+    h.options.saveLocal.mockImplementation(
+      ownedRefreshWrite(ownership.read, async (document) => {
+        h.storeElsewhere(document);
+        ownership.lose();
+        ownership.read().acquisition++;
+        ownership.read().owned = true;
+      })
+    );
+    expect(await applyAccountProjectRefresh(h.options)).toBe('stale');
+    expect(h.options.apply).not.toHaveBeenCalled();
+    expect(h.options.saveBaseline).not.toHaveBeenCalled();
+    h.controller.dispose();
+  });
+
   it('writes nothing while another tab holds the project', async () => {
     const h = harness();
     const ownership = claim(h.before.projectId, false);
@@ -326,6 +354,172 @@ describe('account freshness pull under the storage claim', () => {
     await expect(applyAccountProjectRefresh(h.options)).rejects.toBe(failure);
     expect(h.options.apply).not.toHaveBeenCalled();
     expect(ownership.holds).toBe(0);
+    h.controller.dispose();
+  });
+});
+
+/**
+ * Two tabs on one project through the real tracker and lock manager: A,
+ * which pulls, and B, which takes the project from A and saves its own
+ * edit to the shared store before handing it back.
+ */
+async function twoTabs(h: ReturnType<typeof harness>) {
+  withLockManager();
+  const projectId = h.before.projectId;
+  const regained = vi.fn();
+  const lost = vi.fn();
+  const a = trackProjectStorage(projectId, {
+    onAnswered: () => undefined,
+    onPromoted: regained,
+    onLost: lost
+  });
+  await a.ownership.settled;
+  expect(a.ownership.owned).toBe(true);
+  const b = trackProjectStorage(projectId, {
+    onAnswered: () => undefined,
+    onPromoted: () => undefined
+  });
+  await b.ownership.settled;
+  expect(b.ownership.owned).toBe(false);
+  return {
+    a,
+    readA: () => a.ownership,
+    /**
+     * B takes the project over, saves `edit` under its own claim, and lets
+     * the project go: A, queued again behind it, is promoted back.
+     */
+    async takeSaveAndHandBack(edit: ProjectDocument) {
+      await expect(b.takeOver()).resolves.toBe(true);
+      await vi.waitFor(() => expect(lost).toHaveBeenCalledTimes(1));
+      expect(a.ownership.owned).toBe(false);
+      await expect(
+        writeOwnedProjectStorage(
+          () => b.ownership,
+          projectId,
+          async (held) => {
+            expect(held()).toBe(true);
+            h.storeElsewhere(edit);
+          }
+        )
+      ).resolves.toBe(true);
+      b.giveUp();
+      await vi.waitFor(() => expect(regained).toHaveBeenCalledTimes(1));
+      expect(a.ownership.owned).toBe(true);
+    },
+    dispose() {
+      a.giveUp();
+      b.giveUp();
+    }
+  };
+}
+
+describe('account freshness pull across a loss and regain of the project', () => {
+  // Sol P1: A's tracker record outlives the takeover, so `owned` is true
+  // again once A gets the project back. A restoration that waited through
+  // B's tenure must not land A's older edit over the one B saved.
+  it('refuses a restoration whose quota wait spans another tab saving', async () => {
+    const h = harness();
+    const tabs = await twoTabs(h);
+    const relief = gate();
+    const restoring = gate();
+    const local = {
+      ...h.before,
+      name: 'Unsaved local edit',
+      version: h.remote.version + 1
+    };
+    // B's edit carries the same version as A's: versions cannot tell
+    // them apart, only the tenure each was written under.
+    const nextOwner = { ...local, name: 'Next owner edit' };
+    let attempts = 0;
+    let fencedAtCommit: boolean | null = null;
+    h.options.saveLocal.mockImplementation(
+      ownedRefreshWrite(
+        pinProjectStorageAcquisition(tabs.readA),
+        async (document, { fence }) => {
+          attempts += 1;
+          if (attempts === 1) {
+            h.storeElsewhere(document);
+            h.setLive(local);
+            h.controller.schedule(local);
+            return;
+          }
+          // The restoration ran out of quota; its retry waits for relief.
+          restoring.open();
+          await relief.wait;
+          fencedAtCommit = !fence();
+          if (fencedAtCommit)
+            throw new LocalProjectWriteFencedError(document.projectId);
+          h.storeElsewhere(document);
+        }
+      )
+    );
+    const pulling = applyAccountProjectRefresh(h.options);
+    await restoring.wait;
+    await tabs.takeSaveAndHandBack(nextOwner);
+    relief.open();
+    expect(await pulling).toBe('diverged');
+    expect(fencedAtCommit).toBe(true);
+    expect(h.disk).toBe(nextOwner);
+    expect(h.options.apply).not.toHaveBeenCalled();
+    expect(h.options.saveBaseline).not.toHaveBeenCalled();
+    tabs.dispose();
+    h.controller.dispose();
+  });
+
+  it('refuses a restoration that starts only after the project was regained', async () => {
+    const h = harness();
+    const tabs = await twoTabs(h);
+    const local = {
+      ...h.before,
+      name: 'Unsaved local edit',
+      version: h.remote.version + 1
+    };
+    const nextOwner = { ...local, name: 'Next owner edit' };
+    const save = vi.fn(async (document: ProjectDocument) => {
+      h.storeElsewhere(document);
+    });
+    const write = ownedRefreshWrite(
+      pinProjectStorageAcquisition(tabs.readA),
+      save
+    );
+    let calls = 0;
+    h.options.saveLocal.mockImplementation(async (document) => {
+      calls += 1;
+      const written = await write(document);
+      if (calls === 1) {
+        // The pulled copy has landed; an edit races it, and before the
+        // restoration's write is granted B takes the project, saves, and
+        // hands it back.
+        h.setLive(local);
+        h.controller.schedule(local);
+        await tabs.takeSaveAndHandBack(nextOwner);
+      }
+      return written;
+    });
+    expect(await applyAccountProjectRefresh(h.options)).toBe('diverged');
+    expect(h.options.saveLocal).toHaveBeenCalledTimes(2);
+    // A owns the project again, yet the pull's restoration never ran.
+    expect(tabs.a.ownership.owned).toBe(true);
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(h.disk).toBe(nextOwner);
+    tabs.dispose();
+    h.controller.dispose();
+  });
+
+  it('refuses a pull fetched across a loss and regain before its first write', async () => {
+    const h = harness();
+    const tabs = await twoTabs(h);
+    // Pinned where the poll read the document it compares against.
+    const pinned = pinProjectStorageAcquisition(tabs.readA);
+    const nextOwner = { ...h.before, name: 'Next owner edit' };
+    await tabs.takeSaveAndHandBack(nextOwner);
+    const save = vi.fn(async () => undefined);
+    h.options.saveLocal.mockImplementation(ownedRefreshWrite(pinned, save));
+    expect(await applyAccountProjectRefresh(h.options)).toBe('stale');
+    expect(save).not.toHaveBeenCalled();
+    expect(h.disk).toBe(nextOwner);
+    expect(h.options.apply).not.toHaveBeenCalled();
+    tabs.dispose();
     h.controller.dispose();
   });
 });

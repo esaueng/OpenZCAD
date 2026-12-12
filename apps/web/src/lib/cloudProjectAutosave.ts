@@ -808,10 +808,16 @@ export class CloudProjectAutosave {
     // Eligibility can change while this snapshot waits behind another request.
     // Keep the newest edit for resume or an explicit checkpoint; an old queued
     // snapshot must never displace a later one.
-    if (this.#halted || !this.#enabled || !this.#connectivity.isOnline()) {
+    if (this.#halted) {
       this.#queued.delete(next);
       this.#requeue(next);
-      this.#emit(this.#halted ?? (!this.#enabled ? 'paused' : 'offline'));
+      this.#emit(this.#halted, this.#haltCause);
+      return { state: 'halted' };
+    }
+    if (!this.#enabled || !this.#connectivity.isOnline()) {
+      this.#queued.delete(next);
+      this.#requeue(next);
+      this.#emit(!this.#enabled ? 'paused' : 'offline');
       return { state: 'halted' };
     }
     const expectedVersion = this.#project!.version;
@@ -846,6 +852,27 @@ export class CloudProjectAutosave {
 
   #handleFailure(next: PendingSave, error: unknown): SaveResult {
     const status = error instanceof ApiError ? error.status : null;
+
+    // A halt raised while this request was in flight governs its late
+    // failure. A transient error must not report the halted project as
+    // offline (and arm retries), and a refusal a smaller edit or an abandoned
+    // migration would lift must not replace a halt that needs an explicit
+    // resolution. Only the account's own verdicts that need one too — a
+    // divergence, an unreadable account copy — and an expired session take
+    // over.
+    if (
+      this.#halted &&
+      status !== 401 &&
+      !(
+        status === 409 && (error as ApiError).code !== PROJECT_MIGRATING_CODE
+      ) &&
+      !isProjectDocumentUnavailableError(error)
+    ) {
+      this.#requeue(next);
+      this.#emit(this.#halted, this.#haltCause);
+      return { state: 'halted' };
+    }
+
     this.#sizeRefusal = null;
     this.#contentRefusal = null;
 
@@ -995,6 +1022,16 @@ export class CloudProjectAutosave {
   #afterSave(result: SaveResult): void {
     if (result.state === 'saved') {
       this.#automaticRetries = 0;
+      // A halt raised while this write was in flight (a repair poll, a
+      // reconciler conflict, a move to encrypted storage) still governs: the
+      // acknowledgement moves the fence, not the halt. Reporting "synced"
+      // here replaced the halt's state and the action it offers, and nothing
+      // announced it again on reconnect. A move to encrypted storage that
+      // holds nothing back is not announced, as `haltForMigration` decides.
+      if (this.#halted && (this.#pending || !this.#migrationHalt)) {
+        this.#emit(this.#halted, this.#haltCause);
+        return;
+      }
       // A newer snapshot already queued (a flush while this write was in
       // flight) is still on its way: the account does not hold the latest
       // edit yet, and that write reports when it settles.

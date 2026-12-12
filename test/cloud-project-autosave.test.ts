@@ -2251,6 +2251,235 @@ describe('a divergence the reconciler found rather than the account', () => {
     expect(saves).toHaveLength(1);
   });
 });
+
+describe('a halt raised while a write is in flight', () => {
+  /** A harness whose writes wait for the test to settle them. */
+  function heldHarness() {
+    const started = gate();
+    let settle: {
+      resolve: (response: SaveProjectDocumentResponse) => void;
+      reject: (error: unknown) => void;
+    } | null = null;
+    const respond = vi.fn(
+      () =>
+        new Promise<SaveProjectDocumentResponse>((resolve, reject) => {
+          settle = { resolve, reject };
+          started.open();
+        })
+    );
+    const h = harness({ respond });
+    return {
+      ...h,
+      respond,
+      started: started.wait,
+      succeed(document: ProjectDocument) {
+        settle!.resolve({
+          projectId: document.projectId,
+          version: document.version,
+          updatedAt: '2026-01-01T00:00:00.000Z'
+        });
+      },
+      fail(error: unknown) {
+        settle!.reject(error);
+      }
+    };
+  }
+
+  it('keeps a repair halt and its failure through a late acknowledgement and a reconnect', async () => {
+    const h = heldHarness();
+    const base = documentAt(2);
+    const edited = documentAt(3, base);
+    h.controller.openProject(base.projectId, 2);
+    h.controller.schedule(edited);
+    const write = h.controller.flush();
+    await h.started;
+    const refusal = new Error('The account copy cannot be opened here.');
+    h.controller.haltForRepair(base.projectId, refusal);
+    const sinceHalt = h.statuses.length - 1;
+    h.setConnectivity(false);
+    h.succeed(edited);
+    await write;
+    h.setConnectivity(true);
+    await vi.advanceTimersByTimeAsync(PROJECT_AUTOSAVE_MAX_WAIT_MS * 2);
+
+    expect(h.controller.isHalted).toBe(true);
+    expect(
+      h.statuses.slice(sinceHalt).map((status) => status.state)
+    ).not.toContain('synced');
+    expect(h.statuses.at(-1)).toMatchObject({
+      state: 'repair',
+      error: refusal
+    });
+    // The acknowledgement still moved the fence.
+    expect(h.controller.syncedVersion).toBe(3);
+    expect(h.respond).toHaveBeenCalledTimes(1);
+    expect(h.controller.reannounceHalt()).toBe(true);
+    expect(h.statuses.at(-1)).toMatchObject({
+      state: 'repair',
+      error: refusal
+    });
+    h.controller.dispose();
+  });
+
+  it('keeps a repair halt through a late transient failure instead of reporting offline', async () => {
+    const h = heldHarness();
+    const base = documentAt(2);
+    h.controller.openProject(base.projectId, 2);
+    h.controller.schedule(documentAt(3, base));
+    const write = h.controller.flush();
+    await h.started;
+    const refusal = new Error('The account copy cannot be opened here.');
+    h.controller.haltForRepair(base.projectId, refusal);
+    const sinceHalt = h.statuses.length - 1;
+    h.setConnectivity(false);
+    h.fail(new TypeError('Failed to fetch'));
+    await write;
+    h.setConnectivity(true);
+    await vi.advanceTimersByTimeAsync(PROJECT_AUTOSAVE_IDLE_RETRY_MS * 2);
+
+    expect(h.controller.isHalted).toBe(true);
+    expect(h.statuses.at(-1)).toMatchObject({
+      state: 'repair',
+      error: refusal
+    });
+    expect(
+      h.statuses.slice(sinceHalt).map((status) => status.state)
+    ).not.toContain('offline');
+    // The edit stays queued for the explicit retry, and is not retried.
+    expect(h.controller.hasPendingChanges).toBe(true);
+    expect(h.respond).toHaveBeenCalledTimes(1);
+    h.controller.dispose();
+  });
+
+  it('keeps a reconciler conflict when a late size refusal arrives, so a smaller edit does not lift it', async () => {
+    const h = heldHarness();
+    const base = documentAt(2);
+    h.controller.openProject(base.projectId, 2);
+    h.controller.schedule(documentAt(3, base));
+    const write = h.controller.flush();
+    await h.started;
+    h.controller.haltForConflict(base.projectId);
+    h.fail(
+      new ApiError(413, 'Too large.', 'DOCUMENT_TOO_LARGE', {
+        limitBytes: MAX_CLOUD_PROJECT_DOCUMENT_BYTES
+      })
+    );
+    await write;
+    expect(lastState(h.statuses)).toBe('conflict');
+
+    h.controller.schedule(documentAt(4, base));
+    await vi.advanceTimersByTimeAsync(PROJECT_AUTOSAVE_MAX_WAIT_MS * 2);
+
+    expect(h.controller.isHalted).toBe(true);
+    expect(lastState(h.statuses)).toBe('conflict');
+    expect(h.respond).toHaveBeenCalledTimes(1);
+    h.controller.dispose();
+  });
+
+  it('keeps a migration halt when a late transient failure leaves the edit queued', async () => {
+    const h = heldHarness();
+    const base = documentAt(2);
+    h.controller.openProject(base.projectId, 2);
+    h.controller.schedule(documentAt(3, base));
+    const write = h.controller.flush();
+    await h.started;
+    h.controller.haltForMigration(base.projectId);
+    h.fail(new TypeError('Failed to fetch'));
+    await write;
+
+    expect(h.statuses.at(-1)).toMatchObject({
+      state: 'refused',
+      error: { code: PROJECT_MIGRATING_CODE }
+    });
+    expect(h.controller.hasPendingChanges).toBe(true);
+    h.controller.resumeAfterMigration(base.projectId);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.respond).toHaveBeenCalledTimes(2);
+    h.controller.dispose();
+  });
+
+  it('reports synced after a late acknowledgement when a migration halt holds nothing back', async () => {
+    const h = heldHarness();
+    const base = documentAt(2);
+    const edited = documentAt(3, base);
+    h.controller.openProject(base.projectId, 2);
+    h.controller.schedule(edited);
+    const write = h.controller.flush();
+    await h.started;
+    // Nothing is pending, so the halt is not announced (as `haltForMigration`
+    // decides), and the acknowledged write leaves nothing held back.
+    h.controller.haltForMigration(base.projectId);
+    h.succeed(edited);
+    await write;
+
+    expect(lastState(h.statuses)).toBe('synced');
+    expect(h.controller.isHalted).toBe(true);
+    expect(h.controller.reannounceHalt()).toBe(true);
+    expect(h.statuses.at(-1)).toMatchObject({
+      state: 'refused',
+      error: { code: PROJECT_MIGRATING_CODE }
+    });
+    h.controller.dispose();
+  });
+
+  it('announces the halt with its failure to a write queued behind the acknowledged one', async () => {
+    const h = heldHarness();
+    const base = documentAt(2);
+    const edited = documentAt(3, base);
+    h.controller.openProject(base.projectId, 2);
+    h.controller.schedule(edited);
+    const first = h.controller.flush();
+    await h.started;
+    h.controller.schedule(documentAt(4, base));
+    const queued = h.controller.flush();
+    const refusal = new Error('The account copy cannot be opened here.');
+    h.controller.haltForRepair(base.projectId, refusal);
+    const sinceHalt = h.statuses.length - 1;
+    h.succeed(edited);
+    await Promise.all([first, queued]);
+
+    expect(h.respond).toHaveBeenCalledTimes(1);
+    expect(
+      h.statuses.slice(sinceHalt).map((status) => status.state)
+    ).not.toContain('synced');
+    expect(h.statuses.at(-1)).toMatchObject({
+      state: 'repair',
+      error: refusal
+    });
+    expect(h.controller.hasPendingChanges).toBe(true);
+    h.controller.dispose();
+  });
+
+  it('keeps a repair halt raised during an explicit checkpoint', async () => {
+    const { controller, statuses } = harness();
+    const base = documentAt(2);
+    controller.openProject(base.projectId, 2);
+    const started = gate();
+    const held = gate();
+    const refusal = new Error('The account copy cannot be opened here.');
+    const checkpoint = controller.saveCheckpoint(
+      base.projectId,
+      () => documentAt(3, base),
+      async ({ document }) => {
+        started.open();
+        await held.wait;
+        return document;
+      }
+    );
+    await started.wait;
+    controller.haltForRepair(base.projectId, refusal);
+    const sinceHalt = statuses.length - 1;
+    held.open();
+    await expect(checkpoint).resolves.toMatchObject({ version: 3 });
+
+    expect(controller.isHalted).toBe(true);
+    expect(
+      statuses.slice(sinceHalt).map((status) => status.state)
+    ).not.toContain('synced');
+    expect(statuses.at(-1)).toMatchObject({ state: 'repair', error: refusal });
+    controller.dispose();
+  });
+});
 /**
  * ADR-024 Phase 4, slice 4-5: autosave of an end-to-end encrypted project
  * goes through the encrypted store (`encryptedProjectStore.ts`), against
