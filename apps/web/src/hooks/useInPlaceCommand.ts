@@ -50,8 +50,7 @@ import {
   inPlaceBodyMode,
   inPlaceFaceMode,
   inPlaceRefKinds,
-  clickOnPickedFace,
-  withoutSavedReference
+  clickOnPickedFace
 } from '../lib/inPlace/tools';
 import { placeImage as placedImage } from '../lib/inPlace/image';
 import type { RevolveAxisCandidate } from '../lib/inPlace/revolve';
@@ -250,6 +249,7 @@ const PLACEMENT_KEYS = new Set([
   'min',
   'max',
   'point',
+  'clickedPoint',
   'centroid',
   'outerCentroid',
   'center',
@@ -1864,10 +1864,11 @@ export function useInPlaceCommand(
             next = live.slots.faces.map((face) =>
               sameFace(face, placed)
                 ? {
-                    ...(placed.savedReference
-                      ? face
-                      : withoutSavedReference(face)),
-                    point
+                    ...face,
+                    point,
+                    ...(placed.clickedPoint
+                      ? { clickedPoint: true as const }
+                      : {})
                   }
                 : face
             ) as typeof next;
@@ -2391,7 +2392,7 @@ export function useInPlaceCommand(
           // The click places the point: a picked face keeps its place and
           // takes it, another joins with it, and no other face keeps one.
           const unplaced = faces.map((other) => {
-            const { point: _point, ...rest } = other;
+            const { point: _point, clickedPoint: _clicked, ...rest } = other;
             return rest;
           });
           next = picked
@@ -2400,7 +2401,7 @@ export function useInPlaceCommand(
                   ? clickOnPickedFace(other, face)
                   : other
               )
-            : [...unplaced, face];
+            : [...unplaced, { ...face, clickedPoint: true as const }];
         } else {
           // Faces of one body: a face of another starts the set over, and
           // a picked face clicked again comes back out.

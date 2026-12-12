@@ -2491,6 +2491,7 @@ import {
   inPlaceRefKinds,
   inPlaceFacePickSurfaces,
   inPlaceFacesOverEdges,
+  clickedPointKept,
   keptSavedReference,
   takesFeatureFaces,
   toggledPatternSkip,
@@ -34444,7 +34445,7 @@ export function App() {
       const body = representations[pick.bodyId];
       if (!body?.topology) return [pick];
       // The saved pair while the pick is still the face it was found on;
-      // a click merged over it (a hinge placed on it) is its own.
+      // a hinge clicked on it makes it a click, found as one.
       const saved = keptSavedReference(pick);
       const reference = saved ?? pick.reference;
       const found = resolveFace(body, {
@@ -34470,6 +34471,8 @@ export function App() {
       const next: FacePick = {
         // A saved pick keeps its saved pair; a click's stays its own.
         ...inPlaceEditFacePick(fresh, reference, saved !== undefined)!,
+        // A clicked hinge keeps the pair it was seeded with, still a click.
+        ...clickedPointKept(pick),
         ...(pick.savedPosition ? { savedPosition: true as const } : {}),
         ...(point ? { point } : {})
       };

@@ -3484,8 +3484,8 @@ describe('useInPlaceCommand: editing a stored feature', () => {
     });
     const editing = (
       tool: 'draft' | 'shell',
-      faces: ReturnType<typeof face>[],
-      live: () => ReturnType<typeof face>[]
+      faces: FacePick[],
+      live: () => FacePick[]
     ) => {
       const options: UseInPlaceCommandOptions = {
         ...setupOptions([], vi.fn()),
@@ -3512,16 +3512,44 @@ describe('useInPlaceCommand: editing a stored feature', () => {
     it('lets saved draft faces follow the feature after a hinge click on one', () => {
       let stored = [saved(1), saved(2)];
       const { hook, options } = editing('draft', stored, () => stored);
-      // The hinge lands on the saved face itself: it keeps its saved pair.
+      // The hinge lands on a saved face: the pick stays the pick it was,
+      // marked a click (bound by its hash).
       act(() => {
         hook.result.current.pickFace(face(1, { x: 5, y: 6, z: 7 }));
       });
-      expect(hook.result.current.slots.faces[0]?.savedReference).toEqual(
-        saved(1).savedReference
-      );
+      expect(hook.result.current.slots.faces[0]).toMatchObject({
+        savedReference: saved(1).savedReference,
+        clickedPoint: true
+      });
       // A collaborator takes the other face out: the list follows it, and
-      // the hinge keeps its point on its face.
+      // the hinge keeps its point on its face, still a click.
       stored = [saved(1)];
+      hook.rerender({ ...options, baseVersion: 2 });
+      expect(hook.result.current.slots.faces.map((f) => f.hash)).toEqual([1]);
+      expect(hook.result.current.slots.faces[0]).toMatchObject({
+        point: { x: 5, y: 6, z: 7 },
+        savedReference: saved(1).savedReference,
+        clickedPoint: true
+      });
+    });
+
+    it('follows the feature after a hinge on a face that publishes no name', () => {
+      // A saved face the body no longer names, found by its hash.
+      const unnamed = (hash: number) => {
+        const { reference: _reference, ...rest } = saved(hash);
+        return rest;
+      };
+      let stored = [unnamed(1), saved(2)];
+      const { hook, options } = editing('draft', stored, () => stored);
+      act(() => {
+        const { reference: _reference, ...click } = face(1, {
+          x: 5,
+          y: 6,
+          z: 7
+        });
+        hook.result.current.pickFace(click);
+      });
+      stored = [unnamed(1)];
       hook.rerender({ ...options, baseVersion: 2 });
       expect(hook.result.current.slots.faces.map((f) => f.hash)).toEqual([1]);
       expect(hook.result.current.slots.faces[0]?.point).toEqual({
@@ -3529,9 +3557,34 @@ describe('useInPlaceCommand: editing a stored feature', () => {
         y: 6,
         z: 7
       });
-      expect(hook.result.current.slots.faces[0]?.savedReference).toEqual(
-        saved(1).savedReference
-      );
+    });
+
+    it('keeps following the feature after a reseed saved the hinge face', () => {
+      // A hash-only draft whose faces publish lineage, the hinge placed.
+      let stored = [face(1), face(2), face(3)];
+      const { hook, options } = editing('draft', stored, () => stored);
+      act(() => {
+        hook.result.current.pickFace(face(1, { x: 5, y: 6, z: 7 }));
+      });
+      // A collaborator saves the references: the hinge takes its saved pair
+      // and stays a click.
+      stored = [saved(1), saved(2), saved(3)];
+      hook.rerender({ ...options, baseVersion: 2 });
+      expect(hook.result.current.slots.faces[0]).toMatchObject({
+        point: { x: 5, y: 6, z: 7 },
+        savedReference: saved(1).savedReference,
+        clickedPoint: true
+      });
+      // And then takes another face out: the list follows again.
+      stored = [saved(1), saved(3)];
+      hook.rerender({ ...options, baseVersion: 3 });
+      expect(hook.result.current.slots.faces.map((f) => f.hash)).toEqual([
+        1, 3
+      ]);
+      expect(hook.result.current.slots.faces[0]).toMatchObject({
+        point: { x: 5, y: 6, z: 7 },
+        clickedPoint: true
+      });
     });
 
     it('never gives a face the user clicked again a saved reference', () => {
