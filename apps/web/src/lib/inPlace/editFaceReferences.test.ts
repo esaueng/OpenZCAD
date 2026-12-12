@@ -31,7 +31,7 @@ import {
 import {
   IN_PLACE_TOOL_SPECS,
   clickOnPickedFace,
-  clickedPointKept,
+  clickKept,
   keptSavedReference,
   type FacePick,
   type InPlaceContext,
@@ -677,18 +677,18 @@ describe('which picks carry a saved reference into the submission', () => {
       // feature), holds the point, and is bound by its hash alone.
       expect(hinged.savedReference).toEqual(seeded.savedReference);
       expect(hinged.point).toEqual(at);
-      expect(hinged.clickedPoint).toBe(true);
+      expect(hinged.clicked).toBe(true);
       expect(hinged.hash).toBe(11);
       expect(keptSavedReference(hinged)).toBeUndefined();
       expect(shellState([hinged])).not.toHaveProperty('openingFaceReferences');
     }
     // Read afresh after a rebuild, the hinge keeps its mark and its pair,
     // and a seeded pick takes nothing from it.
-    expect(clickedPointKept(twin)).toEqual({
-      clickedPoint: true,
+    expect(clickKept(twin)).toEqual({
+      clicked: true,
       savedReference: seeded.savedReference
     });
-    expect(clickedPointKept(seeded)).toEqual({});
+    expect(clickKept(seeded)).toEqual({});
     // Without the mark, the twin would pass as the saved pick.
     const unmarked: FacePick = { ...seeded, point: at };
     expect(keptSavedReference(unmarked)).toBe(saved);

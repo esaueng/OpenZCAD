@@ -249,7 +249,7 @@ const PLACEMENT_KEYS = new Set([
   'min',
   'max',
   'point',
-  'clickedPoint',
+  'clicked',
   'centroid',
   'outerCentroid',
   'center',
@@ -1858,20 +1858,20 @@ export function useInPlaceCommand(
           };
           if (slotIdentity(live.slots[key]) === now) return;
           let next = live.slots[key];
-          if (key === 'faces' && placed?.point) {
-            const point = placed.point;
-            // A clicked hinge stays a click, bound by its hash.
-            next = live.slots.faces.map((face) =>
-              sameFace(face, placed)
-                ? {
-                    ...face,
-                    point,
-                    ...(placed.clickedPoint
-                      ? { clickedPoint: true as const }
-                      : {})
-                  }
-                : face
-            ) as typeof next;
+          if (key === 'faces') {
+            // A face the user clicked stays a click, bound by its hash, as
+            // the reseed hands it the feature's pick (#2131, #2117).
+            const point = placed?.point;
+            next = live.slots.faces.map((face) => {
+              const hinge =
+                placed && point && sameFace(face, placed) ? { point } : {};
+              const clicked = slots.faces.some(
+                (pick) => pick.clicked && sameFace(face, pick)
+              )
+                ? { clicked: true as const }
+                : {};
+              return { ...face, ...hinge, ...clicked };
+            }) as typeof next;
           }
           slots = { ...slots, [key]: next };
           changed = true;
@@ -2359,6 +2359,9 @@ export function useInPlaceCommand(
       face.feature && other.feature
         ? other.feature.featureId === face.feature.featureId
         : other.hash === face.hash;
+    // Whatever a click puts in the slot is a click, bound by its hash, even
+    // once a reseed hands it a saved reference (#2131, #2117).
+    const asClick: FacePick = { ...face, clicked: true };
     setSession((latest) => {
       if (!latest) return latest;
       const faces = latest.slots.faces;
@@ -2367,7 +2370,7 @@ export function useInPlaceCommand(
       if (faceMode === 'one') {
         // One face: a click replaces it, or (on the same face) moves where
         // it was clicked, which is how a hole is repositioned.
-        next = [face];
+        next = [asClick];
       } else if (faceMode === 'pair') {
         // Two faces in order: the moving face clicked again takes both back
         // (the target was chosen for it), the target clicked again only
@@ -2376,12 +2379,12 @@ export function useInPlaceCommand(
         const clicked = (other: FacePick) =>
           other.bodyId === face.bodyId && other.hash === face.hash;
         next = !moving
-          ? [face]
+          ? [asClick]
           : clicked(moving)
             ? []
             : target && clicked(target)
               ? [moving]
-              : [moving, face];
+              : [moving, asClick];
       } else {
         const picked = faces.some(same);
         const placing =
@@ -2392,7 +2395,7 @@ export function useInPlaceCommand(
           // The click places the point: a picked face keeps its place and
           // takes it, another joins with it, and no other face keeps one.
           const unplaced = faces.map((other) => {
-            const { point: _point, clickedPoint: _clicked, ...rest } = other;
+            const { point: _point, ...rest } = other;
             return rest;
           });
           next = picked
@@ -2401,15 +2404,15 @@ export function useInPlaceCommand(
                   ? clickOnPickedFace(other, face)
                   : other
               )
-            : [...unplaced, { ...face, clickedPoint: true as const }];
+            : [...unplaced, asClick];
         } else {
           // Faces of one body: a face of another starts the set over, and
           // a picked face clicked again comes back out.
           next = !sameBody
-            ? [face]
+            ? [asClick]
             : picked
               ? faces.filter((other) => !same(other))
-              : [...faces, face];
+              : [...faces, asClick];
         }
       }
       return { ...latest, slots: { ...latest.slots, faces: next } };
@@ -2428,7 +2431,10 @@ export function useInPlaceCommand(
     const accepted = faces.filter((face) =>
       faceFilterAccepts(toolSpec.faceFilter, face)
     );
-    const next = mergeSweptFaces(current.slots.faces, accepted);
+    const next = mergeSweptFaces(
+      current.slots.faces,
+      accepted.map((face) => ({ ...face, clicked: true as const }))
+    );
     const merged = { ...current, slots: { ...current.slots, faces: next } };
     sessionRef.current = merged;
     setSession(merged);

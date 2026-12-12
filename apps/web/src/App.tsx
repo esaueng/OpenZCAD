@@ -2491,7 +2491,7 @@ import {
   inPlaceRefKinds,
   inPlaceFacePickSurfaces,
   inPlaceFacesOverEdges,
-  clickedPointKept,
+  clickKept,
   keptSavedReference,
   takesFeatureFaces,
   toggledPatternSkip,
@@ -34472,7 +34472,7 @@ export function App() {
         // A saved pick keeps its saved pair; a click's stays its own.
         ...inPlaceEditFacePick(fresh, reference, saved !== undefined)!,
         // A clicked hinge keeps the pair it was seeded with, still a click.
-        ...clickedPointKept(pick),
+        ...clickKept(pick),
         ...(pick.savedPosition ? { savedPosition: true as const } : {}),
         ...(point ? { point } : {})
       };
