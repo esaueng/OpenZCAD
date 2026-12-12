@@ -7346,7 +7346,7 @@ export function markBrokenHosts(
         ? kinds[0]
         : `${kinds.slice(0, -1).join(', ')} and ${kinds.at(-1)}`
     } ${total === 1 ? 'frame references' : 'frames reference'}`;
-    const named = `${frames} datum ${datum.letter} and stays broken until it is repaired.`;
+    const named = `${frames} datum ${datum.letter} and ${total === 1 ? 'stays' : 'stay'} broken until it is repaired.`;
     // The workspace marks a sheet's resolutions again after hiding
     // leaders: say it once.
     if (!resolution.message.endsWith(named))

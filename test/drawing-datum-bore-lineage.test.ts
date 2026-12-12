@@ -398,7 +398,7 @@ describe('#2257 datum on a bore rim', { timeout: 120_000 }, () => {
     expect(reason(twice, 'pos2')).toBe('datum-broken');
     const counted = resolution(twice, 'c');
     expect(!counted.ok && counted.message).toMatch(
-      /The 2 position and parallelism frames reference datum C/
+      /The 2 position and parallelism frames reference datum C and stay broken/
     );
   });
 
@@ -462,5 +462,9 @@ describe('#2257 datum on a bore rim', { timeout: 120_000 }, () => {
     expect(advice('c')).toMatch(/Re-pick/);
     for (const name of ['pos', 'd', 'par'])
       expect(advice(name), name).not.toMatch(/re-pick/i);
+    // Each says where to go: the frames to their datum, D to its frame.
+    expect(advice('pos')).toMatch(/^Repair that datum first/);
+    expect(advice('par')).toMatch(/^Repair that datum first/);
+    expect(advice('d')).toMatch(/^Repair what it hangs from first/);
   });
 });
