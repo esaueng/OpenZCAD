@@ -492,7 +492,8 @@ export function chordFromEvent(
  */
 export function chordLeavesTypingAlone(
   chord: string,
-  event?: Pick<KeyboardEvent, 'ctrlKey' | 'metaKey' | 'target'>,
+  event?: Pick<KeyboardEvent, 'ctrlKey' | 'metaKey'> &
+    Partial<Pick<KeyboardEvent, 'target'>>,
   platform = globalThis.navigator?.platform ?? ''
 ): boolean {
   const field = event?.target as HTMLInputElement | null | undefined;
