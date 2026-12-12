@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { RefreshCcw, X } from 'lucide-react';
 import type { KeymapOverrides } from '@openzcad/shared';
 import {
+  bindingConflict,
   bindingRefusal,
   chordFromEvent,
   KEYMAP_COMMANDS,
@@ -23,7 +24,9 @@ interface KeymapEditorProps {
  * live keys, a way to add or remove one, and a reset per command and for all
  * of them. A key that is already taken is refused with the command that holds
  * it named, rather than silently moved: taking a key from another command is
- * a decision the user makes by removing it there.
+ * a decision the user makes by removing it there. Reset follows the same rule:
+ * a default another command now holds is refused by name, and the command
+ * keeps its current keys rather than falling silently to Unassigned.
  */
 export function KeymapEditor({ overrides, onChange }: KeymapEditorProps) {
   const keymap = resolveKeymap(overrides);
@@ -210,6 +213,20 @@ export function KeymapEditor({ overrides, onChange }: KeymapEditorProps) {
                               className="secondary"
                               aria-label={`Reset ${command.label}`}
                               onClick={() => {
+                                for (const chord of command.defaults) {
+                                  const clash = bindingConflict(
+                                    keymap,
+                                    command.id,
+                                    chord
+                                  );
+                                  if (clash) {
+                                    setRefusal({
+                                      id: command.id,
+                                      message: `${referenceKeyLabel(chord)} is already ${clash.label}. Remove it there first.`
+                                    });
+                                    return;
+                                  }
+                                }
                                 setRefusal(null);
                                 onChange(
                                   withoutOverride(overrides, command.id)
