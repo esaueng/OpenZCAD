@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   cornersClearOfStage,
+  cornersOffCanvas,
   cornersWithinFrame,
+  fitMargin,
   guideShapesClearStage,
   measureClearStage,
   measureClearStageRequestFrame,
@@ -12,7 +14,8 @@ import {
   openingCoverHides,
   sameOpeningFrame,
   liftAboveFoot,
-  shiftIntoFrame
+  shiftIntoFrame,
+  TOUCH_FIT_MARGIN
 } from './fitFrame';
 
 function placed(
@@ -393,6 +396,34 @@ describe('measureClearStage', () => {
     expect(
       cornersClearOfStage(canvas, [corner(300, 300), corner(700, 600)])
     ).toBe(true);
+  });
+
+  // The iPhone simulator review: held landscape at rest, the tray row in
+  // the side's foot framed the bracket in the left half of the stage.
+  it('frames above the tray row a landscape phone keeps in the side’s foot', () => {
+    const shell = document.createElement('div');
+    shell.className = 'app-shell';
+    const { workspace, canvas } = workspaceStage();
+    shell.append(workspace);
+    document.body.append(shell);
+    placed(canvas, 0, 52, 956, 382);
+    const sheet = document.createElement('section');
+    sheet.className = 'compact-sheet';
+    sheet.dataset.detent = 'peek';
+    shell.append(placed(sheet, 556, 312, 956, 376));
+    const { rect } = measureClearStage(canvas)!;
+    expect(rect.left).toBe(0);
+    expect(rect.right).toBe(956);
+    expect(rect.bottom).toBe(312 - 12);
+    // A row too high to leave a band above it is still framed beside.
+    placed(sheet, 556, 120, 956, 184);
+    expect(measureClearStage(canvas)!.rect.right).toBeLessThanOrEqual(556);
+    // Risen to the stage's height, the sheet is beside the model again.
+    sheet.dataset.detent = 'half';
+    placed(sheet, 556, 52, 956, 382);
+    const risen = measureClearStage(canvas)!.rect;
+    expect(risen.right).toBeLessThanOrEqual(556);
+    expect(risen.bottom).toBe(382);
   });
 
   it('takes a band off the top for a flyout standing over the middle', () => {
@@ -1019,5 +1050,55 @@ describe('liftAboveFoot', () => {
     expect(liftAboveFoot({ top: 100, bottom: 600 }, 450, 60)).toBe(-40);
     // Never down, even when the top is already above the ceiling.
     expect(liftAboveFoot({ top: 40, bottom: 600 }, 450, 60)).toBe(0);
+  });
+});
+
+describe('fitMargin', () => {
+  afterEach(() => {
+    document.body.replaceChildren();
+  });
+
+  // The iPhone simulator review: Fit ran the bracket from one edge of an
+  // upright phone to the other.
+  it('keeps a touch stage short of its edges, and the desktop as it was', () => {
+    const shell = document.createElement('div');
+    shell.className = 'app-shell';
+    shell.dataset.shell = 'compact';
+    const canvas = document.createElement('canvas');
+    shell.append(canvas);
+    document.body.append(shell);
+    expect(TOUCH_FIT_MARGIN).toBeGreaterThan(0);
+    expect(TOUCH_FIT_MARGIN).toBeLessThan(0.2);
+    expect(fitMargin(canvas)).toBe(TOUCH_FIT_MARGIN);
+    delete shell.dataset.shell;
+    expect(fitMargin(canvas)).toBe(0);
+    expect(fitMargin(document.createElement('canvas'))).toBe(0);
+  });
+});
+
+describe('cornersOffCanvas', () => {
+  const box = (minX: number, maxX: number, minY: number, maxY: number) =>
+    [minX, maxX].flatMap((x) =>
+      [minY, maxY].flatMap((y) => [
+        { x, y, z: 0.5 },
+        { x, y, z: 0.9 }
+      ])
+    );
+
+  // The iPhone simulator review: framed left of the side sheet and turned
+  // upright, the bracket stood two canvas widths left of the screen.
+  it('finds a model wholly past one edge or behind the camera', () => {
+    expect(cornersOffCanvas(box(-3.4, -1.6, -0.2, 0.3))).toBe(true);
+    expect(cornersOffCanvas(box(1.2, 2, -0.2, 0.3))).toBe(true);
+    expect(cornersOffCanvas(box(-0.5, 0.5, 1.1, 1.5))).toBe(true);
+    expect(
+      cornersOffCanvas(box(-0.5, 0.5, -0.5, 0.5).map((c) => ({ ...c, z: 2 })))
+    ).toBe(true);
+  });
+
+  it('keeps a model the canvas shows any of, zoomed in past its edges too', () => {
+    expect(cornersOffCanvas(box(-0.4, 0.4, -0.3, 0.3))).toBe(false);
+    expect(cornersOffCanvas(box(-1.6, -0.9, -0.2, 0.3))).toBe(false);
+    expect(cornersOffCanvas(box(-4, 4, -3, 3))).toBe(false);
   });
 });

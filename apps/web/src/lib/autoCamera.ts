@@ -68,14 +68,40 @@ export interface ClearStageRequest {
    * once the orbit lets go (review of #2712). Only `withdraw` sets it.
    */
   readonly withdrawn: boolean;
+  /**
+   * Asked by a sheet that stopped covering the stage: the room the viewer
+   * took for it, it gives back, but only if the viewer moved the camera for
+   * it and the user has not taken the camera since. A phone's side sheet
+   * slid the model left of it and left it there once closed, and turned
+   * upright the narrower stage carried it off the screen (the iPhone 17 Pro
+   * Max simulator review).
+   */
+  readonly giveBack?: true;
+  /**
+   * Even dropped (the user has taken the camera), the viewer looks once at
+   * a model the change left wholly off the screen, and brings it back: no
+   * view anyone chose shows none of it. A view that still shows part of
+   * it (a zoom in) stands. A phone turned upright carried a model framed
+   * beside its side sheet off the narrow stage, Fit pressed there or not
+   * (the iPhone 17 Pro Max simulator review).
+   */
+  readonly rescue?: true;
 }
 
 /** A new, live request. */
 export function clearStageRequest(
   id: number,
-  since: number
+  since: number,
+  giveBack = false,
+  rescue = false
 ): ClearStageRequest {
-  return { id, since, withdrawn: false };
+  return {
+    id,
+    since,
+    withdrawn: false,
+    ...(giveBack ? { giveBack: true as const } : {}),
+    ...(rescue ? { rescue: true as const } : {})
+  };
 }
 
 /** Marks `request` taken back at once; drop it from the list as well. */
@@ -84,7 +110,13 @@ export function withdraw(request: ClearStageRequest): void {
 }
 
 /** Asks for the stage to be cleared; the returned call withdraws it. */
-export type RequestClearStage = (options?: { since?: number }) => () => void;
+export type RequestClearStage = (options?: {
+  since?: number;
+  /** The sheet stopped covering the stage (`ClearStageRequest.giveBack`). */
+  giveBack?: boolean;
+  /** Bring back a model left wholly off the screen (`ClearStageRequest.rescue`). */
+  rescue?: boolean;
+}) => () => void;
 
 /**
  * How many requests are kept: the viewer looks only at those newer than
@@ -119,15 +151,24 @@ export function latestClearStageId(
  * The requests the viewer still owes a reframe: newer than the last it
  * handled and not withdrawn. Null when there are none; otherwise the newest
  * moment any of them was wanted, which is what a user's own input or
- * request must come at or after to drop them all.
+ * request must come at or after to drop them all, `giveBack` when every
+ * one of them only gives room back (one that asks for room outranks them),
+ * and `rescue` when any of them looks for a model left off the screen.
  */
 export function pendingClearStage(
   requests: readonly ClearStageRequest[],
   handledId: number
-): { since: number } | null {
+): { since: number; giveBack?: true; rescue?: true } | null {
   const owed = requests.filter(
     (request) => request.id > handledId && !request.withdrawn
   );
   if (owed.length === 0) return null;
-  return { since: Math.max(...owed.map((request) => request.since)) };
+  const since = Math.max(...owed.map((request) => request.since));
+  return {
+    since,
+    ...(owed.every((request) => request.giveBack)
+      ? { giveBack: true as const }
+      : {}),
+    ...(owed.some((request) => request.rescue) ? { rescue: true as const } : {})
+  };
 }

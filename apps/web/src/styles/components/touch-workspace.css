@@ -160,6 +160,15 @@
   );
 }
 
+/* The tablet's panel switch floats beside the model, so the bottom row
+   holds nothing but the home indicator's inset, and an iPad drew it as a
+   bare band under the grid (the simulator review). The grid runs on to
+   the bottom edge; the stage layer keeps the floating controls above the
+   indicator. */
+.app-shell[data-tablet][data-floating-header] > .workspace {
+  grid-row: 1 / 4;
+}
+
 .app-shell[data-tablet] .compact-header {
   padding-inline: max(var(--tablet-gap), env(safe-area-inset-left))
     max(var(--tablet-gap), env(safe-area-inset-right));
@@ -359,12 +368,17 @@
   margin-inline: auto;
 }
 
-/* A single bottom row at rest. Selection and command controls still get
-   their own line so they can grow without covering the tray. */
+/* A single bottom row at rest, and while a command's row stands in for
+   the tray: the centred row leaves Undo its corner, and lifting it over the
+   row (Fillet, Chamfer) moved it out from under the thumb that had just
+   used it (the simulator review). Selection and stage-tray controls still
+   get their own line so they can grow without covering the tray. */
 .app-shell[data-tablet]:has(
     .compact-sheet[data-detent='peek'].is-row
-      .compact-tray-slot:not([hidden])
-      .compact-tray-verbs
+      :is(
+        .compact-tray-slot:not([hidden]) .compact-tray-verbs,
+        .compact-command-row .in-place-command.is-tray
+      )
   )
   .compact-stage-controls:not(
     :has(
@@ -421,7 +435,8 @@
   }
 
   .app-shell[data-tablet]:has(.compact-sheet[data-detent='half']) > .workspace {
-    margin-bottom: var(--tablet-foot);
+    /* Down to the docked sheet's top, which stands above the inset. */
+    margin-bottom: calc(var(--tablet-foot) + env(safe-area-inset-bottom));
   }
 
   .app-shell[data-tablet] .compact-sheet[data-detent='half'] {
