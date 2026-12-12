@@ -462,38 +462,19 @@ function geometryError(
   data: SketchObjectData,
   values: Record<string, string>,
   scope: Record<string, number>,
-  units: UnitSystem,
-  authored: SketchObjectData = data
+  units: UnitSystem
 ): string | FieldsError | null {
   const kind = data.objectKind;
-  const shown = initialValues(data);
-  const raw = rawValues(authored);
   let resolved: Record<string, number>;
   try {
     resolved = Object.fromEntries(
-      fieldsFor(data).map(({ key, dimension = 'length' }) => {
-        // An untouched spline point is checked at the authored value Apply
-        // keeps for it (see `nextData`), not at its rounded display: 0.0004
-        // shows as 0 but is not the same point as 0 (#2208). Only spline
-        // points: the other kinds' checks (arc sweep, line length) are
-        // tuned to the values as shown.
-        const stored = raw[key];
-        const kept =
-          kind === 'spline' &&
-          stored !== undefined &&
-          values[key] === shown[key]
-            ? stored
-            : (values[key] ?? '');
-        return [
-          key,
-          typeof kept === 'number'
-            ? kept
-            : evaluateFieldExpression(kept, scope, {
-                documentUnits: units,
-                dimension
-              })
-        ];
-      })
+      fieldsFor(data).map(({ key, dimension = 'length' }) => [
+        key,
+        evaluateFieldExpression(values[key] ?? '', scope, {
+          documentUnits: units,
+          dimension
+        })
+      ])
     );
   } catch {
     return null;
@@ -542,11 +523,27 @@ function geometryError(
       const last = points.length - 1;
       const repeats = (a: number, b: number) =>
         points[a]!.x === points[b]!.x && points[a]!.y === points[b]!.y;
+      // The check runs on the values as shown. An untouched field showing a
+      // rounded value (0.0004 as 0) is not claimed to match: only the
+      // wording changes here, never whether Apply is allowed.
+      const stored = rawValues(data);
+      const shown = initialValues(data);
+      const exact = (key: string, value: number) => {
+        const raw = stored[key];
+        return typeof raw === 'number' && values[key] === shown[key]
+          ? raw
+          : value;
+      };
+      const exactly = (axis: 'x' | 'y') =>
+        exact(`points.0.${axis}`, points[0]![axis]) ===
+        exact(`points.${last}.${axis}`, points[last]![axis]);
       if (
         data.closed === true &&
         data.method === 'fit' &&
         last >= 2 &&
         repeats(last, 0) &&
+        exactly('x') &&
+        exactly('y') &&
         points.every((_, index) => index === 0 || !repeats(index - 1, index))
       ) {
         const firstName = 'Point 1';
@@ -648,12 +645,8 @@ export function SketchEntityEditor({
         dimension
       }).ok
   );
-  // What Apply writes from: the authored object, whose untouched fields
-  // survive as written (see `nextData`).
-  const authored =
-    authoredData?.objectKind === data.objectKind ? authoredData : data;
   const semanticError = expressionsValid
-    ? geometryError(data, values, scope, units, authored)
+    ? geometryError(data, values, scope, units)
     : null;
   const valid = expressionsValid && !semanticError;
   const semanticMessage =
@@ -678,6 +671,8 @@ export function SketchEntityEditor({
   function submit(event: FormEvent) {
     event.preventDefault();
     if (valid && !unchanged && !disabled && !linked) {
+      const authored =
+        authoredData?.objectKind === data.objectKind ? authoredData : data;
       onApply(nextData(authored, values, textAttrs, data));
     }
   }

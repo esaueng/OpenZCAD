@@ -1203,33 +1203,6 @@ describe('SketchEntityEditor I01 curves', () => {
 });
 
 describe('a closed fit spline in the entity card (#2208)', () => {
-  it('leaves other kinds checked at their shown values', async () => {
-    // Stored angles 0.0594 → 1.0594 subtract to 0.9999999999999999; shown,
-    // they are a one-degree sweep, and a radius-only edit applies.
-    const user = userEvent.setup();
-    const onApply = vi.fn();
-    render(
-      <SketchEntityEditor
-        data={{
-          objectKind: 'arc',
-          radius: 10,
-          centerX: 0,
-          centerY: 0,
-          startAngleDeg: 0.0594,
-          endAngleDeg: 1.0594
-        }}
-        scope={{}}
-        onApply={onApply}
-        onDelete={vi.fn()}
-        onClose={vi.fn()}
-      />
-    );
-    const radius = screen.getByLabelText('Radius');
-    await user.clear(radius);
-    await user.type(radius, '12');
-    expect(screen.getByRole('button', { name: /apply/i })).toBeEnabled();
-  });
-
   const closedFit = (
     first: { x: string | number; y: string | number } = { x: 0, y: 0 }
   ): Extract<SketchObjectData, { objectKind: 'spline' }> => ({
@@ -1309,73 +1282,16 @@ describe('a closed fit spline in the entity card (#2208)', () => {
     expectClosureRefused();
   });
 
-  it('checks an untouched Point 1 at its stored value, not its rounded display', async () => {
-    // Point 1 Y = 0.0004 shows as 0. A last point typed at 0 is a distinct
-    // point, which Apply keeps exact, so nothing is refused.
+  it('does not claim a match for a Point 1 only shown rounded onto it', async () => {
+    // Point 1 Y = 0.0004 shows as 0. The fields are checked as shown, as
+    // before, but the card does not say the two points match.
     renderSpline(closedFit({ x: 0, y: 0.0004 }));
     await setFields([['Point 4 Y', '0']]);
-    expect(screen.getByRole('button', { name: /apply/i })).toBeEnabled();
+    expect(screen.getByText(/same point twice in a row/)).toBeInTheDocument();
     expect(screen.queryByText(/matches Point 1/)).not.toBeInTheDocument();
     expect(screen.getByLabelText('Point 1 Y')).not.toHaveAttribute(
       'aria-invalid'
     );
-  });
-
-  it('refuses an expression that reaches the stored Point 1 behind its rounded display', async () => {
-    renderSpline(closedFit({ x: 0, y: 0.0004 }), { originY: 0.0004 });
-    await setFields([['Point 4 Y', 'originY']]);
-    expect(screen.getByRole('button', { name: /apply/i })).toBeDisabled();
-    expect(screen.getByText(/Point 4 matches Point 1/)).toBeInTheDocument();
-  });
-
-  it('checks untouched points at the authored values Apply keeps', async () => {
-    // The solver reads Points 1 and 4 at Y 0.0004 (shown as 0); the
-    // authored values Apply keeps are 0 and 0.0008.
-    const authored: SketchObjectData = {
-      objectKind: 'spline',
-      method: 'fit',
-      points: [
-        { x: 0, y: 0 },
-        { x: 0, y: 1 },
-        { x: 20, y: 15 },
-        { x: 0, y: 0.0008 }
-      ]
-    };
-    const solved: SketchObjectData = {
-      ...authored,
-      points: [
-        { x: 0, y: 0.0004 },
-        { x: 0, y: 1 },
-        { x: 20, y: 15 },
-        { x: 0, y: 0.0004 }
-      ]
-    };
-    const editor = () => (
-      <SketchEntityEditor
-        data={solved}
-        authoredData={authored}
-        scope={{}}
-        onApply={vi.fn()}
-        onDelete={vi.fn()}
-        onClose={vi.fn()}
-      />
-    );
-    // Point 2 onto the authored Point 1: a repeat in a row.
-    const { unmount } = render(editor());
-    await setFields([
-      ['Point 4 Y', '0.0'],
-      ['Point 2 Y', '0']
-    ]);
-    expect(screen.getByRole('button', { name: /apply/i })).toBeDisabled();
-    expect(screen.getByText(/same point twice in a row/)).toBeInTheDocument();
-    unmount();
-    // Point 2 onto the solved Point 1 only: distinct from what Apply keeps.
-    render(editor());
-    await setFields([
-      ['Point 4 Y', '0.0'],
-      ['Point 2 Y', '0.0004']
-    ]);
-    expect(screen.getByRole('button', { name: /apply/i })).toBeEnabled();
   });
 
   it('keeps the in-a-row message for a repeat inside the list', async () => {
