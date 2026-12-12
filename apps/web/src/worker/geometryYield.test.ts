@@ -27,20 +27,38 @@ describe('geometry worker task yields', () => {
 
   it('breaks the nested timer chain on each turn of a long rebuild', async () => {
     const timer = vi.spyOn(globalThis, 'setTimeout');
+    const timersAtDelivery: number[] = [];
+    // Observe the real port before the worker registers its handler. A chain
+    // of microtasks cannot deliver a message, regardless of its length.
+    vi.stubGlobal(
+      'MessageChannel',
+      class extends MessageChannel {
+        constructor() {
+          super();
+          this.port1.addEventListener(
+            'message',
+            () => {
+              timersAtDelivery.push(timer.mock.calls.length);
+            },
+            { once: true }
+          );
+        }
+      }
+    );
     try {
       const yieldControl = geometryYield(() => 0, undefined, 0);
       for (let i = 0; i < 10; i++) {
         timer.mockClear();
         const pending = yieldControl();
-        // A timer scheduled synchronously here inherits the nesting of
-        // the one that resumed the preceding feature.
-        await Promise.resolve();
         expect(timer).not.toHaveBeenCalled();
         await pending;
-        expect(timer).toHaveBeenCalledWith(expect.any(Function), 0);
+        expect(timersAtDelivery).toHaveLength(i + 1);
+        expect(timersAtDelivery[i]).toBe(0);
+        expect(timer).toHaveBeenCalledExactlyOnceWith(expect.any(Function), 0);
       }
     } finally {
       timer.mockRestore();
+      vi.unstubAllGlobals();
     }
   });
 
