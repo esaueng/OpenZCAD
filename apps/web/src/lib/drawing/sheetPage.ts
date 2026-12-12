@@ -3699,7 +3699,10 @@ export function overlappingViews(
 ): [DrawingView, DrawingView][] {
   const e = PLACEMENT_TOLERANCE_MM;
   const placed = sheet.views.flatMap((view) => {
-    const extent = extents.get(view.viewId);
+    // A detail's circle needs no projection: it prints while one is pending.
+    const extent =
+      extents.get(view.viewId) ??
+      (view.detail ? { minU: 0, minV: 0, maxU: 0, maxV: 0 } : undefined);
     return extent
       ? [
           {

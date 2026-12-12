@@ -1343,6 +1343,17 @@ describe('#2105 enlarged details over their neighbours', () => {
     expect(named(fitted)).toEqual([['dvw_iso', 'dvw_detail']]);
   });
 
+  it('reports a detail whose projection is still pending', () => {
+    // Its circle prints without an extent, so it is measured without one.
+    const pending = new Map(extents);
+    pending.delete('dvw_detail');
+    expect(
+      overlappingViews(layout(detailAt(4)), pending, 'mm').map((pair) =>
+        pair.map((entry) => entry.viewId)
+      )
+    ).toEqual([['dvw_iso', 'dvw_detail']]);
+  });
+
   it('takes a detail by its circle, not the square around it', () => {
     // Iso's top-right corner is (350, 250). A 36 mm circle whose square
     // reaches past the corner while the circle itself stays clear of it.
