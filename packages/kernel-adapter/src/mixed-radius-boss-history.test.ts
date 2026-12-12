@@ -19,7 +19,6 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { CommandManager, commandFactories } from '@openzcad/command-system';
 import {
-  directEditBody,
   normalizeDocument,
   withoutDerivedProjection
 } from '@openzcad/document-core';
@@ -105,6 +104,49 @@ function faces(state: ExactDerivedState): FaceTopology[] {
   const topology = committed(state).topology;
   expect(topology, 'the edited body has topology').toBeDefined();
   return topology!.faces;
+}
+
+/** A deferred preview has no topology. Beyond x=30 the boss cannot
+ * bound the block, so the mesh itself must reach the new face plane. */
+function expectBlockPlane(state: Built, normal: Vector3, at: number) {
+  const { vertices, indices } = body(state).mesh;
+  let extent = -Infinity;
+  for (const index of indices) {
+    const x = vertices[index * 3]!;
+    if (x <= 30) continue;
+    extent = Math.max(
+      extent,
+      normal.x * x +
+        normal.y * vertices[index * 3 + 1]! +
+        normal.z * vertices[index * 3 + 2]!
+    );
+  }
+  expect(extent).toBeCloseTo(at, 4);
+}
+
+/** Both seam rounds, both chains around the R4 side, and the R5 cap.
+ * Check the analytic pieces independently of their transient face hashes. */
+function expectRounds(state: ExactDerivedState) {
+  const radii = faces(state)
+    .flatMap(({ geometry: g }) => {
+      if (!g) return [];
+      if (g.surfaceType === 'torus')
+        return [`torus ${g.minorRadius?.toFixed(5)}`];
+      if (
+        g.surfaceType === 'cylinder' &&
+        g.radius !== undefined &&
+        g.radius < 10
+      )
+        return [`cylinder ${g.radius.toFixed(5)}`];
+      return [];
+    })
+    .sort();
+  expect(radii).toEqual([
+    ...Array<string>(8).fill('cylinder 2.00000'),
+    'cylinder 4.00000',
+    ...Array<string>(3).fill('torus 2.00000'),
+    'torus 5.00000'
+  ]);
 }
 
 function expectBounds(actual: BoundingBox, expected: BoundingBox): void {
@@ -209,28 +251,32 @@ function resizeBoss(face: FaceTopology, radius: number): DirectEditOperation {
   };
 }
 
-/** `document` with one more edit, authored as the app authors it. */
-function withEdit(
+/** Preview the proposed append, then commit at the rollback marker. */
+async function previewAndCommit(
   document: ProjectDocument,
   name: string,
   operation: DirectEditOperation
-): ProjectDocument {
-  return directEditBody(document, {
+): Promise<[preview: GeometryReadyState, commit: ExactDerivedState]> {
+  const command = commandFactories.directEditBody({
     name,
     targetBodyId: bodyId,
     operation,
     ids: PROBE
-  }).document;
-}
-
-/** The drag preview and the commit rebuild of `document`, in that order. */
-async function previewAndCommit(
-  document: ProjectDocument
-): Promise<[preview: GeometryReadyState, commit: ExactDerivedState]> {
-  const preview = await adapter.previewGeometry(document, {
-    deferTopology: true
   });
-  const commit = await adapter.syncDocument(document);
+  const baseline = await adapter.syncDocument(document);
+  expect(probeWarnings(baseline)).toEqual([]);
+  const preview = await adapter.previewGeometry(command.apply(document), {
+    deferTopology: true,
+    proposeCarry: true
+  });
+  const manager = new CommandManager(document);
+  manager.execute(command);
+  const marker = document === beforeTop ? 26 : 27;
+  expect(manager.document.featureOrder.slice(marker)).toEqual([
+    PROBE.featureId,
+    ...document.featureOrder.slice(marker)
+  ]);
+  const commit = await adapter.syncDocument(manager.document);
   return [preview, commit];
 }
 
@@ -286,12 +332,16 @@ describe('mixed-radius boss history', () => {
     async () => {
       const top = pickPlanarFace(beforeTopState, { x: 0, y: 0, z: 1 }, 24);
       const [preview, commit] = await previewAndCommit(
-        withEdit(beforeTop, 'Offset face', offsetFace(top, 14))
+        beforeTop,
+        'Offset face',
+        offsetFace(top, 14)
       );
       for (const state of [preview, commit]) {
         expect(probeWarnings(state)).toEqual([]);
         expectBounds(body(state).bbox, SAVED_BOUNDS);
+        expectBlockPlane(state, { x: 0, y: 0, z: 1 }, 38);
       }
+      expectRounds(commit);
       expect(planarFacesAt(commit, { x: 0, y: 0, z: 1 }, 24)).toHaveLength(0);
       expect(planarFacesAt(commit, { x: 0, y: 0, z: 1 }, 38)).not.toHaveLength(
         0
@@ -327,7 +377,9 @@ describe('mixed-radius boss history', () => {
         const picked = pickPlanarFace(beforeTopState, normal, at);
         const before = committed(beforeTopState);
         const [preview, commit] = await previewAndCommit(
-          withEdit(beforeTop, 'Offset face', offsetFace(picked, offset))
+          beforeTop,
+          'Offset face',
+          offsetFace(picked, offset)
         );
         const expected = bound
           ? withBound(before.bbox, bound[0], bound[1], at + offset)
@@ -335,6 +387,7 @@ describe('mixed-radius boss history', () => {
         for (const state of [preview, commit]) {
           expect(probeWarnings(state)).toEqual([]);
           expectBounds(body(state).bbox, expected);
+          expectBlockPlane(state, normal, at + offset);
         }
         // The face moved, whole, and nothing is left at its old plane.
         expect(planarFacesAt(commit, normal, at)).toHaveLength(0);
@@ -343,6 +396,7 @@ describe('mixed-radius boss history', () => {
             .map((moved) => moved.geometry!.area)
             .reduce((sum, area) => sum + area, 0)
         ).toBeGreaterThan(0);
+        expectRounds(commit);
         // The rounds and the boss are carried, not lost.
         expect(bossWalls(commit, 22.5)).not.toHaveLength(0);
         expect(committed(commit).volume).toBeGreaterThan(before.volume);
@@ -357,7 +411,9 @@ describe('mixed-radius boss history', () => {
       const front = pickPlanarFace(beforeTopState, { x: 0, y: -1, z: 0 }, 5);
       const before = committed(beforeTopState);
       const [preview, commit] = await previewAndCommit(
-        withEdit(beforeTop, 'Offset face', offsetFace(front, 18))
+        beforeTop,
+        'Offset face',
+        offsetFace(front, 18)
       );
       for (const state of [preview, commit]) {
         const refusal = failures(state).find(
@@ -366,7 +422,7 @@ describe('mixed-radius boss history', () => {
         expect(refusal?.kind).toBe('build-failed');
         expect(refusal?.kernelRefusal).toBeDefined();
         expect(refusal?.message).toContain(
-          'the blend leaves the wall at a move of 17.5'
+          'the blend leaves the wall at a move of 17.5, and 18 was asked'
         );
         // No other feature fails, and the body is the last good one.
         expect(
@@ -411,6 +467,10 @@ describe('mixed-radius boss history', () => {
       expect(committed(second).volume).toBeLessThan(committed(first).volume);
       manager.undo();
       expect(manager.document.featureOrder).toEqual(afterFirst);
+      const undone = await adapter.syncDocument(manager.document);
+      expect(probeWarnings(undone)).toEqual([]);
+      expect(planarFacesAt(undone, normal, 17)).toHaveLength(1);
+      expect(committed(undone).volume).toBeCloseTo(committed(first).volume, 6);
       manager.redo();
       const reopened = normalizeDocument(
         JSON.parse(
@@ -424,6 +484,7 @@ describe('mixed-radius boss history', () => {
       try {
         const rebuilt = await fresh.syncDocument(reopened);
         expect(probeWarnings(rebuilt)).toEqual([]);
+        expectRounds(rebuilt);
         expect(planarFacesAt(rebuilt, normal, 16)).toHaveLength(1);
         expect(committed(rebuilt).volume).toBeCloseTo(
           committed(second).volume,
@@ -444,7 +505,9 @@ describe('mixed-radius boss history', () => {
       expect(walls).toHaveLength(1);
       const before = committed(savedState);
       const [preview, commit] = await previewAndCommit(
-        withEdit(saved, 'Resize Cylinder', resizeBoss(walls[0]!, radius))
+        saved,
+        'Resize Cylinder',
+        resizeBoss(walls[0]!, radius)
       );
       const expected = withBound(
         withBound(before.bbox, 'min', 'x', -radius),
@@ -456,6 +519,7 @@ describe('mixed-radius boss history', () => {
         expect(probeWarnings(state)).toEqual([]);
         expectBounds(body(state).bbox, expected);
       }
+      expectRounds(commit);
       expect(bossWalls(commit, 22.5)).toHaveLength(0);
       expect(bossWalls(commit, radius)).not.toHaveLength(0);
       expect(committed(commit).volume).toBeGreaterThan(before.volume);
