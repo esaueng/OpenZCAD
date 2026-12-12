@@ -223,6 +223,42 @@ function skipLiterals(text: string, from: number, to: number): number {
   return at;
 }
 
+/**
+ * After a quoted or commented keyword, skip neighbouring literals directly.
+ * Descriptive records often repeat the same text. Searching for candidates
+ * inside each one and then rejecting them would scan every record twice.
+ * Bound the lookahead so a single comment cannot slow a long geometry tail.
+ */
+function skipRepeatedLiterals(text: string, from: number): number {
+  // Match only the first letter of a keyword so the caller can resume at it.
+  const markers = /['"</]|\b(?:P(?=RODUCT\b)|C(?=OLOUR_RGB\b))/gi;
+  const limit = from + 16_384;
+  markers.lastIndex = from;
+  while (markers.lastIndex < limit && markers.test(text)) {
+    const at = markers.lastIndex - 1;
+    switch (text[at]) {
+      case "'":
+        markers.lastIndex = afterString(text, at);
+        break;
+      case '/': {
+        const end = commentEnd(text, at);
+        if (end !== -1) markers.lastIndex = end;
+        break;
+      }
+      case '<':
+      case '"': {
+        const end = text.indexOf(text[at] === '"' ? '"' : '>', at + 1);
+        if (end === -1) return text.length;
+        markers.lastIndex = end + 1;
+        break;
+      }
+      default:
+        return at;
+    }
+  }
+  return markers.lastIndex || text.length;
+}
+
 function scanMetadata(
   fileName: string,
   text: string,
@@ -252,7 +288,10 @@ function scanMetadata(
     const at = match.index;
     const token = match[0];
     cursor = skipLiterals(text, cursor, at);
-    if (cursor > at) continue;
+    if (cursor > at) {
+      cursor = skipRepeatedLiterals(text, cursor);
+      continue;
+    }
     cursor = markers.lastIndex;
     // `!PRODUCT` names a user-defined entity, not the AP's PRODUCT.
     if (text[at - 1] === '!') continue;

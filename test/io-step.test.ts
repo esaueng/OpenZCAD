@@ -9,6 +9,23 @@ import { firstStepProductName, parseStepMetadata } from '@openzcad/io-step';
  * must never claim geometry it has not read.
  */
 describe('STEP metadata parsing', () => {
+  it('resumes at real keywords after long runs of quoted and commented names', () => {
+    const noise = [
+      "#7=DESCRIPTIVE_REPRESENTATION_ITEM('','PRODUCT(''ignored'')');",
+      "/* COLOUR_RGB('old',1.,0.,0.) */",
+      `"PRODUCT('binary')" <PRODUCT('uri')>`
+    ].join('\n').repeat(500);
+    const text = noise + " #8=colour_rgb('Red',1.,0.,0.);" +
+      noise + " #9=product('Plate','', '', (#1));";
+    expect(parseStepMetadata('dense.step', text)).toEqual({
+      name: 'dense.step',
+      products: ['Plate'],
+      colors: ['Red']
+    });
+    expect(firstStepProductName(text)).toBe('Plate');
+    expect(firstStepProductName(noise)).toBeUndefined();
+  });
+
   it('skips false candidates across geometry and stops naming at the first usable product', () => {
     const text = [
       "#1=PRODUCT('','empty','',(#1));",

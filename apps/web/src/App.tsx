@@ -14273,7 +14273,8 @@ export function App() {
     if (!controller) {
       if (!newerQueued) setSaveState(cloudAvailable ? 'synced' : 'local');
     } else if (controller.holdsDocument(pending)) {
-      if (!newerQueued) setSaveState('synced');
+      if (!newerQueued && !controller.reannounceHaltAfterSave())
+        setSaveState('synced');
     } else if (encryptedRoomProject && collaboration.status === 'live') {
       // The encrypted room writes this version to the account itself
       // (ADR-024 slice 4-9); a second, separately sealed copy would only
@@ -22671,6 +22672,7 @@ export function App() {
         // save point the echo minted, or that push would replace it. The
         // controller gives it to writes already queued; this, to the model.
         showAccountEcho(withEchoedSavePoints(savingManager.document, saved));
+        if (controller?.reannounceHaltAfterSave()) return;
         setCloudAvailable(true);
         setStatus(sourceWarning ?? 'Made a save point.');
         return;
@@ -22683,12 +22685,16 @@ export function App() {
       }
       if (savingManager.document.version === savingDocument.version) {
         showAccountEcho(restored);
-        setSaveState('synced');
-      }
-      setCloudAvailable(true);
-      if (savingManager.document.version !== savingDocument.version) {
+      } else {
         await saveOwned(savingManager.document);
+        if (!isCurrentProject()) return;
       }
+      // The checkpoint or the device write can outlive a freshness poll
+      // which put the account copy into repair. Keep its notice and action.
+      if (controller?.reannounceHaltAfterSave()) return;
+      if (savingManager.document.version === savingDocument.version)
+        setSaveState('synced');
+      setCloudAvailable(true);
       setStatus(sourceWarning ?? 'Made a save point.');
     } catch (error) {
       if (!isCurrentProject()) {

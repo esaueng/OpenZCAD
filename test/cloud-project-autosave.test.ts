@@ -2414,6 +2414,7 @@ describe('a halt raised while a write is in flight', () => {
 
     expect(lastState(h.statuses)).toBe('synced');
     expect(h.controller.isHalted).toBe(true);
+    expect(h.controller.reannounceHaltAfterSave()).toBe(false);
     expect(h.controller.reannounceHalt()).toBe(true);
     expect(h.statuses.at(-1)).toMatchObject({
       state: 'refused',
@@ -2472,6 +2473,8 @@ describe('a halt raised while a write is in flight', () => {
     held.open();
     await expect(checkpoint).resolves.toMatchObject({ version: 3 });
 
+    // The workspace checks again after writing the checkpoint echo locally.
+    expect(controller.reannounceHaltAfterSave()).toBe(true);
     expect(controller.isHalted).toBe(true);
     expect(
       statuses.slice(sinceHalt).map((status) => status.state)

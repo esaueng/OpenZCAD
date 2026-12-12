@@ -316,6 +316,13 @@ export class CloudProjectAutosave {
     return true;
   }
 
+  /** A completed save can still be under a halt. A migration with no
+   * remaining work stays quiet, as it does when first announced. */
+  reannounceHaltAfterSave(): boolean {
+    if (this.#migrationHalt && !this.hasPendingChanges) return false;
+    return this.reannounceHalt();
+  }
+
   /**
    * Whether the account is already known to hold exactly this document.
    *
@@ -1028,10 +1035,7 @@ export class CloudProjectAutosave {
       // here replaced the halt's state and the action it offers, and nothing
       // announced it again on reconnect. A move to encrypted storage that
       // holds nothing back is not announced, as `haltForMigration` decides.
-      if (this.#halted && (this.#pending || !this.#migrationHalt)) {
-        this.#emit(this.#halted, this.#haltCause);
-        return;
-      }
+      if (this.reannounceHaltAfterSave()) return;
       // A newer snapshot already queued (a flush while this write was in
       // flight) is still on its way: the account does not hold the latest
       // edit yet, and that write reports when it settles.
