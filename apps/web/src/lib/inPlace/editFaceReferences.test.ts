@@ -556,3 +556,108 @@ describe(
     });
   }
 );
+
+describe('which picks carry a saved reference into the submission', () => {
+  const body = 'body_a' as BodyId;
+  const saved = {
+    kind: 'face',
+    producingFeatureId: 'feat_box',
+    lineageName: 'primitive.box.face.z-max',
+    currentHash: 11,
+    witnessVersion: 1,
+    witness: {
+      surfaceType: 'plane',
+      perimeter: 1,
+      centroid: null,
+      analytic: { kind: 'none' },
+      closure: { u: 'open', v: 'open' }
+    }
+  } as unknown as FaceTopologyReferenceV5;
+  // The live face now: renamed by an upstream edit, published by a later
+  // feature under another name.
+  const live: FacePick = {
+    bodyId: body,
+    hash: 12,
+    topologyId: 'f12',
+    surfaceType: 'plane',
+    normal: { x: 0, y: 0, z: 1 },
+    reference: {
+      ...saved,
+      producingFeatureId: 'feat_later',
+      lineageName: 'later.face.top',
+      currentHash: 12
+    } as FaceTopologyReferenceV5
+  };
+  const slots = (faces: FacePick[]): InPlaceSlots => ({
+    profiles: [],
+    axis: null,
+    path: [],
+    guide: [],
+    faces,
+    bodies: [],
+    plane: null,
+    edges: [],
+    refs: [],
+    image: null
+  });
+  const ctx: InPlaceContext = {
+    sketchViews: [],
+    datumAxes: undefined,
+    datumLabel: () => 'Axis',
+    evaluate: (value) => (typeof value === 'number' ? value : null)
+  };
+  const shellState = (faces: FacePick[]) => {
+    const request = IN_PLACE_TOOL_SPECS.shell.request(
+      slots(faces),
+      { thickness: 2 },
+      {},
+      ctx,
+      { thickness: 2 }
+    );
+    if (request?.tool !== 'modeling') throw new Error('not a modeling pick');
+    return request.state.value as {
+      openingFaceHashes: number[];
+      openingFaceReferences?: (FaceTopologyReferenceV5 | null)[];
+    };
+  };
+
+  it('passes the saved pair of a pick an edit seeded, and nothing for a click', () => {
+    const seeded = inPlaceEditFacePick(live, saved)!;
+    expect(seeded).toMatchObject({ hash: 11, savedReference: saved });
+    expect(shellState([seeded])).toMatchObject({
+      openingFaceHashes: [11],
+      openingFaceReferences: [saved]
+    });
+    expect(shellState([live])).not.toHaveProperty('openingFaceReferences');
+    // A refresh of a click keeps it a click.
+    expect(inPlaceEditFacePick(live, live.reference, false)).not.toHaveProperty(
+      'savedReference'
+    );
+  });
+
+  it('never lends a click merged over a seeded pick the saved standing', () => {
+    // A hinge clicked onto a kept Draft face spreads the click over the pick.
+    const seeded = inPlaceEditFacePick(live, saved)!;
+    // The same face, unrenamed: its saved pair, never the click's lineage.
+    const sameFace = {
+      ...seeded,
+      ...live,
+      hash: 11,
+      reference: live.reference
+    };
+    expect(shellState([sameFace]).openingFaceReferences).toEqual([saved]);
+    // Another hash: the click is bound by its hash alone.
+    const merged = { ...seeded, ...live };
+    expect(merged.savedReference).toBe(saved);
+    expect(shellState([merged])).not.toHaveProperty('openingFaceReferences');
+    // With a saved face beside it, the click's slot holds no reference.
+    const other = inPlaceEditFacePick(
+      { ...live, hash: 13, topologyId: 'f13' },
+      { ...saved, lineageName: 'primitive.box.face.x-min', currentHash: 21 }
+    )!;
+    expect(shellState([other, merged]).openingFaceReferences).toEqual([
+      expect.objectContaining({ currentHash: 21 }),
+      null
+    ]);
+  });
+});

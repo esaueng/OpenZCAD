@@ -299,10 +299,12 @@ export interface FacePick {
    */
   reference?: FaceTopologyReferenceV5;
   /**
-   * `reference` is the edited feature's saved one, which the submission
-   * binds as replay does (#2131, #2117); a click's own is not.
+   * The edited feature's saved reference for this face, which the
+   * submission binds as replay does (#2131, #2117). It counts only while the
+   * pick's hash is still the saved one: a click merged over the pick brings
+   * its own hash and reference, and is bound by its hash.
    */
-  savedReference?: true;
+  savedReference?: FaceTopologyReferenceV5;
 }
 
 /** A picked model edge, with where its handles stand. */
@@ -4972,8 +4974,8 @@ function faceReferences<K extends string>(
 function savedReference(face: FacePick): {
   faceReference?: FaceTopologyReferenceV5;
 } {
-  return face.savedReference && face.reference
-    ? { faceReference: face.reference }
+  return face.savedReference?.currentHash === face.hash
+    ? { faceReference: face.savedReference }
     : {};
 }
 

@@ -34442,9 +34442,16 @@ export function App() {
     const faces = inPlaceEditPicks.faces.flatMap((pick) => {
       const body = representations[pick.bodyId];
       if (!body?.topology) return [pick];
+      // The saved pair while the pick still holds its hash; a click merged
+      // over it (a hinge placed on it) is its own.
+      const saved =
+        pick.savedReference?.currentHash === pick.hash
+          ? pick.savedReference
+          : undefined;
+      const reference = saved ?? pick.reference;
       const found = resolveFace(body, {
         hash: pick.hash,
-        ...(pick.reference ? { reference: pick.reference } : {})
+        ...(reference ? { reference } : {})
       });
       if (!found.ok) return [];
       const fresh = inPlaceFacePickRef.current(
@@ -34463,11 +34470,8 @@ export function App() {
             }) ?? undefined)
           : pick.point;
       const next: FacePick = {
-        ...inPlaceEditFacePick(
-          fresh,
-          pick.reference,
-          pick.savedReference === true
-        )!,
+        // A saved pick keeps its saved pair; a click's stays its own.
+        ...inPlaceEditFacePick(fresh, reference, saved !== undefined)!,
         ...(pick.savedPosition ? { savedPosition: true as const } : {}),
         ...(point ? { point } : {})
       };

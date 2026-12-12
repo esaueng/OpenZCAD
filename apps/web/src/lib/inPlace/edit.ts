@@ -161,7 +161,7 @@ export function inPlaceEditFacePick(
         ...pick,
         hash: reference.currentHash,
         reference,
-        ...(saved ? { savedReference: true as const } : {})
+        ...(saved ? { savedReference: reference } : {})
       }
     : pick;
 }
