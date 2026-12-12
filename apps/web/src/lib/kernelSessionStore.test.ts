@@ -601,6 +601,21 @@ describe('kernel sessions across tabs', () => {
     }
   );
 
+  it('can close on an edit after the offered snapshot is rejected twice', async () => {
+    await save('proj-a', 1024, 1);
+    const first = tab();
+    await first.offer();
+    first.outcome('rejected');
+    expect(await first.failure()).toBe('retry');
+    const second = tab(8);
+    await second.offer();
+    second.outcome('rejected');
+    expect(await second.failure()).toBe('rejected');
+    expect(await tab().capture()).toBe(false);
+    expect(await second.capture('content-b', true)).toBe(true);
+    expect(await tab().offer('content-b')).toEqual(session('proj-a', 8));
+  });
+
   it('rejects after two tabs fail the same session, whichever replaced it', async () => {
     await save('proj-a', 1024, 1);
     const a = tab(8);

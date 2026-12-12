@@ -437,6 +437,12 @@ function writeMarker(
           projectId,
           contentKey,
           identity,
+          // Rejection changes the verdict on this snapshot. Preserve its
+          // ID so a close can still save a different, eligible edit.
+          ...(marker === 'rejected' &&
+          isSessionOf(current, contentKey, identity)
+            ? { writeId: current.writeId }
+            : {}),
           bytes: 0,
           savedAt: now,
           usedAt: now,
