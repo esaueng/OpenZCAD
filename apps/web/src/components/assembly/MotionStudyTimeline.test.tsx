@@ -146,6 +146,55 @@ describe('MotionStudyTimeline', () => {
     expect(screen.getByText('67.5°')).toBeTruthy();
   });
 
+  it('reads the solved value and the limit when a limit tightened after keying holds the joint (#2155)', () => {
+    const manager = pivotProject();
+    // Keyed 0° → 90°, then the pivot's maximum tightened to 30°.
+    manager.execute(
+      commandFactories.updateAssemblyJoint(
+        { jointId: 'j_pivot', limits: [{ min: 0, max: 30 }] },
+        'Set joint limits'
+      )
+    );
+    mount(manager);
+    const track = screen.getByRole('group', { name: 'Track Pivot' });
+    const readout = () =>
+      track.querySelector('.motion-track-value') as HTMLElement;
+    const row = lane(screen.getByTestId('motion-lane-0'));
+    fireEvent.pointerDown(row, { clientX: 100, pointerId: 1, button: 0 });
+    fireEvent.pointerUp(row, { pointerId: 1 });
+    // At 1.00 s the keys ask for 45°; the joint and the parts stop at 30°.
+    const runtime = getAssemblyRuntime();
+    expect(
+      shownJointValues(
+        manager.document.assembly,
+        runtime.overrides,
+        runtime.drivers
+      ).get('j_pivot')
+    ).toEqual([30]);
+    expect(readout().textContent).toBe('30° at max, requested 45°');
+    expect(within(readout()).getByText('at max').className).toBe(
+      'motion-track-limit'
+    );
+    expect(within(readout()).getByText(', requested 45°').className).toBe(
+      'visually-hidden'
+    );
+    expect(readout().title).toBe(
+      'Held at its maximum, 30°: the keys ask for 45° here and are kept.'
+    );
+    // The authored key is kept and still editable.
+    fireEvent.click(
+      within(track).getByRole('button', { name: 'Key at 2.00 s, 90°' })
+    );
+    expect(screen.getByLabelText<HTMLInputElement>('Key value').value).toBe(
+      '90'
+    );
+    // Inside the limit the row reads one value again.
+    fireEvent.pointerDown(row, { clientX: 50, pointerId: 2, button: 0 });
+    fireEvent.pointerUp(row, { pointerId: 2 });
+    expect(readout().textContent).toBe('22.5°');
+    expect(readout().title).toBe('');
+  });
+
   it('keys every track at the playhead as one study command', () => {
     const { executed, manager } = mount();
     const ruler = lane(screen.getByTestId('motion-ruler'));

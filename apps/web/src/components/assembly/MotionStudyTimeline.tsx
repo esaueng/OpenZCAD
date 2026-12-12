@@ -77,6 +77,7 @@ import {
   studyLoopBlocks,
   subscribeShownAssemblyDocument
 } from '../../lib/assembly/loopDrive';
+import { trackReadouts } from '../../lib/assembly/motionTrackReadout';
 
 export interface MotionStudyTimelineProps {
   /** The open document's assembly section. */
@@ -380,6 +381,8 @@ export function MotionStudyTimeline({
   const ticks = rulerTicks(duration);
   const jointById = new Map(set.joints.map((j) => [j.id, j]));
   const untracked = untrackedMotions(set, saved, drivenLoops);
+  // #2155: what each joint is solved to at the playhead, limits applied.
+  const readouts = trackReadouts(set, study, t);
   /** "Gear B" or "Spindle · Slide": how a track is named on its row. */
   function trackName(track: AssemblyTrack): string {
     const joint = jointById.get(track.jointId);
@@ -1122,11 +1125,18 @@ export function MotionStudyTimeline({
             leadIndex === undefined
               ? null
               : trackName(study.tracks[leadIndex] as AssemblyTrack);
-          const authored = formatDofValue(
-            evaluateTrack(track, t),
-            unit,
-            lengthUnit
-          );
+          const readout = readouts[trackIndex];
+          const requested = readout?.requested ?? evaluateTrack(track, t);
+          const authored = formatDofValue(requested, unit, lengthUnit);
+          // #2155: a limit tightened after keying holds the joint short of
+          // its keys. The row reads the solved value and says so; the keys
+          // keep what was authored. An overridden track's lead sets it.
+          const solved =
+            !leadName && readout?.limit
+              ? formatDofValue(readout.solved, unit, lengthUnit)
+              : authored;
+          // Held short by less than the row shows: one value.
+          const limit = solved === authored ? null : (readout?.limit ?? null);
           return (
             <div
               key={`${track.jointId}/${track.dof}`}
@@ -1170,10 +1180,20 @@ export function MotionStudyTimeline({
                   title={
                     leadName
                       ? `This track's keys give ${authored} here; ${leadName} sets the joint.`
-                      : undefined
+                      : limit
+                        ? `Held at its ${limit}imum, ${solved}: the keys ask for ${authored} here and are kept.`
+                        : undefined
                   }
                 >
-                  {authored}
+                  {solved}
+                  {limit && (
+                    <>
+                      <span className="motion-track-limit"> at {limit}</span>
+                      <span className="visually-hidden">
+                        , requested {authored}
+                      </span>
+                    </>
+                  )}
                 </span>
                 {!readOnly && (
                   <button
