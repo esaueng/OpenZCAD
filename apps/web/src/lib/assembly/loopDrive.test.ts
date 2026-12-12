@@ -997,11 +997,17 @@ describe('motion studies of loops in Assemble (AS09 slice 4)', () => {
       })
     );
     const { plain, stale } = staleRocker(live());
-    function Workspace({ drawn }: { drawn: ProjectDocument }) {
+    function Workspace({
+      drawn,
+      panel = true
+    }: {
+      drawn: ProjectDocument;
+      panel?: boolean;
+    }) {
       useAssembleWorkspace(true, workspaceApp(stale));
       const model = useAssemblyView(drawn);
       const crank = model?.set.joints.find((j) => j.id === 'crank');
-      return model && crank
+      return panel && model && crank
         ? createElement(JointDetails, {
             document: drawn,
             execute: () => true,
@@ -1049,6 +1055,13 @@ describe('motion studies of loops in Assemble (AS09 slice 4)', () => {
       unbuild: () =>
         act(() =>
           workspace.rerender(createElement(Workspace, { drawn: stale }))
+        ),
+      /** The joint is deselected (a click on empty canvas): built. */
+      closePanel: () =>
+        act(() =>
+          workspace.rerender(
+            createElement(Workspace, { drawn: plain, panel: false })
+          )
         ),
       unmount: () => {
         timeline.unmount();
@@ -1150,6 +1163,29 @@ describe('motion studies of loops in Assemble (AS09 slice 4)', () => {
     // Committed, it keys at the playhead.
     fireEvent.keyDown(field, { key: 'Enter' });
     expect(paused.keyed.at(-1)?.tracks[0]?.keys.at(-1)?.value).toBe(90);
+    paused.unmount();
+  });
+
+  it('re-solves a paused study held by a focused field once that field goes without a focusout (#3190)', async () => {
+    const paused = pausedPastReach();
+    const field = screen.getByRole<HTMLInputElement>('textbox', {
+      name: dofLabel('revolute', 0)
+    });
+    act(() => field.focus());
+    paused.build();
+    expect(crankShown()).toBe(120);
+    // The panel closes with focus still in its field, and no focusout
+    // reaches the document.
+    const swallow = (event: Event) => event.stopPropagation();
+    document.addEventListener('focusout', swallow, true);
+    try {
+      paused.closePanel();
+    } finally {
+      document.removeEventListener('focusout', swallow, true);
+    }
+    expect(field.isConnected).toBe(false);
+    await act(() => new Promise((resolve) => setTimeout(resolve, 600)));
+    expect(crankShown()).toBe(paused.reach());
     paused.unmount();
   });
 

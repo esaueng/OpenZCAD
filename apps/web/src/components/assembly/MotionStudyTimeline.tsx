@@ -363,7 +363,14 @@ export function MotionStudyTimeline({
     if (typing()) {
       const retry = () => setFocusLeft((n) => n + 1);
       document.addEventListener('focusout', retry, { once: true });
-      return () => document.removeEventListener('focusout', retry);
+      // A field removed with focus in it need not send a focusout.
+      const check = setInterval(() => {
+        if (!typing()) retry();
+      }, 250);
+      return () => {
+        document.removeEventListener('focusout', retry);
+        clearInterval(check);
+      };
     }
     showAt(
       set,
