@@ -67,6 +67,7 @@ import {
 } from './revolve';
 import type { ModelingOperationFormState } from '../modelingOperations';
 import { roundShownLength } from '../liveLabels';
+import { pathFitWithUnit } from './sizeRefusal';
 import { formatNumber } from '../model';
 import {
   holePositionAxes,
@@ -7749,7 +7750,15 @@ function pathPatternPlan(
   const turning = options.orient === 'tangent';
   const count = wholeCount(values.count, 3);
   const spacing = values.spacing ?? 20;
-  const problem = pathPatternFitWarning(chain, count, spacing);
+  // Said in the display unit where it is not the stored one (#3208).
+  const fit = pathPatternFitWarning(chain, count, spacing);
+  const problem =
+    fit && ctx?.units
+      ? pathFitWithUnit(fit, {
+          units: ctx.units,
+          displayUnits: ctx.displayUnits ?? ctx.units
+        })
+      : fit;
   const start = pathStationAt(chain, 0)!;
   const from = world(start.point);
   const normal = unit({

@@ -469,3 +469,53 @@ describe("a gear's thin-tip and thin-rim advice", () => {
     ).toBe('The rim under the teeth is thin (0.02008 in).');
   });
 });
+
+// #3208: a Path pattern's fit quoted bare stored-unit lengths, which an
+// inch view of a millimetre model read as inches.
+describe("a Path pattern's fit in the display unit", () => {
+  const MM_IN = { units: 'mm', displayUnits: 'inch' } as const;
+  // #2141's refusal, as the exact build words it.
+  const SHORT =
+    '8 copies 25 apart need 175 of path, and the path is 173.664 long all the way round. Lower the count or the spacing.';
+  // #2140's seam warning, as the tool words it.
+  const SEAM =
+    'Copy 9 would land on the original where the path starts: 9 copies 25.708 apart go exactly once round the 205.664 path, and Count includes the original. Use 8 copies, or a spacing of 1/9 of the path for 9.';
+
+  it('writes each length in inches, named', () => {
+    expect(blendSizesWithUnit(SHORT, MM_IN)).toBe(
+      '8 copies 0.984 in apart need 6.89 in of path, and the path is 6.837 in long all the way round. Lower the count or the spacing.'
+    );
+    expect(blendSizesWithUnit(SEAM, MM_IN)).toBe(
+      'Copy 9 would land on the original where the path starts: 9 copies 1.012 in apart go exactly once round the 8.097 in path, and Count includes the original. Use 8 copies, or a spacing of 1/9 of the path for 9.'
+    );
+    expect(
+      blendRefusalText(
+        `Feature "Path pattern": ${SHORT}`,
+        MM_IN,
+        'Path pattern'
+      )
+    ).toBe(blendSizesWithUnit(SHORT, MM_IN));
+  });
+
+  it('leaves the stored unit as it is', () => {
+    for (const text of [SHORT, SEAM]) {
+      expect(blendSizesWithUnit(text, { units: 'mm' })).toBe(text);
+      expect(
+        blendSizesWithUnit(text, { units: 'mm', displayUnits: 'mm' })
+      ).toBe(text);
+      expect(blendSizesWithUnit(text, 'mm')).toBe(text);
+    }
+  });
+
+  it('keeps a reach and a length a hair apart told apart', () => {
+    const hair = blendSizesWithUnit(
+      '9 copies 25.708 apart need 205.664008 of path, and the path is 205.664 long all the way round. Lower the count or the spacing.',
+      MM_IN
+    );
+    const [, need, have] =
+      /need ([\d.]+) in of path, and the path is ([\d.]+) in long/.exec(hair) ??
+      [];
+    expect(Number(need)).toBeGreaterThan(Number(have));
+    expect(Number(have)).toBeCloseTo(convertLength(205.664, 'mm', 'inch'), 6);
+  });
+});

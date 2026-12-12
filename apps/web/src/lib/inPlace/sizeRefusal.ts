@@ -148,6 +148,55 @@ const BARE_BLEND_LEAVES_WALL = new RegExp(
 );
 
 /**
+ * A Path pattern's fit (`pathPatternFitProblem`): "8 copies 25 apart need
+ * 175 of path, and the path is 173.664 long …", and the tool's seam
+ * warning (`pathPatternFitWarning`): "Copy 9 would land on the original
+ * where the path starts: 9 copies 25.708 apart go exactly once round the
+ * 205.664 path, …". Their lengths are bare stored-unit figures, matched
+ * from the sentence's first word.
+ */
+const BARE_PATH_FIT = new RegExp(
+  String.raw`^(\d+ copies )(${SIZE})( apart need )(${SIZE})( of path, and the path is )(${SIZE})(?= long)`,
+  'u'
+);
+const BARE_PATH_SEAM = new RegExp(
+  String.raw`^(Copy \d+ would land on the original where the path starts: \d+ copies )(${SIZE})( apart go exactly once round the )(${SIZE})(?= path,)`,
+  'u'
+);
+
+/**
+ * A Path pattern's fit warning with each length in the display unit, named,
+ * when the document shows another unit than it stores (#3208); otherwise,
+ * or given a bare unit name, as it is. The reach and the path's length keep
+ * the digits that tell them apart (`refusalSizeText`).
+ */
+export function pathFitWithUnit(text: string, unit: RefusalSizeUnit): string {
+  if (typeof unit === 'string' || documentDisplayUnits(unit) === unit.units)
+    return text;
+  const fit = BARE_PATH_FIT.exec(text);
+  const among = fit ? [fit[4]!, fit[6]!] : [];
+  const shown = (size: string) => refusalSizeText(size, unit, among);
+  return text
+    .replace(
+      BARE_PATH_FIT,
+      (
+        _,
+        a: string,
+        spacing: string,
+        b: string,
+        reach: string,
+        c: string,
+        length: string
+      ) => `${a}${shown(spacing)}${b}${shown(reach)}${c}${shown(length)}`
+    )
+    .replace(
+      BARE_PATH_SEAM,
+      (_, a: string, spacing: string, b: string, length: string) =>
+        `${a}${shown(spacing)}${b}${shown(length)}`
+    );
+}
+
+/**
  * A gear's thin-tip or thin-rim advice with its amount as `unit` shows it,
  * and any other text as it is. Unlike the other sizes, this one takes the
  * unit even where the feature lead could not be removed as a known name
@@ -322,7 +371,8 @@ export function quotedBlendSizes(adapterText: string): string[] {
  * Shell's wall limit, and the wall it was built at instead, take the unit
  * the same way, as does the thickness a gear's thin-tip or thin-rim advice
  * reports. Given the document, each size is written in its display
- * unit (`RefusalSizeUnit`).
+ * unit (`RefusalSizeUnit`). A Path pattern's fit takes a unit only where
+ * the display unit differs (`pathFitWithUnit`).
  */
 export function blendSizesWithUnit(
   adapterText: string,
@@ -380,7 +430,8 @@ export function blendSizesWithUnit(
         `${lead}${refusalSizeText(size, unit)}${tail}`
     );
   }
-  if (!ADAPTER_SENTENCE.test(adapterText)) return adapterText;
+  if (!ADAPTER_SENTENCE.test(adapterText))
+    return pathFitWithUnit(adapterText, unit);
   const among = quotedBlendSizes(adapterText);
   return adapterText
     .replace(

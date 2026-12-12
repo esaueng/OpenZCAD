@@ -2800,6 +2800,31 @@ describe('M02 feature patterns and skipped copies', () => {
     expect(hint(9, spacing)).toBe(
       'Copy 9 would land on the original where the path starts: 9 copies 25.708 apart go exactly once round the 205.664 path, and Count includes the original. Use 8 copies, or a spacing of 1/9 of the path for 9.'
     );
+    // #3208: a millimetre model shown in inches reads each length in
+    // inches, named; one shown in its own unit reads as before.
+    const shownIn = (units: 'mm', shown?: 'inch') => {
+      const numbers = { count: 9, spacing };
+      const unitCtx: InPlaceContext = {
+        ...ctx,
+        units,
+        ...(shown ? { displayUnits: shown } : {})
+      };
+      return [
+        spec.hint(
+          slots,
+          {},
+          unitCtx,
+          spec.request(slots, numbers, {}, unitCtx, numbers)
+        ),
+        spec.standingRefusal?.(numbers, {}, slots, unitCtx)?.message
+      ];
+    };
+    expect(shownIn('mm', 'inch')).toEqual(
+      Array(2).fill(
+        'Copy 9 would land on the original where the path starts: 9 copies 1.012 in apart go exactly once round the 8.097 in path, and Count includes the original. Use 8 copies, or a spacing of 1/9 of the path for 9.'
+      )
+    );
+    expect(shownIn('mm')).toEqual(Array(2).fill(hint(9, spacing)));
     // Said over the exact preview's refusal, for the fields to blame.
     expect(
       spec.standingRefusal?.({ count: 9, spacing }, {}, slots, ctx)
