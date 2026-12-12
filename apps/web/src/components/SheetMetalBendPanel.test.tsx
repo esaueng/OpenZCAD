@@ -258,6 +258,74 @@ describe('SheetMetalBendPanel: lengths in the display unit (#2159)', () => {
     );
   });
 
+  it('rounds as the Options lengths do, and takes the rounded text typed in (review)', async () => {
+    const user = userEvent.setup();
+    const props = panel({
+      rows: [{ ...RELIEF_ROW, radius: 2.018 }],
+      unitLabel: 'in',
+      units: 'mm',
+      shownUnits: 'inch'
+    });
+    // 2.018 mm reads 2.02 mm in Options, so 0.08 in, not 0.079.
+    const radius = screen.getByLabelText('Bend 1 inside radius (in)');
+    expect(radius).toHaveValue('0.08');
+    // 3 mm reads 0.118 in: 0.118 typed in is 2.9972 mm, a new entry.
+    const width = screen.getByLabelText('Bend 1 relief width (in)');
+    await user.clear(width);
+    await user.type(width, '0.118{Enter}');
+    expect(props.onOption).toHaveBeenLastCalledWith(
+      'bend.ent_a.reliefWidth',
+      String(0.118 * 25.4)
+    );
+  });
+
+  it('shows the value again after an entry that stores what it held (review)', async () => {
+    const user = userEvent.setup();
+    const props = inches();
+    const radius = screen.getByLabelText('Bend 1 inside radius (in)');
+    await user.clear(radius);
+    await user.type(radius, '3 mm{Enter}');
+    expect(props.onOption).toHaveBeenLastCalledWith('bend.ent_a.radius', '3');
+    await user.tab();
+    expect(radius).toHaveValue('0.118');
+  });
+
+  it('gives a refusal up when the display unit replaces its draft (review)', async () => {
+    const user = userEvent.setup();
+    const props = {
+      rows: [RELIEF_ROW],
+      unitLabel: 'mm',
+      units: 'mm' as const,
+      shownUnits: 'mm' as const,
+      scope: {},
+      evaluate: () => null,
+      onOption: vi.fn(),
+      onRefuse: vi.fn(),
+      onRestore: vi.fn(),
+      onRemove: vi.fn(),
+      fold: 0,
+      onFold: vi.fn(),
+      fixedPoint: undefined,
+      onClearFixed: vi.fn()
+    };
+    const { rerender } = render(<SheetMetalBendPanel {...props} />);
+    const radius = screen.getByLabelText('Bend 1 inside radius (mm)');
+    await user.clear(radius);
+    await user.type(radius, 'nope{Enter}');
+    expect(props.onRefuse).toHaveBeenCalledWith(
+      'bend.ent_a.radius',
+      expect.stringContaining('nope')
+    );
+    expect(props.onRestore).not.toHaveBeenCalled();
+    rerender(
+      <SheetMetalBendPanel {...props} unitLabel="in" shownUnits="inch" />
+    );
+    const shown = screen.getByLabelText('Bend 1 inside radius (in)');
+    expect(shown).toHaveValue('0.118');
+    expect(shown).not.toHaveAttribute('aria-invalid');
+    expect(props.onRestore).toHaveBeenCalledWith('bend.ent_a.radius');
+  });
+
   it('leaves stored lengths untouched when nothing is edited', async () => {
     const user = userEvent.setup();
     const props = inches();

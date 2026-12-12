@@ -5,6 +5,7 @@ import {
   type ParamValue,
   type UnitSystem
 } from '@openzcad/shared';
+import { displayedValue } from '../lib/inPlace/tools';
 import { evaluateEntryWithStored } from '../lib/keypad';
 import { formatNumber } from '../lib/model';
 import {
@@ -65,18 +66,25 @@ function text(value: ParamValue | undefined): string {
 
 /**
  * #2159: a stored length as its field shows it. A number reads in the
- * display unit, rounded as an Options length reads; an expression stays as
- * typed (parameters are stored lengths, as in every expression field). In
- * the stored unit the number shows exactly, as before.
+ * display unit, rounded as an Options length reads (`panelValueText`), and
+ * is `rounded` when that text is short of the number held; an expression
+ * stays as typed (parameters are stored lengths, as in every expression
+ * field). In the stored unit the number shows exactly, as before.
  */
 function lengthText(
   value: ParamValue | undefined,
   units: UnitSystem,
   shownUnits: UnitSystem
-): string {
-  return typeof value === 'number' && units !== shownUnits
-    ? formatNumber(convertLength(value, units, shownUnits))
-    : text(value);
+): { text: string; rounded: boolean } {
+  if (typeof value !== 'number' || units === shownUnits)
+    return { text: text(value), rounded: false };
+  const shown = formatNumber(
+    convertLength(displayedValue(undefined, value), units, shownUnits)
+  );
+  return {
+    text: shown,
+    rounded: Number(shown) !== convertLength(value, units, shownUnits)
+  };
 }
 
 /**
@@ -88,6 +96,7 @@ function ExprField({
   label,
   value,
   placeholder,
+  rounded = false,
   optional,
   read,
   onCommit,
@@ -98,6 +107,11 @@ function ExprField({
   label: string;
   value: string;
   placeholder?: string;
+  /**
+   * The text is short of the value held (3 mm shown as 0.118 in): that
+   * text typed in is then a new entry, as in an Options field.
+   */
+  rounded?: boolean;
   optional: boolean;
   /** An entry as the option stores it, or null when it does not evaluate. */
   read(text: string): string | null;
@@ -108,10 +122,8 @@ function ExprField({
 }) {
   const [draft, setDraft] = useState(value);
   const [refused, setRefused] = useState(false);
-  useEffect(() => {
-    setDraft(value);
-    setRefused(false);
-  }, [value]);
+  // Typed into since the field last showed its value.
+  const [typed, setTyped] = useState(false);
   // The command holds a refusal by its value id while the row exists, not
   // while this field is shown: a field hidden with its draft refused (a
   // relief set to none) must give the refusal up, or Done stays held by a
@@ -120,6 +132,14 @@ function ExprField({
   restoreRef.current = onRestore;
   const refusedRef = useRef(false);
   refusedRef.current = refused;
+  useEffect(() => {
+    // A refused draft replaced by the value shown (the display unit
+    // changed under it) gives its refusal up too, or Done stays held.
+    if (refusedRef.current) restoreRef.current?.();
+    setDraft(value);
+    setRefused(false);
+    setTyped(false);
+  }, [value]);
   useEffect(
     () => () => {
       if (refusedRef.current) restoreRef.current?.();
@@ -134,7 +154,7 @@ function ExprField({
   };
   const commit = () => {
     const trimmed = draft.trim();
-    if (trimmed === value.trim()) {
+    if (trimmed === value.trim() && !(rounded && typed)) {
       restore();
       return;
     }
@@ -151,6 +171,10 @@ function ExprField({
       return;
     }
     restore();
+    // Shown as the value again: an entry that stores what was held already
+    // (`3 mm` for 0.118 in) changes no value to show it.
+    setDraft(value);
+    setTyped(false);
     onCommit(stored);
   };
   return (
@@ -163,7 +187,10 @@ function ExprField({
       placeholder={placeholder}
       disabled={locked}
       spellCheck={false}
-      onChange={(event) => setDraft(event.target.value)}
+      onChange={(event) => {
+        setDraft(event.target.value);
+        setTyped(true);
+      }}
       onBlur={commit}
       onKeyDown={(event) => {
         if (event.key === 'Enter') {
@@ -173,6 +200,7 @@ function ExprField({
         } else if (event.key === 'Escape') {
           event.stopPropagation();
           setDraft(value);
+          setTyped(false);
           restore();
         }
       }}
@@ -210,8 +238,10 @@ export function SheetMetalBendPanel({
       ? (evaluation.normalizedRaw ?? entry)
       : String(evaluation.value);
   };
-  const length = (value: ParamValue | undefined) =>
-    lengthText(value, units, shownUnits);
+  const length = (value: ParamValue | undefined) => {
+    const shown = lengthText(value, units, shownUnits);
+    return { value: shown.text, rounded: shown.rounded };
+  };
   const set = (row: BendRow, field: BendField, value: string) =>
     onOption(bendOptionId(row.line.entityId, field), value);
   const guards = (row: BendRow, field: BendField) => {
@@ -328,7 +358,7 @@ export function SheetMetalBendPanel({
                   </select>
                   <ExprField
                     label={`${name} inside radius (${unitLabel})`}
-                    value={length(row.radius)}
+                    {...length(row.radius)}
                     placeholder="R"
                     optional
                     read={asLength}
@@ -370,7 +400,7 @@ export function SheetMetalBendPanel({
                   <div className="sheet-bend-row sheet-bend-row-more sheet-bend-row-relief">
                     <ExprField
                       label={`${name} relief width (${unitLabel})`}
-                      value={length(row.relief.width)}
+                      {...length(row.relief.width)}
                       placeholder="Width = T"
                       optional
                       read={asLength}
@@ -380,7 +410,7 @@ export function SheetMetalBendPanel({
                     />
                     <ExprField
                       label={`${name} relief extension (${unitLabel})`}
-                      value={length(row.relief.extension)}
+                      {...length(row.relief.extension)}
                       placeholder="Extension = T"
                       optional
                       read={asLength}
