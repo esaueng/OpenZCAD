@@ -125,12 +125,12 @@ const EMPTY_SCOPE: Record<string, number> = {};
 /**
  * The entry a typed value's refusal opens with, ahead of its sentence:
  * "16.51; " or, for an expression, "reach is 16.51; " (#2211). Left on, the
- * sentence read as kernel text. An expression holds no quote, so a
- * `Feature "<name>": ` lead is never taken for one; the value may be written
- * with an exponent (1e+21) or be Infinity.
+ * sentence read as kernel text. A name's lead (`Feature "<name>": `) is
+ * never taken for one, though an expression may hold a quote (`2 * 1"`);
+ * the value may be written with an exponent (1e+21) or be Infinity.
  */
 const ENTRY_LEAD =
-  /^(?:[^;\n"]*? is )?-?(?:Infinity|(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?);\s*/;
+  /^(?![A-Z][a-z]* ")(?:[^;\n]*? is )?-?(?:Infinity|(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?);\s*/;
 
 interface ProfileOperationOptions {
   document: ProjectDocument;
@@ -1013,11 +1013,8 @@ export function InPlaceCommandBar({
                       onPreview={onValuePreview}
                       scope={scope}
                       pendingEntries={pendingEntries}
-                      // Only an entry's own refusal is a field's reason: a
-                      // missing target's warning outranks it in the bar.
-                      refusalReason={
-                        refusal && ENTRY_LEAD.test(refusal) ? sentence : null
-                      }
+                      refusal={refusal}
+                      refusalReason={sentence}
                     />
                   );
                 })}
@@ -1263,6 +1260,7 @@ function ValueRow({
   onPreview,
   scope,
   pendingEntries,
+  refusal,
   refusalReason
 }: {
   label: string;
@@ -1274,6 +1272,7 @@ function ValueRow({
   onPreview: ((valueId: string, value: number) => void) | undefined;
   scope: Record<string, number>;
   pendingEntries?: PendingEntries;
+  refusal: string | null;
   refusalReason: string | null;
 }) {
   const firstId = useId();
@@ -1365,6 +1364,7 @@ function ValueRow({
             scope={scope}
             pendingEntries={pendingEntries}
             invalidId={invalidId}
+            refusal={refusal}
             refusalReason={refusalReason}
           />
         ))}
@@ -1389,6 +1389,7 @@ function ValueField({
   scope,
   pendingEntries,
   invalidId,
+  refusal: barRefusal,
   refusalReason
 }: {
   id: string | undefined;
@@ -1402,11 +1403,12 @@ function ValueField({
   pendingEntries?: PendingEntries;
   /** The row's line saying why {@link InPlaceOptionValue.invalid}. */
   invalidId?: string;
+  /** The bar's refusal as given, to tell whether an entry changed it. */
+  refusal: string | null;
   /**
-   * The bar's refusal as it reads, while it is a typed entry's own: an
-   * entry just refused is its reason. The field's own range does not know
-   * every limit (a thread's length, at most what its face leaves past the
-   * offset). Null while the bar shows anything else.
+   * The bar's refusal as it reads: the reason of an entry whose refusal it
+   * became. The field's own range does not know every limit (a thread's
+   * length, at most what its face leaves past the offset).
    */
   refusalReason: string | null;
 }) {
@@ -1464,19 +1466,27 @@ function ValueField({
   // #2211: a refused entry given up on leaving the field (Tab, a click
   // elsewhere) is said, with why and what the field holds again; it was
   // put back without a word. Its reason is read once the refusal is drawn:
-  // a typed entry refused records its own, which the bar then shows.
-  const [leftRefused, setLeftRefused] = useState<string | null>(null);
+  // the bar's, if this entry's refusal became it (`before` is the bar's
+  // refusal as it stood, or undefined when this field's own already stood).
+  // A warning that outranks an entry's (a missing target) stands unchanged,
+  // and the field says its own reason instead.
+  const [leftRefused, setLeftRefused] = useState<{
+    entry: string;
+    before?: string | null;
+  } | null>(null);
   const [restored, setRestored] = useState<{
     message: string;
     text: string;
   } | null>(null);
   useLayoutEffect(() => {
     if (leftRefused === null) return;
-    const left = leftRefused;
+    const left = leftRefused.entry;
     const unread = previewExpression(left, scope);
+    const ours =
+      leftRefused.before === undefined || barRefusal !== leftRefused.before;
     const reason =
       rangeRule(left) ??
-      refusalReason ??
+      (ours ? refusalReason : null) ??
       (Number.isFinite(Number(left)) || unread.ok
         ? `${label} was not applied.`
         : `${label} was not applied: ${unread.text.replace(/\.$/, '')}.`);
@@ -1682,7 +1692,9 @@ function ValueField({
           if (draft !== null && !dropOnBlur.current && !commit(draft)) {
             const id = field.id;
             restoreLeft.current = () => onRestore?.(id);
-            setLeftRefused(draft);
+            setLeftRefused(
+              refused ? { entry: draft } : { entry: draft, before: barRefusal }
+            );
           }
           dropOnBlur.current = false;
           markTyped(false);

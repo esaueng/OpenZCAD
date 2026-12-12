@@ -1555,11 +1555,17 @@ describe('a refused Options entry given up on leaving the field (#2211)', () => 
             }
             setStarts(next);
           } else {
-            // Parameters `reach` (16.51) and `huge` (1e21).
+            // Parameters `reach` (16.51) and `huge` (1e21); two inches.
             const parameters: Record<string, number> = {
               reach: 16.51,
-              huge: 1e21
+              huge: 1e21,
+              '2 * 1"': 50.8
             };
+            // Read, but not as a length: the app's own sentence, no lead.
+            if (text === '90deg') {
+              setRefusal('Length was not applied: 90deg is an angle.');
+              return false;
+            }
             const parameter = parameters[text];
             const value = parameter ?? next;
             // Unreadable: refused, though a warning that outranks an
@@ -1698,6 +1704,25 @@ describe('a refused Options entry given up on leaving the field (#2211)', () => 
     );
     expect(note).not.toHaveTextContent(/no longer exists/);
   });
+
+  it.each([
+    [
+      '2 * 1"',
+      `A thread here runs at most 16.5, to the face's far end. 2 * 1" was not applied; Length is 10 mm again.`
+    ],
+    [
+      '90deg',
+      'Length was not applied: 90deg is an angle. 90deg was not applied; Length is 10 mm again.'
+    ]
+  ])(
+    'says the reason its own refusal gave for %s (second re-check of #3181)',
+    (entry, said) => {
+      render(<ThreadEdit />);
+      const field = screen.getByRole('textbox', { name: 'Length' });
+      typeAndLeave(field, entry);
+      expect(screen.getByRole('alert')).toHaveTextContent(said);
+    }
+  );
 
   it.each(['16.49', '16.5'])(
     'takes Length %s, up to the face end, with no note',
