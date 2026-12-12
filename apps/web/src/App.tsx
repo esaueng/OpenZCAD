@@ -7258,6 +7258,16 @@ export function App() {
       base.version === candidate.baseVersion
     );
   }
+  // Rest checks can supply the release verdict directly. Use the same
+  // placement as a release that starts its own check.
+  function restCheckDocument(
+    candidate: RadiusPreviewCandidate | EdgePreviewCandidate
+  ) {
+    const base = managerRef.current?.document;
+    return base && previewBaseIsCurrent(candidate)
+      ? placeDirectEditCandidate(base, candidate.document)
+      : candidate.document;
+  }
   function previewSelectionIsCurrent(
     candidate: OffsetPreviewCandidate | RadiusPreviewCandidate
   ) {
@@ -7397,12 +7407,9 @@ export function App() {
       // Rest validates the actual candidate completely. The same result can
       // answer a release; a display-only snapshot cannot author a commit.
       derive: async (candidate) => {
-        const base = managerRef.current?.document;
         const derived = await radiusRestRebuilds.start(candidate, () =>
           syncCandidate(
-            base && previewBaseIsCurrent(candidate)
-              ? placeDirectEditCandidate(base, candidate.document)
-              : candidate.document,
+            restCheckDocument(candidate),
             undefined,
             geometry.liveLineageDemand()
           )
@@ -14538,7 +14545,9 @@ export function App() {
       if (derived) {
         applyProjectionWriteBack(derived);
         // The broadcast this commit would post rebuilds the same result.
-        geometry.adoptValidatedResult(next, derived);
+        // A queued check can start before React renders the preceding
+        // commit. Test adoption against the latest worker state on landing.
+        geometryRef.current.adoptValidatedResult(next, derived);
       }
       if (isAnalyticsEnabled()) {
         trackUsage('feature_used');
@@ -35589,6 +35598,11 @@ export function App() {
       recoverPreviewInteraction();
       return;
     }
+    if (!directEditCommit.idle()) {
+      cylinderRadiusPreview.clear();
+      setPreviewVerdict({ value: radius, status: 'unchecked' });
+      return;
+    }
     if (exactGeometry) {
       if (!cylinderRadiusPreview.request(radius))
         setPreviewVerdict({ value: radius, status: 'unchecked' });
@@ -36026,7 +36040,7 @@ export function App() {
       ...edgeBlendExact,
       derive: async (candidate) => {
         const derived = await previewRebuilds.start(candidate, () =>
-          syncCandidate(candidate.document)
+          syncCandidate(restCheckDocument(candidate))
         );
         return { derived, rejection: edgePreviewRejection(candidate, derived) };
       },
@@ -36932,7 +36946,11 @@ export function App() {
       current.handValue !== offset
     )
       dispatchInteraction({ type: 'drag-hand', value: offset });
-    if (!exactGeometry) {
+    // A frame queued behind another release would run on its old model,
+    // evicting the newly checked checkpoint before the next release can
+    // use it. Keep local feedback and let the queue re-plan on acceptance.
+    const waiting = !directEditCommit.idle();
+    if (!exactGeometry || waiting) {
       offsetPreview.clear();
       offsetLeadPreview.clear();
       setPreviewDeferred(false);
@@ -36940,7 +36958,11 @@ export function App() {
       // A projected frame is never checked: the hand has left any refusal.
       // At zero, letting go ends the gesture with nothing to check.
       recoverPreviewInteraction(projectedFrameSettlement(offset));
-      if (offsetHandleTarget?.stepProfilePreview && Math.abs(offset) > 1e-9) {
+      if (
+        !waiting &&
+        offsetHandleTarget?.stepProfilePreview &&
+        Math.abs(offset) > 1e-9
+      ) {
         const target = current.target;
         offsetRestTimer.current = window.setTimeout(() => {
           offsetRestTimer.current = null;
