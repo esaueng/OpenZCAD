@@ -51,6 +51,7 @@ import {
 } from './tools';
 import { profileTravelDirection } from './profileTravelDirection';
 import { chamferSetbackFaces } from './chamferSetbacks';
+import { inPlacePanelSections, inPlacePanelState } from './panel';
 
 const CTX: InPlaceContext = {
   sketchViews: [],
@@ -1852,6 +1853,60 @@ describe('body tools', () => {
         {}
       )
     ).toEqual([expect.objectContaining({ valueId: 'factor', kind: 'chip' })]);
+  });
+
+  it('thicken: a conical wall offers its signed thickness without a handle (#2199)', () => {
+    const spec = IN_PLACE_TOOL_SPECS.thicken;
+    // A frustum's wall, R12 at Z0 to R6 at Z30: a curved face publishes no
+    // normal, so no handle stands on it.
+    const wall: FacePick = {
+      bodyId: 'body_a' as BodyId,
+      hash: 7,
+      topologyId: 'f7',
+      surfaceType: 'cone',
+      point: { x: 9, y: 0, z: 15 },
+      center: { x: 0, y: 0, z: 15 },
+      cone: {
+        apex: { x: 0, y: 0, z: 60 },
+        axis: { x: 0, y: 0, z: 1 },
+        halfAngle: Math.atan(5)
+      }
+    };
+    const slots = { ...EMPTY, faces: [wall] };
+    expect(spec.handles(slots, {}, CTX, {})).toEqual([]);
+    expect(spec.hint(slots)).toBe('Set the thickness in Options, either side');
+    // A flat face still drags its thickness.
+    expect(
+      spec.hint({
+        ...EMPTY,
+        faces: [{ ...wall, normal: { x: 0, y: 0, z: 1 } }]
+      })
+    ).toBe('Drag the thickness, either side');
+    const rows = inPlacePanelSections(
+      spec,
+      inPlacePanelState(spec, {}, {}),
+      new Set()
+    ).flatMap((section) =>
+      section.rows.flatMap((row) => (row.kind === 'value' ? [row.id] : []))
+    );
+    expect(rows).toEqual(['thickness']);
+    const thickness = spec.values.find((value) => value.id === 'thickness')!;
+    for (const signed of [-1.5, 3]) {
+      expect(valueInRange(thickness, signed)).toBe(true);
+      expect(spec.request(slots, { thickness: signed }, {}, CTX)).toMatchObject(
+        {
+          tool: 'modeling',
+          state: {
+            operation: 'thicken',
+            value: {
+              targetBodyId: 'body_a',
+              faceHash: 7,
+              thickness: `${signed}`
+            }
+          }
+        }
+      );
+    }
   });
 
   it('solid offset: a curved-only body still gets its offset handle', () => {
