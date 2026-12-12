@@ -7,10 +7,12 @@ import {
   listFeaturesInOrder
 } from '@openzcad/document-core';
 import { toUserId, type ProjectDocument } from '@openzcad/shared';
-import { useDirectEditCommit } from './useDirectEditCommit';
+import {
+  DIRECT_EDIT_NOT_CARRIED,
+  useDirectEditCommit
+} from './useDirectEditCommit';
 import {
   RETAKEN_DOCUMENT_CHANGED,
-  RETAKEN_EDIT_BUSY,
   useRetakenRelease,
   type RetakenInteraction
 } from './useRetakenRelease';
@@ -319,19 +321,39 @@ describe('a release taken again while it validates', () => {
     expect(box.host.onBusy).toHaveBeenLastCalledWith(false);
   });
 
-  it('reports a release it cannot land while another edit is checked', () => {
+  it('queues a release it lands while another edit is checked', async () => {
     const box = retakeableBox();
     box.releaseAndRetake();
+    let running: Promise<boolean> = Promise.resolve(false);
     act(() => {
-      void box.release(26);
+      running = box.release(26);
     });
     expect(box.result.current.directEdit.idle()).toBe(false);
-    // The retaken drag's release is still held: a commit for it is not.
+    // The retaken drag's release waits behind the edit being checked: it
+    // is not dropped for being second.
     const edit = box.result.current.retaken.take('offset-face')!;
-    expect(box.result.current.retaken.commit(edit)).toBe(false);
-    expect(box.onStatus).toHaveBeenCalledWith(RETAKEN_EDIT_BUSY);
-    // The running edit still owns the busy flag.
-    expect(box.host.onBusy).toHaveBeenLastCalledWith(true);
+    let landed = false;
+    act(() => {
+      landed = box.result.current.retaken.commit(edit);
+    });
+    expect(landed).toBe(true);
+    expect(box.onStatus).not.toHaveBeenCalled();
+    expect(box.result.current.directEdit.queued()).toBe(1);
+    await act(async () => {
+      box.checks[1]!.answer();
+    });
+    await expect(running).resolves.toBe(true);
+    // Built for the box before 26 landed and with no way to plan itself
+    // again, it is refused rather than replayed over 26.
+    expect(box.host.onValidationFailed).toHaveBeenCalledWith(
+      { message: DIRECT_EDIT_NOT_CARRIED },
+      23,
+      undefined
+    );
+    expect(box.checks).toHaveLength(2);
+    expect(box.committedWidth()).toBe(26);
+    expect(box.host.onBusy).toHaveBeenLastCalledWith(false);
+    expect(box.result.current.directEdit.idle()).toBe(true);
   });
 
   it('holds nothing for another handle', () => {

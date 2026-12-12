@@ -60,6 +60,7 @@ import type {
 import type { CommandManager } from '@openzcad/command-system';
 import { mark, measure, timed } from '../lib/perf';
 import { faceDragTraceEnabled, traceFaceDrag } from '../lib/faceDragTrace';
+import { validationRebuilds } from '../lib/validationRebuild';
 import type {
   DrawingBodyTessellation,
   DrawingSectionBody,
@@ -1712,6 +1713,7 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
             if (message.ok) {
               if (message.transient)
                 transientSyncResults.current.add(message.derived);
+              validationRebuilds.set(message.derived, message.rebuild);
               pending.resolve(message.derived);
             } else {
               // Keeps the refusal's code: a release refusal routes on it.

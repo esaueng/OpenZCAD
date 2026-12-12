@@ -10,6 +10,7 @@ import {
 } from '../../lib/assembly/assemblyRuntime';
 import { playbackFrame } from '../../lib/assembly/assemblyPlayback';
 import { createDefaultStudy } from '../../lib/assembly/motionStudy';
+import { loopStudyPose } from '../../lib/assembly/loopDrive';
 import { AssemblyPanel } from './AssemblyPanel';
 import { MotionStudyTimeline } from './MotionStudyTimeline';
 
@@ -617,16 +618,27 @@ describe('a joint value field while a motion study records (#2087)', () => {
     ).toEqual(SCREW_TURN);
   });
 
-  it('a viewport drag that stops a playing study still shows the other parts where the study shows them (#2985)', () => {
-    const { frame } = mountWithScrew();
+  it('a viewport drag that stops a playing study still shows the other parts where the study shows them (#2985, #3034)', () => {
+    const { fixture, frame } = mountWithScrew();
     act(() => assemblyRuntime.startStudy('study_1', 1, 0));
     frame(1);
     expect(getAssemblyRuntime().overrides.get('joint_screw')).toEqual([30]);
     // A viewport drag begins on a pointer move and sets its first value in
-    // the same event: it stops playback, then edits (assemblyViewport's
-    // beginDrag and continueDrag). That is not a pause for an edit.
+    // the same event: it pauses the study on its pose at the playhead,
+    // then edits over it (assemblyViewport's beginDrag and continueDrag,
+    // #3034).
     act(() => {
-      assemblyRuntime.stop();
+      const set = fixture.manager.document.assembly!;
+      const pose = loopStudyPose(
+        set,
+        set.studies[0]!,
+        getAssemblyRuntime().studyTimeS
+      );
+      assemblyRuntime.pauseStudyForEdit(
+        pose.overrides,
+        pose.drivers,
+        pose.notice
+      );
       assemblyRuntime.setOverride('joint_pin', [20], 0);
     });
 

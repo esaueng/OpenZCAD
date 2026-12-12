@@ -37,6 +37,17 @@ interface Props {
    */
   featureWarnings?: readonly FeatureWarning[];
   /**
+   * The session's latest typed record and the `derived` it was taken from.
+   * It stands for `featureWarnings` while that `derived` is the one shown.
+   * A retained rebuild, a normalization or a save echo re-attaches the same
+   * build under a new `derived`, and then the record still says which of
+   * those sentences were only advice (#2269).
+   */
+  attribution?: {
+    derived: object;
+    featureWarnings: readonly FeatureWarning[];
+  } | null;
+  /**
    * Failed steps whose missing pick an earlier failure on the same body
    * explains (`blockedFailures`): the details name that step first.
    */
@@ -52,6 +63,7 @@ export function FeatureHistoryPanel({
   selectedId,
   failedFeatureIds,
   featureWarnings,
+  attribution,
   blockedFailures,
   failure,
   onSelect,
@@ -87,12 +99,23 @@ export function FeatureHistoryPanel({
     : undefined;
   // Worded as the command bar words it: a typed code by its code, kernel
   // text in plain words, an adapter sentence as it is.
+  const records =
+    featureWarnings ??
+    (attribution?.derived === document.derived
+      ? attribution.featureWarnings
+      : document.derived.featureWarnings);
   const refusing =
     selected && !isFeatureSuppressed(selected)
       ? refusingWarningDetail(
           selected.name,
-          document.derived.warnings,
-          featureWarnings ?? document.derived.featureWarnings,
+          records
+            ? document.derived.warnings
+            : withoutRecordedAdvice(
+                document.derived.warnings,
+                attribution?.featureWarnings,
+                selected.featureId
+              ),
+          records,
           selected.featureId,
           // Untyped warnings name a feature only by its name: claimed only
           // when that name is this feature's alone.
@@ -250,4 +273,34 @@ export function FeatureHistoryPanel({
       )}
     </section>
   );
+}
+
+/**
+ * The shown warning strings, less those the session's typed record calls
+ * this step's advice (#2269).
+ *
+ * Without records for the shown `derived`, a warning is matched to a step by
+ * its `Feature "<name>":` lead alone, and a print advisory reads as a
+ * refusal. A record from the same build under another `derived` still
+ * knows the sentence: one it typed as this step's non-refusing warning, and
+ * as no step's refusal, is left out. A sentence it never typed stays in.
+ */
+function withoutRecordedAdvice(
+  warnings: readonly string[],
+  recorded: readonly FeatureWarning[] | undefined,
+  featureId: FeatureId
+): readonly string[] {
+  if (!recorded?.length) return warnings;
+  const refusing = (entry: FeatureWarning) =>
+    entry.kind === 'build-failed' || entry.kind === 'refusal';
+  const advice = new Set(
+    recorded
+      .filter((entry) => entry.featureId === featureId && !refusing(entry))
+      .map((entry) => entry.message)
+  );
+  for (const entry of recorded)
+    if (refusing(entry)) advice.delete(entry.message);
+  return advice.size
+    ? warnings.filter((warning) => !advice.has(warning))
+    : warnings;
 }

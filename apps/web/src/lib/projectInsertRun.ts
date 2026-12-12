@@ -6,7 +6,11 @@
  * `projectInsert` gives it: one body per source body, named, coloured and
  * filed in a folder named after the project, in one undoable step.
  */
-import type { UserId } from '@openzcad/shared';
+import type { ProjectId, UserId } from '@openzcad/shared';
+import type { CommandManager } from '@openzcad/command-system';
+
+import { trackDetail } from './analytics';
+import type { FileImportHost } from './fileImportRun';
 
 import { exportFileStem } from './model';
 import { describeProjectImportFailure } from './plainFailure';
@@ -167,4 +171,51 @@ export async function runProjectInsert(
       ...(plain.detail ? { detail: plain.detail } : {})
     });
   }
+}
+
+/**
+ * File → Insert project…, from the workspace's import host once this module
+ * has loaded (moved out of `App.tsx`, which keeps the edit guard, the busy
+ * refusal, the abort handle and the message for a module that cannot load).
+ * The bodies go into `importManager`'s project and nowhere else.
+ */
+export function insertProjectFromHost(
+  host: FileImportHost,
+  input: {
+    file: File;
+    ownerUserId: UserId;
+    importManager: CommandManager;
+    signal: AbortSignal;
+    /** Whether the account holds a copy of `projectId`. */
+    onAccount(projectId: ProjectId): boolean;
+  }
+): Promise<void> {
+  const { importManager } = input;
+  return runProjectInsert({
+    file: input.file,
+    ownerUserId: input.ownerUserId,
+    signal: input.signal,
+    progress: host.createImportProgressSink(importManager.document.projectId),
+    setStatus: host.setStatus,
+    stillCurrent: () => host.manager() === importManager,
+    destination: () => {
+      const projectId = host.manager()?.document.projectId;
+      return projectId
+        ? { projectId, onAccount: input.onAccount(projectId) }
+        : null;
+    },
+    onFailure: () => trackDetail('error_import'),
+    stepImport: {
+      archive: host.archiveArtifact,
+      validatedFeature: host.validatedFeature,
+      status: {
+        setStatus: host.setStatus,
+        setFeatureFormError: host.setFeatureFormError
+      },
+      marks: host.importMarks(),
+      currentDocument: () => host.manager()?.document ?? null,
+      editDisabledReason: host.editDisabledReason,
+      newId: () => crypto.randomUUID()
+    }
+  });
 }

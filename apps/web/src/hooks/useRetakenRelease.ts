@@ -24,8 +24,6 @@ export interface RetakenInteraction {
 
 export const RETAKEN_DOCUMENT_CHANGED =
   'The document changed while the edit was validating.';
-export const RETAKEN_EDIT_BUSY =
-  'Another edit was still being checked, so the earlier release was not applied.';
 
 export interface RetakenReleaseHost {
   directEdit: Pick<DirectEditCommit, 'run' | 'supersede' | 'discard' | 'idle'>;
@@ -49,7 +47,10 @@ export interface RetakenRelease {
    * document moved on from is dropped and reported, as a validating one is.
    */
   take(op: RetakeableOp): SupersededDirectEdit | null;
-  /** Commits a taken release as it was let go, from its own rebuild. */
+  /**
+   * Commits a taken release as it was let go, from its own rebuild (or a
+   * fresh one, for a release taken back while it was still queued).
+   */
   commit(edit: SupersededDirectEdit): boolean;
   /**
    * The drag ended without an edit of its own (abandoned, refused or
@@ -101,12 +102,9 @@ export function useRetakenRelease(host: RetakenReleaseHost): RetakenRelease {
   }
 
   function commit(edit: SupersededDirectEdit): boolean {
-    const { directEdit, onStatus } = hostRef.current;
-    if (!directEdit.idle()) {
-      directEdit.discard();
-      onStatus(RETAKEN_EDIT_BUSY);
-      return false;
-    }
+    const { directEdit } = hostRef.current;
+    // Another edit being checked holds it back only until it answers: the
+    // release waits its turn behind it rather than being dropped.
     void directEdit.run(
       edit.command,
       edit.targetBodyId,
@@ -115,7 +113,8 @@ export function useRetakenRelease(host: RetakenReleaseHost): RetakenRelease {
       edit.onSuccess,
       edit.validationTargets,
       edit.precomputed,
-      edit.fallback
+      edit.fallback,
+      edit.rebase
     );
     return true;
   }
