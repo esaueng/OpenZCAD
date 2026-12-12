@@ -378,15 +378,38 @@ export function gearCouplingPlan(
   // The gear's own turn on the mount, made by Place and freed when its
   // coupling was removed (a gear edited out of mesh is repaired that way,
   // #2158): placed again rather than refused. A joint made by hand, or one
-  // still coupled, is never moved.
+  // still coupled, or one a loop closes across (moving it would open the
+  // loop), is never moved.
+  const placeMade = (end: AssemblyJoint['child']) =>
+    end.source?.kind === 'body' &&
+    end.source.label === (isRack(b) ? rackSource : source).label;
+  const jointById = new Map(set.joints.map((j) => [j.id, j]));
+  // Whether a part hangs from `jointId`: it moves when that joint does.
+  const behind = (componentId: string, jointId: string) => {
+    for (let at = componentId, n = 0; n <= set.joints.length; n += 1) {
+      const link = solution.links.get(at);
+      const j = link && jointById.get(link.jointId);
+      if (!link || !j) return false;
+      if (j.id === jointId) return true;
+      at = link.forward ? j.parent.componentId : j.child.componentId;
+    }
+    return false;
+  };
   const follower = set.joints.find(
     (j) =>
       j.parent.componentId === carrierId &&
       j.child.componentId === moving.id &&
       j.kind === kindOf(b) &&
-      j.child.source?.label === (isRack(b) ? rackSource : source).label &&
+      placeMade(j.parent) &&
+      placeMade(j.child) &&
       !(set.couplings ?? []).some(
         (c) => c.driver.jointId === j.id || c.driven.jointId === j.id
+      ) &&
+      !set.joints.some(
+        (other) =>
+          solution.unsolved.has(other.id) &&
+          behind(other.parent.componentId, j.id) !==
+            behind(other.child.componentId, j.id)
       )
   );
   const joined = follower ? null : jointAddError(set, carrierId, moving.id);

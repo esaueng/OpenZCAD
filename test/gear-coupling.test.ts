@@ -543,6 +543,71 @@ describe('Place gears, turning together', () => {
     );
   });
 
+  it('never moves a follower a loop closes across, or one made by hand', () => {
+    // The wheel also turns in a bearing fixed to the plate: moving Wheel
+    // turn into the new mesh would open that loop.
+    const bearing: Part = { id: 'bearing', name: 'Bearing' };
+    const looped = assembled([PINION, WHEEL, PLATE, bearing]);
+    const first = place(looped, draft('pinion', 'wheel', 'plate'));
+    const wheelTurn = looped
+      .set()
+      .joints.find((j) => j.id === first.coupling.driven.jointId)!;
+    looped.manager.execute(
+      commandFactories.addAssemblyJoint({
+        joint: {
+          ...revolute('mount', 'bearing', MID),
+          kind: 'rigid',
+          values: [],
+          limits: []
+        }
+      })
+    );
+    looped.manager.execute(
+      commandFactories.addAssemblyJoint({
+        joint: {
+          ...revolute('bore', 'wheel', MID, 'bearing'),
+          parent: { componentId: 'bearing', frame: wheelTurn.parent.frame },
+          child: { componentId: 'wheel', frame: wheelTurn.child.frame }
+        }
+      })
+    );
+    const pinion = Object.values(looped.manager.document.nodes).find(
+      (node) => node.kind === 'feature' && node.name === 'Pinion'
+    ) as FeatureNode;
+    looped.manager.execute(
+      commandFactories.updateFeature({
+        featureId: pinion.featureId,
+        data: { teeth: 24 }
+      })
+    );
+    looped.manager.execute(
+      commandFactories.deleteAssemblyCoupling({
+        couplingId: first.coupling.id
+      })
+    );
+    const joints = looped.set().joints;
+    expect(refusal(looped, draft('pinion', 'wheel')).error).toBe(
+      'These components are already joined by Wheel turn.'
+    );
+    expect(looped.set().joints).toEqual(joints);
+
+    // A joint made by hand keeps its place, whatever its label says.
+    const byHand = assembled([PINION, WHEEL, PLATE]);
+    const spoof = { kind: 'circle' as const, label: 'Gear axis · meshed' };
+    byHand.manager.execute(
+      commandFactories.addAssemblyJoint({
+        joint: {
+          ...revolute('other', 'wheel', MID),
+          parent: { componentId: 'plate', frame: MID, source: spoof },
+          child: { componentId: 'wheel', frame: MID, source: spoof }
+        }
+      })
+    );
+    expect(refusal(byHand, draft('pinion', 'wheel', 'plate')).error).toBe(
+      'These components are already joined by other.'
+    );
+  });
+
   it('checks the gears it was placed for, also keyed to a shared shaft', () => {
     // plate → revolute shaft → rigid pinion, and a second gear (a cog)
     // keyed to the same shaft, each meshing its own wheel. Neither gear is
