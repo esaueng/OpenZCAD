@@ -7282,14 +7282,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       ...(assistantReady
         ? {
             autoDimension: () =>
-              planAutoDimensions(
-                sheet,
-                drawnViews,
-                drawBodies,
-                document.units,
-                undefined,
-                holeCallouts
-              )
+              planAutoDimensions(sheet, drawnViews, drawBodies, document.units)
           }
         : {})
     });
@@ -7299,8 +7292,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     drawnViews,
     drawBodies,
     document.units,
-    assistantReady,
-    holeCallouts
+    assistantReady
   ]);
   useEffect(() => () => onAssistantSource?.(null), [onAssistantSource]);
   /** Drawn from an earlier model than the document's: Update redraws it. */
