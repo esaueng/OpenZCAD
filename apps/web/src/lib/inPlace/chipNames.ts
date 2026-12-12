@@ -43,12 +43,18 @@ export function commandChipName(
 /**
  * Makes a viewport command chip a control rather than a readout: a button
  * reachable by Tab (a hidden chip drops out of the order by itself) that
- * opens its keypad on click, Enter or Space.
+ * opens its keypad on click, Enter or Space. `passClick` may take a click
+ * for what lies under the chip (a sketch point to pick, #2123) instead.
  */
-export function prepareCommandChip(chip: HTMLElement, open: () => void): void {
+export function prepareCommandChip(
+  chip: HTMLElement,
+  open: () => void,
+  passClick?: (event: MouseEvent) => boolean
+): void {
   chip.setAttribute('role', 'button');
   chip.tabIndex = 0;
-  chip.addEventListener('click', () => {
+  chip.addEventListener('click', (event) => {
+    if (passClick?.(event)) return;
     markKeypadOpener(chip, false);
     open();
   });

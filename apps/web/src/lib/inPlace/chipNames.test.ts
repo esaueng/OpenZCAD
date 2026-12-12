@@ -59,6 +59,26 @@ describe('command chip controls', () => {
     }
   });
 
+  it('hands a click to what lies under it when that takes it (#2123)', () => {
+    const chip = document.createElement('div');
+    const open = vi.fn();
+    let pointUnder = true;
+    const passClick = vi.fn(() => pointUnder);
+    prepareCommandChip(chip, open, passClick);
+    // A sketch point under the chip is picked; the keypad stays shut.
+    chip.click();
+    expect(passClick).toHaveBeenCalledTimes(1);
+    expect(open).not.toHaveBeenCalled();
+    // Nothing under it: the chip opens its keypad as before.
+    pointUnder = false;
+    chip.click();
+    expect(open).toHaveBeenCalledTimes(1);
+    // The keyboard always opens the keypad.
+    chip.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(passClick).toHaveBeenCalledTimes(2);
+  });
+
   it('keeps the accessible name in step with the value', () => {
     const chip = document.createElement('div');
     nameCommandChip(chip, 'Radius 2 mm');

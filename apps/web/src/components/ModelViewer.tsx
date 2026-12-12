@@ -3947,6 +3947,13 @@ export function ModelViewer({
    * effect calls it when the command goes away under the pointer.
    */
   const retireCommandDragRef = useRef<(() => void) | null>(null);
+  /**
+   * Picks the sketch point under a command chip's click, as a click with no
+   * chip over it would; false when there is none (#2123).
+   */
+  const pickPointUnderChipRef = useRef<((event: MouseEvent) => boolean) | null>(
+    null
+  );
   const commandHandlesRef = useRef(commandHandles);
   commandHandlesRef.current = commandHandles;
   /** Lets the handle effect create chips on the viewer's HUD layer. */
@@ -9351,11 +9358,31 @@ export function ModelViewer({
     }
 
     /** Six screen pixels at the orbit target, in world units. */
-    function curvePickThreshold(event: PointerEvent): number {
+    function curvePickThreshold(event: PointerEvent | MouseEvent): number {
       return (
-        worldPerPixelAt(cameraRig.controls.target) * 6 * pointerSlack(event)
+        worldPerPixelAt(cameraRig.controls.target) *
+        6 *
+        pointerSlack(event as { pointerType?: string })
       );
     }
+    // #2123: a value chip drawn over a sketch point the command can pick
+    // (a hole's counterbore chip over the next point to drill) hands the
+    // click to the point. Only a point's small mark: a chip over a long
+    // curve would otherwise never open its keypad.
+    pickPointUnderChipRef.current = (event) => {
+      const rig = curvePickerRigRef.current;
+      if (!rig) return false;
+      setRayFromEvent(event);
+      const id = rig.pick(
+        context.raycaster.ray,
+        curvePickThreshold(event),
+        true
+      );
+      if (!id) return false;
+      onPickCurveRef.current?.(id, addsToSelection(event));
+      requestRender();
+      return true;
+    };
 
     function setRayFromEvent(event: PointerEvent | MouseEvent) {
       picker.setRayFromEvent(event);
@@ -16489,6 +16516,7 @@ export function ModelViewer({
         onDirectManipulationChangeRef.current(false, 'teardown');
       }
       retireCommandDragRef.current = null;
+      pickPointUnderChipRef.current = null;
       areaObserver.disconnect();
       stopWatchingTheme();
       document.fonts?.removeEventListener?.('loadingdone', onCubeFontsLoaded);
@@ -19863,7 +19891,9 @@ export function ModelViewer({
           onToggleCommandInstanceRef.current?.(label)
         );
       } else {
-        prepareCommandChip(chip, openKeypad);
+        prepareCommandChip(chip, openKeypad, (event) =>
+          Boolean(pickPointUnderChipRef.current?.(event))
+        );
       }
       rigs.set(handle.valueId, {
         key: handle.key,

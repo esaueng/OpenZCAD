@@ -4320,9 +4320,12 @@ const hole: InPlaceToolSpec = {
           }`
         : ' · drag the diameter';
     if (options?.place === 'points') {
-      return slots.path.length === 0
+      // How many it will drill, so a batch can be checked before Done
+      // (#2123): a click a chip took instead is missing from the count.
+      const picked = holePointsPicked(slots)?.pointIds.length ?? 0;
+      return picked === 0
         ? 'Click the sketch points to drill at'
-        : `Click more points${drag}`;
+        : `Click more points · ${picked} picked${drag}`;
     }
     if (options?.place === 'typed') {
       return `Tap U and V to place it${drag}`;
