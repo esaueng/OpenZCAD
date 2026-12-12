@@ -599,6 +599,74 @@ describe('AssemblyPanel (one left sidebar)', () => {
     expect(getAssemblyRuntime().playback).toBeNull();
   });
 
+  // #2311: a value past the limit clamps to it. Typed again while the joint
+  // already stands at that limit, the clamp changes nothing, so no new value
+  // re-renders over the draft: the field must still put the limit back.
+  it.each([
+    {
+      label: 'Distance',
+      dof: 1,
+      limit: { min: -8.75, max: 22.125 },
+      typed: ['50', '60'],
+      clamped: 22.125
+    },
+    {
+      label: 'Angle',
+      dof: 0,
+      limit: { min: -90, max: 40 },
+      typed: ['80', '95'],
+      clamped: 40
+    },
+    {
+      label: 'Distance',
+      dof: 1,
+      limit: { min: -8.75, max: 22.125 },
+      typed: ['-50', '-60'],
+      clamped: -8.75
+    }
+  ])(
+    'shows the $label limit, not the typed value, when $typed clamps to it twice (#2311)',
+    ({ label, dof, limit, typed, clamped }) => {
+      const fixture = scissorsManager({ joint: true, cylindrical: true });
+      fixture.manager.execute(
+        commandFactories.updateAssemblyJoint(
+          {
+            jointId: 'joint_pin',
+            limits: dof === 0 ? [limit, null] : [null, limit]
+          },
+          'Set joint limits'
+        )
+      );
+      fixture.manager.execute(
+        commandFactories.setAssemblyPose({ values: { joint_pin: [12, 4.25] } })
+      );
+      select(() => assemblyRuntime.selectJoint('joint_pin'));
+      const { commands, rerender } = renderPanel(fixture);
+      const field = () =>
+        screen.getByRole<HTMLInputElement>('textbox', {
+          name: label
+        });
+      const jointValue = () =>
+        fixture.manager.document.assembly?.joints[0]?.values[dof];
+
+      for (const value of typed) {
+        act(() => field().focus());
+        fireEvent.change(field(), { target: { value } });
+        fireEvent.keyDown(field(), { key: 'Enter' });
+        rerender();
+        expect(jointValue()).toBe(clamped);
+        expect(field().value).toBe(String(clamped));
+      }
+      // Leaving the field neither brings the typed value back nor commits it.
+      const committed = commands.length;
+      fireEvent.blur(field());
+      rerender();
+      expect(field().value).toBe(String(clamped));
+      expect(jointValue()).toBe(clamped);
+      expect(commands).toHaveLength(committed);
+    }
+  );
+
   it('saves a position from its own section, applies, renames and deletes it (I58)', () => {
     const fixture = scissorsManager({ joint: true });
     const { commands, rerender } = renderPanel(fixture);
