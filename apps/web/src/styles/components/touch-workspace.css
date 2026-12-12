@@ -153,6 +153,11 @@
 .app-shell[data-floating-header] > .workspace {
   grid-column: 1;
   grid-row: 1 / 3;
+  /* The notice host still starts below the header. The canvas now starts
+     at the screen edge, so its status stack needs the header offset too. */
+  --compact-notice-top: calc(
+    var(--compact-header-h) + env(safe-area-inset-top) + var(--sp-2)
+  );
 }
 
 .app-shell[data-tablet] .compact-header {
@@ -262,7 +267,7 @@
 .app-shell[data-floating-header]
   .workspace.column-layout
   :is(.workspace-toast, .activity-lane) {
-  top: calc(var(--compact-header-h) + env(safe-area-inset-top) + var(--sp-2));
+  top: var(--compact-notice-top);
 }
 
 .app-shell[data-tablet] .compact-tabs:not(.is-empty) {
