@@ -124,6 +124,18 @@ const BARE_ROUND_COLLAPSE = new RegExp(
 );
 
 /**
+ * A gear's thin-tip or thin-rim advice (`raiseGearWarnings`): "The tooth
+ * tips are thin (0.0846124 wide)." or "The rim under the teeth is thin
+ * (0.51)." Every gear type (spur, helical, internal, rack, bevel, worm and
+ * wheel) raises the same two sentences. Matched whole, since it is the
+ * adapter's own text.
+ */
+const BARE_GEAR_THICKNESS = new RegExp(
+  String.raw`^(The (?:tooth tips are|rim under the teeth is) thin \()(${SIZE})((?: wide)?\)\.)$`,
+  'u'
+);
+
+/**
  * A face move's fillet travel limit ("The fillet of radius 2 beside this
  * face would run off the round wall it meets past 17.5. Try a smaller
  * offset. …"), where it has no unit yet. The whole of the product's own
@@ -134,6 +146,25 @@ const BARE_BLEND_LEAVES_WALL = new RegExp(
   String.raw`^(The fillet of radius )(${SIZE})( beside this face would run off the (?:round )?wall it meets past )(${SIZE})(\. Try a smaller offset\. For more travel, edit or remove the fillet in History\.)$`,
   'u'
 );
+
+/**
+ * A gear's thin-tip or thin-rim advice with its amount as `unit` shows it,
+ * and any other text as it is. Unlike the other sizes, this one takes the
+ * unit even where the feature lead could not be removed as a known name
+ * (saved warnings reopened without their record): the sentence is matched
+ * from its first character to its last and holds no quote, so no text a
+ * feature name left in front of it can match.
+ */
+export function gearAdviceWithUnit(
+  text: string,
+  unit: RefusalSizeUnit
+): string {
+  return text.replace(
+    BARE_GEAR_THICKNESS,
+    (_, lead: string, size: string, tail: string) =>
+      `${lead}${reportedLengthText(size, unit)}${tail}`
+  );
+}
 
 /**
  * How a refusal's sizes are shown. The adapter quotes them in the
@@ -200,6 +231,34 @@ export function refusalSizeText(
 }
 
 /**
+ * An amount the adapter reports (a gear's thin tip or rim) as `unit` shows
+ * it, with its unit. Converted, it reads as `formatNumber` writes any other
+ * length (1.024 in), except that an amount its three places would misstate
+ * by more than 0.05% gets the digits that state it: a 0.0846 mm tip reads
+ * 0.00333 in, not 0.003 in, and a 0.51 mm rim 0.02008 in, not 0.02 in.
+ * Shown in its own unit, the adapter's digits stay.
+ */
+export function reportedLengthText(
+  size: string,
+  unit: RefusalSizeUnit
+): string {
+  if (typeof unit === 'string') return `${size} ${unit}`;
+  const shown = documentDisplayUnits(unit);
+  if (shown === unit.units) return `${size} ${displayLengthName(shown)}`;
+  const value = convertLength(Number(size), unit.units, shown);
+  const name = displayLengthName(shown);
+  const close = (written: string) =>
+    Math.abs(Number(written) - value) <= Math.abs(value) * 5e-4;
+  const plain = formatNumber(value);
+  if (close(plain)) return `${plain} ${name}`;
+  for (let extra = 1; extra <= 14; extra += 1) {
+    const written = preciseNumberText(value, extra);
+    if (close(written)) return `${written} ${name}`;
+  }
+  return `${size} ${displayLengthName(unit.units)}`;
+}
+
+/**
  * A limit in display units, rounded toward the permitted side (below an
  * upper bound or above a lower Total bound). Rounded to the nearest
  * display digit a converted limit can read above it: a 12.69 mm bore is
@@ -261,7 +320,8 @@ export function quotedBlendSizes(adapterText: string): string[] {
  * when it already has a unit. Only text that opens with that sentence is
  * changed, so pass the adapter's own text (`withoutFeatureLead`). A refused
  * Shell's wall limit, and the wall it was built at instead, take the unit
- * the same way. Given the document, each size is written in its display
+ * the same way, as does the thickness a gear's thin-tip or thin-rim advice
+ * reports. Given the document, each size is written in its display
  * unit (`RefusalSizeUnit`).
  */
 export function blendSizesWithUnit(
@@ -289,6 +349,9 @@ export function blendSizesWithUnit(
         // The radius is the limit, so both read as the same safe figure.
         `${lead}${refusalLimitText(radius, unit)}${middle}${refusalLimitText(limit, unit)}${tail}`
     );
+  }
+  if (BARE_GEAR_THICKNESS.test(adapterText)) {
+    return gearAdviceWithUnit(adapterText, unit);
   }
   if (BARE_BLEND_LEAVES_WALL.test(adapterText)) {
     return adapterText.replace(

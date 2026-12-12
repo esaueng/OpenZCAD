@@ -400,3 +400,72 @@ describe('a limit to stay under, in the display unit', () => {
     }
   );
 });
+
+// #2178: a gear's thin-tip and thin-rim advice quoted a bare stored-unit
+// number, which an inch view of a millimetre Worm read as inches. Every gear
+// type raises these two sentences (`raiseGearWarnings`).
+describe("a gear's thin-tip and thin-rim advice", () => {
+  const tip = 'The tooth tips are thin (0.0846124 wide).';
+  const rim = 'The rim under the teeth is thin (0.51).';
+
+  it('names millimetres in a millimetre view, keeping the digits', () => {
+    expect(blendSizesWithUnit(tip, { units: 'mm' })).toBe(
+      'The tooth tips are thin (0.0846124 mm wide).'
+    );
+    expect(blendSizesWithUnit(rim, { units: 'mm', displayUnits: 'mm' })).toBe(
+      'The rim under the teeth is thin (0.51 mm).'
+    );
+  });
+
+  it('converts a millimetre gear shown in inches', () => {
+    expect(blendSizesWithUnit(tip, { units: 'mm', displayUnits: 'inch' })).toBe(
+      'The tooth tips are thin (0.00333 in wide).'
+    );
+    expect(blendSizesWithUnit(rim, { units: 'mm', displayUnits: 'inch' })).toBe(
+      'The rim under the teeth is thin (0.02008 in).'
+    );
+  });
+
+  it('converts an inch gear shown in millimetres', () => {
+    expect(
+      blendSizesWithUnit('The rim under the teeth is thin (0.02).', {
+        units: 'inch',
+        displayUnits: 'mm'
+      })
+    ).toBe('The rim under the teeth is thin (0.508 mm).');
+  });
+
+  it('writes a bare unit name after the quoted amount', () => {
+    expect(blendSizesWithUnit(tip, 'mm')).toBe(
+      'The tooth tips are thin (0.0846124 mm wide).'
+    );
+  });
+
+  it('reads an amount in exponent notation whole', () => {
+    expect(
+      blendSizesWithUnit('The tooth tips are thin (1.5e-7 wide).', {
+        units: 'mm'
+      })
+    ).toBe('The tooth tips are thin (1.5e-7 mm wide).');
+  });
+
+  it('never gives an amount a second unit', () => {
+    const once = blendSizesWithUnit(tip, {
+      units: 'mm',
+      displayUnits: 'inch'
+    });
+    expect(
+      blendSizesWithUnit(once, { units: 'mm', displayUnits: 'inch' })
+    ).toBe(once);
+  });
+
+  it('converts through the lead once it is removed as the feature name', () => {
+    expect(
+      blendRefusalText(
+        `Feature "Worm": ${rim}`,
+        { units: 'mm', displayUnits: 'inch' },
+        'Worm'
+      )
+    ).toBe('The rim under the teeth is thin (0.02008 in).');
+  });
+});

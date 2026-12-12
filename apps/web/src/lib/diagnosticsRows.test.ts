@@ -226,6 +226,77 @@ describe('a size in a diagnostics row', () => {
   });
 });
 
+// #2178: Diagnostics listed a gear's thin-tip and thin-rim advice with a
+// bare stored-unit number, which an inch view read as inches.
+describe("a gear's thin-tip and thin-rim advice in a diagnostics row", () => {
+  const tip = 'Feature "Worm": The tooth tips are thin (0.0846124 wide).';
+  const rim = 'Feature "Worm": The rim under the teeth is thin (0.51).';
+  const attributed: FeatureWarning[] = [tip, rim].map((message) => ({
+    featureId,
+    featureName: 'Worm',
+    message,
+    kind: 'advisory'
+  }));
+
+  it('writes each amount in the display unit', () => {
+    expect(
+      presentedDiagnostics([tip, rim], attributed, {
+        units: 'mm',
+        displayUnits: 'inch'
+      }).map((row) => row.message)
+    ).toEqual([
+      'The tooth tips are thin (0.00333 in wide).',
+      'The rim under the teeth is thin (0.02008 in).'
+    ]);
+    expect(
+      presentedDiagnostics([tip, rim], attributed, { units: 'mm' }).map(
+        (row) => row.message
+      )
+    ).toEqual([
+      'The tooth tips are thin (0.0846124 mm wide).',
+      'The rim under the teeth is thin (0.51 mm).'
+    ]);
+  });
+
+  // Review of #3198: reopening a project whose geometry is still ready
+  // reuses its saved warnings with no typed record.
+  it('writes each amount in the display unit for saved warnings without a record', () => {
+    expect(
+      presentedDiagnostics([tip, rim], undefined, {
+        units: 'mm',
+        displayUnits: 'inch'
+      }).map((row) => row.message)
+    ).toEqual([
+      'The tooth tips are thin (0.00333 in wide).',
+      'The rim under the teeth is thin (0.02008 in).'
+    ]);
+  });
+
+  it('gives no unit to a sentence a feature name carries in front of its own', () => {
+    const spoof =
+      'Feature "A": The rim under the teeth is thin (3).": Chamfer could not be created.';
+    expect(
+      presentedDiagnostics([spoof], undefined, {
+        units: 'mm',
+        displayUnits: 'inch'
+      })[0]?.message
+    ).not.toMatch(/ in\b|mm\b/u);
+  });
+
+  // Re-check of #3198: a name holding a newline put its own gear sentence
+  // ahead of the line `plainRefusal` keeps as the message.
+  it('gives no unit to a sentence a feature name carries over a newline', () => {
+    const spoof =
+      'Feature "A": The rim under the teeth is thin (3).\nExtra": The tooth tips are thin (0.0846124 wide).';
+    expect(
+      presentedDiagnostics([spoof], undefined, {
+        units: 'mm',
+        displayUnits: 'inch'
+      })[0]?.message
+    ).toBe('The rim under the teeth is thin (3).');
+  });
+});
+
 // PR #2502 review round 2: a feature name holding quotes defeated the lead
 // pattern, so Diagnostics kept the whole warning as the body and wrote a
 // bore limit as a bare 12.69 in an inch view, where the command bar wrote
