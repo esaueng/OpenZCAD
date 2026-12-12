@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   addPrimitiveFeature,
   addSketchFeature,
+  createBodyFeatureIds,
   createProjectDocument,
   extrudeSketch,
   findSketch,
@@ -15,6 +16,7 @@ import {
   type ExactKernelAdapter
 } from '@openzcad/kernel-adapter/exact';
 import {
+  toFeatureId,
   toUserId,
   type BodyId,
   type DrawingAnnotation,
@@ -86,7 +88,7 @@ interface Spindle {
   patternId: FeatureId;
 }
 
-function spindle(radius: number): Spindle {
+function spindle(radius: number, cutId?: string): Spindle {
   const disc = addPrimitiveFeature(
     createProjectDocument('Spindle', toUserId('user_spindle_bores')),
     {
@@ -112,7 +114,15 @@ function spindle(radius: number): Spindle {
     sketchId: sketched.sketchId,
     distance: -THICKNESS,
     operation: 'cut',
-    targetBodyId: disc.bodyOrder[0]!
+    targetBodyId: disc.bodyOrder[0]!,
+    ...(cutId
+      ? {
+          ids: {
+            ...createBodyFeatureIds(),
+            featureId: toFeatureId(cutId)
+          }
+        }
+      : {})
   });
   const pattern = patternBody(cut.document, {
     name: 'Bore pattern',
@@ -249,6 +259,23 @@ describe(
       );
       expect(discRims).toHaveLength(2);
       for (const rim of discRims) expect(rim.reference).toBeUndefined();
+    });
+
+    it('keeps the original bore rim named when its feature id holds dots', async () => {
+      // Review: an id is any string, so the copies' names cannot be split
+      // back into the source and its face.
+      const model = spindle(5.2, 'feat_cut.v2');
+      const edges = (await bodiesOf(model.document))[model.bodyId]!.topology!
+        .edges;
+      const rim = edges.find(
+        (edge) =>
+          edge.curve?.circle &&
+          near(edge.curve.circle.center.x, BORE.x) &&
+          near(edge.curve.circle.center.y, BORE.y) &&
+          near(edge.curve.circle.center.z, THICKNESS)
+      )!;
+      expect(rim.reference?.lineageName).toContain('feat_cut.v2');
+      expect(edges.filter((edge) => edge.reference)).toHaveLength(12);
     });
 
     it('follows the same copied bore through a resize when freshly placed', async () => {

@@ -907,13 +907,15 @@ export function buildFeaturePattern(
   // Faces the copies left alone keep their names; each copy's bore is named
   // by its own axis, the way a hole names its one.
   const lineage = carryAnalyticFaces(kernel, original, solid, target.lineage);
+  // #2164: the faces each copy was named after, as their identities.
+  const originals = new Set<string>();
   for (const { label, source, pointId, spec } of holes) {
     // Named by copy and by the hole it copies, so a pattern repeating two
     // holes gives each copy's bore a name of its own; a hole's bores on
     // sketch points (M01) by their point too.
-    const name = `pattern.face.instance.${label}.source.${source}.hole.face${
-      pointId === null ? '' : `.at.${pointId}`
-    }`;
+    const role = `hole.face${pointId === null ? '' : `.at.${pointId}`}`;
+    const name = `pattern.face.instance.${label}.source.${source}.${role}`;
+    originals.add(JSON.stringify([source, `${role}.bore`]));
     assignCarrierFace(
       kernel,
       solid,
@@ -946,7 +948,8 @@ export function buildFeaturePattern(
       lineage,
       feature.featureId,
       source,
-      copies
+      copies,
+      originals
     );
   }
   if (declined) lineage.diagnostics.push(declined);
@@ -963,16 +966,10 @@ export function buildFeaturePattern(
     feature.featureId,
     lineage
   );
-  const copied = new Set<string>();
-  for (const face of lineage.faceReferences.values()) {
-    if (face.producingFeatureId !== feature.featureId) continue;
-    copied.add(JSON.stringify([face.producingFeatureId, face.lineageName]));
-    const original =
-      /^pattern\.face\.instance\.[^.]+\.source\.([^.]+)\.(.+)$/.exec(
-        face.lineageName
-      );
-    if (original) copied.add(JSON.stringify([original[1], original[2]]));
-  }
+  const copied = new Set(originals);
+  for (const face of lineage.faceReferences.values())
+    if (face.producingFeatureId === feature.featureId)
+      copied.add(JSON.stringify([face.producingFeatureId, face.lineageName]));
   for (const [handle, reference] of named.edgeReferences) {
     const pair = reference.lineageName.startsWith('boundary.edge.')
       ? (JSON.parse(reference.lineageName.slice(14)) as string[])
@@ -1104,7 +1101,9 @@ function nameCopiedFaces(
   lineage: RemusLineageState,
   producer: FeatureId,
   source: FeatureId,
-  copies: readonly FeaturePatternCopy[]
+  copies: readonly FeaturePatternCopy[],
+  /** #2164: gains each source face a copy is named after, as its identity. */
+  originals: Set<string>
 ): void {
   if (!before) return;
   const sourceFaces = topologyCandidatesForSolid(kernel, original).flatMap(
@@ -1134,7 +1133,7 @@ function nameCopiedFaces(
   const resultFaces = topologyCandidatesForSolid(kernel, solid).filter(
     (candidate) => candidate.kind === 'face'
   );
-  const assignments: { handle: number; name: string }[] = [];
+  const assignments: { handle: number; name: string; from: string }[] = [];
   for (const copy of copies) {
     for (const { name, witness, area } of sourceFaces) {
       const carrier = placedCarrier(witness.analytic, copy.matrix);
@@ -1158,7 +1157,8 @@ function nameCopiedFaces(
       if (lineage.faceReferences.has(handle)) continue;
       assignments.push({
         handle,
-        name: `pattern.face.instance.${copy.label}.source.${source}.${name}`
+        name: `pattern.face.instance.${copy.label}.source.${source}.${name}`,
+        from: name
       });
     }
   }
@@ -1169,6 +1169,7 @@ function nameCopiedFaces(
   }
   const unique = assignments.filter(({ handle }) => claims.get(handle) === 1);
   if (unique.length === 0) return;
+  for (const { from } of unique) originals.add(JSON.stringify([source, from]));
   const proven = createRemusSemanticLineage(
     producer,
     'boolean',
