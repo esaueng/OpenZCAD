@@ -15,6 +15,7 @@ import {
   type FaceGeometry,
   type GeometryBodyRepresentation,
   type BodyId,
+  type FeatureId,
   type ModelPmiAnnotation,
   type ModelPmiId,
   type ProjectDocument,
@@ -190,6 +191,11 @@ export function PmiRows(props: {
    * does not write.
    */
   hiddenBodyIds?: ReadonlySet<string>;
+  /**
+   * #2262: the steps the rebuild could not build (the session's typed
+   * warnings), whose stand-ins an export withholds.
+   */
+  failedFeatureIds?: ReadonlySet<FeatureId>;
   bodyNames: ReadonlyMap<string, string>;
   editable: boolean;
   onCommand(command: AnyCommand): boolean;
@@ -212,14 +218,16 @@ export function PmiRows(props: {
   // #2262: the products an AP242 export writes the model as, so a frame
   // whose datum Objects folders put on another part says so.
   const hidden = props.hiddenBodyIds;
+  const failed = props.failedFeatureIds;
   const products = useMemo(
     () =>
       modelPmiProducts(
         props.document,
         props.representations,
-        (bodyId) => !hidden?.has(bodyId)
+        (bodyId) => !hidden?.has(bodyId),
+        failed
       ),
-    [props.document, props.representations, hidden]
+    [props.document, props.representations, hidden, failed]
   );
   const resolutions = useMemo(
     () => resolveModelPmi(pmi, props.representations, products),

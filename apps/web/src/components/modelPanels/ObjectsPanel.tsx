@@ -95,6 +95,7 @@ export type ObjectsPanelProps = ObjectsSource &
     | 'selectedSketchProfileId'
     | 'selectedBodyIds'
     | 'hiddenBodyIds'
+    | 'failedFeatureIds'
     | 'hiddenSketchIds'
     | 'hiddenDatumIds'
     | 'onHiddenDatumIdsChange'
@@ -348,6 +349,7 @@ export function ObjectsPanel({
   selectedSketchProfileId,
   selectedBodyIds,
   hiddenBodyIds,
+  failedFeatureIds,
   hiddenSketchIds,
   hiddenDatumIds,
   onHiddenDatumIdsChange,
@@ -1298,6 +1300,7 @@ export function ObjectsPanel({
               editable={foldersEditable}
               representations={representations}
               hiddenBodyIds={hiddenBodyIds}
+              failedFeatureIds={failedFeatureIds}
               bodyNames={
                 new Map(
                   Object.values(document?.nodes ?? {}).flatMap((node) =>

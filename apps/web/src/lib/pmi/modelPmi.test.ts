@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type {
+  FeatureId,
   GeometryBodyRepresentation,
   ModelPmiAnnotation,
   ModelPmiId,
@@ -49,7 +50,7 @@ function document(
     bodyOrder: [PLATE, GAUGE, SPARE],
     parameterOrder: [],
     featureOrder: [],
-    derived: { bodyRepresentations: {}, featureWarnings: [] },
+    derived: { bodyRepresentations: {}, warnings: [] },
     nodes: {
       plate: { kind: 'body', bodyId: PLATE, name: 'Datum plate' },
       gauge: { kind: 'body', bodyId: GAUGE, name: 'Gauge block' },
@@ -196,19 +197,29 @@ describe('modelPmiProducts (#2262)', () => {
           data: { featureKind: 'shell', targetBodyId: SPARE }
         }
       },
+      // As the workspace holds it: the typed warnings are the session's,
+      // stripped from the document; only the text remains.
       derived: {
         bodyRepresentations: representations(),
-        featureWarnings: [
-          {
-            kind: 'build-failed',
-            featureId: 'feat_shell',
-            featureName: 'Shell',
-            message: 'Shell failed.'
-          }
-        ]
+        warnings: ['Shell failed.']
       }
     } as unknown as ProjectDocument;
+    const shown = () => true;
+    // Objects passes the session's failed steps: the stand-in is withheld.
+    expect(
+      modelPmiProducts(
+        failed,
+        representations(),
+        shown,
+        new Set(['feat_shell'] as FeatureId[])
+      )
+    ).toBeNull();
+    // Without the record (the viewport), a build that warned claims nothing.
     expect(modelPmiProducts(failed, representations())).toBeNull();
+    // With a record of no failures, the spare's placement is a split.
+    expect(
+      modelPmiProducts(failed, representations(), shown, new Set())
+    ).toMatchObject({ cause: 'assembly' });
   });
 
   it('follows a part to its body as the export does, before asking what is written', () => {

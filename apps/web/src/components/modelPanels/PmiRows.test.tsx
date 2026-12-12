@@ -60,7 +60,7 @@ function documentWith(annotations: ModelPmiAnnotation[]): ProjectDocument {
   return {
     units: 'mm',
     pmi: { annotations },
-    derived: { bodyRepresentations: representations }
+    derived: { bodyRepresentations: representations, warnings: [] }
   } as unknown as ProjectDocument;
 }
 
@@ -319,7 +319,7 @@ describe('PmiRows', () => {
           placements: folders ? { [PLATE]: 'f_plate', [BODY]: 'f_gauge' } : {}
         },
         pmi: { annotations },
-        derived: { bodyRepresentations: twoBodies }
+        derived: { bodyRepresentations: twoBodies, warnings: [] }
       }) as unknown as ProjectDocument;
     act(() => setSelectedPmiId(id('par')));
     const props = {

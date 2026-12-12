@@ -10,6 +10,8 @@ import {
   type DrawingFaceRef,
   type FaceGeometry,
   type FaceTopology,
+  type FeatureId,
+  type FeatureWarning,
   type ModelPmiAnnotation,
   type ModelPmiId,
   type ModelPmiSet,
@@ -135,14 +137,28 @@ export interface ModelPmiProducts {
  * as a written body, so a split this cannot confirm is never shown (the
  * export still names any frame it leaves out). Nor is a body STEP does not
  * write as a solid (a mesh reference) or one a failed history step stands
- * in for, which the export withholds.
+ * in for, which the export withholds. Which steps failed is the session's
+ * typed warning record, which the document does not keep: `failedFeatureIds`
+ * gives it. Without it, a build that warned of anything may hold such a
+ * stand-in, and no split is claimed.
  */
 export function modelPmiProducts(
   document: ProjectDocument | undefined,
   bodies: Bodies,
-  isShown: (bodyId: BodyId) => boolean = () => true
+  isShown: (bodyId: BodyId) => boolean = () => true,
+  failedFeatureIds?: ReadonlySet<FeatureId>
 ): ModelPmiProducts | null {
   if (!document || (!document.objectFolders && !document.assembly)) return null;
+  const failures: readonly FeatureWarning[] | null = failedFeatureIds
+    ? [...failedFeatureIds].map((featureId) => ({
+        featureId,
+        featureName: '',
+        message: '',
+        kind: 'build-failed' as const
+      }))
+    : (document.derived.featureWarnings ??
+      (document.derived.warnings.length > 0 ? null : []));
+  if (!failures) return null;
   const parameterHidden = getParameterHiddenBodyIds(document);
   const live = (bodyId: BodyId) => {
     const body = bodies[bodyId];
@@ -161,7 +177,7 @@ export function modelPmiProducts(
     const bodyId = partBodies.get(component.id);
     if (bodyId && !onActiveRow(component)) fromOtherRow.add(bodyId);
   }
-  const withheld = failedHistoryExportBodies(document);
+  const withheld = failedHistoryExportBodies(document, failures);
   const written = new Set<string>(
     document.bodyOrder.filter(
       (bodyId) =>
