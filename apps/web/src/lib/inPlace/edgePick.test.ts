@@ -205,4 +205,20 @@ describe('edge picks carry the live curve (#3171)', () => {
     expect(dropped.moved).toBe(true);
     expect(dropped.edges[0]).not.toHaveProperty('curve');
   });
+
+  it('names no pick held hash-only when its body starts naming the edge', () => {
+    // Review: a hash-only pick seeded before the body published lineage
+    // takes the curve the body now names, and not its name, while the
+    // edge stays where it was.
+    const { reference: _none, ...held } = pickOn(edgeOn())!;
+    const now = edgeOn(named('LINE', false));
+    const { edges, moved } = refreshedEdgePicks(
+      [held],
+      { [BODY]: { topology: { edges: [now], faces: [] } } } as never,
+      () => pickOn(now)
+    );
+    expect(moved).toBe(true);
+    expect(edges[0]).not.toHaveProperty('reference');
+    expect(edges[0]?.curve).toEqual({ curveType: 'LINE', closed: false });
+  });
 });

@@ -118,8 +118,7 @@ export function refreshedEdgePicks(
       pick.outward,
       pick.end,
       pick.start,
-      pick.faces,
-      pick.curve
+      pick.faces
     ]);
   const edges = picks.flatMap((pick) => {
     const body = representations[pick.bodyId];
@@ -134,11 +133,11 @@ export function refreshedEdgePicks(
       found.entry.topologyId,
       found.entry.hash
     );
-    // An input that publishes no drawn edge keeps the blend face anchor
-    // its seed placed the handle on.
     // The curve is the live edge's alone (#3171): one the body no longer
     // names is not kept from the held pick.
     const { curve: _held, ...held } = pick;
+    // An input that publishes no drawn edge keeps the blend face anchor
+    // its seed placed the handle on.
     const next: EdgePick = fresh
       ? {
           ...held,
@@ -152,7 +151,14 @@ export function refreshedEdgePicks(
           hash: found.entry.hash,
           topologyId: found.entry.topologyId
         };
-    if (placed(next) === placed(pick)) return [pick];
+    if (placed(next) === placed(pick)) {
+      if (JSON.stringify(next.curve) === JSON.stringify(pick.curve))
+        return [pick];
+      // Only the curve changed: the held pick takes that alone, so a pick
+      // held hash-only is not named by the refresh (#3171 review).
+      moved = true;
+      return [{ ...held, ...(next.curve ? { curve: next.curve } : {}) }];
+    }
     moved = true;
     return [next];
   });
