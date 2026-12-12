@@ -317,8 +317,13 @@ export interface FacePick {
  * face rather than its twin.
  */
 export function clickOnPickedFace(pick: FacePick, click: FacePick): FacePick {
+  return { ...withoutSavedReference(pick), ...click };
+}
+
+/** A pick bound as a click is: by its hash, without a saved reference. */
+export function withoutSavedReference(pick: FacePick): FacePick {
   const { savedReference: _saved, ...kept } = pick;
-  return { ...kept, ...click };
+  return kept;
 }
 
 /**

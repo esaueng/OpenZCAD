@@ -3457,6 +3457,75 @@ describe('useInPlaceCommand: editing a stored feature', () => {
     expect(hook.result.current.slots.faces.some((f) => f.point)).toBe(false);
   });
 
+  it('lets saved draft faces follow the feature after a hinge click, the hinge still a click', () => {
+    // The faces an edit seeded carry their saved pair; a hinge clicked on
+    // one is a click, bound by its hash, and is no repick of the list.
+    const reference = (hash: number) =>
+      ({
+        kind: 'face',
+        producingFeatureId: 'feat_box',
+        lineageName: `primitive.box.face.${hash}`,
+        currentHash: hash
+      }) as never;
+    const face = (
+      hash: number,
+      point?: { x: number; y: number; z: number }
+    ) => ({
+      bodyId: 'body_a' as BodyId,
+      hash,
+      topologyId: `f${hash}`,
+      surfaceType: 'plane',
+      normal: { x: 1, y: 0, z: 0 },
+      centroid: { x: 0, y: 0, z: hash },
+      reference: reference(hash),
+      ...(point ? { point } : {})
+    });
+    const saved = (hash: number) => ({
+      ...face(hash),
+      savedReference: { reference: reference(hash), topologyId: `f${hash}` }
+    });
+    let stored = [saved(1), saved(2)];
+    const options: UseInPlaceCommandOptions = {
+      ...setupOptions([], vi.fn()),
+      baseVersion: 1,
+      reseed: (edit) => ({
+        tool: 'draft',
+        seed: { ...edit, slots: { ...edit.slots, faces: stored } }
+      })
+    };
+    const hook = renderHook(
+      (props: UseInPlaceCommandOptions) => useInPlaceCommand(props),
+      { initialProps: options }
+    );
+    act(() =>
+      hook.result.current.edit('draft', {
+        ...SEED,
+        options: { neutral: 'point' },
+        slots: { ...SEED.slots, bodies: [], faces: [saved(1), saved(2)] }
+      })
+    );
+    act(() => {
+      hook.result.current.pickFace(face(1, { x: 5, y: 6, z: 7 }));
+    });
+    expect(hook.result.current.slots.faces[0]).not.toHaveProperty(
+      'savedReference'
+    );
+    expect(hook.result.current.slots.faces[1]).toHaveProperty('savedReference');
+    // A collaborator takes the other face out: the list follows it, and the
+    // hinge keeps its point and stays a click.
+    stored = [saved(1)];
+    hook.rerender({ ...options, baseVersion: 2 });
+    expect(hook.result.current.slots.faces.map((f) => f.hash)).toEqual([1]);
+    expect(hook.result.current.slots.faces[0]?.point).toEqual({
+      x: 5,
+      y: 6,
+      z: 7
+    });
+    expect(hook.result.current.slots.faces[0]).not.toHaveProperty(
+      'savedReference'
+    );
+  });
+
   it('builds a helix saved axis that only reads once the model changes', () => {
     let rise: number | null = null;
     const options: UseInPlaceCommandOptions = {

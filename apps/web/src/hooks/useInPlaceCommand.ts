@@ -50,7 +50,8 @@ import {
   inPlaceBodyMode,
   inPlaceFaceMode,
   inPlaceRefKinds,
-  clickOnPickedFace
+  clickOnPickedFace,
+  withoutSavedReference
 } from '../lib/inPlace/tools';
 import { placeImage as placedImage } from '../lib/inPlace/image';
 import type { RevolveAxisCandidate } from '../lib/inPlace/revolve';
@@ -272,6 +273,9 @@ function slotIdentity(slot: unknown): string {
     slot ?? null,
     function (this: unknown, key: string, value: unknown) {
       if (PLACEMENT_KEYS.has(key)) return undefined;
+      // Whether an edit seeded a pick or a click placed a hinge on it, the
+      // pick still references the same face.
+      if (key === 'savedReference') return undefined;
       // A face or edge named by its lineage is that lineage: the hash it
       // resolves to now changes with every upstream rebuild.
       const holder = this as { reference?: unknown } | null;
@@ -1859,8 +1863,16 @@ export function useInPlaceCommand(
           let next = live.slots[key];
           if (key === 'faces' && placed?.point) {
             const point = placed.point;
+            // A clicked hinge stays a click, bound by its hash.
             next = live.slots.faces.map((face) =>
-              sameFace(face, placed) ? { ...face, point } : face
+              sameFace(face, placed)
+                ? {
+                    ...(placed.savedReference
+                      ? face
+                      : withoutSavedReference(face)),
+                    point
+                  }
+                : face
             ) as typeof next;
           }
           slots = { ...slots, [key]: next };
