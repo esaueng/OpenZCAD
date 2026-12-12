@@ -6745,7 +6745,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
             withDisplayOnlyBlends(
               activeKernel,
               displayOnlyAt(nextBuildIndex),
-              () => withSyncReadMemo(readMemo, work)
+              () => withSyncReadMemo(readMemo, work, axialExtent.tracking)
             ),
           checkpoint: () =>
             yieldControl

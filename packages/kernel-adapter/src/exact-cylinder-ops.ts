@@ -5,6 +5,7 @@
  * case" and the caller falls through to the general path.
  */
 import type { RemusKernel } from './remus-runtime';
+import type { FaceGeometry } from '@openzcad/shared';
 import type { Vec2, Vec3 } from '@openzcad/geometry';
 import { measureFaceGeometry, type ThroughHoleGeometry } from './exact-measure';
 import { surfaceTypeOf } from './exact-sync-memo';
@@ -56,14 +57,13 @@ export function revolveRadialProfile(
 export function tryExactAnalyticCylinderCapOffset(
   kernel: RemusKernel,
   solid: number,
-  face: number,
+  cap: FaceGeometry,
   offset: number
 ): number | null {
   const cylinder = readAnalyticCylinder(kernel, solid);
-  const cap = measureFaceGeometry(kernel, face);
   if (
     !cylinder ||
-    cap?.surfaceType !== 'plane' ||
+    cap.surfaceType !== 'plane' ||
     !cap.normal ||
     !Number.isFinite(offset)
   ) {

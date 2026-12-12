@@ -3550,7 +3550,7 @@ export function applyDirectEdit(
     const analytic = tryExactAnalyticCylinderCapOffset(
       kernel,
       solid,
-      face,
+      geometry,
       offset
     );
     // A drag preview moves the same face of the same restored source every
