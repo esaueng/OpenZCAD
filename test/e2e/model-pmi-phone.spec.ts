@@ -149,7 +149,10 @@ for (const colorScheme of ['light', 'dark'] as const) {
       .getByRole('button', { name: /^Position \| 0\.1 \| A/ })
       .click();
     const editor = objects.locator('.pmi-editor');
-    const primary = editor.getByRole('combobox', { name: 'Primary datum' });
+    const primary = editor.getByRole('combobox', {
+      name: 'Primary datum',
+      exact: true
+    });
     const material = editor.getByRole('combobox', {
       name: 'Material condition'
     });

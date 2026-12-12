@@ -360,6 +360,145 @@ describe('PmiRows', () => {
     expect(option('D')).toHaveTextContent(/^D$/);
   });
 
+  it('edits each datum boundary by its slot, starting from the stored modifier (#2259)', () => {
+    const declare = (letter: string, hash: number): ModelPmiAnnotation => ({
+      pmiId: id(letter.toLowerCase()),
+      kind: 'datum-feature',
+      face: { bodyId: BODY, hash } as ModelPmiAnnotation['face'],
+      anchor: { x: 0, y: 0, z: 0 },
+      letter
+    });
+    const position = (
+      datums: (ModelPmiAnnotation & {
+        kind: 'feature-control-frame';
+      })['datums']
+    ): ModelPmiAnnotation => ({
+      pmiId: id('pos'),
+      kind: 'feature-control-frame',
+      face: { bodyId: BODY, hash: BARREL } as ModelPmiAnnotation['face'],
+      anchor: { x: 0, y: 0, z: 8 },
+      characteristic: 'position',
+      amount: 0.2032,
+      diameterZone: true,
+      datums
+    });
+    const datums = [
+      declare('A', CAP),
+      declare('B', FREEFORM),
+      declare('C', BARREL)
+    ];
+    act(() => setSelectedPmiId(id('pos')));
+    const onCommand = vi.fn((_command: AnyCommand) => true);
+    const props = {
+      representations,
+      bodyNames: new Map([[BODY, 'Pin']]),
+      editable: true,
+      onCommand
+    };
+    const { rerender } = render(
+      <PmiRows
+        document={documentWith([
+          ...datums,
+          position([{ letter: 'A' }, { letter: 'C' }, { letter: 'B' }])
+        ])}
+        {...props}
+      />
+    );
+    const modifier = (slot: string) =>
+      screen.getByRole<HTMLSelectElement>('combobox', {
+        name: `${slot} datum modifier`
+      });
+    // Authoring: C to least material boundary, in the secondary slot only.
+    expect(modifier('Secondary')).toHaveValue('');
+    expect(
+      [...modifier('Secondary').options].map((option) => option.text)
+    ).toEqual(['RMB', 'MMB (M)', 'LMB (L)']);
+    fireEvent.change(modifier('Secondary'), { target: { value: 'lmc' } });
+    expect(onCommand).toHaveBeenCalledTimes(1);
+    // The whole list, so a change that leaks into another slot fails.
+    const sent = (call: number) =>
+      (
+        onCommand.mock.calls[call]![0].payload as {
+          annotation: { datums: unknown };
+        }
+      ).annotation.datums;
+    expect(sent(0)).toEqual([
+      { letter: 'A' },
+      { letter: 'C', material: 'lmc' },
+      { letter: 'B' }
+    ]);
+
+    // A stored A | C(L) | B(M): each slot shows its own boundary, and
+    // changing one slot's boundary leaves the others as they are.
+    rerender(
+      <PmiRows
+        document={documentWith([
+          ...datums,
+          position([
+            { letter: 'A' },
+            { letter: 'C', material: 'lmc' },
+            { letter: 'B', material: 'mmc' }
+          ])
+        ])}
+        {...props}
+      />
+    );
+    expect(
+      screen.getByRole('button', {
+        name: 'Position | Ø0.2032 | A | C (L) | B (M)'
+      })
+    ).toBeInTheDocument();
+    expect(modifier('Primary')).toHaveValue('');
+    expect(modifier('Secondary')).toHaveValue('lmc');
+    expect(modifier('Tertiary')).toHaveValue('mmc');
+    fireEvent.change(modifier('Primary'), { target: { value: 'mmc' } });
+    expect(sent(1)).toEqual([
+      { letter: 'A', material: 'mmc' },
+      { letter: 'C', material: 'lmc' },
+      { letter: 'B', material: 'mmc' }
+    ]);
+    fireEvent.change(modifier('Tertiary'), { target: { value: '' } });
+    expect(sent(2)).toEqual([
+      { letter: 'A' },
+      { letter: 'C', material: 'lmc' },
+      { letter: 'B' }
+    ]);
+
+    // An empty slot has nothing to modify; a characteristic whose datums
+    // take no boundary (runout) offers none.
+    rerender(
+      <PmiRows
+        document={documentWith([...datums, position([{ letter: 'A' }])])}
+        {...props}
+      />
+    );
+    expect(modifier('Primary')).toBeEnabled();
+    expect(modifier('Secondary')).toBeDisabled();
+    rerender(
+      <PmiRows
+        document={documentWith([
+          ...datums,
+          {
+            pmiId: id('pos'),
+            kind: 'feature-control-frame',
+            face: { bodyId: BODY, hash: BARREL } as ModelPmiAnnotation['face'],
+            anchor: { x: 0, y: 0, z: 8 },
+            characteristic: 'circular-runout',
+            amount: 0.05,
+            datums: [{ letter: 'A' }]
+          }
+        ])}
+        {...props}
+      />
+    );
+    expect(
+      screen.getByRole('combobox', { name: 'Primary datum' })
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole('combobox', { name: /datum modifier/ })
+    ).toBeNull();
+  });
+
   it('keeps judging a frame by its face while a datum it names is undeclared', () => {
     act(() => setSelectedPmiId(id('pos')));
     // Position on the flat cap, its datum A deleted.
