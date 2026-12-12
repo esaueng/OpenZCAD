@@ -7556,12 +7556,18 @@ export function previewAnnotationLayer(
   draft: DrawingAnnotation,
   views: readonly ComposedView[],
   bodies: AnnotationBodies,
-  units: UnitSystem
+  units: UnitSystem,
+  /**
+   * #2237: the sheet's own resolutions; the placed annotations laid out
+   * with the draft take theirs, so a frame broken on the sheet takes no
+   * row in the preview's stack either.
+   */
+  placed?: ReadonlyMap<DrawingAnnotationId, AnnotationResolution>
 ): ReturnType<typeof composeSheetAnnotations> {
   // v98: an attachment is laid out against its host, so the host (and a
   // frame's own host) is laid out with it.
   const byId = sheetMarkLookup(sheet);
-  const hosts: DrawingAnnotation[] = [];
+  const hosts = new Set<DrawingAnnotationId>();
   for (
     let hostId = drawingAnnotationHost(draft), depth = 0;
     hostId && depth < 2;
@@ -7569,46 +7575,44 @@ export function previewAnnotationLayer(
   ) {
     const host = byId(hostId);
     if (!host) break;
-    hosts.unshift(host);
+    hosts.add(hostId);
     hostId = drawingAnnotationHost(host);
   }
-  // #2237: a frame stacks under the frames already on its dimension, so
-  // they are laid out with it.
-  const draftHost = drawingAnnotationHost(draft);
-  const siblings =
-    draft.kind === 'feature-control-frame' && draftHost
-      ? (sheet.annotations ?? []).filter(
-          (entry) =>
-            entry.kind === 'feature-control-frame' &&
-            entry.annotationId !== draft.annotationId &&
-            drawingAnnotationHost(entry) === draftHost
-        )
-      : [];
-  const withDraft = {
-    ...sheet,
-    annotations: [...hosts, ...siblings, draft]
-  };
-  return composeSheetAnnotations(
+  // #2237: frames stack on their dimension in sheet order, so every frame
+  // on a dimension in that chain is laid out with it.
+  const kept = (sheet.annotations ?? []).filter((entry) => {
+    if (entry.annotationId === draft.annotationId) return false;
+    if (hosts.has(entry.annotationId)) return true;
+    const hostId = drawingAnnotationHost(entry);
+    return (
+      entry.kind === 'feature-control-frame' &&
+      hostId !== undefined &&
+      hosts.has(hostId)
+    );
+  });
+  const withDraft = { ...sheet, annotations: [...kept, draft] };
+  const resolutions = markHiddenLeaders(
     withDraft,
-    views,
-    markHiddenLeaders(
+    resolveSheetAnnotations(
       withDraft,
-      resolveSheetAnnotations(
-        withDraft,
-        bodies,
-        units,
-        undefined,
-        undefined,
-        undefined,
-        // A draft is checked against the letters once it is placed.
-        null
-      ),
-      views,
+      bodies,
       units,
-      bodies
+      undefined,
+      undefined,
+      undefined,
+      // A draft is checked against the letters once it is placed.
+      null
     ),
-    units
+    views,
+    units,
+    bodies
   );
+  if (placed)
+    for (const entry of kept) {
+      const resolution = placed.get(entry.annotationId);
+      if (resolution) resolutions.set(entry.annotationId, resolution);
+    }
+  return composeSheetAnnotations(withDraft, views, resolutions, units);
 }
 
 /**

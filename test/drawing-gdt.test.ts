@@ -783,6 +783,85 @@ describe('D07 geometric tolerancing (schema v98)', () => {
     expect(posTexts[0]!.y - flatText.y).toBeCloseTo(FRAME_HEIGHT_MM, 3);
   });
 
+  it('previews against the stack as the sheet lays it out (#2237)', async () => {
+    const m = await model();
+    const annotations = bracketAnnotations(m);
+    const flat = {
+      annotationId: id('flat'),
+      kind: 'feature-control-frame',
+      viewId: topId,
+      attachedTo: id('dia'),
+      characteristic: 'flatness',
+      amount: 0.2,
+      placementMm: at
+    } as DrawingAnnotation;
+    // A frame naming an undeclared datum is broken on the sheet, so it
+    // takes no row in the stack.
+    const broken = {
+      annotationId: id('broken'),
+      kind: 'feature-control-frame',
+      viewId: topId,
+      attachedTo: id('dia'),
+      characteristic: 'parallelism',
+      amount: 0.3,
+      datums: [{ letter: 'Z' }],
+      placementMm: at
+    } as DrawingAnnotation;
+    const sheet = sheetOf([m.boxId, m.pinId], [...annotations, broken, flat]);
+    const views = drawnViews(sheet, m.bodies);
+    const resolutions = resolveSheetAnnotations(sheet, m.bodies, 'mm');
+    expect(reason(resolutions, 'broken')).toBe('datum-undefined');
+    const layer = composeSheetAnnotations(sheet, views, resolutions, 'mm');
+    const pos = layer.boxes.get(id('pos'))!;
+    const second = layer.boxes.get(id('flat'))!;
+    expect(second.y + second.height).toBeCloseTo(pos.y, 9);
+    // The second frame's preview, beside the broken one, lands where it is
+    // placed: the broken frame takes no row there either.
+    const before = { ...sheet, annotations: [...annotations, broken] };
+    const preview = previewAnnotationLayer(
+      before,
+      flat,
+      views,
+      m.bodies,
+      'mm',
+      resolveSheetAnnotations(before, m.bodies, 'mm')
+    );
+    expect(preview.boxes.has(id('broken'))).toBe(false);
+    expect(preview.boxes.get(id('flat'))!.y).toBeCloseTo(second.y, 9);
+    // A datum symbol on the second frame previews against that frame where
+    // it is stacked, not in the first row.
+    const datum = {
+      annotationId: id('c'),
+      kind: 'datum-feature',
+      viewId: topId,
+      attachedTo: id('flat'),
+      letter: 'C',
+      placementMm: { x: 60, y: -10 }
+    } as DrawingAnnotation;
+    const onSecond = previewAnnotationLayer(
+      sheet,
+      datum,
+      views,
+      m.bodies,
+      'mm',
+      resolutions
+    );
+    const host = onSecond.boxes.get(id('flat'))!;
+    expect(host.x).toBeCloseTo(second.x, 9);
+    expect(host.y).toBeCloseTo(second.y, 9);
+    const placedSheet = {
+      ...sheet,
+      annotations: [...sheet.annotations!, datum]
+    };
+    const placedLayer = composeSheetAnnotations(
+      placedSheet,
+      views,
+      resolveSheetAnnotations(placedSheet, m.bodies, 'mm'),
+      'mm'
+    );
+    expect(onSecond.boxes.get(id('c'))).toEqual(placedLayer.boxes.get(id('c')));
+  });
+
   it('previews an attached frame against its host', async () => {
     const m = await model();
     const [, , dia, pos] = bracketAnnotations(m);
