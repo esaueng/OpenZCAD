@@ -85,6 +85,12 @@ export interface GearCouplingResult {
   driverJointId: string;
   /** The second gear's joint, which also places it in mesh. */
   joint: AssemblyJoint;
+  /**
+   * `joint` is the second gear's turn (or slide) Place made earlier, left
+   * when its coupling was removed: Place moves it into mesh, keeping its
+   * name and identity (so its tracks), instead of adding a joint.
+   */
+  replacesJoint: boolean;
   coupling: AssemblyCoupling;
 }
 
@@ -369,14 +375,28 @@ export function gearCouplingPlan(
   const carrier = set.components.find((c) => c.id === carrierId);
   const carrierPose = solution.poses.get(carrierId);
   if (!carrier || !carrierPose) return { error: 'Those parts are not placed.' };
-  const joined = jointAddError(set, carrierId, moving.id);
+  // The gear's own turn on the mount, made by Place and freed when its
+  // coupling was removed (a gear edited out of mesh is repaired that way,
+  // #2158): placed again rather than refused. A joint made by hand, or one
+  // still coupled, is never moved.
+  const follower = set.joints.find(
+    (j) =>
+      j.parent.componentId === carrierId &&
+      j.child.componentId === moving.id &&
+      j.kind === kindOf(b) &&
+      j.child.source?.label === (isRack(b) ? rackSource : source).label &&
+      !(set.couplings ?? []).some(
+        (c) => c.driver.jointId === j.id || c.driven.jointId === j.id
+      )
+  );
+  const joined = follower ? null : jointAddError(set, carrierId, moving.id);
   if (joined) return { error: joined };
 
   // The second gear's joint places it in mesh at value 0: the parent frame
   // is where its own frame lands, seen from the mount.
   const joint: AssemblyJoint = {
-    id: ids.jointId,
-    name: unusedName(taken, motionName(moving, b)),
+    id: follower?.id ?? ids.jointId,
+    name: follower?.name ?? unusedName(taken, motionName(moving, b)),
     kind: kindOf(b),
     parent: {
       componentId: carrierId,
@@ -392,7 +412,9 @@ export function gearCouplingPlan(
       source: isRack(b) ? rackSource : source
     },
     values: [0],
-    limits: [isRack(b) ? rackTravel(a, b, worldA, worldB, mesh) : null]
+    limits: isRack(b)
+      ? [rackTravel(a, b, worldA, worldB, mesh)]
+      : (follower?.limits ?? [null])
   };
 
   const ratio = driverSense * ownRatio(a, b, worldA, worldB, mesh);
@@ -427,7 +449,11 @@ export function gearCouplingPlan(
           ? { ...c, grounded: false }
           : c
     ),
-    joints: [...set.joints, ...(baseJoint ? [baseJoint] : []), joint]
+    joints: [
+      ...set.joints.map((j) => (j === follower ? joint : j)),
+      ...(baseJoint ? [baseJoint] : []),
+      ...(follower ? [] : [joint])
+    ]
   };
   const solved = solveAssembly(trial);
   // Each new joint must be the one that places its gear, from the mount.
@@ -461,6 +487,7 @@ export function gearCouplingPlan(
     baseJoint,
     driverJointId,
     joint,
+    replacesJoint: !!follower,
     coupling
   };
 }
@@ -504,8 +531,20 @@ export function createGearCouplingFromSetup(
     );
   if (plan.baseJoint)
     commands.push(commandFactories.addAssemblyJoint({ joint: plan.baseJoint }));
+  const { joint } = plan;
   commands.push(
-    commandFactories.addAssemblyJoint({ joint: plan.joint }),
+    plan.replacesJoint
+      ? commandFactories.updateAssemblyJoint(
+          {
+            jointId: joint.id,
+            parent: joint.parent,
+            child: joint.child,
+            values: joint.values,
+            limits: joint.limits
+          },
+          `Place ${joint.name} in mesh`
+        )
+      : commandFactories.addAssemblyJoint({ joint }),
     commandFactories.addAssemblyCoupling({ coupling: plan.coupling })
   );
   if (!app.execute(composeCommands('Place gears to move together', commands)))
@@ -513,7 +552,9 @@ export function createGearCouplingFromSetup(
   assemblyRuntime.closeGearMesh();
   assemblyRuntime.selectJoint(plan.driverJointId);
   app.onStatus(
-    `${plan.coupling.name} is in place: moving one gear moves the other.`
+    `${plan.coupling.name} is in place: moving one gear moves the other.${
+      plan.replacesJoint ? ` ${joint.name} moved into mesh.` : ''
+    }`
   );
   return plan.coupling.id;
 }

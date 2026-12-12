@@ -260,6 +260,12 @@ function GearMeshForm({
           </p>
         )
       ) : null}
+      {plan?.replacesJoint ? (
+        <p className="assembly-muted">
+          Place moves {plan.joint.name} so {moving?.name ?? 'the gear'} meshes
+          again; it keeps its name and motion tracks.
+        </p>
+      ) : null}
 
       {'mesh' in result ? (
         <MeshReadout mesh={result.mesh} units={units} />
