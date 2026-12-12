@@ -104,6 +104,7 @@ import {
   add,
   blendTube,
   chamferCorner,
+  coneAngleToAxis,
   cross,
   dot,
   neighbourFaces,
@@ -3961,7 +3962,7 @@ export type CountersinkReading =
       ok: true;
       /** The cone's outer rim, where it opens onto the face. */
       rim: { center: Vector3; axis: Vector3; radius: number };
-      /** Its included angle, in degrees. */
+      /** Its included angle, in degrees: twice the cone's angle to its axis. */
       angleDeg: number;
       cone: FaceTopology;
       /** Where the countersink opens, and the hole's far end, on the axis. */
@@ -4021,20 +4022,74 @@ export function readCountersink(
   });
   if (!cone) return { ok: false, reason: 'not-a-countersink' };
   const opening = dot(sub(rim.center, hole.center), axis);
+  // The cone whole: a file may split it into patches along its length,
+  // faces of the same apex and angle joined by circles of their own. Only
+  // those it reaches across such joins: another piece of the same surface
+  // elsewhere on the part is not this countersink's.
+  const g = cone.geometry!;
+  const sameSurface = new Set(
+    faces
+      .filter((face) => {
+        const other = face.geometry;
+        return (
+          other?.apex !== undefined &&
+          other.halfAngle !== undefined &&
+          Math.abs(other.halfAngle - g.halfAngle!) <= 1e-9 &&
+          norm(sub(other.apex, g.apex!)) <= tol
+        );
+      })
+      .map((face) => face.hash)
+  );
+  const patches = new Set([cone.hash]);
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const edge of edges) {
+      const adjacent = edge.adjacentFaceHashes ?? [];
+      if (
+        adjacent.length < 2 ||
+        !adjacent.every((hash) => sameSurface.has(hash)) ||
+        !adjacent.some((hash) => patches.has(hash))
+      )
+        continue;
+      for (const hash of adjacent)
+        if (!patches.has(hash)) {
+          patches.add(hash);
+          grew = true;
+        }
+    }
+  }
+  const between = (edge: EdgeTopology) =>
+    (edge.adjacentFaceHashes ?? []).length > 1 &&
+    (edge.adjacentFaceHashes ?? []).every((hash) => patches.has(hash));
+  // A join between patches is no rim it opens from.
+  if (between(rimEdge)) return { ok: false, reason: 'not-a-countersink' };
   // Its narrow end: the cone's other coaxial circles. One narrower than the
   // hole ends on a floor or a point inside the hole's radius, with the
   // part between it and the bore (#2842).
   let narrowest = Infinity;
+  // Where along the axis it narrows to that, and the circles there.
+  let narrowAt = opening;
+  let narrowEdges: EdgeTopology[] = [];
   for (const edge of edges) {
     const c = edge.curve?.circle;
     if (
       !c ||
-      !(edge.adjacentFaceHashes ?? []).includes(cone.hash) ||
+      !(edge.adjacentFaceHashes ?? []).some((hash) => patches.has(hash)) ||
+      between(edge) ||
       !coaxial(c.axis, c.center) ||
       Math.abs(dot(sub(c.center, hole.center), axis) - opening) <= tol
     )
       continue;
-    narrowest = Math.min(narrowest, c.radius);
+    const t = dot(sub(c.center, hole.center), axis);
+    if (c.radius < narrowest - tol) {
+      narrowest = c.radius;
+      narrowAt = t;
+      narrowEdges = [edge];
+    } else if (
+      Math.abs(c.radius - narrowest) <= tol &&
+      Math.abs(t - narrowAt) <= tol
+    )
+      narrowEdges.push(edge);
   }
   if (!(narrowest >= hole.radius - tol))
     return { ok: false, reason: 'not-a-countersink' };
@@ -4091,6 +4146,31 @@ export function readCountersink(
     .reduce((far, t) =>
       (t - opening) * away > (far - opening) * away ? t : far
     );
+  // The bore starts where the cone narrows and runs on past it: the cone
+  // ends on the bore's rim, or on a floor that the bore's rim there also
+  // bounds. A coaxial cone that does not, a turned part's end chamfer or
+  // shoulder round a bore through it, is no countersink (#3165).
+  if (narrowest !== Infinity) {
+    const floors = new Set(
+      narrowEdges.flatMap((edge) =>
+        (edge.adjacentFaceHashes ?? []).filter((hash) => !patches.has(hash))
+      )
+    );
+    const meets =
+      Math.abs(narrowest - hole.radius) <= tol ||
+      edges.some((edge) => {
+        const c = edge.curve?.circle;
+        return (
+          c !== undefined &&
+          Math.abs(c.radius - hole.radius) <= tol &&
+          coaxial(c.axis, c.center) &&
+          Math.abs(dot(sub(c.center, hole.center), axis) - narrowAt) <= tol &&
+          (edge.adjacentFaceHashes ?? []).some((hash) => floors.has(hash))
+        );
+      });
+    if (!meets || (end - narrowAt) * away <= tol)
+      return { ok: false, reason: 'not-a-countersink' };
+  }
   let extreme = end;
   for (const edge of edges) {
     const p = edge.points;
@@ -4106,7 +4186,9 @@ export function readCountersink(
   return {
     ok: true,
     rim,
-    angleDeg: (2 * cone.geometry!.halfAngle! * 180) / Math.PI,
+    // Remus's halfAngle is from the radial plane; the included angle is
+    // twice the angle to the axis (#3162).
+    angleDeg: (2 * coneAngleToAxis(cone.geometry!.halfAngle!) * 180) / Math.PI,
     cone,
     opening: at(opening),
     end: at(end),
@@ -5464,7 +5546,10 @@ interface LoosePiece {
   v: number;
   /** A cylinder's radius; a cone's widest, its rim's. */
   radius: number;
-  /** A cone's half angle, in radians. */
+  /**
+   * A cone's `halfAngle` as Remus publishes it, in radians: from the radial
+   * plane to the generator, not from the axis.
+   */
   halfAngle?: number;
   /** Its ends along the view's direction, the nearer the eye first. */
   near: number;
@@ -6768,7 +6853,7 @@ function holeTable(
       const diameter = measuredKey(2 * radius);
       const cskAngle =
         countersink?.halfAngle !== undefined
-          ? (2 * countersink.halfAngle * 180) / Math.PI
+          ? (2 * coneAngleToAxis(countersink.halfAngle) * 180) / Math.PI
           : null;
       bores.push({
         u: at.u,

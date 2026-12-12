@@ -798,7 +798,8 @@ describe('curved-face outlines', () => {
 
   it('draws a cone from the side by its tangent lines and refuses it along its axis', () => {
     // The cone primitive: r 4 at z = 0 to r 1 at z = 6; apex at z = 8.
-    const halfAngle = Math.atan(0.5);
+    // Remus's halfAngle is from the radial plane: 2 up per 1 out (#3162).
+    const halfAngle = Math.atan(2);
     const cone: SilhouetteFace = {
       surface: {
         kind: 'cone',
@@ -992,7 +993,7 @@ describe('curved-face outlines', () => {
           kind: 'cone',
           apex: v(0, 0, 8),
           axis: v(0, 0, -1),
-          halfAngle: Math.atan(0.5)
+          halfAngle: Math.atan(2)
         },
         boundary: [rim(0, 4)],
         interior: []

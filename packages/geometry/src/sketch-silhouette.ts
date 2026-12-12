@@ -38,7 +38,16 @@ import {
 
 export type SilhouetteSurface =
   | { kind: 'cylinder'; origin: Vec3; axis: Vec3; radius: number }
-  | { kind: 'cone'; apex: Vec3; axis: Vec3; halfAngle: number }
+  | {
+      kind: 'cone';
+      apex: Vec3;
+      axis: Vec3;
+      /**
+       * As Remus publishes it, in radians: from the radial plane to the
+       * generator, the complement of the angle to the axis.
+       */
+      halfAngle: number;
+    }
   | { kind: 'sphere'; center: Vec3; radius: number }
   | { kind: 'unsupported'; surfaceType: string };
 
@@ -554,7 +563,9 @@ function coneOutline(
       reason: 'the cone face has no finite apex, axis or half-angle.'
     };
   }
-  const slope = Math.tan(halfAngle);
+  // Radius per unit of height: the tangent of the angle to the axis, which
+  // is the complement of halfAngle (#3162).
+  const slope = 1 / Math.tan(halfAngle);
   // Orient the axis into the face, so every height on it is positive.
   const probe = boundary.find(
     (curve) => curve.kind === 'circle' || curve.kind === 'line'
