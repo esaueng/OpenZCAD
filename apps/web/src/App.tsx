@@ -9396,26 +9396,29 @@ export function App() {
   // View mode joins the same guard every other modeling edit uses. Project
   // rename has its own mode-aware guard below because it is workspace metadata:
   // owners may change it from either mode, while editors remain Build-only.
+  const workspaceEditDisabledReason = viewMode
+    ? // "Switch to Build" is only advice worth giving to someone who can.
+      // A read-only share pins the mode to View, so telling a viewer to
+      // switch names a route they will find disabled — say why instead.
+      (buildModeDisabledReason ??
+      'View mode is read-only — switch to Build to edit')
+    : tweakMode
+      ? 'Tweak mode adjusts parameters only — switch to Build to edit'
+      : drawingMode
+        ? 'Draw mode edits drawing sheets only — switch to Build to model'
+        : assembleMode
+          ? 'Assemble mode edits the assembly only — switch to Build to model'
+          : null;
   const editDisabledReason = projectOpenElsewhere
     ? projectEditDisabledReason
-    : viewMode
-      ? // "Switch to Build" is only advice worth giving to someone who can.
-        // A read-only share pins the mode to View, so telling a viewer to
-        // switch names a route they will find disabled — say why instead.
-        (buildModeDisabledReason ??
-        'View mode is read-only — switch to Build to edit')
-      : tweakMode
-        ? 'Tweak mode adjusts parameters only — switch to Build to edit'
-        : drawingMode
-          ? 'Draw mode edits drawing sheets only — switch to Build to model'
-          : assembleMode
-            ? 'Assemble mode edits the assembly only — switch to Build to model'
-            : projectEditDisabledReason;
+    : (workspaceEditDisabledReason ?? projectEditDisabledReason);
   // #2233: Import CAD files is a model edit, refused at commit by the guard
   // above; its pickers say so before a file is chosen. A project open in
-  // another tab keeps its takeover offer, which the commit guard makes.
+  // another tab keeps its takeover offer (the commit guard makes it, and a
+  // takeover may finish while the picker is open), so there only the
+  // workspace, which a takeover does not change, turns the import away.
   const cadImportDisabledReason = projectOpenElsewhere
-    ? null
+    ? workspaceEditDisabledReason
     : editDisabledReason;
   // The seat is waiting for the live session: one notice says so, and the
   // tools keep their own descriptions (design review I10).
@@ -25076,7 +25079,16 @@ export function App() {
   desktopMenuHandlerRef.current = (command) => {
     switch (command) {
       case 'open-model':
-        if (!ensureCanEdit('import geometry')) break;
+        // #2233: refused before the native picker, as the File menu is.
+        if (cadImportDisabledReason) {
+          setStatus(
+            cannotSentence('import geometry', cadImportDisabledReason),
+            {
+              refusal: true
+            }
+          );
+          break;
+        }
         void openDesktopCadFile()
           .then((file) => (file ? handleImportFiles([file]) : undefined))
           .catch((error) => {
@@ -43192,9 +43204,7 @@ export function App() {
       keywords: ['step', 'stl', '3mf', 'obj', 'glb', 'ply', 'mesh'],
       icon: <Upload size={16} aria-hidden="true" />,
       disabledReason: cadImportDisabledReason,
-      run: () => {
-        if (ensureCanEdit('import geometry')) importInputRef.current?.click();
-      }
+      run: () => importInputRef.current?.click()
     },
     {
       id: 'file-home',

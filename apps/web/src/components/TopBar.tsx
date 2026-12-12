@@ -1430,10 +1430,10 @@ export function TopBar({
               <button
                 type="button"
                 className="topbar-menu-item"
-                disabled={cadImportDisabledReason !== null}
+                // Off, it stays focusable as STEP does, so its reason is read.
+                aria-disabled={cadImportDisabledReason !== null || undefined}
                 title={
-                  cadImportDisabledReason ??
-                  cadImportTitle({ shaprPair: true })
+                  cadImportDisabledReason ?? cadImportTitle({ shaprPair: true })
                 }
                 // The format list stays in its title: in the name it made
                 // this item answer to "STEP" beside Export STEP.
@@ -1441,7 +1441,10 @@ export function TopBar({
                 aria-describedby={
                   cadImportDisabledReason ? cadImportReasonId : undefined
                 }
-                onClick={() => importInputRef.current?.click()}
+                onClick={() => {
+                  if (cadImportDisabledReason === null)
+                    importInputRef.current?.click();
+                }}
               >
                 <Upload size={13} aria-hidden="true" />
                 <span>Import CAD files…</span>

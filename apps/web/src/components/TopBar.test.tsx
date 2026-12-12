@@ -787,7 +787,9 @@ describe('TopBar File menu', () => {
     const { onImportFiles } = renderTopBar({ cadImportDisabledReason: reason });
     fileMenu().open = true;
     const item = screen.getByRole('button', { name: 'Import CAD files…' });
-    expect(item).toBeDisabled();
+    // Off but focusable, as STEP is, so the keyboard reaches its reason.
+    expect(item).toHaveAttribute('aria-disabled', 'true');
+    expect(item.tabIndex).toBe(0);
     expect(item).toHaveAttribute('title', reason);
     expect(item).toHaveAccessibleDescription(reason);
     const pick = vi.spyOn(
@@ -803,7 +805,7 @@ describe('TopBar File menu', () => {
     renderTopBar({ cadImportDisabledReason: null });
     fileMenu().open = true;
     const item = screen.getByRole('button', { name: 'Import CAD files…' });
-    expect(item).toBeEnabled();
+    expect(item).not.toHaveAttribute('aria-disabled');
     expect(item).not.toHaveAttribute('aria-describedby');
     const pick = vi.spyOn(
       screen.getByLabelText<HTMLInputElement>('Import STEP or a mesh file…'),
