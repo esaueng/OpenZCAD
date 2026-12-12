@@ -26,6 +26,7 @@ export {
   chainPathCurves,
   pathPatternCurves,
   pathPatternFitProblem,
+  pathPatternFitWarning,
   pathStationAt,
   pathTurnDeg,
   type PathChain,

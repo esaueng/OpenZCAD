@@ -2971,7 +2971,7 @@ export function useInPlaceCommand(
   const standingRefusal = useMemo(
     () =>
       spec?.standingRefusal && spec.ready(slots, chosen, ctx)
-        ? spec.standingRefusal(numbers, chosen)
+        ? spec.standingRefusal(numbers, chosen, slots, ctx)
         : null,
     [spec, slots, numbers, chosen, ctx]
   );

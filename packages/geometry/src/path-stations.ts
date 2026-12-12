@@ -241,6 +241,48 @@ export function pathPatternFitProblem(
   return `${count} copies ${formatLength(spacing)} apart need ${formatLength(reach)} of path, and the path is ${formatLength(chain.length)} long${chain.closed ? ' all the way round' : ''}. Lower the count or the spacing.`;
 }
 
+/**
+ * `pathPatternFitProblem` as the Path pattern tool words it (#2140). On a
+ * closed path, a last copy that comes back round within the fit's own slack
+ * (1e-9 of the path's length, at least 1e-9) lands on the original at the
+ * seam, so the warning says so and offers the count, or the share of the
+ * path as spacing, that gives unique stations.
+ * When the path is too short by less than the third decimal, the reach and
+ * the length are shown to as many places as tell them apart. Only the tool
+ * calls this, so the exact build's chunk keeps the plain problem.
+ */
+export function pathPatternFitWarning(
+  chain: PathChain,
+  count: number,
+  spacing: number
+): string | null {
+  const problem = pathPatternFitProblem(chain, count, spacing);
+  if (!problem || !(spacing > 0)) return problem;
+  const { length, closed } = chain;
+  const reach = spacing * (count - 1);
+  const slack = 1e-9 * Math.max(1, length);
+  if (closed && reach <= length + slack) {
+    // Each way out is offered only if the fit takes it: one copy fewer
+    // at this spacing, or `count` copies evenly round the loop, said as a
+    // share of the path so it needs no unit and no rounding.
+    const fewer =
+      count > 2 && !pathPatternFitProblem(chain, count - 1, spacing)
+        ? `${count - 1} copies`
+        : '';
+    const even = !pathPatternFitProblem(chain, count, length / count)
+      ? `a spacing of 1/${count} of the path for ${count}`
+      : '';
+    return `Copy ${count} would land on the original where the path starts: ${count} copies ${formatLength(spacing)} apart go exactly once round the ${formatLength(length)} path, and Count includes the original. ${fewer || even ? `Use ${[fewer, even].filter(Boolean).join(', or ')}.` : 'Lower the count or the spacing.'}`;
+  }
+  let places = 3;
+  while (places < 12 && reach.toFixed(places) === length.toFixed(places)) {
+    places += 1;
+  }
+  if (places === 3) return problem;
+  const shown = (value: number) => String(Number(value.toFixed(places)));
+  return `${count} copies ${formatLength(spacing)} apart need ${shown(reach)} of path, and the path is ${shown(length)} long${closed ? ' all the way round' : ''}. Lower the count or the spacing.`;
+}
+
 function formatLength(value: number): string {
   return String(Number(value.toFixed(3)));
 }

@@ -4,7 +4,7 @@ import {
   planeIntersectionDatumAxis,
   requireRevolveAxisInPlane,
   chainPathCurves,
-  pathPatternFitProblem,
+  pathPatternFitWarning,
   pathStationAt,
   pathTurnDeg,
   type PathChain,
@@ -1231,11 +1231,14 @@ export interface InPlaceToolSpec {
    * Why the values as they stand make nothing, when each was accepted on
    * its own (a typed plane's normal of 0, 0, 0), and the values that say
    * so; null while they make something. The bar says why in place of the
-   * hint and marks those fields while Done waits.
+   * hint and marks those fields while Done waits. The picks and context
+   * are for a refusal that also reads them (a Path pattern's fit, #2140).
    */
   standingRefusal?(
     numbers: Readonly<Record<string, number>>,
-    options: Readonly<Record<string, string>>
+    options: Readonly<Record<string, string>>,
+    slots?: InPlaceSlots,
+    ctx?: InPlaceContext
   ): StandingRefusal | null;
   hint(
     slots: InPlaceSlots,
@@ -7579,7 +7582,7 @@ function pathPatternPlan(
   const turning = options.orient === 'tangent';
   const count = wholeCount(values.count, 3);
   const spacing = values.spacing ?? 20;
-  const problem = pathPatternFitProblem(chain, count, spacing);
+  const problem = pathPatternFitWarning(chain, count, spacing);
   const start = pathStationAt(chain, 0)!;
   const from = world(start.point);
   const normal = unit({
@@ -7675,6 +7678,21 @@ const pathPattern: InPlaceToolSpec = {
     if (typeof plan === 'string') return plan;
     if (plan?.problem) return plan.problem;
     return 'Drag the spacing · tap a copy to skip it';
+  },
+  // The fit, said in the tool's words over the exact preview's plain
+  // refusal of the same values (#2140), and Done held while it stands.
+  // Only for a count the build takes: an expression's fraction rounds as
+  // the build rounds it (9.5 is 10), but one that rounds outside 2 to 100
+  // is the preview's to refuse as out of range, not as the clamped count.
+  standingRefusal(numbers, options, slots, ctx) {
+    const plan =
+      slots &&
+      numbers.count! >= 1.5 &&
+      numbers.count! < 100.5 &&
+      pathPatternPlan(slots, numbers, options, ctx);
+    return plan && typeof plan !== 'string' && plan.problem
+      ? { valueIds: ['count', 'spacing'], message: plan.problem }
+      : null;
   },
   ready(slots, options, ctx) {
     if (patternSource(slots, options, ctx) === null) return false;
