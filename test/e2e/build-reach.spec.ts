@@ -237,7 +237,8 @@ test('F29: a body created off screen is framed, one already in view is not', asy
 
 /**
  * Whether the eight corners of the world box `min`…`max` land on the
- * canvas through the live camera.
+ * canvas through the live camera, between its near and far planes: the
+ * frustum test `boxFullyInView` makes of the bodies.
  */
 function cornersOnCanvas(
   page: Page,
@@ -261,15 +262,19 @@ function cornersOnCanvas(
           new CustomEvent('openzcad:e2e-project-points', {
             detail: {
               points,
-              resolve: (state: { points: { x: number; y: number }[] }) =>
+              resolve: (state: {
+                points: { x: number; y: number; z: number }[];
+              }) =>
                 resolve(
                   state.points.length === points.length &&
                     state.points.every(
-                      ({ x, y }) =>
+                      ({ x, y, z }) =>
                         x >= rect.left &&
                         x <= rect.right &&
                         y >= rect.top &&
-                        y <= rect.bottom
+                        y <= rect.bottom &&
+                        z >= -1 &&
+                        z <= 1
                     )
                 )
             }
