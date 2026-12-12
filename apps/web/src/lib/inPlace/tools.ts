@@ -315,8 +315,8 @@ export interface EdgePick {
   start?: Vector3;
   /**
    * The way a reopened fillet stored it running (its `edgeRuns` entry),
-   * against the witness of `reference`, kept over the drawn ends until the
-   * edge is picked again: an edge an
+   * against the witness of `reference`, which the edge is stored back
+   * with, kept over the drawn ends until the edge is picked again: an edge an
    * upstream edit turned is then refused by the build, not built with its
    * radii swapped end for end (#2286 review).
    */
@@ -8447,7 +8447,16 @@ const fillet: InPlaceToolSpec = {
       tool: 'edge-modifier',
       kind: 'fillet',
       targetBodyId: first.bodyId,
-      edgeHashes: slots.edges.map((edge) => edge.hash),
+      // An edge that keeps its stored run goes back by the hash its stored
+      // name carries, as an untouched edit stores it, so Done keeps that
+      // name beside the run measured against it: a rebuilt edge's hash
+      // would have Done write the body's current name instead (#2286
+      // review).
+      edgeHashes: slots.edges.map((edge) =>
+        edge.run !== undefined && edge.reference?.lineageName
+          ? edge.reference.currentHash
+          : edge.hash
+      ),
       ...(references ? { edgeReferences: references } : {}),
       size: radius,
       ...(variable

@@ -21,6 +21,7 @@ import type { FeatureUpdateInput } from '@openzcad/document-core';
 import type {
   BodyId,
   EdgeTopology,
+  EdgeTopologyReferenceV5,
   EntityId,
   FaceTopologyReferenceV5,
   FeatureData,
@@ -63,6 +64,7 @@ import {
 } from './tools';
 import { inPlacePanelState } from './panel';
 import { edgePickOf, refreshedEdgePicks } from './blendEdgeRemap';
+import { refreshEdgeFormReferencesForCommit } from '../topologyResolution';
 
 const BODY = 'body_a' as BodyId;
 const SKETCH = 'sketch_1' as SketchId;
@@ -2606,23 +2608,23 @@ describe('an untouched edit writes the feature back as stored', () => {
 
   it.each([
     {
-      // Turned 180° about x: the same named edge now ends at (1, −10, 0),
-      // and its new witness runs against the stored one.
+      // Turned 180 degrees about x: the same named edge now ends at
+      // (1, -10, 0), drawn against the stored witness.
       label: 'turned',
       to: [1, -10, 0],
-      run: false,
-      station: { x: 0.625, y: -6.25, z: 0 }
+      builds: false,
+      station: { x: 0.375, y: -3.75, z: 0 }
     },
     {
-      // Stretched along its own line: both witnesses run the same way.
+      // Stretched along its own line, drawn the way it was stored.
       label: 'stretched',
       to: [2, 20, 0],
-      run: true,
+      builds: true,
       station: { x: 1.25, y: 12.5, z: 0 }
     }
   ])(
-    'fillet: an edge rebuilt $label under a new hash keeps its run beside the name Done writes (#2286 review)',
-    ({ to, run, station }) => {
+    'fillet: an edge rebuilt $label under a new hash goes back with the name its run was set against (#2286 review)',
+    ({ to, builds, station }) => {
       const named = (hash: number, end: number[]) => ({
         kind: 'edge',
         currentHash: hash,
@@ -2636,7 +2638,7 @@ describe('an untouched edit writes the feature back as stored', () => {
           midpoint: [0, 0, 0]
         }
       });
-      // Stored drawn (0, 0, 0) → (1, 10, 0), witness end 0 to end 1.
+      // Stored drawn (0, 0, 0) to (1, 10, 0), witness end 0 to end 1.
       const stored = named(21, [1, 10, 0]);
       const rebuilt = {
         topologyId: 'e31',
@@ -2645,6 +2647,7 @@ describe('an untouched edit writes the feature back as stored', () => {
         points: [0, 0, 0, ...to],
         reference: named(31, to)
       } as unknown as EdgeTopology;
+      const body = { topology: { edges: [rebuilt] } };
       const live = (bodyId: string) =>
         edgePickOf(bodyId as BodyId, rebuilt, {
           min: { x: 0, y: -20, z: -1 },
@@ -2669,11 +2672,13 @@ describe('an untouched edit writes the feature back as stored', () => {
         feature(data, 'body_f' as BodyId),
         context
       )!;
+      // The refresh after a rebuild moves the pick to the edge's new hash.
       const { edges } = refreshedEdgePicks(
         armed.seed.slots.edges,
-        { [BODY]: { topology: { edges: [rebuilt] } } } as never,
+        { [BODY]: body } as never,
         (bodyId) => live(bodyId)
       );
+      expect(edges[0]?.hash).toBe(31);
       const spec = IN_PLACE_TOOL_SPECS.fillet;
       const slots = { ...EMPTY_SLOTS_FOR_EDIT, edges };
       const ctx: InPlaceContext = {
@@ -2688,16 +2693,28 @@ describe('an untouched edit writes the feature back as stored', () => {
         armed.seed.options,
         ctx,
         armed.seed.values
-      ) as { edgeRuns?: boolean[]; edgeReferences?: { currentHash: number }[] };
-      // Done writes the body's current name for the rebuilt edge, and the
-      // run beside it is stated against that name, not the stored one.
-      expect(request.edgeReferences?.map((name) => name.currentHash)).toEqual([
-        31
-      ]);
-      expect(request.edgeRuns).toEqual([run]);
-      // Against the name written, the kernel runs the edge forward: a run
-      // turned to false is refused by the build, as from the stored name.
-      expect(filletEdgeRuns([live(BODY)])).toEqual([true]);
+      ) as {
+        edgeHashes: number[];
+        edgeRuns?: boolean[];
+        edgeReferences?: EdgeTopologyReferenceV5[];
+      };
+      // Done stores the edge back by its stored hash, so the commit keeps
+      // the stored name beside the stored run rather than writing the
+      // body's current name for the new hash.
+      expect(request.edgeHashes).toEqual([21]);
+      expect(request.edgeRuns).toEqual([true]);
+      expect(
+        refreshEdgeFormReferencesForCommit(
+          body as never,
+          request.edgeHashes,
+          request.edgeReferences
+        )
+      ).toEqual([stored]);
+      // The build reads the drawn direction against that name: a turned
+      // edge disagrees with its stored run and is refused by name.
+      expect(
+        filletEdgeRuns([{ ...live(BODY), reference: stored as never }])
+      ).toEqual([builds]);
       expect(
         spec
           .handles(slots, armed.seed.values, ctx, armed.seed.options)
