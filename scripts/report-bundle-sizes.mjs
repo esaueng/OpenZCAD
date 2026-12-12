@@ -126,7 +126,14 @@ const CHECK = process.argv.includes('--check');
 // and Apply onto their gestures: entry chunk 1,146,784 → 1,137,712 bytes.
 // Main stands at about 1,140,690 (Vite's rounded figure), some 6 KB under
 // the edge. The riskier moves that remain are listed in #2861.
-const DEFAULT_RAW_BUDGET = (1024 + 96) * 1024;
+//
+// 2026-12-11: raised by 8 KiB at the maintainer's direction, so the
+// direct-edit release queue (about 2.3 KB of App wiring) and its long-check
+// card (about 1.2 KB after the card itself loads lazily) can land. Main
+// stood at 1,146,768 bytes, 112 under the edge; the two together measured
+// 1,150,283; the checkpoint and offset-merge fixes beside them add a few
+// hundred bytes more. Paying it back is still #2861.
+const DEFAULT_RAW_BUDGET = (1024 + 104) * 1024;
 const APPROVED_LAZY_ASSETS = [
   {
     // 2026-11-28: 24 KiB above the default at the maintainer's direction,

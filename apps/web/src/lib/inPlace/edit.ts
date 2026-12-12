@@ -2141,8 +2141,10 @@ function isIdentityTransform(data: FeatureData): boolean {
     still(rotationDeg) &&
     (scale === undefined || scale === 1 || scale === '1') &&
     (!data.axisRotation || zero(data.axisRotation.angleDeg)) &&
-    // M10 (schema v168): an Align by references moves the body by datums.
-    !data.referenceAlign
+    // M10 (schema v168): an Align by references moves the body by datums,
+    // and so does an Align to a coordinate system with zero offsets.
+    !data.referenceAlign &&
+    !data.csysAlign
   );
 }
 

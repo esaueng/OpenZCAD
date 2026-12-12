@@ -372,6 +372,11 @@
   color: var(--color-text-muted);
 }
 
+/* #2856: draws the view in the row its pinned parts show. */
+.drawing-row-offer {
+  align-self: flex-start;
+}
+
 .drawing-empty {
   margin: auto;
   max-width: 420px;

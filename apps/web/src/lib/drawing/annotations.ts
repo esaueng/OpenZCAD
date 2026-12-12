@@ -902,11 +902,16 @@ const BORE_RIM_TOLERANCE = 1e-6;
  * M01: the callout of the hole whose bore `edge` rims, when the hole says
  * more than a plain diameter (a standard size or a thread) and the rim is
  * the bore's own diameter. A face named by a hole's bore lineage (directly,
- * on sketch points, or as an M02 pattern copy's) names the hole.
+ * on sketch points, or as an M02 pattern copy's) names the hole; a rim no
+ * face of which names one may be a modeled thread's tap drill
+ * ({@link modeledTapCallout}).
  */
 function boreCallout(
   body: SourceBody | undefined,
-  edge: { adjacentFaceHashes?: readonly number[] },
+  edge: {
+    adjacentFaceHashes?: readonly number[];
+    curve?: { circle?: { center: Vector3; axis: Vector3 } };
+  },
   radius: number,
   holes: HoleCalloutLookup,
   /** The view the bore is read in, whose row's callout it takes (F06). */
@@ -915,10 +920,15 @@ function boreCallout(
   bodyId: string
 ): HoleCallout | null {
   const faces = body?.topology?.faces ?? [];
-  for (const hash of edge.adjacentFaceHashes ?? []) {
+  const adjacent = (edge.adjacentFaceHashes ?? []).flatMap((hash) => {
     const face = faces.find((candidate) => candidate.hash === hash);
-    const holeId = face?.reference ? holeOfBoreFace(face.reference) : null;
+    return face ? [face] : [];
+  });
+  let named = false;
+  for (const face of adjacent) {
+    const holeId = face.reference ? holeOfBoreFace(face.reference) : null;
     if (!holeId) continue;
+    named = true;
     const callout = holes(holeId, viewId, bodyId);
     if (
       callout &&
@@ -928,7 +938,204 @@ function boreCallout(
     )
       return callout;
   }
-  return null;
+  // A bore that names its hole is that hole's alone (#2291 review).
+  const circle = edge.curve?.circle;
+  return circle && !named
+    ? modeledTapCallout(
+        circle,
+        radius,
+        adjacent,
+        faces,
+        body?.mesh,
+        holes,
+        viewId,
+        bodyId
+      )
+    : null;
+}
+
+/**
+ * #2291: a modeled thread's crests and roots name no hole (#2170), so a rim
+ * of its tap drill is read by where it stands and what it bounds: the one
+ * callout of the modeled tapped holes of `bodyId` whose tap drill is the
+ * rim's diameter, whose bore, where the body's later Moves and copies place
+ * it, runs down the rim's axis past the rim's centre, and whose thread's
+ * roots (a bore of its major diameter on that axis, as the hole table tells
+ * a modeled thread) meet the rim's own bore: the drill-size bore the rim
+ * bounds, followed along the axis while its pieces meet end to end. Null
+ * where no such hole is there, where those that are call it out
+ * differently, or where a hole's copies were not all followed: never a
+ * guess.
+ */
+function modeledTapCallout(
+  circle: { center: Vector3; axis: Vector3 },
+  radius: number,
+  /** The rim's faces. */
+  adjacent: readonly FaceTopology[],
+  /** Every face of the rim's body. */
+  faces: readonly FaceTopology[],
+  /** The body's mesh, which says which way a cylinder faces. */
+  mesh: { vertices: Float32Array; indices: Uint32Array } | undefined,
+  holes: HoleCalloutLookup,
+  viewId: DrawingViewId | undefined,
+  bodyId: string
+): HoleCallout | null {
+  const axisLength = norm(circle.axis);
+  if (!holes.holeIds || !holes.holePlacement || axisLength < 1e-12) return null;
+  const rimAxis = scale(circle.axis, 1 / axisLength);
+  const tolerance = (n: number) =>
+    BORE_RIM_TOLERANCE * Math.max(1, Math.abs(n));
+  /**
+   * Whether `face` faces into the rim's axis (a bore, not a boss), by its
+   * triangles' area, as the hole table reads a bore (`readLoosePiece`).
+   */
+  const facesIn = (face: FaceTopology) => {
+    const p = mesh?.vertices;
+    const indices = mesh?.indices;
+    if (!p || !indices) return false;
+    let inward = 0;
+    let outward = 0;
+    const end = Math.min(
+      face.triangleStart + face.triangleCount,
+      Math.floor(indices.length / 3)
+    );
+    for (let t = Math.max(0, face.triangleStart); t < end; t += 1) {
+      const [a, b, c] = [0, 1, 2].map((k) => {
+        const i = indices[3 * t + k]! * 3;
+        return { x: p[i]!, y: p[i + 1]!, z: p[i + 2]! };
+      }) as [Vector3, Vector3, Vector3];
+      const off = sub(scale(add(add(a, b), c), 1 / 3), circle.center);
+      const radial = sub(off, scale(rimAxis, dot(off, rimAxis)));
+      const facing = dot(cross(sub(b, a), sub(c, a)), radial);
+      if (facing < 0) inward -= facing;
+      else outward += facing;
+    }
+    return inward > 0 && inward > 2 * outward;
+  };
+  /**
+   * A bore about the rim's axis: its radius and its span along it; null
+   * for any other face.
+   */
+  const coaxial = (face: FaceTopology) => {
+    const geometry = face.geometry;
+    if (
+      geometry?.surfaceType !== 'cylinder' ||
+      geometry.radius === undefined ||
+      !geometry.axisStart ||
+      !geometry.axisEnd
+    )
+      return null;
+    const run = sub(geometry.axisEnd, geometry.axisStart);
+    const length = norm(run);
+    if (
+      length < 1e-12 ||
+      Math.abs(Math.abs(dot(run, rimAxis)) / length - 1) > 1e-6
+    )
+      return null;
+    // Measured from the rim, so how far the body stands from the origin
+    // never widens what counts as on its axis or end to end (re-check).
+    const off = sub(geometry.axisStart, circle.center);
+    const at = dot(off, rimAxis);
+    const to = at + dot(run, rimAxis);
+    const reach = Math.max(radius, Math.abs(at), Math.abs(to));
+    if (norm(sub(off, scale(rimAxis, at))) > tolerance(reach)) return null;
+    if (!facesIn(face)) return null;
+    return {
+      radius: geometry.radius,
+      from: Math.min(at, to),
+      to: Math.max(at, to),
+      reach
+    };
+  };
+  const cylinders = faces.flatMap((face) => {
+    const span = coaxial(face);
+    return span ? [{ ...span, face }] : [];
+  });
+  type Span = { from: number; to: number; reach: number };
+  /** Whether `a` and `b` meet end to end, or overlap. */
+  const meet = (a: Span, b: Span) =>
+    a.to >= b.from - tolerance(Math.max(a.reach, b.reach)) &&
+    a.from <= b.to + tolerance(Math.max(a.reach, b.reach));
+  /** Whether `a` and `b` share a length along the axis, not only an end. */
+  const overlap = (a: Span, b: Span) =>
+    a.to > b.from + tolerance(Math.max(a.reach, b.reach)) &&
+    a.from < b.to - tolerance(Math.max(a.reach, b.reach));
+  // The rim's own bore: the cylinders of its radius on its axis it bounds,
+  // then those of that radius they meet end to end (a thread stopped short
+  // leaves its plain drill beyond the roots, its crests running on along
+  // them).
+  const drill = cylinders.filter(
+    (span) => Math.abs(span.radius - radius) <= tolerance(radius)
+  );
+  const bores = drill.filter(({ face }) => adjacent.includes(face));
+  if (bores.length === 0) return null;
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const span of drill)
+      if (!bores.includes(span) && bores.some((bore) => meet(bore, span))) {
+        bores.push(span);
+        grew = true;
+      }
+  }
+  const found = new Map<string, HoleCallout>();
+  for (const holeId of holes.holeIds(viewId, bodyId)) {
+    const callout = holes(holeId, viewId, bodyId);
+    const thread = callout?.thread;
+    if (
+      !callout ||
+      !thread ||
+      thread.cosmetic ||
+      Math.abs(callout.diameter / 2 - radius) > tolerance(radius)
+    )
+      continue;
+    // Its thread's roots along the rim's bore, beside its crests: a wider
+    // bore that only meets it at a shoulder (a counterbore) is no root.
+    const major = thread.majorDiameter / 2;
+    if (
+      !cylinders.some(
+        (root) =>
+          root.radius >= major - tolerance(major) &&
+          root.radius <= major + thread.pitch &&
+          bores.some((bore) => overlap(root, bore))
+      )
+    )
+      continue;
+    const placement = holes.holePlacement(holeId, bodyId as BodyId, viewId);
+    if (placement.incomplete) return null;
+    if (!placement.owned) continue;
+    for (const { axis, mirrored } of placement.bores) {
+      if (!axis) continue;
+      const length = norm(axis.direction);
+      if (length < 1e-12) continue;
+      const direction = scale(axis.direction, 1 / length);
+      if (Math.abs(Math.abs(dot(direction, rimAxis)) - 1) > 1e-6) continue;
+      const off = sub(circle.center, axis.point);
+      const depth = dot(off, direction);
+      const across = norm(sub(off, scale(direction, depth)));
+      const reach = Math.max(norm(circle.center), Math.abs(depth));
+      if (
+        across > tolerance(reach) ||
+        depth < -tolerance(reach) ||
+        (callout.depth !== null && depth > callout.depth + tolerance(reach))
+      )
+        continue;
+      // A mirror's copy turns its thread the other way (#2170 round 5).
+      const placed: HoleCallout = mirrored
+        ? {
+            ...callout,
+            thread: {
+              ...thread,
+              hand: thread.hand === 'left' ? 'right' : 'left'
+            }
+          }
+        : callout;
+      found.set(
+        holeCalloutLabel(placed, (n) => String(n)),
+        placed
+      );
+    }
+  }
+  return found.size === 1 ? [...found.values()][0]! : null;
 }
 
 export function annotationBody(
@@ -4034,6 +4241,11 @@ export interface AnnotationLayout {
   images?: SheetImage[];
   /** Where the annotation's text sits, for picking and selection. */
   box: AnnotationBox;
+  /**
+   * How many of the leading open strokes are an angle's dimension arc,
+   * broken round its label (#2289); one when absent.
+   */
+  arcStrokes?: number;
 }
 
 type XY = [number, number];
@@ -4544,8 +4756,99 @@ function angleLayout(
     ],
     0
   );
+  // #2289: the arc breaks where the label's text lies on it (a wide or
+  // stacked label reaches it beside or below the bisector), so no stroke
+  // runs through the value in the drawing or its exports.
+  // The stretch from an arrow tip that starts on the label stays, so the
+  // arrowhead keeps its line; elsewhere the arc breaks round the label.
+  const inset = LABEL_BOX_PAD_MM - ANGLE_TEXT_GAP_MM;
+  const runs = clearOfBox(points, {
+    x: placed.box.x + inset,
+    y: placed.box.y + inset,
+    width: placed.box.width - 2 * inset,
+    height: placed.box.height - 2 * inset
+  });
+  strokes.splice(
+    0,
+    1,
+    ...runs.map((run): SheetStroke => ({ kind: 'dimension', points: run }))
+  );
   strokes.push(...placed.strokes);
-  return { strokes, texts: placed.texts, box: placed.box };
+  return {
+    strokes,
+    texts: placed.texts,
+    box: placed.box,
+    ...(runs.length !== 1 ? { arcStrokes: runs.length } : {})
+  };
+}
+
+/** The padding {@link placedLabel} sets round a label's text in its box. */
+const LABEL_BOX_PAD_MM = 0.8;
+/** How far an angle's dimension arc stops short of its label's text. */
+const ANGLE_TEXT_GAP_MM = 0.4;
+
+/**
+ * A polyline (flat x, y pairs) with the stretches inside an axis-aligned box
+ * taken out, as runs, except a stretch from either end: an arc's ends carry
+ * its arrowheads, which never lose their line.
+ */
+function clearOfBox(points: number[], box: AnnotationBox): number[][] {
+  const x0 = box.x;
+  const x1 = box.x + box.width;
+  const y0 = box.y;
+  const y1 = box.y + box.height;
+  // The polyline cut where it crosses the box's edges, in order.
+  const pieces: { inside: boolean; points: number[] }[] = [];
+  const emit = (inside: boolean, from: XY, to: XY) => {
+    const last = pieces.at(-1);
+    if (last?.inside === inside) last.points.push(to[0], to[1]);
+    else pieces.push({ inside, points: [from[0], from[1], to[0], to[1]] });
+  };
+  for (let i = 0; i + 3 < points.length; i += 2) {
+    const px = points[i]!;
+    const py = points[i + 1]!;
+    const dx = points[i + 2]! - px;
+    const dy = points[i + 3]! - py;
+    const at = (t: number): XY => [px + dx * t, py + dy * t];
+    // Liang-Barsky: the parameter range of the segment within the box.
+    let enter = 0;
+    let leave = 1;
+    for (const [p, q] of [
+      [-dx, px - x0],
+      [dx, x1 - px],
+      [-dy, py - y0],
+      [dy, y1 - py]
+    ] as const) {
+      if (p === 0) {
+        if (q < 0) enter = 2;
+        continue;
+      }
+      const t = q / p;
+      if (p < 0) enter = Math.max(enter, t);
+      else leave = Math.min(leave, t);
+    }
+    if (enter >= leave) {
+      emit(false, at(0), at(1));
+      continue;
+    }
+    if (enter > 0) emit(false, at(0), at(enter));
+    emit(true, at(enter), at(leave));
+    if (leave < 1) emit(false, at(leave), at(1));
+  }
+  // Kept pieces next to each other join into one run.
+  const runs: number[][] = [];
+  let joined = false;
+  pieces.forEach((piece, index) => {
+    const kept = !piece.inside || index === 0 || index === pieces.length - 1;
+    if (!kept) {
+      joined = false;
+      return;
+    }
+    if (joined) runs.at(-1)!.push(...piece.points.slice(2));
+    else runs.push([...piece.points]);
+    joined = true;
+  });
+  return runs;
 }
 
 /**

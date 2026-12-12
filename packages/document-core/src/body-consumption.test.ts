@@ -26,6 +26,7 @@ import {
   findBodyNode,
   findFeature,
   historyForkMessage,
+  historyForkMessages,
   historyForks,
   listFeaturesInOrder,
   mirrorBody,
@@ -216,6 +217,9 @@ describe('history fork detection', () => {
       targetBodyIds: [outside.bodyId, inside.bodyId]
     }).document;
     expect(historyForks(reassembled)).toEqual([]);
+    // The build's warnings, and the history digest of `Inside`, follow.
+    expect(historyForkMessages(document).get(inside.featureId)).toHaveLength(2);
+    expect(historyForkMessages(reassembled).size).toBe(0);
   });
 
   it('does not report a boolean operand it keeps (M11)', () => {

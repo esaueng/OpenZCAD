@@ -22,6 +22,7 @@ import {
   sheetMarkLookup,
   readCounterbore,
   readCountersink,
+  resolveDrawingAnnotation,
   defaultDimensionDecimals,
   formatDrawingNumber,
   type AnnotationBodies,
@@ -270,6 +271,12 @@ interface BodyContext {
   /** Faces of the import's recognized features. */
   recognized: ReadonlySet<number>;
   bbox?: BoundingBox;
+  /**
+   * The body's mesh, where it has one: a countersink is read from it as
+   * its callout reads it, so a hole ends where material first crosses its
+   * bore (#3049).
+   */
+  mesh?: { vertices: Float32Array; indices: Uint32Array };
 }
 
 /** Like chamfers: one size and angle, stated once with a count. */
@@ -915,7 +922,10 @@ function bodyRequirements(
       const used = new Set<FaceTopology>();
       for (const axis of hole.axes) {
         const along = axisOf(axis.direction);
-        const holeEdge = edges.find(
+        // Every rim of the size on this axis: a separate coaxial bore's
+        // rims are on it too, and the countersink opens onto none of them
+        // (#3049).
+        const holeEdges = edges.filter(
           (edge) =>
             edge.curve?.circle &&
             circleInGroup({ ...hole, axes: [axis] }, edge.curve.circle)
@@ -923,7 +933,7 @@ function bodyRequirements(
         // The cone's outer rim: its widest circle.
         let reading: ReturnType<typeof readCountersink> | null = null;
         for (const cone of chamfer.faces) {
-          if (used.has(cone) || !holeEdge) continue;
+          if (used.has(cone) || holeEdges.length === 0) continue;
           const rim = edges
             .filter(
               (edge) =>
@@ -934,9 +944,21 @@ function bodyRequirements(
               (a, b) => b.curve!.circle!.radius - a.curve!.circle!.radius
             )[0];
           if (!rim) continue;
-          const found = readCountersink(holeEdge, rim, edges, faces);
-          if (found.ok && found.cone === cone) {
-            reading = found;
+          // Read as the callout reads it, with the body's mesh (#3049).
+          for (const holeEdge of holeEdges) {
+            const found = readCountersink(
+              holeEdge,
+              rim,
+              edges,
+              faces,
+              context.mesh
+            );
+            if (found.ok && found.cone === cone) {
+              reading = found;
+              break;
+            }
+          }
+          if (reading) {
             used.add(cone);
             break;
           }
@@ -1311,6 +1333,18 @@ export function auditDrawingDimensions(
   };
 }
 
+/**
+ * Dimension kinds the check has no model reading for: one that resolves
+ * measures the model, but nothing here counts it toward a requirement.
+ */
+const outsideAuditMessage: Partial<Record<string, string>> = {
+  'arc-angle':
+    'It measures the angle an arc sweeps, which this check does not read.',
+  'three-point-angle':
+    'It measures an angle between three points, which this check does not read.',
+  distance: 'It measures a distance this check does not read.'
+};
+
 export function readDimensionState(
   source: DrawingSheet,
   sourceBodies: AnnotationBodies,
@@ -1352,7 +1386,8 @@ export function readDimensionState(
             (feature) => feature.participatingFaceHashes
           )
         ),
-        bbox: body.bbox
+        bbox: body.bbox,
+        ...(body.mesh ? { mesh: body.mesh } : {})
       })
     );
   }
@@ -1389,6 +1424,26 @@ export function readDimensionState(
     );
     const reading = read && keyedReading(read, geometry, annotation.viewId);
     if (!reading) {
+      // A kind this check has no reading for (#2288) still measures the
+      // model when it resolves: said as outside the check, not as broken.
+      const outside = outsideAuditMessage[annotation.kind];
+      if (
+        outside !== undefined &&
+        resolveDrawingAnnotation(
+          annotation,
+          views.get(annotation.viewId),
+          sourceBodies,
+          units,
+          undefined,
+          undefined,
+          marks
+        ).ok
+      ) {
+        // A reference dimension states no requirement to check.
+        if (!annotation.reference)
+          audit.unchecked.push({ annotationId: id, message: outside });
+        continue;
+      }
       audit.unchecked.push({
         annotationId: id,
         message: 'It does not measure anything in the current model.'

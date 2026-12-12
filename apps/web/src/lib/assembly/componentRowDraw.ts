@@ -84,11 +84,16 @@ export function assemblyComponentRows(
   for (const part of parts) {
     const built =
       part.rowBodyId !== null ? (current(part.rowId) ?? null) : null;
+    // #2856: a clean build that waits on nothing shows what the row builds.
+    const build = built ? geometry.builds.get(part.rowId) : undefined;
     bom.set(part.componentId, {
       rowId: part.rowId,
       rowName: part.rowName,
       bodyId: built ? part.rowBodyId : null,
-      document: built
+      document: built,
+      ...(build && !build.standIn && !build.waiting
+        ? { settledContentKey: build.contentKey }
+        : {})
     });
   }
   const shownFor = (part: (typeof parts)[number]) =>

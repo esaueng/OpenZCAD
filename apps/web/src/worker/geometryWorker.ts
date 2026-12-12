@@ -49,6 +49,7 @@ import type {
   ExactExportFailures,
   ExactExportPlan,
   ExactExportTarget,
+  HistoryReplayReason,
   PersistedHistorySession,
   RebuildProgress,
   SectionBoundaryReport,
@@ -60,6 +61,7 @@ import type {
   SketchSolveAnchor,
   SketchSolveOutcome
 } from '@openzcad/kernel-adapter/exact';
+import type { ValidationRebuild } from '../lib/validationRebuild';
 import {
   substitutableOf,
   type ActiveRowOverride,
@@ -661,6 +663,8 @@ export type GeometrySyncResult =
       version: number;
       requestId?: string;
       transient?: boolean;
+      /** A one-off check's history rebuild (see `ValidationRebuild`). */
+      rebuild?: ValidationRebuild;
       derived: ProjectDocument['derived'];
       prepared?: PreparedDisplay;
       /** Topology placeholders are decoded before this result is adopted. */
@@ -1135,6 +1139,8 @@ let exactKernelError: unknown;
 let exactKernelPromise: Promise<ExactKernel | null> | null = null;
 let booleanProbeNeeded: typeof booleanEvolutionProbeNeeded | undefined;
 let rebuildMetrics: Record<string, number> = {};
+/** Why the current job's history build replayed from the first feature. */
+let rebuildReplayReason: HistoryReplayReason | undefined;
 /** Persisted-session helpers from the loaded adapter module. */
 let sessionModule:
   | {
@@ -1293,6 +1299,7 @@ function loadExactKernel(): Promise<ExactKernel | null> {
       shareRetainedMeasurements: true,
       onRebuildCacheEvent: (event) => {
         if (event.sessionRestore) lastSessionRestore = event.sessionRestore;
+        rebuildReplayReason = event.replayReason;
         rebuildMetrics = {
           replayedFeatures: event.replayed,
           restoredFeatures: event.restored,
@@ -1803,6 +1810,7 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
   const workerStartedMs = performance.now();
   const queueMs = workerStartedMs - job.queuedAtMs;
   rebuildMetrics = {};
+  rebuildReplayReason = undefined;
   let resultCacheHit = true;
   let transient = false;
   let forceFull = request.type === 'sync' && request.forceFull === true;
@@ -2890,6 +2898,21 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
     if (!broadcastGate.isCurrent(job.broadcastToken)) {
       return;
     }
+    // How a one-off check's rebuild went, for the release trace and the
+    // direct-edit log; a result served from the cache rebuilt nothing.
+    const rebuild: ValidationRebuild | undefined =
+      request.requestId &&
+      rebuildMetrics.restoredFeatures !== undefined &&
+      rebuildMetrics.replayedFeatures !== undefined
+        ? {
+            detail: {
+              restored: rebuildMetrics.restoredFeatures,
+              replayed: rebuildMetrics.replayedFeatures,
+              total: document.featureOrder.length
+            },
+            ...(rebuildReplayReason ? { message: rebuildReplayReason } : {})
+          }
+        : undefined;
     const result: GeometrySyncResult = {
       type: 'sync',
       ok: true,
@@ -2897,6 +2920,7 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
       version: document.version,
       ...(request.requestId ? { requestId: request.requestId } : {}),
       ...(transient ? { transient: true } : {}),
+      ...(rebuild ? { rebuild } : {}),
       derived
     };
     if (request.requestId) {

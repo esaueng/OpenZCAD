@@ -2,6 +2,7 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -273,12 +274,14 @@ import {
 import { sheetListsParts } from '../lib/drawing/sheetParts';
 import {
   allPinnedPartBodies,
+  partRowBuilds,
   partRowState,
   partRowSwapper,
   keptPartRowsHeld,
   viewPartRowMismatches,
   type PartRowState,
-  type SheetPartRowSwaps
+  type SheetPartRowSwaps,
+  type ViewPartRowMismatch
 } from '../lib/drawing/viewPartRows';
 import {
   sectionViewCut,
@@ -4401,6 +4404,7 @@ function ToleranceFields(props: {
   // v156: why the last typed amount was refused, until another is taken.
   const [refusal, setRefusal] = useState<string | null>(null);
   useEffect(() => setRefusal(null), [selected.annotationId]);
+  const refusalId = useId();
   const angular = (
     DRAWING_ANGLE_DIMENSION_KINDS as readonly DrawingDimension['kind'][]
   ).includes(selected.kind);
@@ -4442,11 +4446,14 @@ function ToleranceFields(props: {
         : { upper: other, lower: typed };
     const inPair = storedDrawingToleranceAmount(value / factor);
     if (inPair !== null)
-      return set({
-        kind: pair.kind,
-        ...join(inPair, edited === 'upper' ? pair.lower : pair.upper),
-        ...(pairUnits === undefined ? {} : { units: pairUnits })
-      });
+      return set(
+        {
+          kind: pair.kind,
+          ...join(inPair, edited === 'upper' ? pair.lower : pair.upper),
+          ...(pairUnits === undefined ? {} : { units: pairUnits })
+        },
+        edited
+      );
     const typed = storedDrawingToleranceAmount(value);
     if (typed === null) return setRefusal(roundingRefusal(value, typedUnit));
     const other = storedDrawingToleranceAmount(
@@ -4456,9 +4463,46 @@ function ToleranceFields(props: {
       return setRefusal(
         `${amountText(value)} ${typedUnit} would round in ${UNIT_NAMES[pairUnits ?? props.units].toLowerCase()}, the units this tolerance is in, and its other bound would round in ${UNIT_NAMES[props.units].toLowerCase()}.`
       );
-    set({ kind: pair.kind, ...join(typed, other), ...printed });
+    set({ kind: pair.kind, ...join(typed, other), ...printed }, edited);
   };
-  const set = (next: DrawingTolerance | null) => {
+  /**
+   * #2287: why a typed amount leaves a tolerance the document refuses,
+   * named against the field it was typed in, as the editor's other
+   * refusals (and an assembly limit's minimum and maximum) are, so the
+   * field never just reverts.
+   */
+  const invalidRefusal = (
+    next: DrawingTolerance,
+    edited: 'upper' | 'lower' | 'amount' | undefined
+  ): string => {
+    const signed = (amount: number, unit: string) =>
+      `${amount > 0 ? '+' : ''}${amountText(amount)}${unit === '°' ? '' : ' '}${unit}`;
+    // The bound as the field shows it and, when the pair is in other units,
+    // as it is stored, since the field's rounded reading is not the limit
+    // (7 mm shows as 0.275591 in, and 0.275590945 in is above it).
+    const bound = (amount: number) =>
+      factor === 1 || pairUnits === undefined
+        ? signed(shown(amount), typedUnit)
+        : `${signed(shown(amount), typedUnit)} (${signed(amount, unitLabel(pairUnits))})`;
+    if (
+      'upper' in next &&
+      next.upper <= next.lower &&
+      tolerance &&
+      'upper' in tolerance
+    ) {
+      if (edited === 'lower')
+        return `The lower deviation must be below the upper, ${bound(tolerance.upper)}.`;
+      if (edited === 'upper')
+        return `The upper deviation must be above the lower, ${bound(tolerance.lower)}.`;
+    }
+    if (next.kind === 'symmetric' && next.value <= 0)
+      return 'The ± amount must be greater than zero.';
+    return `The dimension ${drawingToleranceError(next)}.`;
+  };
+  const set = (
+    next: DrawingTolerance | null,
+    edited?: 'upper' | 'lower' | 'amount'
+  ) => {
     // v105: a toleranced diameter states its diameter, not a hole's
     // callout, so a thread class goes with the callout.
     const { tolerance: _previous, ...kept } = selected;
@@ -4466,7 +4510,8 @@ function ToleranceFields(props: {
       next && 'threadClass' in kept
         ? (({ threadClass: _thread, ...other }) => other)(kept)
         : kept;
-    if (next && drawingToleranceError(next)) return;
+    if (next && drawingToleranceError(next))
+      return setRefusal(invalidRefusal(next, edited));
     // v156: a new tolerance is at least the floor; what this one already
     // states keeps its meaning.
     const floor =
@@ -4550,6 +4595,7 @@ function ToleranceFields(props: {
           label="±"
           value={shown(tolerance.value)}
           disabled={!editable}
+          describedBy={refusal ? refusalId : undefined}
           onCommit={(value) => {
             const stored = storedTypedAmount(
               value,
@@ -4559,11 +4605,14 @@ function ToleranceFields(props: {
             );
             if (!stored) setRefusal(roundingRefusal(value, typedUnit));
             else
-              set({
-                kind: 'symmetric',
-                value: stored.amount,
-                ...(angular ? {} : { units: stored.units })
-              });
+              set(
+                {
+                  kind: 'symmetric',
+                  value: stored.amount,
+                  ...(angular ? {} : { units: stored.units })
+                },
+                'amount'
+              );
           }}
         />
       )}
@@ -4573,12 +4622,14 @@ function ToleranceFields(props: {
             label="Upper"
             value={shown(tolerance.upper)}
             disabled={!editable}
+            describedBy={refusal ? refusalId : undefined}
             onCommit={(upper) => setBound(tolerance, 'upper', upper)}
           />
           <AmountField
             label="Lower"
             value={shown(tolerance.lower)}
             disabled={!editable}
+            describedBy={refusal ? refusalId : undefined}
             onCommit={(lower) => setBound(tolerance, 'lower', lower)}
           />
         </div>
@@ -4595,7 +4646,7 @@ function ToleranceFields(props: {
           </p>
         )}
       {refusal && (
-        <p className="drawing-hint" role="alert">
+        <p className="drawing-hint" role="alert" id={refusalId}>
           {refusal}
         </p>
       )}
@@ -4606,12 +4657,15 @@ function ToleranceFields(props: {
 /**
  * A tolerance amount as typed: kept as text until committed, so "-0.05"
  * survives its intermediate "-" and "-0.0"; a value the tolerance refuses
- * (an upper below its lower, a non-positive ±) reverts.
+ * (an upper below its lower, a non-positive ±) reverts, and the editor
+ * says why in the message `describedBy` names (#2287).
  */
 function AmountField(props: {
   label: string;
   value: number;
   disabled: boolean;
+  /** The id of the editor's refusal, while one is shown. */
+  describedBy?: string;
   onCommit: (value: number) => void;
 }) {
   const [draft, setDraft] = useState(amountText(props.value));
@@ -4633,6 +4687,7 @@ function AmountField(props: {
         value={draft}
         disabled={props.disabled}
         aria-label={`Tolerance ${props.label === '±' ? 'amount' : props.label.toLowerCase()}`}
+        aria-describedby={props.describedBy}
         onChange={(event) => setDraft(event.target.value)}
         onBlur={commit}
         onKeyDown={(event) => {
@@ -6875,6 +6930,31 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     liveRowHoles,
     viewThreads
   ]);
+  /**
+   * #2856: which bodies each row's build is known to show, read from the
+   * builds Draw already has: the pinned parts' rows built for the parts
+   * list, once settled, and the active row's own build while it is built
+   * with no feature failing. Never built for the asking.
+   */
+  const assemblyRowParts = props.assemblyRows?.parts;
+  const knownRowBuilds = useMemo(
+    () =>
+      partRowBuilds(
+        document,
+        assemblyRowParts,
+        geometryPending || (failedFeatures?.length ?? 0) > 0
+          ? null
+          : (bodyId) => isLiveBody(bodyId) && !failedBodies?.has(bodyId)
+      ),
+    [
+      document,
+      assemblyRowParts,
+      geometryPending,
+      failedFeatures,
+      failedBodies,
+      isLiveBody
+    ]
+  );
   const partRowMismatches = useMemo(
     () =>
       sheet && !keptDrawing
@@ -6886,10 +6966,20 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
                   )
                 }
               : {}),
-            drawn: partRowStates
+            drawn: partRowStates,
+            builds: knownRowBuilds,
+            swaps: partSwaps.get(sheet.sheetId) ?? NO_PART_ROW_SWAPS
           })
         : [],
-    [sheet, document, substituting, keptDrawing, partRowStates]
+    [
+      sheet,
+      document,
+      substituting,
+      keptDrawing,
+      partRowStates,
+      knownRowBuilds,
+      partSwaps
+    ]
   );
   /**
    * #2840 (PR 3): a kept drawing is held while a guarded view of it draws a
@@ -7753,6 +7843,14 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       setPinCheck(null);
       props.onStatus(verdict.refusal);
     }
+  };
+  /**
+   * #2856: draws a view in the row its pinned parts show, by setting its
+   * base view's Configuration, as the panel's Configuration does.
+   */
+  const drawInPartRow = ({ offer }: ViewPartRowMismatch) => {
+    const base = sheet?.views.find((view) => view.viewId === offer?.baseViewId);
+    if (base && offer) pinView(base, offer.rowId);
   };
   settlePin.current = () => {
     if (!pinCheck || !sheet) return;
@@ -10701,9 +10799,22 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
             (entry) => entry.view.viewId === selectedView.viewId
           );
           return mismatch ? (
-            <p className="drawing-hint drawing-row-mismatch" role="note">
-              {mismatch.reason}
-            </p>
+            <>
+              <p className="drawing-hint drawing-row-mismatch" role="note">
+                {mismatch.reason}
+              </p>
+              {mismatch.offer && (
+                <button
+                  type="button"
+                  className="secondary drawing-row-offer"
+                  disabled={!editable}
+                  title={editDisabledReason ?? undefined}
+                  onClick={() => drawInPartRow(mismatch)}
+                >
+                  {`Draw this view in ${mismatch.offer.rowName}`}
+                </button>
+              )}
+            </>
           ) : null;
         })()}
         {(() => {
@@ -11668,6 +11779,20 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         ) : exportBlocked && !compact ? (
           <div className="drawing-banner is-blocked" role="status">
             <span>{exportReason}</span>
+            {exportReason === partRowReason && partRowMismatches[0]?.offer && (
+              <button
+                type="button"
+                className="secondary"
+                disabled={!editable}
+                title={
+                  editDisabledReason ??
+                  'Sets the view’s Configuration, as its panel does. Views made from it follow.'
+                }
+                onClick={() => drawInPartRow(partRowMismatches[0]!)}
+              >
+                {`Draw this view in ${partRowMismatches[0].offer.rowName}`}
+              </button>
+            )}
             {substitutable.length > 0 && (
               <button
                 type="button"

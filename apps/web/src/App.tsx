@@ -297,6 +297,8 @@ import {
   assertFeatureReorderCommits,
   commandFactories,
   composeCommands,
+  resolveCommand,
+  foldedFaceOffset,
   prepareLegacySketchConversion,
   duplicateFeatureCommands,
   duplicateFeatureRefusal,
@@ -612,7 +614,10 @@ import {
   historyStepMessage
 } from './lib/commandOutcome';
 import { tintPreviewResultBodies } from './lib/previewBodyTint';
-import { remappedBlendEdge } from './lib/inPlace/blendEdgeRemap';
+import {
+  blendInputPredecessor,
+  remappedBlendEdge
+} from './lib/inPlace/blendEdgeRemap';
 import { cancelCommandChipEntry } from './lib/inPlace/chipCancel';
 import {
   chipEntryLostItsPicks,
@@ -807,6 +812,10 @@ import {
 import { countReactCommit, mark, measure, timed, timedAsync } from './lib/perf';
 import { beginEditTrace } from './lib/editTrace';
 import { traceFaceDrag, traceFaceDragPublish } from './lib/faceDragTrace';
+import {
+  noteValidationRebuild,
+  type ValidationRebuild
+} from './lib/validationRebuild';
 import { quantityTypedIn } from './lib/parameterQuantity';
 import {
   modalHoldsKeyboard,
@@ -2148,6 +2157,12 @@ const LazyFlatPatternDialog = lazyWithStaleChunkNotice(() =>
 );
 // Off the entry chunk: nothing shows for the first 600 ms of a run anyway,
 // and most sessions never move a file at all.
+// Drawn only while a direct edit's check runs long: kept off first paint.
+const LazyEditCheckProgress = lazyWithStaleChunkNotice(() =>
+  import('./components/EditCheckProgress').then((module) => ({
+    default: module.EditCheckProgress
+  }))
+);
 const LazyActivityPill = lazyWithStaleChunkNotice(() =>
   import('./components/ActivityPill').then((module) => ({
     default: module.ActivityPill
@@ -2574,10 +2589,13 @@ import { useGeometryWorker } from './hooks/useGeometryWorker';
 import { useProjectView } from './hooks/useProjectView';
 import { useAppSettingsSync } from './hooks/useAppSettingsSync';
 import {
-  DIRECT_EDIT_BUSY,
   useDirectEditCommit,
+  type DirectEditFallback,
+  type DirectEditRebase,
   type DirectEditRoute
 } from './hooks/useDirectEditCommit';
+import { retargetFace } from './lib/interaction/retargetFace';
+import { cardHeldByNewerRelease } from './lib/interaction/releaseCardOwner';
 import { introducesBuildFailure } from './lib/directEditVerdict';
 import { useRetakenRelease } from './hooks/useRetakenRelease';
 import { useSettledFlag } from './hooks/useSettledFlag';
@@ -3081,6 +3099,14 @@ interface OffsetPreviewCandidate {
   bodyId: BodyId;
   /** The very command the preview applied, so a commit can reuse its ids. */
   command: AnyCommand;
+  /**
+   * The feature the plan edits (`OffsetEditPlan.editedFeatureId`): for a
+   * push folded into the newest Offset face, that feature, whose records
+   * then judge the preview (`CommandDefinition.amends`).
+   */
+  amends?: FeatureId | null | undefined;
+  /** What that feature held before this drag (`foldedFaceOffset`). */
+  foldedOffset?: number;
   label: string;
   successMessage: string;
   baseProjectId: ProjectDocument['projectId'];
@@ -3614,6 +3640,30 @@ const CLOUD_UNAVAILABLE_SETTINGS_MESSAGE =
   'Cloud unavailable · settings and projects stay on this device.';
 const IMPORT_ALREADY_RUNNING_STATUS =
   'Another import is still running. Try again once it completes.';
+
+/**
+ * One release's record, for the interaction diagnostics log and for its own
+ * outcome. The commit advances the document and `commit-complete` resets the
+ * machine before `onCommitted` runs, so both are captured at release.
+ */
+interface PendingDirectEdit {
+  document: ProjectDocument;
+  interaction: InteractionState;
+  value: number;
+  startedAt: number;
+  /**
+   * The user picked something else while this edit was being checked. A
+   * refusal landing afterwards posts no top bar chip, even if that pick
+   * has since been cleared.
+   */
+  selectionMovedOn?: boolean;
+  cancelReleasedDisplay?: () => void;
+  restoreOffsetDisplay?: () => void;
+  /** Rewords the release's refusal as its preview would (a face move). */
+  rewordRefusal?: (diagnostic: CommandDiagnostic) => CommandDiagnostic;
+  /** How the release check's exact rebuild went (W02 diagnostics). */
+  rebuild?: ValidationRebuild;
+}
 
 export function App() {
   // Counts this component's commits for the interaction probes. Deliberately
@@ -5013,6 +5063,9 @@ export function App() {
     setStatusEntry((current) => retireStatus(current, Date.now()));
   }, []);
   const [busy, setBusy] = useState(false);
+  // A direct edit's exact check is running or releases wait behind one:
+  // the edit-check card counts it once it takes long enough to notice.
+  const [directEditChecking, setDirectEditChecking] = useState(false);
   const patternAbortRef = useRef<AbortController | null>(null);
   const [patternProgress, setPatternProgress] = useState<{
     name: string;
@@ -5940,26 +5993,17 @@ export function App() {
   const previewDeferredRef = useRef(previewDeferred);
   previewDeferredRef.current = previewDeferred;
   /**
-   * Pre-edit snapshot for the interaction diagnostics log. The commit advances
-   * the document and `commit-complete` resets the machine before `onCommitted`
-   * runs, so both are captured when validation starts.
+   * The newest release's record (see {@link PendingDirectEdit}): the one under
+   * the hand. An earlier release still being checked keeps its own record,
+   * which `useDirectEditCommit` hands back with its outcome.
    */
-  const pendingDirectEditRef = useRef<{
-    document: ProjectDocument;
-    interaction: InteractionState;
-    value: number;
-    startedAt: number;
-    /**
-     * The user picked something else while this edit was being checked. A
-     * refusal landing afterwards posts no top bar chip, even if that pick
-     * has since been cleared.
-     */
-    selectionMovedOn?: boolean;
-    cancelReleasedDisplay?: () => void;
-    restoreOffsetDisplay?: () => void;
-    /** Rewords the release's refusal as its preview would (a face move). */
-    rewordRefusal?: (diagnostic: CommandDiagnostic) => CommandDiagnostic;
-  } | null>(null);
+  const pendingDirectEditRef = useRef<PendingDirectEdit | null>(null);
+  /**
+   * The newest release made, until its own outcome: unlike
+   * {@link pendingDirectEditRef}, a retake leaves it. Whether it holds the
+   * card is `cardHeldByNewerRelease`.
+   */
+  const releaseCardOwnerRef = useRef<PendingDirectEdit | null>(null);
   /**
    * The rewording of a release set aside by a retake, for the validation
    * that lands it as it was let go (a release at the same value, Escape, or
@@ -6003,16 +6047,21 @@ export function App() {
   function recordDirectEditOutcome(
     outcome: DirectEditFixtureOutcome,
     input: {
-      interaction?: InteractionState;
-      document?: ProjectDocument;
+      /** The release being checked: its snapshot, start and rebuild. */
+      pending?: {
+        interaction: InteractionState;
+        document: ProjectDocument;
+        startedAt: number;
+        rebuild?: ValidationRebuild;
+      } | null;
       value: number;
       message?: string;
       detail?: string;
-      validateMs?: number;
     }
   ) {
-    const interaction = input.interaction ?? interactionRef.current;
-    const document = input.document ?? managerRef.current?.document;
+    const { pending } = input;
+    const interaction = pending?.interaction ?? interactionRef.current;
+    const document = pending?.document ?? managerRef.current?.document;
     if (!document) {
       return;
     }
@@ -6063,8 +6112,11 @@ export function App() {
       ...(input.detail ? { detail: input.detail } : {}),
       timings: {
         degraded: previewDeferredRef.current,
-        ...(input.validateMs !== undefined
-          ? { validateMs: input.validateMs }
+        ...(pending
+          ? {
+              validateMs: performance.now() - pending.startedAt,
+              rebuild: pending.rebuild
+            }
           : {})
       },
       kernel: KERNEL_BUILD,
@@ -7485,6 +7537,11 @@ export function App() {
               offset,
               bodyId: plan.bodyId,
               command: plan.command,
+              amends: plan.editedFeatureId as FeatureId | null,
+              foldedOffset: foldedFaceOffset(
+                base,
+                plan.editedFeatureId as FeatureId | null
+              ),
               label: plan.command.label,
               successMessage: plan.successMessage,
               baseProjectId: base.projectId,
@@ -7601,6 +7658,8 @@ export function App() {
           label: candidate.label,
           bodyId: candidate.bodyId,
           command: candidate.command,
+          amends: candidate.amends,
+          foldedOffset: candidate.foldedOffset,
           ...(candidate.validationTargets
             ? { validationTargets: candidate.validationTargets }
             : {}),
@@ -8093,20 +8152,24 @@ export function App() {
     [regionExtrudePreview]
   );
 
-  const directEditCommit = useDirectEditCommit({
+  const directEditCommit = useDirectEditCommit<PendingDirectEdit | null>({
     manager: () => managerRef.current,
     // Built with the live lineage demand: the commit then adopts this result
     // as the live one (`adoptValidatedResult`) rather than rebuilding it.
-    derive: (document) => {
+    derive: (document, signal, pending) => {
       const current = interactionRef.current;
-      return syncCandidate(
-        document,
-        undefined,
-        geometry.liveLineageDemand(),
-        current.mode === 'face' && current.op === 'offset-face'
+      return syncCandidate(document, undefined, geometry.liveLineageDemand(), {
+        ...(current.mode === 'face' && current.op === 'offset-face'
           ? { prepareBodyId: current.target.bodyId as BodyId }
-          : undefined
-      );
+          : {}),
+        // Cancelled: a rebuild still queued in the worker is skipped.
+        ...(signal ? { signal } : {})
+      }).then((derived) => {
+        // W02: the history path the check took, on this release's own
+        // record (a queued release behind it has its own).
+        if (pending) noteValidationRebuild(pending, derived);
+        return derived;
+      });
     },
     commit: (command, derived) => requestCommand(command, derived),
     onValidationStart: (value) => {
@@ -8122,7 +8185,9 @@ export function App() {
         carried !== null &&
         carried.value === value &&
         carried.selectionKey === faceOffsetPlanKey(interactionRef.current);
-      pendingDirectEditRef.current = document
+      // This release's own record: it comes back with its outcome, which
+      // may land after a later release (queued behind it) took the ref.
+      const record: PendingDirectEdit | null = document
         ? {
             document,
             interaction: interactionRef.current,
@@ -8131,22 +8196,44 @@ export function App() {
             ...(resumed ? { rewordRefusal: carried.reword } : {})
           }
         : null;
+      pendingDirectEditRef.current = record;
+      releaseCardOwnerRef.current = record;
       dispatchInteraction({
         type: 'validation-start',
         value,
         typed: typedCommitRef.current
       });
+      return record;
     },
-    onValidationFailed: (refusal, value) => {
-      const pending = pendingDirectEditRef.current;
+    onDequeued: (pending) => {
+      // Queued behind another edit: its check starts now, on the document
+      // the edits ahead of it left.
+      const document = managerRef.current?.document;
+      if (!pending || !document) return;
+      pending.document = document;
+      pending.startedAt = performance.now();
+    },
+    onValidationFailed: (refusal, value, pending) => {
       const diagnostic = pending?.rewordRefusal?.(refusal) ?? refusal;
       // What the status line and the top bar say: a face offset's limit
       // with its unit, as the card says it. The record keeps the adapter's.
       const shownMessage = shownOffsetLimit(diagnostic).message;
       pending?.cancelReleasedDisplay?.();
-      pendingDirectEditRef.current = null;
+      // A release let go after this one on the same pick (selected away and
+      // back between the two), still waiting, checked or taken back under
+      // the hand, holds the card: an older refusal is not its to show.
+      const newer = cardHeldByNewerRelease(
+        releaseCardOwnerRef.current,
+        pending,
+        interactionRef.current
+      );
+      if (pendingDirectEditRef.current === pending)
+        pendingDirectEditRef.current = null;
+      if (releaseCardOwnerRef.current === pending)
+        releaseCardOwnerRef.current = null;
       const current = managerRef.current?.document;
       if (
+        !newer &&
         current &&
         pending?.document.projectId === current.projectId &&
         pending.document.version === current.version &&
@@ -8164,17 +8251,20 @@ export function App() {
         });
       }
       recordDirectEditOutcome('refused', {
-        ...(pending
-          ? {
-              interaction: pending.interaction,
-              document: pending.document,
-              validateMs: performance.now() - pending.startedAt
-            }
-          : {}),
+        pending,
         value,
         message: diagnostic.message,
         ...(diagnostic.detail ? { detail: diagnostic.detail } : {})
       });
+      if (newer) {
+        // The newer release's card, value and preview stay as they are.
+        const name = directEditBodyName(pending);
+        setStatus(name ? `${name}: ${shownMessage}` : shownMessage, {
+          refusal: true,
+          ...(diagnostic.detail ? { detail: diagnostic.detail } : {})
+        });
+        return;
+      }
       cylinderRadiusPreview.clear();
       // A refusal at release can arrive before its streamed preview. Keep
       // the last accepted shape just as an in-drag refusal does, provided
@@ -8234,16 +8324,16 @@ export function App() {
         ...(diagnostic.detail ? { detail: diagnostic.detail } : {})
       });
     },
-    onCommitted: (bodyId) => {
-      const pending = pendingDirectEditRef.current;
+    onCommitted: (bodyId, pending) => {
       pending?.cancelReleasedDisplay?.();
-      pendingDirectEditRef.current = null;
+      if (pendingDirectEditRef.current === pending)
+        pendingDirectEditRef.current = null;
+      if (releaseCardOwnerRef.current === pending)
+        releaseCardOwnerRef.current = null;
       if (pending) {
         recordDirectEditOutcome('committed', {
-          interaction: pending.interaction,
-          document: pending.document,
-          value: pending.value,
-          validateMs: performance.now() - pending.startedAt
+          pending,
+          value: pending.value
         });
       }
       cylinderRadiusPreview.clear();
@@ -8288,11 +8378,39 @@ export function App() {
       }
       inferFeatureNodeFor(bodyId);
     },
-    onBusy: setBusy,
-    onBlocked: (message) => announce(message, undefined, { tone: 'warning' }),
+    onCancelled: (_value, pending) => {
+      pending?.cancelReleasedDisplay?.();
+      if (pendingDirectEditRef.current === pending)
+        pendingDirectEditRef.current = null;
+      if (releaseCardOwnerRef.current === pending)
+        releaseCardOwnerRef.current = null;
+      // Another pick's release: the handle under the hand is not its own.
+      if (!directEditOwnsSelection(pending)) return;
+      cylinderRadiusPreview.clear();
+      offsetPreview.clear();
+      offsetLeadPreview.clear();
+      regionExtrudePreview.clear();
+      setPreviewDeferred(false);
+      offsetPreviewValueRef.current = null;
+      setLastValidPreview(null);
+      dispatchInteraction({ type: 'validation-cancelled' });
+    },
+    onBusy: (busy) => {
+      setBusy(busy);
+      setDirectEditChecking(busy);
+    },
+    onQueued: (message) => announce(message),
     onStatus: setStatus
   });
   const executeValidatedDirectEdit = directEditCommit.run;
+  const readDirectEditCheck = () => ({
+    since: directEditCommit.checkingSince(),
+    queued: directEditCommit.queued()
+  });
+  function cancelDirectEditCheck() {
+    if (directEditCommit.cancel() > 0)
+      announce('Edit cancelled. The model is unchanged.');
+  }
   const retakenRelease = useRetakenRelease({
     directEdit: directEditCommit,
     document: () => managerRef.current?.document,
@@ -12335,7 +12453,14 @@ export function App() {
     editCardSessionRef.current,
     {
       tool,
-      inspectorFeatureId: selectedFeatureNodeId,
+      // A History row re-armed as an in-place command (U09 phase 7) is the
+      // open card for as long as its edit runs, whatever the selection does
+      // meanwhile (the Inspector is not drawn under one). An applied History
+      // as text, an undo or a redo clears the selection and leaves the edit
+      // open on the rebuilt model; read from the selection, its session
+      // changed under it and its next Done was dropped as withdrawn, with
+      // nothing said (#2272).
+      inspectorFeatureId: inPlaceEditFeature?.id ?? selectedFeatureNodeId,
       modelingEditFeatureId: modelingEditFeature?.id ?? null
     }
   );
@@ -23397,7 +23522,20 @@ export function App() {
         chooseImportStorage,
         pending: pendingStartImportRef,
         createProject: (name, onDevice, onCreated) =>
-          handleCreateProject(name, units, false, { onDevice, onCreated })
+          handleCreateProject(name, units, false, {
+            onDevice,
+            onCreated: (projectId) => {
+              onCreated(projectId);
+              // #2266: the workspace is a device preference, so the new
+              // project would open in whichever one was left — Assemble,
+              // Draw, View or Tweak, none of which imports — and the file
+              // waited unseen in an empty project. The import is modeling:
+              // it opens in Build, once, with Measure off as the Build
+              // switch leaves it.
+              setMeasuring(false);
+              setWorkspaceMode('build');
+            }
+          })
       },
       files
     );
@@ -25496,11 +25634,33 @@ export function App() {
       return null;
     }
     if (remap && target) {
+      // An edge the blend only shortened still runs along the one input edge
+      // it was cut from (#2275), where it is drawn (rendered) before saved.
+      // A later Move, Mirror or Pattern leaves the body where the input's
+      // edges are not: only a fingerprint stands for it there. An edge along
+      // more than one input edge is refused, not guessed.
+      const cut =
+        onInput ||
+        !editing ||
+        !doc ||
+        inPlaceEditMovedBodies(doc, editing.featureId).has(selection.bodyId)
+          ? null
+          : blendInputPredecessor(
+              selection,
+              [
+                renderedRepresentations[selection.bodyId],
+                representations[selection.bodyId]
+              ],
+              representations[target]
+            );
       const remapped = remappedBlendEdge(
         onInput,
         target,
         selection.hash,
-        representations[target]?.topology !== undefined
+        representations[target]?.topology !== undefined,
+        cut && cut !== 'ambiguous'
+          ? inPlaceEdgePick(target, cut.topologyId, cut.hash)
+          : null
       );
       if (remapped === 'reshaped') {
         if (editing) {
@@ -35638,11 +35798,9 @@ export function App() {
     ) {
       return false;
     }
-    // As for the offset: an earlier pick's edit may still be validating.
-    if (!directEditCommit.idle()) {
-      announce(DIRECT_EDIT_BUSY, undefined, { tone: 'warning' });
-      return false;
-    }
+    // An earlier pick's edit may still be validating: this release then
+    // waits behind it (`useDirectEditCommit` queues it) rather than being
+    // dropped.
     const sourceRadius = current.target.radius;
     const plan = buildCylinderRadiusCommand(exact ?? radius);
     // Entering the size it already has is no edit: close quietly, as a
@@ -35693,17 +35851,51 @@ export function App() {
         ? candidate
         : null;
     const target = current.target;
+    const successMessage = `Adjusted cylinder ${cylinderDimensionMode === 'diameter' ? 'diameter' : 'radius'} to ${cylinderDimensionMode === 'diameter' ? 'Ø' : 'R'} ${formatDocumentLength(doc, cylinderDimensionMode === 'diameter' ? radius * 2 : radius)}.`;
+    // Queued behind another edit that then landed: the same wall, found
+    // again, set to the same size on the document that edit left.
+    const releasedOn = managerRef.current?.document;
+    const rebase: DirectEditRebase = (document) => {
+      const moved = releasedOn && retargetFace(document, target, releasedOn);
+      const again =
+        moved &&
+        cylinderRadiusCommand(
+          document,
+          moved,
+          exact ?? radius,
+          KERNEL_BUILD.packageVersion
+        );
+      if (!again) return null;
+      return {
+        command: again.command,
+        successMessage,
+        ...(again.sourceFeatureId
+          ? {
+              validationTargets: affectedFeatureTargets(
+                document,
+                again.sourceFeatureId
+              )
+            }
+          : {})
+      };
+    };
     void executeValidatedDirectEdit(
       reuse?.command ?? plan.command,
       target.bodyId as BodyId,
-      `Adjusted cylinder ${cylinderDimensionMode === 'diameter' ? 'diameter' : 'radius'} to ${cylinderDimensionMode === 'diameter' ? 'Ø' : 'R'} ${formatDocumentLength(doc, cylinderDimensionMode === 'diameter' ? radius * 2 : radius)}.`,
+      successMessage,
       radius,
       // The resized wall stays picked with its handle armed at the new size,
       // as a moved face does: falling back to the whole body swapped the
       // hole's card for the body's Move/Rotate card the moment it applied.
       () => {
         const committed = managerRef.current?.document;
-        if (committed)
+        // Queued behind a slow edit, it can land after the user picked
+        // something else: that pick stays, as `onCommitted` keeps it.
+        if (
+          committed &&
+          operationSelectionKey(interactionRef.current) ===
+            operationSelectionKey(current)
+        )
           reselectCylinderWall(
             target,
             radius,
@@ -35723,7 +35915,9 @@ export function App() {
             baseVersion: restReuse.candidate.baseVersion,
             derived: restReuse.derived
           }
-        : undefined
+        : undefined,
+      undefined,
+      rebase
     );
     return true;
   }
@@ -37238,9 +37432,12 @@ export function App() {
     offset: number,
     exact?: ParamValue,
     baseDocument?: ProjectDocument,
-    ambiguousRim?: 'chamfer' | 'draft'
+    ambiguousRim?: 'chamfer' | 'draft',
+    // A queued release is planned again for its own pick, found again in
+    // the newer document, whatever is picked now.
+    interaction: InteractionState = interactionRef.current
   ): OffsetEditPlan | null {
-    const current = interactionRef.current;
+    const current = interaction;
     const base = baseDocument ?? managerRef.current?.document;
     if (!base || current.mode !== 'face' || current.op !== 'offset-face') {
       return null;
@@ -37383,7 +37580,9 @@ export function App() {
     return {
       command: plan.command,
       bodyId,
-      editedFeatureId: null,
+      // A repeat drag of the newest Offset face's face edits that row; the
+      // commit decides again on the document it lands on.
+      editedFeatureId: resolveCommand(plan.command, base).amends ?? null,
       successMessage: documentOffsetMessage(base, offset),
       ...(plan.sweepReading ? { sweepReading: plan.sweepReading } : {}),
       ...(beforeBlends ? { beforeBlends } : {}),
@@ -37524,12 +37723,8 @@ export function App() {
     }
     // An edit on an earlier pick may still be validating: picking this face
     // took the interaction out of 'validating' without ending that check.
-    // Answer 'blocked' so the handle settles, and say why in a toast: the
-    // open card mutes the status line.
-    if (!directEditCommit.idle()) {
-      announce(DIRECT_EDIT_BUSY, undefined, { tone: 'warning' });
-      return 'blocked';
-    }
+    // This release then waits behind it (`useDirectEditCommit` queues it and
+    // says so) and lands once it answers; it is never dropped.
     const rimChoice = options?.ambiguousRim;
     if (rimChoice && current.error?.code !== 'ambiguous_rim_chamfer')
       return 'blocked';
@@ -37643,6 +37838,45 @@ export function App() {
       }
     });
     const secondRoute = plan.beforeBlends;
+    const fallbackFor = (
+      second: OffsetEditPlan['beforeBlends']
+    ): DirectEditFallback | undefined =>
+      second
+        ? {
+            applies: refusalInvitesOffsetBeforeBlends,
+            build: () => {
+              const route = second();
+              return route ? asRoute(route) : null;
+            },
+            // Its row ids are the document's now.
+            onUsed: () => {
+              offsetBeforeBlendsRef.current = null;
+            }
+          }
+        : undefined;
+    // Queued behind another edit that then landed: the same face, found
+    // again, moved by the same value on the document that edit left.
+    const releasedOn = managerRef.current?.document;
+    const rebase: DirectEditRebase = (document) => {
+      const moved =
+        releasedOn && retargetFace(document, current.target, releasedOn);
+      const again =
+        moved &&
+        buildOffsetEditPlan(offset, exact, document, rimChoice, {
+          ...current,
+          target: moved
+        });
+      if (!again || again.preflightRejection) return null;
+      const fallback = fallbackFor(again.beforeBlends);
+      return {
+        command: again.command,
+        successMessage: again.successMessage,
+        ...(again.validationTargets
+          ? { validationTargets: again.validationTargets }
+          : {}),
+        ...(fallback ? { fallback } : {})
+      };
+    };
     void executeValidatedDirectEdit(
       reuse ? reuse.command : plan.command,
       reuse ? reuse.bodyId : plan.bodyId,
@@ -37651,19 +37885,8 @@ export function App() {
       undefined,
       reuse ? reuse.validationTargets : plan.validationTargets,
       undefined,
-      secondRoute
-        ? {
-            applies: refusalInvitesOffsetBeforeBlends,
-            build: () => {
-              const route = secondRoute();
-              return route ? asRoute(route) : null;
-            },
-            // Its row ids are the document's now.
-            onUsed: () => {
-              offsetBeforeBlendsRef.current = null;
-            }
-          }
-        : undefined
+      fallbackFor(secondRoute),
+      rebase
     );
     rewordSweepRefusal(reuse ? reuse.sweepReading : plan.sweepReading, offset);
     const release = pendingDirectEditRef.current;
@@ -47335,6 +47558,17 @@ export function App() {
                 name={patternProgress.name}
                 onCancel={cancelPattern}
               />
+            )}
+            {directEditChecking && !patternProgress && (
+              <Suspense fallback={null}>
+                <LazyEditCheckProgress
+                  read={readDirectEditCheck}
+                  waitingFor={
+                    geometry.state.phase === 'rebuilding' ? progressLabel : null
+                  }
+                  onCancel={cancelDirectEditCheck}
+                />
+              </Suspense>
             )}
             {importRun && !patternProgress && (
               <Suspense fallback={null}>

@@ -1,6 +1,9 @@
 import {
   assemblyComponentBodies,
-  bodySourceMap
+  bodySourceMap,
+  getParameterHiddenBodyIds,
+  isLiveAssemblyBody,
+  type AssemblyBomRowPart
 } from '@openzcad/document-core';
 import type {
   AssemblyComponent,
@@ -10,6 +13,7 @@ import type {
   DrawingViewId,
   ProjectDocument
 } from '@openzcad/shared';
+import { geometryContentKey } from '../../worker/exactRebuildCache';
 import { sheetListsParts } from './sheetParts';
 import { viewNamedRows } from './viewConfigurations';
 
@@ -23,11 +27,80 @@ import { viewNamedRows } from './viewConfigurations';
 export interface ViewPartRowMismatch {
   view: DrawingView;
   /**
-   * What the sheet says, naming the view, the parts and both rows. No row
-   * is offered: whether a row builds the bodies the view draws is not known
-   * here (#2856), so the view's Configuration is left to be set by hand.
+   * What the sheet says, naming the view, the parts and both rows, and that
+   * the view's Configuration can be set by hand.
    */
   reason: string;
+  /**
+   * #2856: the row to draw the view in, set as the Configuration of its
+   * base view. Null unless that row is known to build every body the base
+   * view's views draw (`PartRowBuilds`), and every pinned part they may
+   * draw shows that row: taking it then clears the notice, never moves it
+   * to a view made from the same base, and never leaves a view Not built.
+   */
+  offer: PartRowOffer | null;
+}
+
+/** #2856: draw a base view, and the views made from it, in `rowId`. */
+export interface PartRowOffer {
+  baseViewId: DrawingViewId;
+  rowId: string;
+  rowName: string;
+}
+
+/**
+ * #2856: which bodies a row's build is known to show, by row id: null where
+ * that is not known (not built, a stand-in, failed, or built from another
+ * state of the model). Read, never asked for: a row is never built for it.
+ */
+export type PartRowBuilds = (
+  rowId: string
+) => ((bodyId: BodyId) => boolean) | null;
+
+/**
+ * #2856: the row builds Draw already has, as `PartRowBuilds`: the rows the
+ * pinned parts show, built for the sheet's parts list (`parts`, the BOM's
+ * row reading), each only once settled (`settledContentKey`) and built
+ * from the model as it stands; and the active row as `active` says, null
+ * where its build is not known. A row shows a body as the swapper reads it
+ * (`partRowShows`): built there, not consumed and not hidden by a
+ * parameter or the row (review: a hidden body is never drawn).
+ */
+export function partRowBuilds(
+  document: ProjectDocument,
+  parts: ReadonlyMap<string, AssemblyBomRowPart> | undefined,
+  active: ((bodyId: BodyId) => boolean) | null
+): PartRowBuilds {
+  const activeRowId = document.configurations?.activeRowId;
+  let contentKey: string | undefined;
+  const shows = new Map<string, ((bodyId: BodyId) => boolean) | null>();
+  const visible = (
+    row: ProjectDocument,
+    built: (bodyId: BodyId) => boolean
+  ) => {
+    let hidden: ReadonlySet<BodyId> | undefined;
+    return (bodyId: BodyId) =>
+      built(bodyId) && !(hidden ??= getParameterHiddenBodyIds(row)).has(bodyId);
+  };
+  let activeShows: ((bodyId: BodyId) => boolean) | null | undefined;
+  return (rowId) => {
+    if (rowId === activeRowId)
+      return (activeShows ??= active && visible(document, active));
+    if (!shows.has(rowId)) {
+      let found: ((bodyId: BodyId) => boolean) | null = null;
+      for (const part of parts?.values() ?? []) {
+        const row = part.document;
+        if (part.rowId !== rowId || !row || !part.settledContentKey) continue;
+        // Paid for only where a row is offered.
+        contentKey ??= geometryContentKey(document);
+        if (part.settledContentKey !== contentKey) continue;
+        found = visible(row, (bodyId) => isLiveAssemblyBody(row, bodyId));
+        break;
+      }
+      shows.set(rowId, found);
+    }
+    return shows.get(rowId)!;
+  };
 }
 
 /** A part pinned to a row of the table. */
@@ -194,7 +267,9 @@ export function viewPartRowMismatches(
   label: (view: DrawingView) => string,
   {
     substituted,
-    drawn
+    drawn,
+    builds,
+    swaps
   }: {
     substituted?: ReadonlySet<string>;
     /**
@@ -202,6 +277,14 @@ export function viewPartRowMismatches(
      * (`partRowSwapper`), with how they stand (`PartRowState`).
      */
     drawn?: ReadonlyMap<DrawingViewId, ReadonlyMap<BodyId, PartRowState>>;
+    /** #2856: what each row's build is known to show; absent, no offer. */
+    builds?: PartRowBuilds;
+    /**
+     * #2856: the sheet's views' bodies drawn from pinned parts' own rows
+     * (`partRowSwapper`), which the sheet is fenced to. Absent, a family
+     * with any view in `drawn` is offered nothing.
+     */
+    swaps?: SheetPartRowSwaps;
   } = {}
 ): ViewPartRowMismatch[] {
   const table = document.configurations;
@@ -254,13 +337,68 @@ export function viewPartRowMismatches(
     for (const part of shown) rows.add(part.rowId);
     families.set(base.viewId, rows);
   }
+  /**
+   * #2856: `rowId` offered for `base` only when the row is known to build
+   * every body its views draw, and every pinned part they may draw (drawn
+   * from its own row now or not) shows that row. Not for a family with an
+   * exploded view, which draws the active row only, or a section, whose
+   * cut in that row is not known until it is made; nor for one with a view
+   * that draws a part from its own row now (`swaps`) that no other base
+   * view's views draw from that row too: the move would drop it from the
+   * parts the sheet is fenced to, so it could not be saved with the sheet
+   * current, and the sheet would wait on an Update (review).
+   */
+  /** Whether every part `view` draws from its row stays in the fence. */
+  const fenceKept = (view: DrawingView, base: DrawingView): boolean => {
+    if (!swaps) return !drawn?.has(view.viewId);
+    return [...(swaps.get(view.viewId) ?? [])].every(([bodyId, swap]) =>
+      sheet.views.some(
+        (other) =>
+          baseOf(other) !== base &&
+          swaps.get(other.viewId)?.get(bodyId)?.rowId === swap.rowId
+      )
+    );
+  };
+  const offers = new Map<DrawingViewId, PartRowOffer | null>();
+  const offerFor = (base: DrawingView, rowId: string): PartRowOffer | null => {
+    if (!offers.has(base.viewId)) {
+      const views = sheet.views.filter((view) => baseOf(view) === base);
+      const shows = substituted?.has(rowId) ? null : (builds?.(rowId) ?? null);
+      const sure =
+        shows !== null &&
+        rowName.has(rowId) &&
+        views.every(
+          (view) =>
+            view.exploded !== true &&
+            !view.section &&
+            fenceKept(view, base) &&
+            view.bodyIds.every((bodyId) => shows(bodyId)) &&
+            parts.every(
+              ({ part, bodies }) =>
+                part.rowId === rowId ||
+                !view.bodyIds.some((bodyId) => bodies.has(bodyId))
+            )
+        );
+      offers.set(
+        base.viewId,
+        sure
+          ? { baseViewId: base.viewId, rowId, rowName: rowName.get(rowId)! }
+          : null
+      );
+    }
+    return offers.get(base.viewId)!;
+  };
   const mismatches: ViewPartRowMismatch[] = [];
   for (const { view, base, exploded, shown, unread } of scoped) {
     const viewRow = drawnRow(view);
     const off = shown.filter((part) => part.rowId !== viewRow);
     if (off.length === 0) {
       if (unread.length > 0)
-        mismatches.push({ view, reason: unreadReason(view, unread) });
+        mismatches.push({
+          view,
+          reason: unreadReason(view, unread),
+          offer: null
+        });
       continue;
     }
     const rows = [...new Set(shown.map((part) => part.rowId))];
@@ -290,7 +428,11 @@ export function viewPartRowMismatches(
               ` It takes its configuration from ${label(base)}, whose Configuration can be set by hand.`;
     mismatches.push({
       view,
-      reason: `${label(view)}: ${listed(said)} in the assembly; this view draws ${draws}.${advice}`
+      reason: `${label(view)}: ${listed(said)} in the assembly; this view draws ${draws}.${advice}`,
+      offer:
+        !exploded && rows.length === 1 && family.size === 1
+          ? offerFor(base, rows[0]!)
+          : null
     });
   }
   return mismatches;

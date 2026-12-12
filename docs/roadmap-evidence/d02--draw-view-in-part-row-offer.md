@@ -1,0 +1,5 @@
+---
+row: D02
+---
+
+Fixes #2856: a view named for drawing a pinned part in another configuration (#2850) offers **Draw this view in <row>** again, in the sheet's banner and on the view's panel, but only when that row is known to build every body the base view and every view made from it draw. What a row builds is read from the builds Draw already has, never built on the click: the pinned parts' rows built for the parts list, once settled (clean, not waiting on a font or source) and built from the model as it stands (`AssemblyBomRowPart.settledContentKey`), and the active row's own build while nothing in it fails (`partRowBuilds`). No offer while unknown, for an exploded view, for a family with a section, for a substituted row, or where a view made from the same base draws a part pinned to another row. Taking it sets the base view's Configuration through the existing pin check, which clears the notice and releases the export (`viewPartRows.test.ts`, `DrawingWorkspace.pinnedRows.test.tsx`: the issue's Wide/Narrow example offers nothing; a Narrow build that shows the plate is offered and exports at Narrow's width).

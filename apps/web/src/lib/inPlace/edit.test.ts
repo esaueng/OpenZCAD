@@ -3639,6 +3639,30 @@ describe('inPlaceEditMovedBodies', () => {
     expect(inPlaceEditMovedBodies(still.document, hole).has(still.bodyId)).toBe(
       false
     );
+    // An Align to a coordinate system moves the body by its datums even
+    // with zero offsets (review of #3115: the edge remap took it as still).
+    const stillNode = Object.values(still.document.nodes).find(
+      (node) => node.kind === 'feature' && node.name === 'Still copy'
+    )!;
+    const aligned = {
+      ...still.document,
+      nodes: {
+        ...still.document.nodes,
+        [stillNode.id]: {
+          ...stillNode,
+          data: {
+            ...(stillNode as { data: FeatureData }).data,
+            csysAlign: {
+              to: {
+                type: 'datum-csys',
+                datumFeatureId: 'feat_frame' as FeatureId
+              }
+            }
+          }
+        }
+      }
+    } as ProjectDocument;
+    expect(inPlaceEditMovedBodies(aligned, hole).has(still.bodyId)).toBe(true);
   });
 });
 

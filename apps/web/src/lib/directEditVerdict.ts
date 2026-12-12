@@ -1,6 +1,10 @@
 import { ownEntry } from '@openzcad/shared';
 import type { BodyId, ProjectDocument } from '@openzcad/shared';
-import type { AnyCommand } from '@openzcad/command-system';
+import {
+  foldedFaceOffset,
+  resolveCommand,
+  type AnyCommand
+} from '@openzcad/command-system';
 
 import { createdFeatureId, directEditRejection } from './directEdit';
 import {
@@ -9,6 +13,7 @@ import {
   validatedFeatureRejection
 } from './featureValidation';
 import type { CommandDiagnostic } from './interaction/machine';
+import { foldedOffsetLimit } from './interaction/offsetPreview';
 import type { ValidatedFeatureTarget } from '../hooks/useValidatedFeatureCommit';
 
 export interface DirectEditVerdictInput {
@@ -66,7 +71,10 @@ export function directEditVerdict(
     }
     return rejection;
   }
-  const featureId = createdFeatureId(command);
+  // Judged as what it did to `base`: a push/pull folded into the Offset
+  // face before it answers for that feature's records, not a new one's.
+  const resolved = resolveCommand(command, base);
+  const featureId = createdFeatureId(resolved) ?? resolved.amends;
   const message = directEditRejection({
     label: command.label,
     warnings: derived.warnings,
@@ -86,9 +94,21 @@ export function directEditVerdict(
     derived.featureWarnings,
     featureId
   );
-  return message
-    ? splitRefusal(message, warning?.kernelRefusal ?? warning?.category)
-    : null;
+  if (!message) return null;
+  const refusal = splitRefusal(
+    message,
+    warning?.kernelRefusal ?? warning?.category
+  );
+  // A fold's limit is on the feature's total; said, as the preview says it,
+  // in the drag's own travel, so its sentence and "Keep" do not offer the
+  // total as a drag (`foldedOffsetLimit`).
+  const limit = resolved.amends
+    ? foldedOffsetLimit(
+        warning?.kernelRefusal?.limit,
+        foldedFaceOffset(base, resolved.amends)
+      )
+    : undefined;
+  return limit === undefined ? refusal : { ...refusal, limit };
 }
 
 /**
