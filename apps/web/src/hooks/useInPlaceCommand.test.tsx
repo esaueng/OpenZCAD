@@ -33,6 +33,7 @@ import type {
   InPlaceRequest,
   ProfilePick
 } from '../lib/inPlace/tools';
+import { keptSavedReference } from '../lib/inPlace/tools';
 import { GROUND_FRAME, placementFrame } from '../lib/inPlace/primitives';
 import {
   mirrorRefusalMember,
@@ -3455,6 +3456,286 @@ describe('useInPlaceCommand: editing a stored feature', () => {
     hook.rerender({ ...options, baseVersion: 3 });
     expect(hook.result.current.slots.faces.map((f) => f.hash)).toEqual([1, 4]);
     expect(hook.result.current.slots.faces.some((f) => f.point)).toBe(false);
+  });
+
+  describe('saved face references through a reseed (#2131, #2117)', () => {
+    const reference = (hash: number) =>
+      ({
+        kind: 'face',
+        producingFeatureId: 'feat_box',
+        lineageName: `primitive.box.face.${hash}`,
+        currentHash: hash
+      }) as never;
+    const face = (
+      hash: number,
+      point?: { x: number; y: number; z: number }
+    ) => ({
+      bodyId: 'body_a' as BodyId,
+      hash,
+      topologyId: `f${hash}`,
+      surfaceType: 'plane',
+      normal: { x: 1, y: 0, z: 0 },
+      centroid: { x: 0, y: 0, z: hash },
+      reference: reference(hash),
+      ...(point ? { point } : {})
+    });
+    const saved = (hash: number) => ({
+      ...face(hash),
+      savedReference: { reference: reference(hash), topologyId: `f${hash}` }
+    });
+    const editing = (
+      tool: 'draft' | 'shell',
+      faces: FacePick[],
+      live: () => FacePick[]
+    ) => {
+      const options: UseInPlaceCommandOptions = {
+        ...setupOptions([], vi.fn()),
+        baseVersion: 1,
+        reseed: (edit) => ({
+          tool,
+          seed: { ...edit, slots: { ...edit.slots, faces: live() } }
+        })
+      };
+      const hook = renderHook(
+        (props: UseInPlaceCommandOptions) => useInPlaceCommand(props),
+        { initialProps: options }
+      );
+      act(() =>
+        hook.result.current.edit(tool, {
+          ...SEED,
+          options: tool === 'draft' ? { neutral: 'point' } : {},
+          slots: { ...SEED.slots, bodies: [], faces }
+        })
+      );
+      return { hook, options };
+    };
+
+    it('lets saved draft faces follow the feature after a hinge click on one', () => {
+      let stored = [saved(1), saved(2)];
+      const { hook, options } = editing('draft', stored, () => stored);
+      // The hinge lands on a saved face: the pick stays the pick it was,
+      // marked a click (bound by its hash).
+      act(() => {
+        hook.result.current.pickFace(face(1, { x: 5, y: 6, z: 7 }));
+      });
+      expect(hook.result.current.slots.faces[0]).toMatchObject({
+        savedReference: saved(1).savedReference,
+        clicked: true
+      });
+      // A collaborator takes the other face out: the list follows it, and
+      // the hinge keeps its point on its face, still a click.
+      stored = [saved(1)];
+      hook.rerender({ ...options, baseVersion: 2 });
+      expect(hook.result.current.slots.faces.map((f) => f.hash)).toEqual([1]);
+      expect(hook.result.current.slots.faces[0]).toMatchObject({
+        point: { x: 5, y: 6, z: 7 },
+        savedReference: saved(1).savedReference,
+        clicked: true
+      });
+    });
+
+    it('follows the feature after a hinge on a face that publishes no name', () => {
+      // A saved face the body no longer names, found by its hash.
+      const unnamed = (hash: number) => {
+        const { reference: _reference, ...rest } = saved(hash);
+        return rest;
+      };
+      let stored = [unnamed(1), saved(2)];
+      const { hook, options } = editing('draft', stored, () => stored);
+      act(() => {
+        const { reference: _reference, ...click } = face(1, {
+          x: 5,
+          y: 6,
+          z: 7
+        });
+        hook.result.current.pickFace(click);
+      });
+      stored = [unnamed(1)];
+      hook.rerender({ ...options, baseVersion: 2 });
+      expect(hook.result.current.slots.faces.map((f) => f.hash)).toEqual([1]);
+      expect(hook.result.current.slots.faces[0]?.point).toEqual({
+        x: 5,
+        y: 6,
+        z: 7
+      });
+    });
+
+    it('keeps following the feature after a reseed saved the hinge face', () => {
+      // A hash-only draft whose faces publish lineage, the hinge placed.
+      let stored = [face(1), face(2), face(3)];
+      const { hook, options } = editing('draft', stored, () => stored);
+      act(() => {
+        hook.result.current.pickFace(face(1, { x: 5, y: 6, z: 7 }));
+      });
+      // A collaborator saves the references: the hinge takes its saved pair
+      // and stays a click.
+      stored = [saved(1), saved(2), saved(3)];
+      hook.rerender({ ...options, baseVersion: 2 });
+      expect(hook.result.current.slots.faces[0]).toMatchObject({
+        point: { x: 5, y: 6, z: 7 },
+        savedReference: saved(1).savedReference,
+        clicked: true
+      });
+      // And then takes another face out: the list follows again.
+      stored = [saved(1), saved(3)];
+      hook.rerender({ ...options, baseVersion: 3 });
+      expect(hook.result.current.slots.faces.map((f) => f.hash)).toEqual([
+        1, 3
+      ]);
+      expect(hook.result.current.slots.faces[0]).toMatchObject({
+        point: { x: 5, y: 6, z: 7 },
+        clicked: true
+      });
+    });
+
+    it('never gives a face the user clicked again a saved reference', () => {
+      let stored = [saved(2), saved(1)];
+      const { hook, options } = editing('shell', stored, () => stored);
+      // Taken out and clicked again: a click, bound by its hash.
+      act(() => {
+        hook.result.current.pickFace(face(1));
+      });
+      act(() => {
+        hook.result.current.pickFace(face(1));
+      });
+      const clicked = hook.result.current.slots.faces.find((f) => f.hash === 1);
+      expect(clicked).toBeDefined();
+      expect(clicked).not.toHaveProperty('savedReference');
+      // A collaborator's change to the list leaves the user's repick alone.
+      stored = [saved(1)];
+      hook.rerender({ ...options, baseVersion: 2 });
+      expect(
+        hook.result.current.slots.faces.find((f) => f.hash === 1)
+      ).not.toHaveProperty('savedReference');
+    });
+
+    it('keeps a face clicked back in a click when a reseed saves its reference', () => {
+      // A one-opening hash-only Shell; the face publishes its lineage.
+      let stored = [face(1)];
+      const { hook, options } = editing('shell', stored, () => stored);
+      act(() => {
+        hook.result.current.pickFace(face(1));
+      });
+      expect(hook.result.current.slots.faces).toEqual([]);
+      act(() => {
+        hook.result.current.pickFace(face(1));
+      });
+      // A repair saves the opening's reference: the list follows, and the
+      // face the user clicked back in stays a click, bound by its hash.
+      stored = [saved(1)];
+      hook.rerender({ ...options, baseVersion: 2 });
+      const [opening] = hook.result.current.slots.faces;
+      expect(opening).toMatchObject({
+        savedReference: saved(1).savedReference,
+        clicked: true
+      });
+      expect(keptSavedReference(opening!)).toBeUndefined();
+    });
+
+    it('keeps a draft hinge clicked onto an emptied list a click through a reseed', () => {
+      let stored = [face(1)];
+      const { hook, options } = editing('draft', stored, () => stored);
+      act(() => hook.result.current.setOption('neutral', 'base'));
+      act(() => {
+        hook.result.current.pickFace(face(1));
+      });
+      expect(hook.result.current.slots.faces).toEqual([]);
+      act(() => hook.result.current.setOption('neutral', 'point'));
+      act(() => {
+        hook.result.current.pickFace(face(1, { x: 5, y: 6, z: 7 }));
+      });
+      stored = [saved(1)];
+      hook.rerender({ ...options, baseVersion: 2 });
+      const [hinge] = hook.result.current.slots.faces;
+      expect(hinge).toMatchObject({
+        point: { x: 5, y: 6, z: 7 },
+        savedReference: saved(1).savedReference,
+        clicked: true
+      });
+      expect(keptSavedReference(hinge!)).toBeUndefined();
+    });
+
+    it('keeps a click a click when the saved reference names its face otherwise', () => {
+      // The click carries the live face's name; the repair saves the name
+      // the feature's input body publishes for the same face and hash.
+      const renamed = (hash: number) =>
+        ({
+          kind: 'face',
+          producingFeatureId: 'feat_input',
+          lineageName: `primitive.box.face.input.${hash}`,
+          currentHash: hash
+        }) as never;
+      let stored: FacePick[] = [face(1)];
+      const { hook, options } = editing('shell', stored, () => stored);
+      act(() => {
+        hook.result.current.pickFace(face(1));
+      });
+      act(() => {
+        hook.result.current.pickFace(face(1));
+      });
+      stored = [
+        {
+          ...face(1),
+          reference: renamed(1),
+          savedReference: { reference: renamed(1), topologyId: 'f1' }
+        }
+      ];
+      hook.rerender({ ...options, baseVersion: 2 });
+      const [opening] = hook.result.current.slots.faces;
+      expect(opening?.clicked).toBe(true);
+      expect(keptSavedReference(opening!)).toBeUndefined();
+    });
+
+    it('marks a one-face repick and a swept face as clicks', () => {
+      let stored: FacePick[] = [saved(1)];
+      const shell = editing('shell', stored, () => stored);
+      act(() => {
+        shell.hook.result.current.addFaces([face(2)]);
+      });
+      expect(
+        shell.hook.result.current.slots.faces.map((f) => f.clicked)
+      ).toEqual([undefined, true]);
+      const thicken = renderHook(
+        (props: UseInPlaceCommandOptions) => useInPlaceCommand(props),
+        {
+          initialProps: {
+            ...setupOptions([], vi.fn()),
+            baseVersion: 1,
+            reseed: (edit) => ({
+              tool: 'thicken',
+              seed: { ...edit, slots: { ...edit.slots, faces: stored } }
+            })
+          }
+        }
+      );
+      act(() =>
+        thicken.result.current.edit('thicken', {
+          ...SEED,
+          options: {},
+          slots: { ...SEED.slots, bodies: [], faces: [saved(1)] }
+        })
+      );
+      act(() => {
+        thicken.result.current.pickFace(face(1));
+      });
+      expect(thicken.result.current.slots.faces).toHaveLength(1);
+      expect(thicken.result.current.slots.faces[0]?.clicked).toBe(true);
+      stored = [];
+    });
+
+    it('takes a saved reference a repair stored while the edit was open', () => {
+      // A hash-only opening; the face publishes its lineage.
+      let stored = [face(1)];
+      const { hook, options } = editing('shell', stored, () => stored);
+      expect(hook.result.current.slots.faces[0]).not.toHaveProperty(
+        'savedReference'
+      );
+      stored = [saved(1)];
+      hook.rerender({ ...options, baseVersion: 2 });
+      expect(hook.result.current.slots.faces[0]?.savedReference).toEqual(
+        saved(1).savedReference
+      );
+    });
   });
 
   it('builds a helix saved axis that only reads once the model changes', () => {

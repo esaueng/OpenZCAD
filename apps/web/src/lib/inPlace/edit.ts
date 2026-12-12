@@ -150,12 +150,21 @@ export interface InPlaceEditContext {
 /** Keep the authored face identity together while placing handles on its live geometry. */
 export function inPlaceEditFacePick(
   pick: FacePick | null,
-  reference: FaceTopologyReferenceV5 | undefined
+  reference: FaceTopologyReferenceV5 | undefined,
+  /** False when refreshing a click: only the edited feature's pair is saved. */
+  saved = true
 ): FacePick | null {
   // A later feature may publish a different reference on the live face.
   // Preserve the original target's reference AND its hash until a re-pick.
   return pick && reference
-    ? { ...pick, hash: reference.currentHash, reference }
+    ? {
+        ...pick,
+        hash: reference.currentHash,
+        reference,
+        ...(saved
+          ? { savedReference: { reference, topologyId: pick.topologyId } }
+          : {})
+      }
     : pick;
 }
 

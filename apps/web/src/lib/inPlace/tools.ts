@@ -299,6 +299,65 @@ export interface FacePick {
    * re-check finds it the same way when its hash moves.
    */
   reference?: FaceTopologyReferenceV5;
+  /**
+   * The edited feature's saved reference for this face and the live face it
+   * was found on, which the submission binds as replay does (#2131, #2117).
+   * See {@link keptSavedReference}.
+   */
+  savedReference?: {
+    reference: FaceTopologyReferenceV5;
+    topologyId: string;
+  };
+  /**
+   * A click put this pick here or placed its point (a Draft hinge): it is a
+   * click, bound by its hash, whatever it was seeded with or a reseed later
+   * brings. Not what it references, so the face list still reads as the
+   * same picks (#2131, #2117).
+   */
+  clicked?: true;
+}
+
+/**
+ * A click on a face already picked, which places a point on it (a Draft
+ * hinge): the click over the pick, as it always was, marked a click. The
+ * pick keeps its saved reference, so it still reads as the same pick when
+ * the face list follows the feature, but it is bound by its hash: two faces
+ * can share a hash and a topology id, so nothing proves the click landed on
+ * the face the saved pair names.
+ */
+export function clickOnPickedFace(pick: FacePick, click: FacePick): FacePick {
+  return { ...pick, ...click, clicked: true };
+}
+
+/**
+ * What a pick read afresh keeps of a click: the mark, and the pair the pick
+ * was seeded with, so it is still the same pick and still a click.
+ */
+export function clickKept(
+  pick: Pick<FacePick, 'clicked' | 'savedReference'>
+): Pick<FacePick, 'clicked' | 'savedReference'> {
+  return pick.clicked
+    ? {
+        clicked: true,
+        ...(pick.savedReference ? { savedReference: pick.savedReference } : {})
+      }
+    : {};
+}
+
+/**
+ * The saved reference a pick still holds: only while it is the live face
+ * the reference was found on, at the saved hash, and no click touched it,
+ * which makes it a click.
+ */
+export function keptSavedReference(
+  face: Pick<FacePick, 'hash' | 'topologyId' | 'savedReference' | 'clicked'>
+): FaceTopologyReferenceV5 | undefined {
+  const saved = face.savedReference;
+  return !face.clicked &&
+    saved?.topologyId === face.topologyId &&
+    saved.reference.currentHash === face.hash
+    ? saved.reference
+    : undefined;
 }
 
 /** A picked model edge, with where its handles stand. */
@@ -4464,6 +4523,7 @@ const hole: InPlaceToolSpec = {
           name: 'Hole',
           targetBodyId: face.bodyId,
           faceHash: face.hash,
+          ...savedReference(face),
           style: (options.style ?? 'simple') as
             'simple' | 'counterbore' | 'countersink',
           diameter:
@@ -4947,6 +5007,30 @@ function holeStepSizes(diameter: number): {
   };
 }
 
+/**
+ * The saved references of the faces an edit kept, beside their hashes, so
+ * each is bound by the lineage it was saved with (#2131, #2117); none when
+ * no pick kept one. A click is bound by its hash, as it always was.
+ */
+function faceReferences<K extends string>(
+  key: K,
+  faces: readonly FacePick[]
+): { [key in K]?: (FaceTopologyReferenceV5 | null)[] } {
+  const saved = faces.map((face) => savedReference(face).faceReference);
+  return saved.some(Boolean)
+    ? ({ [key]: saved.map((reference) => reference ?? null) } as {
+        [key in K]: (FaceTopologyReferenceV5 | null)[];
+      })
+    : {};
+}
+
+function savedReference(face: FacePick): {
+  faceReference?: FaceTopologyReferenceV5;
+} {
+  const reference = keptSavedReference(face);
+  return reference ? { faceReference: reference } : {};
+}
+
 const shell: InPlaceToolSpec = {
   id: 'shell',
   title: 'Shell',
@@ -4980,7 +5064,8 @@ const shell: InPlaceToolSpec = {
           name: 'Shell',
           targetBodyId: first.bodyId,
           thickness: text(values.thickness, 2),
-          openingFaceHashes: slots.faces.map((face) => face.hash)
+          openingFaceHashes: slots.faces.map((face) => face.hash),
+          ...faceReferences('openingFaceReferences', slots.faces)
         }
       }
     };
@@ -5370,6 +5455,7 @@ const thicken: InPlaceToolSpec = {
           name: 'Thicken',
           targetBodyId: face.bodyId,
           faceHash: face.hash,
+          ...savedReference(face),
           thickness: text(values.thickness, 2)
         }
       }
@@ -5670,6 +5756,7 @@ const draft: InPlaceToolSpec = {
           name: 'Draft',
           targetBodyId: first.bodyId,
           faceHashes: slots.faces.map((face) => face.hash),
+          ...faceReferences('faceReferences', slots.faces),
           pullDirection: vectorText(
             customPull ? typedVector(values, 'pull', pull) : pull
           ),

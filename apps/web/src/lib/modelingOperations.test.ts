@@ -114,6 +114,154 @@ describe('modeling operation form contracts', () => {
     });
   });
 
+  describe('a saved face an upstream edit renamed (#2131, #2117)', () => {
+    // The stock grew: the top the shell opened is now hash 77, and the
+    // lineage the shell saved names it.
+    const live = (hash: number, lineageName = reference.lineageName) => ({
+      topologyId: `face:${hash}`,
+      hash,
+      reference: { ...reference, lineageName, currentHash: hash },
+      triangleStart: 0,
+      triangleCount: 2,
+      geometry: {
+        surfaceType: 'plane',
+        area: 200,
+        center: { x: 5, y: 10, z: 33 },
+        normal: { x: 0, y: 0, z: 1 }
+      }
+    });
+    const options = (...faces: ReturnType<typeof live>[]) =>
+      modelingFaceOptions({ faces, edges: [] });
+    const shell = (
+      hashes: number[],
+      references: (FaceTopologyReferenceV5 | null)[] | undefined,
+      faces: ReturnType<typeof modelingFaceOptions>
+    ) =>
+      buildModelingOperationSubmission(
+        {
+          operation: 'shell',
+          value: {
+            name: 'Shell',
+            targetBodyId: bodyId,
+            thickness: '2.5',
+            openingFaceHashes: hashes,
+            ...(references ? { openingFaceReferences: references } : {})
+          }
+        },
+        faces
+      );
+
+    it('binds the face its lineage names and keeps the saved pair', () => {
+      expect(
+        shell(
+          [42],
+          [reference],
+          options(live(77), live(78, 'primitive.box.face.z-min'))
+        )
+      ).toMatchObject({
+        input: { openingFaceHashes: [42], openingFaceReferences: [reference] }
+      });
+      const hole = buildModelingOperationSubmission(
+        {
+          operation: 'hole',
+          value: {
+            name: 'Hole',
+            targetBodyId: bodyId,
+            faceHash: 42,
+            faceReference: reference,
+            style: 'simple',
+            diameter: '5',
+            depthMode: 'through',
+            depth: '10',
+            counterboreDiameter: '9',
+            counterboreDepth: '3',
+            countersinkDiameter: '10',
+            countersinkAngleDeg: '90',
+            position: { u: '0', v: '0' }
+          }
+        },
+        options(live(77))
+      );
+      expect(hole).toMatchObject({
+        input: { faceHash: 42, faceReference: reference }
+      });
+    });
+
+    it('still refuses a hash alone, a lineage two faces share, or a removed face', () => {
+      // Without its reference the renamed hash names nothing.
+      expect(() => shell([42], undefined, options(live(77)))).toThrow(
+        'Face hash 42 did not resolve uniquely.'
+      );
+      // A split top: both pieces carry the saved lineage, so neither is it.
+      expect(() =>
+        shell([42], [reference], options(live(77), live(79)))
+      ).toThrow('Face hash 42 did not resolve uniquely.');
+      // The face is gone: another lineage is not a substitute.
+      expect(() =>
+        shell([42], [reference], options(live(77, 'primitive.box.face.y-max')))
+      ).toThrow('Face hash 42 did not resolve uniquely.');
+      // A reference that is not this hash's is not used to rebind it.
+      expect(() =>
+        shell([42], [{ ...reference, currentHash: 43 }], options(live(77)))
+      ).toThrow('Face hash 42 did not resolve uniquely.');
+    });
+
+    it('refuses a lineage two faces share even when the hash picks one', () => {
+      // Replay refuses the shared name too (`ambiguous-lineage`).
+      const picked = { ...reference, currentHash: 79 };
+      expect(() => shell([79], [picked], options(live(77), live(79)))).toThrow(
+        'Face hash 79 did not resolve uniquely.'
+      );
+    });
+
+    it('binds a saved pair on a hash two faces share by its lineage, and refuses a click', () => {
+      // A sphere's hemispheres: one hash, two names. A click is its hash
+      // alone (the workspace resolves it to the first face with the hash),
+      // so it refuses; a saved pair resolves by its name, as replay does.
+      const upper = live(80, 'primitive.sphere.face.upper');
+      const lower = {
+        ...live(80, 'primitive.sphere.face.lower'),
+        topologyId: 'face:80b'
+      };
+      expect(() => shell([80], undefined, options(upper, lower))).toThrow(
+        'Face hash 80 did not resolve uniquely.'
+      );
+      const bound = shell([80], [lower.reference], options(upper, lower));
+      expect(bound).toMatchObject({
+        input: {
+          openingFaceHashes: [80],
+          openingFaceReferences: [lower.reference]
+        }
+      });
+    });
+
+    it('falls back from a lineage that is gone only to an unnamed face', () => {
+      // As replay: the saved name is gone, and the hash is now a face
+      // published under another name, or one published under none.
+      const renamed = live(42, 'primitive.box.face.y-max');
+      expect(() => shell([42], [reference], options(renamed))).toThrow(
+        'Face hash 42 did not resolve uniquely.'
+      );
+      const { reference: _name, ...unnamed } = live(42);
+      expect(
+        shell(
+          [42],
+          [reference],
+          modelingFaceOptions({ faces: [unnamed], edges: [] })
+        )
+      ).toMatchObject({
+        input: { openingFaceHashes: [42], openingFaceReferences: [reference] }
+      });
+    });
+
+    it('refuses two openings that land on one face', () => {
+      const stale = { ...reference, currentHash: 41 };
+      expect(() =>
+        shell([42, 41], [reference, stale], options(live(77)))
+      ).toThrow('Face hash 41 did not resolve uniquely.');
+    });
+  });
+
   it('tells a missing choice apart from a value that does not resolve', () => {
     expect(
       modelingFormValidation(

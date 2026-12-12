@@ -2492,6 +2492,8 @@ import {
   inPlaceRefKinds,
   inPlaceFacePickSurfaces,
   inPlaceFacesOverEdges,
+  clickKept,
+  keptSavedReference,
   takesFeatureFaces,
   toggledPatternSkip,
   patternCopyChip,
@@ -34449,9 +34451,13 @@ export function App() {
     const faces = inPlaceEditPicks.faces.flatMap((pick) => {
       const body = representations[pick.bodyId];
       if (!body?.topology) return [pick];
+      // The saved pair while the pick is still the face it was found on;
+      // a hinge clicked on it makes it a click, found as one.
+      const saved = keptSavedReference(pick);
+      const reference = saved ?? pick.reference;
       const found = resolveFace(body, {
         hash: pick.hash,
-        ...(pick.reference ? { reference: pick.reference } : {})
+        ...(reference ? { reference } : {})
       });
       if (!found.ok) return [];
       const fresh = inPlaceFacePickRef.current(
@@ -34470,7 +34476,10 @@ export function App() {
             }) ?? undefined)
           : pick.point;
       const next: FacePick = {
-        ...inPlaceEditFacePick(fresh, pick.reference)!,
+        // A saved pick keeps its saved pair; a click's stays its own.
+        ...inPlaceEditFacePick(fresh, reference, saved !== undefined)!,
+        // A clicked hinge keeps the pair it was seeded with, still a click.
+        ...clickKept(pick),
         ...(pick.savedPosition ? { savedPosition: true as const } : {}),
         ...(point ? { point } : {})
       };
