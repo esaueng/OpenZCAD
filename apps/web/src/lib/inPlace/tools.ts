@@ -463,6 +463,8 @@ export interface InPlaceValueContext {
   options?: Readonly<Record<string, string>>;
   /** The document's length unit. */
   units?: UnitSystem;
+  /** The sketches a summary reads a picked profile from (a coil's height). */
+  sketchViews?: readonly InPlaceSketchView[];
 }
 
 export type ValueUnit = 'angle' | 'length' | 'count';
@@ -1314,7 +1316,7 @@ function section(pick: ProfilePick): SketchSectionReference {
 }
 
 function viewFor(
-  ctx: InPlaceContext,
+  ctx: Pick<InPlaceContext, 'sketchViews'>,
   sketchId: SketchId
 ): InPlaceSketchView | null {
   return ctx.sketchViews.find((view) => view.sketchId === sketchId) ?? null;
@@ -1330,7 +1332,7 @@ function toWorld(basis: PlaneBasis, point: { x: number; y: number }): Vector3 {
 
 /** The picked region's outline in world space (every region if it moved). */
 export function profileOutline(
-  ctx: InPlaceContext,
+  ctx: Pick<InPlaceContext, 'sketchViews'>,
   pick: ProfilePick
 ): Vector3[] {
   const view = viewFor(ctx, pick.sketchId);
@@ -2173,20 +2175,24 @@ const TYPED_AXIS_VALUES: ValueSpec[] = [
   ...vectorValues('axisD', 'count', { x: 0, y: 0, z: 1 }, 'Direction')
 ];
 
-/** How a coil is sized: its height and turns (the pitch follows), or its pitch. */
+/**
+ * How a coil is sized: its rise and turns (the pitch follows), or its pitch.
+ * The rise is stored as `height` (#2118: shown as Rise, since the spring
+ * stands taller by its profile).
+ */
 const HELIX_SIZE_OPTION: OptionSpec = {
   id: 'size',
   label: 'Size by',
   choices: [
     {
       value: 'height',
-      label: 'Height & turns',
+      label: 'Rise & turns',
       tip: 'How far the coil climbs along its axis; the pitch follows'
     },
     {
       value: 'pitch',
       label: 'Pitch & turns',
-      tip: 'How far one turn climbs; the height follows'
+      tip: 'How far one turn climbs; the rise follows'
     }
   ],
   initial: 'height'
@@ -2379,7 +2385,7 @@ function axisFoot(
  * winds it in place from the profile (M04: an explicit, undoable rebuild).
  */
 function coilConstruction(
-  ctx: InPlaceContext,
+  ctx: Pick<InPlaceContext, 'saved'>,
   options: Readonly<Record<string, string>>
 ): 'in-place' | undefined {
   if (ctx.saved?.featureKind !== 'helical-sweep') return 'in-place';
@@ -2467,13 +2473,13 @@ const helicalSweep: InPlaceToolSpec = {
     // radius, so the coil always runs through the profile.
     {
       id: 'height',
-      label: 'Height',
+      // #2118: the rise of the coil's path, pitch × turns. The spring is
+      // taller than this by the profile's own height along the axis.
+      label: 'Rise',
       unit: 'length',
       initial: 15,
       min: 0,
       exclusive: true,
-      // #2118: the rise of the coil's path, pitch × turns. The spring is
-      // taller than this by the profile's own height along the axis.
       note: 'How far the coil climbs along its axis, from its first section to its last. The profile adds its own height to the spring.'
     },
     {
@@ -2524,14 +2530,38 @@ const helicalSweep: InPlaceToolSpec = {
     if (!(before > 0) || !(value > 0)) return null;
     return { height: ((values.height ?? 15) / before) * value };
   },
-  summary(state, units) {
+  summary(state, units, slots, context) {
     // The value the other two decide, so each row's effect reads at once.
     const turns = state.numbers.turns ?? 3;
     if (!(turns > 0)) return null;
-    const round = (value: number) => Math.round(value * 1000) / 1000;
-    return state.options.size === 'pitch'
-      ? `Climbs ${round(Math.abs(state.numbers.pitch ?? 5) * turns)} ${units} along its axis`
-      : `Each turn climbs ${round((state.numbers.height ?? 15) / turns)} ${units}`;
+    const round = (value: number, places = 1000) =>
+      Math.round(value * places) / places;
+    const byPitch = state.options.size === 'pitch';
+    const rise = byPitch
+      ? Math.abs(state.numbers.pitch ?? 5) * turns
+      : (state.numbers.height ?? 15);
+    const text = byPitch
+      ? `Climbs ${round(rise)} ${units} along its axis`
+      : `Each turn climbs ${round(rise / turns)} ${units}`;
+    // #2118: the spring end to end. Wound in place, each section is the
+    // profile screwed along the axis, so the coil stands its rise plus the
+    // profile's height along the axis. That height is read from the
+    // profile's sampled outline, a little short on a curve the samples miss
+    // the top of: hence "about", to the hundredth.
+    const pick = slots?.profiles[0];
+    const axis = slots && commandAxis(slots, state.numbers, state.options);
+    const sketchViews = context?.sketchViews;
+    if (
+      !pick ||
+      !axis ||
+      !sketchViews ||
+      coilConstruction(context, state.options) !== 'in-place'
+    )
+      return text;
+    const outline = profileOutline({ sketchViews }, pick);
+    return outline.length > 0
+      ? `${text} · about ${round(rise + profileTallness(outline, unit(axis.direction)), 100)} ${units} overall`
+      : text;
   },
   defaults(slots, ctx, numbers): Record<string, number> {
     const pick = slots.profiles[0];

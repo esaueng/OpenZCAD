@@ -412,7 +412,11 @@ test('an exact coil takes a typed turn count over its rounded text, and keeps it
   await expect(bar.getByRole('textbox', { name: 'Pitch' })).toHaveValue('-4.2');
   const turns = bar.getByRole('textbox', { name: 'Turns' });
   await expect(turns).toHaveValue('1');
-  await expect(bar).toContainText('Climbs 4.204 mm along its axis');
+  // #2118: the rise is between the wire's centres; the Ø3 mm wire adds its
+  // own 3 mm along the axis to the spring's overall height.
+  await expect(bar).toContainText(
+    'Climbs 4.204 mm along its axis · about 7.2 mm overall'
+  );
   // Typed over the selected text, "1" leaves the field reading as it did.
   await turns.click();
   await page.keyboard.type('1');
@@ -436,8 +440,8 @@ test('an exact coil takes a typed turn count over its rounded text, and keeps it
     timeout: 30_000
   });
   // Sized by height instead: a size, with the coil still running back.
-  await bar.getByRole('radio', { name: 'Height & turns' }).click();
-  await expect(bar.getByRole('textbox', { name: 'Height' })).toHaveValue('4.2');
+  await bar.getByRole('radio', { name: 'Rise & turns' }).click();
+  await expect(bar.getByRole('textbox', { name: 'Rise' })).toHaveValue('4.2');
   await expect(bar.getByRole('button', { name: /Done/ })).toBeEnabled({
     timeout: 30_000
   });

@@ -4969,3 +4969,102 @@ describe('M11: Mirror of several bodies', () => {
     }
   });
 });
+
+describe('#2118: a helix reads its rise apart from the spring end to end', () => {
+  // The issue's spring: a Ø3 mm wire in XZ, centred 12 mm out, coiled
+  // about the sketch's vertical axis (world Z), sampled as the sketch view
+  // samples a circle (64 points, from 0°).
+  const wire = Array.from({ length: 64 }, (_, index) => {
+    const angle = (index / 64) * Math.PI * 2;
+    return { x: 12 + 1.5 * Math.cos(angle), y: 1.5 * Math.sin(angle) };
+  });
+  const sketchViews = [
+    {
+      sketchId: 'xz' as SketchId,
+      basis: {
+        origin: { x: 0, y: 0, z: 0 },
+        u: { x: 1, y: 0, z: 0 },
+        v: { x: 0, y: 0, z: 1 },
+        normal: { x: 0, y: -1, z: 0 }
+      },
+      regions: [{ regionFingerprint: 7, outer: wire }]
+    }
+  ];
+  const slots: InPlaceSlots = {
+    ...EMPTY,
+    profiles: [
+      {
+        sketchId: 'xz' as SketchId,
+        reference: { all: true as const, sourceEntityIds: ['wire'] },
+        regionFingerprint: 7
+      }
+    ],
+    axis: {
+      id: 'vertical',
+      label: 'Vertical axis',
+      origin: { x: 0, y: 0, z: 0 },
+      direction: { x: 0, y: 0, z: 1 },
+      choice: { axis: 'vertical' as const }
+    }
+  };
+  const helix = IN_PLACE_TOOL_SPECS['helical-sweep'];
+
+  it('names the value the rise, and keeps pitch × turns as it', () => {
+    const rise = helix.values.find((value) => value.id === 'height')!;
+    expect(rise.label).toBe('Rise');
+    const sizeBy = helix.options!.find((option) => option.id === 'size')!;
+    expect(sizeBy.choices.map((choice) => [choice.label, choice.tip])).toEqual([
+      [
+        'Rise & turns',
+        'How far the coil climbs along its axis; the pitch follows'
+      ],
+      ['Pitch & turns', 'How far one turn climbs; the rise follows']
+    ]);
+  });
+
+  it('adds the profile’s axial height to the rise for the overall height', () => {
+    // 6.25 turns at 5.25 mm rise 32.8125 mm between the wire's centres;
+    // the wire stands 1.5 mm past each, so the spring is 35.8125 mm tall.
+    const byPitch = {
+      options: { size: 'pitch' },
+      numbers: { pitch: 5.25, turns: 6.25 }
+    };
+    expect(helix.summary?.(byPitch, 'mm', slots, { sketchViews })).toBe(
+      'Climbs 32.813 mm along its axis · about 35.81 mm overall'
+    );
+    const byRise = {
+      options: {},
+      numbers: { height: 32.8125, turns: 6.25 }
+    };
+    expect(helix.summary?.(byRise, 'mm', slots, { sketchViews })).toBe(
+      'Each turn climbs 5.25 mm · about 35.81 mm overall'
+    );
+    // A pitch running back climbs as far.
+    expect(
+      helix.summary?.(
+        { ...byPitch, numbers: { pitch: -5.25, turns: 6.25 } },
+        'mm',
+        slots,
+        { sketchViews }
+      )
+    ).toBe('Climbs 32.813 mm along its axis · about 35.81 mm overall');
+  });
+
+  it('says only the rise where the profile or the build does not read', () => {
+    const byPitch = {
+      options: { size: 'pitch' },
+      numbers: { pitch: 5.25, turns: 6.25 }
+    };
+    // No sketch to read the profile from.
+    expect(helix.summary?.(byPitch, 'mm', slots, {})).toBe(
+      'Climbs 32.813 mm along its axis'
+    );
+    // A faceted helix saved before need not stand its profile upright.
+    expect(
+      helix.summary?.(byPitch, 'mm', slots, {
+        sketchViews,
+        saved: { featureKind: 'helical-sweep' } as never
+      })
+    ).toBe('Climbs 32.813 mm along its axis');
+  });
+});
