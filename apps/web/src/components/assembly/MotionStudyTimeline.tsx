@@ -43,6 +43,7 @@ import {
   assemblyRuntime,
   getAssemblyRuntime,
   registerStudyPoseSink,
+  subscribeAssemblyRuntime,
   useAssemblyRuntime
 } from '../../lib/assembly/assemblyRuntime';
 import {
@@ -185,19 +186,32 @@ function staleKeyOf(stale: ReadonlySet<string> | undefined): string {
 }
 
 /**
- * The edit values `showAt` last set, and the parts not built then
- * (#3190): other values are an edit over the study's pose.
+ * The edit values that show the study's pose, set by `showAt` or by an
+ * edit that paused it there (#2985), and the parts not built then
+ * (#3190): other values are an edit over that pose.
  */
 let shownPose: ReadonlyMap<string, readonly number[]> | null = null;
 let shownStale = '';
+function markShown(pose: ReadonlyMap<string, readonly number[]>) {
+  shownPose = pose;
+  shownStale = staleKeyOf(loopStudyContext().staleComponents);
+}
 
 /** Shows the study's pose at `t` with the clock stopped, its loops closed. */
 function showAt(set: AssemblySet, study: AssemblyMotionStudy, t: number) {
   assemblyRuntime.setStudyTime(t);
   const pose = loopStudyPose(set, study, t);
-  shownPose = pose.overrides;
-  shownStale = staleKeyOf(loopStudyContext().staleComponents);
+  markShown(pose.overrides);
   assemblyRuntime.setOverrides(pose.overrides, pose.drivers, [], pose.notice);
+}
+
+/** Whether focus is in a text field, whose typed value is not yet kept. */
+function typing(): boolean {
+  const active = document.activeElement;
+  return (
+    active instanceof HTMLTextAreaElement ||
+    (active instanceof HTMLInputElement && active.type === 'text')
+  );
 }
 
 /**
@@ -241,6 +255,7 @@ export function MotionStudyTimeline({
   const poseShown = useAssemblyRuntime(
     (s) => s.editOverrides === shownPose && s.preview === null
   );
+  const [focusLeft, setFocusLeft] = useState(0);
 
   const [speed, setSpeed] = useState<number>(1);
   const [selection, setSelection] = useState<KeySelection | null>(null);
@@ -324,21 +339,39 @@ export function MotionStudyTimeline({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [studyKey, poseKey, playing]);
 
+  // An edit that pauses playback shows the study's pose under it: a drag
+  // cancelled puts that pose back.
+  useEffect(() => {
+    let pause = getAssemblyRuntime().studyEditPause;
+    return subscribeAssemblyRuntime(() => {
+      const runtime = getAssemblyRuntime();
+      if (runtime.studyEditPause === pause) return;
+      pause = runtime.studyEditPause;
+      markShown(runtime.editOverrides);
+    });
+  }, []);
+
   // Paused, a part that builds (or stops building) changes the loops the
   // shown pose closes: it is solved again with them (#3190). Not over an
-  // edit (a drag, a slider step, a preview), which its commit keys; if it
-  // is cancelled instead, the pose is solved then.
+  // edit (a drag, a slider step, a preview), which its commit keys, nor
+  // while a field has focus, whose typed value a new pose would replace:
+  // once that ends (a cancelled drag, focus leaving) it is solved then.
   useEffect(() => {
     const set = setRef.current;
     if (!set || !saved || playing || !poseShown || staleKey === shownStale)
       return;
+    if (typing()) {
+      const retry = () => setFocusLeft((n) => n + 1);
+      document.addEventListener('focusout', retry, { once: true });
+      return () => document.removeEventListener('focusout', retry);
+    }
     showAt(
       set,
       saved,
       Math.min(getAssemblyRuntime().studyTimeS, saved.durationS)
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [staleKey, playing, poseShown]);
+  }, [staleKey, playing, poseShown, focusLeft]);
 
   // A study removed under the timeline (undo, another tab) closes it.
   useEffect(() => {
