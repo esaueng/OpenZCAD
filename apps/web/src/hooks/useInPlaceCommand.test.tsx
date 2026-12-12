@@ -2173,6 +2173,61 @@ describe('a Path Pattern edit (#2127)', () => {
     expect(shown).toBe('far');
   });
 
+  it('keeps a Start chosen as the end in use was read, when the path later moves', () => {
+    let moved = false;
+    const options = {
+      ...setupOptions([], vi.fn()),
+      // Moved, the stored order starts at (200, 0), away from the original:
+      // the saved reversal is then the end nearer it.
+      sketchPath: ((sketchId, entityIds) => {
+        const read = sketchPath(sketchId, entityIds);
+        return moved && read && typeof read !== 'string'
+          ? {
+              ...read,
+              curves: read.curves.map((curve) =>
+                curve.id === 'l_a' && curve.kind === 'line'
+                  ? { ...curve, start: { x: 200, y: 0 } }
+                  : curve
+              )
+            }
+          : read;
+      }) as UseInPlaceCommandOptions['sketchPath']
+    };
+    let shown: string | undefined;
+    // Chooses Other end, the end in use, in the commit that first reads the
+    // path, before that commit's effects apply the same end.
+    function Editing() {
+      const command = useInPlaceCommand(options);
+      const chose = useRef(false);
+      useEffect(() => {
+        command.edit('path-pattern', seed);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+      }, []);
+      useLayoutEffect(() => {
+        if (command.editing && !chose.current) {
+          chose.current = true;
+          command.setOption('start', 'far');
+        }
+      });
+      shown = command.options.start;
+      return null;
+    }
+    const view = render(
+      <StrictMode>
+        <Editing />
+      </StrictMode>
+    );
+    expect(shown).toBe('far');
+    moved = true;
+    view.rerender(
+      <StrictMode>
+        <Editing />
+      </StrictMode>
+    );
+    // The choice was the user's: it stays, wherever the path now starts.
+    expect(shown).toBe('far');
+  });
+
   it("opens the next edit's Start on its own end when one arms over a pending Start", () => {
     const next: InPlaceEditSeed = {
       ...seed,
