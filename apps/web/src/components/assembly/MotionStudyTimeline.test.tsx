@@ -725,6 +725,52 @@ describe('MotionStudyTimeline', () => {
     expect(screen.queryByRole('button', { name: 'Add track' })).toBeNull();
   });
 
+  it('opens the floating timeline’s Add track menu outside its scrolling grid (#2156)', () => {
+    const manager = pivotProject();
+    const study = manager.document.assembly!.studies[0]!;
+    manager.execute(
+      commandFactories.setAssemblyStudy({ study: { ...study, tracks: [] } })
+    );
+    render(
+      <MotionStudyTimeline
+        assembly={manager.document.assembly}
+        execute={(command) => {
+          manager.execute(command);
+          return true;
+        }}
+        floating
+      />
+    );
+    const add = screen.getByRole('button', { name: 'Add track' });
+    fireEvent.click(add);
+    const menu = screen.getByRole('menu', { name: 'Joint motions' });
+    // The grid scrolls and clipped it there; the window holds it instead.
+    expect(add.closest('.motion-timeline-grid')!.contains(menu)).toBe(false);
+    expect(menu.parentElement).toBe(document.body);
+    // A press on the menu keeps it; a press elsewhere dismisses it.
+    fireEvent.pointerDown(menu);
+    expect(screen.queryByRole('menu', { name: 'Joint motions' })).toBe(menu);
+    fireEvent.pointerDown(document.body);
+    expect(screen.queryByRole('menu', { name: 'Joint motions' })).toBeNull();
+    expect(add.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('keeps the compact timeline’s Add track menu in its flow (#2156)', () => {
+    const manager = pivotProject();
+    const study = manager.document.assembly!.studies[0]!;
+    manager.execute(
+      commandFactories.setAssemblyStudy({ study: { ...study, tracks: [] } })
+    );
+    mount(manager);
+    const add = screen.getByRole('button', { name: 'Add track' });
+    fireEvent.click(add);
+    expect(
+      add
+        .closest('.motion-track-add')!
+        .contains(screen.getByRole('menu', { name: 'Joint motions' }))
+    ).toBe(true);
+  });
+
   it('marks a track a coupled track overrides and keeps its keys for when the coupling goes (#2297)', () => {
     const manager = coupledPairProject({ limited: false });
     manager.execute(

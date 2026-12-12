@@ -160,6 +160,7 @@
   "mixed-seam-fillet.spec.ts": 17,
   "model-pmi.spec.ts": 25,
   "modeling.spec.ts": 189,
+  "motion-study-add-track.spec.ts": 5,
   "multi-region-extrude.spec.ts": 20,
   "new-project-startup.spec.ts": 25,
   "objects-folders.spec.ts": 8,
