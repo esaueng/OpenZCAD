@@ -1346,7 +1346,7 @@ describe('#2105 enlarged details over their neighbours', () => {
   it('reports a detail whose projection is still pending', () => {
     // Its circle prints without an extent, so it is measured without one.
     const pending = new Map(extents);
-    pending.delete('dvw_detail');
+    pending.delete('dvw_detail' as DrawingViewId);
     expect(
       overlappingViews(layout(detailAt(4)), pending, 'mm').map((pair) =>
         pair.map((entry) => entry.viewId)
