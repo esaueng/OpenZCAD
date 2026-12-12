@@ -188,13 +188,32 @@ test(
       'data-e2e-curve-picker',
       String(POINTS.length)
     );
-    for (const [x, y] of POINTS) {
+    const clickPoint = async ([x, y]: [number, number]) => {
       await waitForStillViewport(page);
       const at = await projected(canvas, [x, y, PLATE.z]);
       await page.mouse.move(at.x, at.y);
       await page.mouse.click(at.x, at.y);
-    }
-    await expect(bar).toContainText('Click more points · drag the diameter');
+    };
+    await clickPoint(POINTS[0]!);
+    await expect(bar).toContainText('Click more points · 1 picked');
+    // #2123: a value chip drawn over a point still to pick (a counterbore
+    // chip on a small screen) hands that point the click rather than
+    // opening its keypad. The click lands on the chip where the point is.
+    const chip = page.getByTestId('command-handle-diameter');
+    await expect(chip).toHaveCount(1);
+    await waitForStillViewport(page);
+    const under = await projected(canvas, [...POINTS[1]!, PLATE.z]);
+    await chip.dispatchEvent('click', {
+      clientX: under.x,
+      clientY: under.y,
+      detail: 1
+    });
+    await expect(bar).toContainText('Click more points · 2 picked');
+    await expect(page.locator('.numeric-keypad')).toHaveCount(0);
+    await clickPoint(POINTS[2]!);
+    await expect(bar).toContainText(
+      'Click more points · 3 picked · drag the diameter'
+    );
     const done = bar.getByRole('button', { name: /Done/ });
     await expect(done).toBeEnabled({ timeout: 60_000 });
 

@@ -302,9 +302,14 @@ describe('face tools build the card state', () => {
       path: [pick('p_a'), pick('p_b'), pick('p_c', 'sketch_other' as SketchId)]
     };
     expect(spec.ready(slots, options, ctx)).toBe(true);
+    // The count is the points it will drill: this sketch's, once each
+    // (#2123), so a click a chip took shows as one missing.
     expect(spec.hint(slots, options, ctx)).toBe(
-      'Click more points · drag the diameter'
+      'Click more points · 2 picked · drag the diameter'
     );
+    expect(
+      spec.hint({ ...face, path: [pick('p_a'), pick('p_a')] }, options, ctx)
+    ).toBe('Click more points · 1 picked · drag the diameter');
     expect(spec.request(slots, { diameter: 4 }, options, ctx)).toMatchObject({
       tool: 'modeling',
       state: {

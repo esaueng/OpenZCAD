@@ -31,6 +31,25 @@ describe('curve picker rig', () => {
     expect(rig.pick(downAt(10.3, 6), 0.5)).toBe('path:b');
   });
 
+  it('takes only a point mark when asked for points (#2123)', () => {
+    const rig = buildCurvePickerRig([
+      ...candidates,
+      {
+        id: 'mark',
+        point: true,
+        points: [
+          { x: 4, y: -1, z: 0 },
+          { x: 6, y: 1, z: 0 }
+        ]
+      }
+    ]);
+    // The curve and the mark both pass near (5, 0.2): only the mark counts.
+    expect(rig.pick(downAt(5, 0.2), 0.5, true)).toBe('mark');
+    // A curve alone is not handed a chip's click.
+    expect(rig.pick(downAt(8, 0.2), 0.5)).toBe('path:a');
+    expect(rig.pick(downAt(8, 0.2), 0.5, true)).toBeNull();
+  });
+
   it('misses outside the threshold', () => {
     const rig = buildCurvePickerRig(candidates);
     expect(rig.pick(downAt(5, 3), 0.5)).toBeNull();
