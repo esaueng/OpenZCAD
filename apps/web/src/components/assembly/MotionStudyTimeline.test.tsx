@@ -564,6 +564,57 @@ describe('MotionStudyTimeline', () => {
     expect(executed).toHaveLength(3);
   });
 
+  it('puts the applied duration back when one is refused, and keeps it there past a playback change (#2294)', () => {
+    const manager = pivotProject();
+    manager.execute(
+      commandFactories.setAssemblyStudy({
+        study: {
+          id: 'study_1',
+          name: 'Motion 1',
+          durationS: 2,
+          playback: 'once',
+          tracks: [
+            {
+              jointId: 'j_pivot',
+              dof: 0,
+              keys: [
+                { t: 0, value: 0, easing: 'linear' },
+                { t: 0.5, value: 20, easing: 'linear' },
+                { t: 1.2, value: 60, easing: 'linear' },
+                { t: 2, value: 90, easing: 'linear' }
+              ]
+            }
+          ]
+        }
+      })
+    );
+    const { executed } = mount(manager);
+    const field = () =>
+      screen.getByLabelText<HTMLInputElement>('Duration in seconds');
+    const note = () => document.querySelector('.motion-timeline-note');
+    // Four keys cannot sit 1 ms apart inside 2 ms: the edit is refused.
+    fireEvent.change(field(), { target: { value: '0.002' } });
+    fireEvent.blur(field());
+    expect(executed).toHaveLength(0);
+    expect(note()?.textContent).toMatch(/leaves room for every key/);
+    expect(field().value).toBe('2');
+    // An unrelated edit that succeeds clears the note; the field still
+    // reads what the timeline and the saved study use.
+    fireEvent.change(screen.getByRole('combobox', { name: 'Playback' }), {
+      target: { value: 'loop' }
+    });
+    expect(lastStudy(executed)).toMatchObject({
+      durationS: 2,
+      playback: 'loop'
+    });
+    expect(note()).toBeNull();
+    expect(field().value).toBe('2');
+    expect(field().getAttribute('aria-invalid')).toBeNull();
+    // Blurring the restored field commits nothing more.
+    fireEvent.blur(field());
+    expect(executed).toHaveLength(1);
+  });
+
   it('names keys packed 1 ms apart by their own times (#2295)', () => {
     const manager = pivotProject();
     manager.execute(
