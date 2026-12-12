@@ -386,5 +386,81 @@ describe('#2257 datum on a bore rim', { timeout: 120_000 }, () => {
     expect(!datum.ok && datum.message).toMatch(
       /The position and parallelism frames reference datum C/
     );
+    // A second Position frame on C is counted, not folded into the first.
+    sheet.annotations!.push({
+      ...(sheet.annotations!.find(
+        (annotation) => annotation.annotationId === id('pos')
+      ) as Extract<DrawingAnnotation, { kind: 'feature-control-frame' }>),
+      annotationId: id('pos2'),
+      placementMm: { x: 60, y: 30 }
+    });
+    const twice = resolveSheetAnnotations(sheet, after, 'mm');
+    expect(reason(twice, 'pos2')).toBe('datum-broken');
+    const counted = resolution(twice, 'c');
+    expect(!counted.ok && counted.message).toMatch(
+      /The 2 position and parallelism frames reference datum C/
+    );
+  });
+
+  it('sends a cascade’s repair to where it starts, never to a re-pick', async () => {
+    const plate = drilledPlate();
+    const before = await bodiesOf(plate.document);
+    const sheet = datumSheet(before, plate.bodyId);
+    const front = sheet.annotations!.find(
+      (annotation) => annotation.annotationId === id('a')
+    ) as Extract<DrawingAnnotation, { kind: 'datum-feature' }>;
+    // Datum D hangs from the Position frame, which references C; a
+    // parallelism references D.
+    sheet.annotations!.push(
+      {
+        annotationId: id('d'),
+        kind: 'datum-feature',
+        viewId: topId,
+        attachedTo: id('pos'),
+        letter: 'D',
+        placementMm: { x: 60, y: 0 }
+      },
+      {
+        annotationId: id('par'),
+        kind: 'feature-control-frame',
+        viewId: frontId,
+        leader: front.leader!,
+        characteristic: 'parallelism',
+        amount: 0.05,
+        datums: [{ letter: 'D' }],
+        placementMm: { x: 30, y: -30 }
+      }
+    );
+    const placed = resolveSheetAnnotations(sheet, before, 'mm');
+    for (const name of ['c', 'pos', 'd', 'par'])
+      expect(reason(placed, name), name).toBe('ok');
+
+    const gone = setNodeMetadata(plate.document, {
+      nodeId: plate.bores[1]!.featureNodeId,
+      metadata: { [FEATURE_SUPPRESSED_METADATA_KEY]: true }
+    });
+    const after = (await adapter.syncDocument(gone)).bodyRepresentations;
+    const resolutions = resolveSheetAnnotations(sheet, after, 'mm');
+    // C's rim is gone; the frame on C, D on the frame, and the frame on D
+    // all break with it.
+    expect(reason(resolutions, 'c')).toBe('not-found');
+    expect(reason(resolutions, 'pos')).toBe('datum-broken');
+    expect(reason(resolutions, 'd')).toBe('host-broken');
+    expect(reason(resolutions, 'par')).toBe('datum-broken');
+    // Only C, where the break starts, is told to re-pick: re-picking D
+    // would detach it from its frame, and every frame on D would follow.
+    const advice = (name: string) => {
+      const entry = resolution(resolutions, name);
+      if (entry.ok) throw new Error(`${name} resolved`);
+      return brokenAnnotationAdvice(
+        sheet.annotations!.find(
+          (annotation) => annotation.annotationId === id(name)
+        )!,
+        entry
+      );
+    };
+    expect(advice('c')).toMatch(/Re-pick/);
+    for (const name of ['pos', 'd', 'par'])
+      expect(advice(name), name).not.toMatch(/re-pick/i);
   });
 });

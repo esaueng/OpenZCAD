@@ -1522,8 +1522,11 @@ export function annotationBreakMessage(reason: AnnotationBreak): string {
 
 /**
  * What Properties tells a person to do about a broken annotation. #2257: a
- * frame broken only by its datum is repaired at the datum; re-picking the
- * frame's own leader would leave it broken and point it at another edge.
+ * frame broken only by its datum, or an attachment broken only by its host,
+ * is repaired where the break starts. Re-picking it would leave it broken
+ * and move it: a frame onto another edge, or a datum symbol hanging from a
+ * broken frame off that frame, for every frame citing it to follow. The
+ * message names what is broken; it may itself be waiting on another.
  */
 export function brokenAnnotationAdvice(
   annotation: Pick<DrawingAnnotation, 'kind'>,
@@ -1532,7 +1535,9 @@ export function brokenAnnotationAdvice(
   if (annotation.kind === 'image')
     return 'Choose another picture, or delete it.';
   if (resolution.reason === 'datum-broken')
-    return 'Select that datum and re-pick it, or delete this frame.';
+    return 'Repair that datum first (its own message says how), or delete this frame.';
+  if (resolution.reason === 'host-broken')
+    return 'Repair what it hangs from first, or delete it.';
   return 'Re-pick what it measures, or delete it.';
 }
 
@@ -7316,28 +7321,31 @@ export function markBrokenHosts(
     const resolution = out.get(datum.annotationId);
     if (!resolution || resolution.ok) continue;
     // By characteristic, which is how a frame reads in Properties and the
-    // export list: which frames wait on this datum, not only how many.
-    const waiting = [
-      ...new Set(
-        annotations.flatMap((annotation) =>
-          annotation.kind === 'feature-control-frame' &&
-          (annotation.datums ?? []).some(
-            (reference) => reference.letter === datum.letter
-          )
-            ? [
-                DRAWING_CHARACTERISTIC_LABELS[
-                  annotation.characteristic
-                ].toLowerCase()
-              ]
-            : []
+    // export list, with how many of each: which frames wait on this datum.
+    const counts = new Map<string, number>();
+    for (const annotation of annotations)
+      if (
+        annotation.kind === 'feature-control-frame' &&
+        (annotation.datums ?? []).some(
+          (reference) => reference.letter === datum.letter
         )
-      )
-    ];
-    if (waiting.length === 0) continue;
-    const frames =
-      waiting.length === 1
-        ? `The ${waiting[0]} frame references`
-        : `The ${waiting.slice(0, -1).join(', ')} and ${waiting.at(-1)} frames reference`;
+      ) {
+        const label =
+          DRAWING_CHARACTERISTIC_LABELS[
+            annotation.characteristic
+          ].toLowerCase();
+        counts.set(label, (counts.get(label) ?? 0) + 1);
+      }
+    if (counts.size === 0) continue;
+    const kinds = [...counts].map(([label, count]) =>
+      count === 1 ? label : `${count} ${label}`
+    );
+    const total = [...counts.values()].reduce((sum, count) => sum + count, 0);
+    const frames = `The ${
+      kinds.length === 1
+        ? kinds[0]
+        : `${kinds.slice(0, -1).join(', ')} and ${kinds.at(-1)}`
+    } ${total === 1 ? 'frame references' : 'frames reference'}`;
     const named = `${frames} datum ${datum.letter} and stays broken until it is repaired.`;
     // The workspace marks a sheet's resolutions again after hiding
     // leaders: say it once.
