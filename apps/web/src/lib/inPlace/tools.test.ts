@@ -4301,6 +4301,20 @@ describe('fillet and chamfer run in place', () => {
       expect(
         filletVariableSpineProblem([A, B, unnamed as EdgePick])
       ).toBeNull();
+      // #3171: the live curve rules over the stored name's witness, and
+      // reaches a pick stored with no name at all.
+      const rim = { curveType: 'CIRCLE', closed: true };
+      expect(filletVariableSpineProblem([{ ...unnamed, curve: rim }])).toMatch(
+        /^Use Constant on this circle:/
+      );
+      expect(filletVariableSpineProblem([{ ...A, curve: rim }])).toMatch(
+        /^Use Constant on this circle:/
+      );
+      expect(
+        filletVariableSpineProblem([
+          { ...curve('CIRCLE'), curve: { curveType: 'LINE', closed: false } }
+        ])
+      ).toBeNull();
       const along = { law: 'scurve', radiusAt: 'along' };
       expect(spec.ready({ ...EMPTY, edges: [A] }, along)).toBe(true);
       expect(

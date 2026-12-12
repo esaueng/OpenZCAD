@@ -2791,6 +2791,109 @@ describe('an untouched edit writes the feature back as stored', () => {
     ]);
   });
 
+  it.each([
+    {
+      label: 'a cylinder rim',
+      curveType: 'CIRCLE',
+      hint: 'Use Constant on this circle: Linear and Eased need straight edges.',
+      ready: false,
+      handles: ['radius']
+    },
+    {
+      label: 'a straight edge',
+      curveType: 'LINE',
+      hint: undefined,
+      ready: true,
+      handles: ['radius', 'endRadius']
+    }
+  ])(
+    'fillet: a hash-only variable fillet reopened on $label is gated by the live curve (#3171)',
+    ({ curveType, hint, ready, handles }) => {
+      // The body names the edge now; the fillet was stored hash-only.
+      const witness =
+        curveType === 'CIRCLE'
+          ? {
+              curveType,
+              length: 1,
+              closed: true,
+              center: [0, 0, 0],
+              axis: null
+            }
+          : {
+              curveType,
+              length: 1,
+              closed: false,
+              endpoints: [
+                [0, 0, 0],
+                [10e6, 0, 0]
+              ],
+              midpoint: [5e6, 0, 0]
+            };
+      const edge = {
+        topologyId: 'e21',
+        hash: 21,
+        curve: { type: curveType },
+        points: [0, 0, 0, 5, 0, 0, 10, 0, 0],
+        reference: {
+          kind: 'edge',
+          currentHash: 21,
+          producingFeatureId: 'feat_cyl',
+          lineageName: 'cylinder.edge.top',
+          witness
+        }
+      } as unknown as EdgeTopology;
+      const body = { topology: { edges: [edge], faces: [] } };
+      const live = (bodyId: string) =>
+        edgePickOf(bodyId as BodyId, body as never, undefined, 21, () => null);
+      const context: InPlaceEditContext = {
+        ...EDIT_CTX,
+        edge: (bodyId, hash) => (hash === 21 ? live(bodyId) : null)
+      };
+      const data: FeatureData = {
+        featureKind: 'fillet',
+        targetBodyId: BODY,
+        edgeHashes: [21],
+        radius: 1,
+        endRadius: 3,
+        radiusLaw: 'linear'
+      };
+      const node = feature(data, 'body_f' as BodyId);
+      const armed = inPlaceEditSeed(node, context)!;
+      // The refresh after the rebuild finds the edge where it was and keeps
+      // the seed.
+      const { edges, moved } = refreshedEdgePicks(
+        armed.seed.slots.edges,
+        { [BODY]: body } as never,
+        (bodyId) => live(bodyId)
+      );
+      expect(moved).toBe(false);
+      // Stored back hash-only, as it was stored.
+      expect(edges[0]).not.toHaveProperty('reference');
+      const spec = IN_PLACE_TOOL_SPECS.fillet;
+      const slots = { ...EMPTY_SLOTS_FOR_EDIT, edges };
+      const ctx: InPlaceContext = {
+        sketchViews: [],
+        datumAxes: undefined,
+        datumLabel: () => 'Axis',
+        evaluate: EDIT_CTX.evaluate
+      };
+      expect(armed.seed.options.law).toBe('linear');
+      expect(spec.ready(slots, armed.seed.options)).toBe(ready);
+      if (hint) expect(spec.hint(slots, armed.seed.options)).toBe(hint);
+      else
+        expect(spec.hint(slots, armed.seed.options) ?? '').not.toMatch(
+          /straight/
+        );
+      expect(
+        spec
+          .handles(slots, armed.seed.values, ctx, armed.seed.options)
+          .map((handle) => handle.valueId)
+      ).toEqual(handles);
+      // An untouched edit still writes the stored set back, hash-only.
+      expect(untouched(node, {}, context)).not.toHaveProperty('edgeReferences');
+    }
+  );
+
   it('fillet: an edge that no longer resolves is left for a new pick', () => {
     const data: FeatureData = {
       featureKind: 'fillet',
