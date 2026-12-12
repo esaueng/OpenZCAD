@@ -214,21 +214,25 @@ describe('modeling operation form contracts', () => {
       );
     });
 
-    it('refuses a hash two faces share, whichever lineage the pick carries', () => {
-      // A sphere's hemispheres: one hash, two names. A click resolves to the
-      // first face with the hash, so its name says nothing about which the
-      // user meant.
+    it('binds a saved pair on a hash two faces share by its lineage, and refuses a click', () => {
+      // A sphere's hemispheres: one hash, two names. A click is its hash
+      // alone (the workspace resolves it to the first face with the hash),
+      // so it refuses; a saved pair resolves by its name, as replay does.
       const upper = live(80, 'primitive.sphere.face.upper');
       const lower = {
         ...live(80, 'primitive.sphere.face.lower'),
         topologyId: 'face:80b'
       };
-      expect(() =>
-        shell([80], [upper.reference], options(upper, lower))
-      ).toThrow('Face hash 80 did not resolve uniquely.');
       expect(() => shell([80], undefined, options(upper, lower))).toThrow(
         'Face hash 80 did not resolve uniquely.'
       );
+      const bound = shell([80], [lower.reference], options(upper, lower));
+      expect(bound).toMatchObject({
+        input: {
+          openingFaceHashes: [80],
+          openingFaceReferences: [lower.reference]
+        }
+      });
     });
 
     it('falls back from a lineage that is gone only to an unnamed face', () => {

@@ -298,6 +298,11 @@ export interface FacePick {
    * re-check finds it the same way when its hash moves.
    */
   reference?: FaceTopologyReferenceV5;
+  /**
+   * `reference` is the edited feature's saved one, which the submission
+   * binds as replay does (#2131, #2117); a click's own is not.
+   */
+  savedReference?: true;
 }
 
 /** A picked model edge, with where its handles stand. */
@@ -4463,7 +4468,7 @@ const hole: InPlaceToolSpec = {
           name: 'Hole',
           targetBodyId: face.bodyId,
           faceHash: face.hash,
-          ...(face.reference ? { faceReference: face.reference } : {}),
+          ...savedReference(face),
           style: (options.style ?? 'simple') as
             'simple' | 'counterbore' | 'countersink',
           diameter:
@@ -4948,17 +4953,27 @@ function holeStepSizes(diameter: number): {
 }
 
 /**
- * The picks' references beside their hashes, so a face an edit kept is bound
- * by the lineage it was saved with (#2131, #2117); none when no pick has one.
+ * The saved references of the faces an edit kept, beside their hashes, so
+ * each is bound by the lineage it was saved with (#2131, #2117); none when
+ * no pick kept one. A click is bound by its hash, as it always was.
  */
 function faceReferences<K extends string>(
   key: K,
   faces: readonly FacePick[]
 ): { [key in K]?: (FaceTopologyReferenceV5 | null)[] } {
-  return faces.some((face) => face.reference)
-    ? ({ [key]: faces.map((face) => face.reference ?? null) } as {
+  const saved = faces.map((face) => savedReference(face).faceReference);
+  return saved.some(Boolean)
+    ? ({ [key]: saved.map((reference) => reference ?? null) } as {
         [key in K]: (FaceTopologyReferenceV5 | null)[];
       })
+    : {};
+}
+
+function savedReference(face: FacePick): {
+  faceReference?: FaceTopologyReferenceV5;
+} {
+  return face.savedReference && face.reference
+    ? { faceReference: face.reference }
     : {};
 }
 
@@ -5386,7 +5401,7 @@ const thicken: InPlaceToolSpec = {
           name: 'Thicken',
           targetBodyId: face.bodyId,
           faceHash: face.hash,
-          ...(face.reference ? { faceReference: face.reference } : {}),
+          ...savedReference(face),
           thickness: text(values.thickness, 2)
         }
       }

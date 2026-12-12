@@ -1262,8 +1262,8 @@ function requirePath(
 }
 
 /**
- * The live face each picked hash names. A pick that carries its reference
- * (`currentHash` its hash: an edit's saved pair, or a click's own) is bound
+ * The live face each picked hash names. A face an edit kept from the saved
+ * feature carries its saved reference (`currentHash` its hash) and is bound
  * as the rebuild binds it, by lineage, so an upstream edit that renamed the
  * hash does not strand it (#2131, #2117); the pair is kept as saved. Only
  * one live face may answer, and no two picks may land on one face.
@@ -1273,7 +1273,7 @@ function requireFaces(
   options: readonly ModelingFaceOption[],
   references?: readonly (FaceTopologyReferenceV5 | null | undefined)[]
 ): ModelingFaceOption[] {
-  const taken = new Set<string>();
+  const taken = new Set<ModelingFaceOption>();
   return hashes.map((hash, index) => {
     const saved = references?.[index];
     const reference =
@@ -1287,21 +1287,22 @@ function requireFaces(
             face.reference.lineageName === reference.lineageName
         )
       : [];
-    // As replay resolves the pair: a hash two faces share (a sphere's
-    // hemispheres) never settles which, a lineage two faces share refuses,
-    // and a lineage that is gone falls back only to an unnamed face.
+    // A saved pair resolves as replay resolves it: a lineage one face
+    // carries wins (over a hash two faces share, a sphere's hemispheres), a
+    // lineage two faces share refuses, and one that is gone falls back only
+    // to an unnamed face. Anything else, a click's pick, is its hash alone.
     const face =
-      byHash.length > 1 || byLineage.length > 1
+      byLineage.length > 1
         ? undefined
-        : !reference || byLineage.length === 0
-          ? byHash[0] && !(reference && byHash[0].reference)
+        : byLineage.length === 1
+          ? byLineage[0]
+          : byHash.length === 1 && !(reference && byHash[0]!.reference)
             ? byHash[0]
-            : undefined
-          : byLineage[0];
-    if (!face || taken.has(face.topologyId)) {
+            : undefined;
+    if (!face || taken.has(face)) {
       throw new Error(`Face hash ${hash} did not resolve uniquely.`);
     }
-    taken.add(face.topologyId);
+    taken.add(face);
     return reference ? { ...face, hash, reference } : face;
   });
 }

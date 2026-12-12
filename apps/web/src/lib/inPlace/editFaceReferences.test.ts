@@ -441,6 +441,56 @@ describe(
       ).toThrow(`Face hash ${lower.hash} did not resolve uniquely.`);
     });
 
+    it('Edit Thicken keeps a saved hemisphere, whose hash both share', async () => {
+      const manager = new CommandManager(
+        createProjectDocument('Saved hemisphere', toUserId('user_2131d'))
+      );
+      manager.execute(
+        commandFactories.addPrimitive({
+          name: 'Ball',
+          primitiveKind: 'sphere',
+          dimensions: { radius: 10 }
+        })
+      );
+      const ball = manager.document.bodyOrder.at(-1)!;
+      const built = await rebuilt(manager);
+      const faces =
+        built.derived.bodyRepresentations[ball]?.topology?.faces ?? [];
+      // Both report one hash and one topology id; only the name tells them.
+      const lower = faces.find(
+        (face) => face.reference?.lineageName === 'primitive.sphere.face.z-min'
+      )!;
+      expect(faces.filter((face) => face.hash === lower.hash)).toHaveLength(2);
+      manager.execute(
+        commandFactories.thickenFace({
+          name: 'Cup',
+          targetBodyId: ball,
+          faceHash: lower.hash,
+          faceReference: lower.reference,
+          thickness: 2
+        })
+      );
+      const thickened = await rebuilt(manager);
+      expect(thickened.derived.featureWarnings ?? []).toEqual([]);
+      const cup = listFeaturesInOrder(thickened).at(-1)!;
+      const submission = done(
+        manager,
+        cup,
+        reopened(thickened, cup, { thickness: 3 })
+      );
+      expect(submission).toMatchObject({
+        input: { faceHash: lower.hash, faceReference: lower.reference }
+      });
+      const edited = await rebuilt(manager);
+      expect(edited.derived.featureWarnings ?? []).toEqual([]);
+      // The lower hemisphere, 3 mm thick outward: z from −13 to 0.
+      const shell = requireExactBody(
+        edited.derived.bodyRepresentations[cup.bodyId!]!
+      );
+      expect(shell.bbox.min.z).toBeCloseTo(-13, 6);
+      expect(shell.bbox.max.z).toBeCloseTo(0, 6);
+    });
+
     it('Edit Hole keeps a tapped hole’s entry face after the stock grows', async () => {
       const manager = new CommandManager(
         createProjectDocument('Tap after resize', toUserId('user_2131'))

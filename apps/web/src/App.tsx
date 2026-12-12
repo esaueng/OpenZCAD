@@ -34463,7 +34463,11 @@ export function App() {
             }) ?? undefined)
           : pick.point;
       const next: FacePick = {
-        ...inPlaceEditFacePick(fresh, pick.reference)!,
+        ...inPlaceEditFacePick(
+          fresh,
+          pick.reference,
+          pick.savedReference === true
+        )!,
         ...(pick.savedPosition ? { savedPosition: true as const } : {}),
         ...(point ? { point } : {})
       };
