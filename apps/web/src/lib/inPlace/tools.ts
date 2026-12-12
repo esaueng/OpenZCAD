@@ -5198,13 +5198,15 @@ const wrap: InPlaceToolSpec = {
       z: surface.z - foot.z
     });
     // Out of the face is away from its material: toward the axis in a bore,
-    // when the pick says which way the face looks.
+    // when the pick says which way the face looks. A curved face carries no
+    // normal; a cylinder's mesh says which side its material is on.
     const bore =
-      face.normal !== undefined &&
-      face.normal.x * radial.x +
-        face.normal.y * radial.y +
-        face.normal.z * radial.z <
-        0;
+      face.cylinder?.boss === false ||
+      (face.normal !== undefined &&
+        face.normal.x * radial.x +
+          face.normal.y * radial.y +
+          face.normal.z * radial.z <
+          0);
     const inward = (options.mode === 'engrave') !== bore ? -1 : 1;
     const key = `wrap:${face.bodyId}:${face.hash}`;
     return [

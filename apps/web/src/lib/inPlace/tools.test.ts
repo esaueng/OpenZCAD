@@ -4622,6 +4622,36 @@ describe('Wrap in place', () => {
     expect(wrap.request(slots, {}, {}, CTX)).toBeNull();
     expect(wrap.hint(slots, {}, {} as never)).toMatch(/one sketch/);
   });
+
+  it('drags the depth away from the material of a bore as of a boss', () => {
+    // A radius-10 cylinder on Z, clicked at +X: a curved face carries no
+    // normal, only its mesh's word on which side the material lies.
+    const wall = (boss: boolean): FacePick => ({
+      bodyId: 'tube' as BodyId,
+      hash: 5,
+      topologyId: 'f5',
+      surfaceType: 'cylinder',
+      point: { x: 10, y: 0, z: 5 },
+      center: { x: 10, y: 0, z: 5 },
+      cylinder: {
+        axisStart: { x: 0, y: 0, z: 0 },
+        axisEnd: { x: 0, y: 0, z: 20 },
+        radius: 10,
+        boss
+      }
+    });
+    const outward = (boss: boolean, mode: string) => {
+      const depth = wrap
+        .handles({ ...EMPTY, faces: [wall(boss)] }, {}, CTX, { mode })
+        .find((handle) => handle.valueId === 'depth')!;
+      return (depth.params as { direction: { x: number } }).direction.x;
+    };
+    expect(outward(true, 'emboss')).toBeCloseTo(1, 9);
+    expect(outward(true, 'engrave')).toBeCloseTo(-1, 9);
+    // A bore's emboss stands toward the axis, its engrave cuts away.
+    expect(outward(false, 'emboss')).toBeCloseTo(-1, 9);
+    expect(outward(false, 'engrave')).toBeCloseTo(1, 9);
+  });
 });
 
 describe('M11: Mirror of several bodies', () => {
