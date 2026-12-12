@@ -477,7 +477,11 @@ test('starts a sheet from the bodies on screen, not the export scope', async ({
   await expect(second.locator('.drawing-view.is-placeholder')).toHaveCount(0);
 
   // A cold reopen has no retained sheet selection or geometry yet. Once
-  // rebuilt it chooses the unique sheet of the still-shown Upper body.
+  // rebuilt it chooses the unique sheet of the still-shown Upper body. Forget
+  // the sheet this device remembers (#2104), which would choose it instead.
+  await page.evaluate(() =>
+    window.localStorage.removeItem('openzcad-drawing-active-sheet:v1')
+  );
   await page.reload();
   await expect(
     second.locator('.drawing-view:not(.is-placeholder)')
