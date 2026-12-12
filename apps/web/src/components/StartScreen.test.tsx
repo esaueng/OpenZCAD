@@ -2473,6 +2473,45 @@ describe('StartScreen folders and selection', () => {
     ).not.toBeChecked();
   });
 
+  // #2147 review: a pick also leaves a narrowed view without any change to
+  // the filter or query, here renamed out of the search, and a Shift-click
+  // must not start a range at a dropped pick.
+  it('drops a pick that a rename takes out of the search, and its range anchor', () => {
+    const onMoveManyToShelf = vi.fn();
+    const props = startScreenProps({ projects: parts, onMoveManyToShelf });
+    const view = render(<StartScreen {...props} />);
+    const pick = (name: string, shiftKey = false) =>
+      fireEvent.click(
+        screen.getByRole('checkbox', { name: `Select ${name}` }),
+        { shiftKey }
+      );
+    const search = screen.getByRole('textbox', { name: 'Search projects' });
+    fireEvent.change(search, { target: { value: 'plate' } });
+    pick('Alpha plate');
+    const renamed = parts.map((part, index) =>
+      index === 0 ? { ...part, name: 'Alpha bracket' } : part
+    );
+    view.rerender(<StartScreen {...props} projects={renamed} />);
+    expect(screen.queryByRole('toolbar')).toBeNull();
+    pick('Charlie plate');
+    fireEvent.change(search, { target: { value: '' } });
+    const bar = screen.getByRole('toolbar', { name: '1 project selected' });
+    fireEvent.click(within(bar).getByRole('button', { name: 'Move to trash' }));
+    expect(onMoveManyToShelf).toHaveBeenCalledWith([renamed[2]], 'deleted');
+
+    // Alpha picked, then hidden: a Shift-click back on All picks one card.
+    pick('Alpha bracket');
+    fireEvent.change(search, { target: { value: 'delta' } });
+    fireEvent.change(search, { target: { value: '' } });
+    pick('Charlie plate', true);
+    expect(
+      screen.getByRole('toolbar', { name: '1 project selected' })
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('checkbox', { name: 'Select Bravo plate' })
+    ).not.toBeChecked();
+  });
+
   it('makes room under the shelf while the selection bar shows', () => {
     const { container } = renderStartScreen({ projects: parts });
     const screenElement = container.querySelector('.start-screen')!;
