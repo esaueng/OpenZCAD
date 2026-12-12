@@ -32,6 +32,12 @@ describe('find a setting', () => {
     }
   });
 
+  it('finds the touch layouts by device name', () => {
+    for (const query of ['Tablet', 'iPad', 'iPhone', 'tablet layout']) {
+      expect(matches(query)).toContain('appearance');
+    }
+  });
+
   it('finds the orbit mode by turntable and upside down', () => {
     for (const query of ['turntable', 'orbit mode', 'upside down']) {
       expect(matches(query)).toContain('controls');
