@@ -12,6 +12,6 @@ The geometry worker streams the core WASM binary alongside the adapter
 JavaScript and records first-ready timings for both resources. The mesh
 worker loads only its reader and dependencies.
 [Holder and grid probes](docs/cad-operation-performance.md#drilled-holder-and-grid-preview)
-cover aligned holder cuts, deferred union proofs and reuse of translated
+cover aligned holder cuts, pre-fuse validation and reuse of translated rectangular
 grid intersections (`growing-holder-union-fast-path.test.ts`,
-`union-connectivity-deferral.test.ts`, `grid-overlap-classes.test.ts`).
+`union-connectivity.test.ts`, `grid-overlap-classes.test.ts`).

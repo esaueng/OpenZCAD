@@ -277,7 +277,7 @@ import {
 } from './extrude-inference';
 import { createRemusModelingOperations } from './remus-modeling-operations';
 import {
-  deferredUnionConnectivity,
+  analyzeUnionConnectivity,
   disconnectedUnionWarning
 } from './union-connectivity';
 import {
@@ -3727,9 +3727,7 @@ function combineBooleanOperands(
     );
     unionFuseOperands = unionOperands;
     const unionSolids = unionOperands.map((operand) => operand.solid);
-    // The overlap proofs run only if the fused result cannot settle the
-    // verdict without them (see `deferredUnionConnectivity`).
-    const connectivity = deferredUnionConnectivity(
+    const connectivity = analyzeUnionConnectivity(
       unionOperands,
       (left, right) => certifiedSolidDistance(kernel, left, right),
       (left, right) =>
@@ -3823,18 +3821,19 @@ function combineBooleanOperands(
         adapterRefusalRecord('union_dropped_operand')
       );
     }
-    const fused = solid;
-    const connection = connectivity.resolve(
-      () =>
-        !verdictRefusesUnion(unified.verdict) &&
-        isFaceConnectedSolid(kernel, fused)
-    );
-    if (connection.disconnected) {
+    if (
+      !connectivity.connected &&
+      !(
+        connectivity.uncertain &&
+        !verdictRefusesUnion(unionVerdict) &&
+        isFaceConnectedSolid(kernel, solid)
+      )
+    ) {
       unionDisconnected = true;
       raiseFeatureWarning(
         result,
         feature,
-        disconnectedUnionWarning(connection.connectivity, document.units),
+        disconnectedUnionWarning(connectivity, document.units),
         'refusal',
         adapterRefusalRecord('union_disconnected')
       );
