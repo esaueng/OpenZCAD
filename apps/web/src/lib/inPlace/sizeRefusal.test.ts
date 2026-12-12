@@ -346,6 +346,23 @@ describe('a limit to stay under, in the display unit', () => {
     );
   });
 
+  it('gives a fillet travel limit and its radius the unit, signed like the move', () => {
+    const wall = (radius: string, limit: string) =>
+      `The fillet of radius ${radius} beside this face would run off the round wall it meets past ${limit}. Try a smaller offset. For more travel, edit or remove the fillet in History.`;
+    expect(blendSizesWithUnit(wall('2', '17.5'), { units: 'mm' })).toBe(
+      wall('2 mm', '17.5 mm')
+    );
+    // Shown in inches, the travel is never written past the stored one.
+    expect(blendSizesWithUnit(wall('2', '12.69'), inches)).toBe(
+      wall('0.079 in', '0.4996 in')
+    );
+    expect(blendSizesWithUnit(wall('2', '-12.69'), inches)).toBe(
+      wall('0.079 in', '-0.4996 in')
+    );
+    const once = blendSizesWithUnit(wall('2', '17.5'), 'mm');
+    expect(blendSizesWithUnit(once, 'mm')).toBe(once);
+  });
+
   it('never writes a Shell wall limit above the limit', () => {
     expect(
       blendSizesWithUnit(

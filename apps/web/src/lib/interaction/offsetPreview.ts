@@ -10,6 +10,7 @@ import type {
 import type { AffectedFeatureTarget } from '../affectedFeatureTargets';
 import { createdFeatureId, directEditRejection } from '../directEdit';
 import {
+  refusalTravelLimit,
   refusingWarningDetail,
   splitRefusal,
   validatedFeatureRejection
@@ -110,7 +111,7 @@ export function offsetPreviewRejection(
   );
   if (!message) return null;
   const limit = foldedOffsetLimit(
-    warning?.kernelRefusal?.limit,
+    refusalTravelLimit(warning),
     input.amends ? input.foldedOffset : undefined
   );
   return {

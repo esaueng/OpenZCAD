@@ -38137,8 +38137,10 @@ export function App() {
     // first render's closures, where `doc` was still null and the limit
     // came out without its unit.
     const current = managerRef.current?.document ?? doc;
-    return offsetLimitInUnits(error, (value) =>
-      formatDocumentHundredths(current, value)
+    return offsetLimitInUnits(
+      error,
+      (value) => formatDocumentHundredths(current, value),
+      current
     );
   }
   function shownToolCard<T extends { error?: CommandDiagnostic }>(
@@ -38171,6 +38173,7 @@ export function App() {
       {
         baseline: request.totalBaseline,
         sense: request.totalSense ?? 1,
+        unit: managerRef.current?.document ?? doc,
         formatLength: (length) =>
           formatDocumentHundredths(managerRef.current?.document ?? doc, length)
       }
@@ -45816,6 +45819,14 @@ export function App() {
               holdsRefusal(interaction) &&
               (interaction.mode !== 'region' ||
                 extrudeRefusedValue === 'distance')
+            }
+            offsetWallContact={
+              holdsRefusal(interaction) &&
+              interaction.mode === 'face' &&
+              interaction.op === 'offset-face' &&
+              Boolean(
+                interaction.error?.message.startsWith('The fillet of radius ')
+              )
             }
             offsetPreviewLimit={
               holdsRefusal(interaction) &&
