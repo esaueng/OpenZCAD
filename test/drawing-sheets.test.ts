@@ -38,6 +38,7 @@ import {
   fitText,
   autoScaleSheet,
   fitViewsToSheet,
+  overlappingViews,
   sheetSafeText,
   sheetUnprintableCharacters,
   textWidthMm,
@@ -1283,6 +1284,84 @@ describe('D01 sheet page and export', () => {
     );
     expect(issues(onA4)).toEqual([null, null, null, null]);
     expect(autoScaleSheet({ ...created, views: [] }, extents, 'mm')).toBe(null);
+  });
+});
+
+describe('#2105 enlarged details over their neighbours', () => {
+  // A3 landscape at 1:1: Top on the left, Isometric's box 230–350 mm across,
+  // and Detail A, a 9 mm circle from Top, in the gap right of it at X375.
+  const extent = { minU: -60, minV: -50, maxU: 60, maxV: 50 };
+  const top = view('top', [], { centerMm: { x: 100, y: 200 } });
+  const iso = view('iso', [], { centerMm: { x: 290, y: 200 } });
+  const detailAt = (numerator: number, x = 375, y = 200): DrawingView =>
+    view('top', [], {
+      viewId: 'dvw_detail' as DrawingViewId,
+      centerMm: { x, y },
+      detail: {
+        sourceViewId: top.viewId,
+        label: 'A',
+        center: { u: 20, v: 0 },
+        radius: 9,
+        scale: { numerator, denominator: 1 }
+      }
+    });
+  const layout = (detail: DrawingView) => sheet([], [top, iso, detail]);
+  const extents = new Map(
+    [top, iso, detailAt(1)].map((entry) => [entry.viewId, extent])
+  );
+  const fit = (drawing: DrawingSheet): DrawingSheet => {
+    const fitted = fitViewsToSheet(drawing, extents, 'mm')!;
+    return {
+      ...drawing,
+      scale: fitted.scale,
+      views: drawing.views.map((entry) => ({
+        ...entry,
+        centerMm: fitted.centers.find((c) => c.viewId === entry.viewId)!
+          .centerMm
+      }))
+    };
+  };
+  const named = (drawing: DrawingSheet) =>
+    overlappingViews(drawing, extents, 'mm').map((pair) =>
+      pair.map((entry) => entry.viewId)
+    );
+
+  it('reports a 4:1 detail across Isometric, before and after Fit', () => {
+    // 2:1: an 18 mm circle, its left edge at 357, clear of 350.
+    expect(named(layout(detailAt(2)))).toEqual([]);
+    expect(named(fit(layout(detailAt(2))))).toEqual([]);
+    // 4:1 in place: 36 mm, its left edge at 339, inside Isometric's box.
+    const enlarged = layout(detailAt(4));
+    expect(named(enlarged)).toEqual([['dvw_iso', 'dvw_detail']]);
+    // Fit measures the detail at its own 4:1 (the group spans 40–411, not
+    // 40–384 at the sheet's 1:1), moves the group as one, and the overlap
+    // it leaves is still reported.
+    const fitted = fit(enlarged);
+    expect(fitted.scale).toEqual(enlarged.scale);
+    const [, , detail] = fitted.views;
+    expect(detail!.centerMm.x).toBe(375 + 210 - (40 + 411) / 2);
+    expect(named(fitted)).toEqual([['dvw_iso', 'dvw_detail']]);
+  });
+
+  it('takes a detail by its circle, not the square around it', () => {
+    // Iso's top-right corner is (350, 250). A 36 mm circle whose square
+    // reaches past the corner while the circle itself stays clear of it.
+    const off = 350 + 36 / Math.SQRT2 + 1;
+    expect(named(layout(detailAt(4, off, 250 + 36 / Math.SQRT2 + 1)))).toEqual(
+      []
+    );
+    // Touching the box edge is not an overlap.
+    expect(named(layout(detailAt(4, 386)))).toEqual([]);
+    // Two details whose squares cross (45 < 36 + 18 on each axis) but whose
+    // circles do not (45√2 > 54); 10 mm closer, they do.
+    const second = (at: number) => ({
+      ...detailAt(2, at, at),
+      viewId: 'dvw_second' as DrawingViewId
+    });
+    const withSecond = new Map([...extents, [second(0).viewId, extent]]);
+    const both = (at: number) => sheet([], [detailAt(4, 100, 100), second(at)]);
+    expect(overlappingViews(both(145), withSecond, 'mm')).toEqual([]);
+    expect(overlappingViews(both(135), withSecond, 'mm')).toHaveLength(1);
   });
 });
 
