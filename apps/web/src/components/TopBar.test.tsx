@@ -61,7 +61,6 @@ function renderTopBar(
     tweakModeDisabledReason?: string;
     drawingModeDisabledReason?: string;
     assembleModeDisabledReason?: string;
-    warningCount?: number;
     reloadPrompt?: 'update' | 'interrupted' | null;
     conflictDeferred?: boolean;
     localOnlySourceCount?: number;
@@ -80,7 +79,6 @@ function renderTopBar(
     onExportIges: vi.fn(),
     onRenameProject: vi.fn(),
     onReviewEditFailure: vi.fn(),
-    onShowWarnings: vi.fn(),
     onWorkspaceMode: vi.fn(),
     onWorkspaceModeIntent: vi.fn(),
     onReviewConflict: vi.fn()
@@ -110,7 +108,6 @@ function renderTopBar(
         editPending={options.editPending}
         editRefusal={options.editRefusal}
         editRefusalReopens={options.editRefusalReopens}
-        warningCount={options.warningCount}
         reloadPrompt={options.reloadPrompt ?? null}
         saveToAccount={options.saveToAccount ?? false}
         knownDeviceOnly={options.knownDeviceOnly ?? false}
@@ -190,28 +187,14 @@ describe('TopBar workspace mode help', () => {
     expect(onWorkspaceMode).not.toHaveBeenCalled();
   });
 
-  it("counts the model's warnings beside the save status and opens Diagnostics", () => {
-    // With none there is no chip: the bar never spends the name's room on
-    // a zero.
+  it("leaves the model's warnings to the Diagnostics rail button", () => {
+    // The top bar once repeated the rail's warning count beside the save
+    // status; the owner asked for it in one place only (2026-12).
     renderTopBar();
     expect(
-      screen.queryByRole('button', { name: /show Diagnostics/ })
+      screen.queryByRole('button', { name: /warnings?|Diagnostics/ })
     ).toBeNull();
-    cleanup();
-
-    const { onShowWarnings } = renderTopBar({ warningCount: 1 });
-    const one = screen.getByRole('button', {
-      name: '1 warning: show Diagnostics'
-    });
-    expect(one).toHaveTextContent('1');
-    fireEvent.click(one);
-    expect(onShowWarnings).toHaveBeenCalledTimes(1);
-    cleanup();
-
-    renderTopBar({ warningCount: 240 });
-    expect(
-      screen.getByRole('button', { name: '240 warnings: show Diagnostics' })
-    ).toHaveTextContent('99+');
+    expect(document.querySelector('.topbar-warnings')).toBeNull();
   });
 
   it('explains a mode on hover and hides the help when the pointer leaves', async () => {
