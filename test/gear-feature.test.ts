@@ -1154,8 +1154,9 @@ describe('gear features on the exact kernel', { timeout: 60_000 }, () => {
       code: 'gear:root-land-closed',
       advice: 'Gear: Neighbouring teeth meet at the root. Use more backlash.',
       remedies: [{ backlash: 0.02 }],
-      // Re-check of #3213: a smaller pressure angle closes it further.
-      unhelpful: [{ pressureAngleDeg: 18 }]
+      // Re-check of #3213: a smaller pressure angle closes it further, so
+      // the gear that builds at 20° with the remedy refuses at 18°.
+      unhelpful: [{ backlash: 0.02, pressureAngleDeg: 18 }]
     }
   ])(
     'advises $label in remedies that build it',
