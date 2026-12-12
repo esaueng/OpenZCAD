@@ -935,12 +935,16 @@ function bodyRequirements(
 
   // Countersunk holes: a hole size whose every axis carries a cone of one
   // chamfer group opening onto it is one callout's, "2× Ø6 THRU, CSK Ø12 ×
-  // 90°", which states the cone instead of a chamfer dimension.
+  // 90°", which states the cone instead of a chamfer dimension. Its cones
+  // leave the group for one of their own: any others of that size and
+  // angle, another hole's countersink or an exterior chamfer, stay a
+  // chamfer group of fewer (#3165).
   const countersinks: CountersinkGroup[] = [];
+  const claimed = new Set<FaceTopology>();
   for (const hole of sizes) {
     if (hole.blend) continue;
-    for (const chamfer of chamfers) {
-      if (chamfer.faces.length !== hole.axes.length) continue;
+    for (const chamfer of [...chamfers]) {
+      if (chamfer.faces.length < hole.axes.length) continue;
       const instances: CountersinkGroup['instances'] = [];
       const used = new Set<FaceTopology>();
       for (const axis of hole.axes) {
@@ -956,7 +960,8 @@ function bodyRequirements(
         // The cone's outer rim: its widest circle.
         let reading: ReturnType<typeof readCountersink> | null = null;
         for (const cone of chamfer.faces) {
-          if (used.has(cone) || holeEdges.length === 0) continue;
+          if (used.has(cone) || claimed.has(cone) || holeEdges.length === 0)
+            continue;
           const rim = edges
             .filter(
               (edge) =>
@@ -994,8 +999,14 @@ function bodyRequirements(
           through: reading.through
         });
       }
-      if (instances.length === hole.axes.length && instances.length > 0)
-        countersinks.push({ hole, chamfer, instances });
+      if (instances.length !== hole.axes.length || instances.length === 0)
+        continue;
+      for (const cone of used) claimed.add(cone);
+      countersinks.push({
+        hole,
+        chamfer: splitChamfer(chamfers, chamfer, used),
+        instances
+      });
     }
   }
 
@@ -1046,6 +1057,30 @@ function bodyRequirements(
       count > 1 ? `${count}× ${message}` : message
     )
   };
+}
+
+/**
+ * `faces` of `group` as a chamfer group of their own, placed before it in
+ * `chamfers`, with the rest left in `group`; `group` itself when they are
+ * all of it.
+ */
+function splitChamfer(
+  chamfers: ChamferGroup[],
+  group: ChamferGroup,
+  faces: ReadonlySet<FaceTopology>
+): ChamferGroup {
+  if (faces.size === group.faces.length) return group;
+  const own: ChamferGroup = { ...group, faces: [], axes: [] };
+  const rest: ChamferGroup = { ...group, faces: [], axes: [] };
+  group.faces.forEach((face, index) => {
+    const into = faces.has(face) ? own : rest;
+    into.faces.push(face);
+    into.axes.push(group.axes[index]!);
+  });
+  group.faces = rest.faces;
+  group.axes = rest.axes;
+  chamfers.splice(chamfers.indexOf(group), 0, own);
+  return own;
 }
 
 /** Union-find over one axis's positions. */

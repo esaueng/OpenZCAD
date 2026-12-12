@@ -46,7 +46,15 @@ import {
   viewPaperPerModelUnit,
   type ComposedView
 } from './sheetPage';
-import { add, cross, dot, norm, scale, sub } from './surfaceSharps';
+import {
+  add,
+  coneAngleToAxis,
+  cross,
+  dot,
+  norm,
+  scale,
+  sub
+} from './surfaceSharps';
 
 export { drawnLines };
 
@@ -234,7 +242,9 @@ function faceOutline(
   ) {
     axis = scale(g.axis, 1 / norm(g.axis));
     origin = g.apex;
-    const slope = Math.tan(g.halfAngle);
+    // Radius per unit along the axis: the tangent of the angle to the
+    // axis, not of Remus's halfAngle from the radial plane (#3162).
+    const slope = Math.tan(coneAngleToAxis(g.halfAngle));
     radiusAt = (t) => Math.abs(t) * slope;
   }
   if (!axis || !origin || !radiusAt || !square(axis)) return [];

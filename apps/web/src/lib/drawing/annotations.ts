@@ -104,6 +104,7 @@ import {
   add,
   blendTube,
   chamferCorner,
+  coneAngleToAxis,
   cross,
   dot,
   neighbourFaces,
@@ -3961,7 +3962,7 @@ export type CountersinkReading =
       ok: true;
       /** The cone's outer rim, where it opens onto the face. */
       rim: { center: Vector3; axis: Vector3; radius: number };
-      /** Its included angle, in degrees. */
+      /** Its included angle, in degrees: twice the cone's angle to its axis. */
       angleDeg: number;
       cone: FaceTopology;
       /** Where the countersink opens, and the hole's far end, on the axis. */
@@ -4025,6 +4026,8 @@ export function readCountersink(
   // hole ends on a floor or a point inside the hole's radius, with the
   // part between it and the bore (#2842).
   let narrowest = Infinity;
+  // Where along the axis it narrows to that.
+  let narrowAt = opening;
   for (const edge of edges) {
     const c = edge.curve?.circle;
     if (
@@ -4034,7 +4037,10 @@ export function readCountersink(
       Math.abs(dot(sub(c.center, hole.center), axis) - opening) <= tol
     )
       continue;
-    narrowest = Math.min(narrowest, c.radius);
+    if (c.radius < narrowest) {
+      narrowest = c.radius;
+      narrowAt = dot(sub(c.center, hole.center), axis);
+    }
   }
   if (!(narrowest >= hole.radius - tol))
     return { ok: false, reason: 'not-a-countersink' };
@@ -4091,6 +4097,15 @@ export function readCountersink(
     .reduce((far, t) =>
       (t - opening) * away > (far - opening) * away ? t : far
     );
+  // The bore starts where the cone narrows, at one of its rims, and runs
+  // on past it. A coaxial cone that does not, a turned part's end chamfer
+  // or shoulder round a bore through it, is no countersink (#3165).
+  if (
+    narrowest !== Infinity &&
+    (!holeRims.some((t) => Math.abs(t - narrowAt) <= tol) ||
+      (end - narrowAt) * away <= tol)
+  )
+    return { ok: false, reason: 'not-a-countersink' };
   let extreme = end;
   for (const edge of edges) {
     const p = edge.points;
@@ -4106,7 +4121,9 @@ export function readCountersink(
   return {
     ok: true,
     rim,
-    angleDeg: (2 * cone.geometry!.halfAngle! * 180) / Math.PI,
+    // Remus's halfAngle is from the radial plane; the included angle is
+    // twice the angle to the axis (#3162).
+    angleDeg: (2 * coneAngleToAxis(cone.geometry!.halfAngle!) * 180) / Math.PI,
     cone,
     opening: at(opening),
     end: at(end),
@@ -5464,7 +5481,10 @@ interface LoosePiece {
   v: number;
   /** A cylinder's radius; a cone's widest, its rim's. */
   radius: number;
-  /** A cone's half angle, in radians. */
+  /**
+   * A cone's `halfAngle` as Remus publishes it, in radians: from the radial
+   * plane to the generator, not from the axis.
+   */
   halfAngle?: number;
   /** Its ends along the view's direction, the nearer the eye first. */
   near: number;
@@ -6768,7 +6788,7 @@ function holeTable(
       const diameter = measuredKey(2 * radius);
       const cskAngle =
         countersink?.halfAngle !== undefined
-          ? (2 * countersink.halfAngle * 180) / Math.PI
+          ? (2 * coneAngleToAxis(countersink.halfAngle) * 180) / Math.PI
           : null;
       bores.push({
         u: at.u,

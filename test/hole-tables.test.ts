@@ -2126,6 +2126,33 @@ describe('M01 hole tables: every bore the view sees (#2092, #2170, #2081)', () =
     expect(drawn).toContain('Ø6 × 7 DEEP, CSK Ø12 × 90°');
     expect(drawn.some((text) => text.endsWith('...'))).toBe(false);
   }, 180_000);
+
+  it('reads an imported countersink’s included angle from its cone (#3162)', async () => {
+    // Remus's cone halfAngle is from the radial plane: on main an 82°
+    // countersink read 98°, a 120° one 60°.
+    let source = plateOf(12);
+    source = await drill(source, 15, 20, {
+      style: 'countersink',
+      diameter: 6,
+      depthMode: 'blind',
+      depth: 7,
+      countersinkDiameter: 12,
+      countersinkAngleDeg: 82
+    });
+    source = await drill(source, 45, 20, {
+      style: 'countersink',
+      diameter: 6,
+      depthMode: 'blind',
+      depth: 7,
+      countersinkDiameter: 12,
+      countersinkAngleDeg: 120
+    });
+    const { document, derived } = await roundTrip(source);
+    expect(sizes(resolveTop(document, derived.bodyRepresentations))).toEqual([
+      'Ø6 × 7 DEEP, CSK Ø12 × 82°',
+      'Ø6 × 7 DEEP, CSK Ø12 × 120°'
+    ]);
+  }, 180_000);
   it('reads a through bore under an overhang of its own body as through (round 3)', async () => {
     // A bracket: a 12 lower flange, a 1 air gap, a 4 upper flange, joined
     // at one end; a Ø6 bore through the lower flange alone, from below.
