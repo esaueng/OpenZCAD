@@ -362,6 +362,38 @@ describe('M02 patterns along a path: stations', () => {
       }
     );
 
+    it('suggests a spacing that fits once typed back in, on a tiny loop', () => {
+      // 0.0024 round, 4 copies at a third of it: 0.0006 for 4 rounds to
+      // 0.001 at three places, which would bring copy 4 past the seam.
+      const tiny = chain([
+        {
+          kind: 'arc',
+          id: 'c',
+          center: { x: 0, y: 0 },
+          radius: 0.0024 / (2 * Math.PI),
+          startAngle: 0,
+          sweep: 2 * Math.PI
+        }
+      ]);
+      const warning = pathPatternFitWarning(tiny, 4, tiny.length / 3);
+      expect(warning).toMatch(/Use 3 copies, or a spacing of 0\.0006 for 4\.$/);
+      expect(pathPatternFitProblem(tiny, 4, 0.0006)).toBeNull();
+      // Wherever three places would round up past the fit, the suggestion
+      // is printed finer, and it fits as printed.
+      for (const path of [tiny, stadium, ring]) {
+        for (const count of [3, 5, 9, 40, 100]) {
+          const typed = Number(
+            pathPatternFitWarning(
+              path,
+              count,
+              path.length / (count - 1)
+            )!.match(/spacing of ([\d.]+) for/)![1]
+          );
+          expect(pathPatternFitProblem(path, count, typed)).toBeNull();
+        }
+      }
+    });
+
     it('suggests only a spacing when two copies would meet', () => {
       expect(pathPatternFitWarning(ring, 2, ring.length)).toMatch(
         /Count includes the original\. Use a spacing of 31\.416 for 2\.$/

@@ -259,8 +259,21 @@ export function pathPatternFitWarning(
   if (!problem || !(spacing > 0)) return problem;
   const { length, closed } = chain;
   const reach = spacing * (count - 1);
-  if (closed && reach <= length + 1e-9 * Math.max(1, length)) {
-    return `Copy ${count} would land on the original where the path starts: ${count} copies ${formatLength(spacing)} apart go exactly once round the ${formatLength(length)} path, and Count includes the original. ${count > 2 ? `Use ${count - 1} copies, or a` : 'Use a'} spacing of ${formatLength(length / count)} for ${count}.`;
+  const slack = 1e-9 * Math.max(1, length);
+  if (closed && reach <= length + slack) {
+    // The spacing for `count` unique stations, to as many places as keep
+    // it fitting once typed back in: three, unless rounding there would
+    // bring the last copy round to the seam or the spacing down to nothing
+    // (a tiny loop, a large count).
+    let fitting = 3;
+    const even = () => Number((length / count).toFixed(fitting));
+    while (
+      fitting < 12 &&
+      !(even() > 0 && even() * (count - 1) < length - slack)
+    ) {
+      fitting += 1;
+    }
+    return `Copy ${count} would land on the original where the path starts: ${count} copies ${formatLength(spacing)} apart go exactly once round the ${formatLength(length)} path, and Count includes the original. ${count > 2 ? `Use ${count - 1} copies, or a` : 'Use a'} spacing of ${even()} for ${count}.`;
   }
   let places = 3;
   while (places < 12 && reach.toFixed(places) === length.toFixed(places)) {

@@ -11,7 +11,7 @@ import { flushSync } from 'react-dom';
 import { InPlaceCommandBar } from '../components/InPlaceCommandBar';
 import { cancelCommandChipEntry } from '../lib/inPlace/chipCancel';
 import { describe, expect, it, vi } from 'vitest';
-import type { PlaneBasis } from '@openzcad/geometry';
+import type { PathCurve2, PlaneBasis } from '@openzcad/geometry';
 import type {
   BodyId,
   FeatureId,
@@ -5559,5 +5559,97 @@ describe('useInPlaceCommand: #2346 a point offset from an earlier point', () => 
     at = { x: 4, y: 5, z: 12 };
     hook.rerender({ ...options, baseVersion: 3 });
     expect(hook.result.current.slots.refs).toEqual([other]);
+  });
+});
+
+describe('useInPlaceCommand: Path pattern fit (#2140)', () => {
+  // The issue's stadium, 80 + 40π round: 40 straights at y 55 and 95, R20
+  // ends about (120, 75) and (80, 75), picked from the bottom straight.
+  const STADIUM: PathCurve2[] = [
+    {
+      kind: 'line',
+      id: 'l_b',
+      start: { x: 80, y: 55 },
+      end: { x: 120, y: 55 }
+    },
+    {
+      kind: 'arc',
+      id: 'a_r',
+      center: { x: 120, y: 75 },
+      radius: 20,
+      startAngle: -Math.PI / 2,
+      sweep: Math.PI
+    },
+    {
+      kind: 'line',
+      id: 'l_t',
+      start: { x: 120, y: 95 },
+      end: { x: 80, y: 95 }
+    },
+    {
+      kind: 'arc',
+      id: 'a_l',
+      center: { x: 80, y: 75 },
+      radius: 20,
+      startAngle: Math.PI / 2,
+      sweep: Math.PI
+    }
+  ];
+
+  it('says the last copy lands on the original over the preview refusal, and holds Done', async () => {
+    const { hook } = setup({
+      sketchPath: (sketchId, entityIds) =>
+        sketchId === SKETCH
+          ? {
+              basis: TOP,
+              curves: entityIds.map((id) =>
+                STADIUM.find((curve) => curve.id === id)!
+              )
+            }
+          : null
+    });
+    act(() =>
+      hook.result.current.start(
+        'path-pattern',
+        [],
+        [],
+        [
+          {
+            bodyId: BODY,
+            min: { x: 0, y: 0, z: 0 },
+            max: { x: 180, y: 110, z: 12 }
+          }
+        ]
+      )
+    );
+    act(() =>
+      hook.result.current.setPicks({
+        path: STADIUM.map((curve) => ({ sketchId: SKETCH, entityId: curve.id }))
+      })
+    );
+    act(() => {
+      expect(hook.result.current.setValue('count', 8)).toBe(true);
+      // (80 + 40π) / 8, as typed in the issue.
+      expect(hook.result.current.setValue('spacing', 25.707963267948966)).toBe(
+        true
+      );
+    });
+    await waitFor(() => expect(hook.result.current.canFinish).toBe(true));
+    expect(hook.result.current.standingRefusal).toBeNull();
+    act(() => {
+      expect(hook.result.current.setValue('count', 9)).toBe(true);
+    });
+    const why =
+      'Copy 9 would land on the original where the path starts: 9 copies 25.708 apart go exactly once round the 205.664 path, and Count includes the original. Use 8 copies, or a spacing of 22.852 for 9.';
+    expect(hook.result.current.standingRefusal).toEqual({
+      valueIds: ['count', 'spacing'],
+      message: why
+    });
+    // Shown over whatever the exact preview says of the same values.
+    expect(hook.result.current.refusal).toBe(why);
+    expect(hook.result.current.canFinish).toBe(false);
+    act(() => {
+      expect(hook.result.current.done()).toBe(false);
+    });
   });
 });
