@@ -415,18 +415,21 @@ describe('PmiRows', () => {
     ).toEqual(['RMB', 'MMB (M)', 'LMB (L)']);
     fireEvent.change(modifier('Secondary'), { target: { value: 'lmc' } });
     expect(onCommand).toHaveBeenCalledTimes(1);
-    expect(onCommand.mock.calls[0]![0].payload).toMatchObject({
-      annotation: {
-        datums: [
-          { letter: 'A' },
-          { letter: 'C', material: 'lmc' },
-          { letter: 'B' }
-        ]
-      }
-    });
+    // The whole list, so a change that leaks into another slot fails.
+    const sent = (call: number) =>
+      (
+        onCommand.mock.calls[call]![0].payload as {
+          annotation: { datums: unknown };
+        }
+      ).annotation.datums;
+    expect(sent(0)).toEqual([
+      { letter: 'A' },
+      { letter: 'C', material: 'lmc' },
+      { letter: 'B' }
+    ]);
 
     // A stored A | C(L) | B(M): each slot shows its own boundary, and
-    // setting B to MMB leaves A and C as they are.
+    // changing one slot's boundary leaves the others as they are.
     rerender(
       <PmiRows
         document={documentWith([
@@ -449,23 +452,13 @@ describe('PmiRows', () => {
     expect(modifier('Secondary')).toHaveValue('lmc');
     expect(modifier('Tertiary')).toHaveValue('mmc');
     fireEvent.change(modifier('Primary'), { target: { value: 'mmc' } });
-    expect(onCommand.mock.calls[1]![0].payload).toMatchObject({
-      annotation: {
-        datums: [
-          { letter: 'A', material: 'mmc' },
-          { letter: 'C', material: 'lmc' },
-          { letter: 'B', material: 'mmc' }
-        ]
-      }
-    });
+    expect(sent(1)).toEqual([
+      { letter: 'A', material: 'mmc' },
+      { letter: 'C', material: 'lmc' },
+      { letter: 'B', material: 'mmc' }
+    ]);
     fireEvent.change(modifier('Tertiary'), { target: { value: '' } });
-    expect(
-      (
-        onCommand.mock.calls[2]![0].payload as {
-          annotation: { datums: unknown };
-        }
-      ).annotation.datums
-    ).toEqual([
+    expect(sent(2)).toEqual([
       { letter: 'A' },
       { letter: 'C', material: 'lmc' },
       { letter: 'B' }
