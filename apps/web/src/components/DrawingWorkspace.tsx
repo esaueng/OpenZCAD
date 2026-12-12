@@ -35,10 +35,7 @@ import {
 import { createPortal } from 'react-dom';
 import { MoreText } from './MoreText';
 import { ANNOTATION_TOOL_ICONS } from './drawingToolIcons';
-import {
-  CompactTrayContext,
-  useCompactTrayHost
-} from './compact/compactSlots';
+import { CompactTrayContext, useCompactTrayHost } from './compact/compactSlots';
 import type {
   CompactDrawRun,
   CompactDrawSheet,
@@ -49,10 +46,7 @@ import type {
   DrawingSectionBody,
   MassPropertiesRead
 } from '@openzcad/kernel-adapter/exact';
-import {
-  annotationToolStep,
-  viewToolStep
-} from '../lib/drawing/compactDraw';
+import { annotationToolStep, viewToolStep } from '../lib/drawing/compactDraw';
 import {
   commandFactories,
   composeCommands,
@@ -250,6 +244,7 @@ import {
   type DrawingNumberFormat,
   markHiddenLeaders,
   markBrokenHosts,
+  brokenAnnotationAdvice,
   sheetBom,
   type SheetBomRows,
   sheetPictures,
@@ -2274,7 +2269,6 @@ function rowHoleCallouts(row: ProjectDocument): HoleCalloutLookup | null {
   return lookup;
 }
 
-
 /**
  * #2382: what the builds of the configuration rows in `rows` (each cache
  * key with the bodies its views draw) hold a sheet back by: the bodies that
@@ -2504,7 +2498,6 @@ const DEFAULT_FRAME_AMOUNT: Readonly<Record<UnitSystem, number>> = {
   m: 0.0001,
   inch: 0.004
 };
-
 
 /** D02 (v92): how long before an unavailable sheet picture is asked again. */
 const PICTURE_RETRY_MS = 15_000;
@@ -3288,9 +3281,7 @@ function AnnotationProperties(props: {
       ) : resolution && !resolution.ok ? (
         <p className="drawing-annotation-status" role="alert">
           Broken: {resolution.message}{' '}
-          {selected.kind === 'image'
-            ? 'Choose another picture, or delete it.'
-            : 'Re-pick what it measures, or delete it.'}
+          {brokenAnnotationAdvice(selected, resolution)}
         </p>
       ) : resolution?.ok && isDrawingDimension(selected) ? (
         <p className="drawing-annotation-value">
@@ -3304,9 +3295,7 @@ function AnnotationProperties(props: {
         </p>
       ) : null}
       {isDrawingGeometryAnnotation(selected) ? (
-        <p className="drawing-hint">
-          Dimensions can measure to this mark.
-        </p>
+        <p className="drawing-hint">Dimensions can measure to this mark.</p>
       ) : selected.kind === 'bom-table' ? (
         <BomColumnFields
           selected={selected}
@@ -3545,7 +3534,8 @@ function ToleranceAnnotationFields(props: {
           </select>
         </label>
         <p className="drawing-hint">
-          Datum {selected.letter}. Frames naming it break if it is renamed or deleted.
+          Datum {selected.letter}. Frames naming it break if it is renamed or
+          deleted.
         </p>
       </>
     );
@@ -5352,8 +5342,9 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     addSelection === CUSTOM_FROM_CAMERA || addSelection === CUSTOM_FROM_ANGLES
       ? addSelection
       : null;
-  const addOrientation: DrawingViewOrientation =
-    addCustom ? 'iso' : (addSelection as DrawingViewOrientation);
+  const addOrientation: DrawingViewOrientation = addCustom
+    ? 'iso'
+    : (addSelection as DrawingViewOrientation);
   const setAddOrientation = (orientation: AddViewChoice) =>
     setAddChoice({ key: addKey, orientation });
   // D01 (v171): the typed angles a new custom view is made from, as typed.
@@ -5823,7 +5814,9 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         // projections and tessellations are never another row's. Whether
         // the sheet is current reads the fence alone (`withoutActiveDraw`).
         const drawnActive = fingerprintOf([...activeIds]);
-        return drawnActive ? `${fence}${ACTIVE_DRAW_FENCE}${drawnActive}` : null;
+        return drawnActive
+          ? `${fence}${ACTIVE_DRAW_FENCE}${drawnActive}`
+          : null;
       }
       const ids = sheetBodyIds(entry).filter(
         (id) => activeIds.has(id) || (!!bodies[id] && !bodies[id].consumed)
@@ -6508,9 +6501,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   // the drawing of another nor loses a view pinned to the new one.
   const keptKeySheet = useMemo(
     () =>
-      keptDrawing && sheet
-        ? keptProjectionSheet(sheet, keptDrawing)
-        : null,
+      keptDrawing && sheet ? keptProjectionSheet(sheet, keptDrawing) : null,
     [keptDrawing, sheet]
   );
   /** A view as the drawing on screen keys it (`keyView`, or as kept). */
@@ -6743,7 +6734,14 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         )
       };
     return shown;
-  }, [sheet, pdfBatch, liveDrag, liveAnnotationDrag, document, props.previewAnnotations]);
+  }, [
+    sheet,
+    pdfBatch,
+    liveDrag,
+    liveAnnotationDrag,
+    document,
+    props.previewAnnotations
+  ]);
   const drawnViews: ComposedView[] = useMemo(
     () =>
       shownSheet
@@ -8159,7 +8157,9 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     // #2382: never the drawing of a failed feature's input; a kept drawing
     // of the earlier, sound model still exports, as outdated.
     const failure =
-      keptDrawing === null ? exportSourceRefusal(status?.kind !== 'ready') : null;
+      keptDrawing === null
+        ? exportSourceRefusal(status?.kind !== 'ready')
+        : null;
     if (failure) {
       props.onStatus(failure);
       return;
@@ -8528,9 +8528,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
               bodies,
               view.bodyIds,
               view.orientation,
-              drawingViewHasOwnFrame(view)
-                ? drawingViewFrame(view)
-                : undefined
+              drawingViewHasOwnFrame(view) ? drawingViewFrame(view) : undefined
             );
       if (extent) extents.set(view.viewId, extent);
     }
@@ -9463,7 +9461,9 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     return (
       (across(viewExtents.get(source.viewId)) *
         viewPaperPerModelUnit(source, shownSheet, document.units) +
-        across(own) * k) / 2 + 15
+        across(own) * k) /
+        2 +
+      15
     );
   };
   /** The section view the tool would place now, as a preview. */
@@ -10032,9 +10032,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         {compactTray(null, null)}
         <div className="drawing-empty">
           <h2>Drawings</h2>
-          <p>
-            Front, top, side and isometric views, ready for PDF or SVG.
-          </p>
+          <p>Front, top, side and isometric views, ready for PDF or SVG.</p>
           {/* On the phone the tray's New sheet, in thumb reach, is the one
               way to start: a second button here asked the same twice. */}
           {compact ? null : (
@@ -10345,7 +10343,11 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       refusal: exportReason ?? '',
       parts: substitutable,
       confirm: () =>
-        setRowSubstitute({ sheetId: sheet.sheetId, document, parts: substitutable })
+        setRowSubstitute({
+          sheetId: sheet.sheetId,
+          document,
+          parts: substitutable
+        })
     });
   /** #2463: the substitution chosen for the next export, said. */
   const substitutingSaid = substituting
@@ -10578,7 +10580,8 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
                   </p>
                 ) : approximate ? (
                   <p className="drawing-hint" role="note">
-                    Approximate cut from the mesh. {approximate} Its cut edges can&apos;t be dimensioned.
+                    Approximate cut from the mesh. {approximate} Its cut edges
+                    can&apos;t be dimensioned.
                   </p>
                 ) : (
                   <p className="drawing-hint">
@@ -10713,9 +10716,9 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
                   <Camera size={13} aria-hidden="true" /> Match 3D view
                 </button>
                 <p className="drawing-hint">
-                  Azimuth turns from the front toward the right side;
-                  elevation looks down from above. Lengths are true only
-                  where they lie parallel to this view.
+                  Azimuth turns from the front toward the right side; elevation
+                  looks down from above. Lengths are true only where they lie
+                  parallel to this view.
                 </p>
               </>
             );
@@ -10744,9 +10747,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
           !selectedView.auxiliary &&
           (selectedView.parentViewId ? (
             selectedView.exploded && (
-              <p className="drawing-hint">
-                Drawn exploded with its base view.
-              </p>
+              <p className="drawing-hint">Drawn exploded with its base view.</p>
             )
           ) : (
             <>
@@ -10879,9 +10880,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
                       viewId: selectedView.viewId,
                       bodyIds: event.target.checked
                         ? [...selectedView.bodyIds, id]
-                        : selectedView.bodyIds.filter(
-                            (entry) => entry !== id
-                          )
+                        : selectedView.bodyIds.filter((entry) => entry !== id)
                     })
                   )
                 }
@@ -10962,8 +10961,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
             disabled={!editable}
             onChange={(event) => {
               const scale = scaleOptions.find(
-                (option) =>
-                  formatDrawingScale(option) === event.target.value
+                (option) => formatDrawingScale(option) === event.target.value
               );
               if (scale) updateSheet({ scale });
             }}
@@ -11011,9 +11009,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
             'Missing body'
         )}
       />
-      {sheetBodyIds(sheet).some(
-        (id) => !props.defaultBodyIds.includes(id)
-      ) && (
+      {sheetBodyIds(sheet).some((id) => !props.defaultBodyIds.includes(id)) && (
         <p className="drawing-hint">
           This sheet keeps its own bodies. Select a view to change them.
         </p>
@@ -11132,10 +11128,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         type="button"
         className="secondary"
         disabled={!editable || sheet.views.length === 0}
-        title={
-          editDisabledReason ??
-          'Re-fit the views above the title block'
-        }
+        title={editDisabledReason ?? 'Re-fit the views above the title block'}
         onClick={() => fitViews()}
       >
         <Maximize size={13} aria-hidden="true" /> Fit views to sheet
@@ -11227,9 +11220,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         className="secondary"
         disabled={!canUseTool('general-tolerance')}
         title="Place a block stating ISO 2768 or per-decimal general tolerances (W)"
-        onClick={() =>
-          chooseTool(startAnnotationTool('general-tolerance'))
-        }
+        onClick={() => chooseTool(startAnnotationTool('general-tolerance'))}
       >
         <Diff size={13} aria-hidden="true" /> Add general tolerances
       </button>
@@ -11260,8 +11251,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
           onChange={(event) =>
             updateSheet(
               {
-                titleBlockLayout:
-                  event.target.value === 'shop' ? 'shop' : null
+                titleBlockLayout: event.target.value === 'shop' ? 'shop' : null
               },
               'Change title-block layout'
             )
@@ -11293,9 +11283,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
           }
           printed
           disabled={!editable}
-          onCommit={(value) =>
-            updateSheet({ titleBlock: { [key]: value } })
-          }
+          onCommit={(value) => updateSheet({ titleBlock: { [key]: value } })}
         />
       ))}
     </div>
@@ -11491,11 +11479,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
           <span className="visually-hidden">{message}</span>
         </span>
       ) : null}
-      <div
-        className="compact-draw-zoom"
-        role="toolbar"
-        aria-label="Sheet zoom"
-      >
+      <div className="compact-draw-zoom" role="toolbar" aria-label="Sheet zoom">
         <button
           type="button"
           className="compact-float-button"
@@ -11549,223 +11533,223 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       {compact && compactTray(compactSheet, compactRun)}
       <div className="drawing-stage">
         {!compact && (
-        <div className="drawing-stage-bar">
-          <DrawingSheetTabs
-            sheets={sheets}
-            activeId={sheet.sheetId}
-            onSelect={selectSheet}
-            onCreate={createSheet}
-            onRename={renameSheet}
-            onDuplicate={duplicateSheet}
-            onMove={moveSheet}
-            onDelete={deleteSheet}
-            editDisabledReason={editable ? null : editDisabledReason}
-            createDisabled={!editable || geometryPending}
-            createTitle={
-              editDisabledReason ??
-              (geometryPending
-                ? 'Waiting for the model to finish updating.'
-                : 'New sheet with the four standard views')
-            }
-          />
-          <div className="drawing-stage-actions">
-            <button
-              type="button"
-              className="secondary drawing-properties-toggle"
-              aria-expanded={propertiesOpen}
-              aria-controls="drawing-properties"
-              onClick={() => {
-                if (!propertiesOpen && (tool || sectionTool)) {
-                  chooseTool(null);
-                  props.onStatus(
-                    'Placement canceled. Drawing properties opened.',
-                    { immediate: true }
-                  );
-                } else {
-                  props.onStatus(
-                    propertiesOpen
-                      ? 'Drawing properties closed.'
-                      : 'Drawing properties opened.',
-                    { immediate: true }
-                  );
-                }
-                setPropertiesOpen((open) => !open);
-              }}
-            >
-              {propertiesOpen ? 'Hide properties' : 'Properties'}
-            </button>
-            {syncLabel && (
-              <span className="drawing-sync">
-                <span className="drawing-sync-dot" aria-hidden="true" />
-                {syncLabel}
-              </span>
-            )}
-            {status.kind === 'pending' && (
-              <span
-                className="drawing-sync is-pending"
-                role="status"
-                title={message ?? undefined}
+          <div className="drawing-stage-bar">
+            <DrawingSheetTabs
+              sheets={sheets}
+              activeId={sheet.sheetId}
+              onSelect={selectSheet}
+              onCreate={createSheet}
+              onRename={renameSheet}
+              onDuplicate={duplicateSheet}
+              onMove={moveSheet}
+              onDelete={deleteSheet}
+              editDisabledReason={editable ? null : editDisabledReason}
+              createDisabled={!editable || geometryPending}
+              createTitle={
+                editDisabledReason ??
+                (geometryPending
+                  ? 'Waiting for the model to finish updating.'
+                  : 'New sheet with the four standard views')
+              }
+            />
+            <div className="drawing-stage-actions">
+              <button
+                type="button"
+                className="secondary drawing-properties-toggle"
+                aria-expanded={propertiesOpen}
+                aria-controls="drawing-properties"
+                onClick={() => {
+                  if (!propertiesOpen && (tool || sectionTool)) {
+                    chooseTool(null);
+                    props.onStatus(
+                      'Placement canceled. Drawing properties opened.',
+                      { immediate: true }
+                    );
+                  } else {
+                    props.onStatus(
+                      propertiesOpen
+                        ? 'Drawing properties closed.'
+                        : 'Drawing properties opened.',
+                      { immediate: true }
+                    );
+                  }
+                  setPropertiesOpen((open) => !open);
+                }}
               >
-                <span className="drawing-sync-dot" aria-hidden="true" />
-                {progress
-                  ? `Rebuilding ${progress.name} (${progress.index} of ${progress.total})`
-                  : 'Model updating…'}
-                {progress && progress.total > 0 && (
-                  <span
-                    className="drawing-progress"
-                    role="progressbar"
-                    aria-label="Model rebuild"
-                    aria-valuemin={0}
-                    aria-valuemax={progress.total}
-                    aria-valuenow={progress.index}
-                  >
-                    <span
-                      className="drawing-progress-fill"
-                      style={{
-                        width: `${Math.min(100, (100 * progress.index) / progress.total)}%`
-                      }}
-                    />
-                  </span>
-                )}
-                {/* The whole sentence for assistive tech; the pill shows
-                    its gist. */}
-                <span className="visually-hidden">
-                  {progress
-                    ? `. ${ghost ? 'Showing the last drawing until the views redraw.' : 'The views redraw when it finishes.'}`
-                    : `. ${message}`}
+                {propertiesOpen ? 'Hide properties' : 'Properties'}
+              </button>
+              {syncLabel && (
+                <span className="drawing-sync">
+                  <span className="drawing-sync-dot" aria-hidden="true" />
+                  {syncLabel}
                 </span>
-              </span>
-            )}
-            {canUpdate && (
-              <span
-                className="drawing-sync is-outdated"
-                role="status"
-                title={message ?? undefined}
+              )}
+              {status.kind === 'pending' && (
+                <span
+                  className="drawing-sync is-pending"
+                  role="status"
+                  title={message ?? undefined}
+                >
+                  <span className="drawing-sync-dot" aria-hidden="true" />
+                  {progress
+                    ? `Rebuilding ${progress.name} (${progress.index} of ${progress.total})`
+                    : 'Model updating…'}
+                  {progress && progress.total > 0 && (
+                    <span
+                      className="drawing-progress"
+                      role="progressbar"
+                      aria-label="Model rebuild"
+                      aria-valuemin={0}
+                      aria-valuemax={progress.total}
+                      aria-valuenow={progress.index}
+                    >
+                      <span
+                        className="drawing-progress-fill"
+                        style={{
+                          width: `${Math.min(100, (100 * progress.index) / progress.total)}%`
+                        }}
+                      />
+                    </span>
+                  )}
+                  {/* The whole sentence for assistive tech; the pill shows
+                    its gist. */}
+                  <span className="visually-hidden">
+                    {progress
+                      ? `. ${ghost ? 'Showing the last drawing until the views redraw.' : 'The views redraw when it finishes.'}`
+                      : `. ${message}`}
+                  </span>
+                </span>
+              )}
+              {canUpdate && (
+                <span
+                  className="drawing-sync is-outdated"
+                  role="status"
+                  title={message ?? undefined}
+                >
+                  <span className="drawing-sync-dot" aria-hidden="true" />
+                  {status.kind === 'replaced'
+                    ? 'Bodies replaced'
+                    : 'Model changed'}
+                  <span className="visually-hidden">
+                    {`. ${message}${keptDrawing ? ' Until then it shows the drawing of the earlier model.' : ''}`}
+                  </span>
+                  <button
+                    type="button"
+                    className="drawing-sync-update"
+                    disabled={updateDisabledReason !== null}
+                    title={
+                      updateDisabledReason ??
+                      'Redraw this sheet from the current model'
+                    }
+                    onClick={onUpdateSheet}
+                  >
+                    <RefreshCw size={12} aria-hidden="true" /> Update
+                  </button>
+                </span>
+              )}
+              <div
+                className="drawing-zoom"
+                role="toolbar"
+                aria-label="Sheet zoom"
               >
-                <span className="drawing-sync-dot" aria-hidden="true" />
-                {status.kind === 'replaced'
-                  ? 'Bodies replaced'
-                  : 'Model changed'}
-                <span className="visually-hidden">
-                  {`. ${message}${keptDrawing ? ' Until then it shows the drawing of the earlier model.' : ''}`}
+                <button
+                  type="button"
+                  className="drawing-zoom-button"
+                  aria-label="Zoom out"
+                  title="Zoom out (scroll wheel or pinch on the sheet)"
+                  disabled={zoom.zoom <= 1}
+                  onClick={() => zoomBy(1 / SHEET_ZOOM_STEP)}
+                >
+                  <ZoomOut size={14} aria-hidden="true" />
+                </button>
+                {/* Plain text, not an <output>: that is a live "status", and the
+                  sheet's status lines must stay the only ones. */}
+                <span className="drawing-zoom-level" title="Zoom level">
+                  {Math.round(zoom.zoom * 100)}%
                 </span>
                 <button
                   type="button"
-                  className="drawing-sync-update"
-                  disabled={updateDisabledReason !== null}
-                  title={
-                    updateDisabledReason ??
-                    'Redraw this sheet from the current model'
-                  }
-                  onClick={onUpdateSheet}
+                  className="drawing-zoom-button"
+                  aria-label="Zoom in"
+                  title="Zoom in (scroll wheel or pinch on the sheet)"
+                  disabled={zoom.zoom >= MAX_SHEET_ZOOM}
+                  onClick={() => zoomBy(SHEET_ZOOM_STEP)}
                 >
-                  <RefreshCw size={12} aria-hidden="true" /> Update
+                  <ZoomIn size={14} aria-hidden="true" />
                 </button>
-              </span>
-            )}
-            <div
-              className="drawing-zoom"
-              role="toolbar"
-              aria-label="Sheet zoom"
-            >
-              <button
-                type="button"
-                className="drawing-zoom-button"
-                aria-label="Zoom out"
-                title="Zoom out (scroll wheel or pinch on the sheet)"
-                disabled={zoom.zoom <= 1}
-                onClick={() => zoomBy(1 / SHEET_ZOOM_STEP)}
-              >
-                <ZoomOut size={14} aria-hidden="true" />
-              </button>
-              {/* Plain text, not an <output>: that is a live "status", and the
-                  sheet's status lines must stay the only ones. */}
-              <span className="drawing-zoom-level" title="Zoom level">
-                {Math.round(zoom.zoom * 100)}%
-              </span>
-              <button
-                type="button"
-                className="drawing-zoom-button"
-                aria-label="Zoom in"
-                title="Zoom in (scroll wheel or pinch on the sheet)"
-                disabled={zoom.zoom >= MAX_SHEET_ZOOM}
-                onClick={() => zoomBy(SHEET_ZOOM_STEP)}
-              >
-                <ZoomIn size={14} aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                className="drawing-zoom-button"
-                aria-label="Fit sheet"
-                title="Show the whole sheet"
-                disabled={zoom.zoom <= 1}
-                onClick={() => setSheetZoom(fitSheetZoom(paper))}
-              >
-                <Maximize size={14} aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                className="drawing-zoom-button"
-                aria-label="Dark paper"
-                aria-pressed={darkPaper}
-                title={
-                  darkPaper
-                    ? 'Show the paper white. Exports are always white.'
-                    : 'Show the paper dark. Exports stay white.'
-                }
-                onClick={toggleDarkPaper}
-              >
-                {darkPaper ? (
-                  <Sun size={14} aria-hidden="true" />
-                ) : (
-                  <Moon size={14} aria-hidden="true" />
+                <button
+                  type="button"
+                  className="drawing-zoom-button"
+                  aria-label="Fit sheet"
+                  title="Show the whole sheet"
+                  disabled={zoom.zoom <= 1}
+                  onClick={() => setSheetZoom(fitSheetZoom(paper))}
+                >
+                  <Maximize size={14} aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  className="drawing-zoom-button"
+                  aria-label="Dark paper"
+                  aria-pressed={darkPaper}
+                  title={
+                    darkPaper
+                      ? 'Show the paper white. Exports are always white.'
+                      : 'Show the paper dark. Exports stay white.'
+                  }
+                  onClick={toggleDarkPaper}
+                >
+                  {darkPaper ? (
+                    <Sun size={14} aria-hidden="true" />
+                  ) : (
+                    <Moon size={14} aria-hidden="true" />
+                  )}
+                </button>
+              </div>
+              <div className="drawing-export">
+                <button
+                  type="button"
+                  className="primary"
+                  disabled={exportReason !== null}
+                  title={exportTitle('pdf')}
+                  onClick={() => void exportSheet('pdf')}
+                >
+                  <FileDown size={13} aria-hidden="true" /> Export PDF
+                </button>
+                {sheets.length > 1 && (
+                  <button
+                    type="button"
+                    className="secondary"
+                    disabled={substituting !== null}
+                    title="Export every sheet in tab order as one PDF"
+                    onClick={startPdfBatch}
+                  >
+                    Export all sheets PDF
+                  </button>
                 )}
-              </button>
-            </div>
-            <div className="drawing-export">
-              <button
-                type="button"
-                className="primary"
-                disabled={exportReason !== null}
-                title={exportTitle('pdf')}
-                onClick={() => void exportSheet('pdf')}
-              >
-                <FileDown size={13} aria-hidden="true" /> Export PDF
-              </button>
-              {sheets.length > 1 && (
                 <button
                   type="button"
                   className="secondary"
-                  disabled={substituting !== null}
-                  title="Export every sheet in tab order as one PDF"
-                  onClick={startPdfBatch}
+                  aria-label="Export SVG"
+                  disabled={exportReason !== null}
+                  title={exportTitle('svg')}
+                  onClick={() => void exportSheet('svg')}
                 >
-                  Export all sheets PDF
+                  SVG
                 </button>
-              )}
-              <button
-                type="button"
-                className="secondary"
-                aria-label="Export SVG"
-                disabled={exportReason !== null}
-                title={exportTitle('svg')}
-                onClick={() => void exportSheet('svg')}
-              >
-                SVG
-              </button>
-              <button
-                type="button"
-                className="secondary"
-                aria-label="Export DXF"
-                disabled={exportReason !== null}
-                title={exportTitle('dxf')}
-                onClick={() => void exportSheet('dxf')}
-              >
-                DXF
-              </button>
+                <button
+                  type="button"
+                  className="secondary"
+                  aria-label="Export DXF"
+                  disabled={exportReason !== null}
+                  title={exportTitle('dxf')}
+                  onClick={() => void exportSheet('dxf')}
+                >
+                  DXF
+                </button>
+              </div>
             </div>
           </div>
-        </div>
         )}
         {status.kind === 'missing' ? (
           <div className="drawing-banner is-missing" role="status">
@@ -11773,9 +11757,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
           </div>
         ) : substituting && !compact ? (
           <div className="drawing-banner is-substituting" role="status">
-            <span>
-              {exportReason ?? substitutingSaid}
-            </span>
+            <span>{exportReason ?? substitutingSaid}</span>
             <button
               type="button"
               className="secondary"
@@ -12361,106 +12343,108 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
               />
             )}
           </svg>
-          {compact ? compactCanvasControls : (
-          <>
-          <DrawingToolRail
-            tool={tool}
-            canUseTool={canUseTool}
-            disabledReason={toolDisabledReason}
-            onTool={(kind) =>
-              kind ? runToolAction(`drawing-${kind}`) : chooseTool(null)
-            }
-            section={{
-              active: sectionTool !== null,
-              usable: canSection,
-              disabledReason: sectionDisabledReason,
-              onToggle: () => runToolAction('drawing-section-view')
-            }}
-            detail={{
-              active: detailTool !== null,
-              usable: canDetail,
-              disabledReason: detailDisabledReason,
-              onToggle: () => runToolAction('drawing-detail-view')
-            }}
-            auxiliary={{
-              active: auxiliaryTool !== null,
-              usable: canAuxiliary,
-              disabledReason: auxiliaryDisabledReason,
-              onToggle: () => runToolAction('drawing-auxiliary-view')
-            }}
-          />
-          {auxiliaryTool && (
-            <div className="drawing-tool-hint" role="status">
-              <span>{auxiliaryHint}</span>
-              <button
-                type="button"
-                className="drawing-tool-hint-cancel"
-                onClick={() => chooseTool(null)}
-              >
-                Cancel
-              </button>
-            </div>
-          )}
-          {detailTool && (
-            <div className="drawing-tool-hint" role="status">
-              <span>{detailHint}</span>
-              <button
-                type="button"
-                className="drawing-tool-hint-cancel"
-                onClick={() => chooseTool(null)}
-              >
-                Cancel
-              </button>
-            </div>
-          )}
-          {sectionTool && (
-            <div className="drawing-tool-hint" role="status">
-              <span>{sectionHint}</span>
-              <button
-                type="button"
-                className="drawing-tool-hint-cancel"
-                onClick={() => chooseTool(null)}
-              >
-                Cancel
-              </button>
-            </div>
-          )}
-          {tool && (
-            <div className="drawing-tool-hint" role="status">
-              <span>{annotationToolHint(tool)}</span>
-              <button
-                type="button"
-                className="drawing-tool-hint-cancel"
-                onClick={() => chooseTool(null)}
-              >
-                Cancel <kbd>Esc</kbd>
-              </button>
-            </div>
-          )}
-          </>
+          {compact ? (
+            compactCanvasControls
+          ) : (
+            <>
+              <DrawingToolRail
+                tool={tool}
+                canUseTool={canUseTool}
+                disabledReason={toolDisabledReason}
+                onTool={(kind) =>
+                  kind ? runToolAction(`drawing-${kind}`) : chooseTool(null)
+                }
+                section={{
+                  active: sectionTool !== null,
+                  usable: canSection,
+                  disabledReason: sectionDisabledReason,
+                  onToggle: () => runToolAction('drawing-section-view')
+                }}
+                detail={{
+                  active: detailTool !== null,
+                  usable: canDetail,
+                  disabledReason: detailDisabledReason,
+                  onToggle: () => runToolAction('drawing-detail-view')
+                }}
+                auxiliary={{
+                  active: auxiliaryTool !== null,
+                  usable: canAuxiliary,
+                  disabledReason: auxiliaryDisabledReason,
+                  onToggle: () => runToolAction('drawing-auxiliary-view')
+                }}
+              />
+              {auxiliaryTool && (
+                <div className="drawing-tool-hint" role="status">
+                  <span>{auxiliaryHint}</span>
+                  <button
+                    type="button"
+                    className="drawing-tool-hint-cancel"
+                    onClick={() => chooseTool(null)}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              )}
+              {detailTool && (
+                <div className="drawing-tool-hint" role="status">
+                  <span>{detailHint}</span>
+                  <button
+                    type="button"
+                    className="drawing-tool-hint-cancel"
+                    onClick={() => chooseTool(null)}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              )}
+              {sectionTool && (
+                <div className="drawing-tool-hint" role="status">
+                  <span>{sectionHint}</span>
+                  <button
+                    type="button"
+                    className="drawing-tool-hint-cancel"
+                    onClick={() => chooseTool(null)}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              )}
+              {tool && (
+                <div className="drawing-tool-hint" role="status">
+                  <span>{annotationToolHint(tool)}</span>
+                  <button
+                    type="button"
+                    className="drawing-tool-hint-cancel"
+                    onClick={() => chooseTool(null)}
+                  >
+                    Cancel <kbd>Esc</kbd>
+                  </button>
+                </div>
+              )}
+            </>
           )}
         </div>
       </div>
       {!compact && (
-      <aside
-        id="drawing-properties"
-        className="drawing-panel"
-        aria-label="Drawing properties"
-      >
-        {annotationProperties ?? viewProperties ?? sheetProperties}
-        {viewsSection}
-        {annotationList}
-        {dimensionCheck}
-        {selection === null && (
-          <>
-            {sheetFormat}
-            {generalTolerances}
-            {holeTable}
-            {titleBlock}
-            {deleteSheetSection}
-          </>
-        )}
-      </aside>
+        <aside
+          id="drawing-properties"
+          className="drawing-panel"
+          aria-label="Drawing properties"
+        >
+          {annotationProperties ?? viewProperties ?? sheetProperties}
+          {viewsSection}
+          {annotationList}
+          {dimensionCheck}
+          {selection === null && (
+            <>
+              {sheetFormat}
+              {generalTolerances}
+              {holeTable}
+              {titleBlock}
+              {deleteSheetSection}
+            </>
+          )}
+        </aside>
       )}
     </section>
   );

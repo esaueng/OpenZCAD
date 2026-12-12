@@ -48,6 +48,7 @@ import {
   type DrawingBomColumnKey,
   type DrawingGeometryAnnotation,
   type DrawingIntersectionMark,
+  DRAWING_CHARACTERISTIC_LABELS,
   isDrawingGeometryAnnotation,
   isDrawingToleranceAnnotation,
   drawingAnnotationHost,
@@ -1200,6 +1201,11 @@ export type AnnotationBreak =
   | 'datum-undefined'
   /** v98: two datum feature symbols on the drawing share a letter. */
   | 'datum-duplicate'
+  /**
+   * #2257: a frame cites a datum whose symbol on the sheet is broken, so
+   * the frame cannot say what it is measured from either.
+   */
+  | 'datum-broken'
   /** v105: a fit's size is outside the ISO 286 tables (0 to 500 mm). */
   | 'fit-out-of-range'
   /** v105: a thread class on a bore that is not a tapped hole's. */
@@ -1503,6 +1509,8 @@ export function annotationBreakMessage(reason: AnnotationBreak): string {
       return 'This frame names a datum that no datum feature symbol on the drawing declares.';
     case 'datum-duplicate':
       return 'Another datum feature symbol on the drawing has the same letter; each datum is declared once.';
+    case 'datum-broken':
+      return 'A datum this frame references is broken; repair that datum first.';
     case 'fit-out-of-range':
       return 'This diameter is outside the ISO 286 fit tables (over 0 up to 500 mm), so its fit has no stated limits.';
     case 'not-threaded':
@@ -1510,6 +1518,27 @@ export function annotationBreakMessage(reason: AnnotationBreak): string {
     case 'thread-class-mismatch':
       return 'This thread class is for the other thread system: ISO 965 classes (6H) for metric threads, UN classes (2B) for inch ones.';
   }
+}
+
+/**
+ * What Properties tells a person to do about a broken annotation. #2257: a
+ * frame broken only by its datum, or an attachment broken only by its host,
+ * is repaired where the break starts. Re-picking it would leave it broken
+ * and move it: a frame onto another edge, or a datum symbol hanging from a
+ * broken frame off that frame, for every frame citing it to follow. The
+ * message names what is broken; it may itself be waiting on another.
+ */
+export function brokenAnnotationAdvice(
+  annotation: Pick<DrawingAnnotation, 'kind'>,
+  resolution: Extract<AnnotationResolution, { ok: false }>
+): string {
+  if (annotation.kind === 'image')
+    return 'Choose another picture, or delete it.';
+  if (resolution.reason === 'datum-broken')
+    return 'Repair that datum first (its own message says how), or delete this frame.';
+  if (resolution.reason === 'host-broken')
+    return 'Repair what it hangs from first, or delete it.';
+  return 'Re-pick what it measures, or delete it.';
 }
 
 /** Default decimal places per document unit, trailing zeros trimmed. */
@@ -7250,26 +7279,89 @@ export function resolveSheetAnnotations(
 /**
  * v98: `resolutions` with every attachment whose host is broken marked
  * `host-broken`: it has nowhere to be drawn, and export must wait for the
- * host's repair. A datum symbol may hang from a frame that hangs from a
- * dimension, so this runs until nothing changes (at most twice).
+ * host's repair. #2257: a frame citing a datum whose symbol on this sheet
+ * is broken is `datum-broken`, naming the datum, and that symbol's message
+ * names the frames waiting on it: a frame never reads as resolved while
+ * its datum does not. A datum symbol may hang from a frame that hangs from
+ * a dimension, and a frame may cite a datum hanging from another frame, so
+ * this runs until nothing changes.
  */
 export function markBrokenHosts(
   sheet: Pick<DrawingSheet, 'annotations'>,
   resolutions: ReadonlyMap<DrawingAnnotationId, AnnotationResolution>
 ): Map<DrawingAnnotationId, AnnotationResolution> {
   const out = new Map(resolutions);
+  const annotations = sheet.annotations ?? [];
+  const datums = annotations.filter(
+    (annotation) => annotation.kind === 'datum-feature'
+  );
   let changed = true;
   while (changed) {
     changed = false;
-    for (const annotation of sheet.annotations ?? []) {
+    const brokenLetters = new Set(
+      datums
+        .filter((datum) => out.get(datum.annotationId)?.ok === false)
+        .map((datum) => datum.letter)
+    );
+    for (const annotation of annotations) {
+      if (!out.get(annotation.annotationId)?.ok) continue;
       const hostId = drawingAnnotationHost(annotation);
-      if (!hostId || !out.get(annotation.annotationId)?.ok) continue;
-      const host = out.get(hostId);
+      const host = hostId ? out.get(hostId) : undefined;
       if (host && !host.ok) {
         out.set(annotation.annotationId, failure('host-broken'));
         changed = true;
+        continue;
       }
+      if (annotation.kind !== 'feature-control-frame') continue;
+      const letter = (annotation.datums ?? []).find((reference) =>
+        brokenLetters.has(reference.letter)
+      )?.letter;
+      if (letter === undefined) continue;
+      out.set(annotation.annotationId, {
+        ok: false,
+        reason: 'datum-broken',
+        message: `Datum ${letter}, which this frame references, is broken; repair datum ${letter} first.`
+      });
+      changed = true;
     }
+  }
+  for (const datum of datums) {
+    const resolution = out.get(datum.annotationId);
+    if (!resolution || resolution.ok) continue;
+    // By characteristic, which is how a frame reads in Properties and the
+    // export list, with how many of each: which frames wait on this datum.
+    const counts = new Map<string, number>();
+    for (const annotation of annotations)
+      if (
+        annotation.kind === 'feature-control-frame' &&
+        (annotation.datums ?? []).some(
+          (reference) => reference.letter === datum.letter
+        )
+      ) {
+        const label =
+          DRAWING_CHARACTERISTIC_LABELS[
+            annotation.characteristic
+          ].toLowerCase();
+        counts.set(label, (counts.get(label) ?? 0) + 1);
+      }
+    if (counts.size === 0) continue;
+    const kinds = [...counts].map(([label, count]) =>
+      count === 1 ? label : `${count} ${label}`
+    );
+    const total = [...counts.values()].reduce((sum, count) => sum + count, 0);
+    const frames = `The ${
+      kinds.length === 1
+        ? kinds[0]
+        : `${kinds.slice(0, -1).join(', ')} and ${kinds.at(-1)}`
+    } ${total === 1 ? 'frame references' : 'frames reference'}`;
+    const named = `${frames} datum ${datum.letter} and ${total === 1 ? 'stays' : 'stay'} broken until it is repaired.`;
+    // The workspace marks a sheet's resolutions again after hiding
+    // leaders: say it once.
+    if (!resolution.message.endsWith(named))
+      out.set(datum.annotationId, {
+        ...resolution,
+        message: `${resolution.message} ${named}`
+      });
   }
   return out;
 }
