@@ -427,6 +427,7 @@ import {
   sectionSnapPoints,
   sectionSnapTargets,
   sectionSourceAt,
+  sectionSourceRefusalAt,
   type SectionLine
 } from '../lib/drawing/sectionTool';
 import {
@@ -9515,10 +9516,10 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     const at = paperPoint(event);
     if (!at) return;
     if (!sectionSourceAt(shownSheet, drawnViews, at.point, document.units)) {
+      // Refused at the press, naming the view, so no preview is drawn the
+      // sheet would refuse on placement (#2222); the tool stays armed.
       props.onStatus(
-        customViewAt(shownSheet, drawnViews, at.point, document.units)
-          ? CUSTOM_VIEW_SOURCE_REFUSAL
-          : 'Start the section line inside a front, top or side view.'
+        sectionSourceRefusalAt(shownSheet, drawnViews, at.point, document.units)
       );
       panInstead(event);
       return;
