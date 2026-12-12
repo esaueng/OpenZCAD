@@ -862,8 +862,10 @@ export function ViewerShell({
     };
   }, []);
   // D07: the model's PMI labels, drawn by an on-demand module. #2262: the
-  // document also says which products an AP242 export writes (folders).
+  // document and the bodies on screen (hidden and consumed ones dropped)
+  // say which products an AP242 export of all bodies writes.
   const pmiDocument = view.document;
+  const pmiShownBodies = view.bodies;
   const modelPmi = pmiDocument?.pmi;
   const pmiBodies = pmiDocument?.derived.bodyRepresentations;
   const [pmiLabels, setPmiLabels] = useState<readonly ViewerPmiLabel[]>([]);
@@ -884,14 +886,16 @@ export function ViewerShell({
             pmiBodies,
             selectedPmiId,
             layouts,
-            module.modelPmiProducts(pmiDocument, pmiBodies)
+            module.modelPmiProducts(pmiDocument, pmiBodies, (bodyId) =>
+              pmiShownBodies.some((body) => body.bodyId === bodyId)
+            )
           )
         );
     });
     return () => {
       cancelled = true;
     };
-  }, [pmiDocument, modelPmi, pmiBodies, selectedPmiId]);
+  }, [pmiDocument, pmiShownBodies, modelPmi, pmiBodies, selectedPmiId]);
   /**
    * The section as this drawing may show it. An exact section describes the
    * document's own geometry, and while a stand-in is up the viewport is not

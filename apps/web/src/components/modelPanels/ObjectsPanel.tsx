@@ -1297,6 +1297,7 @@ export function ObjectsPanel({
               document={document}
               editable={foldersEditable}
               representations={representations}
+              hiddenBodyIds={hiddenBodyIds}
               bodyNames={
                 new Map(
                   Object.values(document?.nodes ?? {}).flatMap((node) =>

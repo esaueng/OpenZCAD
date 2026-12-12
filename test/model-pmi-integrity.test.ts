@@ -737,6 +737,26 @@ describe('AP242 export reports omitted PMI (#2258)', () => {
     );
     expect(workspace(one).get(id('par'))).toHaveProperty('productScope');
     expect((await exported(one)).text).not.toMatch(/PARALLELISM_TOLERANCE/);
+
+    // With the plate in its folder but hidden, an export of all bodies
+    // writes the pin alone as one product: the frame is left out for an
+    // unwritten datum, not another part, and the workspace claims no split.
+    const plateHidden = arranged(
+      createObjectFolder(m.document, {
+        folderId: 'fold_plate',
+        name: 'Fixture',
+        parentId: null,
+        bodyIds: [m.plateId]
+      })
+    );
+    expect(
+      modelPmiProducts(plateHidden, m.bodies, (bodyId) => bodyId !== m.plateId)
+    ).toBeNull();
+    expect(
+      (await adapter.exportStepReport(plateHidden, [m.pinId], AP242)).warnings
+    ).toEqual([
+      'Parallelism | 0.1 | A — its primary datum A is on a face or body this file does not write'
+    ]);
   }, 120_000);
 
   it('names PMI whose body no longer exists on a whole-model export, and not on a selected body', async () => {

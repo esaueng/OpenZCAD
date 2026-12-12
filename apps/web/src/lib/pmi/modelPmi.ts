@@ -107,50 +107,75 @@ function nextDatumLetter(used: Iterable<string>): string {
 }
 
 /**
- * #2262: the products an AP242 export of the whole model writes, as the
- * export decides them (`stepPmiPartsOf`): one product for every body, or,
- * once a body the model shows sits in an Objects folder or is shown by an
- * assembly part, each body its own part named after it. Null for the one
- * product. A frame is written only with datums on its own product, so a
- * datum on another body is then out of its reference frame.
+ * #2262: the products an AP242 export of all bodies writes, as the export
+ * decides them (`stepPmiPartsOf`): one product for every body, or, once a
+ * written body sits in an Objects folder or is placed by an assembly part,
+ * each body its own part named after it. Null for the one product. A frame
+ * is written only with datums on its own product, so a datum on another
+ * written body is then out of its reference frame.
  */
 export interface ModelPmiProducts {
   /** What splits the bodies into parts. */
   cause: 'folders' | 'assembly';
   /** Each body's name, which its part in the file takes. */
   names: ReadonlyMap<string, string>;
+  /** The bodies the export writes, each its own part. */
+  written: ReadonlySet<string>;
 }
 
+/**
+ * `isShown` leaves out bodies the workspace hides, which an export of all
+ * bodies does not write; consumed bodies are left out here. A part pinned
+ * to another configuration row is not counted toward a product tree: what
+ * its row draws is not known here, and a split this cannot confirm is not
+ * shown (the export still names any frame it leaves out).
+ */
 export function modelPmiProducts(
   document: ProjectDocument | undefined,
-  bodies: Bodies
+  bodies: Bodies,
+  isShown: (bodyId: BodyId) => boolean = () => true
 ): ModelPmiProducts | null {
   if (!document || (!document.objectFolders && !document.assembly)) return null;
-  const shown = (bodyId: BodyId) => bodies[bodyId] !== undefined;
+  const written = new Set<string>(
+    document.bodyOrder.filter((bodyId) => {
+      const body = bodies[bodyId];
+      return body !== undefined && !body.consumed && isShown(bodyId);
+    })
+  );
+  const isWritten = (bodyId: BodyId) => written.has(bodyId);
   const folders = objectFolderPlacements(document);
-  // An empty folder, or one holding no body the model shows, writes no
-  // product tree: the file stays one product.
-  const foldered = document.bodyOrder.some(
-    (bodyId) => shown(bodyId) && (folders.get(bodyId) ?? null) !== null
+  // An empty folder, or one holding no written body, writes no product
+  // tree: the file stays one product.
+  const foldered = [...written].some(
+    (bodyId) => (folders.get(bodyId as BodyId) ?? null) !== null
   );
   // A part placing a body makes a product tree whatever the folders are,
   // so taking bodies out of folders is no remedy there.
+  const set = document.assembly;
+  const unpinned = set?.components.filter(
+    (component) => component.configurationId === undefined
+  );
   const placed =
-    (document.assembly?.components.length ?? 0) > 0 &&
-    [...assemblyComponentBodies(document, shown).values()].some(
-      (bodyId) => bodyId !== null
-    );
+    !!set &&
+    !!unpinned?.length &&
+    [
+      ...assemblyComponentBodies(
+        { ...document, assembly: { ...set, components: unpinned } },
+        isWritten
+      ).values()
+    ].some((bodyId) => bodyId !== null);
   const cause = placed ? 'assembly' : foldered ? 'folders' : null;
   if (!cause) return null;
   const names = new Map<string, string>();
   for (const node of Object.values(document.nodes))
     if (node.kind === 'body') names.set(node.bodyId, node.name);
-  return { cause, names };
+  return { cause, names, written };
 }
 
 /**
- * #2262: each declared datum letter's body, where its face resolves: the
- * last datum feature with that letter, as the export keeps it.
+ * #2262: each datum letter's body where a datum feature with it resolves
+ * (the last one, as the export keeps it). A declared letter missing here
+ * has no datum the export can write.
  */
 function datumBodies(
   annotations: readonly ModelPmiAnnotation[],
@@ -158,12 +183,32 @@ function datumBodies(
 ): Map<string, BodyId> {
   const at = new Map<string, BodyId>();
   for (const entry of annotations)
-    if (entry.kind === 'datum-feature') {
-      if (resolutions.get(entry.pmiId)?.ok)
-        at.set(entry.letter, entry.face.bodyId);
-      else at.delete(entry.letter);
-    }
+    if (entry.kind === 'datum-feature' && resolutions.get(entry.pmiId)?.ok)
+      at.set(entry.letter, entry.face.bodyId);
   return at;
+}
+
+/**
+ * #2262: the first datum reference, by slot, that puts the frame on
+ * `frameBody` out of AP242 because its datum is on another written part;
+ * null when the first reference the export would stop at is anything else
+ * (an undeclared or broken datum, a datum the file does not write), or
+ * when every datum is on the frame's own part.
+ */
+function otherProductSlot(
+  datums: readonly { letter: string }[],
+  datumAt: ReadonlyMap<string, BodyId>,
+  products: ModelPmiProducts,
+  frameBody: BodyId
+): number | null {
+  if (!products.written.has(frameBody)) return null;
+  for (let slot = 0; slot < datums.length; slot += 1) {
+    const datumBody = datumAt.get(datums[slot]!.letter);
+    if (datumBody === undefined || !products.written.has(datumBody))
+      return null;
+    if (datumBody !== frameBody) return slot;
+  }
+  return null;
 }
 
 /**
@@ -179,11 +224,12 @@ export function datumsOnOtherProducts(
 ): Map<string, string> {
   const out = new Map<string, string>();
   if (!products) return out;
+  if (!products.written.has(bodyId)) return out;
   for (const [letter, datumBody] of datumBodies(
     pmi?.annotations ?? [],
     resolutions
   ))
-    if (datumBody !== bodyId)
+    if (datumBody !== bodyId && products.written.has(datumBody))
       out.set(letter, products.names.get(datumBody) ?? 'another body');
   return out;
 }
@@ -269,11 +315,13 @@ export function resolveModelPmi(
     if (annotation.kind !== 'feature-control-frame' || !resolution?.ok)
       continue;
     const frameBody = annotation.face.bodyId;
-    const slot = (annotation.datums ?? []).findIndex((reference) => {
-      const datumBody = datumAt.get(reference.letter);
-      return datumBody !== undefined && datumBody !== frameBody;
-    });
-    if (slot < 0) continue;
+    const slot = otherProductSlot(
+      annotation.datums ?? [],
+      datumAt,
+      products,
+      frameBody
+    );
+    if (slot === null) continue;
     const letter = annotation.datums![slot]!.letter;
     const datumBodyId = datumAt.get(letter)!;
     out.set(annotation.pmiId, {

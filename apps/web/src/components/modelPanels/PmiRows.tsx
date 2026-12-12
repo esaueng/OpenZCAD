@@ -185,6 +185,11 @@ function rowActions(
 export function PmiRows(props: {
   document: ProjectDocument | undefined;
   representations: Readonly<Record<string, GeometryBodyRepresentation>>;
+  /**
+   * #2262: bodies hidden in the workspace, which an export of all bodies
+   * does not write.
+   */
+  hiddenBodyIds?: ReadonlySet<string>;
   bodyNames: ReadonlyMap<string, string>;
   editable: boolean;
   onCommand(command: AnyCommand): boolean;
@@ -206,9 +211,15 @@ export function PmiRows(props: {
   const annotations = pmi?.annotations ?? [];
   // #2262: the products an AP242 export writes the model as, so a frame
   // whose datum Objects folders put on another part says so.
+  const hidden = props.hiddenBodyIds;
   const products = useMemo(
-    () => modelPmiProducts(props.document, props.representations),
-    [props.document, props.representations]
+    () =>
+      modelPmiProducts(
+        props.document,
+        props.representations,
+        (bodyId) => !hidden?.has(bodyId)
+      ),
+    [props.document, props.representations, hidden]
   );
   const resolutions = useMemo(
     () => resolveModelPmi(pmi, props.representations, products),

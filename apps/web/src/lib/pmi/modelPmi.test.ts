@@ -1,0 +1,176 @@
+import { describe, expect, it } from 'vitest';
+import type {
+  GeometryBodyRepresentation,
+  ModelPmiAnnotation,
+  ModelPmiId,
+  ProjectDocument
+} from '@openzcad/shared';
+import { modelPmiProducts, resolveModelPmi } from './modelPmi';
+
+/**
+ * #2262: the workspace marks a frame out of AP242 only where the export of
+ * all bodies would write its datum on another part, never on a split it
+ * cannot confirm (a hidden or consumed foldered body, a part pinned to
+ * another configuration row) or ahead of an earlier datum the export stops
+ * at.
+ */
+
+const PLATE = 'body_plate';
+const GAUGE = 'body_gauge';
+const SPARE = 'body_spare';
+const id = (name: string) => `pmi_${name}` as ModelPmiId;
+
+const face = (hash: number) => ({
+  topologyId: `face_${hash}`,
+  hash,
+  triangleStart: 0,
+  triangleCount: 0,
+  geometry: { surfaceType: 'plane', area: 1, center: { x: 0, y: 0, z: 0 } }
+});
+
+function representations(consumed: string[] = []) {
+  const body = (bodyId: string, hash: number) => ({
+    consumed: consumed.includes(bodyId),
+    topology: { faces: [face(hash)], edges: [] }
+  });
+  return {
+    [PLATE]: body(PLATE, 1),
+    [GAUGE]: body(GAUGE, 2),
+    [SPARE]: body(SPARE, 3)
+  } as unknown as Record<string, GeometryBodyRepresentation>;
+}
+
+function document(
+  extra: Partial<Pick<ProjectDocument, 'objectFolders' | 'assembly'>>
+): ProjectDocument {
+  return {
+    units: 'mm',
+    bodyOrder: [PLATE, GAUGE, SPARE],
+    nodes: {
+      plate: { kind: 'body', bodyId: PLATE, name: 'Datum plate' },
+      gauge: { kind: 'body', bodyId: GAUGE, name: 'Gauge block' },
+      spare: { kind: 'body', bodyId: SPARE, name: 'Spare' }
+    },
+    ...extra
+  } as unknown as ProjectDocument;
+}
+
+const spareInFolder = {
+  objectFolders: {
+    folders: [{ id: 'f_spare', name: 'Spares', parentId: null }],
+    placements: { [SPARE]: 'f_spare' }
+  }
+} as unknown as Pick<ProjectDocument, 'objectFolders'>;
+
+const datum = (name: string, letter: string, bodyId: string, hash: number) =>
+  ({
+    pmiId: id(name),
+    kind: 'datum-feature',
+    face: { bodyId, hash },
+    anchor: { x: 0, y: 0, z: 0 },
+    letter
+  }) as ModelPmiAnnotation;
+
+const parallelism = (datums: { letter: string }[]) =>
+  ({
+    pmiId: id('par'),
+    kind: 'feature-control-frame',
+    face: { bodyId: GAUGE, hash: 2 },
+    anchor: { x: 0, y: 0, z: 0 },
+    characteristic: 'parallelism',
+    amount: 0.1,
+    datums
+  }) as ModelPmiAnnotation;
+
+describe('modelPmiProducts (#2262)', () => {
+  it('splits the model when a written body sits in a folder', () => {
+    expect(
+      modelPmiProducts(document(spareInFolder), representations())
+    ).toMatchObject({ cause: 'folders' });
+  });
+
+  it('writes one product when the only foldered body is hidden or consumed', () => {
+    expect(
+      modelPmiProducts(
+        document(spareInFolder),
+        representations(),
+        (bodyId) => bodyId !== SPARE
+      )
+    ).toBeNull();
+    expect(
+      modelPmiProducts(document(spareInFolder), representations([SPARE]))
+    ).toBeNull();
+  });
+
+  it('counts an assembly part on the active row, not one pinned to another row', () => {
+    const assembly = (configurationId?: string) =>
+      ({
+        assembly: {
+          components: [
+            {
+              id: 'cmp_spare',
+              bodyId: SPARE,
+              ...(configurationId ? { configurationId } : {})
+            }
+          ],
+          joints: []
+        }
+      }) as unknown as Pick<ProjectDocument, 'assembly'>;
+    expect(
+      modelPmiProducts(document(assembly()), representations())
+    ).toMatchObject({ cause: 'assembly' });
+    expect(
+      modelPmiProducts(document(assembly('cfg_short')), representations())
+    ).toBeNull();
+  });
+});
+
+describe('resolveModelPmi product scope (#2262)', () => {
+  const bodies = representations();
+  const products = modelPmiProducts(document(spareInFolder), bodies);
+
+  it('names the first datum on another part', () => {
+    const pmi = {
+      annotations: [
+        datum('a', 'A', PLATE, 1),
+        datum('d', 'D', GAUGE, 2),
+        parallelism([{ letter: 'D' }, { letter: 'A' }])
+      ]
+    };
+    expect(resolveModelPmi(pmi, bodies, products).get(id('par'))).toMatchObject(
+      {
+        ok: true,
+        productScope: { letter: 'A', slot: 1, datumBodyId: PLATE }
+      }
+    );
+  });
+
+  it('says nothing of a later datum while an earlier one is broken', () => {
+    // Datum A's face no longer resolves: the export stops at A, so
+    // choosing another B would not bring the frame back.
+    const pmi = {
+      annotations: [
+        datum('a', 'A', GAUGE, 999),
+        datum('b', 'B', PLATE, 1),
+        parallelism([{ letter: 'A' }, { letter: 'B' }])
+      ]
+    };
+    const resolution = resolveModelPmi(pmi, bodies, products).get(id('par'));
+    expect(resolution).toMatchObject({ ok: true });
+    expect(resolution).not.toHaveProperty('productScope');
+  });
+
+  it('says nothing when the datum is on a body the export does not write', () => {
+    const hidden = modelPmiProducts(
+      document(spareInFolder),
+      bodies,
+      (bodyId) => bodyId !== PLATE
+    );
+    const pmi = {
+      annotations: [datum('a', 'A', PLATE, 1), parallelism([{ letter: 'A' }])]
+    };
+    expect(
+      resolveModelPmi(pmi, bodies, hidden).get(id('par'))
+    ).not.toHaveProperty('productScope');
+  });
+});
