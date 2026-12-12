@@ -6059,23 +6059,27 @@ button.model-panel-grip[aria-expanded='true'] {
   margin-left: 4px;
 }
 
-.in-place-param-field.is-refused {
+/* A refusal, or the note that a refused entry was put back (#2211), wraps
+   under the field across the row; only a refusal is outlined. */
+.in-place-param-field.is-refused,
+.in-place-param-field.is-noted {
   flex-wrap: wrap;
 }
 
-.in-place-param-field.is-refused input {
+.in-place-param-field.is-refused input,
+.in-place-param-field.is-noted input {
   flex-basis: 0;
   width: 0;
 }
 
 .in-place-params-grid.is-compact
-  > .in-place-param-value:not(.is-vector):has(.is-refused) {
+  > .in-place-param-value:not(.is-vector):has(.is-refused, .is-noted) {
   grid-column: 1 / -1;
   align-items: flex-start;
 }
 
 .in-place-params-grid.is-compact
-  > .in-place-param-value:not(.is-vector):has(.is-refused)
+  > .in-place-param-value:not(.is-vector):has(.is-refused, .is-noted)
   > .in-place-option-label {
   padding-top: 4px;
 }

@@ -1484,14 +1484,17 @@ describe('a refused Options entry given up on leaving the field (#2211)', () => 
   // until it is taken or given up (`refuseEntry` / `dropRefusal`).
   function ThreadEdit({
     onRefusal,
-    hideRef
+    hideRef,
+    standing = null
   }: {
     onRefusal?(refusal: string | null): void;
     hideRef?: { current: (() => void) | null };
+    /** A refusal already standing (a length refused on its chip). */
+    standing?: string | null;
   } = {}) {
     const [length, setLength] = useState(10);
     const [starts, setStarts] = useState(2);
-    const [refusal, setRefusal] = useState<string | null>(null);
+    const [refusal, setRefusal] = useState<string | null>(standing);
     const [hidden, setHidden] = useState(false);
     if (hideRef) hideRef.current = () => setHidden(true);
     onRefusal?.(refusal);
@@ -1531,9 +1534,11 @@ describe('a refused Options entry given up on leaving the field (#2211)', () => 
             }
             setStarts(next);
           } else {
-            if (next > 16.5) {
+            // A parameter `reach` defined as 16.51.
+            const value = text === 'reach' ? 16.51 : next;
+            if (value > 16.5) {
               setRefusal(
-                `${text}; A thread here runs at most 16.5, to the face's far end.`
+                `${text === 'reach' ? `reach is ${value}` : text}; A thread here runs at most 16.5, to the face's far end.`
               );
               return false;
             }
@@ -1587,6 +1592,10 @@ describe('a refused Options entry given up on leaving the field (#2211)', () => 
       "A thread here runs at most 16.5, to the face's far end. 16.51 mm was not applied; Length is 10 mm again."
     );
     expect(field).toHaveAttribute('aria-describedby', note.id);
+    // Laid out as a refusal is, under the field across the row, so the
+    // field keeps its width; but not outlined as one.
+    expect(field.parentElement).toHaveClass('is-noted');
+    expect(field.parentElement).not.toHaveClass('is-refused');
     // Entering the field again starts a new entry: the note goes.
     fireEvent.focus(field);
     expect(screen.queryByRole('alert')).toBeNull();
@@ -1605,6 +1614,37 @@ describe('a refused Options entry given up on leaving the field (#2211)', () => 
     expect(field).toHaveValue('10');
     expect(screen.getByRole('alert')).toHaveTextContent(
       "A thread here runs at most 16.5, to the face's far end. 16.51 mm was not applied; Length is 10 mm again."
+    );
+  });
+
+  it('says the limit when the same refusal already stood (review of #3181)', () => {
+    // 16.51 refused on the length's chip; 16.52 typed in Options reads the
+    // same sentence in the bar, and is still this entry's reason.
+    render(
+      <ThreadEdit standing="16.51; A thread here runs at most 16.5, to the face's far end." />
+    );
+    const field = screen.getByRole('textbox', { name: 'Length' });
+    typeAndLeave(field, '16.52');
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      "A thread here runs at most 16.5, to the face's far end. 16.52 mm was not applied; Length is 10 mm again."
+    );
+  });
+
+  it('says the limit for an expression past it, not a kernel failure (review of #3181)', () => {
+    render(<ThreadEdit />);
+    const field = screen.getByRole('textbox', { name: 'Length' });
+    // Enter: the bar reads the sentence after "reach is 16.51; " as itself.
+    fireEvent.focus(field);
+    fireEvent.input(field, { target: { value: 'reach' } });
+    fireEvent.keyDown(field, { key: 'Enter' });
+    const command = screen.getByRole('group', { name: 'Thread command' });
+    expect(command).toHaveTextContent(
+      "A thread here runs at most 16.5, to the face's far end."
+    );
+    expect(command).not.toHaveTextContent(/exact kernel/i);
+    fireEvent.blur(field);
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      "A thread here runs at most 16.5, to the face's far end. reach was not applied; Length is 10 mm again."
     );
   });
 

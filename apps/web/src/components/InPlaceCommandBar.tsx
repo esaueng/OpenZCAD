@@ -122,6 +122,12 @@ const MENU_CHOICES = 6;
 /** Pixels of scrub per step. */
 const SCRUB_PX = 4;
 const EMPTY_SCOPE: Record<string, number> = {};
+/**
+ * The entry a typed value's refusal opens with, ahead of its sentence:
+ * "16.51; " or, for an expression, "reach is 16.51; " (#2211). Left on, the
+ * sentence read as kernel text.
+ */
+const ENTRY_LEAD = /^(?:[^;\n]*? is )?-?(?:\d+\.?\d*|\.\d+);\s*/;
 
 interface ProfileOperationOptions {
   document: ProjectDocument;
@@ -466,10 +472,7 @@ export function InPlaceCommandBar({
   // sentence leads; the kernel's words move behind Technical details
   // (QA 2026-11-14 finding #18).
   const lead = refusal
-    ? withoutFeatureLead(
-        refusal.replace(/^-?(?:\d+\.?\d*|\.\d+);\s*/, ''),
-        refusalFeatureName
-      )
+    ? withoutFeatureLead(refusal.replace(ENTRY_LEAD, ''), refusalFeatureName)
     : null;
   const plain = lead
     ? plainRefusal(lead.text, refusalClassification ?? undefined)
@@ -1453,25 +1456,19 @@ function ValueField({
   // #2211: a refused entry given up on leaving the field (Tab, a click
   // elsewhere) is said, with why and what the field holds again; it was
   // put back without a word. Its reason is read once the refusal is drawn:
-  // the bar's, if this entry put it there (`before` is the bar's refusal as
-  // it stood, or undefined when this field's own refusal already stood).
-  const [leftRefused, setLeftRefused] = useState<{
-    entry: string;
-    before?: string | null;
-  } | null>(null);
+  // a typed entry refused records its own, which the bar then shows.
+  const [leftRefused, setLeftRefused] = useState<string | null>(null);
   const [restored, setRestored] = useState<{
     message: string;
     text: string;
   } | null>(null);
   useLayoutEffect(() => {
     if (leftRefused === null) return;
-    const left = leftRefused.entry;
+    const left = leftRefused;
     const unread = previewExpression(left, scope);
-    const ours =
-      leftRefused.before === undefined || refusalReason !== leftRefused.before;
     const reason =
       rangeRule(left) ??
-      (ours ? refusalReason : null) ??
+      refusalReason ??
       (Number.isFinite(Number(left)) || unread.ok
         ? `${label} was not applied.`
         : `${label} was not applied: ${unread.text.replace(/\.$/, '')}.`);
@@ -1576,7 +1573,11 @@ function ValueField({
     <span
       ref={wrapperRef}
       className={`in-place-param-field${
-        refused || field.invalid ? ' is-refused' : ''
+        refused || field.invalid
+          ? ' is-refused'
+          : restoredNote
+            ? ' is-noted'
+            : ''
       }`}
       title={
         refused ? `${label} cannot take ${shown}` : (field.invalid ?? undefined)
@@ -1673,11 +1674,7 @@ function ValueField({
           if (draft !== null && !dropOnBlur.current && !commit(draft)) {
             const id = field.id;
             restoreLeft.current = () => onRestore?.(id);
-            setLeftRefused(
-              refused
-                ? { entry: draft }
-                : { entry: draft, before: refusalReason }
-            );
+            setLeftRefused(draft);
           }
           dropOnBlur.current = false;
           markTyped(false);
