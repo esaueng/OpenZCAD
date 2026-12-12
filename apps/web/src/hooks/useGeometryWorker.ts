@@ -259,6 +259,14 @@ export interface GeometryWorkerHost {
   manager(): CommandManager | null;
   /** A rebuild arrived for the document currently on screen. */
   onDerived(derived: DerivedState): void;
+  /**
+   * `retainReadyGeometry` kept the live result for `document` (the same
+   * project and geometry inputs as the revision it was built for), whose
+   * `derived` is a new object. `live` is that worker result, so its typed
+   * record (`featureWarnings`, which a committed document never carries)
+   * still describes `document` and can be re-keyed onto it (#3149).
+   */
+  onRetained?(document: ProjectDocument, live: DerivedState): void;
   /** Ephemeral upstream display only. Never commits derived state or marks ready. */
   onProjection?(derived: DerivedState): void;
   onGeometryReady?(
@@ -2656,6 +2664,8 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
         lastDemandRef.current ?? []
       );
       setState((current) => ({ ...current, version: document.version }));
+      if (readyDerived.current)
+        hostRef.current.onRetained?.(document, readyDerived.current);
       return true;
     },
     prewarmFirstStepImport,

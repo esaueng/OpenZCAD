@@ -9,7 +9,10 @@ import {
 import {
   toArtifactId,
   toBodyId,
+  toFeatureId,
   toUserId,
+  type DerivedState,
+  type FeatureWarning,
   type GeometryReadyState,
   type ProjectDocument
 } from '@openzcad/shared';
@@ -665,6 +668,72 @@ describe('useGeometryWorker', () => {
     act(() => result.current.sync(reopened));
     expect(worker.postMessage).toHaveBeenCalledTimes(2);
     expect(result.current.isReadyFor(reopened)).toBe(true);
+  });
+
+  it('hands the retained live result, typed record included, to the reopened document (#3149)', () => {
+    installWorker();
+    const document = createProjectDocument('Typed record', toUserId('user'));
+    const manager = { document } as CommandManager;
+    const onRetained =
+      vi.fn<(document: ProjectDocument, live: DerivedState) => void>();
+    const { result } = renderHook(() =>
+      useGeometryWorker({
+        manager: () => manager,
+        onDerived: vi.fn(),
+        onRetained,
+        onError: vi.fn()
+      })
+    );
+    const worker = FakeWorker.instances[0]!;
+    const featureWarnings: FeatureWarning[] = [
+      {
+        featureId: toFeatureId('feature_join'),
+        featureName: 'Join',
+        message: 'Feature "Join": refused.',
+        kind: 'refusal'
+      }
+    ];
+    const live = { ...document.derived, featureWarnings };
+    act(() => {
+      result.current.sync(document);
+      worker.emit({
+        type: 'sync',
+        ok: true,
+        projectId: document.projectId,
+        version: document.version,
+        derived: live
+      });
+      worker.emit({
+        type: 'state',
+        phase: 'ready',
+        projectId: document.projectId,
+        version: document.version,
+        stale: false
+      });
+    });
+    act(() => result.current.sync(null));
+    // Other geometry inputs: nothing is retained, so nothing is re-keyed.
+    const edited = addPrimitiveFeature(document, {
+      name: 'Box',
+      primitiveKind: 'box',
+      dimensions: { width: 1, height: 1, depth: 1 }
+    });
+    expect(result.current.retainReadyGeometry(edited)).toBe(false);
+    expect(onRetained).not.toHaveBeenCalled();
+    // The stored copy: the same inputs under a new `derived`, no record.
+    const reopened = {
+      ...document,
+      version: document.version + 1,
+      derived: { ...document.derived }
+    };
+    act(() => {
+      expect(result.current.retainReadyGeometry(reopened)).toBe(true);
+      manager.document = reopened;
+    });
+    expect(onRetained).toHaveBeenCalledOnce();
+    const [retainedFor, retained] = onRetained.mock.calls[0]!;
+    expect(retainedFor).toBe(reopened);
+    expect(retained.featureWarnings).toEqual(featureWarnings);
   });
 
   it.each(['sync', 'projection-delta'] as const)(
