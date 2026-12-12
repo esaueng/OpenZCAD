@@ -48,6 +48,7 @@ import {
   type DrawingBomColumnKey,
   type DrawingGeometryAnnotation,
   type DrawingIntersectionMark,
+  DRAWING_CHARACTERISTIC_LABELS,
   isDrawingGeometryAnnotation,
   isDrawingToleranceAnnotation,
   drawingAnnotationHost,
@@ -1517,6 +1518,22 @@ export function annotationBreakMessage(reason: AnnotationBreak): string {
     case 'thread-class-mismatch':
       return 'This thread class is for the other thread system: ISO 965 classes (6H) for metric threads, UN classes (2B) for inch ones.';
   }
+}
+
+/**
+ * What Properties tells a person to do about a broken annotation. #2257: a
+ * frame broken only by its datum is repaired at the datum; re-picking the
+ * frame's own leader would leave it broken and point it at another edge.
+ */
+export function brokenAnnotationAdvice(
+  annotation: Pick<DrawingAnnotation, 'kind'>,
+  resolution: Extract<AnnotationResolution, { ok: false }>
+): string {
+  if (annotation.kind === 'image')
+    return 'Choose another picture, or delete it.';
+  if (resolution.reason === 'datum-broken')
+    return 'Select that datum and re-pick it, or delete this frame.';
+  return 'Re-pick what it measures, or delete it.';
 }
 
 /** Default decimal places per document unit, trailing zeros trimmed. */
@@ -7298,18 +7315,30 @@ export function markBrokenHosts(
   for (const datum of datums) {
     const resolution = out.get(datum.annotationId);
     if (!resolution || resolution.ok) continue;
-    const waiting = annotations.filter(
-      (annotation) =>
-        annotation.kind === 'feature-control-frame' &&
-        (annotation.datums ?? []).some(
-          (reference) => reference.letter === datum.letter
+    // By characteristic, which is how a frame reads in Properties and the
+    // export list: which frames wait on this datum, not only how many.
+    const waiting = [
+      ...new Set(
+        annotations.flatMap((annotation) =>
+          annotation.kind === 'feature-control-frame' &&
+          (annotation.datums ?? []).some(
+            (reference) => reference.letter === datum.letter
+          )
+            ? [
+                DRAWING_CHARACTERISTIC_LABELS[
+                  annotation.characteristic
+                ].toLowerCase()
+              ]
+            : []
         )
-    ).length;
-    if (waiting === 0) continue;
-    const named =
-      waiting === 1
-        ? `A feature control frame references datum ${datum.letter} and is broken until it is repaired.`
-        : `${waiting} feature control frames reference datum ${datum.letter} and are broken until it is repaired.`;
+      )
+    ];
+    if (waiting.length === 0) continue;
+    const frames =
+      waiting.length === 1
+        ? `The ${waiting[0]} frame references`
+        : `The ${waiting.slice(0, -1).join(', ')} and ${waiting.at(-1)} frames reference`;
+    const named = `${frames} datum ${datum.letter} and stays broken until it is repaired.`;
     // The workspace marks a sheet's resolutions again after hiding
     // leaders: say it once.
     if (!resolution.message.endsWith(named))

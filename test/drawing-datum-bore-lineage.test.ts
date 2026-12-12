@@ -33,6 +33,7 @@ import {
 } from '@openzcad/shared';
 import { edgeRefFor } from '../apps/web/src/lib/drawing/annotationPicking';
 import {
+  brokenAnnotationAdvice,
   markBrokenHosts,
   resolveSheetAnnotations,
   type AnnotationBodies,
@@ -333,15 +334,57 @@ describe('#2257 datum on a bore rim', { timeout: 120_000 }, () => {
     expect(frame.ok).toBe(false);
     expect(!frame.ok && frame.reason).toBe('datum-broken');
     expect(!frame.ok && frame.message).toMatch(/Datum C\b/);
+    // Properties sends the person to C, not to re-pick the frame's own
+    // leader, which would leave it broken on another edge.
+    if (frame.ok) throw new Error('frame resolved');
+    const pos = sheet.annotations!.find(
+      (annotation) => annotation.annotationId === id('pos')
+    )!;
+    expect(brokenAnnotationAdvice(pos, frame)).toMatch(/datum/);
+    expect(brokenAnnotationAdvice(pos, frame)).not.toMatch(
+      /Re-pick what it measures/
+    );
     // And C's repair message names the frame waiting on it.
     const datum = resolution(resolutions, 'c');
     expect(!datum.ok && datum.message).toMatch(
-      /feature control frame references datum C/
+      /The position frame references datum C/
     );
     // The workspace marks the sheet again after hiding leaders: the
     // message says it once.
     const again = markBrokenHosts(sheet, resolutions);
     expect(resolution(again, 'c')).toEqual(datum);
     expect(resolution(again, 'pos')).toEqual(frame);
+  });
+
+  it('names every frame waiting on a broken datum, and breaks each one', async () => {
+    const plate = drilledPlate();
+    const before = await bodiesOf(plate.document);
+    const sheet = datumSheet(before, plate.bodyId);
+    const front = sheet.annotations!.find(
+      (annotation) => annotation.annotationId === id('a')
+    ) as Extract<DrawingAnnotation, { kind: 'datum-feature' }>;
+    // A parallelism to C on the stock edge, beside the Position frame.
+    sheet.annotations!.push({
+      annotationId: id('par'),
+      kind: 'feature-control-frame',
+      viewId: frontId,
+      leader: front.leader!,
+      characteristic: 'parallelism',
+      amount: 0.05,
+      datums: [{ letter: 'C' }],
+      placementMm: { x: 30, y: -30 }
+    });
+    const gone = setNodeMetadata(plate.document, {
+      nodeId: plate.bores[1]!.featureNodeId,
+      metadata: { [FEATURE_SUPPRESSED_METADATA_KEY]: true }
+    });
+    const after = (await adapter.syncDocument(gone)).bodyRepresentations;
+    const resolutions = resolveSheetAnnotations(sheet, after, 'mm');
+    expect(reason(resolutions, 'pos')).toBe('datum-broken');
+    expect(reason(resolutions, 'par')).toBe('datum-broken');
+    const datum = resolution(resolutions, 'c');
+    expect(!datum.ok && datum.message).toMatch(
+      /The position and parallelism frames reference datum C/
+    );
   });
 });
