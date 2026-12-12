@@ -3661,8 +3661,11 @@ export function resolveDrawingAnnotation(
           }
         };
       }
-      let callout =
-        annotation.kind === 'diameter' && holes && !annotation.tolerance
+      // #2168 review: the bore's thread is read even under a tolerance,
+      // which prints no callout, for the Thread class menu to offer its
+      // system's classes alone.
+      const bore =
+        annotation.kind === 'diameter' && holes
           ? boreCallout(
               annotationBody(bodies, view, annotation.edge.bodyId),
               found.edge,
@@ -3672,6 +3675,7 @@ export function resolveDrawingAnnotation(
               annotation.edge.bodyId
             )
           : null;
+      let callout = annotation.tolerance ? null : bore;
       // v105: a thread class follows the tapped hole's designation, in its
       // own system: ISO 965 for metric threads, UN for inch ones.
       if (annotation.kind === 'diameter' && annotation.threadClass) {
@@ -3707,12 +3711,8 @@ export function resolveDrawingAnnotation(
               : measuredLength(annotation.kind === 'radius' ? 'R' : 'Ø', value),
             format
           ),
-          ...(callout?.thread
-            ? {
-                threadSystem: designationThreadSystem(
-                  callout.thread.designation
-                )
-              }
+          ...(bore?.thread
+            ? { threadSystem: designationThreadSystem(bore.thread.designation) }
             : {})
         }
       };

@@ -588,13 +588,23 @@ describe('D07 fits and general tolerances (schema v105)', () => {
     const iso965 = ['4H', '5H', '6H', '7H', '8H', '4G', '5G', '6G', '7G', '8G'];
 
     // The menu offers the thread's own system's classes, classed or not.
-    for (const extra of [{}, { threadClass: '6H' }]) {
+    // A toleranced diameter prints no callout but is still on the thread,
+    // whose class would replace its tolerance (#2168 review).
+    for (const extra of [
+      {},
+      { threadClass: '6H' },
+      { tolerance: { kind: 'symmetric', value: 0.1 } }
+    ]) {
       const read = metric(extra);
       expect(read.resolution.ok).toBe(true);
       expect(read.system).toBe('metric');
       expect(read.options).toEqual(iso965);
     }
-    for (const extra of [{}, { threadClass: '2B' }]) {
+    for (const extra of [
+      {},
+      { threadClass: '2B' },
+      { tolerance: { kind: 'symmetric', value: 0.1 } }
+    ]) {
       const read = inch(extra);
       expect(read.resolution.ok).toBe(true);
       expect(read.system).toBe('inch');
