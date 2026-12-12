@@ -216,9 +216,19 @@ describe('modelPmiProducts (#2262)', () => {
     ).toBeNull();
     // Without the record (the viewport), a build that warned claims nothing.
     expect(modelPmiProducts(failed, representations())).toBeNull();
-    // With a record of no failures, the spare's placement is a split.
+    // An empty set is no evidence: the session gives one while its record
+    // describes an older build (a units change re-wraps the same geometry
+    // and warnings), so the warning text still keeps the split unclaimed.
     expect(
       modelPmiProducts(failed, representations(), shown, new Set())
+    ).toBeNull();
+    // A clean build with an empty record: the spare's placement is a split.
+    const clean = {
+      ...failed,
+      derived: { ...failed.derived, warnings: [] }
+    } as ProjectDocument;
+    expect(
+      modelPmiProducts(clean, representations(), shown, new Set())
     ).toMatchObject({ cause: 'assembly' });
   });
 

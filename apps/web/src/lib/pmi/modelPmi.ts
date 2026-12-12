@@ -139,8 +139,9 @@ export interface ModelPmiProducts {
  * write as a solid (a mesh reference) or one a failed history step stands
  * in for, which the export withholds. Which steps failed is the session's
  * typed warning record, which the document does not keep: `failedFeatureIds`
- * gives it. Without it, a build that warned of anything may hold such a
- * stand-in, and no split is claimed.
+ * gives it. An empty set is no evidence (the session gives one while its
+ * record describes an older build), so then, as without a set, a build that
+ * warned of anything may hold such a stand-in, and no split is claimed.
  */
 export function modelPmiProducts(
   document: ProjectDocument | undefined,
@@ -149,15 +150,18 @@ export function modelPmiProducts(
   failedFeatureIds?: ReadonlySet<FeatureId>
 ): ModelPmiProducts | null {
   if (!document || (!document.objectFolders && !document.assembly)) return null;
-  const failures: readonly FeatureWarning[] | null = failedFeatureIds
-    ? [...failedFeatureIds].map((featureId) => ({
-        featureId,
-        featureName: '',
-        message: '',
-        kind: 'build-failed' as const
-      }))
-    : (document.derived.featureWarnings ??
-      (document.derived.warnings.length > 0 ? null : []));
+  const failures: readonly FeatureWarning[] | null =
+    document.derived.featureWarnings ??
+    (failedFeatureIds?.size
+      ? [...failedFeatureIds].map((featureId) => ({
+          featureId,
+          featureName: '',
+          message: '',
+          kind: 'build-failed' as const
+        }))
+      : document.derived.warnings.length > 0
+        ? null
+        : []);
   if (!failures) return null;
   const parameterHidden = getParameterHiddenBodyIds(document);
   const live = (bodyId: BodyId) => {
