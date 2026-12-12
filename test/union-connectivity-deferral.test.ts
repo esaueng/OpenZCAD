@@ -63,13 +63,27 @@ describe('deferred union connectivity', () => {
     ).toEqual(expected);
   });
 
+  it('rejects an invalid gap when adjacent contacts remain unknown despite an accepted fuse', () => {
+    const distance = (a: number, b: number) => (b - a > 1 ? NaN : null);
+    const overlap = () => false;
+    expect(() => eagerVerdict(touching, distance, overlap, true)).toThrow(
+      'invalid solid distance'
+    );
+    expect(() =>
+      deferredUnionConnectivity(touching, distance, overlap).resolve(() => true)
+    ).toThrow('invalid solid distance');
+  });
+
   it('runs no overlap proof when the accepted fuse already settles it', () => {
     const overlap = vi.fn(() => true);
     const distance = vi.fn(() => null);
-    const gate = deferredUnionConnectivity(touching, distance, overlap);
-    // Only adjacent pairs can connect the graph.
-    expect(distance).toHaveBeenCalledTimes(2);
-    expect(distance).not.toHaveBeenCalledWith(1, 3);
+    const mutual = [
+      touching[0]!,
+      touching[1]!,
+      box(3, [5, 0, 0], [15, 10, 10])
+    ];
+    const gate = deferredUnionConnectivity(mutual, distance, overlap);
+    expect(distance).toHaveBeenCalledTimes(3);
     const accepted = vi.fn(() => true);
     expect(gate.resolve(accepted)).toMatchObject({
       disconnected: false,
@@ -89,7 +103,7 @@ describe('deferred union connectivity', () => {
     expect(accepted).not.toHaveBeenCalled();
   });
 
-  it('proves overlap, reusing each distance, when the fuse is refused', () => {
+  it('checks the two adjacent contacts before a refused fuse', () => {
     const overlap = vi.fn(() => true);
     const distance = vi.fn(() => null);
     const verdict = deferredUnionConnectivity(
@@ -102,7 +116,7 @@ describe('deferred union connectivity', () => {
       connectivity: { connected: true }
     });
     expect(overlap).toHaveBeenCalledTimes(2);
-    // Only adjacent pairs, each measured once across both passes.
+    // Both contacts connect the chain, so the end pair stays unqueried.
     expect(distance).toHaveBeenCalledTimes(2);
     expect(distance).not.toHaveBeenCalledWith(1, 3);
   });

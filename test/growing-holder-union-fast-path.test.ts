@@ -37,8 +37,8 @@ const DIMENSION = { x: 'width', y: 'height', z: 'depth' } as const;
  * Performance audit 52c94735, finding 4: every opening edit of the drilled
  * synthetic holder fused its three pieces, found the negative end still
  * standing apart from the bridge across a one-float sliver, and repaired it
- * pairwise — then proved each contact again with a pairwise fuse and a
- * strict validation the accepted union no longer needed.
+ * pairwise. Keep both contact proofs because the ends are separated,
+ * but the aligned masks should no longer need the additional repair.
  */
 describe('growing holder opening union', { timeout: 300_000 }, () => {
   let adapter: ExactKernelAdapter;
@@ -195,7 +195,7 @@ describe('growing holder opening union', { timeout: 300_000 }, () => {
     };
   }
 
-  it('fuses the pieces once, with no repair or pairwise contact proof', async () => {
+  it('proves both adjacent contacts and performs one full fuse without repair', async () => {
     for (const width of [48, 39.5]) {
       const { derived, calls } = await editOpening(holder, width);
       const body = published(derived);
@@ -203,6 +203,8 @@ describe('growing holder opening union', { timeout: 300_000 }, () => {
       expect(body.faces.length).toBeGreaterThan(0);
       expect(body.opposingPlanarFacePairs).toBeGreaterThan(0);
       expect(Object.fromEntries(calls), `width ${width}`).toEqual({
+        fuseDetailed: 2,
+        validateSolidDetailed: 2,
         fuseAll: 1
       });
     }

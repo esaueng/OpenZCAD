@@ -231,7 +231,9 @@ export function inspectStepInWorker(
             worker = createInspectionWorker();
             inspect(worker);
           } catch (error) {
-            finish(() => reject(error));
+            finish(() =>
+              reject(error instanceof Error ? error : new Error(String(error)))
+            );
           }
           return;
         }

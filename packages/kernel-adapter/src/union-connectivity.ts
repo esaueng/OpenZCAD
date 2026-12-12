@@ -103,15 +103,6 @@ export function analyzeUnionConnectivity<T>(
   exactDistance: (left: T, right: T) => number | null,
   exactOverlap?: (left: T, right: T) => boolean
 ): UnionConnectivity {
-  return analyzePairs(solids, exactDistance, exactOverlap, false);
-}
-
-function analyzePairs<T>(
-  solids: readonly UnionSolid<T>[],
-  exactDistance: (left: T, right: T) => number | null,
-  exactOverlap: ((left: T, right: T) => boolean) | undefined,
-  contactsOnly: boolean
-): UnionConnectivity {
   if (solids.length <= 1) {
     return {
       connected: true,
@@ -220,12 +211,7 @@ function analyzePairs<T>(
     return root;
   };
   for (const pair of pairs) {
-    // A gap cannot connect components. Only the complete analysis knows
-    // which gaps still matter after the contact proofs have merged groups.
-    if (
-      (contactsOnly && pair.lowerBound > tolerance) ||
-      pair.lowerBound >= closestGap
-    ) {
+    if (pair.lowerBound >= closestGap) {
       break;
     }
     if (find(pair.left) === find(pair.right)) {
@@ -266,10 +252,10 @@ export interface UnionConnectivityVerdict {
  * The union gate's connectivity question, with its `exactOverlap` proofs
  * deferred until their answer can change the verdict.
  *
- * Call it before the fuse: the contact-distance analysis runs at once.
- * Closest-gap queries wait for the full analysis to establish components.
- * `resolve` then decides after the fuse, given whether the fused
- * result is accepted (strictly valid, closed and one face-connected solid).
+ * If any pair has a positive box gap beyond tolerance, run the original
+ * gate before the fuse. Its contact proofs decide which gap distances must
+ * be queried and validated. Otherwise every distance is mandatory, so it
+ * is safe to measure them first and defer the proofs until after fusion.
  * The caller's warning is `!connected && !(uncertain && accepted)` of the
  * complete analysis; the overlap proofs can only add edges, so
  *
@@ -290,6 +276,29 @@ export function deferredUnionConnectivity<T>(
   exactDistance: (left: T, right: T) => number | null,
   exactOverlap: (left: T, right: T) => boolean
 ): { resolve: (accepted: () => boolean) => UnionConnectivityVerdict } {
+  const tolerance = contactTolerance(solids);
+  if (
+    (solids.length * (solids.length - 1)) / 2 > MAX_UNION_CONNECTIVITY_PAIRS ||
+    solids.some((left, i) =>
+      solids.some(
+        (right, j) =>
+          j > i && boundsDistance(left.bounds, right.bounds) > tolerance
+      )
+    )
+  ) {
+    const connectivity = analyzeUnionConnectivity(
+      solids,
+      exactDistance,
+      exactOverlap
+    );
+    return {
+      resolve: (accepted) => ({
+        connectivity,
+        disconnected:
+          !connectivity.connected && !(connectivity.uncertain && accepted())
+      })
+    };
+  }
   const distances = new Map<T, Map<T, number | null>>();
   const distance = (left: T, right: T): number | null => {
     let row = distances.get(left);
@@ -297,21 +306,14 @@ export function deferredUnionConnectivity<T>(
     if (!row.has(right)) row.set(right, exactDistance(left, right));
     return row.get(right)!;
   };
-  const byDistance = analyzePairs(solids, distance, undefined, true);
-  // When contact candidates alone cannot settle the verdict, run the
-  // original analysis before fusing, including its ordered gap queries.
-  const required =
-    !byDistance.connected && !byDistance.uncertain
-      ? analyzeUnionConnectivity(solids, distance, exactOverlap)
-      : undefined;
+  const byDistance = analyzeUnionConnectivity(solids, distance);
   return {
     resolve(accepted) {
       let acceptance: boolean | undefined;
       const isAccepted = () => (acceptance ??= accepted());
       if (byDistance.connected || (byDistance.uncertain && isAccepted()))
         return { connectivity: byDistance, disconnected: false };
-      const complete =
-        required ?? analyzeUnionConnectivity(solids, distance, exactOverlap);
+      const complete = analyzeUnionConnectivity(solids, distance, exactOverlap);
       return {
         connectivity: complete,
         disconnected:
