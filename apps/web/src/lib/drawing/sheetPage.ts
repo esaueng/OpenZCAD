@@ -3569,9 +3569,75 @@ export function auxiliaryCaption(label: string): string {
 const AUXILIARY_ARROW_GAP_MM = 6;
 
 /**
+ * #2106: the middle, on paper, of the line in `source` an auxiliary view
+ * was most likely taken from: a straight run the source draws square to
+ * the view's sight (`sight`, on the source's paper), the one nearest the
+ * auxiliary view. The view stores only its frame, so the picked edge is
+ * found again among the lines that could have made it; null when the
+ * source draws none (the arrow then aims at the source's middle).
+ */
+export function auxiliaryEdgeAnchor(
+  source: ComposedView,
+  sight: readonly [number, number],
+  near: { x: number; y: number },
+  sheet: Pick<DrawingSheet, 'scale'>,
+  units: UnitSystem
+): [number, number] | null {
+  const bounds = source.projection.bounds;
+  if (!bounds) return null;
+  const toPage = viewPageTransform(source.view, bounds, sheet, units);
+  let best: [number, number] | null = null;
+  let bestDistance = Infinity;
+  const consider = (line: Float64Array, from: number, to: number) => {
+    const a = toPage(line[from]!, line[from + 1]!);
+    const b = toPage(line[to]!, line[to + 1]!);
+    const du = b[0] - a[0];
+    const dv = b[1] - a[1];
+    const length2 = du * du + dv * dv;
+    if (length2 < 1e-12) return;
+    // Distance from `near` to the run.
+    const t = Math.min(
+      1,
+      Math.max(0, ((near.x - a[0]) * du + (near.y - a[1]) * dv) / length2)
+    );
+    const distance = Math.hypot(a[0] + t * du - near.x, a[1] + t * dv - near.y);
+    if (distance < bestDistance) {
+      bestDistance = distance;
+      best = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+    }
+  };
+  for (const line of [
+    ...source.projection.visible,
+    ...source.projection.hidden
+  ]) {
+    // Runs of segments square to the sight, so a chain of straight edges
+    // gives each its own run.
+    let start = -1;
+    for (let i = 0; i + 3 < line.length; i += 2) {
+      const du = line[i + 2]! - line[i]!;
+      const dv = line[i + 3]! - line[i + 1]!;
+      const length = Math.hypot(du, dv);
+      const square =
+        length > 1e-9 &&
+        Math.abs(du * sight[0] + dv * sight[1]) <= 1e-6 * length;
+      if (square && start < 0) start = i;
+      if (!square && start >= 0) {
+        consider(line, start, i);
+        start = -1;
+      }
+    }
+    if (start >= 0) consider(line, start, line.length - 2);
+  }
+  return best;
+}
+
+/**
  * D03 (v81): each auxiliary view's arrow beside its source, pointing along
- * its direction of sight at the source's middle, with its letter at the
- * tail, and its caption under the view.
+ * its direction of sight, with its letter at the tail, and its caption
+ * under the view. #2106: the arrow lies on the line through the edge the
+ * view was taken from (`auxiliaryEdgeAnchor`), starting outside the
+ * source's footprint; at the source's middle only when no such edge is
+ * drawn.
  */
 export function composeAuxiliaryMarks(
   sheet: Pick<DrawingSheet, 'scale' | 'views'>,
@@ -3593,16 +3659,37 @@ export function composeAuxiliaryMarks(
         units
       );
       const sight = auxiliarySightOnSource({ auxiliary }, source.view);
-      const centre: [number, number] = [
+      const anchor = auxiliaryEdgeAnchor(
+        source,
+        sight,
+        view.centerMm,
+        sheet,
+        units
+      );
+      const centre: [number, number] = anchor ?? [
         box.x + box.width / 2,
         box.y + box.height / 2
       ];
-      // From outside the footprint, on the side the view is seen from.
-      const reach =
-        Math.abs(sight[0]) * (box.width / 2) +
-        Math.abs(sight[1]) * (box.height / 2) +
-        AUXILIARY_ARROW_GAP_MM +
-        SECTION_ARROW_MM;
+      // From outside the footprint, on the side the view is seen from:
+      // from the edge, where its line leaves the footprint going back
+      // along the sight; from the middle, past the whole footprint.
+      const exit = (at: number, low: number, size: number, d: number) =>
+        d > 1e-12
+          ? (at - low) / d
+          : d < -1e-12
+            ? (at - low - size) / d
+            : Infinity;
+      const clear = anchor
+        ? Math.max(
+            0,
+            Math.min(
+              exit(centre[0], box.x, box.width, sight[0]),
+              exit(centre[1], box.y, box.height, sight[1])
+            )
+          )
+        : Math.abs(sight[0]) * (box.width / 2) +
+          Math.abs(sight[1]) * (box.height / 2);
+      const reach = clear + AUXILIARY_ARROW_GAP_MM + SECTION_ARROW_MM;
       const tail: [number, number] = [
         centre[0] - sight[0] * reach,
         centre[1] - sight[1] * reach
