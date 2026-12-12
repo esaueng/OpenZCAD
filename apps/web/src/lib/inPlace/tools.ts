@@ -5249,10 +5249,22 @@ const thicken: InPlaceToolSpec = {
   faceMode: 'one',
   wantsAxis: false,
   wantsPath: false,
-  values: [{ id: 'thickness', label: 'Thickness', unit: 'length', initial: 2 }],
+  // Typed in Options whether or not a handle stands for it (#2199): a
+  // curved face (a cone) publishes no normal to drag along.
+  values: [
+    {
+      id: 'thickness',
+      label: 'Thickness',
+      unit: 'length',
+      initial: 2,
+      inOptions: true
+    }
+  ],
   hint(slots) {
     if (slots.faces.length === 0) return 'Click the face to thicken';
-    return 'Drag the thickness, either side';
+    return slots.faces[0]?.normal
+      ? 'Drag the thickness, either side'
+      : 'Set the thickness in Options, either side';
   },
   ready: (slots) => slots.faces.length > 0,
   request(slots, values) {
