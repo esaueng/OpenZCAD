@@ -3983,7 +3983,9 @@ describe('fillet and chamfer run in place', () => {
       );
       // Straight edges, and edges the body does not name, keep every mode.
       const { reference: _named, ...unnamed } = A;
-      expect(filletVariableSpineProblem([A, B, unnamed])).toBeNull();
+      expect(
+        filletVariableSpineProblem([A, B, unnamed as EdgePick])
+      ).toBeNull();
       const along = { law: 'scurve', radiusAt: 'along' };
       expect(spec.ready({ ...EMPTY, edges: [A] }, along)).toBe(true);
       expect(
