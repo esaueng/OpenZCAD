@@ -1168,6 +1168,17 @@ export interface InPlaceToolSpec {
     ctx: InPlaceContext,
     slots?: InPlaceSlots
   ): Record<string, { value: number; from: string }> | null;
+  /**
+   * Options an edit leaves unset for the model to decide, not the stored
+   * data alone (a path pattern's Start, from the end its saved start stands
+   * at); null until the picks read. Read again each render, they stand for
+   * each such option until the user chooses it.
+   */
+  editOptions?(
+    slots: InPlaceSlots,
+    options: Readonly<Record<string, string>>,
+    ctx: InPlaceContext
+  ): Record<string, string> | null;
   wantsAxis: boolean;
   wantsPath: boolean;
   /**
@@ -7640,12 +7651,16 @@ function pathPatternPlan(
   const middle = centre(seed);
   const reach = (point: Vector3) =>
     Math.hypot(point.x - middle.x, point.y - middle.y, point.z - middle.z);
-  // The nearer end, or the start an edit stored; Other end flips it.
-  const near = saved
-    ? saved.reversed === true
-    : reach(world(pathStationAt(forward, forward.length)!.point)) <
-      reach(world(pathStationAt(forward, 0)!.point));
-  const reversed = options.start === 'far' ? !near : near;
+  // Start names an end as it stands: the one nearer the original, or the
+  // other. An edit keeps its stored start until its Start is read from it
+  // (#2127), so the choice shown is the end in use.
+  const near =
+    reach(world(pathStationAt(forward, forward.length)!.point)) <
+    reach(world(pathStationAt(forward, 0)!.point));
+  const reversed =
+    saved && options.start === undefined
+      ? saved.reversed === true
+      : (options.start === 'far') !== near;
   const chain = reversed ? chainPathCurves(read.curves, true) : forward;
   if (typeof chain === 'string') return chain;
   const turning = options.orient === 'tangent';
@@ -7722,6 +7737,17 @@ const pathPattern: InPlaceToolSpec = {
     }
   ],
   options: [REPEAT_OPTION, PATH_ORIENT_OPTION, PATH_START_OPTION],
+  editOptions(slots, options, ctx) {
+    // The end the stored start stands at, as Start names it.
+    const stored = ctx.saved?.featureKind === 'pattern' && ctx.saved.path;
+    const plan =
+      stored && pathPatternPlan(slots, {}, { ...options, start: 'near' }, ctx);
+    return plan &&
+      typeof plan !== 'string' &&
+      samePathCurves(stored.entityIds, plan.path.entityIds)
+      ? { start: !plan.path.reversed === !stored.reversed ? 'near' : 'far' }
+      : null;
+  },
   hint(slots, options, ctx, request) {
     const pick = patternHint(slots, options ?? {});
     if (pick) return pick;

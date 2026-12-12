@@ -6,7 +6,7 @@ import {
   screen,
   waitFor
 } from '@testing-library/react';
-import { useEffect, useRef } from 'react';
+import { StrictMode, useEffect, useLayoutEffect, useRef } from 'react';
 import { flushSync } from 'react-dom';
 import { InPlaceCommandBar } from '../components/InPlaceCommandBar';
 import { cancelCommandChipEntry } from '../lib/inPlace/chipCancel';
@@ -2042,6 +2042,303 @@ describe('review: option and plane resets', () => {
       axis: 'y',
       axis2: 'x'
     });
+  });
+});
+
+describe('a Path Pattern edit (#2127)', () => {
+  // Saved with Other end: the stored order runs from the original at
+  // (0, 0), reversed to start at (100, 50).
+  const PATH = 'sketch_path' as SketchId;
+  const data = {
+    featureKind: 'pattern' as const,
+    targetBodyId: BODY,
+    patternKind: 'path' as const,
+    count: 3,
+    axis: 'x' as const,
+    spacing: 20,
+    angleDeg: 360,
+    path: { sketchId: PATH, entityIds: ['l_a', 'l_b'], reversed: true }
+  };
+  const seed: InPlaceEditSeed = {
+    featureId: 'feature_path' as FeatureId,
+    nodeId: 'node_path',
+    name: 'Path pattern 1',
+    data,
+    resultBodyId: BODY,
+    ownBodyIds: [],
+    slots: {
+      profiles: [],
+      axisId: null,
+      path: [
+        { sketchId: PATH, entityId: 'l_a' },
+        { sketchId: PATH, entityId: 'l_b' }
+      ],
+      guide: [],
+      faces: [],
+      bodies: [
+        {
+          bodyId: BODY,
+          min: { x: -2, y: -2, z: 0 },
+          max: { x: 2, y: 2, z: 4 }
+        }
+      ],
+      plane: null,
+      edges: []
+    },
+    values: { spacing: 20, count: 3 },
+    raws: {},
+    touched: ['spacing', 'count'],
+    options: { repeat: 'body', orient: 'moved' },
+    axes: [],
+    choices: {},
+    lockedOptions: [],
+    notice: null
+  };
+  const sketchPath: UseInPlaceCommandOptions['sketchPath'] = (
+    _sketchId,
+    entityIds
+  ) => ({
+    basis: TOP,
+    curves: entityIds.map((id) =>
+      id === 'l_a'
+        ? {
+            kind: 'line' as const,
+            id,
+            start: { x: 0, y: 0 },
+            end: { x: 100, y: 0 }
+          }
+        : {
+            kind: 'line' as const,
+            id,
+            start: { x: 100, y: 0 },
+            end: { x: 100, y: 50 }
+          }
+    )
+  });
+
+  it('reopens Start on the end in use, and keeps a choice made over it', () => {
+    const { hook } = setup({ sketchPath });
+    act(() => hook.result.current.edit('path-pattern', seed));
+    expect(hook.result.current.options.start).toBe('far');
+    act(() => hook.result.current.setOption('start', 'near'));
+    expect(hook.result.current.options.start).toBe('near');
+  });
+
+  it('leaves Start to the path while it does not read, even when Near end is clicked', () => {
+    let readable = false;
+    const { hook } = setup({
+      sketchPath: (sketchId, entityIds) =>
+        readable ? sketchPath(sketchId, entityIds) : null
+    });
+    act(() => hook.result.current.edit('path-pattern', seed));
+    expect(hook.result.current.options.start).toBeUndefined();
+    // Near end is what the row shows: clicking it changes nothing.
+    act(() => hook.result.current.setOption('start', 'near'));
+    expect(hook.result.current.options.start).toBeUndefined();
+    readable = true;
+    hook.rerender();
+    expect(hook.result.current.options.start).toBe('far');
+  });
+
+  it('keeps a Start chosen before the end in use is applied', () => {
+    const nearSeed: InPlaceEditSeed = {
+      ...seed,
+      data: { ...data, path: { ...data.path, reversed: false } }
+    };
+    const options = { ...setupOptions([], vi.fn()), sketchPath };
+    let shown: string | undefined;
+    // Chooses Other end in the commit that first reads the path, before
+    // that commit's effects apply the end in use (Near end here).
+    function Editing() {
+      const command = useInPlaceCommand(options);
+      const chose = useRef(false);
+      useEffect(() => {
+        command.edit('path-pattern', nearSeed);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+      }, []);
+      useLayoutEffect(() => {
+        if (command.editing && !chose.current) {
+          chose.current = true;
+          command.setOption('start', 'far');
+        }
+      });
+      shown = command.options.start;
+      return null;
+    }
+    render(
+      <StrictMode>
+        <Editing />
+      </StrictMode>
+    );
+    expect(shown).toBe('far');
+  });
+
+  it('keeps a Start chosen as the end in use was read, when the path later moves', () => {
+    let moved = false;
+    const options = {
+      ...setupOptions([], vi.fn()),
+      // Moved, the stored order starts at (200, 0), away from the original:
+      // the saved reversal is then the end nearer it.
+      sketchPath: ((sketchId, entityIds) => {
+        const read = sketchPath(sketchId, entityIds);
+        return moved && read && typeof read !== 'string'
+          ? {
+              ...read,
+              curves: read.curves.map((curve) =>
+                curve.id === 'l_a' && curve.kind === 'line'
+                  ? { ...curve, start: { x: 200, y: 0 } }
+                  : curve
+              )
+            }
+          : read;
+      }) as UseInPlaceCommandOptions['sketchPath']
+    };
+    let shown: string | undefined;
+    // Chooses Other end, the end in use, in the commit that first reads the
+    // path, before that commit's effects apply the same end.
+    function Editing() {
+      const command = useInPlaceCommand(options);
+      const chose = useRef(false);
+      useEffect(() => {
+        command.edit('path-pattern', seed);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+      }, []);
+      useLayoutEffect(() => {
+        if (command.editing && !chose.current) {
+          chose.current = true;
+          command.setOption('start', 'far');
+        }
+      });
+      shown = command.options.start;
+      return null;
+    }
+    const view = render(
+      <StrictMode>
+        <Editing />
+      </StrictMode>
+    );
+    expect(shown).toBe('far');
+    moved = true;
+    view.rerender(
+      <StrictMode>
+        <Editing />
+      </StrictMode>
+    );
+    // The choice was the user's: it stays, wherever the path now starts.
+    expect(shown).toBe('far');
+  });
+
+  it('takes a live change to an untouched value as the path first reads', () => {
+    let spacing = 20;
+    let readable = false;
+    const options: UseInPlaceCommandOptions = {
+      ...setupOptions([], vi.fn()),
+      sketchPath: (sketchId, entityIds) =>
+        readable ? sketchPath(sketchId, entityIds) : null,
+      baseVersion: 1,
+      reseed: (edit) => ({
+        tool: 'path-pattern',
+        seed: { ...edit, values: { ...edit.values, spacing } }
+      })
+    };
+    const hook = renderHook(
+      (props: UseInPlaceCommandOptions) => useInPlaceCommand(props),
+      { initialProps: options, wrapper: StrictMode }
+    );
+    act(() => hook.result.current.edit('path-pattern', seed));
+    expect(hook.result.current.options.start).toBeUndefined();
+    // The model changes the spacing in the commit that first reads the path.
+    spacing = 30;
+    readable = true;
+    hook.rerender({ ...options, baseVersion: 2 });
+    expect(hook.result.current.values.spacing).toBe(30);
+    expect(hook.result.current.options.start).toBe('far');
+  });
+
+  it('keeps a Near end clicked on the panel shown, whatever renders after it', () => {
+    let state: 'read' | 'unread' | 'moved' = 'read';
+    const options: UseInPlaceCommandOptions = {
+      ...setupOptions([], vi.fn()),
+      sketchPath: (sketchId, entityIds) => {
+        if (state === 'unread') return null;
+        const read = sketchPath(sketchId, entityIds);
+        // Moved, the stored order starts at (200, 0), away from the
+        // original: the saved reversal is then the end nearer it.
+        return state === 'moved' && read && typeof read !== 'string'
+          ? {
+              ...read,
+              curves: read.curves.map((curve) =>
+                curve.id === 'l_a' && curve.kind === 'line'
+                  ? { ...curve, start: { x: 200, y: 0 } }
+                  : curve
+              )
+            }
+          : read;
+      }
+    };
+    const nearSeed: InPlaceEditSeed = {
+      ...seed,
+      data: { ...data, path: { ...data.path, reversed: false } }
+    };
+    const hook = renderHook(
+      (props: UseInPlaceCommandOptions) => useInPlaceCommand(props),
+      { initialProps: options, wrapper: StrictMode }
+    );
+    act(() => hook.result.current.edit('path-pattern', nearSeed));
+    expect(hook.result.current.options.start).toBe('near');
+    // The panel drawn while the path read Near end; a render after it does
+    // not read the path at all.
+    const click = hook.result.current.setOption;
+    state = 'unread';
+    hook.rerender({ ...options });
+    act(() => click('start', 'near'));
+    // Near end was chosen on the panel that showed it: the path moving
+    // later does not take it.
+    state = 'moved';
+    hook.rerender({ ...options });
+    expect(hook.result.current.options.start).toBe('near');
+  });
+
+  it("opens the next edit's Start on its own end when one arms over a pending Start", () => {
+    // Saved from the nearer end, unlike the first: it opens on Near end.
+    const next: InPlaceEditSeed = {
+      ...seed,
+      featureId: 'feature_next' as FeatureId,
+      nodeId: 'node_next',
+      data: { ...data, path: { ...data.path, reversed: false } }
+    };
+    const options = { ...setupOptions([], vi.fn()), sketchPath };
+    let shown: { edit: string | undefined; start: string | undefined } = {
+      edit: undefined,
+      start: undefined
+    };
+    // Arms the next edit in the effects of the commit that first reads the
+    // first one's path, after its Start was scheduled and before it lands.
+    function Editing() {
+      const command = useInPlaceCommand(options);
+      const armed = useRef(false);
+      useEffect(() => {
+        command.edit('path-pattern', seed);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+      }, []);
+      useEffect(() => {
+        if (command.editing === seed && !armed.current) {
+          armed.current = true;
+          command.edit('path-pattern', next);
+        }
+      });
+      shown = {
+        edit: command.editing?.featureId,
+        start: command.options.start
+      };
+      return null;
+    }
+    render(
+      <StrictMode>
+        <Editing />
+      </StrictMode>
+    );
+    expect(shown).toEqual({ edit: 'feature_next', start: 'near' });
   });
 });
 

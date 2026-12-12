@@ -1569,6 +1569,9 @@ describe('an untouched edit writes the feature back as stored', () => {
       { sketchId: SKETCH_P, entityId: 'l_a' }
     ]);
     expect(armed.seed.options).toMatchObject({ skip: '2', orient: 'tangent' });
+    // Start is read from the path once it reads, not opened on Near end
+    // over a saved reversal (#2127).
+    expect(armed.seed.options).not.toHaveProperty('start');
     expect(armed.seed.values).toMatchObject({ count: 3, spacing: 25 });
     const spec = IN_PLACE_TOOL_SPECS[armed.tool];
     const basis = {
