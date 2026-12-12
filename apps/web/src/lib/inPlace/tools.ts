@@ -7681,8 +7681,13 @@ const pathPattern: InPlaceToolSpec = {
   },
   // The fit, said in the tool's words over the exact preview's plain
   // refusal of the same values (#2140), and Done held while it stands.
+  // Only for a count the plan reads as it is: one out of range or not
+  // whole (an expression's) is the preview's to refuse as such.
   standingRefusal(numbers, options, slots, ctx) {
-    const plan = slots && pathPatternPlan(slots, numbers, options, ctx);
+    const plan =
+      slots &&
+      wholeCount(numbers.count, 0) === numbers.count &&
+      pathPatternPlan(slots, numbers, options, ctx);
     return plan && typeof plan !== 'string' && plan.problem
       ? { valueIds: ['count', 'spacing'], message: plan.problem }
       : null;

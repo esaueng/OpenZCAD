@@ -245,7 +245,8 @@ export function pathPatternFitProblem(
  * `pathPatternFitProblem` as the Path pattern tool words it (#2140). On a
  * closed path, a last copy that comes back round within the fit's own slack
  * (1e-9 of the path's length, at least 1e-9) lands on the original at the
- * seam, so the warning says so and offers counts that give unique stations.
+ * seam, so the warning says so and offers the count, or the share of the
+ * path as spacing, that gives unique stations.
  * When the path is too short by less than the third decimal, the reach and
  * the length are shown to as many places as tell them apart. Only the tool
  * calls this, so the exact build's chunk keeps the plain problem.
@@ -261,19 +262,17 @@ export function pathPatternFitWarning(
   const reach = spacing * (count - 1);
   const slack = 1e-9 * Math.max(1, length);
   if (closed && reach <= length + slack) {
-    // The spacing for `count` unique stations, to as many places as keep
-    // it fitting once typed back in: three, unless rounding there would
-    // bring the last copy round to the seam or the spacing down to nothing
-    // (a tiny loop, a large count).
-    let fitting = 3;
-    const even = () => Number((length / count).toFixed(fitting));
-    while (
-      fitting < 12 &&
-      !(even() > 0 && even() * (count - 1) < length - slack)
-    ) {
-      fitting += 1;
-    }
-    return `Copy ${count} would land on the original where the path starts: ${count} copies ${formatLength(spacing)} apart go exactly once round the ${formatLength(length)} path, and Count includes the original. ${count > 2 ? `Use ${count - 1} copies, or a` : 'Use a'} spacing of ${even()} for ${count}.`;
+    // Each way out is offered only if the fit takes it: one copy fewer
+    // at this spacing, or `count` copies evenly round the loop, said as a
+    // share of the path so it needs no unit and no rounding.
+    const fewer =
+      count > 2 && !pathPatternFitProblem(chain, count - 1, spacing)
+        ? `${count - 1} copies`
+        : '';
+    const even = !pathPatternFitProblem(chain, count, length / count)
+      ? `a spacing of 1/${count} of the path for ${count}`
+      : '';
+    return `Copy ${count} would land on the original where the path starts: ${count} copies ${formatLength(spacing)} apart go exactly once round the ${formatLength(length)} path, and Count includes the original. ${fewer || even ? `Use ${[fewer, even].filter(Boolean).join(', or ')}.` : 'Lower the count or the spacing.'}`;
   }
   let places = 3;
   while (places < 12 && reach.toFixed(places) === length.toFixed(places)) {

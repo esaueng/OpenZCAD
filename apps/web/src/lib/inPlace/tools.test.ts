@@ -2720,8 +2720,23 @@ describe('M02 feature patterns and skipped copies', () => {
     };
     const spacing = 25.707963267948966; // (80 + 40π) / 8
     expect(hint(9, spacing)).toBe(
-      'Copy 9 would land on the original where the path starts: 9 copies 25.708 apart go exactly once round the 205.664 path, and Count includes the original. Use 8 copies, or a spacing of 22.852 for 9.'
+      'Copy 9 would land on the original where the path starts: 9 copies 25.708 apart go exactly once round the 205.664 path, and Count includes the original. Use 8 copies, or a spacing of 1/9 of the path for 9.'
     );
+    // Said over the exact preview's refusal, for the fields to blame.
+    expect(
+      spec.standingRefusal?.({ count: 9, spacing }, {}, slots, ctx)
+    ).toEqual({ valueIds: ['count', 'spacing'], message: hint(9, spacing) });
+    // A count the plan would clamp or round (an expression's 101 or 9.5) is
+    // the preview's to refuse as it is, not as the count the plan reads.
+    const loop = 80 + 40 * Math.PI;
+    for (const count of [101, 9.5]) {
+      expect(
+        spec.standingRefusal?.({ count, spacing: loop / 99 }, {}, slots, ctx)
+      ).toBeNull();
+    }
+    expect(
+      spec.standingRefusal?.({ count: 8, spacing }, {}, slots, ctx)
+    ).toBeNull();
     const eight = { count: 8, spacing };
     expect(spec.request(slots, eight, {}, ctx, eight)).toMatchObject({
       patternKind: 'path',

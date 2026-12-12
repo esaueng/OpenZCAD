@@ -5640,7 +5640,7 @@ describe('useInPlaceCommand: Path pattern fit (#2140)', () => {
       expect(hook.result.current.setValue('count', 9)).toBe(true);
     });
     const why =
-      'Copy 9 would land on the original where the path starts: 9 copies 25.708 apart go exactly once round the 205.664 path, and Count includes the original. Use 8 copies, or a spacing of 22.852 for 9.';
+      'Copy 9 would land on the original where the path starts: 9 copies 25.708 apart go exactly once round the 205.664 path, and Count includes the original. Use 8 copies, or a spacing of 1/9 of the path for 9.';
     expect(hook.result.current.standingRefusal).toEqual({
       valueIds: ['count', 'spacing'],
       message: why

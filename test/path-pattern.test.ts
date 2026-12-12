@@ -342,7 +342,7 @@ describe('M02 patterns along a path: stations', () => {
       // Still refused, by the same fit the exact build applies.
       expect(pathPatternFitProblem(stadium, 9, spacing)).not.toBeNull();
       expect(pathPatternFitWarning(stadium, 9, spacing)).toBe(
-        'Copy 9 would land on the original where the path starts: 9 copies 25.708 apart go exactly once round the 205.664 path, and Count includes the original. Use 8 copies, or a spacing of 22.852 for 9.'
+        'Copy 9 would land on the original where the path starts: 9 copies 25.708 apart go exactly once round the 205.664 path, and Count includes the original. Use 8 copies, or a spacing of 1/9 of the path for 9.'
       );
       expect(pathPatternFitWarning(stadium, 8, spacing)).toBeNull();
     });
@@ -362,41 +362,47 @@ describe('M02 patterns along a path: stations', () => {
       }
     );
 
-    it('suggests a spacing that fits once typed back in, on a tiny loop', () => {
-      // 0.0024 round, 4 copies at a third of it: 0.0006 for 4 rounds to
-      // 0.001 at three places, which would bring copy 4 past the seam.
-      const tiny = chain([
+    it('offers only the ways out the fit takes, in no unit', () => {
+      // Each suggestion, read back, fits: n copies at the spacing typed,
+      // or n + 1 at the share of the loop it names.
+      for (const path of [stadium, ring]) {
+        for (const count of [3, 5, 9, 40, 100]) {
+          const spacing = path.length / (count - 1);
+          const warning = pathPatternFitWarning(path, count, spacing)!;
+          expect(warning).toContain(
+            `Use ${count - 1} copies, or a spacing of 1/${count} of the path for ${count}.`
+          );
+          expect(pathPatternFitProblem(path, count - 1, spacing)).toBeNull();
+          expect(
+            pathPatternFitProblem(path, count, path.length / count)
+          ).toBeNull();
+        }
+      }
+      // A loop so small that the fit's 1e-9 slack swallows a hundredth of
+      // it: neither way out fits, so neither is offered.
+      const speck = chain([
         {
           kind: 'arc',
           id: 'c',
           center: { x: 0, y: 0 },
-          radius: 0.0024 / (2 * Math.PI),
+          radius: 8e-8 / (2 * Math.PI),
           startAngle: 0,
           sweep: 2 * Math.PI
         }
       ]);
-      const warning = pathPatternFitWarning(tiny, 4, tiny.length / 3);
-      expect(warning).toMatch(/Use 3 copies, or a spacing of 0\.0006 for 4\.$/);
-      expect(pathPatternFitProblem(tiny, 4, 0.0006)).toBeNull();
-      // Wherever three places would round up past the fit, the suggestion
-      // is printed finer, and it fits as printed.
-      for (const path of [tiny, stadium, ring]) {
-        for (const count of [3, 5, 9, 40, 100]) {
-          const typed = Number(
-            pathPatternFitWarning(
-              path,
-              count,
-              path.length / (count - 1)
-            )!.match(/spacing of ([\d.]+) for/)![1]
-          );
-          expect(pathPatternFitProblem(path, count, typed)).toBeNull();
-        }
-      }
+      const spacing = speck.length / 99;
+      expect(pathPatternFitProblem(speck, 99, spacing)).not.toBeNull();
+      expect(
+        pathPatternFitProblem(speck, 100, speck.length / 100)
+      ).not.toBeNull();
+      expect(pathPatternFitWarning(speck, 100, spacing)).toMatch(
+        /^Copy 100 would land on the original .* Count includes the original\. Lower the count or the spacing\.$/
+      );
     });
 
     it('suggests only a spacing when two copies would meet', () => {
       expect(pathPatternFitWarning(ring, 2, ring.length)).toMatch(
-        /Count includes the original\. Use a spacing of 31\.416 for 2\.$/
+        /Count includes the original\. Use a spacing of 1\/2 of the path for 2\.$/
       );
     });
 
