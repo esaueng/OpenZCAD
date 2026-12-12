@@ -4,6 +4,7 @@ import type {
   Vector3
 } from '@openzcad/shared';
 import { edgeFacesInKernelOrder } from '../topologyLabels';
+import { resolveEdge } from '../topologyResolution';
 import type { EdgePick } from './tools';
 
 /**
@@ -77,4 +78,69 @@ export function edgePickOf(
         }
       : {})
   };
+}
+
+/**
+ * A blend command's edges read again from the model as it is now: by
+ * lineage first, and afresh where they stand (the handle's middle and way
+ * out, a variable fillet's far end), so the chips and the highlight follow
+ * an edge an update moved or renamed. An edge the model no longer has is
+ * dropped. The faces it borders count as a move too (#2273): an upstream
+ * change can reorder them without moving the edge, and a two-distance
+ * chamfer's values are named by them.
+ */
+export function refreshedEdgePicks(
+  picks: readonly EdgePick[],
+  representations: Readonly<
+    Record<string, GeometryBodyRepresentation | undefined>
+  >,
+  edgePick: (
+    bodyId: string,
+    topologyId: string | undefined,
+    hash: number | undefined
+  ) => EdgePick | null
+): { edges: EdgePick[]; moved: boolean } {
+  let moved = false;
+  const placed = (pick: EdgePick) =>
+    JSON.stringify([
+      pick.hash,
+      pick.topologyId,
+      pick.middle,
+      pick.outward,
+      pick.end,
+      pick.faces
+    ]);
+  const edges = picks.flatMap((pick) => {
+    const body = representations[pick.bodyId];
+    if (!body?.topology) return [pick];
+    const found = resolveEdge(body, {
+      hash: pick.hash,
+      ...(pick.reference ? { reference: pick.reference } : {})
+    });
+    if (!found.ok) return [];
+    const fresh = edgePick(
+      pick.bodyId,
+      found.entry.topologyId,
+      found.entry.hash
+    );
+    // An input that publishes no drawn edge keeps the blend face anchor
+    // its seed placed the handle on.
+    const next: EdgePick = fresh
+      ? {
+          ...pick,
+          ...(Object.fromEntries(
+            Object.entries(fresh).filter(([, part]) => part !== undefined)
+          ) as EdgePick),
+          ...(pick.reference ? { reference: pick.reference } : {})
+        }
+      : {
+          ...pick,
+          hash: found.entry.hash,
+          topologyId: found.entry.topologyId
+        };
+    if (placed(next) === placed(pick)) return [pick];
+    moved = true;
+    return [next];
+  });
+  return { edges, moved };
 }

@@ -270,6 +270,31 @@ describe('edgeFacesInKernelOrder (#2273)', () => {
     expect(named(body, 11)).toBeNull();
     expect(named(body, 14)).toBeNull();
   });
+
+  it('says nothing when the two faces read the same name (review of #3145)', () => {
+    // A box turned 45° about Y: neither face is axis-aligned, so both read
+    // "Planar face" and two fields of that name would tell nobody which.
+    const body = joined([1, 2]);
+    const [top, bottom] = body.topology!.faces;
+    top!.geometry = { ...top!.geometry!, normal: { x: 0.6, y: 0, z: 0.8 } };
+    bottom!.geometry = {
+      ...bottom!.geometry!,
+      normal: { x: 0.8, y: 0, z: -0.6 }
+    };
+    expect(faceLabel(body, 1)).toBe('Planar face');
+    expect(faceLabel(body, 2)).toBe('Planar face');
+    expect(named(body, 11)).toBeNull();
+  });
+
+  it('says nothing of a face whose hash another face shares', () => {
+    const body = joined([1, 2]);
+    // Faces 3 and 4 share a hash: an edge naming it names neither.
+    body.topology!.faces[3]!.hash = 3;
+    body.topology!.edges[2]!.adjacentFaceHashes = [3, 1];
+    expect(named(body, 14)).toBeNull();
+    expect(named(body, 13)).toBeNull();
+    expect(named(body, 11)).toEqual(['Top face', 'Bottom face']);
+  });
 });
 
 describe('topologySelectionLabel', () => {

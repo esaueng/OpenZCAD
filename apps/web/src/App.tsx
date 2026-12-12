@@ -618,7 +618,7 @@ import {
   blendInputPredecessor,
   remappedBlendEdge
 } from './lib/inPlace/blendEdgeRemap';
-import { edgePickOf } from './lib/inPlace/edgePick';
+import { edgePickOf, refreshedEdgePicks } from './lib/inPlace/edgePick';
 import { cancelCommandChipEntry } from './lib/inPlace/chipCancel';
 import {
   chipEntryLostItsPicks,
@@ -3566,66 +3566,6 @@ class ParameterCheckStale extends Error {
     super('The project or parameter changed during validation.');
     this.name = 'ParameterCheckStale';
   }
-}
-
-/**
- * A blend command's edges read again from the model as it is now: by
- * lineage first, and afresh where they stand (the handle's middle and way
- * out, a variable fillet's far end), so the chips and the highlight follow
- * an edge an update moved or renamed. An edge the model no longer has is
- * dropped.
- */
-function refreshedEdgePicks(
-  picks: readonly EdgePick[],
-  representations: Readonly<Record<string, DerivedBodyRepresentation>>,
-  edgePick: (
-    bodyId: string,
-    topologyId: string | undefined,
-    hash: number | undefined
-  ) => EdgePick | null
-): { edges: EdgePick[]; moved: boolean } {
-  let moved = false;
-  const placed = (pick: EdgePick) =>
-    JSON.stringify([
-      pick.hash,
-      pick.topologyId,
-      pick.middle,
-      pick.outward,
-      pick.end
-    ]);
-  const edges = picks.flatMap((pick) => {
-    const body = representations[pick.bodyId];
-    if (!body?.topology) return [pick];
-    const found = resolveEdge(body, {
-      hash: pick.hash,
-      ...(pick.reference ? { reference: pick.reference } : {})
-    });
-    if (!found.ok) return [];
-    const fresh = edgePick(
-      pick.bodyId,
-      found.entry.topologyId,
-      found.entry.hash
-    );
-    // An input that publishes no drawn edge keeps the blend face anchor
-    // its seed placed the handle on.
-    const next: EdgePick = fresh
-      ? {
-          ...pick,
-          ...(Object.fromEntries(
-            Object.entries(fresh).filter(([, part]) => part !== undefined)
-          ) as EdgePick),
-          ...(pick.reference ? { reference: pick.reference } : {})
-        }
-      : {
-          ...pick,
-          hash: found.entry.hash,
-          topologyId: found.entry.topologyId
-        };
-    if (placed(next) === placed(pick)) return [pick];
-    moved = true;
-    return [next];
-  });
-  return { edges, moved };
 }
 
 /** M13: the stable empty list while no measurement row is hovered. */
