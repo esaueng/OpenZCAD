@@ -426,6 +426,11 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* A limit holds the joint short of its keys (#2155). */
+.motion-track-limit {
+  color: var(--color-warning);
+}
+
 .motion-track-remove {
   display: inline-flex;
   flex: none;

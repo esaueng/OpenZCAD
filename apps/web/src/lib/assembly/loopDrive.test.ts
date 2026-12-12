@@ -89,6 +89,7 @@ import { assemblyComponentRows } from './componentRowDraw';
 import { withLiveBodies } from '../../test/assemblyFixture';
 import {
   createDefaultStudy,
+  formatDofValue,
   keyPoseAt,
   loopKeyPose,
   setKeyAt,
@@ -925,6 +926,51 @@ describe('motion studies of loops in Assemble (AS09 slice 4)', () => {
     act(() => timeline.rerender(element()));
     expect(getAssemblyRuntime().loopNotice?.message).toMatch(/stops at/);
     expectClosedView(view(document()));
+    timeline.unmount();
+  });
+
+  it('reads the crank where its loop holds it, not at a limit it never reaches (#2155)', () => {
+    const { manager, live } = fourBarDocument(triple, 0, 1);
+    manager.execute(
+      commandFactories.setAssemblyStudy({
+        study: crankStudy([
+          [0, 0],
+          [1, 120]
+        ])
+      })
+    );
+    // Keyed to 120°, then the crank's maximum set to 110°: past the reach.
+    manager.execute(
+      commandFactories.updateAssemblyJoint({
+        jointId: 'crank',
+        limits: [{ min: -180, max: 110 }]
+      })
+    );
+    const document = () => live();
+    attach(document);
+    assemblyRuntime.setActive(true);
+    assemblyRuntime.selectStudy('study');
+    assemblyRuntime.setStudyTime(1);
+    const timeline = render(
+      createElement(MotionStudyTimeline, {
+        assembly: document().assembly,
+        execute: () => true
+      })
+    );
+    const set = document().assembly;
+    const study = set?.studies[0];
+    if (!set || !study) throw new Error('no study');
+    // The parts stop where the loop does, well short of the maximum.
+    const held = loopStudyPose(set, study, 1).overrides.get('crank')?.[0];
+    if (held === undefined) throw new Error('no crank');
+    expect(held).toBeLessThan(109);
+    expect(getAssemblyRuntime().overrides.get('crank')?.[0]).toBe(held);
+    const readout = screen
+      .getByRole('group', { name: 'Track crank' })
+      .querySelector('.motion-track-value');
+    expect(readout?.textContent).toBe(
+      `${formatDofValue(held, 'deg')} held, requested 120°`
+    );
     timeline.unmount();
   });
 
