@@ -417,6 +417,42 @@ describe('capture', () => {
     expect(deps.save).toHaveBeenCalledTimes(2);
   });
 
+  it('flushes only the final eligible edit on close, even inside the idle write throttle', async () => {
+    const { persistence, adapter, deps } = harness();
+    persistence.schedule(adapter, document, 'previous');
+    await vi.advanceTimersByTimeAsync(KERNEL_SESSION_IDLE_MS);
+    persistence.schedule(adapter, document, 'edited');
+    persistence.close(document.projectId, 'edited');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(deps.save).toHaveBeenCalledTimes(2);
+    expect(deps.save).toHaveBeenLastCalledWith(
+      expect.objectContaining({ contentKey: 'edited' })
+    );
+    persistence.schedule(adapter, document, 'stale');
+    persistence.close(document.projectId, 'other');
+    await vi.advanceTimersByTimeAsync(KERNEL_SESSION_MIN_INTERVAL_MS * 2);
+    expect(adapter.captureHistorySession).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([true, false])(
+    'finishes a matching in-flight snapshot once unless policy is revoked (revoked=%s)',
+    async (revoked) => {
+      const { persistence, adapter, deps } = harness();
+      let finish!: (session: PersistedHistorySession) => void;
+      adapter.captureHistorySession.mockImplementationOnce(
+        () => new Promise((resolve) => (finish = resolve))
+      );
+      persistence.schedule(adapter, document, 'edit');
+      await vi.advanceTimersByTimeAsync(KERNEL_SESSION_IDLE_MS);
+      persistence.close(document.projectId, 'edit');
+      if (revoked) persistence.forget();
+      finish(SESSION);
+      await vi.advanceTimersByTimeAsync(KERNEL_SESSION_MIN_INTERVAL_MS * 2);
+      expect(adapter.captureHistorySession).toHaveBeenCalledOnce();
+      expect(deps.save).toHaveBeenCalledTimes(revoked ? 0 : 1);
+    }
+  );
+
   it('drops a scheduled capture when forgotten (closed, not persistable)', async () => {
     const { persistence, adapter, deps } = harness();
     persistence.schedule(adapter, document, 'key');

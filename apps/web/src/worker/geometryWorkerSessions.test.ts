@@ -990,6 +990,24 @@ describe('geometry worker persisted sessions', { timeout: 15_000 }, () => {
     expect(store.save).not.toHaveBeenCalled();
   });
 
+  it.each([true, false])(
+    'rechecks live ownership before flushing a library close (persist=%s)',
+    async (persistSession) => {
+      const { scope, adapter } = await installWorker();
+      post(scope, { type: 'sync', document, lineageDemand: [], persistSession });
+      await vi.waitFor(() =>
+        expect(published(scope, document.version)).toBe(true)
+      );
+      post(scope, { type: 'cancel', saveSessionFor: document.projectId });
+      expect(adapter.captureHistorySession).toHaveBeenCalledTimes(
+        persistSession ? 1 : 0
+      );
+      await settle();
+      expect(store.save).toHaveBeenCalledTimes(persistSession ? 1 : 0);
+      expect(adapter.warmHistory).not.toHaveBeenCalled();
+    }
+  );
+
   it('drops the pending capture and warm-up when the project closes', async () => {
     const { scope, adapter } = await installWorker();
     post(scope, {

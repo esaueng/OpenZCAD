@@ -9,7 +9,8 @@
  *   someone else's project and one-off rebuilds never offer or capture, and
  *   such a sync (or a `session-policy` turning it off for the live
  *   project) {@link KernelSessionPersistence.forget}s whatever was
- *   scheduled, as closing the project does.
+ *   scheduled. Returning to the library after a save can instead finish
+ *   the last eligible capture (see {@link KernelSessionPersistence.close}).
  * - **Offer**: the first sync of a project this worker's history kernel does
  *   not hold reads the stored session for that exact content and build, and
  *   hands it to the adapter, which restores it only if it matches and
@@ -28,7 +29,7 @@
  *   write stands, as for any capture.
  * - **Capture**: off the critical path. After a live, complete result
  *   (never a draft display or a transient one) the worker waits until it
- *   has been idle for {@link KERNEL_SESSION_IDLE_MS}, at most once per
+ *   has been idle for {@link KERNEL_SESSION_IDLE_MS}, normally at most once per
  *   {@link KERNEL_SESSION_MIN_INTERVAL_MS} per project, then asks the
  *   adapter for its state. The adapter answers null unless the history
  *   kernel is still exactly that result. Content already stored is not
@@ -142,7 +143,7 @@ export class KernelSessionPersistence {
    */
   private lastRequested: PendingCapture | null = null;
   private timer: unknown;
-  private capturing = false;
+  private capturing: PendingCapture | null = null;
   private warmup: {
     adapter: SessionAdapter;
     document: ProjectDocument;
@@ -247,6 +248,26 @@ export class KernelSessionPersistence {
     this.lastRequested = null;
     this.cancel();
     this.dropWarmup();
+  }
+
+  /**
+   * Returning to the library after saving: take the last complete result
+   * now, outside the idle throttle. No new work is queued behind a running
+   * capture. A later policy change still fences a snapshot in progress.
+   */
+  close(projectId: string, contentKey: string): void {
+    const target = this.capturing ?? this.pending;
+    if (
+      target?.document.projectId !== projectId ||
+      target.contentKey !== contentKey
+    ) {
+      this.forget();
+      return;
+    }
+    this.lastRequested = null;
+    this.dropWarmup();
+    if (this.capturing) this.cancel();
+    else void this.capture();
   }
 
   /**
@@ -407,13 +428,13 @@ export class KernelSessionPersistence {
 
   private async capture(): Promise<void> {
     const pending = this.pending;
-    this.pending = null;
+    this.cancel();
     if (!pending) return;
     const identity = this.deps.identity();
     if (identity === null) return;
     const { adapter, document, contentKey } = pending;
     const generation = this.generation;
-    this.capturing = true;
+    this.capturing = pending;
     try {
       let session = await adapter.captureHistorySession!(document);
       // Not the kernel's current state any more, or not snapshotable: the
@@ -459,7 +480,7 @@ export class KernelSessionPersistence {
     } catch {
       // Storage is best effort; a reopen without a session replays.
     } finally {
-      this.capturing = false;
+      this.capturing = null;
     }
   }
 }

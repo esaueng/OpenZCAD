@@ -2139,7 +2139,13 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
       if (!document) {
         retainedAnalysis.current = null;
         if (broadcastDocument.current) {
-          worker.postMessage({ type: 'cancel' });
+          const closing = broadcastDocument.current;
+          worker.postMessage({
+            type: 'cancel',
+            ...(persistSessionFor(persistSessionRef, closing)
+              ? { saveSessionFor: closing.projectId }
+              : {})
+          } satisfies GeometryWorkerRequest);
           // Cancel recovery work without retiring a completed geometry witness.
           broadcastDocument.current = null;
           lastSyncedKey.current = null;

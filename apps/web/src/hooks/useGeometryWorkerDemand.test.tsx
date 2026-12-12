@@ -123,6 +123,24 @@ describe('useGeometryWorker persisted kernel sessions', () => {
         !(message as { requestId?: string }).requestId
     ).length;
 
+  it('requests a final capture on close only while the project is still owned', () => {
+    installWorker();
+    const document = createProjectDocument('Closing', toUserId('user'));
+    const host = { manager: () => null, onDerived: vi.fn(), onError: vi.fn() };
+    const { result } = renderHook(() => useGeometryWorker(host));
+    const worker = FakeWorker.instances[0]!;
+    result.current.sync(document, [], { persistSession: true });
+    result.current.sync(null);
+    expect(worker.postMessage).toHaveBeenLastCalledWith({
+      type: 'cancel',
+      saveSessionFor: document.projectId
+    });
+    result.current.sync(document, [], { persistSession: true });
+    result.current.sync(document, [], { persistSession: false });
+    result.current.sync(null);
+    expect(worker.postMessage).toHaveBeenLastCalledWith({ type: 'cancel' });
+  });
+
   it('marks only the broadcasts the app says to persist', () => {
     installWorker();
     const document = createProjectDocument('Own project', toUserId('user'));
