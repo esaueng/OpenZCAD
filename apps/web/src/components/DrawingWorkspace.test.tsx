@@ -4806,6 +4806,35 @@ describe('DrawingWorkspace auxiliary view by touch (U12 slice 9)', () => {
       (added()[0]!.payload as { view: DrawingSheet['views'][number] }).view
         .auxiliary
     ).toBeTruthy();
+    // #2222: a mouse press beside the view, outside its box but on an
+    // inclined edge within the pick tolerance, picks the edge and pans
+    // nothing, so the view follows the pointer to its placement.
+    fireEvent.click(screen.getByRole('button', { name: 'Auxiliary view' }));
+    // 2 mm back from the bottom edge's lower end, 6 mm square off it: past
+    // the view's padded box, nearer that edge than its end-on corner.
+    const corner = onPaper(
+      10 * Math.cos(Math.PI / 6),
+      -10 * Math.sin(Math.PI / 6)
+    );
+    const along = [Math.cos(Math.PI / 6), -Math.sin(Math.PI / 6)];
+    const beside = {
+      x: corner.x - 2 * along[0]! + 6 * along[1]!,
+      y: corner.y - 2 * along[1]! - 6 * along[0]!
+    };
+    const before = canvas.getAttribute('viewBox');
+    const rearmed = canvas.querySelector('.drawing-section-surface')!;
+    const press = { ...finger(beside), pointerType: 'mouse' };
+    fireEvent.pointerDown(rearmed, press);
+    fireEvent.pointerMove(rearmed, { ...press, clientX: press.clientX + 20 });
+    fireEvent.pointerUp(rearmed, { ...press, clientX: press.clientX + 20 });
+    expect(canvas.getAttribute('viewBox')).toBe(before);
+    fireEvent.pointerMove(rearmed, {
+      clientX: place.x,
+      clientY: 297 - place.y,
+      pointerId: 99,
+      pointerType: 'mouse'
+    });
+    expect(canvas.querySelector('.drawing-section-ghost')).not.toBeNull();
   });
 });
 

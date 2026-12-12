@@ -13,7 +13,6 @@ import {
   sectionSourceRefusal,
   sectionSourceRefusalAt
 } from '../apps/web/src/lib/drawing/sectionTool';
-import { CUSTOM_VIEW_SOURCE_REFUSAL } from '../apps/web/src/lib/drawing/detailTool';
 
 /**
  * #2222: the section tool decides at the press whether a view may take a
@@ -98,7 +97,10 @@ function composed(views: readonly DrawingView[]): ComposedView[] {
   }));
 }
 
-/** A section cut from `source`: aligned (a top view beside it) or free. */
+/**
+ * A section cut from `source`: aligned (a top view above it, on its side
+ * for third angle) or free.
+ */
 function sectionFrom(source: DrawingView, free: boolean): DrawingView {
   return {
     viewId: id('section'),
@@ -106,7 +108,7 @@ function sectionFrom(source: DrawingView, free: boolean): DrawingView {
     bodyIds: [bodyId],
     centerMm: free
       ? { x: 360, y: 160 }
-      : { x: source.centerMm.x, y: source.centerMm.y - 80 },
+      : { x: source.centerMm.x, y: source.centerMm.y + 80 },
     hiddenLines: false,
     section: {
       sourceViewId: source.viewId,
@@ -142,18 +144,21 @@ describe('section source eligibility (#2222)', () => {
           'mm'
         )?.view.viewId === source.viewId;
       expect(startable).toBe(sectionSourceRefusal(source) === null);
-      // A view the press accepts takes an aligned or a free section the
-      // sheet stores; one it refuses takes neither, so no preview is drawn
-      // that placement would then throw away.
-      const placeable = [false, true].some(
-        (free) =>
-          drawingSheetError(sheetOf([...base, sectionFrom(source, free)])) ===
-          null
-      );
-      expect({ view: source.viewId, startable }).toEqual({
-        view: source.viewId,
-        startable: placeable
-      });
+      // A view the press accepts takes an aligned and a free section the
+      // sheet stores; one it refuses takes neither, for that reason, so no
+      // preview is drawn that placement would then throw away.
+      for (const free of [false, true]) {
+        const error = drawingSheetError(
+          sheetOf([...base, sectionFrom(source, free)])
+        );
+        expect({ view: source.viewId, free, error }).toEqual({
+          view: source.viewId,
+          free,
+          error: startable
+            ? null
+            : `Drawing sheet ${sheetId} has a section that cannot be cut from its source view.`
+        });
+      }
     }
     // The front is the one principal source here.
     expect(sectionSourceRefusal(front)).toBeNull();
@@ -204,7 +209,9 @@ describe('section source eligibility (#2222)', () => {
           x: { x: 1, y: 0, z: 0 }
         }
       })
-    ).toBe(CUSTOM_VIEW_SOURCE_REFUSAL);
+    ).toBe(
+      'A custom view looks along no model axis; sections are cut only from a front, top or side view. Start the line on one.'
+    );
   });
 
   it('still starts a line on a principal view an auxiliary view overlaps', () => {

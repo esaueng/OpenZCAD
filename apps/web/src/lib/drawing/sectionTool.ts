@@ -15,7 +15,6 @@ import {
   type Vector3
 } from '@openzcad/shared';
 import { annotationBody, type AnnotationBodies } from './annotations';
-import { CUSTOM_VIEW_SOURCE_REFUSAL } from './detailTool';
 import {
   viewPageTransform,
   viewPaperPerModelUnit,
@@ -79,8 +78,9 @@ const SECTION_SOURCES =
  * sheet would refuse never draws a preview it cannot place.
  */
 export function sectionSourceRefusal(view: DrawingView): string | null {
-  if (view.customFrame) return CUSTOM_VIEW_SOURCE_REFUSAL;
   const name = drawingViewOrientationLabel(view);
+  if (view.customFrame)
+    return `A custom view looks along no model axis; ${SECTION_SOURCES}`;
   if (view.section)
     return `Section ${view.section.label}-${view.section.label} is a section view; ${SECTION_SOURCES}`;
   if (view.detail)

@@ -9213,8 +9213,12 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     // still one there is still refused, on its release or at once.
     if (!auxiliaryTool.edge) {
       const at = paperPoint(event);
+      const hit = at && edgeAt(at.point, at.pxPerMm);
+      // A press on an edge the tool takes never pans, beside a view or
+      // over a detail or auxiliary view's box (#2222).
       if (
         at &&
+        (!hit || auxiliaryEdgeRefusal(hit)) &&
         !sectionSourceAt(shownSheet, drawnViews, at.point, document.units)
       )
         panInstead(event);
