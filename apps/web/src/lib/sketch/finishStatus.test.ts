@@ -4,7 +4,9 @@ import { describe, expect, it } from 'vitest';
 import type { FeatureId } from '@openzcad/shared';
 import { FeatureBuildError } from '../featureValidation';
 import {
+  commitSolvedSketchEdit,
   currentSketchRefusal,
+  SketchRebuildError,
   sketchEditFailureBadge,
   sketchFinishStatus,
   startedSketchWork,
@@ -166,6 +168,54 @@ describe('sketchEditFailureBadge (#2160)', () => {
   });
 });
 
+describe('commitSolvedSketchEdit (#3193)', () => {
+  it('keeps the badge and reports a rebuild failure when the commit rejects after a converged solve', async () => {
+    const failure = await commitSolvedSketchEdit(
+      Promise.reject(new Error('Geometry worker crashed.'))
+    ).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(SketchRebuildError);
+    expect(sketchEditFailureBadge(failure)).toBeUndefined();
+    expect((failure as Error).message).toBe(
+      'The sketch solved, but the model could not rebuild, so the edit was not saved: Geometry worker crashed.'
+    );
+    expect((failure as Error).message).not.toMatch(/solve failed/i);
+    expect((failure as Error).cause).toBeInstanceOf(Error);
+  });
+
+  it('reports a non-Error rejection as a rebuild failure too', async () => {
+    const failure = await commitSolvedSketchEdit(
+      // A worker can post a bare string; the wrapper must still classify it.
+      // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors
+      Promise.reject('worker gone')
+    ).catch((error: unknown) => error);
+    expect(sketchEditFailureBadge(failure)).toBeUndefined();
+    expect((failure as Error).message).toMatch(/could not rebuild/);
+  });
+
+  it('passes a dependent feature refusal through unchanged (#2160)', async () => {
+    const refusal = new FeatureBuildError(
+      'Mounting bore through cut: the cut no longer meets the pad. The sketch edit was not saved.',
+      'feat_cut' as FeatureId,
+      'Mounting bore through cut'
+    );
+    await expect(commitSolvedSketchEdit(Promise.reject(refusal))).rejects.toBe(
+      refusal
+    );
+  });
+
+  it('resolves with the commit result', async () => {
+    await expect(commitSolvedSketchEdit(Promise.resolve(true))).resolves.toBe(
+      true
+    );
+  });
+
+  it('still marks a solver failure as Solve failed', () => {
+    expect(
+      sketchEditFailureBadge(new Error('Constraint solver did not converge.'))
+    ).toEqual({ label: 'Solve failed', tone: 'warn' });
+  });
+});
+
 describe('Finish Sketch wiring (#2471)', () => {
   const app = readFileSync(resolve(__dirname, '../../App.tsx'), 'utf8');
   const between = (from: string, to: string) =>
@@ -293,6 +343,12 @@ describe('Finish Sketch wiring (#2471)', () => {
       );
       // #2160: a dependent feature's refusal is not a solve failure.
       expect(failure).not.toMatch(/Solve failed/);
+      // #3193: neither is any other failure of the solved edit's commit.
+      const body = handler.slice(0, handler.lastIndexOf('catch (error) {'));
+      expect(body.match(/commitSketchEdit\(/g)).toHaveLength(1);
+      expect(body).toMatch(
+        /await commitSolvedSketchEdit\(\s*commitSketchEdit\(/
+      );
       expect(failure).not.toMatch(
         /[^&] error instanceof Error\s*\? `Sketch solve failed/
       );
@@ -304,7 +360,7 @@ describe('Finish Sketch wiring (#2471)', () => {
     const solve = between('async function handleSolveSketch(', 'catch (error)');
     const beforeCommit = solve.slice(
       0,
-      solve.indexOf('await commitSketchEdit(')
+      solve.indexOf('await commitSolvedSketchEdit(')
     );
     expect(
       [...beforeCommit.matchAll(/setSketchSolveStatus\(([^)]*)\)/g)].map(
