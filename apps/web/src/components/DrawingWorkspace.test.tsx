@@ -965,6 +965,26 @@ describe('DrawingWorkspace', () => {
     expect(loadActiveSheet(bracket.projectId)).toBe(
       bracket.drawings!.sheets[1]!.sheetId
     );
+    // Back to Build and in again, still rebuilding: a sheet chosen then is
+    // the one this visit returns to as well.
+    reloaded.rerender(workspace(bracket, true));
+    await userEvent.click(screen.getByRole('tab', { name: 'Sheet 1' }));
+    reloaded.unmount();
+    const returned = render(workspace(bracket, true));
+    expect(shownSheet()).toHaveAccessibleName('Sheet 1');
+    returned.rerender(workspace(bracket));
+    expect(shownSheet()).toHaveAccessibleName('Sheet 1');
+    // A copy shares the sheet ids, yet opens on the sheet it was left on.
+    const copy = {
+      ...bracket,
+      projectId: createProjectDocument('Copy', toUserId('test')).projectId
+    };
+    returned.rerender(workspace(copy));
+    await userEvent.click(screen.getByRole('tab', { name: 'Sheet 3' }));
+    returned.rerender(workspace(bracket));
+    expect(shownSheet()).toHaveAccessibleName('Sheet 1');
+    returned.rerender(workspace(copy));
+    expect(shownSheet()).toHaveAccessibleName('Sheet 3');
   });
 
   it('asks again for views whose projection was cut off when Draw closed', async () => {
