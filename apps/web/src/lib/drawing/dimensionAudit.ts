@@ -32,6 +32,7 @@ import { edgeRefFor } from './annotationPicking';
 import {
   chamferCorner,
   chamferEnds,
+  coneAngleToAxis,
   readChamfer,
   type ChamferReading
 } from './surfaceSharps';
@@ -307,6 +308,20 @@ export interface SizeGroup {
 
 function format(value: number, units: UnitSystem): string {
   return formatDrawingNumber(value, defaultDimensionDecimals('linear', units));
+}
+
+/**
+ * A taper on a stated basis: its half-angle to the axis, and its change in
+ * diameter per length: "1.79° taper to the axis (1:16 on diameter)" for BSPT.
+ */
+function taperLabel(halfAngle: number | undefined, units: UnitSystem): string {
+  if (halfAngle === undefined) return 'a taper';
+  const toAxis = coneAngleToAxis(halfAngle);
+  const angle = `${format((toAxis * 180) / Math.PI, units)}° taper to the axis`;
+  const perDiameter = 1 / (2 * Math.tan(toAxis));
+  return Number.isFinite(perDiameter)
+    ? `${angle} (1:${format(perDiameter, units)} on diameter)`
+    : angle;
 }
 
 /** Whether a circle is one of `group`'s: its radius, about one of its axes. */
@@ -606,7 +621,8 @@ function bodyRequirements(
     } else if (type.includes('cone') && geometry.apex && geometry.axis) {
       addAxisPositions(geometry.apex, geometry.axis, 'turned', positions);
       // A chamfer runs between virtual sharps with the faces either side;
-      // a cone that does not is a taper, which nothing states yet.
+      // a cone that does not, a frustum's wall from one end face to the
+      // other among them, is a taper, which nothing states yet.
       const chamfer = readChamfer(face, faces, edges);
       if (chamfer.ok && chamfer.kind === 'cone') {
         // Grouped once every cone is read: a step chamfer takes its size
@@ -614,7 +630,7 @@ function bodyRequirements(
         cones.push({ face, reading: chamfer });
       } else {
         note(
-          `${format(((geometry.halfAngle ?? 0) * 180) / Math.PI, units)}° taper: its size and position need a dimension this check does not read yet`
+          `${taperLabel(geometry.halfAngle, units)}: its size and position need a dimension this check does not read yet`
         );
       }
     } else {
