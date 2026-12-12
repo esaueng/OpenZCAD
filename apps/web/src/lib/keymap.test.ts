@@ -439,6 +439,34 @@ describe('typing and hints', () => {
       );
     }
     expect(chordLeavesTypingAlone('Ctrl+A', command, 'MacIntel')).toBe(false);
+    // Text editors keep it, whatever they are; an iPad's keyboard edits
+    // the same way.
+    const editable = document.createElement('div');
+    editable.contentEditable = 'true';
+    for (const target of [
+      document.createElement('input'),
+      Object.assign(document.createElement('input'), { type: 'search' }),
+      document.createElement('textarea'),
+      editable
+    ]) {
+      for (const platform of ['MacIntel', 'iPad']) {
+        expect(
+          chordLeavesTypingAlone('Ctrl+E', { ...control, target }, platform),
+          `${target.tagName} ${platform}`
+        ).toBe(false);
+      }
+    }
+    // A list or a checkbox edits no text: Control+S there still saves.
+    for (const target of [
+      document.createElement('select'),
+      Object.assign(document.createElement('input'), { type: 'checkbox' }),
+      Object.assign(document.createElement('input'), { type: 'range' })
+    ]) {
+      expect(
+        chordLeavesTypingAlone('Ctrl+S', { ...control, target }, 'MacIntel'),
+        target.tagName
+      ).toBe(true);
+    }
   });
 
   it('names the live key in hint copy, or nothing when unbound', () => {
