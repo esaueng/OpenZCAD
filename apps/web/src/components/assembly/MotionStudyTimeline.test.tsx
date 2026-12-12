@@ -208,6 +208,64 @@ describe('MotionStudyTimeline', () => {
     expect(readout().textContent).toBe('30° at max, requested 45°');
   });
 
+  it("keeps another track's hold while a key on one track is dragged (#2155)", () => {
+    const manager = coupledPairProject({ limited: false, third: true });
+    manager.execute(
+      commandFactories.updateAssemblyJoint(
+        { jointId: 'turn_c', limits: [{ min: 0, max: 30 }] },
+        'Set joint limits'
+      )
+    );
+    manager.execute(
+      commandFactories.setAssemblyStudy({
+        study: {
+          id: 'study_1',
+          name: 'Motion 1',
+          durationS: 2,
+          playback: 'loop',
+          tracks: [
+            {
+              jointId: 'turn_a',
+              dof: 0,
+              keys: [
+                { t: 0, value: 0, easing: 'linear' },
+                { t: 2, value: 80, easing: 'linear' }
+              ]
+            },
+            {
+              jointId: 'turn_c',
+              dof: 0,
+              keys: [
+                { t: 0, value: 0, easing: 'linear' },
+                { t: 2, value: 90, easing: 'linear' }
+              ]
+            }
+          ]
+        }
+      })
+    );
+    mount(manager);
+    const value = (name: string) =>
+      screen
+        .getByRole('group', { name: `Track ${name}` })
+        .querySelector('.motion-track-value')?.textContent;
+    const row = lane(screen.getByTestId('motion-lane-0'));
+    fireEvent.pointerDown(row, { clientX: 100, pointerId: 1, button: 0 });
+    fireEvent.pointerUp(row, { pointerId: 1 });
+    expect(value('Turn A')).toBe('40°');
+    expect(value('Turn C')).toBe('30° at max, requested 45°');
+    // Turn A's last key dragged to 1.00 s and held there: its row reads
+    // the draft's keys; Turn C's keys and pose are unchanged, so is its row.
+    const last = within(
+      screen.getByRole('group', { name: 'Track Turn A' })
+    ).getByRole('button', { name: 'Key at 2.00 s, 80°' });
+    fireEvent.pointerDown(last, { clientX: 200, pointerId: 2, button: 0 });
+    fireEvent.pointerMove(last, { clientX: 100, pointerId: 2 });
+    expect(value('Turn A')).toBe('80°');
+    expect(value('Turn C')).toBe('30° at max, requested 45°');
+    fireEvent.pointerUp(last, { pointerId: 2 });
+  });
+
   it('keys every track at the playhead as one study command', () => {
     const { executed, manager } = mount();
     const ruler = lane(screen.getByTestId('motion-ruler'));
