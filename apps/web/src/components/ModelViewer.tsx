@@ -132,6 +132,7 @@ import {
   type SectionOverlapPair,
   exactSectionSnapshot,
   sectionClippingPlane,
+  updateSectionDisplayPlanes,
   CameraController,
   ANGLE_RIG_KIND,
   buildAngleHandle,
@@ -16141,6 +16142,10 @@ export function ModelViewer({
         cubeLinkFresh = false;
       }
       aimCameraKey(cameraKey, context.activeCamera.quaternion);
+      // A section's clip planes keep a face lying in the cut whole by a
+      // margin sized for this frame's camera; before the occlusion pass,
+      // which draws the bodies with those planes too.
+      updateSectionDisplayPlanes(bodyGroup, context.activeCamera);
       // After everything above has posed the bodies and the camera: a change
       // to either hides the occlusion until the view rests again.
       const occlusion = ambientOcclusion?.beforeRender({
@@ -18157,7 +18162,18 @@ export function ModelViewer({
       // clips it as it clips the body.
       overlay.userData.measureHighlight = true;
       const material = (overlay as THREE.Mesh).material as THREE.Material;
-      material.clippingPlanes = clip ? [clip] : null;
+      // The body's own GPU plane when the section pass has given it one:
+      // that plane keeps a face lying in the cut whole, where the true
+      // plane would speckle the highlight over it.
+      const bodyPlanes: THREE.Plane[][] = [];
+      if (clip) {
+        forEachMesh(object, (mesh) => {
+          if (mesh.material.clippingPlanes?.length) {
+            bodyPlanes.push(mesh.material.clippingPlanes);
+          }
+        });
+      }
+      material.clippingPlanes = clip ? (bodyPlanes[0] ?? [clip]) : null;
       overlay.raycast = () => undefined;
       object.add(overlay);
       overlays.push(overlay);
