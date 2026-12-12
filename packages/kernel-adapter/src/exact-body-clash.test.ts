@@ -142,6 +142,121 @@ describe('exact body clash (M09, shared by AS04)', () => {
     expectInside(kernel, [box, ball], verdict);
   });
 
+  describe('#2298: complete spheres off every box axis', () => {
+    /** Row-major rotation about Z by arctan(4/3), as an assembly pose. */
+    const turn = Float64Array.of(
+      0.6,
+      -0.8,
+      0,
+      0,
+      0.8,
+      0.6,
+      0,
+      0,
+      0,
+      0,
+      1,
+      0,
+      0,
+      0,
+      0,
+      1
+    );
+    function pair(
+      kernel: RemusKernel,
+      at: readonly [number, number, number],
+      rotated = false
+    ) {
+      const a = kernel.makeSphere(5, 24);
+      const b = moved(kernel, kernel.makeSphere(5, 24), ...at);
+      return rotated
+        ? [
+            kernel.copyAndTransformSolid(a, turn),
+            kernel.copyAndTransformSolid(b, turn)
+          ]
+        : [a, b];
+    }
+    const cases = [
+      ['axial', [10, 0, 0], false],
+      ['oblique', [6, 8, 0], false],
+      ['rotated about Z', [10, 0, 0], true]
+    ] as const;
+
+    it.each(cases)(
+      'reports tangent r5 spheres as touching (%s)',
+      (_name, at, rotated) => {
+        const kernel = new RemusKernel();
+        const [a, b] = pair(kernel, at, rotated);
+        const verdict = exactSolidClash(kernel, a!, b!);
+        expect(verdict).toMatchObject({ kind: 'clear', touching: true });
+        if (verdict.kind !== 'clear') return;
+        expect(verdict.distance).toBeCloseTo(0, 9);
+        const [p, q] = verdict.closest!;
+        const contact = rotated
+          ? { x: 3, y: 4 }
+          : { x: at[0] / 2, y: at[1] / 2 };
+        for (const point of [p, q]) {
+          expect(point.x).toBeCloseTo(contact.x, 9);
+          expect(point.y).toBeCloseTo(contact.y, 9);
+          expect(point.z).toBeCloseTo(0, 9);
+        }
+      }
+    );
+
+    it.each(cases)(
+      'reports r5 spheres 0.002 apart as clear at that distance (%s)',
+      (_name, at, rotated) => {
+        const kernel = new RemusKernel();
+        const scale = 10.002 / 10;
+        const [a, b] = pair(
+          kernel,
+          [at[0] * scale, at[1] * scale, at[2] * scale],
+          rotated
+        );
+        const verdict = exactSolidClash(kernel, a!, b!);
+        expect(verdict).toMatchObject({ kind: 'clear', touching: false });
+        if (verdict.kind !== 'clear') return;
+        expect(verdict.distance).toBeCloseTo(0.002, 9);
+        expect(verdict.atLeast).toBeCloseTo(0.002, 9);
+        const [p, q] = verdict.closest!;
+        expect(Math.hypot(q.x - p.x, q.y - p.y, q.z - p.z)).toBeCloseTo(
+          0.002,
+          9
+        );
+      }
+    );
+
+    it('never certifies a sub-tolerance oblique overlap the booleans decline as clear', () => {
+      // 1e-12 mm of overlap: below the pair's length tolerance (≈ 2.6e-8)
+      // but far above the rounding of the centres, and Remus declines both
+      // the intersection and the cuts here. It is not clearance.
+      const kernel = new RemusKernel();
+      const f = (10 - 1e-12) / 10;
+      const [a, b] = pair(kernel, [6 * f, 8 * f, 0]);
+      expect(exactSolidClash(kernel, a!, b!).kind).not.toBe('clear');
+    });
+
+    it('still measures overlapping oblique spheres and a ball nested in another', () => {
+      const kernel = new RemusKernel();
+      const [a, b] = pair(kernel, [5.4, 7.2, 0]);
+      const lens = exactSolidClash(kernel, a!, b!);
+      expect(lens.kind).toBe('interference');
+      // Two r5 balls 9 apart share π(2r − d)²(d + 4r)/12; the kernel
+      // measures the curved lens at its measurement deflection.
+      if (lens.kind === 'interference') {
+        expect(lens.volume).toBeCloseTo((Math.PI * 1 * 29) / 12, 3);
+      }
+      // The kernel's distance between these boundaries is 4, never proof of
+      // clearance: the small ball is wholly inside the large one.
+      const nested = exactSolidClash(
+        kernel,
+        kernel.makeSphere(5, 24),
+        moved(kernel, kernel.makeSphere(1, 24), 0.6, 0.8, 0)
+      );
+      expect(nested.kind).toBe('interference');
+    });
+  });
+
   it('counts a small part sunk whole into a much larger one', () => {
     // A floor scaled to the pair's diagonal (≈ 1000 mm³ here) once called
     // this 1 mm³ cube clear: the floor follows the smaller body.

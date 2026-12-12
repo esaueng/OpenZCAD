@@ -30,8 +30,12 @@
  *    distance (planar faces with straight edges, sphere pairs) it supplies
  *    the distance and the two closest points; zero is contact.
  * 5. When no boolean answers, a point strictly inside both solids still
- *    proves interference (unmeasured). Anything else is unknown, with the
- *    kernel's typed refusal, and is never reported as clear.
+ *    proves interference (unmeasured). Two complete spheres are then decided
+ *    by their exact centres and radii: centres at least the radii's sum
+ *    apart are clear, touching within the length tolerance (#2298, where
+ *    Remus declines both booleans on an oblique tangent or near pair).
+ *    Anything else is unknown, with the kernel's typed refusal, and is never
+ *    reported as clear.
  */
 import type {
   BodyClashBounds,
@@ -49,6 +53,7 @@ import {
   strictlyInside
 } from './exact-boolean-helpers';
 import { MEASUREMENT_DEFLECTION } from './exact-witnesses';
+import { sphereCarrierOf, type SphereCarrier } from './exact-sphere-patches';
 import { DIRECT_EDIT_TOLERANCE } from './exact-math';
 
 type Box = readonly [number, number, number, number, number, number];
@@ -301,6 +306,84 @@ function certifiedDistance(kernel: RemusKernel, a: number, b: number) {
   }
 }
 
+/**
+ * The ball a solid is, when every face has the same exact sphere carrier
+ * (Remus's two hemispheres share theirs bit for bit) and the volume is that
+ * ball's; null for anything else. A closed solid bounded by one sphere is
+ * the whole ball, and the volume check refuses an inverted or partial shell
+ * the face walk could not see.
+ */
+function completeSphereOf(
+  kernel: RemusKernel,
+  solid: number
+): SphereCarrier | null {
+  try {
+    const faces = Array.from<number>(kernel.getSolidFaces(solid));
+    const params = kernel.getAnalyticSurfaceParams(faces[0]!);
+    const ball = sphereCarrierOf(kernel, faces[0]!);
+    if (
+      !ball ||
+      faces.some((face) => kernel.getAnalyticSurfaceParams(face) !== params)
+    ) {
+      return null;
+    }
+    const expected = (4 / 3) * Math.PI * ball.radius ** 3;
+    return Math.abs(volumeOf(kernel, solid) - expected) <= expected * 1e-6
+      ? ball
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * #2298: two complete spheres whose centres are at least the radii's sum
+ * apart share no material, so they are clear, touching within the length
+ * tolerance, with their exact distance and closest points on the centre
+ * line. The sum may exceed the centres' distance only by the rounding of
+ * the posed centres and radii (a few ulps), never by the length tolerance:
+ * a real overlap that thin is still an overlap. Null when either solid is
+ * not a complete sphere or the balls overlap: overlap is left to the
+ * booleans and the interior probe, as for any other pair.
+ */
+function sphereClearance(
+  kernel: RemusKernel,
+  a: number,
+  b: number,
+  lengthTolerance: number
+): BodyClashClear | null {
+  const ballA = completeSphereOf(kernel, a);
+  const ballB = ballA && completeSphereOf(kernel, b);
+  if (!ballA || !ballB) return null;
+  const axis = ballB.center.map((value, index) => value - ballA.center[index]!);
+  const centres = Math.hypot(...axis);
+  const gap = centres - ballA.radius - ballB.radius;
+  const rounding =
+    64 *
+    Number.EPSILON *
+    Math.max(
+      1,
+      ballA.radius + ballB.radius,
+      ...ballA.center.map(Math.abs),
+      ...ballB.center.map(Math.abs)
+    );
+  if (!(gap >= -rounding && centres > 0)) return null;
+  const on = (ball: SphereCarrier, sign: number) =>
+    vector(
+      ball.center.map(
+        (value, index) => value + (sign * ball.radius * axis[index]!) / centres
+      )
+    );
+  const distance = Math.max(0, gap);
+  return {
+    kind: 'clear',
+    touching: distance <= lengthTolerance,
+    distance,
+    closest: [on(ballA, 1), on(ballB, -1)],
+    atLeast: distance || null
+  };
+}
+
 /** The clash verdict for two exact solids in the same frame. */
 export function exactSolidClash(
   kernel: RemusKernel,
@@ -368,6 +451,8 @@ export function exactSolidClash(
         complete: false
       };
     }
+    const spheres = sphereClearance(kernel, a, b, lengthTolerance);
+    if (spheres) return spheres;
     return { kind: 'unknown', reason: shared.reason, message: shared.message };
   }
 
