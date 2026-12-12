@@ -3655,6 +3655,74 @@ describe('useInPlaceCommand: editing a stored feature', () => {
       expect(keptSavedReference(hinge!)).toBeUndefined();
     });
 
+    it('keeps a click a click when the saved reference names its face otherwise', () => {
+      // The click carries the live face's name; the repair saves the name
+      // the feature's input body publishes for the same face and hash.
+      const renamed = (hash: number) =>
+        ({
+          kind: 'face',
+          producingFeatureId: 'feat_input',
+          lineageName: `primitive.box.face.input.${hash}`,
+          currentHash: hash
+        }) as never;
+      let stored: FacePick[] = [face(1)];
+      const { hook, options } = editing('shell', stored, () => stored);
+      act(() => {
+        hook.result.current.pickFace(face(1));
+      });
+      act(() => {
+        hook.result.current.pickFace(face(1));
+      });
+      stored = [
+        {
+          ...face(1),
+          reference: renamed(1),
+          savedReference: { reference: renamed(1), topologyId: 'f1' }
+        }
+      ];
+      hook.rerender({ ...options, baseVersion: 2 });
+      const [opening] = hook.result.current.slots.faces;
+      expect(opening?.clicked).toBe(true);
+      expect(keptSavedReference(opening!)).toBeUndefined();
+    });
+
+    it('marks a one-face repick and a swept face as clicks', () => {
+      let stored: FacePick[] = [saved(1)];
+      const shell = editing('shell', stored, () => stored);
+      act(() => {
+        shell.hook.result.current.addFaces([face(2)]);
+      });
+      expect(
+        shell.hook.result.current.slots.faces.map((f) => f.clicked)
+      ).toEqual([undefined, true]);
+      const thicken = renderHook(
+        (props: UseInPlaceCommandOptions) => useInPlaceCommand(props),
+        {
+          initialProps: {
+            ...setupOptions([], vi.fn()),
+            baseVersion: 1,
+            reseed: (edit) => ({
+              tool: 'thicken',
+              seed: { ...edit, slots: { ...edit.slots, faces: stored } }
+            })
+          }
+        }
+      );
+      act(() =>
+        thicken.result.current.edit('thicken', {
+          ...SEED,
+          options: {},
+          slots: { ...SEED.slots, bodies: [], faces: [saved(1)] }
+        })
+      );
+      act(() => {
+        thicken.result.current.pickFace(face(1));
+      });
+      expect(thicken.result.current.slots.faces).toHaveLength(1);
+      expect(thicken.result.current.slots.faces[0]?.clicked).toBe(true);
+      stored = [];
+    });
+
     it('takes a saved reference a repair stored while the edit was open', () => {
       // A hash-only opening; the face publishes its lineage.
       let stored = [face(1)];

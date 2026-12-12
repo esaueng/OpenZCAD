@@ -1865,8 +1865,14 @@ export function useInPlaceCommand(
             next = live.slots.faces.map((face) => {
               const hinge =
                 placed && point && sameFace(face, placed) ? { point } : {};
+              // Matched by its hash as well: a saved reference the reseed
+              // brings may name the face otherwise than the click did, and
+              // marking one face too many only binds it as main does.
               const clicked = slots.faces.some(
-                (pick) => pick.clicked && sameFace(face, pick)
+                (pick) =>
+                  pick.clicked &&
+                  (sameFace(face, pick) ||
+                    (pick.bodyId === face.bodyId && pick.hash === face.hash))
               )
                 ? { clicked: true as const }
                 : {};
