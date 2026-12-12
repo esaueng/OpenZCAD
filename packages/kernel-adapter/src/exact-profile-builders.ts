@@ -83,6 +83,12 @@ import {
   validateGeneratedSolid
 } from './exact-shape-utils';
 import { MEASUREMENT_DEFLECTION } from './exact-witnesses';
+import {
+  apexCapWarning,
+  apexVertices,
+  endsInApex,
+  sewLoftApex
+} from './exact-loft-apex';
 import { fuseUniformSolid } from './exact-boolean-helpers';
 import { requireValidSolid } from './kernel-validation';
 import { helicalCoilOverlap } from './exact-helical-clearance';
@@ -2609,8 +2615,25 @@ export function buildLoft(
       `The loft apex point does not add material to this loft: the same sections loft to ${formatMeasuredVolume(baseline)} mm³ without the apex and to ${formatMeasuredVolume(apexedVolume)} mm³ with it. An apex that measures no larger has folded the closing band back through the body, which is a self-intersecting solid the validator cannot see. Move the apex to the other side of the closing section or further out, or clear it.`
     );
   }
+  // #2326: the pinned kernel rings the apex with a 1e-6 mm flat cap instead
+  // of ending in it. Keep a kernel build that already ends in one vertex;
+  // otherwise sew the true apex, and only when that cannot be proved keep
+  // the kernel's cap and say so with its measured size.
+  let apexed = validated;
+  const near = apexVertices(kernel, validated, plain.solid, options.endPoint);
+  if (!endsInApex(near, options.endPoint)) {
+    const sewn = sewLoftApex(
+      kernel,
+      plain.solid,
+      plain.volume,
+      faces[faces.length - 1]!,
+      options.endPoint
+    );
+    if (sewn === null) warn(apexCapWarning(near));
+    else apexed = sewn;
+  }
   return {
-    solids: [validated],
+    solids: [apexed],
     lineage: remusHashOnlyLineage(
       'sweep',
       'Loft section topology has no verified output evolution relation.'
