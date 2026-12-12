@@ -413,9 +413,10 @@ test('an exact coil takes a typed turn count over its rounded text, and keeps it
   const turns = bar.getByRole('textbox', { name: 'Turns' });
   await expect(turns).toHaveValue('1');
   // #2118: the rise is between the wire's centres; the Ø3 mm wire adds its
-  // own 3 mm along the axis to the spring's overall height.
+  // own 3 mm along the axis to the spring's overall height (7.204 mm, read
+  // from the sampled wire about this oblique axis as about 7.201).
   await expect(bar).toContainText(
-    'Climbs 4.204 mm along its axis · about 7.2 mm overall'
+    'Climbs 4.204 mm along its axis · about 7.201 mm overall'
   );
   // Typed over the selected text, "1" leaves the field reading as it did.
   await turns.click();

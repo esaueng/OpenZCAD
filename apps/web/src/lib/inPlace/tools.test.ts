@@ -4974,20 +4974,38 @@ describe('#2118: a helix reads its rise apart from the spring end to end', () =>
   // The issue's spring: a Ø3 mm wire in XZ, centred 12 mm out, coiled
   // about the sketch's vertical axis (world Z), sampled as the sketch view
   // samples a circle (64 points, from 0°).
-  const wire = Array.from({ length: 64 }, (_, index) => {
-    const angle = (index / 64) * Math.PI * 2;
-    return { x: 12 + 1.5 * Math.cos(angle), y: 1.5 * Math.sin(angle) };
-  });
+  const circle = (x: number, y: number, radius: number) =>
+    Array.from({ length: 64 }, (_, index) => {
+      const angle = (index / 64) * Math.PI * 2;
+      return {
+        x: x + radius * Math.cos(angle),
+        y: y + radius * Math.sin(angle)
+      };
+    });
+  const XZ = {
+    origin: { x: 0, y: 0, z: 0 },
+    u: { x: 1, y: 0, z: 0 },
+    v: { x: 0, y: 0, z: 1 },
+    normal: { x: 0, y: -1, z: 0 }
+  };
+  // The same sketch holds another circle, 20 mm up, that the coil does not
+  // take: its height is none of the spring's.
   const sketchViews = [
     {
       sketchId: 'xz' as SketchId,
-      basis: {
-        origin: { x: 0, y: 0, z: 0 },
-        u: { x: 1, y: 0, z: 0 },
-        v: { x: 0, y: 0, z: 1 },
-        normal: { x: 0, y: -1, z: 0 }
-      },
-      regions: [{ regionFingerprint: 7, outer: wire }]
+      basis: XZ,
+      regions: [
+        {
+          regionFingerprint: 7,
+          outer: circle(12, 0, 1.5),
+          sourceEntityIds: ['wire']
+        },
+        {
+          regionFingerprint: 8,
+          outer: circle(12, 20, 1),
+          sourceEntityIds: ['other']
+        }
+      ]
     }
   ];
   const slots: InPlaceSlots = {
@@ -5048,6 +5066,63 @@ describe('#2118: a helix reads its rise apart from the spring end to end', () =>
         { sketchViews }
       )
     ).toBe('Climbs 32.813 mm along its axis · about 35.81 mm overall');
+  });
+
+  it('reads only the regions the profile pick builds', () => {
+    const byPitch = {
+      options: { size: 'pitch' },
+      numbers: { pitch: 5.25, turns: 6.25 }
+    };
+    const region = (regionFingerprint: number, sourceEntityIds: string[]) => ({
+      ...slots,
+      profiles: [
+        {
+          sketchId: 'xz' as SketchId,
+          reference: {
+            regionFingerprint,
+            samplePoint: { x: 12, y: 0 },
+            sourceArea: Math.PI * 2.25,
+            sourceEntityIds
+          },
+          regionFingerprint
+        }
+      ]
+    });
+    // By its fingerprint, or by its own entities once renumbered.
+    for (const pick of [region(7, ['wire']), region(99, ['wire'])]) {
+      expect(helix.summary?.(byPitch, 'mm', pick, { sketchViews })).toBe(
+        'Climbs 32.813 mm along its axis · about 35.81 mm overall'
+      );
+    }
+    // A pick matching nothing is not read as the whole sketch.
+    expect(
+      helix.summary?.(byPitch, 'mm', region(99, ['gone']), { sketchViews })
+    ).toBe('Climbs 32.813 mm along its axis');
+  });
+
+  it('reads the overall height to four figures in any unit', () => {
+    // A Ø1 mm wire 10 mm out, in a metre document: one turn at 2 mm.
+    const metres = [
+      {
+        sketchId: 'xz' as SketchId,
+        basis: XZ,
+        regions: [
+          {
+            regionFingerprint: 7,
+            outer: circle(0.01, 0, 0.0005),
+            sourceEntityIds: ['wire']
+          }
+        ]
+      }
+    ];
+    expect(
+      helix.summary?.(
+        { options: { size: 'pitch' }, numbers: { pitch: 0.002, turns: 1 } },
+        'm',
+        slots,
+        { sketchViews: metres }
+      )
+    ).toBe('Climbs 0.002 m along its axis · about 0.003 m overall');
   });
 
   it('says only the rise where the profile or the build does not read', () => {

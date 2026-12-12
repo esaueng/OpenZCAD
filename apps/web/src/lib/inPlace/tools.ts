@@ -1332,7 +1332,7 @@ function toWorld(basis: PlaneBasis, point: { x: number; y: number }): Vector3 {
 
 /** The picked region's outline in world space (every region if it moved). */
 export function profileOutline(
-  ctx: Pick<InPlaceContext, 'sketchViews'>,
+  ctx: InPlaceContext,
   pick: ProfilePick
 ): Vector3[] {
   const view = viewFor(ctx, pick.sketchId);
@@ -2449,6 +2449,38 @@ function coilPath(
   return { center, axis: climb, startDirection, radius };
 }
 
+/**
+ * The regions a sweep's profile pick builds, as the kernel resolves them:
+ * an entity-wide pick every region bounded only by its entities, a region
+ * pick its fingerprint or else its same entities. Empty when that is unsure
+ * (an implicit pick, or nothing matching), where a handle would fall back
+ * to the whole sketch: a size read from it must not.
+ */
+function sweptRegions<Region extends InPlaceSketchView['regions'][number]>(
+  regions: readonly Region[],
+  pick: ProfilePick
+): readonly Region[] {
+  if (pick.implicit) return [];
+  const wanted = new Set(pick.reference.sourceEntityIds ?? []);
+  const bounded = (region: Region, exactly: boolean) => {
+    const ids = region.sourceEntityIds ?? [];
+    return (
+      ids.length > 0 &&
+      (!exactly || ids.length === wanted.size) &&
+      ids.every((id) => wanted.has(id))
+    );
+  };
+  if (pick.reference.all === true) {
+    return regions.filter((region) => bounded(region, false));
+  }
+  const byFingerprint = regions.filter(
+    (region) => region.regionFingerprint === pick.regionFingerprint
+  );
+  return byFingerprint.length > 0
+    ? byFingerprint
+    : regions.filter((region) => bounded(region, true));
+}
+
 const helicalSweep: InPlaceToolSpec = {
   id: 'helical-sweep',
   title: 'Helical sweep',
@@ -2534,8 +2566,7 @@ const helicalSweep: InPlaceToolSpec = {
     // The value the other two decide, so each row's effect reads at once.
     const turns = state.numbers.turns ?? 3;
     if (!(turns > 0)) return null;
-    const round = (value: number, places = 1000) =>
-      Math.round(value * places) / places;
+    const round = (value: number) => Math.round(value * 1000) / 1000;
     const byPitch = state.options.size === 'pitch';
     const rise = byPitch
       ? Math.abs(state.numbers.pitch ?? 5) * turns
@@ -2547,20 +2578,24 @@ const helicalSweep: InPlaceToolSpec = {
     // profile screwed along the axis, so the coil stands its rise plus the
     // profile's height along the axis. That height is read from the
     // profile's sampled outline, a little short on a curve the samples miss
-    // the top of: hence "about", to the hundredth.
+    // the top of: hence "about", to four figures in any unit.
     const pick = slots?.profiles[0];
     const axis = slots && commandAxis(slots, state.numbers, state.options);
-    const sketchViews = context?.sketchViews;
+    const view =
+      pick &&
+      viewFor({ sketchViews: context?.sketchViews ?? [] }, pick.sketchId);
     if (
       !pick ||
       !axis ||
-      !sketchViews ||
-      coilConstruction(context, state.options) !== 'in-place'
+      !view ||
+      coilConstruction(context ?? {}, state.options) !== 'in-place'
     )
       return text;
-    const outline = profileOutline({ sketchViews }, pick);
+    const outline = sweptRegions(view.regions, pick).flatMap((region) =>
+      region.outer.map((point) => toWorld(view.basis, point))
+    );
     return outline.length > 0
-      ? `${text} · about ${round(rise + profileTallness(outline, unit(axis.direction)), 100)} ${units} overall`
+      ? `${text} · about ${Number((rise + profileTallness(outline, unit(axis.direction))).toPrecision(4))} ${units} overall`
       : text;
   },
   defaults(slots, ctx, numbers): Record<string, number> {
