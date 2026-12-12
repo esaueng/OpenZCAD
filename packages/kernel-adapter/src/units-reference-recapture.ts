@@ -1596,13 +1596,14 @@ type SplitFaces = [ReadonlySet<number>, ReadonlySet<number>];
 /**
  * #2139: the body's straight edges with every vertex that only splits one
  * straight boundary in two removed: a vertex at which exactly two edges
- * meet, both lines bounding the same two faces, running on in one direction
- * within `tolerance` (model units). Remus's `fuse` leaves such a split on
- * some boundaries depending on its operands' float values, not on the part
- * (esaueng/remus#2057), so the same part can carry it in one unit and not
- * in another. Returns the joined straight edges as end pairs, how many
- * vertices were removed, how many edges are not straight, and the indices
- * of the faces the removed vertices bound.
+ * meet, both lines bounding the same two distinct faces, running on in one
+ * direction within `tolerance` (model units). Remus's `fuse` leaves such a
+ * split on some boundaries depending on its operands' float values, not on
+ * the part (esaueng/remus#2057), so the same part can carry it in one unit
+ * and not in another. Returns the joined straight edges as end pairs, how
+ * many vertices were removed, how many edges are not straight, the indices
+ * of the faces the removed vertices bound, and `ok` false when a joined
+ * chain closes on itself or strays from its own end-to-end line.
  */
 function joinedStraightEdges(
   topology: BodyTopology,
@@ -1612,6 +1613,7 @@ function joinedStraightEdges(
   removed: number;
   curved: number;
   faces: Set<number>;
+  ok: boolean;
 } {
   const edges = topology.edges.map((edge) => {
     const p = edge.points;
@@ -1646,6 +1648,17 @@ function joinedStraightEdges(
       at: edge.ends[1 - side]!
     };
   };
+  // Where `v` lies along `p`→`q` (0 at p, 1 at q), and how far off it.
+  const along = (p: Point3, q: Point3, v: Point3) => {
+    const d = q.map((value, axis) => value - p[axis]!);
+    const t =
+      d.reduce((sum, value, axis) => sum + value * (v[axis]! - p[axis]!), 0) /
+      d.reduce((sum, value) => sum + value * value, 0);
+    return [
+      t,
+      Math.hypot(...v.map((value, axis) => value - p[axis]! - t * d[axis]!))
+    ];
+  };
   const removable = new Set<number>();
   const hashes = new Set<number>();
   for (const [id, incident] of at) {
@@ -1658,46 +1671,55 @@ function joinedStraightEdges(
       !a ||
       !b ||
       a.faces.length !== 2 ||
+      a.faces[0] === a.faces[1] ||
       String(a.faces) !== String(b.faces)
     )
       continue;
     // The vertex lies on the segment between the two far ends.
     const { point: p, at: v } = across(i!, id);
-    const { point: q } = across(j!, id);
-    const d = q.map((value, axis) => value - p[axis]!);
-    const t =
-      d.reduce((sum, value, axis) => sum + value * (v[axis]! - p[axis]!), 0) /
-      d.reduce((sum, value) => sum + value * value, 0);
-    if (
-      t > 0 &&
-      t < 1 &&
-      Math.hypot(...v.map((value, axis) => value - p[axis]! - t * d[axis]!)) <=
-        tolerance
-    ) {
+    const [t, off] = along(p, across(j!, id).point, v);
+    if (t! > 0 && t! < 1 && off! <= tolerance) {
       removable.add(id);
       a.faces.forEach((hash) => hashes.add(hash));
     }
   }
   const lines: [Point3, Point3][] = [];
   const seen = new Set<number>();
+  let ok = true;
   edges.forEach((edge, start) => {
     if (!edge || seen.has(start)) return;
-    // Walk out both ways through removable vertices to the chain's ends.
-    const end = (from: number, side: 0 | 1): Point3 => {
-      let index = from;
-      let id = edges[index]!.ids[side];
-      let point = edges[index]!.ends[side]!;
+    seen.add(start);
+    // The vertices from the start edge's `side` end out through removable
+    // ones to the chain's end. A chain that comes back round is refused.
+    const walk = (side: 0 | 1): Point3[] => {
+      let index = start;
+      let id = edge.ids[side];
+      const points = [edge.ends[side]!];
       while (removable.has(id)) {
         index = at.get(id)!.find((other) => other !== index)!;
+        if (seen.has(index)) return ((ok = false), points);
         seen.add(index);
-        ({ id, point } = across(index, id));
+        const next = across(index, id);
+        id = next.id;
+        points.push(next.point);
       }
-      return point;
+      return points;
     };
-    seen.add(start);
-    lines.push([end(start, 0), end(start, 1)]);
+    const chain = [...walk(0).reverse(), ...walk(1)];
+    const p = chain[0]!;
+    const q = chain[chain.length - 1]!;
+    // Every vertex joined, in order and on the joined edge itself: a chain
+    // of small kinks can bend a boundary each vertex alone would not.
+    let last = 0;
+    for (const v of chain.slice(1, -1)) {
+      const [t, off] = along(p, q, v);
+      if (!(t! > last && t! < 1 && off! <= tolerance)) ok = false;
+      last = t!;
+    }
+    lines.push([p, q]);
   });
   return {
+    ok,
     lines,
     removed: removable.size,
     curved: edges.filter((edge) => !edge).length,
@@ -1730,6 +1752,8 @@ function sameEdgesAfterJoining(
     tolerance;
   const used = new Set<number>();
   const same =
+    a.ok &&
+    b.ok &&
     a.curved === b.curved &&
     a.lines.length === b.lines.length &&
     from.edges.length - a.removed === to.edges.length - b.removed &&

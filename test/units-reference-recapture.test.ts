@@ -1836,5 +1836,100 @@ describe(
         )
       ).toHaveLength(2);
     });
+
+    /**
+     * A copy of the built sheet whose first straight edge between two plane
+     * faces is replaced by `pieces` straight edges through `through(s)`, the
+     * point at fraction s along it, plus `loop` more straight edges closing
+     * a polygon of radius 0.001 on the same faces.
+     */
+    function rewired(
+      built: ExactDerivedState,
+      pieces: number,
+      through: (a: number[], b: number[], s: number) => number[],
+      loop = 0
+    ): ExactDerivedState {
+      const copy = structuredClone(built);
+      const topology = Object.values(copy.bodyRepresentations)[0]!.topology!;
+      const planar = (hash: number) =>
+        topology.faces.some(
+          (face) => face.hash === hash && face.geometry?.centroid
+        );
+      const index = topology.edges.findIndex(
+        (edge) =>
+          edge.curve?.type === 'LINE' &&
+          edge.adjacentFaceHashes?.length === 2 &&
+          edge.adjacentFaceHashes.every(planar)
+      );
+      const edge = topology.edges[index]!;
+      const a = edge.points.slice(0, 3);
+      const b = edge.points.slice(-3);
+      let next =
+        Math.max(...topology.edges.flatMap((e) => e.vertexIds ?? [])) + 1;
+      const piece = (p: number[], q: number[], from: number, to: number) => ({
+        ...edge,
+        hash: edge.hash + next,
+        topologyId: `${edge.topologyId}.${next}`,
+        vertexIds: [from, to] as [number, number],
+        points: [...p, ...q]
+      });
+      const ids = [
+        edge.vertexIds![0],
+        ...Array.from({ length: pieces - 1 }, () => next++),
+        edge.vertexIds![1]
+      ];
+      const at = ids.map((_, i) =>
+        i === 0 ? a : i === pieces ? b : through(a, b, i / pieces)
+      );
+      topology.edges.splice(
+        index,
+        1,
+        ...ids.slice(1).map((id, i) => piece(at[i]!, at[i + 1]!, ids[i]!, id))
+      );
+      const ring = Array.from({ length: loop }, (_, i) => {
+        const angle = (2 * Math.PI * i) / loop;
+        return [
+          a[0]! + 0.001 * Math.cos(angle),
+          a[1]! + 0.001 * Math.sin(angle),
+          a[2]!
+        ];
+      });
+      const first = next;
+      next += loop;
+      topology.edges.push(
+        ...ring.map((p, i) =>
+          piece(p, ring[(i + 1) % loop]!, first + i, first + ((i + 1) % loop))
+        )
+      );
+      return copy;
+    }
+
+    it('refuses a boundary bent by many small kinks, and a closed chain, in finite time', async () => {
+      const built = await buildOnce(windowedSheet(70));
+      const midpoint = (a: number[], b: number[], s: number) =>
+        a.map((v, i) => v + s * (b[i]! - v));
+      // A straight edge in 200 collinear pieces is still the same edge.
+      expect(refused(built, rewired(built, 200, midpoint))).toEqual([]);
+      // Bowed 1e-4 out of the line at its middle, flat at both ends: each
+      // vertex is within 5e-8 of its neighbours' chord, but the joined edge
+      // is not straight.
+      const bowed = rewired(built, 200, (a, b, s) => {
+        const d = b.map((v, i) => v - a[i]!);
+        const c = [d[1]! - d[2]!, d[2]! - d[0]!, d[0]! - d[1]!];
+        const n = Math.hypot(...c);
+        const bump = 1e-4 * Math.sin(Math.PI * s) ** 2;
+        return midpoint(a, b, s).map((v, i) => v + (bump * c[i]!) / n);
+      });
+      expect(
+        refused(built, bowed).some((line) => line.startsWith('edges:'))
+      ).toBe(true);
+      // A 200-sided ring of radius 0.001: every vertex is within 5e-7 of its
+      // neighbours' chord, so a walk round it never reaches an end.
+      expect(
+        refused(built, rewired(built, 2, midpoint, 200)).some((line) =>
+          line.startsWith('edges:')
+        )
+      ).toBe(true);
+    });
   }
 );
