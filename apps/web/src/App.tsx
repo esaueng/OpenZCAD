@@ -103,7 +103,7 @@ import {
   referenceImageInsertPlane,
   referenceImagePlaneBasis
 } from './lib/referenceImageDisplay';
-import { hasDraftDisplay, referenceImagesWithHistory } from '@openzcad/shared';
+import { hasDraftDisplay } from '@openzcad/shared';
 import type {
   ExtrudeToFaceTarget,
   SketchProjectionMode
@@ -217,7 +217,6 @@ import {
 } from './lib/edgeModifierEdit';
 import {
   datumPlaneSources,
-  documentNodesWithHistory,
   documentTextBudgetError,
   resolveExportUnits,
   resolveSketchComposite,
@@ -231,10 +230,7 @@ import { useWorkspaceResume } from './hooks/useWorkspaceResume';
 import { useWorkspaceResumeNotice } from './hooks/useWorkspaceResumeNotice';
 import { useStructurallyStable } from './hooks/useStructurallyStable';
 import { buildMeasurementRecord } from './lib/measurementRecord';
-import {
-  loadProjectBackupFiles,
-  saveImportedProject
-} from './lib/localProjectStore';
+import { loadProjectBackupFiles } from './lib/localProjectStore';
 import {
   Suspense,
   startTransition,
@@ -711,15 +707,14 @@ import {
 } from './lib/accountProjectLoad';
 import {
   applyAccountSourceArchives,
-  sourceUploadMessage,
-  uploadFailureClause
+  sourceUploadMessage
 } from './lib/accountImportSources';
 import type { ArchiveArtifactInput } from './lib/archiveArtifact';
 import type * as FileImportRun from './lib/fileImportRun';
 import type { FileImportHost, PendingShaprImport } from './lib/fileImportRun';
 import { cloudArchivable } from './lib/cloudArchivable';
+import type * as ImportSourceArchiveRun from './lib/importSourceArchiveRun';
 import {
-  archiveLocalOnlyImportSources,
   createInFlightImportChecksums,
   listLocalOnlyImportSources,
   type ArchiveLocalSourcesResult
@@ -758,27 +753,21 @@ import {
   type ExactExportHolds
 } from './lib/exactExportHolds';
 import {
-  cancelDesktopSignIn,
   DESKTOP_SLICERS,
   desktopExactExportMenuEnabled,
   isDesktopApp,
   listenForDesktopMenu,
   openDesktopCadFile,
   openInDesktopSlicer,
-  pollDesktopSignIn,
   protectDesktopClose,
   saveCadBinaryFile,
   saveCadTextFile,
   setDesktopMenuItemEnabled,
-  startDesktopSignIn,
   type CadBinaryExportFormat,
   type DesktopMenuCommand
 } from './lib/desktopBridge';
 import { isIosShell, nativeSignIn, NativeShellError } from './lib/nativeShell';
-import {
-  iosSignInCallbackUrl,
-  oneTapAppApprovalFromSearch
-} from './lib/appSignInApproval';
+import { oneTapAppApprovalFromSearch } from './lib/appSignInApproval';
 import {
   meshProducerAtClick,
   startMeshExportAtClick
@@ -834,7 +823,6 @@ import {
   useModalFocus
 } from './lib/useModalFocus';
 import {
-  downloadText,
   evalParamValue,
   exportFileStem,
   formatMeasuredQuantity,
@@ -1669,8 +1657,6 @@ const preflightCadPatch: typeof AiPatchPreflight.preflightCadPatch = (
  * read only for its Settings export, neither of which waits on the result.
  */
 const interactionDiagnostics = () => import('./lib/interactionDiagnostics');
-// Loaded on Export diagnostics only, as the interaction log is.
-const projectDiagnostics = () => import('./lib/projectDiagnostics');
 const closedOpenings = () => import('./lib/closedOpenings');
 /** A refused rebuild saved as a corpus fixture, on its Save reproduction. */
 const refusalReproduction = () => import('./lib/refusalReproduction');
@@ -2249,16 +2235,7 @@ async function captureCheckpointThumbnail(
   if (bodies.length === 0) return;
   try {
     const store = await import('./lib/checkpointThumbnails');
-    if (await store.hasCheckpointThumbnail(checkpointId)) return;
-    const { renderPartThumbnail } = await import('./lib/partThumbnail');
-    const source = await renderPartThumbnail(bodies);
-    if (!source) return;
-    await store.saveCheckpointThumbnail({
-      checkpointId,
-      projectId,
-      source,
-      capturedAt: new Date().toISOString()
-    });
+    await store.drawCheckpointThumbnail(projectId, checkpointId, bodies);
   } catch {
     // A card is a convenience; the save point stands without it.
   }
@@ -2468,6 +2445,7 @@ import type * as SealedShelf from './lib/sealedShelfState';
 import type * as UnitsConversionRun from './lib/unitsConversionRun';
 import type { UnitsConversionPreparationWithMeasurements } from './lib/unitsConversionWorkerClient';
 import type * as CloudDataDeletionRun from './lib/cloudDataDeletionRun';
+import type * as AccountGestureRun from './lib/accountGestureRun';
 import type * as AccountProjectRestoreRun from './lib/accountProjectRestoreRun';
 import {
   preparePartThumbnails,
@@ -2539,7 +2517,7 @@ import {
   type MirrorSetMember
 } from './lib/inPlace/mirrorBodies';
 import { planeEdgeFromTopology } from './lib/inPlace/splitEdgePlane';
-import { imagePlacementPlane, placeImage } from './lib/inPlace/image';
+import { imagePlacementPlane } from './lib/inPlace/image';
 import {
   FIXED_POINT_OPTION,
   bendFixedPoint,
@@ -2606,7 +2584,7 @@ import {
   faceSetOffsetUnavailable,
   offsetFacesCommitMessage
 } from './lib/faceSetOffset';
-import { describeSyncFailure, type SyncEntry } from './lib/syncRun';
+import type { SyncEntry } from './lib/syncRun';
 import { useGeometryWorker } from './hooks/useGeometryWorker';
 import { useProjectView } from './hooks/useProjectView';
 import { useAppSettingsSync } from './hooks/useAppSettingsSync';
@@ -2757,16 +2735,12 @@ import type {
   AssistantPreviewOutcome
 } from './components/assistant/AssistantPanel';
 import {
-  clearUnresolvedConflict,
   conflictFromDocuments,
   reaskConflict,
   hasUnresolvedConflict,
-  conflictCopyNote,
   type ConflictResolution,
-  type ConflictResolutionHandlers,
   type ProjectConflict
 } from './lib/conflictRecovery';
-import { localConflictCopy } from './lib/conflictLocalCopy';
 import {
   buildModelingOperationSubmission,
   modelingFaceOptions,
@@ -2847,7 +2821,7 @@ import {
   type HistorySettled
 } from './components/modelPanels/panelViews';
 import { HistoryTextHost } from './components/modelPanels/HistoryTextHost';
-import { commitCheckedPatch, patchApplyReport } from './lib/checkedPatchCommit';
+import { patchApplyReport } from './lib/checkedPatchCommit';
 import {
   loadSettingsViewState,
   updateSettingsViewState
@@ -9747,140 +9721,29 @@ export function App() {
     return false;
   }
 
-  const conflictHandlers: ConflictResolutionHandlers = {
-    async saveLocalAsCopy(source) {
-      const copy = await localConflictCopy(
-        source,
-        projects.map((project) => project.name),
-        session?.userId ?? localUserId
-      );
-      // A copy of a project this device keeps encrypted stays encrypted.
-      carryEncryptionRequirement(source.projectId, copy.projectId, {
-        account: false
-      });
-      await saveLocalProject(copy);
-      // The shelf never loads a document to draw a card, so a copy saved
-      // without a preview would stay a placeholder until it is opened. Seed it
-      // now, while the meshes are in memory. The durable copy is complete;
-      // optional preview rendering must not delay the user's resolution.
-      void Promise.all([
-        import('./lib/recoveryCopyThumbnail'),
-        import('./lib/partThumbnail')
-      ])
-        .then(([{ seedRecoveryCopyThumbnail }, { renderPartThumbnail }]) =>
-          seedRecoveryCopyThumbnail(source, copy, {
-            loadCached: loadProjectThumbnail,
-            save: saveProjectThumbnail,
-            render: renderPartThumbnail
-          })
-        )
-        .catch(() => undefined);
-      // From the document just written, so the card counts the copy's own
-      // initial save point rather than claiming it has none.
-      setProjects((current) =>
-        mergeProjectSummaries([summarizeLocalDocument(copy)], current)
-      );
-      return copy.projectId;
-    },
-    async localCopyExists(projectId) {
-      const [document, snapshot] = await Promise.all([
-        loadLocalProject(projectId),
-        loadLocalProjectOrganizationSnapshot(projectId)
-      ]);
-      return document !== null && snapshot?.organization.status !== 'deleted';
-    },
-    useRemoteVersion(remoteDocument, outcome) {
-      if (!collaboration.useRemoteVersion(remoteDocument.version)) {
-        throw new Error(
-          'The live version changed before your choice could be applied.'
-        );
-      }
-      setStatus(`Using the live version${conflictCopyNote(outcome)}.`);
-    },
-    async keepMyVersion({ expectedRemoteVersion }) {
-      await collaboration.keepLocalVersion(expectedRemoteVersion);
-      setStatus('Kept this device’s version in the live session.');
-    }
-  };
-
-  /**
-   * The same three resolutions, for a conflict the account raised rather than a
-   * room. There is no lease and no live channel here: taking the account's copy
-   * is a local hydrate, and keeping this device's is an ordinary fenced write
-   * against the version the account reported.
-   */
-  const accountConflictHandlers: ConflictResolutionHandlers = {
-    saveLocalAsCopy: conflictHandlers.saveLocalAsCopy,
-    localCopyExists: conflictHandlers.localCopyExists,
-    async useRemoteVersion(incomingDocument, outcome) {
-      // Account documents are stored without their derived projection.
-      // Reattach the local one when it provably describes the same canonical
-      // model rather than hydrating a blank viewport.
-      const live = managerRef.current?.document;
-      const remoteDocument =
-        live && live.projectId === incomingDocument.projectId
-          ? withLocalDerived(incomingDocument, live)
-          : incomingDocument;
-      await saveLocalProject(remoteDocument);
-      remoteVersionsRef.current.set(
-        remoteDocument.projectId,
-        remoteDocument.version
-      );
-      await saveLastSyncedVersion(
-        remoteDocument.projectId,
-        remoteDocument.version
-      );
-      cloudProjectAutosaveRef.current?.adoptAccountVersion(
-        remoteDocument.projectId,
-        remoteDocument.version
-      );
-      hydrateDocument(remoteDocument, {
-        restoreView: false,
-        // The open project's own conflict: nothing to reopen differently.
-        rememberProject: false
-      });
-      setAccountConflict(null);
-      setStatus(`Using the cloud version${conflictCopyNote(outcome)}.`);
-    },
-    async keepMyVersion({ document, expectedRemoteVersion }, outcome) {
-      const saved = await api.saveRevision({
-        projectId: document.projectId,
-        reason: 'Kept this device’s version',
-        expectedVersion: expectedRemoteVersion,
-        document: withoutDerivedProjection(document)
-      });
-      const restored = withLocalDerived(saved, document);
-      remoteVersionsRef.current.set(restored.projectId, restored.version);
-      const live = managerRef.current?.document;
-      if (
-        live &&
-        (live.projectId !== document.projectId ||
-          live.version !== document.version)
-      ) {
-        // The canonical document moved while the fenced write round-tripped.
-        // Adopting the server echo now would erase those edits; record the
-        // account version and let autosave carry the newer document up.
-        await saveLastSyncedVersion(restored.projectId, restored.version);
-        cloudProjectAutosaveRef.current?.adoptAccountVersion(
-          restored.projectId,
-          restored.version
-        );
-        setAccountConflict(null);
-        setStatus(`Kept this browser’s version${conflictCopyNote(outcome)}.`);
-        return;
-      }
-      await saveLocalProject(restored);
-      await saveLastSyncedVersion(restored.projectId, restored.version);
-      showAccountEcho(restored);
-      cloudProjectAutosaveRef.current?.adoptAccountVersion(
-        restored.projectId,
-        restored.version
-      );
-      setAccountConflict(null);
-      setSaveState('synced');
-      setStatus(`Kept this browser’s version${conflictCopyNote(outcome)}.`);
-    }
-  };
+  /** The account gestures' host (`lib/accountGestureRun`). */
+  function accountGestureHost(): AccountGestureRun.AccountGestureHost {
+    return {
+      ...accountRestoreHost(),
+      accountConflict: () => accountConflictRef.current,
+      setAccountConflict,
+      setSaveState,
+      setSyncRun,
+      setProjects,
+      projects: () => projects,
+      userId: () => session?.userId ?? localUserId,
+      accountCopyNeedsRepair: (projectId) => {
+        accountDocumentUnavailableProjectIdRef.current = projectId;
+        setCloudAvailable(false);
+        setSaveState('repair');
+        setStatus(ACCOUNT_COPY_REPAIR_STATUS);
+      },
+      hydrateDocument,
+      showAccountEcho,
+      adoptLocalProject,
+      collaboration
+    };
+  }
 
   async function resolveAccountConflict(resolution: ConflictResolution) {
     if (!accountConflict) {
@@ -9889,15 +9752,12 @@ export function App() {
     setBusy(true);
     try {
       // Loaded with the choice: only a conflict being resolved needs it.
-      const { resolveProjectConflict } =
-        await import('./lib/conflictResolution');
-      await resolveProjectConflict(
+      const run = await import('./lib/accountGestureRun');
+      await run.resolveAccountConflict(
+        accountGestureHost(),
         accountConflict,
-        resolution,
-        { role: collaboration.role, lease: null, leasesEnforced: false },
-        accountConflictHandlers
+        resolution
       );
-      clearUnresolvedConflict(accountConflict.projectId, 'account');
     } catch (error) {
       setStatus(errorMessage(error, 'Could not resolve the conflict.'));
       throw error;
@@ -9919,17 +9779,16 @@ export function App() {
     setBusy(true);
     try {
       // Loaded with the choice: only a conflict being resolved needs it.
-      const { resolveProjectConflict } =
-        await import('./lib/conflictResolution');
-      await resolveProjectConflict(
+      const run = await import('./lib/accountGestureRun');
+      await run.resolveRoomConflict(
+        accountGestureHost(),
         conflict,
         resolution,
         {
           role: collaboration.role,
           lease: collaboration.lease,
           leasesEnforced: collaborationRollout.editLeasesEnforced
-        },
-        conflictHandlers
+        }
       );
     } catch (error) {
       setStatus(errorMessage(error, 'Could not resolve the conflict.'));
@@ -17775,47 +17634,22 @@ export function App() {
     sectionRequestAbortRef.current?.abort();
     const request = new AbortController();
     sectionRequestAbortRef.current = request;
-    const { resolveSectionBoundary, resolveSectionOutline, sectionSourceOf } =
-      await import('./lib/sectionOutline');
-    if (request.signal.aborted) return;
-    if (!sectionSourceOf(view).document) {
-      // Nothing on screen has an exact section to ask for — a stand-in is
-      // drawn over the model. The clipped preview stays and says so, rather
-      // than announcing a section that is not being computed.
-      return;
-    }
-    setSectionOutline({ kind: 'computing' });
-    const current = () =>
-      token === sectionTokenRef.current && !request.signal.aborted;
-    try {
-      const next = await resolveSectionOutline(
+    // The rest runs from the module, once loaded (`settleExactSection`).
+    const outline = await import('./lib/sectionOutline');
+    await outline.settleExactSection(
+      {
         geometry,
-        view,
-        section,
-        request.signal
-      );
-      if (!current()) return;
-      if (
-        restoredSectionRequestTokenRef.current === token &&
-        pendingSectionRestoreRef.current === view.document.projectId
-      ) {
-        pendingSectionRestoreRef.current = null;
-      }
-      setSectionOutline(next);
-      // The outline is on screen; its curved edges are checked after it,
-      // under the same token and signal, and it reads "Checking" until then.
-      const settled = await resolveSectionBoundary(
-        geometry,
-        view,
-        next,
-        request.signal
-      );
-      if (settled !== next && current()) setSectionOutline(settled);
-    } finally {
-      if (sectionRequestAbortRef.current === request) {
-        sectionRequestAbortRef.current = null;
-      }
-    }
+        setSectionOutline,
+        sectionTokenRef,
+        sectionRequestAbortRef,
+        restoredSectionRequestTokenRef,
+        pendingSectionRestoreRef
+      },
+      view,
+      section,
+      token,
+      request
+    );
   }
 
   /**
@@ -18553,65 +18387,28 @@ export function App() {
     referenceImagePlaneRef.current = null;
     setStatus(`Placing ${file.name}…`);
     try {
-      const { prepareReferenceImage } =
-        await import('./lib/referenceImageInsert');
-      // A release still running (an earlier picture let go) finishes first,
-      // so reading the same file again stores its bytes afresh rather than
-      // finding bytes about to be deleted.
-      await referenceImageReleasesRef.current;
-      const prepared = await prepareReferenceImage({
-        file,
-        document: current,
-        plane,
-        archive: archiveArtifact
-      });
-      const { image } = prepared;
-      if (invocation !== referenceImageInvocationRef.current) {
-        staleReferenceImagesRef.current.push(prepared);
-        return;
-      }
-      if (managerRef.current?.document.projectId === current.projectId) {
-        // U09: placed in place. Nothing is added until Done; Cancel lets
-        // the stored bytes go again.
-        const unplaced: ImageSlot = {
-          record: image,
-          plane: null,
-          center: { u: 0, v: 0 },
-          calibration: []
-        };
-        // A face selected first takes it, centred on the face as the card
-        // placed it; a click then moves it.
-        const slot = seeded
-          ? placeImage(
-              unplaced,
-              { plane: seeded },
-              'place',
-              imagePlacementContext,
-              {}
-            )
-          : unplaced;
-        // A picture still being placed gives way to this one, its stored
-        // bytes released in the background (nothing below waits on it, so
-        // the project checked above is still the one this starts in). The
-        // same file again reads those bytes, so it inherits the duty to
-        // release them on Cancel instead.
-        const previous = pendingReferenceImageRef.current;
-        const sameFile =
-          previous?.image.source.checksumSha256 === image.source.checksumSha256;
-        pendingReferenceImageRef.current =
-          previous && sameFile && previous.bytesCreated
-            ? { ...prepared, bytesCreated: true }
-            : prepared;
-        if (previous && !sameFile) releaseReferenceImageBytes(previous);
-        inPlaceRef.current.cancel(true);
-        cancelPanel();
-        retireStatusMessage();
-        inPlaceRef.current.start('reference-image', [], [], [], {
-          image: slot
-        });
-      } else {
-        releaseReferenceImageBytes(prepared);
-      }
+      const insert = await import('./lib/referenceImageInsert');
+      await insert.insertReferenceImage(
+        {
+          releases: () => referenceImageReleasesRef.current,
+          archive: archiveArtifact,
+          latest: () => referenceImageInvocationRef.current,
+          stale: staleReferenceImagesRef,
+          projectId: () => managerRef.current?.document.projectId,
+          context: imagePlacementContext,
+          pending: pendingReferenceImageRef,
+          release: releaseReferenceImageBytes,
+          begin: (slot) => {
+            inPlaceRef.current.cancel(true);
+            cancelPanel();
+            retireStatusMessage();
+            inPlaceRef.current.start('reference-image', [], [], [], {
+              image: slot
+            });
+          }
+        },
+        { file, document: current, invocation, seeded, plane }
+      );
     } catch (error) {
       setStatus(errorMessage(error, 'The image could not be placed.'));
     } finally {
@@ -19420,30 +19217,14 @@ export function App() {
     if (isIosShell()) return handleStartShellLogin();
     setSettingsBusy(true);
     setSettingsMessage('Opening secure sign-in in your browser…');
-    let authorized = false;
     try {
-      const started = await startDesktopSignIn();
-      const deadline = Date.now() + started.expiresInSeconds * 1_000;
-      setSettingsMessage(
-        `Finish the email sign-in in your browser, then enter desktop code ${started.userCode}. OpenZCAD will reconnect automatically.`
-      );
-      while (Date.now() < deadline) {
-        await new Promise((resolve) => globalThis.setTimeout(resolve, 1_000));
-        const result = await pollDesktopSignIn();
-        if (result.status === 'authorized' && result.session) {
-          await activateCloudSession(result.session as AuthSession);
-          authorized = true;
-          return;
-        }
-      }
-      throw new Error('The desktop sign-in attempt expired. Start again.');
+      // Cancels an attempt that did not end signed in (lib/desktopSignInRun).
+      const run = await import('./lib/desktopSignInRun');
+      await run.startDesktopLogin({ setSettingsMessage, activateCloudSession });
     } catch (error) {
       setSettingsMessage(errorMessage(error, 'Desktop sign-in failed.'));
       throw error;
     } finally {
-      if (!authorized) {
-        await cancelDesktopSignIn().catch(() => undefined);
-      }
       setSettingsBusy(false);
     }
   }
@@ -19478,29 +19259,14 @@ export function App() {
     setSettingsBusy(true);
     setSettingsMessage('Connecting the OpenZCAD app…');
     try {
-      if (desktopAuthorizationOneTap) {
-        const approval = await api.approveAppLogin(desktopAuthorizationAttempt);
-        const callback = iosSignInCallbackUrl(
-          approval.callbackUrl,
-          desktopAuthorizationAttempt
-        );
-        if (!callback) {
-          throw new Error('The server returned an unexpected app sign-in.');
-        }
-        setDesktopAuthorizationApproved(true);
-        setSettingsMessage('Connected. Returning to the OpenZCAD app…');
-        // The app's sign-in sheet takes this and closes itself.
-        globalThis.location.assign(callback);
-        return;
-      }
-      await api.approveDesktopLogin(
-        desktopAuthorizationAttempt,
-        desktopAuthorizationCode
-      );
-      setDesktopAuthorizationApproved(true);
-      setSettingsMessage(
-        'The OpenZCAD app is connected. You can return to it.'
-      );
+      const run = await import('./lib/desktopSignInRun');
+      await run.approveDesktopLogin({
+        attempt: desktopAuthorizationAttempt,
+        code: desktopAuthorizationCode,
+        oneTap: desktopAuthorizationOneTap,
+        setApproved: setDesktopAuthorizationApproved,
+        setSettingsMessage
+      });
     } catch (error) {
       setSettingsMessage(
         errorMessage(error, 'Could not connect the OpenZCAD app.')
@@ -19961,28 +19727,8 @@ export function App() {
     setBusy(true);
     try {
       await flushPendingLocalSave();
-      const outcome = await adoptLocalProject(project.projectId);
-      if (outcome.state === 'conflict') {
-        // Unguarded: the adoption can rekey the pointer to the account id
-        // before it reports a conflict.
-        hydrateDocument(outcome.conflict.localDocument);
-        cloudProjectAutosaveRef.current?.haltForConflict(project.projectId);
-        setAccountConflict(outcome.conflict);
-        setCloudAvailable(true);
-        setSaveState('conflict');
-        setStatus(
-          `${project.name} changed here and in your account. Nothing has been discarded — choose which to keep.`
-        );
-        return;
-      }
-      setStatus(
-        outcome.sourceWarning ??
-          (outcome.state === 'adopted'
-            ? `Saved ${project.name} to your account.`
-            : outcome.state === 'already-adopted'
-              ? `${project.name} was already in your account.`
-              : `${project.name} has no copy on this device to save.`)
-      );
+      const run = await import('./lib/accountGestureRun');
+      await run.saveToAccount(accountGestureHost(), project);
     } catch (error) {
       setStatus(
         errorMessage(error, `Could not save ${project.name} to your account.`)
@@ -19991,76 +19737,6 @@ export function App() {
     } finally {
       accountSavePendingRef.current = false;
       setBusy(false);
-    }
-  }
-
-  function patchSyncEntry(projectId: string, patch: Partial<SyncEntry>) {
-    setSyncRun((current) =>
-      current
-        ? current.map((entry) =>
-            entry.projectId === projectId ? { ...entry, ...patch } : entry
-          )
-        : current
-    );
-  }
-
-  /**
-   * Runs one project's adoption and records the outcome on its sync entry.
-   * Returns whether the attempt should stop the run: an expired session fails
-   * every later project identically, so retrying N more times is just noise.
-   */
-  async function syncOneToAccount(candidate: {
-    projectId: string;
-    name: string;
-  }): Promise<{ adopted: boolean; failed: boolean; halt: boolean }> {
-    patchSyncEntry(candidate.projectId, {
-      state: 'syncing',
-      detail: undefined
-    });
-    try {
-      const outcome = await adoptLocalProject(candidate.projectId);
-      if (outcome.state === 'missing') {
-        patchSyncEntry(candidate.projectId, {
-          state: 'failed',
-          detail: 'No copy of this project exists on this device.'
-        });
-        return { adopted: false, failed: true, halt: false };
-      }
-      if (outcome.state === 'conflict') {
-        patchSyncEntry(candidate.projectId, {
-          state: 'failed',
-          detail:
-            'Changed on this device and in your account. Open it to choose which to keep.'
-        });
-        return { adopted: false, failed: true, halt: false };
-      }
-      if (outcome.sourceWarning) {
-        patchSyncEntry(candidate.projectId, {
-          state: 'failed',
-          detail: outcome.sourceWarning
-        });
-        return { adopted: true, failed: true, halt: false };
-      }
-      patchSyncEntry(candidate.projectId, {
-        state: 'synced',
-        detail:
-          outcome.state === 'already-adopted'
-            ? 'Was already in your account.'
-            : undefined
-      });
-      return {
-        adopted: outcome.state === 'adopted',
-        failed: false,
-        halt: false
-      };
-    } catch (error) {
-      const { detail, auth } = describeSyncFailure(error);
-      patchSyncEntry(candidate.projectId, { state: 'failed', detail });
-      if (auth) {
-        remoteVersionsRef.current.clear();
-        endCloudSettingsSession();
-      }
-      return { adopted: false, failed: true, halt: auth };
     }
   }
 
@@ -20088,39 +19764,28 @@ export function App() {
     );
     try {
       await flushPendingLocalSave();
-      let saved = 0;
-      let failed = 0;
-      let halted = false;
-      for (const candidate of candidates) {
-        if (halted) {
-          failed += 1;
-          patchSyncEntry(candidate.projectId, {
-            state: 'failed',
-            detail: 'Not attempted — sign in again first.'
-          });
-          continue;
+      const run = await import('./lib/accountGestureRun').catch(
+        (error: unknown) => {
+          // Nothing was attempted: no entry is left pending.
+          setSyncRun(null);
+          accountSyncLoadFailed(error);
         }
-        const result = await syncOneToAccount(candidate);
-        if (result.adopted) {
-          saved += 1;
-        }
-        if (result.failed) {
-          failed += 1;
-        }
-        halted = result.halt;
-      }
-      // The names and reasons live in the sync panel; repeating them here
-      // would overflow the status line with the very names that failed.
-      setStatus(
-        failed === 0
-          ? `Saved ${countLabel(saved, 'project', 'projects')} to your account.`
-          : `Saved ${countLabel(saved, 'project', 'projects')} · ${failed} could not be saved.`
       );
+      await run?.saveAllToAccount(accountGestureHost(), candidates);
     } catch {
       // The local writer already reported the failure and retained the model.
     } finally {
       setBusy(false);
     }
+  }
+
+  /**
+   * The sync panel's saves report a device save that failed and nothing
+   * else (each entry carries its own reason); a module that could not load
+   * says so in the status line.
+   */
+  function accountSyncLoadFailed(error: unknown) {
+    setStatus(errorMessage(error, 'Could not save to your account.'));
   }
 
   /** Re-attempts a single failed entry from the sync panel. */
@@ -20138,7 +19803,10 @@ export function App() {
     setBusy(true);
     try {
       await flushPendingLocalSave();
-      await syncOneToAccount(entry);
+      const run = await import('./lib/accountGestureRun').catch(
+        accountSyncLoadFailed
+      );
+      await run?.syncOneToAccount(accountGestureHost(), entry);
     } catch {
       // Keep failed local work open instead of starting an account transfer.
     } finally {
@@ -22530,120 +22198,35 @@ export function App() {
           : `This project changed elsewhere (account version ${accountVersion}). Your work is saved on this device.`
       );
     }
-    // A re-check replaces an open account question rather than raising a new
-    // one: an outcome that needs no decision retires it and its marker. Only
-    // that exact question — one raised meanwhile (a 409 on a manual save) is
-    // still owed to the user.
-    const retireOpenConflict = () => {
-      if (!recheck) return;
-      if (accountConflictRef.current !== recheck.conflict) return;
-      clearUnresolvedConflict(projectId, 'account');
-      setAccountConflict((current) =>
-        current === recheck.conflict ? null : current
-      );
-    };
     void (async () => {
       try {
-        await reconcile();
+        // Loaded here: every step after this one needs the account.
+        const run = await import('./lib/accountGestureRun').catch(
+          (error: unknown) => {
+            // As when the account copy cannot be read: the question, if
+            // any, still stands, but about this document.
+            if (recheck) {
+              setAccountConflict((current) =>
+                current === recheck.conflict
+                  ? reaskConflict(current, localDocument)
+                  : current
+              );
+            }
+            setStatus(
+              `${errorMessage(error, 'Could not load the account copy.')} Your work remains saved on this device.`
+            );
+          }
+        );
+        await run?.reconcileAccountConflict(
+          accountGestureHost(),
+          projectId,
+          localDocument,
+          recheck
+        );
       } finally {
         recheck?.onSettled();
       }
     })();
-    async function reconcile() {
-      let remote: ProjectDocument;
-      try {
-        remote = await api.loadProject(projectId);
-      } catch (error) {
-        // Unanswered, the question still stands, but about this document:
-        // re-showing the copy from before the room choice let "Keep mine"
-        // write that superseded copy over the account.
-        if (recheck) {
-          setAccountConflict((current) =>
-            current === recheck.conflict
-              ? reaskConflict(current, localDocument)
-              : current
-          );
-        }
-        if (isProjectDocumentUnavailableError(error)) {
-          accountDocumentUnavailableProjectIdRef.current = projectId;
-          setCloudAvailable(false);
-          setSaveState('repair');
-          setStatus(ACCOUNT_COPY_REPAIR_STATUS);
-          return;
-        }
-        setStatus(
-          `${errorMessage(error, 'Could not load the account copy.')} Your work remains saved on this device.`
-        );
-        return;
-      }
-      accountDocumentUnavailableProjectIdRef.current = null;
-      setCloudAvailable(true);
-      remoteVersionsRef.current.set(projectId, remote.version);
-      // A fenced 409 says the numbers disagree, not that the work does. The
-      // room hands this device documents at versions the account has never
-      // seen, so read the baseline and the lineage before asking: only a
-      // divergence — both sides moved, neither descending from the other —
-      // is the user's decision to make.
-      const lastSyncedVersion = await loadLastSyncedVersion(projectId).catch(
-        () => null
-      );
-      const outcome = chooseProjectDocument(
-        localDocument,
-        remote,
-        lastSyncedVersion
-      );
-      if (outcome.choice === 'remote') {
-        await acceptAccountDocument(outcome.document, localDocument);
-        retireOpenConflict();
-        setSaveState('synced');
-        if (!recheck) {
-          setStatus(
-            outcome.document.version === localDocument.version
-              ? 'Your account already holds this version.'
-              : 'Opened the newer copy from your account.'
-          );
-        }
-        return;
-      }
-      if (outcome.choice === 'local') {
-        try {
-          const candidate = {
-            ...outcome.document,
-            ownerUserId: remote.ownerUserId
-          };
-          const saved = await api.saveProjectDocument({
-            projectId: candidate.projectId,
-            expectedVersion: remote.version,
-            document: withoutDerivedProjection(candidate)
-          });
-          await acceptAccountDocument(
-            {
-              ...candidate,
-              version: saved.version,
-              derived: { ...candidate.derived, updatedAt: saved.updatedAt }
-            },
-            localDocument
-          );
-          retireOpenConflict();
-          setSaveState('synced');
-          if (!recheck) setStatus('Synced with your account.');
-          return;
-        } catch (error) {
-          if (!(error instanceof ApiError && error.status === 409)) {
-            setStatus(
-              `${errorMessage(error, 'Could not sync with your account.')} Your work remains saved on this device.`
-            );
-            return;
-          }
-          // The account moved again under the push: a divergence after all.
-          remote = await api.loadProject(projectId).catch(() => remote);
-        }
-      }
-      cloudProjectAutosaveRef.current?.haltForConflict(projectId);
-      setAccountConflict(
-        conflictFromDocuments(localDocument, remote, 'account')
-      );
-    }
   }
 
   /** The account-copy check and restore's host (`lib/accountProjectRestoreRun`). */
@@ -23240,6 +22823,25 @@ export function App() {
     };
   }
 
+  /** What the assistant's model proposals read and change (lib/aiPatchPreflight). */
+  function modelPatchHost(): AiPatchPreflight.ModelPatchHost {
+    return {
+      liveDocument: () => managerRef.current?.document,
+      previewEpoch: () => aiPreviewEpochRef.current,
+      assistantPreview: assistantPreviewRef,
+      setAssistantPreviewToken,
+      setPreviewDoc,
+      requestClearStage,
+      setStatus,
+      geometry,
+      requestTransaction,
+      applied: () => {
+        setTool(null);
+        clearSelection();
+      }
+    };
+  }
+
   async function handlePreviewPatch(
     proposal: CadPatchProposal | null,
     /**
@@ -23299,40 +22901,21 @@ export function App() {
           assistantPreviewRef.current.checking -= 1;
         });
       }
+      // What follows the check rides with the check's own module (#2861),
+      // asked for beside it. The check settles first, as before: an agent's
+      // withdrawn check changes nothing shown, whatever that load does.
+      const load = import('./lib/aiPatchPreflight');
+      load.catch(() => undefined);
       const preflight = await pending;
-      // The agent's session discarded its own check: nothing shown changes.
       if (!preflight)
         return { ok: false, reason: 'The agent withdrew this check.' };
-      const live = managerRef.current?.document;
-      if (
-        epoch !== aiPreviewEpochRef.current ||
-        !live ||
-        live.projectId !== current.projectId ||
-        live.version !== current.version
-      ) {
-        return {
-          ok: false,
-          reason:
-            'The document changed during exact AI preflight. Review the refreshed proposal.'
-        };
-      }
-      assistantPreviewRef.current.shown = agentCheck
-        ? null
-        : preflight.candidate;
-      // Until a render processes it, `previewDoc` still reads the last one:
-      // the agent waits through that handoff too. Any other render (a
-      // transition resumed first) lacks the token and keeps it waiting.
-      if (!agentCheck) {
-        const token = ++assistantPreviewRef.current.tokens;
-        assistantPreviewRef.current.unrendered = token;
-        setAssistantPreviewToken(token);
-      }
-      setPreviewDoc(preflight.candidate);
-      // The proposal is reviewed on the model: keep it clear of the
-      // assistant's stream and the panels (I6).
-      requestClearStage();
-      setStatus('Previewing exact proposed geometry.');
-      return { ok: true };
+      const run = await load;
+      return run.showModelPatchPreview(modelPatchHost(), {
+        current,
+        epoch,
+        agentCheck: Boolean(agentCheck),
+        preflight
+      });
     } catch (error) {
       if (epoch !== aiPreviewEpochRef.current) {
         return {
@@ -23442,53 +23025,16 @@ export function App() {
       setStatus(
         source?.checking ?? 'Checking the AI change against exact geometry…'
       );
-      const applied = await commitCheckedPatch({
+      // The check and commit load with the check's own module (#2861).
+      const run = await import('./lib/aiPatchPreflight');
+      return await run.applyModelPatch(modelPatchHost(), {
         base: current,
-        live: () => managerRef.current?.document,
-        // History text compiled its commands against this exact document:
-        // a copy adopted meanwhile can share its project and version and
-        // still hold other values, which the commands would overwrite.
-        exact: Boolean(source),
-        moved:
-          source?.moved ??
-          'The document changed during exact AI preflight. Review the refreshed proposal before applying it.',
-        check: async (base): Promise<{ commands: AnyCommand[] }> => {
-          if (agentChecked) {
-            if (agentChecked.base !== base)
-              throw new Error(
-                source?.moved ??
-                  'The document changed while the change was checked.'
-              );
-            return agentChecked;
-          }
-          const pending = preflightCadPatch(
-            base,
-            proposal,
-            (candidate, analysis) => geometry.syncOnce(candidate, analysis),
-            // F06: a value the patch sets stores the sketches it drives.
-            (document, sketchId) => geometry.solveSketch(document, sketchId)
-          );
-          if (!e2eApplyGate) return pending;
-          const [checked] = await Promise.all([
-            pending,
-            holdNextExactCheckForE2E()
-          ]);
-          return checked;
-        },
-        commit: (preflight) =>
-          requestTransaction(
-            source?.label ?? 'Apply AI patch',
-            preflight.commands
-          )
+        proposal,
+        source,
+        agentChecked,
+        // Folded away outside `VITE_E2E=1` builds, the hold with it.
+        holdExactCheck: e2eApplyGate ? holdNextExactCheckForE2E : undefined
       });
-      if (applied) {
-        // Topology ids belong to the pre-patch body. A fillet, boolean, or
-        // pattern may consume that body and rebuild different edges/faces, so
-        // retaining the old selection would poison the next assistant turn.
-        setTool(null);
-        clearSelection();
-      }
-      return applied;
     } catch (error) {
       if (report().status) {
         setStatus(errorMessage(error, 'Patch could not be applied.'), {
@@ -23831,30 +23377,13 @@ export function App() {
       return;
     }
 
-    const { runCadFileImport } = await stepImportRun();
-    if (!importStillBelongs(importManager.document.projectId, [file])) return;
-    const abort = startImportAbort();
-    // I06: an IGES B-rep is imported as the exact STEP it restates to.
-    await runCadFileImport({
+    const { importCadFileFromHost } = await stepImportRun();
+    await importCadFileFromHost(
+      fileImportHost(),
       file,
       contentType,
-      refuse: (message) => refuseImportOnCard(file.name, message),
-      archive: archiveArtifact,
-      validatedFeature,
-      signal: abort.signal,
-      status: { setStatus, setFeatureFormError },
-      progress: createImportProgressSink(),
-      marks: importMarks(),
-      currentDocument: () => managerRef.current?.document ?? null,
-      editDisabledReason: () => editDisabledReasonRef.current,
-      // Checked before the commit hook binds to the open project: a switch
-      // during inspection must not land this file in the project opened.
-      stillCurrent: () =>
-        managerRef.current?.document.projectId ===
-        importManager.document.projectId,
-      newId: () => crypto.randomUUID()
-    });
-    finishImportAbort(abort);
+      importManager
+    );
   }
 
   /** What a DXF, STL or mesh import (`lib/fileImportRun`) reads and does. */
@@ -23876,7 +23405,7 @@ export function App() {
       importStillBelongs,
       startImportAbort,
       finishImportAbort,
-      createImportProgressSink: () => createImportProgressSink(),
+      createImportProgressSink,
       setPendingShaprImport,
       shaprApplyCouldNotStart,
       shaprPreviewAbort: shaprPreviewAbortRef
@@ -23979,62 +23508,37 @@ export function App() {
    */
   async function handleStartScreenFiles(files: File[], units: UnitSystem) {
     const departures = libraryDeparturesRef.current;
-    const { planStartScreenImport } = await import('./lib/startScreenImport');
-    // The Library may have been left, and even come back, while the
-    // planner loaded: the files were dropped on a Library that is gone.
-    if (
-      !importQuestionHostedRef.current ||
-      libraryDeparturesRef.current !== departures
-    )
-      return;
-    const plan = planStartScreenImport(files);
-    if (plan.kind === 'refuse') {
-      setStatus(plan.message, { refusal: true });
-      announce(plan.message, undefined, { tone: 'warning' });
-      return;
-    }
-    if (plan.kind === 'backup') {
-      await handleImportProject(plan.file);
-      return;
-    }
-    // Signed in, the project would be made in the account. Ask first, so a
-    // file can be inspected or drafted privately without signing out (#2099).
-    let onDevice = false;
-    if (session) {
-      const storage = await chooseImportStorage(plan.name);
-      if (storage === null) return;
-      if (sessionRef.current?.userId !== session.userId) {
-        setStatus(
-          'The account changed before the import began. Import again.',
-          { refusal: true }
-        );
-        return;
-      }
-      onDevice = storage === 'device';
-    }
-    const pending: { files: File[]; projectId: string | null } = {
-      files: plan.files,
-      projectId: null
-    };
-    pendingStartImportRef.current = pending;
-    const created = await handleCreateProject(plan.name, units, false, {
-      onDevice,
-      // Bound to the project made for the files, never to whichever project
-      // happens to open first while the account is still creating it.
-      onCreated: (projectId) => {
-        pending.projectId = projectId;
-        // #2266: the workspace is a device preference, so the new project
-        // would open in whichever one was left — Assemble, Draw, View or
-        // Tweak, none of which imports — and the file waited unseen in an
-        // empty project. The import is modeling: it opens in Build, once,
-        // with Measure off as the Build switch leaves it.
-        setMeasuring(false);
-        setWorkspaceMode('build');
-      }
-    });
-    if (!created && pendingStartImportRef.current === pending) {
-      pendingStartImportRef.current = null;
-    }
+    const { importStartScreenFiles } = await import('./lib/startScreenImport');
+    await importStartScreenFiles(
+      {
+        stillHosted: () =>
+          importQuestionHostedRef.current &&
+          libraryDeparturesRef.current === departures,
+        session,
+        sessionNow: () => sessionRef.current,
+        setStatus,
+        warn: (message) => announce(message, undefined, { tone: 'warning' }),
+        importBackup: handleImportProject,
+        chooseImportStorage,
+        pending: pendingStartImportRef,
+        createProject: (name, onDevice, onCreated) =>
+          handleCreateProject(name, units, false, {
+            onDevice,
+            onCreated: (projectId) => {
+              onCreated(projectId);
+              // #2266: the workspace is a device preference, so the new
+              // project would open in whichever one was left — Assemble,
+              // Draw, View or Tweak, none of which imports — and the file
+              // waited unseen in an empty project. The import is modeling:
+              // it opens in Build, once, with Measure off as the Build
+              // switch leaves it.
+              setMeasuring(false);
+              setWorkspaceMode('build');
+            }
+          })
+      },
+      files
+    );
   }
 
   /** Asks where a Library import's project goes; null when canceled. */
@@ -24242,90 +23746,39 @@ export function App() {
     ) {
       return;
     }
+    const archiving = doc;
     const originatingManager = managerRef.current;
-    const cleanupFailures: string[] = [];
     setStatus(
       `Archiving ${countLabel(localOnlySources.length, 'local import source', 'local import sources')}…`
     );
-    const result = await archiveLocalOnlyImportSources({
-      document: doc,
-      currentDocument: () => originatingManager?.document ?? null,
-      loadSourceBytes: loadSourceBlob,
-      archive: (input) => archiveArtifact(input),
-      discardMeshPayload: api.discardMeshPayload,
-      onCleanupFailure: (sourceName) => cleanupFailures.push(sourceName),
-      applyArtifactId: (featureId, artifactId, source) => {
-        if (
-          !originatingManager ||
-          managerRef.current !== originatingManager ||
-          !ensureCanEdit('archive import sources')
-        )
-          return false;
-        const next = originatingManager.archiveSource(
-          featureId,
-          artifactId,
-          source
+    // The uploads need the account and the network; their run loads here.
+    let run: typeof ImportSourceArchiveRun;
+    try {
+      run = await import('./lib/importSourceArchiveRun');
+    } catch {
+      // Nothing was uploaded: reported as every upload failing offline is,
+      // so an account save still carries its "still need uploading" note.
+      const failed = [
+        ...new Set(localOnlySources.map((source) => source.sourceName))
+      ];
+      // As a run's own outcome: said only while its project is still open.
+      if (managerRef.current === originatingManager)
+        setStatus(
+          `Archive local sources: upload failed for ${failed.join(', ')} — try again.`
         );
-        setDoc(next);
-        if (source.kind === 'reference-image') {
-          return [...referenceImagesWithHistory(next)].some(
-            (image) =>
-              image.artifactId === artifactId &&
-              image.source.checksumSha256 === source.checksumSha256 &&
-              image.source.logicalBytes === source.logicalBytes
-          );
-        }
-        return [...documentNodesWithHistory(next)].some((node) => {
-          if (
-            node.kind !== 'feature' ||
-            !('artifactId' in node.data) ||
-            node.data.artifactId !== artifactId
-          )
-            return false;
-          const ref =
-            node.data.featureKind === 'imported-mesh'
-              ? node.data.meshPayloadRef
-              : node.data.featureKind === 'imported-step'
-                ? node.data.stepSourceRef
-                : undefined;
-          return (
-            ref?.checksumSha256 === source.checksumSha256 &&
-            ref.logicalBytes === source.logicalBytes &&
-            (node.data.featureKind === 'imported-mesh'
-              ? 'mesh-payload'
-              : 'step-source') === source.kind
-          );
-        });
-      }
-    });
-    if (managerRef.current !== originatingManager) return result;
-    const notes: string[] = [];
-    if (result.archived.length > 0) {
-      notes.push(`archived ${result.archived.join(', ')}`);
+      return { archived: [], missing: [], failed };
     }
-    if (result.missing.length > 0) {
-      notes.push(
-        `source bytes for ${result.missing.join(', ')} are not on this device`
-      );
-    }
-    if (result.failed.length > 0) {
-      notes.push(
-        result.reasons?.length
-          ? `upload failed for ${result.failed.join(', ')}${uploadFailureClause(result)}`
-          : `upload failed for ${result.failed.join(', ')} — try again`
-      );
-    }
-    if (cleanupFailures.length > 0) {
-      notes.push(
-        `cloud cleanup incomplete for ${cleanupFailures.join(', ')} — try again`
-      );
-    }
-    setStatus(
-      notes.length > 0
-        ? `Archive local sources: ${notes.join('; ')}.`
-        : 'No local import sources needed archiving.'
+    return run.archiveLocalSources(
+      {
+        manager: () => managerRef.current,
+        ensureCanEdit,
+        setDoc,
+        setStatus,
+        archiveArtifact
+      },
+      archiving,
+      originatingManager
     );
-    return result;
   }
 
   /** Export one selected planar face's outline as a DXF for laser cutting. */
@@ -24421,14 +23874,9 @@ export function App() {
         ...options,
         ...(scope.bodyIds ? { bodyIds: scope.bodyIds } : {})
       });
-      const { encodePng } = await import('./lib/pngEncode');
-      const png = await encodePng(pixels.rgba, pixels.width, pixels.height);
-      const saved = await saveCadBinaryFile(fileName, 'png', png);
-      setStatus(
-        saved
-          ? `Exported a ${pixels.width} × ${pixels.height} PNG to ${fileName}.`
-          : 'PNG export cancelled.'
-      );
+      // Encoded, saved and reported from the module (`savePngExport`).
+      const { savePngExport } = await import('./lib/pngEncode');
+      await savePngExport(pixels, fileName, setStatus);
     } catch (error) {
       setStatus(errorMessage(error, 'PNG export failed.'));
     }
@@ -24545,7 +23993,6 @@ export function App() {
       const origin = managerRef.current;
       const activeProjectSince = snapshotActiveProject();
       const sink = createImportProgressSink();
-      let opened = false;
       sink.start({
         kind: 'restore',
         fileName: file.name,
@@ -24554,48 +24001,29 @@ export function App() {
       });
       sink.update({ phase: 'reading', fraction: null });
       try {
-        const { restoreProjectInWorker } =
-          await import('./lib/projectBackupWorkerClient');
-        const { backup, sourceBodies } = await restoreProjectInWorker(
+        const { restoreProject } = await import('./lib/projectRestoreRun');
+        await restoreProject(
+          {
+            ownerUserId: session?.userId ?? localUserId,
+            isCurrent,
+            stillOrigin: () => isCurrent() && managerRef.current === origin,
+            flushPendingLocalSave,
+            open: (document) => {
+              setShareSession(null);
+              shareSessionRef.current = null;
+              clearProjectShareFragment();
+              setCloudAvailable(false);
+              setSaveState('local');
+              setSharingOpen(false);
+              hydrateDocument(document, { activeProjectSince });
+              handleWorkspaceMode('build');
+            },
+            setProjects,
+            setStatus
+          },
           file,
-          session?.userId ?? localUserId
+          sink
         );
-        sink.update({ phase: 'saving', fraction: null });
-        await saveImportedProject(backup, sourceBodies);
-        if (isCurrent() && managerRef.current === origin) {
-          await flushPendingLocalSave();
-          if (isCurrent() && managerRef.current === origin) {
-            setShareSession(null);
-            shareSessionRef.current = null;
-            clearProjectShareFragment();
-            setCloudAvailable(false);
-            setSaveState('local');
-            setSharingOpen(false);
-            hydrateDocument(backup.document, { activeProjectSince });
-            opened = true;
-            handleWorkspaceMode('build');
-          }
-        }
-        setProjects((current) =>
-          [
-            ...current,
-            summarizeLocalDocument(
-              backup.document,
-              DEFAULT_PROJECT_ORGANIZATION
-            )
-          ].sort(compareProjectSummaries)
-        );
-        if (isCurrent())
-          setStatus(
-            `Imported ${backup.document.name} as a separate local project.`
-          );
-        sink.finish({
-          tone: 'ok',
-          message: opened
-            ? `opened as ${backup.document.name}`
-            : 'saved on this device',
-          landed: opened
-        });
       } catch (error) {
         trackDetail('error_import');
         // A STEP or STL picked through "All files" used to fail with the JSON
@@ -24650,36 +24078,17 @@ export function App() {
         );
         return;
       }
-      await insert.runProjectInsert({
+      await insert.insertProjectFromHost(fileImportHost(), {
         file,
         ownerUserId: session?.userId ?? localUserId,
+        importManager,
         signal: abort.signal,
-        progress: createImportProgressSink(importManager.document.projectId),
-        setStatus,
-        stillCurrent: () => managerRef.current === importManager,
-        destination: () => {
-          const projectId = managerRef.current?.document.projectId;
-          return projectId
-            ? {
-                projectId,
-                onAccount: cloudArchivable(
-                  Boolean(sessionRef.current),
-                  projectId,
-                  remoteVersionsRef.current
-                )
-              }
-            : null;
-        },
-        onFailure: () => trackDetail('error_import'),
-        stepImport: {
-          archive: archiveArtifact,
-          validatedFeature,
-          status: { setStatus, setFeatureFormError },
-          marks: importMarks(),
-          currentDocument: () => managerRef.current?.document ?? null,
-          editDisabledReason: () => editDisabledReasonRef.current,
-          newId: () => crypto.randomUUID()
-        }
+        onAccount: (projectId) =>
+          cloudArchivable(
+            Boolean(sessionRef.current),
+            projectId,
+            remoteVersionsRef.current
+          )
       });
     } finally {
       finishImportAbort(abort);
@@ -25713,28 +25122,11 @@ export function App() {
     }
     const failed = (error: unknown) =>
       setStatus(errorMessage(error, 'Saving the reproduction failed.'));
-    void refusalReproduction().then((reproduction) => {
-      try {
-        const fixture = reproduction.buildRefusalReproduction({
-          document: capture.document,
-          warning: capture.warning,
-          kernel: KERNEL_BUILD
-        });
-        const fileName = reproduction.reproductionFileName(fixture);
-        downloadText(
-          fileName,
-          `${JSON.stringify(fixture, null, 2)}\n`,
-          'application/json'
-        );
-        setStatus(
-          fixture.document
-            ? `Saved a sanitized reproduction to ${fileName}. Nothing was uploaded.`
-            : `Saved ${fileName} without the model: imported geometry is not sanitized. Nothing was uploaded.`
-        );
-      } catch (error) {
-        failed(error);
-      }
-    }, failed);
+    void refusalReproduction().then(
+      (reproduction) =>
+        reproduction.saveRefusalReproduction(capture, setStatus, failed),
+      failed
+    );
   }
   function saveRefusalReproduction(
     owner: string,
@@ -25766,21 +25158,10 @@ export function App() {
     }
     try {
       // The app build loads with the export, not at boot: imported here
-      // statically it pulled its own chunk into the entry (2.5 KB).
-      const [{ createProjectDiagnosticBundle }, { APP_BUILD }] =
-        await Promise.all([projectDiagnostics(), import('./lib/appBuild')]);
-      const bundle = createProjectDiagnosticBundle(doc, {
-        remusVersion: KERNEL_BUILD.packageVersion,
-        remusCommit: KERNEL_BUILD.sourceCommit,
-        app: APP_BUILD
-      });
-      const fileName = `${exportFileStem(doc.name)}.openzcad-diagnostic.json`;
-      downloadText(
-        fileName,
-        `${JSON.stringify(bundle, null, 2)}\n`,
-        'application/json'
-      );
-      reportSupportExport(`Exported sanitized diagnostics to ${fileName}.`);
+      // statically it pulled its own chunk into the entry (2.5 KB). The
+      // bundle is built and downloaded there (`downloadProjectDiagnostics`).
+      const { downloadProjectDiagnostics } = await import('./lib/appBuild');
+      reportSupportExport(downloadProjectDiagnostics(doc));
     } catch (error) {
       reportSupportExport(errorMessage(error, 'Diagnostic export failed.'));
     }
@@ -25788,17 +25169,9 @@ export function App() {
 
   async function handleExportInteractionLog() {
     try {
-      const file = await (
-        await interactionDiagnostics()
-      ).interactionLogFile(KERNEL_BUILD);
-      if (!file) {
-        reportSupportExport(
-          'No direct-edit attempts have been recorded on this device yet.'
-        );
-        return;
-      }
-      downloadText(file.fileName, file.text, 'application/json');
-      reportSupportExport(file.message);
+      // Read, downloaded and worded there (`downloadInteractionLog`).
+      const diagnostics = await interactionDiagnostics();
+      reportSupportExport(await diagnostics.downloadInteractionLog());
     } catch (error) {
       reportSupportExport(
         errorMessage(error, 'Interaction log export failed.')

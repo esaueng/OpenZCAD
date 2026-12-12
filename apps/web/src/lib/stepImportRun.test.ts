@@ -12,6 +12,7 @@ import {
   toUserId,
   type ProjectDocument
 } from '@openzcad/shared';
+import type { FileImportHost } from './fileImportRun';
 import { createInFlightImportChecksums } from './importArchival';
 import { stepStructureLayout } from './stepStructureLayout';
 import type * as StepImportWorkerClient from './stepImportWorkerClient';
@@ -645,5 +646,82 @@ describe('waiting on the inspection’s translation writes (W01)', () => {
     release();
     await wait;
     expect(finished).toBe(true);
+  });
+});
+
+describe('Import CAD files from the workspace host', () => {
+  type Host = FileImportHost;
+
+  function harness(options: { belongs?: boolean } = {}) {
+    const manager = new CommandManager(
+      createProjectDocument('Plate', toUserId('user_cad_host'))
+    );
+    const statuses: string[] = [];
+    const refused: Array<[string, string]> = [];
+    const aborts: { started: AbortController[]; finished: AbortController[] } =
+      { started: [], finished: [] };
+    const host = {
+      document: manager.document,
+      manager: () => manager,
+      setStatus: (message: string) => statuses.push(message),
+      setFeatureFormError() {},
+      importStillBelongs: vi.fn(() => options.belongs ?? true),
+      refuseImportOnCard: (fileName: string, message: string) =>
+        refused.push([fileName, message]),
+      archiveArtifact: async () => 'artifact_unused',
+      validatedFeature: {
+        reserve: () => null,
+        run: vi.fn()
+      },
+      importMarks: () => ({
+        inFlight: createInFlightImportChecksums(),
+        abandoned: new Set<string>()
+      }),
+      editDisabledReason: () => null,
+      startImportAbort: () => {
+        const abort = new AbortController();
+        aborts.started.push(abort);
+        return abort;
+      },
+      finishImportAbort: (abort: AbortController) =>
+        aborts.finished.push(abort),
+      createImportProgressSink: () => ({
+        start() {},
+        update() {},
+        finish() {}
+      })
+    } as unknown as Host;
+    return { host, manager, statuses, refused, aborts };
+  }
+
+  // First use of the arm: the module loads the way the workspace loads it.
+  const load = () => import('./stepImportRun');
+
+  it('starts nothing once another project is open', async () => {
+    const { importCadFileFromHost } = await load();
+    const run = harness({ belongs: false });
+    const file = new File([STEP_TEXT], 'sleeve.step');
+    await importCadFileFromHost(run.host, file, 'model/step', run.manager);
+    expect(run.host.importStillBelongs).toHaveBeenCalledWith(
+      run.manager.document.projectId,
+      [file]
+    );
+    expect(run.aborts.started).toEqual([]);
+    expect(run.statuses).toEqual([]);
+  });
+
+  it('refuses an oversized IGES on the card and lets its abort go', async () => {
+    const { importCadFileFromHost, MAX_SOURCE_IMPORT_BYTES } = await load();
+    convertIges.mockClear();
+    const run = harness();
+    const file = new File(['x'], 'large.iges');
+    Object.defineProperty(file, 'size', { value: MAX_SOURCE_IMPORT_BYTES + 1 });
+    await importCadFileFromHost(run.host, file, 'model/iges', run.manager);
+    expect(run.refused).toEqual([
+      ['large.iges', expect.stringContaining('IGES import is limited')]
+    ]);
+    expect(convertIges).not.toHaveBeenCalled();
+    expect(run.aborts.finished).toEqual(run.aborts.started);
+    expect(run.aborts.started).toHaveLength(1);
   });
 });

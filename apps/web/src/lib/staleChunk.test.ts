@@ -388,6 +388,29 @@ describe('loadChunkRetryingFresh (#2550)', () => {
     }
   });
 
+  it('asks afresh at the URL a caller names when the failure names none (#2861)', async () => {
+    // Safari's import errors name no file; the collaboration room still
+    // has to rejoin without a reload, so it names its chunk itself.
+    const load = vi
+      .fn<() => Promise<string>>()
+      .mockRejectedValue(new TypeError('Importing a module script failed.'));
+    const importUrl = vi
+      .fn<(url: string) => Promise<string>>()
+      .mockResolvedValue('module');
+    const loader = loadChunkRetryingFresh(
+      'collaborationRoom',
+      load,
+      importUrl,
+      () => new URL('/assets/collaborationRoom-AbC_12.js', window.location.href)
+    );
+    await expect(loader()).rejects.toThrow(/module script failed/);
+    await expect(loader()).resolves.toBe('module');
+    expect(load).toHaveBeenCalledOnce();
+    expect(importUrl.mock.calls.map(([url]) => url)).toEqual([
+      `${window.location.origin}/assets/collaborationRoom-AbC_12.js?retry=1`
+    ]);
+  });
+
   it('tries the plain import again when the failure names another file or none', async () => {
     // A fresh copy of a dependency would be the wrong module.
     for (const error of [

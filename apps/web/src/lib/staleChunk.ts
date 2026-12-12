@@ -180,7 +180,13 @@ function importChunkUrl<T>(url: string): Promise<T> {
 export function loadChunkRetryingFresh<T>(
   chunk: string,
   load: () => Promise<T>,
-  importUrl: (url: string) => Promise<T> = importChunkUrl
+  importUrl: (url: string) => Promise<T> = importChunkUrl,
+  /**
+   * Where the chunk is when a failure names no file (Safari names none).
+   * Only a caller that must recover without a reload passes it: its retry
+   * then asks for the chunk afresh too (#2861, the collaboration room).
+   */
+  unnamedFailureUrl?: () => URL | null
 ): () => Promise<T> {
   const file = new RegExp(`^${escapeRegExp(chunk)}-[\\w-]+\\.js$`);
   let failed: URL | null = null;
@@ -188,7 +194,7 @@ export function loadChunkRetryingFresh<T>(
   return () => {
     if (!failed)
       return load().catch((error: unknown) => {
-        const url = failedChunkUrl(error);
+        const url = failedChunkUrl(error) ?? unnamedFailureUrl?.() ?? null;
         if (url && file.test(url.pathname.split('/').pop() ?? '')) failed = url;
         throw error;
       });
