@@ -428,6 +428,10 @@ describe('explicit checkpoints', () => {
     await vi.advanceTimersByTimeAsync(10_000);
     held.open();
     await expect(saving).resolves.toBe(live);
+    // The snapshot still queued behind it is the checkpoint's own, so the
+    // checkpoint alone settles the account copy.
+    expect(controller.hasPendingChanges).toBe(false);
+    expect(lastState(statuses)).toBe('synced');
     await vi.advanceTimersByTimeAsync(10_000);
     await controller.whenIdle();
     // It is not uploaded again (which a pinned save point could refuse).
@@ -774,6 +778,70 @@ describe('cloud project autosave — what it declines to do', () => {
 });
 
 describe('cloud project autosave — refusals', () => {
+  it.each([
+    [409, 'REVISION_CONFLICT', 'conflict'],
+    [413, 'PROJECT_STORAGE_QUOTA', 'refused'],
+    [503, 'PROJECT_DOCUMENT_UNAVAILABLE', 'repair']
+  ] as const)(
+    'keeps a %s/%s halt across a connection drop and return',
+    async (status, code, state) => {
+      const refusal = new ApiError(status, 'Account write refused.', code, {
+        currentVersion: 5
+      });
+      const respond = vi.fn().mockRejectedValue(refusal);
+      const { controller, statuses, setConnectivity } = harness({ respond });
+      const base = documentAt(2);
+      controller.openProject(base.projectId, 2);
+      controller.schedule(documentAt(3, base));
+      await vi.advanceTimersByTimeAsync(PROJECT_AUTOSAVE_IDLE_MS);
+      await controller.whenIdle();
+      expect(lastState(statuses)).toBe(state);
+      expect(controller.hasPendingChanges).toBe(true);
+      const before = statuses.length;
+
+      setConnectivity(false);
+      setConnectivity(true);
+      await vi.advanceTimersByTimeAsync(PROJECT_AUTOSAVE_MAX_WAIT_MS * 2);
+
+      // Neither "offline" nor "syncing" replaces the halt, and nothing is
+      // written behind it.
+      expect(statuses.slice(before)).toEqual([]);
+      expect(respond).toHaveBeenCalledTimes(1);
+      expect(controller.isHalted).toBe(true);
+      expect(controller.reannounceHalt()).toBe(true);
+      expect(statuses.at(-1)).toEqual({
+        state,
+        projectId: base.projectId,
+        ...(state === 'conflict' ? {} : { error: refusal })
+      });
+      controller.dispose();
+    }
+  );
+
+  it('keeps a pause across a connection drop and return', async () => {
+    const { controller, saves, statuses, setConnectivity } = harness();
+    const base = documentAt(2);
+    controller.openProject(base.projectId, 2);
+    controller.configure({ enabled: false });
+    controller.schedule(documentAt(3, base));
+    expect(lastState(statuses)).toBe('paused');
+    const before = statuses.length;
+
+    setConnectivity(false);
+    setConnectivity(true);
+    await vi.advanceTimersByTimeAsync(PROJECT_AUTOSAVE_MAX_WAIT_MS * 2);
+
+    expect(statuses.slice(before)).toEqual([]);
+    expect(saves).toHaveLength(0);
+    // Switching autosave back on still sends the held edit.
+    controller.configure({ enabled: true });
+    await vi.advanceTimersByTimeAsync(0);
+    await controller.whenIdle();
+    expect(saves).toHaveLength(1);
+    expect(lastState(statuses)).toBe('synced');
+    controller.dispose();
+  });
+
   it('stops on a fenced write and reports the account version', async () => {
     const { controller, saves, statuses, conflicts } = harness({
       respond: () =>
@@ -1752,12 +1820,16 @@ describe('cloud project autosave — canonical deduplication', () => {
     controller.openProject(document.projectId, 1);
     controller.schedule(document);
     const first = controller.flush();
-    // The first request is chained but has not started yet.
+    // The first request is chained but has not started yet. It is unsent,
+    // but a derived-only copy of it is no new edit: nothing is debounced.
+    const queuedCount = statuses.length;
     controller.schedule(derived);
-    expect(controller.hasPendingChanges).toBe(false);
+    expect(statuses).toHaveLength(queuedCount);
+    expect(controller.hasPendingChanges).toBe(true);
     await started.wait;
     controller.schedule(derived);
-    expect(controller.hasPendingChanges).toBe(false);
+    expect(statuses).toHaveLength(queuedCount);
+    expect(controller.hasPendingChanges).toBe(true);
     const newer = documentAt(3, document);
     controller.schedule(newer);
     const count = statuses.length;
@@ -1804,7 +1876,8 @@ describe('cloud project autosave — flushing', () => {
     controller.schedule(documentAt(3, document));
     const first = controller.flush();
     await started.wait;
-    expect(controller.hasPendingChanges).toBe(false);
+    // Taken off the debounce but not acknowledged: still unsent.
+    expect(controller.hasPendingChanges).toBe(true);
     const draining = controller.flushPending();
     controller.schedule(documentAt(4, document));
     held.open();
@@ -1884,6 +1957,80 @@ describe('cloud project autosave — flushing', () => {
       { version: 5, expectedVersion: 3 }
     ]);
     expect(controller.hasPendingChanges).toBe(false);
+    controller.dispose();
+  });
+
+  it('reports synced only once a snapshot queued behind the finished write lands', async () => {
+    const firstHeld = gate();
+    const secondHeld = gate();
+    const secondStarted = gate();
+    const { controller, saves, statuses } = harness({
+      respond: async (input) => {
+        if (input.document.version === 3) await firstHeld.wait;
+        if (input.document.version === 4) {
+          secondStarted.open();
+          await secondHeld.wait;
+        }
+        return {
+          projectId: input.document.projectId,
+          version: input.document.version,
+          updatedAt: '2026-01-01T00:00:00.000Z'
+        };
+      }
+    });
+    const document = documentAt(2);
+    controller.openProject(document.projectId, 2);
+    controller.schedule(documentAt(3, document));
+    const first = controller.flush();
+    await vi.advanceTimersByTimeAsync(0);
+    controller.schedule(documentAt(4, document));
+    const second = controller.flush();
+    expect(controller.hasPendingChanges).toBe(true);
+    const before = statuses.length;
+    firstHeld.open();
+    await first;
+    await secondStarted.wait;
+    // The account holds v3, not the v4 already on its way.
+    expect(saves.map((save) => save.version)).toEqual([3]);
+    expect(controller.hasPendingChanges).toBe(true);
+    expect(statuses.slice(before).map((status) => status.state)).not.toContain(
+      'synced'
+    );
+    secondHeld.open();
+    await second;
+    expect(saves.map((save) => save.version)).toEqual([3, 4]);
+    expect(controller.hasPendingChanges).toBe(false);
+    expect(lastState(statuses)).toBe('synced');
+    controller.dispose();
+  });
+
+  it('does not count a write queued for an earlier opening as unsent', async () => {
+    const held = gate();
+    const { controller } = harness({
+      respond: async (input) => {
+        if (input.document.version === 3) await held.wait;
+        return {
+          projectId: input.document.projectId,
+          version: input.document.version,
+          updatedAt: '2026-01-01T00:00:00.000Z'
+        };
+      }
+    });
+    const document = documentAt(2);
+    controller.openProject(document.projectId, 2);
+    controller.schedule(documentAt(3, document));
+    const first = controller.flush();
+    await vi.advanceTimersByTimeAsync(0);
+    controller.schedule(documentAt(4, document));
+    const second = controller.flush();
+    expect(controller.hasPendingChanges).toBe(true);
+    // A new baseline makes both in-flight and queued snapshots stale.
+    controller.adoptAccountVersion(document.projectId, 7);
+    expect(controller.hasPendingChanges).toBe(false);
+    held.open();
+    await Promise.all([first, second]);
+    expect(controller.hasPendingChanges).toBe(false);
+    expect(controller.syncedVersion).toBe(7);
     controller.dispose();
   });
 

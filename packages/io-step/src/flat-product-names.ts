@@ -5,7 +5,7 @@
  * order. Check the full root count before using any declared solid index.
  */
 
-function afterString(text: string, start: number): number {
+export function afterString(text: string, start: number): number {
   let end = text.indexOf("'", start + 1);
   while (end !== -1 && text[end + 1] === "'") {
     end = text.indexOf("'", end + 2);
@@ -44,7 +44,7 @@ function nextRead(text: string, at: number): number {
  * delimiters are read across ignored octets, as Part 21 requires (§5.6),
  * so `/` and `*` split by a line break still open or close one.
  */
-function commentEnd(text: string, at: number): number {
+export function commentEnd(text: string, at: number): number {
   const star = nextRead(text, at + 1);
   if (text[star] !== '*') return -1;
   for (let from = star + 1; ;) {
@@ -172,7 +172,7 @@ const FORMATION_TYPES = new Set([
   'PRODUCT_DEFINITION_FORMATION_WITH_SPECIFIED_SOURCE'
 ]);
 
-function productLabel(slot: string | undefined): string {
+export function productLabel(slot: string | undefined): string {
   if (!slot?.startsWith("'") || afterString(slot, 0) !== slot.length) return '';
   // The Unicode forms are emitted by modern AP214/AP242 writers. Leave
   // unsupported Part 21 escape sequences unnamed instead of displaying them.

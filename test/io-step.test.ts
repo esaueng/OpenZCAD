@@ -47,4 +47,81 @@ describe('STEP metadata parsing', () => {
     expect(metadata.products.length).toBe(1_000);
     expect(metadata.products[0]).toBe('P0');
   });
+
+  it('caps colours independently of products', () => {
+    const text = [
+      ...Array.from(
+        { length: 1_500 },
+        (_, index) => `#${index}=COLOUR_RGB('C${index}',0.,0.,0.);`
+      ),
+      "#9999=PRODUCT('Late product','x','',(#1));"
+    ].join('\n');
+    const metadata = parseStepMetadata('colours.step', text);
+    expect(metadata.colors.length).toBe(1_000);
+    expect(metadata.colors.at(-1)).toBe('C999');
+    expect(metadata.products).toEqual(['Late product']);
+  });
+
+  it('reads only entity records, not comments, strings or longer keywords', () => {
+    const text = [
+      "/* #1=PRODUCT('Ghost','Ghost','',(#9)); COLOUR_RGB('Ghost',0.,0.,0.); */",
+      "#2=PRODUCT_DEFINITION('PRODUCT(''Fake'')','',#3,#4);",
+      "#5=APPLIED_PRODUCT('Prefixed');",
+      "#6=!PRODUCT('User defined');",
+      "#7=PRODUCT('Real','Real','',(#9));",
+      "#8=DRAUGHTING_PRE_DEFINED_COLOUR('COLOUR_RGB(''Fake'')');"
+    ].join('\n');
+    expect(parseStepMetadata('noise.step', text)).toEqual({
+      name: 'noise.step',
+      products: ['Real'],
+      colors: []
+    });
+  });
+
+  it("decodes doubled quotes instead of truncating O''Ring", () => {
+    const metadata = parseStepMetadata(
+      'quotes.step',
+      "#1=PRODUCT('O''Ring','O''Ring','',(#9));\n" +
+        "#2=COLOUR_RGB('Owner''s red',1.,0.,0.);\n" +
+        "#3=PRODUCT('''Quoted''','x','',(#9));"
+    );
+    expect(metadata.products).toEqual(["O'Ring", "'Quoted'"]);
+    expect(metadata.colors).toEqual(["Owner's red"]);
+  });
+
+  it('accepts whitespace and comments between the keyword and its string', () => {
+    const metadata = parseStepMetadata(
+      'spaced.step',
+      "#1=PRODUCT ( 'Plate','Plate','',(#9));\n" +
+        "#2 = PRODUCT(\n  'Bracket','Bracket','',(#9));\n" +
+        "#3=PRODUCT /* id */ ('Pin','Pin','',(#9));\n" +
+        "#4=COLOUR_RGB ( 'Teal',0.,0.5,0.5);\n" +
+        "#5=COLOUR_RGB(\r\n'',0.,0.,0.);\n" +
+        "#6=(COLOUR_RGB('Complex',1.,1.,1.) REPRESENTATION_ITEM('x'));"
+    );
+    expect(metadata.products).toEqual(['Plate', 'Bracket', 'Pin']);
+    expect(metadata.colors).toEqual(['Teal', 'unnamed', 'Complex']);
+  });
+
+  it('decodes Part 21 Unicode escapes in labels', () => {
+    const metadata = parseStepMetadata(
+      'unicode.step',
+      "#1=PRODUCT('Gr\\X2\\00FC\\X0\\n','x','',(#9));"
+    );
+    expect(metadata.products).toEqual(['Grün']);
+  });
+
+  it('skips non-string identifiers and stops at an unterminated string', () => {
+    const metadata = parseStepMetadata(
+      'odd.step',
+      "#1=PRODUCT($,'x','',(#9));\n#2=PRODUCT('','x','',(#9));\n" +
+        "#3=COLOUR_RGB(*,0.,0.,0.);\n#4=PRODUCT('Kept','x','',(#9));\n" +
+        "#5=PRODUCT('Open"
+    );
+    expect(metadata).toEqual({
+      name: 'odd.step',
+      products: ['Kept'],
+      colors: []
+    });
+  });
 });

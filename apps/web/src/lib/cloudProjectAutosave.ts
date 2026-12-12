@@ -286,8 +286,13 @@ export class CloudProjectAutosave {
     );
   }
 
+  /**
+   * Whether this device holds an edit the account has not acknowledged: one
+   * still debounced, or one taken for a write to the open project that has
+   * not settled yet, in flight or queued behind another.
+   */
   get hasPendingChanges(): boolean {
-    return this.#pending !== null;
+    return this.#pending !== null || this.#hasOutstandingWrites();
   }
 
   /** The account version this device is currently writing against. */
@@ -474,7 +479,7 @@ export class CloudProjectAutosave {
     this.#haltCause = undefined;
     this.#automaticRetries = 0;
     if (!this.#pending) {
-      this.#emit('synced');
+      this.#emit(this.#hasOutstandingWrites() ? 'syncing' : 'synced');
     } else if (!this.#enabled) {
       this.#emit('paused');
     } else if (!this.#connectivity.isOnline()) {
@@ -990,6 +995,12 @@ export class CloudProjectAutosave {
   #afterSave(result: SaveResult): void {
     if (result.state === 'saved') {
       this.#automaticRetries = 0;
+      // A newer snapshot already queued (a flush while this write was in
+      // flight) is still on its way: the account does not hold the latest
+      // edit yet, and that write reports when it settles.
+      if (!this.#pending && this.#hasOutstandingWrites()) {
+        return;
+      }
       if (!this.#pending) {
         this.#pendingSince = null;
         this.#emit('synced');
@@ -1037,7 +1048,16 @@ export class CloudProjectAutosave {
     }
     this.#clearTimer();
     if (!online) {
-      if (this.#pending) {
+      // Only an edit that would otherwise be written is held by the
+      // connection. A halt, a pause or a project the account does not have
+      // keeps its own state: reporting it as offline would hide it, and
+      // nothing reported back on reconnect, so it stayed hidden.
+      if (
+        this.#pending &&
+        this.#project?.projectId === this.#pending.projectId &&
+        !this.#halted &&
+        this.#enabled
+      ) {
         this.#emit('offline');
       }
       return;
@@ -1047,6 +1067,26 @@ export class CloudProjectAutosave {
       this.#emit('syncing');
       this.#armTimer(0);
     }
+  }
+
+  /**
+   * Writes for the open project taken off `#pending` and not settled yet.
+   * Snapshots from an earlier project epoch settle as stale, and ones a
+   * checkpoint already carried are dropped, so neither is outstanding.
+   */
+  #hasOutstandingWrites(): boolean {
+    const project = this.#project;
+    if (!project) return false;
+    for (const waiting of this.#queued) {
+      if (
+        waiting.projectEpoch === project.epoch &&
+        waiting.projectId === project.projectId &&
+        !this.#checkpointed.has(waiting)
+      ) {
+        return true;
+      }
+    }
+    return false;
   }
 
   #isActive(epoch: number, projectId: string): boolean {

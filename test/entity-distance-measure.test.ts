@@ -57,6 +57,29 @@ const value = (answer: ReturnType<typeof maximumDistance>) => {
 };
 
 describe('maximum distance (M13)', () => {
+  it.each([1, 1000, 10000])(
+    'keeps a near-axis maximum on a tilted rim of radius %i',
+    (r) => {
+      const a = 1 / Math.hypot(1, 1, 1);
+      const d = r * 1.1e-9;
+      const answer = maximumDistance(point(r * a + d, r * a - d, r * a), {
+        type: 'circle',
+        center: p(0, 0, 0),
+        axis: p(a, a, a),
+        radius: r,
+        closed: true
+      });
+      if ('refused' in answer) throw new Error(answer.refused);
+      const { x, y, z } = answer.to;
+      expect((x + y + z) / r).toBeCloseTo(0, 12);
+      expect(Math.hypot(x, y, z) / r).toBeCloseTo(1, 12);
+      expect(answer.value / r).toBeCloseTo(
+        Math.hypot(1, 1 + (Math.SQRT2 * d) / r),
+        12
+      );
+    }
+  );
+
   it('is reached at segment ends', () => {
     const answer = maximumDistance(
       segment([0, 0, 0], [10, 0, 0]),

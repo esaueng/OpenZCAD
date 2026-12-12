@@ -272,6 +272,25 @@ describe('measurement cloud reconciliation', () => {
     );
   });
 
+  it('accepts a newer account list on the final conflict read', async () => {
+    const local = record('2026-08-07T12:00:00.000Z', 'Local');
+    const newer = record('2026-08-07T13:00:00.000Z', 'Remote');
+    let revision = 0;
+    const cloud: ProjectMeasurementCloudApi = {
+      loadProjectMeasurements: async () => ({
+        revision,
+        record: revision === 3 ? newer : null
+      }),
+      saveProjectMeasurements: async () => {
+        revision++;
+        throw revisionConflict();
+      }
+    };
+    await expect(
+      syncProjectMeasurements(cloud, local.projectId, local)
+    ).resolves.toEqual({ revision: 3, record: newer, source: 'cloud' });
+  });
+
   it('prefers cloud on an ambiguous equal timestamp', async () => {
     const local = record('2026-08-07T12:00:00.000Z', 'Local');
     const remote = record('2026-08-07T12:00:00.000Z', 'Remote');
@@ -403,6 +422,23 @@ describe('measurement polling and page visibility', () => {
     await settle();
     return { device, harness, watcher, load };
   }
+
+  it('keeps the newer device list after repeated conflicts and retries while hidden', async () => {
+    const { device, harness, watcher } = await started();
+    setVisibility('hidden');
+    const newer = record('2026-08-07T11:00:00.000Z', 'New reading');
+    device.current = newer;
+    for (let i = 0; i < 3; i++)
+      harness.save.mockRejectedValueOnce(revisionConflict());
+    watcher.push(newer);
+    await settle();
+    expect(harness.save).toHaveBeenCalledTimes(3);
+    expect(device.current).toEqual(newer);
+    vi.advanceTimersByTime(MEASUREMENT_POLL_INTERVAL_MS);
+    await settle();
+    expect(harness.snapshot().record).toEqual(newer);
+    watcher.stop();
+  });
 
   it('re-reads the account on the interval while visible', async () => {
     const { watcher, load } = await started();

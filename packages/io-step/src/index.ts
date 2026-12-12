@@ -1,4 +1,5 @@
 import { boundedName } from '@openzcad/shared';
+import { afterString, commentEnd, productLabel } from './flat-product-names';
 /**
  * STEP (ISO 10303-21) import-side helpers.
  *
@@ -152,41 +153,83 @@ export function sanitizeStepHeaderPrivacy(
  */
 const MAX_METADATA_MATCHES = 1_000;
 
-function collectMatches(
-  text: string,
-  pattern: RegExp,
-  map: (match: RegExpExecArray) => string | undefined
-): string[] {
-  const collected: string[] = [];
-  for (const match of text.matchAll(pattern)) {
-    const value = map(match);
-    if (value) {
-      collected.push(boundedName(value));
-    }
-    if (collected.length >= MAX_METADATA_MATCHES) {
-      break;
-    }
+/** The index of the next token from `at`, past whitespace and comments. */
+function nextToken(text: string, at: number): number {
+  for (;;) {
+    while (at < text.length && /\s/.test(text[at]!)) at++;
+    if (text[at] !== '/') return at;
+    const end = commentEnd(text, at);
+    if (end === -1) return at;
+    at = end;
   }
-  return collected;
 }
 
 /**
  * Lightweight metadata scan of a STEP file (product names and colors). The
  * geometry itself is imported by the kernel; this only reads the labels needed
- * to describe the file to the user.
+ * to describe the file to the user: each PRODUCT's identifier and each
+ * COLOUR_RGB's name, decoded from Part 21 string syntax.
  */
 export function parseStepMetadata(
   fileName: string,
   text: string
 ): ParsedStepMetadata {
-  const products = collectMatches(
-    text,
-    /PRODUCT\('([^']+)'/g,
-    (match) => match[1]
-  );
-  const colors = collectMatches(text, /COLOUR_RGB\('([^']*)'/g, (match) =>
-    match[1] ? match[1] : 'unnamed'
-  );
+  const products: string[] = [];
+  const colors: string[] = [];
+  // Where the scan stops: strings, binaries, edition 3 URIs and comments are
+  // skipped whole, so a keyword inside one is never read as an entity; `\b`
+  // keeps PRODUCT_DEFINITION, APPLIED_PRODUCT and the like from reading as
+  // PRODUCT.
+  const markers = /['"</]|\b(?:PRODUCT|COLOUR_RGB)\b/gi;
+  for (let match; (match = markers.exec(text));) {
+    const at = match.index;
+    const token = match[0];
+    if (token === "'") {
+      markers.lastIndex = afterString(text, at);
+      continue;
+    }
+    if (token === '"' || token === '<') {
+      const end = text.indexOf(token === '"' ? '"' : '>', at + 1);
+      if (end === -1) break;
+      markers.lastIndex = end + 1;
+      continue;
+    }
+    if (token === '/') {
+      const end = commentEnd(text, at);
+      if (end > text.length) break;
+      if (end !== -1) markers.lastIndex = end;
+      continue;
+    }
+    // `!PRODUCT` names a user-defined entity, not the AP's PRODUCT.
+    if (text[at - 1] === '!') continue;
+    const isProduct = token.toUpperCase() === 'PRODUCT';
+    const target = isProduct ? products : colors;
+    const open = nextToken(text, markers.lastIndex);
+    if (text[open] !== '(') continue;
+    const quote = nextToken(text, open + 1);
+    markers.lastIndex = quote;
+    if (text[quote] !== "'") continue;
+    let end = text.indexOf("'", quote + 1);
+    while (end !== -1 && text[end + 1] === "'") {
+      end = text.indexOf("'", end + 2);
+    }
+    // An unterminated string runs to the end of the file: nothing follows.
+    if (end === -1) break;
+    const close = end + 1;
+    markers.lastIndex = close;
+    if (target.length >= MAX_METADATA_MATCHES) {
+      if (
+        products.length >= MAX_METADATA_MATCHES &&
+        colors.length >= MAX_METADATA_MATCHES
+      ) {
+        break;
+      }
+      continue;
+    }
+    const label = productLabel(text.slice(quote, close));
+    if (label) target.push(boundedName(label));
+    else if (!isProduct) target.push('unnamed');
+  }
   return { name: fileName, products, colors };
 }
 

@@ -3,13 +3,19 @@ import { createProjectDocument } from '@openzcad/document-core';
 import { toUserId, type ProjectDocument } from '@openzcad/shared';
 import {
   applyAccountProjectRefresh,
-  loadAccountRefresh
+  loadAccountRefresh,
+  ownedRefreshWrite
 } from '../apps/web/src/lib/accountProjectRefresh';
 import {
   ApiError,
   PROJECT_DOCUMENT_UNAVAILABLE_CODE
 } from '../apps/web/src/lib/api';
 import { CloudProjectAutosave } from '../apps/web/src/lib/cloudProjectAutosave';
+import {
+  LocalProjectSaveSupersededError,
+  LocalProjectWriteFencedError
+} from '../apps/web/src/lib/localProjectStore';
+import type { ProjectStorageOwnership } from '../apps/web/src/lib/projectTabOwnership';
 
 function gate() {
   let open!: () => void;
@@ -50,8 +56,9 @@ function harness() {
     current: () => live,
     isActive: () => true,
     hasPendingChanges: () => controller.hasPendingChanges,
-    saveLocal: vi.fn(async (document: ProjectDocument) => {
+    saveLocal: vi.fn(async (document: ProjectDocument): Promise<boolean> => {
       disk = document;
+      return true;
     }),
     apply: vi.fn((document: ProjectDocument) => {
       controller.adoptAccountVersion(document.projectId, document.version);
@@ -73,6 +80,10 @@ function harness() {
     get disk() {
       return disk;
     },
+    /** Another tab's save of the project, landing on the shared store. */
+    storeElsewhere(document: ProjectDocument) {
+      disk = document;
+    },
     get baseline() {
       return baseline;
     },
@@ -89,7 +100,7 @@ describe('account freshness pull', () => {
     const saveLocal = h.options.saveLocal.getMockImplementation()!;
     h.options.saveLocal.mockImplementationOnce(async (document) => {
       await held.wait;
-      await saveLocal(document);
+      return saveLocal(document);
     });
     const pulling = applyAccountProjectRefresh(h.options);
     const local = {
@@ -145,6 +156,176 @@ describe('account freshness pull', () => {
     expect(h.options.saveLocal).not.toHaveBeenCalled();
     expect(h.options.saveBaseline).not.toHaveBeenCalled();
     expect(h.options.apply).not.toHaveBeenCalled();
+    h.controller.dispose();
+  });
+});
+
+/** This tab's storage claim on `projectId`, which a test can take away. */
+function claim(projectId: string, owned = true) {
+  let holds = 0;
+  const ownership: ProjectStorageOwnership = {
+    projectId,
+    settled: Promise.resolve(),
+    owned,
+    retain: () => {
+      holds += 1;
+      return () => {
+        holds -= 1;
+      };
+    }
+  };
+  return {
+    read: () => ownership,
+    lose() {
+      ownership.owned = false;
+    },
+    get holds() {
+      return holds;
+    }
+  };
+}
+
+describe('account freshness pull under the storage claim', () => {
+  // Each store stand-in keeps `saveLocalProject`'s fence contract: a save
+  // that waits (a quota error retried once the translation cache is
+  // released) checks the fence where its transaction opens, and refuses
+  // with nothing written once it is false.
+  it('drops a pull whose quota-delayed device write outlives this tab owning the project', async () => {
+    const h = harness();
+    const ownership = claim(h.before.projectId);
+    const relief = gate();
+    const retrying = gate();
+    h.options.saveLocal.mockImplementation(
+      ownedRefreshWrite(ownership.read, async (document, { fence }) => {
+        // The first attempt ran out of quota; its retry waits for relief.
+        retrying.open();
+        await relief.wait;
+        if (!fence())
+          throw new LocalProjectWriteFencedError(document.projectId);
+        h.storeElsewhere(document);
+      })
+    );
+    const pulling = applyAccountProjectRefresh(h.options);
+    await retrying.wait;
+    expect(ownership.holds).toBe(1);
+    // Another tab takes the project over and saves an edit meanwhile.
+    ownership.lose();
+    const nextOwner = {
+      ...h.before,
+      name: 'Next owner edit',
+      version: h.remote.version + 1
+    };
+    h.storeElsewhere(nextOwner);
+    relief.open();
+    expect(await pulling).toBe('stale');
+    expect(h.disk).toBe(nextOwner);
+    expect(h.options.apply).not.toHaveBeenCalled();
+    expect(h.options.saveBaseline).not.toHaveBeenCalled();
+    expect(h.options.onDiverged).not.toHaveBeenCalled();
+    expect(h.baseline).toBe(h.before.version);
+    expect(h.controller.syncedVersion).toBe(h.before.version);
+    expect(ownership.holds).toBe(0);
+    h.controller.dispose();
+  });
+
+  it("leaves the next owner's copy when a restoration is delayed past the takeover", async () => {
+    const h = harness();
+    const ownership = claim(h.before.projectId);
+    const relief = gate();
+    const restoring = gate();
+    const local = {
+      ...h.before,
+      name: 'Unsaved local edit',
+      version: h.remote.version + 1
+    };
+    let writes = 0;
+    h.options.saveLocal.mockImplementation(
+      ownedRefreshWrite(ownership.read, async (document, { fence }) => {
+        writes += 1;
+        if (writes === 1) {
+          // The pulled copy lands, and an edit races it.
+          h.storeElsewhere(document);
+          h.setLive(local);
+          h.controller.schedule(local);
+          return;
+        }
+        restoring.open();
+        await relief.wait;
+        if (!fence())
+          throw new LocalProjectWriteFencedError(document.projectId);
+        h.storeElsewhere(document);
+      })
+    );
+    const pulling = applyAccountProjectRefresh(h.options);
+    await restoring.wait;
+    // A further edit while the restoration waits: once refused, it is not
+    // retried against storage this tab no longer holds.
+    const later = { ...local, name: 'Later edit', version: local.version + 1 };
+    h.setLive(later);
+    h.controller.schedule(later);
+    ownership.lose();
+    const nextOwner = {
+      ...h.before,
+      name: 'Next owner edit',
+      version: later.version + 1
+    };
+    h.storeElsewhere(nextOwner);
+    relief.open();
+    expect(await pulling).toBe('diverged');
+    expect(writes).toBe(2);
+    expect(h.options.saveLocal).toHaveBeenCalledTimes(2);
+    expect(h.disk).toBe(nextOwner);
+    expect(h.options.onDiverged).toHaveBeenCalledWith(local);
+    expect(h.options.apply).not.toHaveBeenCalled();
+    expect(h.options.saveBaseline).not.toHaveBeenCalled();
+    expect(h.controller.syncedVersion).toBe(h.before.version);
+    await h.controller.flushPending();
+    expect(h.writes).toEqual([]);
+    expect(ownership.holds).toBe(0);
+    h.controller.dispose();
+  });
+
+  it('writes nothing while another tab holds the project', async () => {
+    const h = harness();
+    const ownership = claim(h.before.projectId, false);
+    const save = vi.fn(async () => undefined);
+    h.options.saveLocal.mockImplementation(
+      ownedRefreshWrite(ownership.read, save)
+    );
+    expect(await applyAccountProjectRefresh(h.options)).toBe('stale');
+    expect(save).not.toHaveBeenCalled();
+    expect(h.disk).toBe(h.before);
+    expect(h.options.apply).not.toHaveBeenCalled();
+    expect(h.options.saveBaseline).not.toHaveBeenCalled();
+    h.controller.dispose();
+  });
+
+  it('treats a write superseded during quota relief as stale, not a failure', async () => {
+    const h = harness();
+    const ownership = claim(h.before.projectId);
+    h.options.saveLocal.mockImplementation(
+      ownedRefreshWrite(ownership.read, async (document) => {
+        throw new LocalProjectSaveSupersededError(document.projectId);
+      })
+    );
+    expect(await applyAccountProjectRefresh(h.options)).toBe('stale');
+    expect(h.options.apply).not.toHaveBeenCalled();
+    expect(h.options.saveBaseline).not.toHaveBeenCalled();
+    h.controller.dispose();
+  });
+
+  it('still reports other device-write failures', async () => {
+    const h = harness();
+    const ownership = claim(h.before.projectId);
+    const failure = new Error('disk full');
+    h.options.saveLocal.mockImplementation(
+      ownedRefreshWrite(ownership.read, async () => {
+        throw failure;
+      })
+    );
+    await expect(applyAccountProjectRefresh(h.options)).rejects.toBe(failure);
+    expect(h.options.apply).not.toHaveBeenCalled();
+    expect(ownership.holds).toBe(0);
     h.controller.dispose();
   });
 });

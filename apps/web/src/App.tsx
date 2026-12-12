@@ -10725,7 +10725,14 @@ export function App() {
         isActive: () =>
           isCurrent() && cloudProjectAutosaveRef.current === controller,
         hasPendingChanges: () => controller.hasPendingChanges,
-        saveLocal: saveLocalProject,
+        // Held to this tab's storage claim and fenced where the transaction
+        // opens, like autosave: a write delayed (by quota relief, say) past
+        // a takeover must not land on the next owner's save. Refused, the
+        // pull neither hydrates nor acknowledges the account version.
+        saveLocal: refresh.ownedRefreshWrite(
+          readWritableProjectClaim,
+          saveLocalProject
+        ),
         apply: (document) => {
           controller.adoptAccountVersion(document.projectId, document.version);
           remoteVersionsRef.current.set(document.projectId, document.version);
@@ -10758,6 +10765,7 @@ export function App() {
   }, [
     cloudFunctionsEnabled,
     doc?.projectId,
+    readWritableProjectClaim,
     session?.userId,
     shareSession,
     sharedAccountProject
