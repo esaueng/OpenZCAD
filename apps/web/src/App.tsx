@@ -9411,6 +9411,12 @@ export function App() {
           : assembleMode
             ? 'Assemble mode edits the assembly only — switch to Build to model'
             : projectEditDisabledReason;
+  // #2233: Import CAD files is a model edit, refused at commit by the guard
+  // above; its pickers say so before a file is chosen. A project open in
+  // another tab keeps its takeover offer, which the commit guard makes.
+  const cadImportDisabledReason = projectOpenElsewhere
+    ? null
+    : editDisabledReason;
   // The seat is waiting for the live session: one notice says so, and the
   // tools keep their own descriptions (design review I10).
   const liveSessionConnecting = editDisabledReason === LIVE_SESSION_CONNECTING;
@@ -25070,6 +25076,7 @@ export function App() {
   desktopMenuHandlerRef.current = (command) => {
     switch (command) {
       case 'open-model':
+        if (!ensureCanEdit('import geometry')) break;
         void openDesktopCadFile()
           .then((file) => (file ? handleImportFiles([file]) : undefined))
           .catch((error) => {
@@ -43184,7 +43191,10 @@ export function App() {
       group: 'File',
       keywords: ['step', 'stl', '3mf', 'obj', 'glb', 'ply', 'mesh'],
       icon: <Upload size={16} aria-hidden="true" />,
-      run: () => importInputRef.current?.click()
+      disabledReason: cadImportDisabledReason,
+      run: () => {
+        if (ensureCanEdit('import geometry')) importInputRef.current?.click();
+      }
     },
     {
       id: 'file-home',
@@ -45324,6 +45334,7 @@ export function App() {
           }
           onSaveAs={openSaveNameDialog}
           onImportFiles={(files) => void handleImportFiles(files)}
+          cadImportDisabledReason={cadImportDisabledReason}
           onExportStep={() => void handleExportStep()}
           onExportIges={() => void handleExportIges()}
           onExportCncLayout={handleExportCncLayout}

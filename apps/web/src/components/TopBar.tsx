@@ -248,6 +248,11 @@ export interface TopBarProps {
   /** Opens the naming dialog: File › Save revision as…. */
   onSaveAs(): void;
   onImportFiles(files: File[]): void;
+  /**
+   * #2233: why Import CAD files would be refused here (Draw, View, Tweak,
+   * a read-only seat), said before its picker opens, not after a file.
+   */
+  cadImportDisabledReason?: string | null;
   projectTransferBusy?: boolean;
   onImportProject?(file: File): void;
   /** Brings another project's bodies into this one: File › Insert project…. */
@@ -483,6 +488,7 @@ export function TopBar({
   onSaveToAccount,
   onSaveAs,
   onImportFiles,
+  cadImportDisabledReason = null,
   projectTransferBusy,
   onImportProject,
   onInsertProject,
@@ -999,6 +1005,7 @@ export function TopBar({
 
   const reloadDescriptionId = useId();
   const exactExportReasonId = useId();
+  const cadImportReasonId = useId();
   const exportWithheldId = useId();
   // On, the line under STEP and IGES stands in for their tooltip as their
   // description, so it keeps the tooltip's rebuild warning beside it.
@@ -1423,16 +1430,28 @@ export function TopBar({
               <button
                 type="button"
                 className="topbar-menu-item"
-                title={cadImportTitle({ shaprPair: true })}
+                disabled={cadImportDisabledReason !== null}
+                title={
+                  cadImportDisabledReason ??
+                  cadImportTitle({ shaprPair: true })
+                }
                 // The format list stays in its title: in the name it made
                 // this item answer to "STEP" beside Export STEP.
                 aria-label="Import CAD files…"
+                aria-describedby={
+                  cadImportDisabledReason ? cadImportReasonId : undefined
+                }
                 onClick={() => importInputRef.current?.click()}
               >
                 <Upload size={13} aria-hidden="true" />
                 <span>Import CAD files…</span>
                 <small>{CAD_IMPORT_FORMAT_LINE}</small>
               </button>
+              {cadImportDisabledReason && (
+                <span id={cadImportReasonId} className="topbar-menu-reason">
+                  {cadImportDisabledReason}
+                </span>
+              )}
               <input
                 ref={importInputRef}
                 type="file"

@@ -44,6 +44,7 @@ function renderTopBar(
     exportUnavailableReason?: string | null;
     exactExport?: ExactExportControls | null;
     exactExportDisabledReason?: string | null;
+    cadImportDisabledReason?: string | null;
     onExactExportShown?: () => () => void;
     /**
      * Props the TopBar's parent derives from its own state, as App derives
@@ -103,6 +104,9 @@ function renderTopBar(
           : {})}
         {...('exactExportDisabledReason' in options
           ? { exactExportDisabledReason: options.exactExportDisabledReason }
+          : {})}
+        {...('cadImportDisabledReason' in options
+          ? { cadImportDisabledReason: options.cadImportDisabledReason }
           : {})}
         saveState={options.saveState ?? 'local'}
         geometryPending={options.geometryPending}
@@ -774,6 +778,39 @@ describe('TopBar File menu', () => {
     const part = new File(['solid'], 'part.stl');
     fireEvent.change(input, { target: { files: [part] } });
     expect(onImportFiles).toHaveBeenCalledWith([part]);
+  });
+
+  // #2233: Draw opened the picker, then refused the file once chosen.
+  it('says why Import CAD files is off before its picker opens', () => {
+    const reason =
+      'Draw mode edits drawing sheets only — switch to Build to model';
+    const { onImportFiles } = renderTopBar({ cadImportDisabledReason: reason });
+    fileMenu().open = true;
+    const item = screen.getByRole('button', { name: 'Import CAD files…' });
+    expect(item).toBeDisabled();
+    expect(item).toHaveAttribute('title', reason);
+    expect(item).toHaveAccessibleDescription(reason);
+    const pick = vi.spyOn(
+      screen.getByLabelText<HTMLInputElement>('Import STEP or a mesh file…'),
+      'click'
+    );
+    fireEvent.click(item);
+    expect(pick).not.toHaveBeenCalled();
+    expect(onImportFiles).not.toHaveBeenCalled();
+  });
+
+  it('opens the import picker where the import is allowed', () => {
+    renderTopBar({ cadImportDisabledReason: null });
+    fileMenu().open = true;
+    const item = screen.getByRole('button', { name: 'Import CAD files…' });
+    expect(item).toBeEnabled();
+    expect(item).not.toHaveAttribute('aria-describedby');
+    const pick = vi.spyOn(
+      screen.getByLabelText<HTMLInputElement>('Import STEP or a mesh file…'),
+      'click'
+    );
+    fireEvent.click(item);
+    expect(pick).toHaveBeenCalledOnce();
   });
 
   it('keeps the import format list out of the import name', () => {
