@@ -58,7 +58,8 @@ import {
 } from './exact-cylinder-ops';
 import {
   assignCarrierFace,
-  carryAnalyticFaces
+  carryAnalyticFaces,
+  withBoundaryEdgeLineage
 } from './exact-operation-lineage';
 import {
   cylinderCarrier,
@@ -950,7 +951,13 @@ export function buildFeaturePattern(
   }
   if (declined) lineage.diagnostics.push(declined);
   result.consumed.add(data.targetBodyId);
-  result.shapes.set(feature.bodyId, { solids: [solid], lineage });
+  // #2164: each edge between two of those named faces (a copied bore's
+  // rims) is named by that pair, as a hole's are, so a drawing's diameter
+  // on it follows the same bore through a resize.
+  result.shapes.set(feature.bodyId, {
+    solids: [solid],
+    lineage: withBoundaryEdgeLineage(kernel, solid, feature.featureId, lineage)
+  });
   inheritMeshOrigin(result, data.targetBodyId, feature.bodyId);
   prefix?.commit();
 }
