@@ -311,9 +311,9 @@ function solidEntity(entity: DxfSolid): string[] {
   return out;
 }
 
-function polylineEntity(entity: DxfPolyline): string[] {
+function appendPolyline(out: string[], entity: DxfPolyline): void {
   const layer = layerName(entity.layer);
-  const out = [
+  out.push(
     ...group(0, 'POLYLINE'),
     ...group(8, layer),
     // 66=1: vertices follow as separate entities (required in R12).
@@ -322,7 +322,7 @@ function polylineEntity(entity: DxfPolyline): string[] {
       70,
       String((entity.closed ? 1 : 0) | (entity.continuousLinetype ? 128 : 0))
     )
-  ];
+  );
   for (const [x, y] of entity.points) {
     out.push(
       ...group(0, 'VERTEX'),
@@ -333,7 +333,6 @@ function polylineEntity(entity: DxfPolyline): string[] {
     );
   }
   out.push(...group(0, 'SEQEND'));
-  return out;
 }
 
 /**
@@ -517,7 +516,7 @@ export function writeDxf(
         lines.push(...arcEntity(entity));
         break;
       case 'polyline':
-        lines.push(...polylineEntity(entity));
+        appendPolyline(lines, entity);
         break;
       case 'solid':
         lines.push(...solidEntity(entity));

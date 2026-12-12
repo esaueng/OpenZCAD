@@ -797,6 +797,7 @@ import {
 } from './lib/libraryRefresh';
 import { rateLimitOf, type RateLimit } from './lib/rateLimit';
 import {
+  pinProjectStorageAcquisition,
   projectStorageWriteAccess,
   writeLocalProjectUnderClaim,
   writeUnclaimedProjectStorage,
@@ -10653,6 +10654,12 @@ export function App() {
       if (!controller || !current) {
         return;
       }
+      // The tenure this pull's device writes belong to, fixed with the
+      // document it compares against: a takeover during the fetch or a
+      // quota wait, even one this tab later takes back, refuses them.
+      const refreshClaim = pinProjectStorageAcquisition(
+        readWritableProjectClaim
+      );
       // Asked on every tick rather than once when the effect was set up. Both
       // answers change without anything here changing with them: saving the
       // open project to the account makes it worth polling, and resolving a
@@ -10725,7 +10732,11 @@ export function App() {
         isActive: () =>
           isCurrent() && cloudProjectAutosaveRef.current === controller,
         hasPendingChanges: () => controller.hasPendingChanges,
-        saveLocal: saveLocalProject,
+        // Held to this tab's storage claim and fenced where the transaction
+        // opens, like autosave: a write delayed (by quota relief, say) past
+        // a takeover must not land on the next owner's save. Refused, the
+        // pull neither hydrates nor acknowledges the account version.
+        saveLocal: refresh.ownedRefreshWrite(refreshClaim, saveLocalProject),
         apply: (document) => {
           controller.adoptAccountVersion(document.projectId, document.version);
           remoteVersionsRef.current.set(document.projectId, document.version);
@@ -10758,6 +10769,7 @@ export function App() {
   }, [
     cloudFunctionsEnabled,
     doc?.projectId,
+    readWritableProjectClaim,
     session?.userId,
     shareSession,
     sharedAccountProject
@@ -14261,7 +14273,8 @@ export function App() {
     if (!controller) {
       if (!newerQueued) setSaveState(cloudAvailable ? 'synced' : 'local');
     } else if (controller.holdsDocument(pending)) {
-      if (!newerQueued) setSaveState('synced');
+      if (!newerQueued && !controller.reannounceHaltAfterSave())
+        setSaveState('synced');
     } else if (encryptedRoomProject && collaboration.status === 'live') {
       // The encrypted room writes this version to the account itself
       // (ADR-024 slice 4-9); a second, separately sealed copy would only
@@ -22659,6 +22672,7 @@ export function App() {
         // save point the echo minted, or that push would replace it. The
         // controller gives it to writes already queued; this, to the model.
         showAccountEcho(withEchoedSavePoints(savingManager.document, saved));
+        if (controller?.reannounceHaltAfterSave()) return;
         setCloudAvailable(true);
         setStatus(sourceWarning ?? 'Made a save point.');
         return;
@@ -22671,12 +22685,16 @@ export function App() {
       }
       if (savingManager.document.version === savingDocument.version) {
         showAccountEcho(restored);
-        setSaveState('synced');
-      }
-      setCloudAvailable(true);
-      if (savingManager.document.version !== savingDocument.version) {
+      } else {
         await saveOwned(savingManager.document);
+        if (!isCurrentProject()) return;
       }
+      // The checkpoint or the device write can outlive a freshness poll
+      // which put the account copy into repair. Keep its notice and action.
+      if (controller?.reannounceHaltAfterSave()) return;
+      if (savingManager.document.version === savingDocument.version)
+        setSaveState('synced');
+      setCloudAvailable(true);
       setStatus(sourceWarning ?? 'Made a save point.');
     } catch (error) {
       if (!isCurrentProject()) {

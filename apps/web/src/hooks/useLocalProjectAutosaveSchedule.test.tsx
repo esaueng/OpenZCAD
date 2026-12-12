@@ -177,7 +177,8 @@ describe('accepted-document autosave scheduling', () => {
     expect(h.write).toHaveBeenCalledTimes(2);
     expect(h.statuses).toEqual([]);
     expect(h.result.current.status).toBe('syncing');
-    expect(h.cloud.hasPendingChanges).toBe(false);
+    // Only the in-flight upload is unsent; the refresh queued nothing.
+    expect(h.cloud.hasPendingChanges).toBe(true);
     const newer = { ...committed, version: 3, name: 'New canonical edit' };
     h.rerender({ document: newer, preview: null });
     await act(async () => h.local.flush());

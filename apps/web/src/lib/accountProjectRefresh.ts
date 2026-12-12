@@ -1,5 +1,11 @@
 import type { ProjectDocument } from '@openzcad/shared';
 import { isProjectDocumentUnavailableError } from './api';
+import { LocalProjectSaveSupersededError } from './localProjectStore';
+import {
+  pinProjectStorageAcquisition,
+  writeOwnedProjectStorage,
+  type ProjectStorageOwnership
+} from './projectTabOwnership';
 
 /**
  * What a freshness poll fetched for the open project: the newer account
@@ -25,14 +31,58 @@ export async function loadAccountRefresh(
   }
 }
 
-/** Commit a pulled account document only while its local baseline is unchanged. */
+/**
+ * The device writes a freshness pull makes, held to this tab's storage claim
+ * the way autosave's are: true once one landed, false when nothing was
+ * written because this tab does not hold the project (another tab owns it,
+ * or took it while the write waited, say on quota relief) or a later save of
+ * the project committed first. Either way the stored copy is someone else's
+ * newer work, so the pull must neither hydrate nor acknowledge its document.
+ *
+ * Every write is pinned to the acquisition `read` answers when this is
+ * called ({@link pinProjectStorageAcquisition}): pass a read pinned where
+ * the pull began to cover its fetch as well. Once this tab loses the
+ * project, every later write of the pull is refused, even after it regains
+ * it: the tab that held it meanwhile may have saved over what the pull read.
+ */
+export function ownedRefreshWrite(
+  read: () => ProjectStorageOwnership | null | undefined,
+  save: (
+    document: ProjectDocument,
+    options: { fence: () => boolean }
+  ) => Promise<void>
+): (document: ProjectDocument) => Promise<boolean> {
+  const pinned = pinProjectStorageAcquisition(read);
+  return async (document) => {
+    try {
+      const written = await writeOwnedProjectStorage(
+        pinned,
+        document.projectId,
+        (held) => save(document, { fence: held })
+      );
+      // The transaction may have started under this claim but completed
+      // after a handoff. Its result can no longer authorize hydration.
+      return written && pinned() !== null;
+    } catch (error) {
+      if (error instanceof LocalProjectSaveSupersededError) return false;
+      throw error;
+    }
+  };
+}
+
+/**
+ * Commit a pulled account document only while its local baseline is
+ * unchanged. `saveLocal` resolves false when the device write was refused
+ * ({@link ownedRefreshWrite}); the pull is then stale, and a restoration
+ * stops rather than writing over the copy that superseded it.
+ */
 export async function applyAccountProjectRefresh(options: {
   before: ProjectDocument;
   remote: ProjectDocument;
   current: () => ProjectDocument | null;
   isActive: () => boolean;
   hasPendingChanges: () => boolean;
-  saveLocal: (document: ProjectDocument) => Promise<void>;
+  saveLocal: (document: ProjectDocument) => Promise<boolean>;
   apply: (document: ProjectDocument) => void;
   saveBaseline: (document: ProjectDocument) => Promise<void>;
   onDiverged: (document: ProjectDocument) => void;
@@ -44,7 +94,9 @@ export async function applyAccountProjectRefresh(options: {
     !options.hasPendingChanges();
   if (!options.isActive() || !unchanged(current())) return 'stale';
 
-  await options.saveLocal(remote);
+  // Refused: another tab holds the project, or a newer save landed first.
+  // What is stored is not this pull's to replace, so nothing is adopted.
+  if (!(await options.saveLocal(remote))) return 'stale';
   let live = current();
   if (!options.isActive() || live?.projectId !== before.projectId)
     return 'stale';
@@ -55,7 +107,10 @@ export async function applyAccountProjectRefresh(options: {
     options.onDiverged(live);
     do {
       const restoring = live;
-      await options.saveLocal(restoring);
+      // Refused once this tab let the project go, even if it has since
+      // regained it (or once a later save of it committed): the stored
+      // copy is the next owner's, and stays.
+      if (!(await options.saveLocal(restoring))) break;
       live = current();
       if (
         live?.projectId !== before.projectId ||

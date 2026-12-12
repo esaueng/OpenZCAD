@@ -221,6 +221,7 @@ describe('autosave under the project storage claim', () => {
     const ownership: ProjectStorageOwnership = {
       projectId: baseDocument.projectId,
       owned: true,
+      acquisition: 1,
       settled: Promise.resolve(),
       retain() {
         // App's cleanup runs in the microtask after the grant.
