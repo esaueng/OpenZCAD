@@ -31,6 +31,7 @@ import {
   coupledJointLimits,
   createId,
   type BodyId,
+  type FeatureWarning,
   type ProjectDocument
 } from '@openzcad/shared';
 import {
@@ -159,6 +160,11 @@ export interface AssemblyPanelProps {
    * rows did not load); they say it rather than "Checking".
    */
   checkingStalled?: string;
+  /**
+   * #2185: the typed failure record of `document`'s build, which tells a
+   * part whose source failed to rebuild from one whose source is gone.
+   */
+  featureWarnings?: readonly FeatureWarning[];
   /** AS04: a check or sweep was asked for (the view retries its rows). */
   onInterferenceCheckStart?(): void;
   /**
@@ -290,6 +296,7 @@ function AssemblyLists({
   unavailableParts,
   checkingParts,
   checkingStalled,
+  featureWarnings,
   bomRowParts,
   onInterferenceCheckStart,
   sections,
@@ -318,6 +325,13 @@ function AssemblyLists({
   );
   if (!model) return null;
   const { set, solution, bodyByComponent } = model;
+  const shownDocument = displayDocument ?? document;
+  // A row's own build is shown in place of `document`'s: its own record,
+  // which this one is not, would say what failed there.
+  const shownWarnings =
+    shownDocument.derived.warnings === document.derived.warnings
+      ? featureWarnings
+      : undefined;
   const app = { document, execute, onStatus };
   const chip = assemblyStatusChip(set, solution);
   // Set up motion only adds a joint: with every part fixed or already
@@ -544,17 +558,26 @@ function AssemblyLists({
           <ul className="assembly-list">
             {set.components.map((component) => {
               const missing = bodyByComponent.get(component.id) === null;
+              const unavailable = unavailableParts?.get(component.id);
+              const checking = checkingParts?.has(component.id) ?? false;
               // #2185: a deleted source and one that failed to rebuild
-              // differ: repairing the latter brings the same part back.
-              const stale = missing
-                ? staleSourceFlag(
-                    assemblyStaleSource(
-                      displayDocument ?? document,
-                      component.bodyId
-                    )
+              // differ: repairing the latter brings the same part back. A
+              // part pinned to its own row says that row's state instead,
+              // and the record describes only `document`'s own build.
+              const staleSource = missing
+                ? assemblyStaleSource(
+                    shownDocument,
+                    component.bodyId,
+                    unavailable || checking || bomRowParts?.has(component.id)
+                      ? undefined
+                      : shownWarnings
                   )
                 : null;
-              const unavailable = unavailableParts?.get(component.id);
+              const stale =
+                staleSource &&
+                (staleSource.kind === 'deleted' || (!unavailable && !checking))
+                  ? staleSourceFlag(staleSource)
+                  : null;
               const selected = selectedComponentIds.includes(component.id);
               const expanded = component.id === selectedComponentId;
               const role = solution.roles.get(component.id) ?? 'free';
@@ -637,7 +660,7 @@ function AssemblyLists({
                             <TriangleAlert size={12} aria-hidden="true" />
                             Not built
                           </span>
-                        ) : checkingParts?.has(component.id) ? (
+                        ) : checking ? (
                           checkingStalled ? (
                             <span
                               className="assembly-row-flag"
@@ -675,11 +698,7 @@ function AssemblyLists({
                       }}
                       aria-label={`Activate ${component.name}`}
                       aria-pressed={expanded}
-                      disabled={
-                        missing ||
-                        !!unavailable ||
-                        checkingParts?.has(component.id)
-                      }
+                      disabled={missing || !!unavailable || checking}
                       onClick={() =>
                         assemblyRuntime.selectComponent(component.id)
                       }

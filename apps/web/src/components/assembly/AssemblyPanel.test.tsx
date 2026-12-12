@@ -37,7 +37,10 @@ function renderPanel(
     onAnnounce?: (message: string, options?: { undo?: boolean }) => void;
     sections?: AssemblyPanelProps['sections'];
     touch?: boolean;
-  } = {}
+  } & Pick<
+    AssemblyPanelProps,
+    'featureWarnings' | 'checkingParts' | 'unavailableParts'
+  > = {}
 ) {
   const recorder = recordingExecute(manager.manager);
   registerAssemblyCommitHandlers({
@@ -120,37 +123,70 @@ describe('AssemblyPanel (one left sidebar)', () => {
     expect(joints.getByText('Stale source')).toBeVisible();
   });
 
-  it('says a part whose source failed to rebuild needs repair, naming the feature (#2185)', () => {
+  // #2185: the rebuild built Blade B only. Blade A's feature, body and part
+  // are all still in the document, as after a root-land failure.
+  const bladeAFailed = () => {
     const fixture = scissorsManager({ joint: true });
-    // The rebuild built Blade B only: Blade A's feature, body and part
-    // are all still in the document, as after a root-land failure.
-    renderPanel({
-      ...fixture,
-      live: () =>
-        withLiveBodies(fixture.manager.document, { [fixture.b]: 'Blade B' })
-    });
-    const parts = within(screen.getByRole('region', { name: 'Parts' }));
-    const row = parts.getByText('Blade A', { exact: true }).closest('li')!;
+    const bladeA = listFeaturesInOrder(fixture.manager.document).find(
+      (feature) => feature.name === 'Blade A'
+    )!;
+    return {
+      fixture: {
+        ...fixture,
+        live: () =>
+          withLiveBodies(fixture.manager.document, { [fixture.b]: 'Blade B' })
+      },
+      failed: [
+        {
+          featureId: bladeA.featureId,
+          featureName: 'Blade A',
+          message: 'Feature "Blade A": root land failed',
+          kind: 'build-failed' as const
+        }
+      ]
+    };
+  };
+  const bladeARow = () =>
+    within(screen.getByRole('region', { name: 'Parts' }))
+      .getByText('Blade A', { exact: true })
+      .closest('li')!;
+  const REPAIR =
+    'Blade A failed to rebuild. Repair it in Build to bring this part back.';
+
+  it('says a part whose source failed to rebuild needs repair, naming the feature (#2185)', () => {
+    const { fixture, failed } = bladeAFailed();
+    renderPanel(fixture, { featureWarnings: failed });
+    const row = bladeARow();
     const flag = within(row).getByText('Needs repair');
     expect(flag).toBeVisible();
-    expect(flag).toHaveAttribute(
-      'title',
-      'Blade A failed to rebuild. Repair it in Build to bring this part back.'
-    );
+    expect(flag).toHaveAttribute('title', REPAIR);
     expect(within(row).queryByText('Body deleted')).toBeNull();
     expect(
       within(row).getByRole('button', { name: 'Activate Blade A' })
     ).toBeDisabled();
     // Its details say the same, and the part and its joint are kept.
     fireEvent.click(within(row).getByText('Blade A', { exact: true }));
-    expect(
-      within(row).getByText(
-        'Blade A failed to rebuild. Repair it in Build to bring this part back.'
-      )
-    ).toBeVisible();
+    expect(within(row).getByText(REPAIR)).toBeVisible();
     expect(fixture.manager.document.assembly?.components).toHaveLength(2);
     const joints = within(screen.getByRole('region', { name: 'Joints' }));
     expect(joints.getByText('Pivot', { exact: true })).toBeVisible();
+  });
+
+  it('claims no repair before the build says anything failed (#2185)', () => {
+    const { fixture } = bladeAFailed();
+    renderPanel(fixture, { featureWarnings: [] });
+    expect(within(bladeARow()).getByText('Stale source')).toBeVisible();
+    expect(within(bladeARow()).queryByText('Needs repair')).toBeNull();
+  });
+
+  it('lets a part pinned to its own row say that row is checking (#2185)', () => {
+    const { fixture, failed } = bladeAFailed();
+    renderPanel(fixture, {
+      featureWarnings: failed,
+      checkingParts: new Set(['comp_a'])
+    });
+    expect(within(bladeARow()).getByText('Checking')).toBeVisible();
+    expect(within(bladeARow()).queryByText('Needs repair')).toBeNull();
   });
 
   it('lists the bill of materials and downloads it as CSV (AS03)', () => {
