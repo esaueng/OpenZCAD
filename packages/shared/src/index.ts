@@ -1717,6 +1717,16 @@ export function isFeatureSuppressed(node: Pick<BaseNode, 'metadata'>): boolean {
   return isFeatureManuallySuppressed(node) || isFeatureRollbackSuppressed(node);
 }
 
+/**
+ * The warning the exact rebuild records for a suppressed feature instead of
+ * running it. Here rather than in the adapter so a reader that holds only the
+ * saved `warnings` (a reopened project whose geometry was reused, with no
+ * typed record) can still tell the intentional skip from a failure (#2248).
+ */
+export function suppressedFeatureMessage(feature: Pick<BaseNode, 'name'>) {
+  return `Feature "${feature.name}": Suppressed; skipped during exact rebuild.`;
+}
+
 export interface ProjectNode extends BaseNode {
   kind: 'project';
   projectId: ProjectId;

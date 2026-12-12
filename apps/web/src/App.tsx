@@ -632,6 +632,7 @@ import {
   previewedMove
 } from './lib/inPlace/faceAlign';
 import {
+  documentSuppressionRecords,
   presentedDiagnostics,
   shownFeatureWarnings
 } from './lib/diagnosticsRows';
@@ -11961,11 +11962,14 @@ export function App() {
       : currentGeometrySnapshot
         ? currentGeometrySnapshot.featureWarnings
         : shownFeatureWarnings(shown?.derived, featureAttribution);
+    // Without the rebuild's record (a reopen that reused ready geometry), the
+    // document still says which features are paused on purpose (#2248).
+    const typed =
+      featureWarnings ??
+      (shown ? documentSuppressionRecords(shown, warnings) : undefined);
     return presentedDiagnostics(
       [...warnings, ...faceting.map((advisory) => advisory.message)],
-      faceting.length
-        ? [...(featureWarnings ?? []), ...faceting]
-        : featureWarnings,
+      faceting.length ? [...(typed ?? []), ...faceting] : typed,
       shown ?? null,
       shown && featureWarnings
         ? blockedFailures(shown, featureWarnings)
