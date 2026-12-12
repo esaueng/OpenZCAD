@@ -545,6 +545,7 @@ import type { CompositeShape } from './lib/sketch/composites';
 import type { SketchSnapHint } from './lib/sketch/inference';
 import type { DrawnEntity } from './lib/sketch/inferenceCommit';
 import {
+  commitSolvedSketchEdit,
   currentSketchRefusal,
   sketchEditFailureBadge,
   sketchFinishStatus,
@@ -30673,12 +30674,14 @@ export function App() {
         ? `Edit ${spec.label.toLowerCase()} dimension`
         : `Add ${spec.label.toLowerCase()} dimension`;
       if (
-        await commitSketchEdit(
-          opening,
-          base,
-          sketchId,
-          [...dimensionCommands, ...solvedCommands],
-          label
+        await commitSolvedSketchEdit(
+          commitSketchEdit(
+            opening,
+            base,
+            sketchId,
+            [...dimensionCommands, ...solvedCommands],
+            label
+          )
         )
       ) {
         setSketchSolveStatus(
@@ -31548,12 +31551,14 @@ export function App() {
         return;
       }
       if (
-        await commitSketchEdit(
-          opening,
-          base,
-          startedSketchId,
-          commands,
-          'Solve sketch'
+        await commitSolvedSketchEdit(
+          commitSketchEdit(
+            opening,
+            base,
+            startedSketchId,
+            commands,
+            'Solve sketch'
+          )
         )
       ) {
         setSketchSolveStatus(solved);
