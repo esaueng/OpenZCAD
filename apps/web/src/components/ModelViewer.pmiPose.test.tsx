@@ -82,7 +82,8 @@ const { CommandManager, commandFactories } =
   await import('@openzcad/command-system');
 const { createProjectDocument } = await import('@openzcad/document-core');
 const { toUserId } = await import('@openzcad/shared');
-const { buildAssemblyView } = await import('../lib/assembly/assemblyView');
+const { assemblyViewParts, buildAssemblyView } =
+  await import('../lib/assembly/assemblyView');
 const { ModelViewer } = await import('./ModelViewer');
 
 /**
@@ -191,9 +192,13 @@ function body(bodyId: string, name: string) {
 /**
  * A grounded block moved off the origin and an inspection plate hung on
  * it by a revolute joint about Z: the block's frame at (40, 5, 14), the
- * plate's at (6, 7, 0).
+ * plate's at (6, 7, 0). With `copy`, a second, grounded plate stands at
+ * (100, 0, 0); the parts in `own` are drawn from their own row (#2808).
  */
-function inspectionAssembly() {
+function inspectionAssembly({
+  copy = false,
+  own = []
+}: { copy?: boolean; own?: string[] } = {}) {
   const manager = new CommandManager(
     createProjectDocument('Inspection', toUserId('user_pmi_pose'))
   );
@@ -228,7 +233,21 @@ function inspectionAssembly() {
             translation: { x: -30, y: 12, z: 5 },
             rotation: { x: 0, y: 0, z: 0, w: 1 }
           }
-        }
+        },
+        ...(copy
+          ? [
+              {
+                componentId: 'comp_plate_copy',
+                name: 'Plate 2',
+                bodyId: plate,
+                grounded: true,
+                placement: {
+                  translation: { x: 100, y: 0, z: 0 },
+                  rotation: { x: 0, y: 0, z: 0, w: 1 }
+                }
+              }
+            ]
+          : [])
       ]
     })
   );
@@ -260,16 +279,27 @@ function inspectionAssembly() {
     })
   );
   const document = manager.document;
+  // Built once, as the app memoizes them: playback frames share them.
+  const parts = assemblyViewParts(
+    document,
+    () => true,
+    own.length ? new Set(own) : undefined
+  );
   const at = (deg: number) =>
-    buildAssemblyView(document, {
-      overrides: new Map([['joint_turn', [deg]]]),
-      placementOverrides: new Map(),
-      selectedJointId: null,
-      jointTool: null
-    } satisfies Pick<
-      AssemblyRuntimeState,
-      'overrides' | 'placementOverrides' | 'selectedJointId' | 'jointTool'
-    >)!;
+    buildAssemblyView(
+      document,
+      {
+        overrides: new Map([['joint_turn', [deg]]]),
+        placementOverrides: new Map(),
+        selectedJointId: null,
+        jointTool: null
+      } satisfies Pick<
+        AssemblyRuntimeState,
+        'overrides' | 'placementOverrides' | 'selectedJointId' | 'jointTool'
+      >,
+      () => true,
+      parts
+    )!;
   return { block, plate, at };
 }
 
@@ -342,18 +372,27 @@ function viewerProps(
   return props as unknown as ModelViewerProps;
 }
 
-/** Where each PMI label the viewer shows now sits, by its name. */
+/**
+ * Where the PMI labels the viewer shows now sit, by name: one point per
+ * label, sorted, so a body drawn twice shows its entry twice.
+ */
 function shownAnchors() {
-  const anchors: Record<string, [number, number, number]> = {};
+  const anchors: Record<string, [number, number, number][]> = {};
   for (const label of labels) {
     // A label cleared from the scene is no longer shown.
     if (label.name !== 'pmi-label' || !label.parent) continue;
     const name = label.element.getAttribute('aria-label') ?? '';
     const { x, y, z } = label.position;
-    anchors[name] = [x, y, z].map(
-      (value) => Math.round(value * 1e6) / 1e6 + 0
-    ) as [number, number, number];
+    (anchors[name] ??= []).push(
+      [x, y, z].map((value) => Math.round(value * 1e6) / 1e6 + 0) as [
+        number,
+        number,
+        number
+      ]
+    );
   }
+  for (const points of Object.values(anchors))
+    points.sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2]);
   return anchors;
 }
 
@@ -381,9 +420,9 @@ describe('ModelViewer model PMI in Assemble (#2263)', () => {
     try {
       // Build: every label where it is modelled.
       expect(shownAnchors()).toEqual({
-        'Datum A': [10, 7, 2],
-        Position: [6, 15, 1],
-        'Block datum': [1, 2, 3]
+        'Datum A': [[10, 7, 2]],
+        Position: [[6, 15, 1]],
+        'Block datum': [[1, 2, 3]]
       });
 
       // Assemble at 0°: the block's frame lands at (40, 25, 14) and the
@@ -393,22 +432,25 @@ describe('ModelViewer model PMI in Assemble (#2263)', () => {
         createElement(ModelViewer, { ...props, assemblyView: at(0) })
       );
       expect(shownAnchors()).toEqual({
-        'Datum A': [44, 25, 16],
-        Position: [40, 33, 15],
-        'Block datum': [1, 22, 3]
+        'Datum A': [[44, 25, 16]],
+        Position: [[40, 33, 15]],
+        'Block datum': [[1, 22, 3]]
       });
 
       // 90°: the plate turns about the pivot's Z, (x, y) → (−y, x) about it.
+      const turned = at(90);
       view.rerender(
-        createElement(ModelViewer, { ...props, assemblyView: at(90) })
+        createElement(ModelViewer, { ...props, assemblyView: turned })
       );
-      expect(shownAnchors()).toEqual({
-        'Datum A': [40, 29, 16],
-        Position: [32, 25, 15],
-        'Block datum': [1, 22, 3]
-      });
+      const atNinety = {
+        'Datum A': [[40, 29, 16]],
+        Position: [[32, 25, 15]],
+        'Block datum': [[1, 22, 3]]
+      };
+      expect(shownAnchors()).toEqual(atNinety);
 
-      // Labels rebuilt in Assemble (a selection change) keep the pose.
+      // Labels rebuilt under the same view (a selection change) keep the
+      // pose: nothing but the labels changed.
       const reselected = pmi.map((entry) =>
         entry.pmiId === 'Position' ? { ...entry, selected: true } : entry
       );
@@ -416,14 +458,10 @@ describe('ModelViewer model PMI in Assemble (#2263)', () => {
         createElement(ModelViewer, {
           ...props,
           pmiLabels: reselected,
-          assemblyView: at(90)
+          assemblyView: turned
         })
       );
-      expect(shownAnchors()).toEqual({
-        'Datum A': [40, 29, 16],
-        Position: [32, 25, 15],
-        'Block datum': [1, 22, 3]
-      });
+      expect(shownAnchors()).toEqual(atNinety);
 
       // Back to Build: every label where it is modelled again.
       view.rerender(
@@ -434,10 +472,40 @@ describe('ModelViewer model PMI in Assemble (#2263)', () => {
         })
       );
       expect(shownAnchors()).toEqual({
-        'Datum A': [10, 7, 2],
-        Position: [6, 15, 1],
-        'Block datum': [1, 2, 3]
+        'Datum A': [[10, 7, 2]],
+        Position: [[6, 15, 1]],
+        'Block datum': [[1, 2, 3]]
       });
+    } finally {
+      view.unmount();
+    }
+  });
+
+  // Review of #3139: a body two parts stand for is drawn twice, the second
+  // under a copy's id or a part's own row id; each carries its labels.
+  it.each([
+    ['a copy', []],
+    ['a part drawn from its own row', ['comp_plate']],
+    ['parts each drawn from their own row', ['comp_plate', 'comp_plate_copy']]
+  ])('labels every part a body stands for, with %s', (_, own) => {
+    const { block, plate, at } = inspectionAssembly({ copy: true, own });
+    const props = viewerProps(
+      [body(block, 'Block'), body(plate, 'Plate')],
+      [pmiLabel('Datum A', plate, { x: 10, y: 7, z: 2 })]
+    );
+    const view = render(
+      createElement(ModelViewer, { ...props, assemblyView: at(90) })
+    );
+    try {
+      // The jointed plate at 90°, and the grounded copy at (100, 0, 0).
+      expect(shownAnchors()).toEqual({
+        'Datum A': [
+          [40, 29, 16],
+          [110, 7, 2]
+        ]
+      });
+      view.rerender(createElement(ModelViewer, props));
+      expect(shownAnchors()).toEqual({ 'Datum A': [[10, 7, 2]] });
     } finally {
       view.unmount();
     }

@@ -2622,7 +2622,11 @@ interface PmiCardBinding {
   leader: HTMLDivElement;
   /** The label object, placed at `anchor`. */
   label: CSS2DObject;
-  /** The body the entry's face is on, by the id the viewer draws it under. */
+  /**
+   * The occurrence of the entry's body the label is drawn on, by the id the
+   * viewer draws it under: in Assemble a copy (`assembly-instance:`) or a
+   * part drawn from its own row (`assembly-row:`), each posed apart.
+   */
   bodyId: string;
   /** Where the dot sits on the body as modelled. */
   modelAnchor: THREE.Vector3;
@@ -2635,6 +2639,28 @@ interface PmiCardBinding {
    * force a layout to read it again.
    */
   size: { width: number; height: number } | null;
+}
+
+/**
+ * #2263: the ids each body that carries PMI is drawn under in Assemble, one
+ * per part standing for it: the body itself, a copy's `assembly-instance:`
+ * id, or a part's own row id (#2808), which may leave the body itself
+ * undrawn. A body no part stands for is absent and keeps one label.
+ */
+function pmiOccurrences(
+  renderBodyByComponent: ReadonlyMap<string, string> | undefined,
+  bodyByComponent: ReadonlyMap<string, string | null> | undefined
+): ReadonlyMap<string, readonly string[]> | null {
+  if (!renderBodyByComponent || !bodyByComponent) return null;
+  const occurrences = new Map<string, string[]>();
+  for (const [componentId, renderId] of renderBodyByComponent) {
+    const bodyId = bodyByComponent.get(componentId);
+    if (!bodyId) continue;
+    const ids = occurrences.get(bodyId) ?? [];
+    ids.push(renderId);
+    occurrences.set(bodyId, ids);
+  }
+  return occurrences;
 }
 
 /**
@@ -3406,6 +3432,15 @@ export function ModelViewer({
     sketchMode !== null
   );
   const assemblyCopies = assemblyView?.copiesByBody;
+  // #2263: which parts each PMI-carrying body is drawn as. The part maps
+  // keep their identity across playback frames, so labels are not rebuilt.
+  const assemblyRenderBodyByComponent = assemblyView?.renderBodyByComponent;
+  const assemblyBodyByComponent = assemblyView?.bodyByComponent;
+  const pmiPartBodies = useMemo(
+    () =>
+      pmiOccurrences(assemblyRenderBodyByComponent, assemblyBodyByComponent),
+    [assemblyRenderBodyByComponent, assemblyBodyByComponent]
+  );
   const bodies = useMemo(
     () => assemblyRenderBodies(preparedBodies, assemblyCopies),
     [preparedBodies, assemblyCopies]
@@ -16678,7 +16713,13 @@ export function ModelViewer({
     if (!context || !group) return;
     clearGroup(group);
     const cards: PmiCardBinding[] = [];
-    for (const entry of pmiLabels) {
+    // #2263: in Assemble, one label per part the entry's body stands for.
+    for (const entry of pmiLabels.flatMap((entry) =>
+      (pmiPartBodies?.get(entry.bodyId) ?? [entry.bodyId]).map((bodyId) => ({
+        ...entry,
+        bodyId
+      }))
+    )) {
       const element = document.createElement('div');
       element.className = `pmi-label${entry.selected ? ' selected' : ''}${
         entry.broken ? ' is-broken' : ''
@@ -16719,14 +16760,14 @@ export function ModelViewer({
     }
     pmiCardsRef.current = cards;
     context.requestRender();
-  }, [pmiLabels]);
+  }, [pmiLabels, pmiPartBodies]);
 
   // #2263: the labels follow their bodies' Assemble poses. Apart from the
   // labels themselves, so a playback frame moves them without rebuilding.
   useEffect(() => {
     posePmiCards(pmiCardsRef.current, assemblyView?.matrices);
     contextRef.current?.requestRender();
-  }, [pmiLabels, assemblyView]);
+  }, [pmiLabels, pmiPartBodies, assemblyView]);
 
   // Measurements are session-owned overlays. They use their own group so an
   // exact body refresh cannot remove a pinned result between React commits.
