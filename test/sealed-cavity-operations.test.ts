@@ -10,7 +10,8 @@ import {
   transformBody
 } from '@openzcad/document-core';
 import {
-  requireExactBody, toUserId,
+  requireExactBody,
+  toUserId,
   type BodyId,
   type DerivedState,
   type FeatureWarning,
@@ -23,7 +24,6 @@ import {
 import {
   BOOLEAN_SEALED_CAVITY,
   DRAFT_SEALED_CAVITY,
-  SPLIT_SEALED_CAVITY,
   plainRefusalSentence
 } from '../apps/web/src/lib/refusalLanguage';
 import {
@@ -43,12 +43,13 @@ import {
  * "repositioning the overlap sometimes clears it": advice about inputs that
  * play no part.
  *
- * The pinned kernel (Remus 2026.1.173) cannot build these, so each case pins
- * its typed refusal and the sentence a person reads, with the body it should
- * build recorded beside it from closed forms. The kernel-level twin
- * (`packages/kernel-adapter/src/sealed-cavity-refusal.test.ts`) fails the
- * moment a kernel update builds one. The controls and the orders that do
- * build are held to volume, bounds and STEP shell structure.
+ * Remus 1c7415d (esaueng/remus#2287) builds all four, so each is held to the
+ * body it should build from closed forms: volume, bounds and STEP shell
+ * structure. What still refuses for the cavity (a taper that reaches it, a
+ * hole beside a torus-shaped void) pins its typed refusal and the sentence a
+ * person reads. The kernel-level twin
+ * (`packages/kernel-adapter/src/sealed-cavity-refusal.test.ts`) pins the
+ * same outcomes on the bare kernel.
  */
 
 const user = toUserId('user_sealed_cavity');
@@ -83,6 +84,10 @@ function placed(
     | {
         primitiveKind: 'cylinder';
         dimensions: { radius: number; height: number };
+      }
+    | {
+        primitiveKind: 'torus';
+        dimensions: { majorRadius: number; minorRadius: number };
       },
   at: Vec
 ): ProjectDocument {
@@ -265,10 +270,10 @@ describe('the sealed cavity itself', () => {
 });
 
 describe('#2383: one Subtract with a rectangular and a cylindrical cavity', () => {
-  // Should build: 41,090.354 mm³, one solid with two inner shells, the same
-  // in both tool orders.
+  // 41,090.354 mm³, one solid with two inner shells, the same in both tool
+  // orders.
   it.each([['box, cylinder'], ['cylinder, box']])(
-    'refuses %s by naming the cavity',
+    'builds %s with an inner shell for each cavity',
     async (order) => {
       const stock = stockDocument();
       const boxed = withRect(stock);
@@ -279,12 +284,13 @@ describe('#2383: one Subtract with a rectangular and a cylindrical cavity', () =
         last(stock),
         ...(order === 'box, cylinder' ? [rect, cylinder] : [cylinder, rect])
       ]);
-      await refused(
-        cut.document,
-        'Boolean',
-        BOOLEAN_CAVITY('cut'),
-        BOOLEAN_SEALED_CAVITY
-      );
+      const [body] = await built(cut.document, [cut.bodyId]);
+      expect(body!.volume).toBeCloseTo(STOCK - RECT - CYLINDER, 3);
+      expectBounds(body!, { x: 0, y: 0, z: 0 }, { x: 64, y: 42, z: 16 });
+      expect(await stepShells(cut.document, [cut.bodyId])).toEqual({
+        plain: 0,
+        voids: [2]
+      });
     },
     300_000
   );
@@ -350,32 +356,51 @@ describe('#2384: Split of a body with a sealed cavity', () => {
     normal: { x: 0, y: 0, z: 1 }
   });
 
-  // Should build: at z = 3 a 3 mm plate and a 13 mm body that keeps the
-  // inner shell (8,064 + 34,774.354 mm³); at z = 8 two halves that each open
-  // the cavity onto the cut, summing to 42,838.354 mm³.
-  it.each([[3], [8]])(
-    'refuses at z = %i by naming the cavity, not the shapes',
-    async (z) => {
-      const body = housing();
-      const split = addSplitFeature(body.document, {
-        name: 'Split',
-        targetBodyId: body.bodyId,
-        plane: plane(z)
-      });
-      const derived = await refused(
-        split.document,
-        'Split',
-        MODELING_CAVITY('split_refused'),
-        SPLIT_SEALED_CAVITY
-      );
-      // The refused Split leaves the housing as it was.
-      expect(requireExactBody(derived.bodyRepresentations[body.bodyId]!).volume).toBeCloseTo(
-        STOCK - CYLINDER,
-        3
-      );
-    },
-    300_000
-  );
+  it('splits at z = 3 into a plate and a body that keeps the cavity', async () => {
+    const body = housing();
+    const split = addSplitFeature(body.document, {
+      name: 'Split',
+      targetBodyId: body.bodyId,
+      plane: plane(3)
+    });
+    const ids = [split.bodyId, split.secondBodyId];
+    const [first, second] = await built(split.document, ids);
+    const upperIndex = first!.min.z > 1 ? 0 : 1;
+    const upper = [first!, second!][upperIndex]!;
+    const lower = [first!, second!][1 - upperIndex]!;
+    expect(upper.volume).toBeCloseTo(64 * 42 * 13 - CYLINDER, 3);
+    expectBounds(upper, { x: 0, y: 0, z: 3 }, { x: 64, y: 42, z: 16 });
+    expect(lower.volume).toBeCloseTo(64 * 42 * 3, 3);
+    expectBounds(lower, { x: 0, y: 0, z: 0 }, { x: 64, y: 42, z: 3 });
+    expect(await stepShells(split.document, [ids[upperIndex]!])).toEqual({
+      plain: 0,
+      voids: [1]
+    });
+    expect(await stepShells(split.document, [ids[1 - upperIndex]!])).toEqual({
+      plain: 1,
+      voids: []
+    });
+  }, 300_000);
+
+  it('splits at z = 8 into two halves that each open the cavity', async () => {
+    const body = housing();
+    const split = addSplitFeature(body.document, {
+      name: 'Split',
+      targetBodyId: body.bodyId,
+      plane: plane(8)
+    });
+    const ids = [split.bodyId, split.secondBodyId];
+    const halves = await built(split.document, ids);
+    for (const half of halves) {
+      // Each keeps a 3 mm blind bore of the R3 cavity.
+      expect(half.volume).toBeCloseTo(64 * 42 * 8 - Math.PI * 3 ** 2 * 3, 3);
+      expect(half.max.z - half.min.z).toBeCloseTo(8, 6);
+    }
+    expect(await stepShells(split.document, ids)).toEqual({
+      plain: 2,
+      voids: []
+    });
+  }, 300_000);
 
   it('splits the uncut stock into two 8 mm halves', async () => {
     const stock = stockDocument();
@@ -394,7 +419,7 @@ describe('#2384: Split of a body with a sealed cavity', () => {
     }
   }, 300_000);
 
-  it('builds in the order its sentence names: split first, then cut the cavity', async () => {
+  it('builds the same upper body when split first and the cavity is cut after', async () => {
     const stock = stockDocument();
     const split = addSplitFeature(stock, {
       name: 'Split',
@@ -423,31 +448,27 @@ describe('#2384: Split of a body with a sealed cavity', () => {
 });
 
 describe('#2385: trimming a body that keeps its sealed cavity whole', () => {
-  // Should build: X 0–64, Y 0–42, Z 3–16 with the closed cylindrical inner
-  // shell from z = 5 to 11, 34,774.354 mm³, one `BREP_WITH_VOIDS`.
-  it('refuses Intersect with the clip 2 mm clear of the cavity by naming the cavity', async () => {
-    const body = housing();
-    const clipped = withClip(body.document, 3);
-    const trim = boolean(clipped, 'intersect', [body.bodyId, last(clipped)]);
-    await refused(
-      trim.document,
-      'Boolean',
-      BOOLEAN_CAVITY('intersect'),
-      BOOLEAN_SEALED_CAVITY
-    );
-  }, 300_000);
-
-  it('refuses the equivalent Subtract the same way', async () => {
-    const body = housing();
-    const clipped = withClip(body.document, -29);
-    const trim = boolean(clipped, 'subtract', [body.bodyId, last(clipped)]);
-    await refused(
-      trim.document,
-      'Boolean',
-      BOOLEAN_CAVITY('cut'),
-      BOOLEAN_SEALED_CAVITY
-    );
-  }, 300_000);
+  // X 0–64, Y 0–42, Z 3–16 with the closed cylindrical inner shell from
+  // z = 5 to 11, 34,774.354 mm³, one `BREP_WITH_VOIDS`.
+  it.each([
+    ['Intersect with the clip 2 mm clear of the cavity', 'intersect', 3],
+    ['the equivalent Subtract', 'subtract', -29]
+  ] as const)(
+    'keeps the cavity whole under %s',
+    async (_label, operation, z) => {
+      const body = housing();
+      const clipped = withClip(body.document, z);
+      const trim = boolean(clipped, operation, [body.bodyId, last(clipped)]);
+      const [trimmed] = await built(trim.document, [trim.bodyId]);
+      expect(trimmed!.volume).toBeCloseTo(64 * 42 * 13 - CYLINDER, 3);
+      expectBounds(trimmed!, { x: 0, y: 0, z: 3 }, { x: 64, y: 42, z: 16 });
+      expect(await stepShells(trim.document, [trim.bodyId])).toEqual({
+        plain: 0,
+        voids: [1]
+      });
+    },
+    300_000
+  );
 
   it('clips plain stock, keeps a rectangular cavity and opens a crossed one', async () => {
     const stock = stockDocument();
@@ -579,30 +600,45 @@ describe('#2386: Draft of an exterior wall of a body with a sealed cavity', () =
     });
   }
 
-  // Should build: the Y = 0 wall reaching −0.838524 mm at z = 16, the base
-  // fixed, the cylindrical inner shell in place, 43,267.679 mm³.
+  // At 3° the Y = 0 wall reaches −0.838524 mm at z = 16, the base fixed,
+  // the cylindrical inner shell in place: 43,267.679 mm³.
   it.each([[3], [1]])(
-    'refuses a %i° draft by naming the cavity, not the angle',
+    'drafts the wall %i° and keeps the cavity',
     async (angleDeg) => {
+      const run = 16 * Math.tan((angleDeg * Math.PI) / 180);
       const body = housing();
       const draft = await draftFront(body.document, body.bodyId, angleDeg);
-      const derived = await refused(
-        draft.document,
-        'Draft',
-        MODELING_CAVITY('draft_refused'),
-        DRAFT_SEALED_CAVITY
-      );
-      expect(DRAFT_SEALED_CAVITY).not.toMatch(/angle|fewer faces/i);
-      // Cancelling leaves the housing and its inner shell as they were.
-      expect(requireExactBody(derived.bodyRepresentations[body.bodyId]!).volume).toBeCloseTo(
-        STOCK - CYLINDER,
+      const [drafted] = await built(draft.document, [draft.bodyId]);
+      expect(drafted!.volume).toBeCloseTo(
+        STOCK + 0.5 * run * 16 * 64 - CYLINDER,
         3
       );
+      expectBounds(drafted!, { x: 0, y: -run, z: 0 }, { x: 64, y: 42, z: 16 });
+      expect(await stepShells(draft.document, [draft.bodyId])).toEqual({
+        plain: 0,
+        voids: [1]
+      });
     },
     300_000
   );
 
-  it('refuses the same way with two rectangular cavities', async () => {
+  it('refuses a taper that reaches the cavity by naming it', async () => {
+    // At −60° the wall leans 19 mm in by z = 11, past the cavity at y = 18.
+    const body = housing();
+    const draft = await draftFront(body.document, body.bodyId, -60);
+    const derived = await refused(
+      draft.document,
+      'Draft',
+      MODELING_CAVITY('draft_refused'),
+      DRAFT_SEALED_CAVITY
+    );
+    // The refused Draft leaves the housing and its inner shell as they were.
+    expect(
+      requireExactBody(derived.bodyRepresentations[body.bodyId]!).volume
+    ).toBeCloseTo(STOCK - CYLINDER, 3);
+  }, 300_000);
+
+  it('drafts the same way with two rectangular cavities', async () => {
     const stock = stockDocument();
     const rectDocument = withRect(stock);
     const second = placed(
@@ -617,12 +653,12 @@ describe('#2386: Draft of an exterior wall of a body with a sealed cavity', () =
       last(second)
     ]);
     const draft = await draftFront(pocketed.document, pocketed.bodyId, 3);
-    await refused(
-      draft.document,
-      'Draft',
-      MODELING_CAVITY('draft_refused'),
-      DRAFT_SEALED_CAVITY
-    );
+    const [drafted] = await built(draft.document, [draft.bodyId]);
+    expect(drafted!.volume).toBeCloseTo(STOCK + WEDGE - RECT - 100, 3);
+    expect(await stepShells(draft.document, [draft.bodyId])).toEqual({
+      plain: 0,
+      voids: [2]
+    });
   }, 300_000);
 
   it('drafts the plain stock, moving the top front edge out by 0.838524 mm', async () => {
@@ -634,7 +670,7 @@ describe('#2386: Draft of an exterior wall of a body with a sealed cavity', () =
     expect(body!.volume).toBeCloseTo(STOCK + WEDGE, 3);
   }, 300_000);
 
-  it('builds in the order its sentence names: draft first, then cut the cavity', async () => {
+  it('builds the same body when the draft comes first and the cavity is cut after', async () => {
     const stock = stockDocument();
     const draft = await draftFront(stock, last(stock), 3);
     const tooled = withCylinder(draft.document);
@@ -660,8 +696,6 @@ describe('a through hole drilled beside the sealed cavity', () => {
       { x: 10, y: 10, z: -5 }
     );
   const HOLE = Math.PI * 2 ** 2 * 16;
-  const REFUSAL = (format: 'STEP' | 'IGES') =>
-    `${format} export refused: "Stock Body" has a sealed internal cavity that the exact modeling engine recorded as a loose part of the outer surface, which an exact ${format} file cannot describe. Export "Stock Body" as a mesh (STL or 3MF) instead, or remove the cavity before exporting.`;
 
   /** The housing with the hole drilled after the cavity. */
   function drilled(): { document: ProjectDocument; bodyId: BodyId } {
@@ -670,37 +704,36 @@ describe('a through hole drilled beside the sealed cavity', () => {
     return boolean(tooled, 'subtract', [body.bodyId, last(tooled)]);
   }
 
-  // The kernel builds this body with its material right, but files the
-  // cavity's three faces in the outer shell (PR #2454, esaueng/remus#2031).
-  // Written exactly it was one MANIFOLD_SOLID_BREP whose CLOSED_SHELL held
-  // two disconnected face sets, which ISO 10303-42 does not allow. The
-  // modeling operation stays; the exact file is refused by name. When the
-  // kernel files the cavity as an inner shell this exports one
-  // BREP_WITH_VOIDS and these refusals come off.
-  it('builds at its closed-form volume and refuses the exact files by naming the body', async () => {
+  // The previous pin built this body with its material right but filed the
+  // cavity's three faces in the outer shell (PR #2454, esaueng/remus#2031),
+  // and the exact writers refused it by name. The pin files the cavity as an
+  // inner shell (esaueng/remus#2287): every exact format writes it.
+  it('builds at its closed-form volume and writes one BREP_WITH_VOIDS in every exact format', async () => {
     const { document, bodyId } = drilled();
     const [body] = await built(document, [bodyId]);
     expect(body!.volume).toBeCloseTo(STOCK - CYLINDER - HOLE, 3);
     expectBounds(body!, { x: 0, y: 0, z: 0 }, { x: 64, y: 42, z: 16 });
 
-    await expect(adapter.exportStep(document, [bodyId])).rejects.toThrow(
-      REFUSAL('STEP')
-    );
-    await expect(
-      adapter.exportStepReport(document, [bodyId], { protocol: 'ap242' })
-    ).rejects.toThrow(REFUSAL('STEP'));
-    await expect(adapter.exportStepBodies(document)).rejects.toThrow(
-      REFUSAL('STEP')
-    );
-    await expect(adapter.exportIges(document, [bodyId])).rejects.toThrow(
-      REFUSAL('IGES')
-    );
-    await expect(
-      adapter.exportStep(document, [bodyId], { units: 'inch' })
-    ).rejects.toThrow(REFUSAL('STEP'));
+    expect(await stepShells(document, [bodyId])).toEqual({
+      plain: 0,
+      voids: [1]
+    });
+    const ap242 = await adapter.exportStepReport(document, [bodyId], {
+      protocol: 'ap242'
+    });
+    expect(ap242.shellWarnings).toEqual([]);
+    expect(ap242.text).toMatch(/BREP_WITH_VOIDS/);
+    const whole = await adapter.exportStepBodies(document);
+    expect(whole.shellWarnings).toEqual([]);
+    expect(
+      await adapter.exportStep(document, [bodyId], { units: 'inch' })
+    ).toMatch(/BREP_WITH_VOIDS/);
+    const iges = await adapter.exportIgesReport(document, [bodyId]);
+    expect(iges.text).toMatch(/\b186\b/);
+    expect(iges.shellWarnings).toEqual([]);
   }, 300_000);
 
-  it('writes the mesh formats the refusal points to, closed and at the same volume', async () => {
+  it('writes the mesh formats too', async () => {
     const { document, bodyId } = drilled();
     const stl = await adapter.exportStl(document, [bodyId], 0.01);
     const facets = [...stl.matchAll(/^\s*facet normal/gm)].length;
@@ -712,7 +745,7 @@ describe('a through hole drilled beside the sealed cavity', () => {
     expect(bytes.byteLength).toBeGreaterThan(0);
   }, 300_000);
 
-  it('is refused in either order of the two cuts, so the sentence names none', async () => {
+  it('is the same body in either order of the two cuts', async () => {
     const stock = stockDocument();
     const holed = withHole(stock);
     const drill = boolean(holed, 'subtract', [last(stock), last(holed)]);
@@ -724,9 +757,40 @@ describe('a through hole drilled beside the sealed cavity', () => {
     const cut = boolean(tooled, 'subtract', [drill.bodyId, last(tooled)]);
     const [body] = await built(cut.document, [cut.bodyId]);
     expect(body!.volume).toBeCloseTo(STOCK - CYLINDER - HOLE, 3);
-    await expect(
-      adapter.exportStep(cut.document, [cut.bodyId])
-    ).rejects.toThrow(REFUSAL('STEP'));
+    expect(await stepShells(cut.document, [cut.bodyId])).toEqual({
+      plain: 0,
+      voids: [1]
+    });
+  }, 300_000);
+
+  it('names the cavity where a hole beside a torus-shaped cavity still refuses', async () => {
+    // An R5 × r2 torus lying flat at (30, 21, 8): a torus face is outside
+    // the shell reading esaueng/remus#2287 added, and the same hole builds
+    // in the filled stock, so the cavity is what the engine cannot carry.
+    const stock = stockDocument();
+    const ringDocument = placed(
+      stock,
+      'Ring',
+      {
+        primitiveKind: 'torus',
+        dimensions: { majorRadius: 5, minorRadius: 2 }
+      },
+      { x: 30, y: 21, z: 8 }
+    );
+    const ringed = boolean(ringDocument, 'subtract', [
+      last(stock),
+      last(ringDocument)
+    ]);
+    const [ring] = await built(ringed.document, [ringed.bodyId]);
+    expect(ring!.volume).toBeCloseTo(STOCK - 2 * Math.PI ** 2 * 5 * 4, 3);
+    const tooled = withHole(ringed.document);
+    const cut = boolean(tooled, 'subtract', [ringed.bodyId, last(tooled)]);
+    await refused(
+      cut.document,
+      'Boolean',
+      BOOLEAN_CAVITY('cut'),
+      BOOLEAN_SEALED_CAVITY
+    );
   }, 300_000);
 
   it('still writes the bodies whose shells are whole', async () => {
@@ -765,9 +829,9 @@ describe('a through hole drilled beside the sealed cavity', () => {
   }, 300_000);
 
   // Review round 2: the check read single-precision mesh positions, which
-  // hold a point 80 km out to 8 mm, so the same body moved there read as
-  // sound and both writers emitted the disconnected shell.
-  it('is refused the same 80 km from the origin', async () => {
+  // hold a point 80 km out to 8 mm. 80 km out the body is still sound and
+  // both writers emit its void.
+  it('writes the same body 80 km from the origin', async () => {
     const body = drilled();
     const far = transformBody(body.document, {
       name: 'Move far',
@@ -786,12 +850,13 @@ describe('a through hole drilled beside the sealed cavity', () => {
       { x: 8e7, y: 8e7, z: 8e7 },
       { x: 8e7 + 64, y: 8e7 + 42, z: 8e7 + 16 }
     );
-    await expect(adapter.exportStep(far, [body.bodyId])).rejects.toThrow(
-      REFUSAL('STEP')
-    );
-    await expect(adapter.exportIges(far, [body.bodyId])).rejects.toThrow(
-      REFUSAL('IGES')
-    );
+    expect(await stepShells(far, [body.bodyId])).toEqual({
+      plain: 0,
+      voids: [1]
+    });
+    const iges = await adapter.exportIgesReport(far, [body.bodyId]);
+    expect(iges.text).toMatch(/\b186\b/);
+    expect(iges.shellWarnings).toEqual([]);
   }, 300_000);
 });
 
@@ -915,13 +980,12 @@ describe('an outer shell in separate parts that holds no sealed cavity', () => {
     });
   }
 
-  // Measured on the pin: a STEP part of two cubes in one shell, cut from
-  // the stock as one tool while both lie strictly inside it, becomes ONE
-  // inner shell of twelve faces in two sets. The material is right; STEP
-  // listed it as one void CLOSED_SHELL that is not connected and said
-  // nothing. It is still written, each part facing into its own void, and
-  // the body is named.
-  it('writes two cavities cut as one tool and warns that they share one inner shell', async () => {
+  // On the previous pin a STEP part of two cubes in one shell, cut from the
+  // stock as one tool while both lie strictly inside it, became ONE inner
+  // shell of twelve faces in two sets, listed in STEP as one void
+  // CLOSED_SHELL that is not connected. The pin cuts one inner shell per
+  // lump of the tool (esaueng/remus#2287): two voids, nothing said.
+  it('writes two cavities cut as one tool as two voids', async () => {
     const stock = stockDocument();
     const part = await stepPart(
       'Twin Cubes',
@@ -931,17 +995,16 @@ describe('an outer shell in separate parts that holds no sealed cavity', () => {
     const cut = boolean(part.document, 'subtract', [last(stock), part.bodyId]);
     const [body] = await built(cut.document, [cut.bodyId]);
     expect(body!.volume).toBeCloseTo(STOCK - 2, 6);
-    const CAVITY = (format: 'STEP' | 'IGES') =>
-      `"Stock Body" was written to the ${format} file with separate internal cavities recorded as one inner surface whose parts share no edge, where an exact ${format} solid is expected to hold one connected shell per cavity. Some programs may repair or reject it.`;
-
-    const step = await adapter.exportStepReport(cut.document, [cut.bodyId]);
     expect(await stepShells(cut.document, [cut.bodyId])).toEqual({
       plain: 0,
-      voids: [1]
+      voids: [2]
     });
-    expect(step.shellWarnings).toEqual([CAVITY('STEP')]);
-    const iges = await adapter.exportIgesReport(cut.document, [cut.bodyId]);
-    expect(iges.shellWarnings).toEqual([CAVITY('IGES')]);
+    expect(
+      (await adapter.exportStepReport(cut.document, [cut.bodyId])).shellWarnings
+    ).toEqual([]);
+    expect(
+      (await adapter.exportIgesReport(cut.document, [cut.bodyId])).shellWarnings
+    ).toEqual([]);
 
     // The same cubes cut one at a time: two inner shells, nothing said.
     const first = await stepPart('First Cube', cube([10, 10, 5], 1), stock);
@@ -965,6 +1028,89 @@ describe('an outer shell in separate parts that holds no sealed cavity', () => {
       (await adapter.exportStepReport(once.document, [once.bodyId]))
         .shellWarnings
     ).toEqual([]);
+  }, 300_000);
+
+  /**
+   * `step` with the void shells of its `BREP_WITH_VOIDS` listed as ONE
+   * `CLOSED_SHELL`, as a file from another program may list separate
+   * cavities: the first void's shell takes every other void's faces, and the
+   * solid lists that void alone.
+   */
+  function voidsInOneShell(step: string): string {
+    const solid =
+      /^(#\d+\s*=\s*BREP_WITH_VOIDS\s*\([^,]*,\s*#\d+\s*,\s*\()([^)]*)\)/m.exec(
+        step
+      );
+    expect(solid, 'a solid with voids').not.toBeNull();
+    const voids = solid![2]!.split(',').map((ref) => ref.trim());
+    expect(voids.length).toBeGreaterThan(1);
+    const shellOf = (ref: string): string =>
+      new RegExp(
+        `^${ref}\\s*=\\s*ORIENTED_CLOSED_SHELL\\s*\\([^,]*,\\s*\\*\\s*,\\s*(#\\d+)`,
+        'm'
+      ).exec(step)![1]!;
+    const listOf = (shell: string) =>
+      new RegExp(
+        `^(${shell}\\s*=\\s*CLOSED_SHELL\\s*\\([^,]*,\\s*\\()([^)]*)\\)`,
+        'm'
+      );
+    const [first, ...rest] = voids.map(shellOf);
+    const faces = rest.map((shell) => listOf(shell).exec(step)![2]!);
+    return step
+      .replace(
+        listOf(first!),
+        (_match, head: string, own: string) =>
+          `${head}${[own, ...faces].join(', ')})`
+      )
+      .replace(solid![0], `${solid![1]}${voids[0]})`);
+  }
+
+  // A STEP file that lists two cavities as one void shell still reaches the
+  // check: the material is right and each part faces into its own void, so
+  // the body is written and named.
+  it('warns for separate cavities a STEP file lists as one inner shell', async () => {
+    const stock = stockDocument();
+    const first = placed(
+      stock,
+      'First Cube',
+      { primitiveKind: 'box', dimensions: { width: 1, height: 1, depth: 1 } },
+      { x: 10, y: 10, z: 5 }
+    );
+    const second = placed(
+      first,
+      'Second Cube',
+      { primitiveKind: 'box', dimensions: { width: 1, height: 1, depth: 1 } },
+      { x: 15, y: 15, z: 10 }
+    );
+    const cut = boolean(second, 'subtract', [
+      last(stock),
+      last(first),
+      last(second)
+    ]);
+    const merged = importStepBody(createProjectDocument('Merged', user), {
+      name: 'Housing',
+      artifactId: 'sealed-cavity-merged-voids',
+      sourceName: 'merged-voids.step',
+      stepText: voidsInOneShell(
+        await adapter.exportStep(cut.document, [cut.bodyId])
+      )
+    });
+    const [body] = await built(merged.document, [merged.bodyId]);
+    expect(body!.volume).toBeCloseTo(STOCK - 2, 6);
+    const CAVITY = (format: 'STEP' | 'IGES') =>
+      `"Housing" was written to the ${format} file with separate internal cavities recorded as one inner surface whose parts share no edge, where an exact ${format} solid is expected to hold one connected shell per cavity. Some programs may repair or reject it.`;
+    const step = await adapter.exportStepReport(merged.document, [
+      merged.bodyId
+    ]);
+    expect(step.shellWarnings).toEqual([CAVITY('STEP')]);
+    expect(await stepShells(merged.document, [merged.bodyId])).toEqual({
+      plain: 0,
+      voids: [1]
+    });
+    const iges = await adapter.exportIgesReport(merged.document, [
+      merged.bodyId
+    ]);
+    expect(iges.shellWarnings).toEqual([CAVITY('IGES')]);
   }, 300_000);
 
   it('still refuses a hollow mesh whose void is a closed part of the outer shell', async () => {

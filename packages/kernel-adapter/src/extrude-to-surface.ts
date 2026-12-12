@@ -427,7 +427,14 @@ export function planCurvedToFace(
     // passes it by.
     bound = reach + footprint;
   }
-  const length = bound + Math.max(bound * 0.05, 1e-3);
+  // A sphere's bound already stands half a radius past the centre, so its
+  // margin follows the radius: one that followed the distance from the start
+  // put a far sphere's sweep end where the profile's corners leave the
+  // sphere again (corner slivers the kernel may refuse to cut), and beyond
+  // about ten radii past the sphere altogether.
+  const length =
+    bound +
+    Math.max((surface.kind === 'sphere' ? surface.radius : bound) * 0.05, 1e-3);
   // The body's own reach, shorter, for a narrowing draft that would close
   // up before the full bound: tried only when the full sweep is refused.
   const short = reach + Math.max(reach * 0.05, 1e-3);

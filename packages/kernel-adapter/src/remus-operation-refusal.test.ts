@@ -68,16 +68,14 @@ describe('modeling operation refusals', () => {
 });
 
 // Issues #2384 and #2386. The kernel text is the pinned Remus's, which
-// `sealed-cavity-refusal.test.ts` reads off the real kernel.
+// `sealed-cavity-refusal.test.ts` reads off the real kernel. Split no longer
+// refuses for a cavity (esaueng/remus#2287); Draft refuses only a tapered
+// face it cannot prove clear of one.
 describe('a refusal for a sealed internal cavity', () => {
   it.each([
     [
-      'split',
-      'split: unsupported configuration: solid has 1 cavity shell(s); split only operates on the outer shell'
-    ],
-    [
       'draft',
-      'draft: unsupported configuration: solid has 2 cavity shell(s); draft only operates on the outer shell'
+      'draft: unsupported configuration: the solid has a cavity shell that the tapered face 200 is not proven to clear; a draft that would cut into or expose a cavity is not implemented'
     ],
     [
       'shell',
