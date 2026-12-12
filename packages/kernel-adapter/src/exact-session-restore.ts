@@ -7,6 +7,8 @@
  */
 import {
   isExactBody,
+  isFeatureRollbackSuppressed,
+  type FeatureNode,
   nowIso,
   type BodyId,
   type BodyTopology,
@@ -469,4 +471,42 @@ export class RestorePublication {
       // The listener's failure must not mask the sync's own.
     }
   }
+}
+
+/**
+ * Whether `build`, the state after the whole history, differs from the state
+ * at the rollback marker only by the features after it (`paused`, in order),
+ * each rollback-paused: a paused feature runs no kernel work and passes no
+ * body through, so it changes nothing but appending its "Suppressed" warning
+ * (`messageOf`, the build loop's own wording) and that warning's
+ * attribution. Each is checked to be exactly what the build loop records,
+ * in order, at the end of the lists; anything else (another kind of tail, a
+ * warning out of place) answers false. The caller drops those entries from
+ * a copy to read the marker's state. `messageOf` is passed in, as is the
+ * copy left to the caller, so this module imports nothing from the exact
+ * chunk and stays a separate load.
+ */
+export function endsWithPausedTail(
+  build: ExactBuildResult,
+  paused: readonly FeatureNode[],
+  messageOf: (feature: FeatureNode) => string
+): boolean {
+  const count = paused.length;
+  const warnings = build.warnings;
+  const attributed = build.featureWarnings;
+  if (count === 0 || warnings.length < count || attributed.length < count)
+    return false;
+  return paused.every((feature, index) => {
+    const message = messageOf(feature);
+    const entry = attributed[attributed.length - count + index]!;
+    return (
+      isFeatureRollbackSuppressed(feature) &&
+      warnings[warnings.length - count + index] === message &&
+      Object.keys(entry).length === 4 &&
+      entry.featureId === feature.featureId &&
+      entry.featureName === feature.name &&
+      entry.message === message &&
+      entry.kind === 'suppressed'
+    );
+  });
 }

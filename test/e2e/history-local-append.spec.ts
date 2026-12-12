@@ -11,23 +11,45 @@ import {
   switchFaceOffsetToTotal
 } from './openzcad-fixtures';
 
-/** Selects the plate's +X face so its offset handle is armed. */
-async function armFaceOffset(canvas: Locator) {
+/**
+ * Selects the plate's +X face (or its -X face) so its offset handle is
+ * armed. A push that repeats the last Offset face's face folds into that
+ * feature, so a test that needs one new History step per drag alternates.
+ */
+async function armFaceOffset(canvas: Locator, x: 1 | -1 = 1) {
+  const handleAt = () =>
+    canvas.evaluate(
+      (el) => `${el.dataset.e2eHandleX ?? ''},${el.dataset.e2eHandleY ?? ''}`
+    );
+  const before = await handleAt();
+  await expect
+    .poll(() =>
+      canvas.evaluate(
+        (el, x) =>
+          new Promise((resolve) =>
+            el.dispatchEvent(
+              new CustomEvent('openzcad:e2e-select-planar-face', {
+                detail: { normal: { x, y: 0, z: 0 }, resolve }
+              })
+            )
+          ),
+        x
+      )
+    )
+    .not.toBeNull();
+  // Armed on that face: a handle drawn, and not the one already there.
   await expect
     .poll(async () => {
-      await canvas.evaluate((el) =>
-        el.dispatchEvent(
-          new CustomEvent('openzcad:e2e-select-planar-face', {
-            detail: { normal: { x: 1, y: 0, z: 0 } }
-          })
-        )
-      );
-      return canvas.getAttribute('data-e2e-handle-x');
+      const at = await handleAt();
+      return at !== ',' && at !== before;
     })
-    .not.toBeNull();
+    .toBe(true);
 }
 
-/** Drags the armed face handle out by 4 units: one new History step. */
+/**
+ * Drags the armed face handle out by 4 units: one new History step, unless
+ * it repeats the last Offset face's face.
+ */
 async function dragFaceOffset(page: Page, canvas: Locator) {
   const handle = await canvas.evaluate((el) => ({
     x: Number(el.dataset.e2eHandleX),
@@ -102,7 +124,9 @@ test(
       .poll(() => host.evaluate((el) => el.scrollHeight > el.clientHeight))
       .toBe(true);
     const canvas = page.locator('.viewer-host canvas');
-    const arm = () => armFaceOffset(canvas);
+    // Alternate faces: each drag is then a new History row, never a fold.
+    let face: 1 | -1 = -1;
+    const arm = () => armFaceOffset(canvas, (face = face === 1 ? -1 : 1));
     const span = () =>
       canvas.evaluate(
         (el) =>
@@ -124,6 +148,14 @@ test(
           )
       );
     const drag = () => dragFaceOffset(page, canvas);
+    // The distance the newest row records: a drag on the far -X face does
+    // not land on exactly 4 units, and the span follows what was recorded.
+    const recorded = async () => {
+      const text = await rows.last().innerText();
+      const match = /([+-]?\d+(?:\.\d+)?) mm/.exec(text);
+      expect(match, text).not.toBeNull();
+      return Math.abs(Number(match![1]));
+    };
     const inside = async () => {
       const a = (await rows.last().boundingBox())!;
       const b = (await host.boundingBox())!;
@@ -148,7 +180,10 @@ test(
     const before = await host.evaluate((el) => el.scrollTop);
     await drag();
     await expect(rows).toHaveCount(43);
-    await expect.poll(span).toBeCloseTo(88, 1);
+    // A row of its own on the -X face, which widens the plate by its offset.
+    await expect(rows.last()).toContainText('Left');
+    const second = 84 + (await recorded());
+    await expect.poll(span).toBeCloseTo(second, 1);
     await expect
       .poll(() => host.evaluate((el) => el.scrollTop))
       .toBeCloseTo(before, 0);
@@ -192,7 +227,8 @@ test(
     await arm();
     await drag();
     await expect(rows).toHaveCount(44);
-    await expect.poll(span).toBeCloseTo(92, 1);
+    await expect(rows.last()).toContainText('Right');
+    await expect.poll(span).toBeCloseTo(second + 4, 1);
     await expect.poll(inside).toBe(true);
     await expect(
       panel.getByRole('button', { name: /Show new operation:/ })

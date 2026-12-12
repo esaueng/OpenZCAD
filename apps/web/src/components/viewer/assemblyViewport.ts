@@ -20,6 +20,7 @@ import {
 import {
   assemblyRuntime,
   getAssemblyRuntime,
+  studyKeysPose,
   type AssemblyRuntimeState
 } from '../../lib/assembly/assemblyRuntime';
 import type { AssemblyViewModel } from '../../lib/assembly/assemblyView';
@@ -39,7 +40,7 @@ import {
   dofLabel,
   viewDragDofChoices
 } from '../../lib/assembly/assemblyUi';
-import { loopDragAnchored } from '../../lib/assembly/loopDrive';
+import { loopDragAnchored, loopStudyPose } from '../../lib/assembly/loopDrive';
 import {
   beginExplodeDrag,
   formatExplodeDragValue,
@@ -116,6 +117,8 @@ interface Drag {
   previousOverrides: AssemblyRuntimeState['editOverrides'];
   previousDrivers: AssemblyRuntimeState['editDrivers'];
   previousMoved: AssemblyRuntimeState['moved'];
+  /** The loop notice shown before the drag, put back with the pose. */
+  previousNotice: AssemblyRuntimeState['loopNotice'];
   last: AssemblyDragReading | null;
 }
 
@@ -573,7 +576,8 @@ export class AssemblyViewport {
     assemblyRuntime.setOverrides(
       drag.previousOverrides,
       drag.previousDrivers,
-      drag.previousMoved
+      drag.previousMoved,
+      drag.previousNotice
     );
   }
 
@@ -586,13 +590,36 @@ export class AssemblyViewport {
     // and the pose they show, as they were (#3012).
     const runtime = getAssemblyRuntime();
     const stopping = runtime.playback !== null || runtime.previewId !== null;
+    // With a study open the drag is keyed at the playhead, so it builds on
+    // the pose the study shows there (its loops closed), as the joint's
+    // slider does: from rest it would key the joint's other motions back
+    // to their saved values, and read a ball turn's axis where the user
+    // never saw it (#3034).
+    // Only where the release is keyed: a study selected with no timeline
+    // to key it would have its pose saved as the rest pose.
+    const study =
+      runtime.selectedStudyId && studyKeysPose()
+        ? view.set.studies.find((s) => s.id === runtime.selectedStudyId)
+        : undefined;
+    const studyPose =
+      stopping && study
+        ? loopStudyPose(
+            view.set,
+            study,
+            Math.min(runtime.studyTimeS, study.durationS)
+          )
+        : null;
     // The drag builds on the edit layer only, never on a preview's pose;
-    // stopping clears that layer, so a drag that stops starts from rest.
+    // stopping clears that layer, so a drag that stops starts from rest,
+    // or from the open study's pose.
     const editOverrides: ReadonlyMap<string, readonly number[]> = stopping
-      ? new Map()
+      ? (studyPose?.overrides ?? new Map())
       : runtime.editOverrides;
-    const editDrivers = stopping ? [] : runtime.editDrivers;
+    const editDrivers = stopping
+      ? (studyPose?.drivers ?? [])
+      : runtime.editDrivers;
     const moved = stopping ? [] : runtime.moved;
+    const notice = stopping ? (studyPose?.notice ?? null) : runtime.loopNotice;
     const solution = solveAssembly(
       view.set,
       editOverrides,
@@ -650,7 +677,24 @@ export class AssemblyViewport {
       press.blocked = 'view';
       return;
     }
-    if (stopping) assemblyRuntime.stop();
+    if (studyPose && runtime.playback?.kind === 'study')
+      // Paused where it shows, as a slider step pauses it (#2985): the
+      // timeline then keeps the drag shown until its release keys it.
+      assemblyRuntime.pauseStudyForEdit(
+        studyPose.overrides,
+        studyPose.drivers,
+        studyPose.notice
+      );
+    else if (stopping) {
+      assemblyRuntime.stop();
+      if (studyPose)
+        assemblyRuntime.setOverrides(
+          studyPose.overrides,
+          studyPose.drivers,
+          [],
+          studyPose.notice
+        );
+    }
     this.drag = {
       pointerId: press.pointerId,
       jointId: joint.id,
@@ -663,6 +707,7 @@ export class AssemblyViewport {
       previousOverrides: editOverrides,
       previousDrivers: editDrivers,
       previousMoved: moved,
+      previousNotice: notice,
       last: null
     };
     this.glyphs.setMarker(null);

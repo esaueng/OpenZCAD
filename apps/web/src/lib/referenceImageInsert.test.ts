@@ -6,6 +6,7 @@ import {
   toUserId,
   type ImportedSourceReference
 } from '@openzcad/shared';
+import type { ReferenceImageInsertHost } from './referenceImageInsert';
 
 type Readiness = 'ready' | 'blocked' | 'unavailable';
 const store = vi.hoisted(
@@ -346,5 +347,132 @@ describe('loadReferenceImageBlob', () => {
       image.source,
       expect.objectContaining({ artifactId: 'artifact_cloud' })
     );
+  });
+});
+
+describe('insertReferenceImage', () => {
+  type Host = ReferenceImageInsertHost;
+
+  function harness(options: { latest?: number; projectId?: string } = {}) {
+    const document = createProjectDocument('Images', toUserId('test'));
+    const released: string[] = [];
+    const begun: unknown[] = [];
+    const order: string[] = [];
+    const host: Host = {
+      releases: async () => {
+        order.push('releases');
+      },
+      archive: vi.fn(async () => {
+        order.push('archive');
+        return 'artifact_cloud';
+      }),
+      latest: () => options.latest ?? 1,
+      stale: { current: [] },
+      projectId: () => options.projectId ?? document.projectId,
+      context: {} as Host['context'],
+      pending: { current: null },
+      release: (prepared) => released.push(prepared.image.name),
+      begin: (slot) => begun.push(slot)
+    };
+    return { host, document, released, begun, order };
+  }
+
+  beforeEach(() => {
+    // The default reader decodes the picture; this environment has no
+    // decoder, so it answers with the declared size.
+    vi.stubGlobal(
+      'createImageBitmap',
+      vi.fn(async () => ({ width: 640, height: 480, close() {} }))
+    );
+  });
+
+  // First use of the gesture: the module loads the way the workspace loads it.
+  const load = () => import('./referenceImageInsert');
+
+  it('waits for releases, then places the picture in place', async () => {
+    const { insertReferenceImage } = await load();
+    const run = harness();
+    await insertReferenceImage(run.host, {
+      file: file(PNG),
+      document: run.document,
+      invocation: 1,
+      seeded: null,
+      plane
+    });
+    expect(run.order).toEqual(['releases', 'archive']);
+    expect(run.begun).toHaveLength(1);
+    expect(run.begun[0]).toMatchObject({
+      record: { name: 'Floor plan', artifactId: 'artifact_cloud' },
+      plane: null,
+      center: { u: 0, v: 0 },
+      calibration: []
+    });
+    expect(run.host.pending.current?.image.name).toBe('Floor plan');
+    expect(run.released).toEqual([]);
+  });
+
+  it('sets an older choice aside for a newer one', async () => {
+    const { insertReferenceImage } = await load();
+    const run = harness({ latest: 2 });
+    await insertReferenceImage(run.host, {
+      file: file(PNG),
+      document: run.document,
+      invocation: 1,
+      seeded: null,
+      plane
+    });
+    expect(run.host.stale.current).toHaveLength(1);
+    expect(run.begun).toEqual([]);
+    expect(run.host.pending.current).toBeNull();
+  });
+
+  it('lets the bytes go when another project is open', async () => {
+    const { insertReferenceImage } = await load();
+    const run = harness({ projectId: 'project_other' });
+    await insertReferenceImage(run.host, {
+      file: file(PNG),
+      document: run.document,
+      invocation: 1,
+      seeded: null,
+      plane
+    });
+    expect(run.released).toEqual(['Floor plan']);
+    expect(run.begun).toEqual([]);
+  });
+
+  it('gives a picture still being placed way, releasing its bytes', async () => {
+    const { insertReferenceImage } = await load();
+    const run = harness();
+    run.host.pending.current = {
+      image: {
+        name: 'Earlier',
+        source: { checksumSha256: 'f'.repeat(64) }
+      },
+      bytesCreated: true
+    } as unknown as NonNullable<Host['pending']['current']>;
+    await insertReferenceImage(run.host, {
+      file: file(PNG),
+      document: run.document,
+      invocation: 1,
+      seeded: null,
+      plane
+    });
+    expect(run.released).toEqual(['Earlier']);
+    expect(run.host.pending.current?.image.name).toBe('Floor plan');
+  });
+
+  it('throws a refusal for the workspace to report', async () => {
+    const { insertReferenceImage } = await load();
+    const run = harness();
+    await expect(
+      insertReferenceImage(run.host, {
+        file: file(new Uint8Array([1, 2, 3]), 'notes.png'),
+        document: run.document,
+        invocation: 1,
+        seeded: null,
+        plane
+      })
+    ).rejects.toThrow('notes.png is not a PNG or JPEG image.');
+    expect(run.begun).toEqual([]);
   });
 });

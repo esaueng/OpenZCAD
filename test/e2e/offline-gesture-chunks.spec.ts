@@ -214,3 +214,59 @@ test(
     ).toEqual([]);
   }
 );
+
+// #2861's second pass moved the PNG writer's tail into `pngEncode` and the
+// diagnostics download into `appBuild`, the chunks those exports already
+// loaded first; offline, from the prefetched list, both still work.
+test(
+  'the view exports as a PNG offline from the prefetched chunks',
+  { tag: '@ci-smoke' },
+  async ({ page, context }) => {
+    await newProject(page, 'Offline png');
+    await createPrimitiveInPlace(page, 'box');
+    await expectBodyCount(page, 1);
+    const listed = await warmListedChunks(page);
+    expect(listed.some((file) => /\/pngEncode-/.test(file))).toBe(true);
+    const requested = chunkRequests(page);
+    await context.setOffline(true);
+    const fileMenu = page.locator('details.file-menu');
+    await fileMenu.locator('summary').click();
+    await fileMenu.getByRole('button', { name: /Export image/ }).click();
+    const dialog = page.getByRole('dialog', { name: 'Export image' });
+    await expect(dialog).toBeVisible();
+    await dialog.getByLabel('Width (px)').fill('320');
+    await dialog.getByLabel('Height (px)').fill('200');
+    const pending = page.waitForEvent('download', { timeout: 15_000 });
+    await dialog.getByRole('button', { name: 'Export PNG' }).click();
+    expect((await pending).suggestedFilename()).toBe('Offline-png.png');
+    await expect(page.getByRole('contentinfo')).toContainText(
+      'Exported a 320 × 200 PNG to Offline-png.png.'
+    );
+    expect(requested).toEqual([]);
+  }
+);
+
+test(
+  'diagnostics export offline from the prefetched chunks',
+  { tag: '@ci-smoke' },
+  async ({ page, context }) => {
+    await newProject(page, 'Offline diagnostics');
+    const listed = await warmListedChunks(page);
+    expect(listed.some((file) => /\/appBuild-/.test(file))).toBe(true);
+    const requested = chunkRequests(page);
+    await context.setOffline(true);
+    const pending = page.waitForEvent('download', { timeout: 15_000 });
+    await page.keyboard.press('ControlOrMeta+k');
+    await page
+      .getByRole('combobox', { name: 'Search commands', exact: true })
+      .fill('export diagnostics');
+    await page.getByRole('option', { name: /^Export diagnostics/ }).click();
+    expect((await pending).suggestedFilename()).toBe(
+      'Offline-diagnostics.openzcad-diagnostic.json'
+    );
+    await expect(page.getByRole('contentinfo')).toContainText(
+      'Exported sanitized diagnostics to'
+    );
+    expect(requested).toEqual([]);
+  }
+);

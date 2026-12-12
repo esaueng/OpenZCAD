@@ -3,6 +3,7 @@ import type {
   ProjectDocument,
   Vector3
 } from '@openzcad/shared';
+import type { ValidationRebuild } from './validationRebuild';
 
 /**
  * One direct-edit attempt, in the form the refusal corpus replays.
@@ -116,6 +117,14 @@ export interface DirectEditFixtureObservation {
     previewMs?: number[];
     /** Commit-time validation rebuild, in ms. */
     validateMs?: number;
+    /**
+     * How that rebuild reached its result (W02): `detail` counts the
+     * features restored from a checkpoint, replayed and in all, and
+     * `message` names why it restored nothing when it replayed from the
+     * first feature. Absent when no rebuild ran (a cached result was
+     * reused) or the log predates it.
+     */
+    rebuild?: ValidationRebuild;
     degraded?: boolean;
   };
 }

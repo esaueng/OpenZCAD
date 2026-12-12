@@ -673,6 +673,30 @@ export function historyForkMessage(
   return `Builds on an earlier state of “${bodyLabel(document, fork.bodyId)}” that “${featureName(document, fork.consumerFeatureId)}” already replaced; this branches the history.`;
 }
 
+const forkMessages = new WeakMap<ProjectDocument, Map<FeatureId, string[]>>();
+
+/**
+ * {@link historyForkMessage} of every fork in the document, by the later
+ * feature it is reported on, in history order; computed once per document.
+ * What the exact build warns for each feature, and, because a later feature
+ * can rejoin two branches (see {@link historyForks}), part of the history
+ * cache's digest of the feature it warns for.
+ */
+export function historyForkMessages(
+  document: ProjectDocument
+): ReadonlyMap<FeatureId, readonly string[]> {
+  let messages = forkMessages.get(document);
+  if (!messages) {
+    forkMessages.set(document, (messages = new Map<FeatureId, string[]>()));
+    for (const fork of historyForks(document))
+      messages.set(fork.featureId, [
+        ...(messages.get(fork.featureId) ?? []),
+        historyForkMessage(document, fork)
+      ]);
+  }
+  return messages;
+}
+
 /** A fork an edit introduces, and how: see {@link introducedHistoryForks}. */
 interface IntroducedHistoryFork {
   fork: HistoryFork;

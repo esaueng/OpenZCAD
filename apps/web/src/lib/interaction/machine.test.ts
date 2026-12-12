@@ -277,7 +277,7 @@ describe('interactionReducer', () => {
     expect(state).toEqual(IDLE);
   });
 
-  it('holds the hand\'s size through a refused drag or release, not a refused typed size', () => {
+  it("holds the hand's size through a refused drag or release, not a refused typed size", () => {
     const refusal = { message: 'Radius would collapse the wall.' };
     const target = face({ surfaceType: 'cylindrical', radius: 4 });
     const selected = interactionReducer(IDLE, { type: 'select-face', target });
@@ -1053,6 +1053,41 @@ describe('escape chain', () => {
       validating
     );
     expect(interactionReducer(IDLE, { type: 'reset-value' })).toBe(IDLE);
+  });
+
+  it('re-arms a cancelled check, and leaves anything else alone', () => {
+    const armed = interactionReducer(IDLE, {
+      type: 'select-edge',
+      selection: edge(1),
+      additive: false
+    });
+    const validating = interactionReducer(armed, {
+      type: 'validation-start',
+      value: 3,
+      typed: true
+    });
+    const cancelled = interactionReducer(validating, {
+      type: 'validation-cancelled'
+    });
+    expect(cancelled).toMatchObject({
+      mode: 'edges',
+      phase: 'armed',
+      lastValue: null,
+      error: null
+    });
+    expect(cancelled).not.toHaveProperty('typed');
+    // A check that already answered is not taken back by a late cancel.
+    const failed = interactionReducer(validating, {
+      type: 'validation-failed',
+      diagnostic: { message: 'Radius too large.' },
+      value: 3
+    });
+    expect(interactionReducer(failed, { type: 'validation-cancelled' })).toBe(
+      failed
+    );
+    expect(interactionReducer(IDLE, { type: 'validation-cancelled' })).toBe(
+      IDLE
+    );
   });
 
   it('ends the drawing chain before exiting sketch mode', () => {

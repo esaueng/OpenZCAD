@@ -10,6 +10,7 @@ import {
   findSketch,
   getLatestSketchId,
   holeBody,
+  holeOfBoreFace,
   importStepBody,
   listFeaturesInOrder,
   mirrorBody,
@@ -1378,6 +1379,530 @@ describe('M01 hole tables: every bore the view sees (#2092, #2170, #2081)', () =
         holeCalloutLookup(document)
       )
     ).toBeNull();
+  }, 180_000);
+
+  it('calls out a fresh diameter on a modeled tap’s drill rim as its thread (#2291)', async () => {
+    const { document: cosmetic, modeled } = await tappedPlate();
+    const document = modeledThread(cosmetic, modeled);
+    const derived = await adapter.syncDocument(document);
+    const bodyId = last(document);
+    const body = derived.bodyRepresentations[bodyId]!;
+    const top = view(TOP, bodyId);
+    /** The top rim of `radius` about the axis at plate (x, y). */
+    const rim = (x: number, y: number, radius: number) =>
+      body.topology!.edges.find(
+        (edge) =>
+          edge.curve?.circle &&
+          Math.abs(edge.curve.circle.radius - radius) < 1e-6 &&
+          Math.abs(edge.curve.circle.center.z - body.bbox.max.z) < 1e-6 &&
+          Math.hypot(
+            edge.curve.circle.center.x - (body.bbox.min.x + x),
+            edge.curve.circle.center.y - (body.bbox.min.y + y)
+          ) < 1e-6
+      );
+    const label = (
+      edge: ReturnType<typeof rim>,
+      holes: HoleCalloutLookup = calloutsOf(document, derived)
+    ) => {
+      expect(edge).toBeDefined();
+      const resolved = resolveDrawingAnnotation(
+        {
+          annotationId: 'dann_d' as DrawingAnnotationId,
+          kind: 'diameter',
+          viewId: TOP,
+          // A fresh pick: the modeled rim carries only its hash.
+          edge: {
+            bodyId,
+            hash: edge!.hash,
+            ...(edge!.reference ? { reference: edge!.reference } : {})
+          },
+          placementMm: { x: 10, y: 10 }
+        },
+        top,
+        derived.bodyRepresentations,
+        'mm',
+        holes
+      );
+      return resolved.ok ? resolved.resolved.label : resolved;
+    };
+    const drill = 5.1054 / 2;
+    // The modeled tap's drill rim, which names no hole, reads its thread as
+    // the cosmetic tap's rim does.
+    const modeledRim = rim(15, 22, drill);
+    expect(
+      body.topology!.faces.some(
+        (face) =>
+          modeledRim!.adjacentFaceHashes?.includes(face.hash) &&
+          face.reference &&
+          holeOfBoreFace(face.reference)
+      )
+    ).toBe(false);
+    expect(label(modeledRim)).toBe('1/4-20 UNC THRU');
+    expect(label(rim(38, 13, drill))).toBe('1/4-20 UNC THRU');
+    // The thread's major diameter is no tap drill: measured, as before.
+    expect(label(rim(15, 22, 6.35 / 2))).toBe('Ø6.35');
+    // The plain Ø4 hole is still its diameter.
+    expect(label(rim(31, 27, 2))).toBe('Ø4');
+    // Only a hole placed on the rim's axis lends it a thread: with the
+    // modeled tap's bore read elsewhere, the rim is its diameter alone.
+    const holes = calloutsOf(document, derived);
+    const elsewhere: HoleCalloutLookup = Object.assign(
+      (featureId: FeatureId) => holes(featureId),
+      {
+        holeIds: () => holes.holeIds!(),
+        holePlacement: (featureId: FeatureId, body: BodyId) => {
+          const placement = holes.holePlacement!(featureId, body);
+          return {
+            ...placement,
+            bores: placement.bores.map((bore) => ({
+              ...bore,
+              axis: bore.axis && {
+                ...bore.axis,
+                point: { ...bore.axis.point, x: bore.axis.point.x + 1 }
+              }
+            }))
+          };
+        }
+      }
+    );
+    expect(label(modeledRim, elsewhere)).toBe('Ø5.11');
+  }, 180_000);
+
+  /** A fresh diameter's label on `edge` of body `bodyId`, in `viewed`. */
+  function rimLabel(
+    document: ProjectDocument,
+    bodies: AnnotationBodies,
+    viewed: DrawingView,
+    bodyId: BodyId,
+    edge: { hash: number } | undefined
+  ) {
+    expect(edge).toBeDefined();
+    const resolved = resolveDrawingAnnotation(
+      {
+        annotationId: 'dann_d' as DrawingAnnotationId,
+        kind: 'diameter',
+        viewId: viewed.viewId,
+        edge: { bodyId, hash: edge!.hash },
+        placementMm: { x: 10, y: 10 }
+      },
+      viewed,
+      bodies,
+      'mm',
+      // Read from the document's own build, which `document` carries.
+      holeCalloutLookup(document)
+    );
+    return resolved.ok ? resolved.resolved.label : resolved;
+  }
+
+  it('lends a modeled tap’s thread to no coaxial bore past material (#2291 review)', async () => {
+    // A 1/4-20 tap modeled through a 12 plate, a second plate joined under
+    // it, and a plain bore of the tap drill's size 6 into the bottom: one
+    // axis, one diameter, 6 of material between them.
+    let document = plateOf(12);
+    document = await drill(document, 15, 22, {
+      standard: { system: 'ansi', size: '1/4', kind: 'tap-drill' },
+      tapped: {}
+    });
+    const plate = last(document);
+    document = addPrimitiveFeature(document, {
+      name: 'Under',
+      primitiveKind: 'box',
+      dimensions: { width: 60, height: 40, depth: 12 }
+    });
+    document = transformBody(document, {
+      name: 'Lower',
+      targetBodyId: last(document),
+      translation: { x: 0, y: 0, z: -12 }
+    }).document;
+    document = booleanBodies(document, {
+      name: 'Join',
+      operation: 'union',
+      targetBodyIds: [plate, last(document)]
+    }).document;
+    document = await drill(
+      document,
+      15,
+      22,
+      { diameter: 5.1054, depthMode: 'blind', depth: 6 },
+      'bottom'
+    );
+    const derived = await adapter.syncDocument(document);
+    document = { ...document, derived };
+    const bodyId = last(document);
+    const body = derived.bodyRepresentations[bodyId]!;
+    const rimAt = (z: number) =>
+      body.topology!.edges.find(
+        (edge) =>
+          edge.curve?.circle &&
+          Math.abs(edge.curve.circle.radius - 5.1054 / 2) < 1e-6 &&
+          Math.abs(edge.curve.circle.center.z - z) < 1e-6 &&
+          Math.hypot(
+            edge.curve.circle.center.x - 15,
+            edge.curve.circle.center.y - 22
+          ) < 1e-6
+      );
+    const top = view(TOP, bodyId);
+    const bottom: DrawingView = { ...top, orientation: 'bottom' };
+    // The tap's own rim reads its thread; the plain bore's its diameter.
+    expect(
+      rimLabel(document, derived.bodyRepresentations, top, bodyId, rimAt(12))
+    ).toBe('1/4-20 UNC THRU');
+    expect(
+      rimLabel(
+        document,
+        derived.bodyRepresentations,
+        bottom,
+        bodyId,
+        rimAt(-12)
+      )
+    ).toBe('Ø5.11');
+    // Nor where the plain bore's faces name no hole (a cut, an import):
+    // its cylinder meets none of the thread's roots.
+    const unnamed: AnnotationBodies = {
+      ...derived.bodyRepresentations,
+      [bodyId]: {
+        ...body,
+        topology: {
+          ...body.topology!,
+          faces: body.topology!.faces.map((face) =>
+            face.reference && holeOfBoreFace(face.reference)
+              ? { ...face, reference: undefined }
+              : face
+          )
+        }
+      }
+    };
+    expect(rimLabel(document, unnamed, bottom, bodyId, rimAt(-12))).toBe(
+      'Ø5.11'
+    );
+    expect(rimLabel(document, unnamed, top, bodyId, rimAt(12))).toBe(
+      '1/4-20 UNC THRU'
+    );
+  }, 180_000);
+
+  /** The circular edge of `radius` centred at (x, y, z) in `body`. */
+  const rimOf = (
+    body: AnnotationBodies[string],
+    x: number,
+    y: number,
+    z: number,
+    radius: number
+  ) =>
+    body!.topology!.edges.find(
+      (edge) =>
+        edge.curve?.circle &&
+        Math.abs(edge.curve.circle.radius - radius) < 1e-6 &&
+        Math.hypot(
+          edge.curve.circle.center.x - x,
+          edge.curve.circle.center.y - y,
+          edge.curve.circle.center.z - z
+        ) < 1e-6
+    );
+
+  /** `bodies` with body `bodyId`'s bores naming no hole (a cut, an import). */
+  const unnamedBores = (
+    bodies: AnnotationBodies,
+    bodyId: BodyId
+  ): AnnotationBodies => {
+    const body = bodies[bodyId]!;
+    return {
+      ...bodies,
+      [bodyId]: {
+        ...body,
+        topology: {
+          ...body.topology!,
+          faces: body.topology!.faces.map((face) =>
+            face.reference && holeOfBoreFace(face.reference)
+              ? { ...face, reference: undefined }
+              : face
+          )
+        }
+      }
+    };
+  };
+
+  it('calls out both drill rims of a modeled tap stopped short of its bore (#2291 re-check)', async () => {
+    // A 1/4-20 thread modeled 5 into a Ø5.1054 bore through a 12 plate: the
+    // drill beyond the thread is the same tapped hole's.
+    let document = plateOf(12);
+    document = await drill(document, 15, 22, {
+      standard: { system: 'ansi', size: '1/4', kind: 'tap-drill' },
+      tapped: { length: 5 }
+    });
+    const derived = await adapter.syncDocument(document);
+    document = { ...document, derived };
+    const bodyId = last(document);
+    const bodies = derived.bodyRepresentations;
+    const top = view(TOP, bodyId);
+    const bottom: DrawingView = { ...top, orientation: 'bottom' };
+    const drillRadius = 5.1054 / 2;
+    const callout = '1/4-20 UNC × 5 DEEP, Ø5.11 THRU';
+    for (const read of [
+      bodies,
+      unnamedBores(bodies, bodyId)
+    ] as AnnotationBodies[]) {
+      expect(
+        rimLabel(
+          document,
+          read,
+          top,
+          bodyId,
+          rimOf(read[bodyId], 15, 22, 12, drillRadius)
+        )
+      ).toBe(callout);
+      expect(
+        rimLabel(
+          document,
+          read,
+          bottom,
+          bodyId,
+          rimOf(read[bodyId], 15, 22, 0, drillRadius)
+        )
+      ).toBe(callout);
+    }
+  }, 180_000);
+
+  it('lends a modeled tap’s thread to no bore inside a coaxial boss of its major diameter (#2291 re-check)', async () => {
+    // A 1/4-20 tap modeled through a 12 plate, a plate joined under it and a
+    // Ø6.35 boss under that, a bore of the tap drill's size 3 into the boss:
+    // the boss's outside is the thread's major diameter on its axis, but no
+    // bore.
+    let document = plateOf(12);
+    document = await drill(document, 15, 22, {
+      standard: { system: 'ansi', size: '1/4', kind: 'tap-drill' },
+      tapped: {}
+    });
+    const plate = last(document);
+    document = addPrimitiveFeature(document, {
+      name: 'Under',
+      primitiveKind: 'box',
+      dimensions: { width: 60, height: 40, depth: 12 }
+    });
+    document = transformBody(document, {
+      name: 'Lower',
+      targetBodyId: last(document),
+      translation: { x: 0, y: 0, z: -12 }
+    }).document;
+    const under = last(document);
+    document = addPrimitiveFeature(document, {
+      name: 'Boss',
+      primitiveKind: 'cylinder',
+      dimensions: { radius: 6.35 / 2, height: 6 }
+    });
+    const boss = last(document);
+    const bbox = (await adapter.syncDocument(document)).bodyRepresentations[
+      boss
+    ]!.bbox;
+    document = transformBody(document, {
+      name: 'Place boss',
+      targetBodyId: boss,
+      translation: {
+        x: 15 - (bbox.min.x + bbox.max.x) / 2,
+        y: 22 - (bbox.min.y + bbox.max.y) / 2,
+        z: -12 - bbox.max.z
+      }
+    }).document;
+    document = booleanBodies(document, {
+      name: 'Join',
+      operation: 'union',
+      targetBodyIds: [plate, under, boss]
+    }).document;
+    document = await drill(
+      document,
+      15,
+      22,
+      { diameter: 5.1054, depthMode: 'blind', depth: 3 },
+      'bottom'
+    );
+    const derived = await adapter.syncDocument(document);
+    document = { ...document, derived };
+    const bodyId = last(document);
+    const bodies = derived.bodyRepresentations;
+    const top = view(TOP, bodyId);
+    const bottom: DrawingView = { ...top, orientation: 'bottom' };
+    const drillRadius = 5.1054 / 2;
+    // The boss is there: its outside, the thread's major diameter.
+    expect(rimOf(bodies[bodyId], 15, 22, -18, 6.35 / 2)).toBeDefined();
+    for (const read of [
+      bodies,
+      unnamedBores(bodies, bodyId)
+    ] as AnnotationBodies[]) {
+      expect(
+        rimLabel(
+          document,
+          read,
+          bottom,
+          bodyId,
+          rimOf(read[bodyId], 15, 22, -18, drillRadius)
+        )
+      ).toBe('Ø5.11');
+      expect(
+        rimLabel(
+          document,
+          read,
+          top,
+          bodyId,
+          rimOf(read[bodyId], 15, 22, 12, drillRadius)
+        )
+      ).toBe('1/4-20 UNC THRU');
+    }
+  }, 180_000);
+
+  /**
+   * A 12 plate with a 1/4-20 tap modeled through it (`length`: stopped
+   * short), and a 12 plate joined under it, both corners at the origin.
+   */
+  async function tapOverPlate(tapped: { length?: number } = {}) {
+    let document = plateOf(12);
+    document = await drill(document, 15, 22, {
+      standard: { system: 'ansi', size: '1/4', kind: 'tap-drill' },
+      tapped
+    });
+    const plate = last(document);
+    document = addPrimitiveFeature(document, {
+      name: 'Under',
+      primitiveKind: 'box',
+      dimensions: { width: 60, height: 40, depth: 12 }
+    });
+    document = transformBody(document, {
+      name: 'Lower',
+      targetBodyId: last(document),
+      translation: { x: 0, y: 0, z: -12 }
+    }).document;
+    return booleanBodies(document, {
+      name: 'Join',
+      operation: 'union',
+      targetBodyIds: [plate, last(document)]
+    }).document;
+  }
+
+  it('lends a modeled tap’s thread to no counterbored pilot whose recess is its major diameter (#2291 re-check)', async () => {
+    // Under the tap, 12 of material, then from the bottom a Ø6.35 recess 3
+    // deep and a Ø5.1054 pilot 3 past it: the recess is the thread's major
+    // diameter on its axis and meets the pilot at the shoulder, no root.
+    let document = await tapOverPlate();
+    document = await drill(
+      document,
+      15,
+      22,
+      {
+        style: 'counterbore',
+        diameter: 5.1054,
+        depthMode: 'blind',
+        depth: 6,
+        counterboreDiameter: 6.35,
+        counterboreDepth: 3
+      },
+      'bottom'
+    );
+    const derived = await adapter.syncDocument(document);
+    document = { ...document, derived };
+    const bodyId = last(document);
+    const bodies = derived.bodyRepresentations;
+    const bottom: DrawingView = {
+      ...view(TOP, bodyId),
+      orientation: 'bottom'
+    };
+    const drillRadius = 5.1054 / 2;
+    expect(rimOf(bodies[bodyId], 15, 22, -12, 6.35 / 2)).toBeDefined();
+    for (const read of [
+      bodies,
+      unnamedBores(bodies, bodyId)
+    ] as AnnotationBodies[])
+      expect(
+        rimLabel(
+          document,
+          read,
+          bottom,
+          bodyId,
+          rimOf(read[bodyId], 15, 22, -9, drillRadius)
+        )
+      ).toBe('Ø5.11');
+  }, 180_000);
+
+  it('chains no bore across a thin floor to a modeled tap far from the origin (#2291 re-check)', async () => {
+    // A tap modeled 5 into the top of a 12 plate, its plain drill out the
+    // bottom onto the plate joined under it, a Ø5.1054 pocket 11.95 up into
+    // that from below, 0.05 short of the drill: all moved 100 000 along X.
+    let document = await tapOverPlate({ length: 5 });
+    document = await drill(
+      document,
+      15,
+      22,
+      { diameter: 5.1054, depthMode: 'blind', depth: 11.95 },
+      'bottom'
+    );
+    const far = 100_000;
+    document = transformBody(document, {
+      name: 'Far',
+      targetBodyId: last(document),
+      translation: { x: far, y: 0, z: 0 }
+    }).document;
+    const derived = await adapter.syncDocument(document);
+    document = { ...document, derived };
+    const bodyId = last(document);
+    const bodies = derived.bodyRepresentations;
+    const top = view(TOP, bodyId);
+    const bottom: DrawingView = { ...top, orientation: 'bottom' };
+    const drillRadius = 5.1054 / 2;
+    for (const read of [
+      bodies,
+      unnamedBores(bodies, bodyId)
+    ] as AnnotationBodies[]) {
+      // The tap still reads its thread at its own rim.
+      expect(
+        rimLabel(
+          document,
+          read,
+          top,
+          bodyId,
+          rimOf(read[bodyId], far + 15, 22, 12, drillRadius)
+        )
+      ).toBe('1/4-20 UNC × 5 DEEP, Ø5.11 THRU');
+      expect(
+        rimLabel(
+          document,
+          read,
+          bottom,
+          bodyId,
+          rimOf(read[bodyId], far + 15, 22, -12, drillRadius)
+        )
+      ).toBe('Ø5.11');
+    }
+  }, 180_000);
+
+  it('lends a scaled modeled tap’s thread to no edge its scale makes the drill’s size (#2291 review)', async () => {
+    // Scaled down by drill / major, the modeled tap's major diameter is the
+    // stored tap drill's: still the thread's root, not a tap drill.
+    const { document: cosmetic, modeled } = await tappedPlate();
+    let document = modeledThread(cosmetic, modeled);
+    document = transformBody(document, {
+      name: 'Shrink',
+      targetBodyId: last(document),
+      translation: { x: 0, y: 0, z: 0 },
+      scale: 5.1054 / 6.35
+    }).document;
+    const derived = await adapter.syncDocument(document);
+    document = { ...document, derived };
+    const bodyId = last(document);
+    const body = derived.bodyRepresentations[bodyId]!;
+    const rims = body.topology!.edges.filter(
+      (edge) =>
+        edge.curve?.circle &&
+        Math.abs(edge.curve.circle.radius - 5.1054 / 2) < 1e-6 &&
+        Math.abs(edge.curve.circle.center.z - body.bbox.max.z) < 1e-6
+    );
+    expect(rims.length).toBeGreaterThan(0);
+    for (const rim of rims)
+      expect(
+        rimLabel(
+          document,
+          derived.bodyRepresentations,
+          view(TOP, bodyId),
+          bodyId,
+          rim
+        )
+      ).toBe('Ø5.11');
   }, 180_000);
 
   it('reads an imported STEP’s holes from their geometry (#2081)', async () => {
