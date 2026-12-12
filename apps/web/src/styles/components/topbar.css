@@ -559,7 +559,7 @@
   gap: 5px;
   padding: 2px 8px 4px;
   color: var(--color-text-subtle);
-  font-family: var(--font-mono);
+  font-family: var(--font-ui);
   font-size: var(--fs-mini);
   letter-spacing: var(--ls-eyebrow);
   text-transform: var(--tt-eyebrow);
@@ -630,13 +630,14 @@
 }
 
 /* Why export is holding a body back: it stands in for a feature that failed
-   to rebuild. Body text with an amber rule, so the reason stays readable in
+   to rebuild. Body text on a warm tint, so the reason stays readable in
    both themes rather than relying on amber text for contrast. */
 .topbar-menu-note {
   display: block;
   margin: 0 4px 4px;
   padding: 3px 8px;
-  border-left: 2px solid var(--color-warning);
+  background: var(--warning-wash);
+  border-radius: var(--radius-sm);
   color: var(--color-text);
   font-size: var(--fs-mini);
   line-height: 1.35;

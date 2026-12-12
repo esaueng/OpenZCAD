@@ -1,9 +1,12 @@
+import { createPortal } from 'react-dom';
 import { useDisplayUnits } from '../lib/displayUnits';
 import {
+  Fragment,
   memo,
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -32,6 +35,8 @@ import {
   Cone,
   Crosshair,
   Cylinder,
+  ChevronDown,
+  ChevronRight,
   Diameter,
   Drill,
   Eraser,
@@ -214,6 +219,43 @@ export function featureIcon(feature: FeatureNode): ReactNode {
     default:
       return ownEntry(KIND_ICONS, feature.featureKind) ?? OTHER_FEATURE_ICON;
   }
+}
+
+// Only like operations next to one another can share a disclosure. A
+// rebuild, insertion or reorder must never hide an unfamiliar step under
+// an old disclosure, so identity includes every member in order.
+function runLabel({ data }: FeatureNode) {
+  if (data.featureKind === 'fillet') return 'Fillets';
+  if (data.featureKind === 'chamfer') return 'Chamfers';
+  if (data.featureKind !== 'direct-edit') return null;
+  switch (data.operation?.kind) {
+    case 'offset-face':
+    case 'offset-faces':
+      return 'Offset faces';
+    case 'resize-cylindrical-face':
+      return 'Resize cylinders';
+    default:
+      return null;
+  }
+}
+
+function historyRuns(features: readonly FeatureNode[]) {
+  const runs = new Map<number, { label: string; key: string; end: number }>();
+  for (let start = 0; start < features.length;) {
+    const label = runLabel(features[start]!);
+    let end = start + 1;
+    if (label) {
+      while (end < features.length && runLabel(features[end]!) === label) end++;
+      if (end - start >= 3) {
+        const key = JSON.stringify(
+          features.slice(start, end).map((step) => step.id)
+        );
+        runs.set(start, { label, key, end });
+      }
+    }
+    start = end;
+  }
+  return runs;
 }
 
 /** How long a new row keeps `.is-arrival`: its accent wash drains in 900ms. */
@@ -1189,6 +1231,7 @@ export function HistoryTimeline({
   const [renamingId, setRenamingId] = useState<FeatureId | null>(null);
   const [dropFeatureId, setDropFeatureId] = useState<string | null>(null);
   const [query, setQuery] = useState('');
+  const [folded, setFolded] = useState<ReadonlySet<string>>(() => new Set());
   const [relatedOnly, setRelatedOnly] = useState(false);
   const [problemsOnly, setProblemsOnly] = useState(false);
   // The multi-row selection, kept here rather than in the workspace: the
@@ -1224,6 +1267,7 @@ export function HistoryTimeline({
   // The latest row is the list's last: it is out of view only while the
   // panel scrolls and is scrolled up from its foot, the one time a button
   // to reach it does anything.
+  const [latestHost, setLatestHost] = useState<HTMLElement | null>(null);
   const [latestOutOfView, setLatestOutOfView] = useState(false);
 
   const markProgrammaticScroll = useCallback(() => {
@@ -1316,6 +1360,9 @@ export function HistoryTimeline({
     const list = listRef.current;
     const host = list?.closest<HTMLElement>('.model-panel-body') ?? list;
     if (!host) return;
+    // Keep the shortcut outside the scroller. A sticky full-width button
+    // intercepted the last visible row's controls in a short dock.
+    setLatestHost(host.closest<HTMLElement>('.model-panel'));
     measureEnd();
     const resize =
       typeof ResizeObserver === 'undefined'
@@ -1363,6 +1410,7 @@ export function HistoryTimeline({
       `[data-node-id="${CSS.escape(id)}"]`
     );
     if (!visibleNow) {
+      setFolded(new Set());
       onCloseFind();
       setQuery('');
       setRelatedOnly(false);
@@ -1525,7 +1573,41 @@ export function HistoryTimeline({
   }
   const problemCount = statuses.filter(isProblem).length;
   const problems = findOpen && problemsOnly && problemCount > 0;
-  const visible = features
+  // A folded list uses the same protections as Find: no dragging past
+  // hidden steps and no batch actions on unseen rows. Keep runs expanded
+  // during search, repair and editing, and across a rollback boundary.
+  const runs = useMemo(() => historyRuns(features), [features]);
+  const hiddenSteps = new Set<number>();
+  const remaining = new Set<string>();
+  const protectedRuns = new Set<number>();
+  for (const [start, run] of runs) {
+    const protectedRun = features
+      .slice(start, run.end)
+      .some(
+        (step, offset) =>
+          statuses[start + offset] !== null ||
+          step.id === selectedFeatureNodeId ||
+          step.featureId === editingFeatureId ||
+          step.featureId === renamingId ||
+          batch.has(step.featureId)
+      );
+    if (
+      findOpen ||
+      pausedCount > 0 ||
+      previewedVersion ||
+      protectedRun ||
+      previewEnd !== null
+    ) {
+      protectedRuns.add(start);
+    } else if (folded.has(run.key)) {
+      remaining.add(run.key);
+      for (let i = start; i < run.end; i++) hiddenSteps.add(i);
+    }
+  }
+  // Once a member is revealed, leave the group open. In particular the
+  // list must not fold under the pointer as selection moves to another row.
+  if (remaining.size !== folded.size) setFolded(remaining);
+  const matching = features
     .map((feature, index) => ({ feature, index }))
     .filter(
       ({ feature, index }) =>
@@ -1535,7 +1617,11 @@ export function HistoryTimeline({
           feature.name.toLowerCase().includes(needle) ||
           (summaries[index] ?? '').toLowerCase().includes(needle))
     );
-  const filtering = needle.length > 0 || related !== null || problems;
+  const visible = hiddenSteps.size
+    ? matching.filter(({ index }) => !hiddenSteps.has(index))
+    : matching;
+  const searching = needle.length > 0 || related !== null || problems;
+  const filtering = searching || hiddenSteps.size > 0;
   // Only rows on screen act: a step a filter hides is never deleted unseen.
   const batchIds = onDeleteFeatures
     ? visible
@@ -1723,6 +1809,7 @@ export function HistoryTimeline({
   // placement reads row geometry, forcing a layout; so it runs only when
   // this changes, plus on a resize of the list (fonts, zoom).
   const layoutKey = [
+    findOpen,
     visible.map(({ feature }) => feature.id).join(','),
     end,
     last,
@@ -2055,6 +2142,43 @@ export function HistoryTimeline({
     reopenRefusal: pendingStep?.onReopen
   };
 
+  const latestButton = features.length > 0 &&
+    (pendingFeature || latestOutOfView) && (
+      // Jumping to the end changes the scroll position, never the rollback.
+      <button
+        type="button"
+        data-own-enter=""
+        className="history-latest"
+        data-pending={Boolean(pendingFeature)}
+        aria-label={
+          pendingFeature
+            ? `Show new operation: ${pendingFeature.name}`
+            : 'Show latest operation'
+        }
+        onKeyDown={(event) => {
+          // Keep native button activation from also opening an armed
+          // viewport command's exact-value entry.
+          if (event.key === 'Enter') event.stopPropagation();
+        }}
+        onClick={() => {
+          setFolded(new Set());
+          onCloseFind();
+          setQuery('');
+          setRelatedOnly(false);
+          setProblemsOnly(false);
+          following.current = true;
+          setPendingAppendId(null);
+          revealOperation(pendingFeature?.id ?? features.at(-1)!.id);
+        }}
+        title={pendingFeature?.name ?? features.at(-1)!.name}
+      >
+        {LATEST_ICON}
+        <span className="history-latest-label">
+          {pendingFeature ? `New: ${pendingFeature.name}` : 'Latest'}
+        </span>
+      </button>
+    );
+
   return (
     <div className="history-timeline">
       <span className="visually-hidden" aria-live="polite" aria-atomic="true">
@@ -2072,8 +2196,11 @@ export function HistoryTimeline({
         <div className="history-rollback" role="status">
           {ROLLED_BACK_ICON}
           <span>
-            Rolled back · {pausedCount} later{' '}
-            {pausedCount === 1 ? 'feature' : 'features'} paused
+            Rolled back · {pausedCount}{' '}
+            <span className="history-rollback-detail">
+              later {pausedCount === 1 ? 'feature' : 'features'}{' '}
+            </span>
+            paused
           </span>
           <button
             type="button"
@@ -2199,7 +2326,7 @@ export function HistoryTimeline({
               : 'No features yet. Pick a tool on the left to start.'}
           </p>
         )}
-        {filtering && visible.length === 0 && (
+        {searching && matching.length === 0 && (
           <p className="muted sidebar-hint">
             {needle
               ? `No ${related ? 'related ' : ''}steps match “${query.trim()}”.`
@@ -2215,7 +2342,47 @@ export function HistoryTimeline({
             <span className="history-highlight" aria-hidden="true" />
           </>
         )}
-        {visible.map(({ feature, index }) => {
+        {matching.map(({ feature, index }) => {
+          const run = !findOpen && runs.get(index);
+          const foldedRow = hiddenSteps.has(index);
+          const heading = run && (
+            <button
+              type="button"
+              className="history-run"
+              data-own-enter=""
+              aria-expanded={!foldedRow}
+              title={
+                foldedRow
+                  ? 'Expand to reorder or roll back'
+                  : protectedRuns.has(index)
+                    ? 'Kept open for the current selection or build state'
+                    : 'Collapse consecutive edits'
+              }
+              disabled={
+                protectedRuns.has(index) ||
+                draggingHandle ||
+                dragFeatureId !== null
+              }
+              onClick={() => {
+                const next = new Set(folded);
+                if (foldedRow) next.delete(run.key);
+                else next.add(run.key);
+                setFolded(next);
+              }}
+            >
+              {foldedRow ? (
+                <ChevronRight size={14} />
+              ) : (
+                <ChevronDown size={14} />
+              )}
+              {run.label}
+              <span>{run.end - index} edits</span>
+            </button>
+          );
+          if (foldedRow)
+            return heading ? (
+              <Fragment key={feature.id}>{heading}</Fragment>
+            ) : null;
           const manual = isFeatureManuallySuppressed(feature);
           const status = statuses[index]!;
           // At rest a row is paused by its own metadata, not its position:
@@ -2260,39 +2427,43 @@ export function HistoryTimeline({
               ? 'live-only'
               : status;
           return (
-            <HistoryRow
-              key={feature.id}
-              feature={feature}
-              icon={featureIcon(feature)}
-              index={index}
-              windowed={visible.length > WINDOWED_ROW_THRESHOLD}
-              className={`feature-row${sketchId ? ' is-sketch' : ''}${selected ? ' selected' : ''}${inBatch ? ' in-batch' : ''}${consumed ? ' consumed' : ''}${hidden ? ' hidden-body' : ''}${manual ? ' suppressed' : ''}${paused ? ' paused' : ''}${failed ? ' failed' : ''}${editing ? ' is-editing' : ''}${dragFeatureId === feature.featureId ? ' is-dragging' : ''}${dropFeatureId === feature.featureId ? ' is-drop-target' : ''}${featureArrivals.has(feature.id) ? ' is-arrival' : ''}`}
-              delay={delay}
-              value={summaries[index] ?? ''}
-              status={shownStatus}
-              failureRoot={failureRoot}
-              blockedBy={blocked ? blockedByLabel(blocked) : null}
-              blockedByNodeId={blocked?.root.id ?? null}
-              blockedByStep={blocked?.position ?? null}
-              selected={selected}
-              inBatch={inBatch}
-              consumed={consumed}
-              refusalTitle={refusedEdit ? pendingStep.title : null}
-              refusalMessage={refusedEdit ? pendingStep.message : null}
-              refusalReopens={refusedEdit && pendingStep.onReopen !== undefined}
-              suppressed={suppressed}
-              rollbackActive={index === committedEnd && committedEnd < last}
-              hidden={hidden}
-              sketchId={sketchId}
-              renaming={
-                renamingId === feature.featureId &&
-                onRenameFeature !== undefined
-              }
-              needle={needle}
-              filtering={filtering}
-              reorderBusy={reorderBusy}
-              context={rowContext}
-            />
+            <Fragment key={feature.id}>
+              {heading}
+              <HistoryRow
+                feature={feature}
+                icon={featureIcon(feature)}
+                index={index}
+                windowed={visible.length > WINDOWED_ROW_THRESHOLD}
+                className={`feature-row${sketchId ? ' is-sketch' : ''}${selected ? ' selected' : ''}${inBatch ? ' in-batch' : ''}${consumed ? ' consumed' : ''}${hidden ? ' hidden-body' : ''}${manual ? ' suppressed' : ''}${paused ? ' paused' : ''}${failed ? ' failed' : ''}${editing ? ' is-editing' : ''}${dragFeatureId === feature.featureId ? ' is-dragging' : ''}${dropFeatureId === feature.featureId ? ' is-drop-target' : ''}${featureArrivals.has(feature.id) ? ' is-arrival' : ''}`}
+                delay={delay}
+                value={summaries[index] ?? ''}
+                status={shownStatus}
+                failureRoot={failureRoot}
+                blockedBy={blocked ? blockedByLabel(blocked) : null}
+                blockedByNodeId={blocked?.root.id ?? null}
+                blockedByStep={blocked?.position ?? null}
+                selected={selected}
+                inBatch={inBatch}
+                consumed={consumed}
+                refusalTitle={refusedEdit ? pendingStep.title : null}
+                refusalMessage={refusedEdit ? pendingStep.message : null}
+                refusalReopens={
+                  refusedEdit && pendingStep.onReopen !== undefined
+                }
+                suppressed={suppressed}
+                rollbackActive={index === committedEnd && committedEnd < last}
+                hidden={hidden}
+                sketchId={sketchId}
+                renaming={
+                  renamingId === feature.featureId &&
+                  onRenameFeature !== undefined
+                }
+                needle={needle}
+                filtering={filtering}
+                reorderBusy={reorderBusy}
+                context={rowContext}
+              />
+            </Fragment>
           );
         })}
         {features.length > 0 && !filtering && end < last && (
@@ -2330,7 +2501,7 @@ export function HistoryTimeline({
         )}
       </div>
       {pendingStep &&
-        !filtering &&
+        !searching &&
         !features.some((feature) => feature.featureId === editingFeatureId) &&
         // Outside the list: the handle, spine and keyboard walk measure
         // `.feature-row`s, and this is not a step that can be selected,
@@ -2359,40 +2530,9 @@ export function HistoryTimeline({
             <span className="history-pending-state">not built</span>
           </div>
         ))}
-      {features.length > 0 && (pendingFeature || latestOutOfView) && (
-        // Floats at the foot of the panel, where the end is, and reserves no
-        // row of its own; only while the end is out of view.
-        <button
-          type="button"
-          className="history-latest"
-          data-pending={Boolean(pendingFeature)}
-          aria-label={
-            pendingFeature
-              ? `Show new operation: ${pendingFeature.name}`
-              : 'Show latest operation'
-          }
-          onKeyDown={(event) => {
-            // Keep native button activation from also opening an armed
-            // viewport command's exact-value entry.
-            if (event.key === 'Enter') event.stopPropagation();
-          }}
-          onClick={() => {
-            onCloseFind();
-            setQuery('');
-            setRelatedOnly(false);
-            setProblemsOnly(false);
-            following.current = true;
-            setPendingAppendId(null);
-            revealOperation(pendingFeature?.id ?? features.at(-1)!.id);
-          }}
-          title={pendingFeature?.name ?? features.at(-1)!.name}
-        >
-          {LATEST_ICON}
-          <span className="history-latest-label">
-            {pendingFeature ? `New: ${pendingFeature.name}` : 'Latest'}
-          </span>
-        </button>
-      )}
+      {latestHost && latestButton
+        ? createPortal(latestButton, latestHost)
+        : latestButton}
     </div>
   );
 }

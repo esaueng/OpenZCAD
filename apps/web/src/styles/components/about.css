@@ -14,7 +14,7 @@
   background: var(--color-surface);
   border: var(--border-thin);
   border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-3);
+  box-shadow: var(--surface-rim), var(--shadow-3);
   overflow: hidden;
 }
 

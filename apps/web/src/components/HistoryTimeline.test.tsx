@@ -420,7 +420,10 @@ describe('HistoryTimeline', () => {
   it('measures the latest row against the panel, not the details below the list', () => {
     const host = document.createElement('div');
     host.className = 'model-panel-body';
-    document.body.append(host);
+    const panel = document.createElement('section');
+    panel.className = 'model-panel';
+    panel.append(host);
+    document.body.append(panel);
     render(<HistoryTimeline {...timelineProps()} />, { container: host });
     // The History details follow the list in the same scroller: the scroller
     // has more below, but the list's end is in view.
@@ -449,7 +452,10 @@ describe('HistoryTimeline', () => {
     expect(
       screen.getByRole('button', { name: 'Show latest operation' })
     ).toBeInTheDocument();
-    host.remove();
+    const jump = screen.getByRole('button', { name: 'Show latest operation' });
+    expect(jump.parentElement).toBe(panel);
+    expect(controlOwnsEnter(jump)).toBe(true);
+    panel.remove();
   });
 
   it('reveals the latest appended operation without changing the edited selection', () => {
@@ -1930,5 +1936,87 @@ describe('HistoryTimeline over a previewed version (#2431)', () => {
     renderTimeline();
     expect(document.querySelector('.is-live-only')).toBeNull();
     expect(screen.queryByRole('note')).toBeNull();
+  });
+});
+
+describe('History run disclosures', () => {
+  const steps = [1, 2, 3].map((i) =>
+    feature(i, { featureKind: 'fillet', radius: i })
+  );
+  it('never reports an empty search for an entirely folded list', () => {
+    renderTimeline({ features: steps });
+    fireEvent.click(screen.getByRole('button', { name: /Fillets.*3 edits/ }));
+    expect(screen.queryByText('No step has a problem.')).toBeNull();
+  });
+
+  it('keeps a refused new operation reachable while earlier edits are folded', () => {
+    const onReopen = vi.fn();
+    const { props, rerender } = renderTimeline({ features: steps });
+    fireEvent.click(screen.getByRole('button', { name: /Fillets.*3 edits/ }));
+    rerender(
+      <HistoryTimeline
+        {...props}
+        pendingStep={{
+          title: 'Offset Face',
+          message: 'Cannot build',
+          onReopen
+        }}
+      />
+    );
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Offset Face, not built. Reopen it' })
+    );
+    expect(onReopen).toHaveBeenCalledOnce();
+  });
+
+  it('folds adjacent edits without allowing a reorder past hidden rows and reveals a selected member', () => {
+    const { container, props, rerender } = renderTimeline({
+      features: [...steps, feature(4)]
+    });
+    const group = screen.getByRole('button', { name: /Fillets.*3 edits/ });
+    expect(controlOwnsEnter(group)).toBe(true);
+    fireEvent.click(group);
+    expect(group).toHaveAttribute('aria-expanded', 'false');
+    expect(container.querySelectorAll('.feature-row')).toHaveLength(1);
+    expect(container.querySelector('.feature-row-grip')).toBeDisabled();
+    rerender(<HistoryTimeline {...props} selectedFeatureNodeId="node-2" />);
+    expect(container.querySelectorAll('.feature-row')).toHaveLength(4);
+    expect(group).toHaveAttribute('aria-expanded', 'true');
+  });
+  it.each([true, false])(
+    'preserves the rollback handle when the run ends at or before it (%s)',
+    (atRun) => {
+      renderTimeline({
+        features: [
+          ...steps,
+          ...(atRun ? [] : [feature(4)]),
+          feature(5, { featureKind: 'extrude', distance: 1 }, rolledBack)
+        ]
+      });
+      const group = screen.getByRole('button', { name: /Fillets.*3 edits/ });
+      expect(group).toBeDisabled();
+      expect(
+        screen.getByRole('slider', { name: 'End of history' })
+      ).toBeVisible();
+    }
+  );
+
+  it('keeps the rollback boundary exposed and never joins nonadjacent edits', () => {
+    const { rerender, props } = renderTimeline({
+      features: [
+        ...steps,
+        feature(4, { featureKind: 'fillet', radius: 4 }, rolledBack)
+      ]
+    });
+    expect(
+      screen.getByRole('button', { name: /Fillets.*4 edits/ })
+    ).toBeDisabled();
+    rerender(
+      <HistoryTimeline
+        {...props}
+        features={[steps[0]!, feature(4), ...steps.slice(1)]}
+      />
+    );
+    expect(screen.queryByRole('button', { name: /Fillets.*edits/ })).toBeNull();
   });
 });

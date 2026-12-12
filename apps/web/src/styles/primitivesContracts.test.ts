@@ -1742,7 +1742,7 @@ describe('selected list rows', () => {
           ({ selector }) =>
             selector === '.drawing-sheet-tab.active.is-drop-target'
         )?.body
-      ).toMatch(/box-shadow:\s*inset 2px 0 0 var\(--color-on-accent\)/);
+      ).toMatch(/box-shadow:\s*inset 0 0 0 2px var\(--color-on-accent\)/);
     });
 
     it('keeps a pressed toggle filled beside a primary at rest', () => {
@@ -2502,4 +2502,15 @@ describe('toast (U13 owner decision 8)', () => {
     expect(readout).toMatch(/className="oz-toast-close"/);
     expect(readout).toMatch(/className="oz-toast-action workspace-toast-why"/);
   });
+});
+
+it('keeps state accents off the vertical edges of controls and notices', () => {
+  const bars = sheets.flatMap(({ name, css }) =>
+    rules(css)
+      .filter(({ body }) =>
+        /(?:border-(?:left|right|inline-start|inline-end)(?:-color)?:[^;]*var\(--color-(?:accent|on-accent|selected|warning|success|error)|inset\s+-?[1-9]\d*px\s+0\s+0\s+var\(--color-)/.test(body)
+      )
+      .map(({ selector }) => `${name}: ${selector}`)
+  );
+  expect(bars).toEqual([]);
 });

@@ -216,7 +216,9 @@
 
 .comment-reply {
   padding-left: var(--sp-3);
-  border-left: 2px solid var(--color-border);
+  padding-block: var(--sp-1);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-2);
 }
 
 .comment-action {

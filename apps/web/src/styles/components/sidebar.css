@@ -12,7 +12,7 @@
   padding: 0 12px;
   color: var(--color-text-subtle);
   border-bottom: var(--border-thin);
-  font-family: var(--font-mono);
+  font-family: var(--font-ui);
   font-size: var(--fs-mini);
   letter-spacing: var(--ls-eyebrow);
   text-transform: var(--tt-eyebrow);
@@ -92,7 +92,7 @@
 
 .param-list {
   display: grid;
-  gap: 3px;
+  gap: 5px;
 }
 
 .param-row,
@@ -133,6 +133,15 @@
 .param-add {
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 28px;
   margin-top: 4px;
+}
+
+.param-row .param-expression {
+  font-variant-numeric: tabular-nums;
+}
+
+.param-row .param-expression:not(:focus, :hover, [aria-invalid='true']) {
+  background: color-mix(in srgb, var(--color-bg) 45%, transparent);
+  border-color: transparent;
 }
 
 .param-row input,
@@ -395,7 +404,6 @@
   align-items: center;
   gap: 2px;
   border: 1px solid transparent;
-  border-left: 2px solid transparent;
   border-radius: var(--radius-sm);
 }
 
@@ -617,7 +625,7 @@
 }
 
 /* ── History timeline ────────────────────────────────────────
-   Features on one vertical line, one 26px line each: the step's icon, its
+   Features on one vertical line, one 30px line each: the step's icon, its
    name, its value and, when it has one, a status glyph. The value is never
    replaced by a status; the rail dot's shape and the glyph carry the state,
    and the words are spoken after the name. The row's actions take no room
@@ -720,7 +728,7 @@
   gap: 8px;
   padding: 5px 6px 5px 8px;
   border-radius: var(--radius-md);
-  background: var(--color-accent-dim);
+  background: var(--color-surface-2);
   color: var(--color-text);
   font-size: var(--fs-xs);
   animation: oz-rise var(--dur-base) var(--ease-out);
@@ -739,6 +747,7 @@
 /* Shaped like the other controls; it was the app's one pill-shaped button. */
 .history-resume {
   flex: 0 0 auto;
+  background: var(--color-accent-dim);
   min-height: 24px;
   padding: 2px 10px;
   color: var(--color-accent);
@@ -748,7 +757,7 @@
 }
 
 .history-resume:hover:not(:disabled) {
-  background: var(--color-accent-dim);
+  background: var(--color-selected-fill);
 }
 
 /* #2431: over a previewed version, Objects and History still list the
@@ -761,7 +770,7 @@
   margin: 0 0 4px;
   padding: 5px 6px 5px 8px;
   border-radius: var(--radius-md);
-  background: var(--color-accent-dim);
+  background: var(--color-surface-2);
   color: var(--color-text);
   font-size: var(--fs-xs);
 }
@@ -793,17 +802,14 @@
   cursor: progress;
 }
 
-/* Back to the end: a small button floating at the foot of the panel while
-   the end is out of view. The negative margin keeps it from adding a row of
-   its own under the list. */
+/* The frame gives Latest a footer outside the scrolling rows. */
 .history-latest {
-  position: sticky;
-  bottom: 12px;
-  z-index: 4;
-  justify-self: center;
-  max-width: calc(100% - 24px);
+  flex: 0 0 auto;
+  justify-self: stretch;
+  justify-content: center;
+  min-width: 0;
   min-height: 24px;
-  margin-top: -32px;
+  margin: 4px 8px 6px;
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -918,7 +924,7 @@
   /* Three 24px actions and the 1px between them. */
   --history-actions-w: 74px;
   position: relative;
-  min-height: 26px;
+  min-height: 30px;
   /* Scrolled into view clear of the sticky batch bar above and the
      Latest button below. */
   scroll-margin-top: calc(2em + 16px);
@@ -1139,8 +1145,8 @@
    dot is centred on the 1px line at 10px. */
 .history-dot {
   position: absolute;
-  /* 10.5px from the list, past the row's 2px leading border. */
-  left: 8.5px;
+  /* 10.5px from the list, past the row's 1px border. */
+  left: 9.5px;
   top: 50%;
   width: 5px;
   height: 5px;
@@ -1216,11 +1222,9 @@
   background: var(--color-surface);
 }
 
-/* The first failure, the one to fix, is the one loud row: a warm tint and a
-   bar at its leading edge (a shape cue, not colour alone). */
+/* The warning glyph and warm wash identify the first failed step. */
 .history-timeline .feature-row.is-failure-root {
   background: color-mix(in srgb, var(--color-warning) 9%, var(--color-surface));
-  border-left-color: var(--color-warning);
 }
 
 .history-timeline .feature-row.is-failure-root .feature-row-main {
@@ -1258,6 +1262,7 @@
 .history-timeline .feature-name {
   flex: 0 1 auto;
   white-space: nowrap;
+  font-size: var(--fs-sm);
 }
 
 .parameter-feedback .activity-log-link {
@@ -1290,7 +1295,8 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--color-text-subtle);
+  color: var(--color-text-muted);
+  font-variant-numeric: tabular-nums;
   font-size: var(--fs-mini);
   transition: opacity var(--dur-fast) var(--ease-out);
 }
@@ -1749,7 +1755,8 @@ button.history-row-blocked:focus-visible {
   margin-top: 8px;
 }
 .feature-history-failure {
-  border-left: 2px solid var(--color-warning);
+  background: var(--warning-wash);
+  border-radius: var(--radius-sm);
   padding-left: 8px;
 }
 
@@ -2239,4 +2246,43 @@ button.history-row-blocked:focus-visible {
   font-size: var(--fs-xs);
   text-decoration: underline;
   text-underline-offset: 2px;
+}
+
+.history-run {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px 4px 24px;
+  min-height: 30px;
+  color: var(--color-text);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
+  border-radius: var(--radius-sm);
+}
+
+@media (pointer: coarse) {
+  .history-run {
+    min-height: 44px;
+  }
+}
+
+.history-run span {
+  margin-left: auto;
+  font-weight: var(--fw-regular);
+  font-size: var(--fs-mini);
+  color: var(--color-text-muted);
+}
+
+.history-run:hover:not(:disabled) {
+  background: var(--color-surface-hover);
+}
+
+@container history-timeline (max-width: 340px) {
+  .history-rollback-detail {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
 }
