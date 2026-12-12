@@ -969,6 +969,9 @@ export function assemblyRowDrawnParts(
   );
   const shownIn = new Map<string, Map<string, BodyId | null> | null>();
   const builtRows = new Map<string, ProjectDocument>();
+  // #3196: parts a built row hides on purpose, by row: the row built their
+  // body, so no failure there (of a body made from it, say) is theirs.
+  const hiddenIn = new Map<string, Set<string>>();
   const shown = (rowId: string) => {
     if (!shownIn.has(rowId)) {
       const built = rowDocument(rowId);
@@ -981,8 +984,13 @@ export function assemblyRowDrawnParts(
           (bodyId) => isLive(built, bodyId)
         );
         const hidden = getParameterHiddenBodyIds(built);
+        const hiddenParts = new Set<string>();
         for (const [componentId, bodyId] of bodies)
-          if (bodyId && hidden.has(bodyId)) bodies.set(componentId, null);
+          if (bodyId && hidden.has(bodyId)) {
+            bodies.set(componentId, null);
+            hiddenParts.add(componentId);
+          }
+        hiddenIn.set(rowId, hiddenParts);
         shownIn.set(rowId, bodies);
       }
     }
@@ -994,7 +1002,9 @@ export function assemblyRowDrawnParts(
     const rowBodyId = bodies?.get(c.id) ?? null;
     const built = builtRows.get(row.id);
     const failure =
-      built && rowBodyId === null ? (rowFailure?.(built, c) ?? null) : null;
+      built && rowBodyId === null && !hiddenIn.get(row.id)?.has(c.id)
+        ? (rowFailure?.(built, c) ?? null)
+        : null;
     return {
       componentId: c.id,
       componentName: c.name,
