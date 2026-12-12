@@ -200,6 +200,7 @@ import {
   titleBlockBox,
   viewPageBox,
   viewPlacementIssue,
+  overlappingViews,
   type SheetPage,
   type SheetStroke,
   type SheetText,
@@ -8614,6 +8615,15 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     }
     return issues;
   }, [shownSheet, viewExtents, document.units]);
+  // #2105: views printed over each other, such as an enlarged detail across
+  // a neighbour that "Fit views to sheet" moved with it. Said, not blocking.
+  const overlaps = useMemo(
+    () =>
+      shownSheet
+        ? overlappingViews(shownSheet, viewExtents, document.units)
+        : [],
+    [shownSheet, viewExtents, document.units]
+  );
 
   /**
    * Why the sheet cannot export as laid out: a view, or an annotation laid
@@ -10130,9 +10140,17 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         return issue === 'past-border' || issue === 'over-title-block';
       })
       .map((view) => viewLabel(view));
-    return names.length === 0
-      ? null
-      : `${listNames(names)} ${names.length === 1 ? 'crosses' : 'cross'} the sheet border or the title block.`;
+    const parts =
+      names.length === 0
+        ? []
+        : [
+            `${listNames(names)} ${names.length === 1 ? 'crosses' : 'cross'} the sheet border or the title block.`
+          ];
+    if (overlaps.length > 0)
+      parts.push(
+        `${overlaps.map(([a, b]) => `The ${viewLabel(a)} and ${viewLabel(b)} views overlap`).join('; ')} and would print over each other. Move them apart, or change a scale, before printing.`
+      );
+    return parts.length === 0 ? null : parts.join(' ');
   })();
   const zoom = sheetZoom ?? fitSheetZoom(paper);
   const zoomBy = (factor: number) =>

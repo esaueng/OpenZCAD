@@ -38,6 +38,7 @@ import {
   type DrawingSectionStep,
   type DrawingSheet,
   type DrawingTolerance,
+  type DrawingViewId,
   type DrawingFeatureControlFrame,
   type UnitSystem,
   type ProjectDocument
@@ -3406,6 +3407,48 @@ describe('DrawingWorkspace QA fixes', () => {
       ).getByRole('option', { name: 'Isometric' })
     ).toBeTruthy();
     expect(screen.queryByRole('status')).toBeNull();
+  });
+
+  it('warns, without blocking export, when a detail prints over a neighbour (#2105)', async () => {
+    // An enlarged detail across Isometric is on the paper, so nothing said
+    // so and every export printed the two outlines through each other.
+    const sheet = starter(fingerprint());
+    const iso = sheet.views.find((view) => view.orientation === 'iso')!;
+    const top = sheet.views.find((view) => view.orientation === 'top')!;
+    const { parentViewId: _parent, ...source } = top;
+    sheet.views.push({
+      ...source,
+      viewId: 'dvw_detail_a' as DrawingViewId,
+      centerMm: { ...iso.centerMm },
+      detail: {
+        sourceViewId: top.viewId,
+        label: 'A',
+        center: { u: 0, v: 0 },
+        radius: 2,
+        scale: { numerator: 4, denominator: 1 }
+      }
+    });
+    render(
+      <DrawingWorkspace
+        document={withSheets([sheet])}
+        bodies={{ [bodyId]: cube() }}
+        geometryPending={false}
+        defaultBodyIds={[bodyId]}
+        requestTessellation={displayTessellation({ [bodyId]: cube() })}
+        editDisabledReason={null}
+        onCommand={vi.fn(() => true)}
+        onStatus={vi.fn()}
+      />
+    );
+    expect(
+      await screen.findByText(
+        'The Isometric and Detail A views overlap and would print over each other. Move them apart, or change a scale, before printing.'
+      )
+    ).toBeTruthy();
+    expect(
+      screen.getByRole<HTMLButtonElement>('button', { name: 'Export PDF' })
+        .disabled
+    ).toBe(false);
   });
 
   it('refits the views to a new paper in the same undo step (I64)', async () => {

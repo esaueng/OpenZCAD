@@ -3687,6 +3687,64 @@ export function viewPlacementIssue(
   return null;
 }
 
+/**
+ * #2105: the pairs of views whose footprints cross on the paper and would
+ * print one over the other. A detail takes its own circle at its own scale,
+ * any other view its box; views that only touch do not count.
+ */
+export function overlappingViews(
+  sheet: Pick<DrawingSheet, 'scale' | 'views'>,
+  extents: ReadonlyMap<string, ViewExtent>,
+  units: UnitSystem
+): [DrawingView, DrawingView][] {
+  const e = PLACEMENT_TOLERANCE_MM;
+  const placed = sheet.views.flatMap((view) => {
+    // A detail's circle needs no projection: it prints while one is pending.
+    const extent =
+      extents.get(view.viewId) ??
+      (view.detail ? { minU: 0, minV: 0, maxU: 0, maxV: 0 } : undefined);
+    return extent
+      ? [
+          {
+            view,
+            box: viewPageBox(view, extent, sheet, units),
+            circle: viewClipCircle(view, units)
+          }
+        ]
+      : [];
+  });
+  type Placed = (typeof placed)[number];
+  const cross = (a: Placed, b: Placed) => {
+    const p = a.box;
+    const q = b.box;
+    if (
+      Math.min(p.x + p.width, q.x + q.width) - Math.max(p.x, q.x) <= e ||
+      Math.min(p.y + p.height, q.y + q.height) - Math.max(p.y, q.y) <= e
+    )
+      return false;
+    const round = a.circle ?? b.circle;
+    if (!round) return true;
+    const [cx, cy] = round.center;
+    const other = a.circle ? b : a;
+    if (other.circle)
+      return (
+        Math.hypot(cx - other.circle.center[0], cy - other.circle.center[1]) <
+        round.radius + other.circle.radius - e
+      );
+    // The circle against the box: from its centre to the box's nearest point.
+    const box = other.box;
+    const dx = Math.max(box.x - cx, 0, cx - box.x - box.width);
+    const dy = Math.max(box.y - cy, 0, cy - box.y - box.height);
+    return Math.hypot(dx, dy) < round.radius - e;
+  };
+  const pairs: [DrawingView, DrawingView][] = [];
+  for (let i = 0; i < placed.length; i += 1)
+    for (let j = i + 1; j < placed.length; j += 1)
+      if (cross(placed[i]!, placed[j]!))
+        pairs.push([placed[i]!.view, placed[j]!.view]);
+  return pairs;
+}
+
 /** Room kept between a fitted layout and the edges of the view area. */
 const FIT_INSET_MM = 5;
 
