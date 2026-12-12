@@ -342,7 +342,12 @@ describe('boolean geometry is the plain pipeline, not the evolution one', () => 
     // `massProperties` integral was already 523.5922535 for the plain and
     // the evolution result on 2026.1.124. Only `volume(solid, 0.08)` moved,
     // from a polyline-biased mesh reading (523.553418 plain, 523.539600
-    // evolution) to that integral. The case still pins the shipped value.
+    // evolution) to that integral.
+    //
+    // Since Remus 2026.1.210 (esaueng/remus#2308) the sphere octant's
+    // meridian-trimmed face is read on its exact trim, and the volume is the
+    // closed-form octant 500π/3 (523.59877559 against 523.59877560), so the
+    // case pins the closed form.
     const { document, bodyId } = operandDocument(
       'Ball corner',
       [
@@ -359,6 +364,6 @@ describe('boolean geometry is the plain pipeline, not the evolution one', () => 
     const body = derived.bodyRepresentations[bodyId];
     expect(body, 'the intersection body').toBeDefined();
     expect(body!.faceCount).toBe(4);
-    expect(body!.volume).toBeCloseTo(523.592254, 4);
+    expect(body!.volume).toBeCloseTo((500 * Math.PI) / 3, 6);
   }, 120_000);
 });
