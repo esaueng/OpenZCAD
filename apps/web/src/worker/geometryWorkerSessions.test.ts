@@ -557,7 +557,8 @@ describe('geometry worker persisted sessions', { timeout: 15_000 }, () => {
     expect(store.load).toHaveBeenCalledWith(
       document.projectId,
       expect.any(String),
-      'identity'
+      'identity',
+      expect.any(Function)
     );
     expect(adapter.syncDocument.mock.calls[0]?.[4]).toEqual(
       expect.objectContaining({ persistedSession: SESSION })
