@@ -1457,6 +1457,34 @@ function kernelEvolutionIsBound(
   );
 }
 
+/** A named candidate whose own witness, and kernel claim if any, hold up. */
+function lineageCandidateBound(
+  candidate: TopologyResolutionCandidate
+): boolean {
+  const lineage = candidate.lineage;
+  return (
+    candidateInspection(candidate).status === 'supported' &&
+    lineage !== undefined &&
+    (lineage.source !== 'kernel-evolution' ||
+      kernelEvolutionIsBound(candidate, lineage))
+  );
+}
+
+/**
+ * Whether one face name is the other under one or more Boolean operand-slot
+ * prefixes (`boolean.face.operand.N.`): the same operand face, passed through.
+ */
+function operandSlotAlias(left: string, right: string): boolean {
+  const [outer, inner] =
+    left.length > right.length ? [left, right] : [right, left];
+  return (
+    outer.endsWith(inner) &&
+    /^(?:boolean\.face\.operand\.\d+\.)+$/.test(
+      outer.slice(0, outer.length - inner.length)
+    )
+  );
+}
+
 function resolveByHash(
   reference: TopologyReferenceV5 | LegacyTopologyHashReference,
   candidates: readonly TopologyResolutionCandidate[],
@@ -1586,19 +1614,7 @@ function resolveTopologyReferenceDirect(
       candidate.lineage &&
       sameLineageIdentity(candidate.lineage.identity, identity)
   );
-  const compatible = namedCandidates.filter((candidate) => {
-    if (candidateInspection(candidate).status !== 'supported') {
-      return false;
-    }
-    const lineage = candidate.lineage;
-    if (!lineage) {
-      return false;
-    }
-    return (
-      lineage.source !== 'kernel-evolution' ||
-      kernelEvolutionIsBound(candidate, lineage)
-    );
-  });
+  const compatible = namedCandidates.filter(lineageCandidateBound);
 
   if (compatible.length === 1) {
     return {
@@ -1620,6 +1636,35 @@ function resolveTopologyReferenceDirect(
       reason: 'lineage-unverified',
       message: `The selected ${reference.kind} lineage has no witness-verified candidate.`
     };
+  }
+  // #3253: a conditional Boolean passes its first operand's faces through
+  // under their own names while off, and names them after its operand slot
+  // while on. Either name stands for the other only on the one such face whose
+  // exact witness is unchanged, under a name no other face carries: a face the
+  // cut changed refuses, and the tool's same-named faces never match.
+  const passedThrough = candidates.filter(
+    (candidate) =>
+      reference.kind === 'face' &&
+      candidate.kind === 'face' &&
+      candidate.lineage !== undefined &&
+      operandSlotAlias(
+        candidate.lineage.identity.lineageName,
+        identity.lineageName
+      ) &&
+      lineageCandidateBound(candidate) &&
+      topologyWitnessesEqual('face', reference.witness, candidate.witness)
+  );
+  const alias = passedThrough[0]?.lineage?.identity;
+  if (
+    alias &&
+    passedThrough.length === 1 &&
+    candidates.filter(
+      (candidate) =>
+        candidate.lineage &&
+        sameLineageIdentity(candidate.lineage.identity, alias)
+    ).length === 1
+  ) {
+    return { status: 'resolved', via: 'lineage', candidate: passedThrough[0]! };
   }
   if (lineageAvailability.status === 'partial') {
     const fallback = resolveByHash(
