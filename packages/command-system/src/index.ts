@@ -2491,12 +2491,15 @@ function validateShellInput(
   if (!input.openingFaceReferences) {
     return;
   }
+  // Replay binds each opening by the reference whose `currentHash` is its
+  // hash, and an opening with none by its hash, so a set may name some of
+  // its openings and not others (#3245): an unnamed face beside a named one.
   const referenceHashes = new Set(
     input.openingFaceReferences.map((reference) => reference.currentHash)
   );
   if (
+    referenceHashes.size === 0 ||
     referenceHashes.size !== input.openingFaceReferences.length ||
-    referenceHashes.size !== hashes.size ||
     [...referenceHashes].some((hash) => !hashes.has(hash))
   ) {
     throw new Error(

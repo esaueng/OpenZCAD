@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import type { FeatureId, FeatureNode } from '@openzcad/shared';
+import type {
+  FaceTopologyReferenceV5,
+  FeatureId,
+  FeatureNode
+} from '@openzcad/shared';
 import { toSketchId, toEntityId } from '@openzcad/shared';
 import {
   modelingFeatureIsEditable,
@@ -8,6 +12,7 @@ import {
   type ModelingProfileOption,
   type ModelingPathOption,
   type EditableModelingFeatureData,
+  type ModelingFaceOption,
   modelingFeatureUpdate,
   modelingFormStateFromFeature,
   type ModelingOperationSubmission
@@ -73,7 +78,9 @@ describe('editing a modeling feature through its creation form', () => {
           diameter: 8,
           depthMode: 'through',
           position: { u: 30, v: -20 }
-        }
+        },
+        // A face picked without a lineage name drops the saved one's.
+        clearData: ['faceReference']
       }
     );
     expect(modelingFeatureIsEditable('hole')).toBe(true);
@@ -117,10 +124,147 @@ describe('editing a modeling feature through its creation form', () => {
         targetBodyId: 'body_cup',
         openingFaceHashes: [7, 9],
         thickness: 1.5
-      }
+      },
+      clearData: ['openingFaceReferences']
     });
     expect(modelingFeatureIsEditable('mirror')).toBe(true);
     expect(modelingFeatureIsEditable('primitive')).toBe(false);
+  });
+});
+
+describe('a face set an edit submits replaces the saved references (#3245, #3264)', () => {
+  const named = (hash: number, lineageName: string) =>
+    ({
+      kind: 'face',
+      producingFeatureId: 'feat_box',
+      lineageName,
+      currentHash: hash
+    }) as unknown as FaceTopologyReferenceV5;
+  const face = (
+    hash: number,
+    reference?: FaceTopologyReferenceV5
+  ): ModelingFaceOption => ({
+    hash,
+    topologyId: `face_${hash}`,
+    label: `Face ${hash}`,
+    surfaceType: 'plane',
+    ...(reference ? { reference } : {}),
+    hasCentroid: true,
+    hasOuterCentroid: true
+  });
+  const top = named(11, 'top');
+  const options = [face(11, top), face(12), face(13, named(99, 'later'))];
+  const body = 'body_a' as never;
+
+  it('sends the reference of each face that has one, beside an unnamed face', () => {
+    const shell = buildModelingOperationSubmission(
+      {
+        operation: 'shell',
+        value: {
+          name: 'Shell',
+          targetBodyId: body,
+          thickness: '2',
+          openingFaceHashes: [11, 12]
+        }
+      },
+      options
+    );
+    expect(shell.input).toMatchObject({
+      openingFaceHashes: [11, 12],
+      openingFaceReferences: [top]
+    });
+    const draft = buildModelingOperationSubmission(
+      {
+        operation: 'draft',
+        value: {
+          name: 'Draft',
+          targetBodyId: body,
+          faceHashes: [12, 11],
+          pullDirection: { x: '0', y: '0', z: '1' },
+          neutralPoint: { x: '0', y: '0', z: '0' },
+          angleDeg: '3'
+        }
+      },
+      options
+    );
+    expect(draft.input).toMatchObject({
+      faceHashes: [12, 11],
+      faceReferences: [top]
+    });
+    // A reference saved at another hash says nothing about this face.
+    const stray = buildModelingOperationSubmission(
+      {
+        operation: 'shell',
+        value: {
+          name: 'Shell',
+          targetBodyId: body,
+          thickness: '2',
+          openingFaceHashes: [12, 13]
+        }
+      },
+      options
+    );
+    expect(stray.input).not.toHaveProperty('openingFaceReferences');
+  });
+
+  it('clears each kind’s saved references when the submission sends none', () => {
+    const update = (submission: ModelingOperationSubmission) =>
+      modelingFeatureUpdate('feat' as FeatureId, submission)!;
+    const base = { name: 'F', targetBodyId: body };
+    const draft = {
+      ...base,
+      faceHashes: [12],
+      pullDirection: { x: 0, y: 0, z: 1 },
+      neutralPoint: { x: 0, y: 0, z: 0 },
+      angleDeg: 3
+    };
+    const hole = {
+      ...base,
+      faceHash: 12,
+      style: 'simple' as const,
+      diameter: 5,
+      depthMode: 'through' as const,
+      position: { u: 0, v: 0 }
+    };
+    const shell = { ...base, openingFaceHashes: [12], thickness: 2 };
+    const thicken = { ...base, faceHash: 12, thickness: 2 };
+    expect(update({ operation: 'shell', input: shell }).clearData).toEqual([
+      'openingFaceReferences'
+    ]);
+    expect(update({ operation: 'draft', input: draft }).clearData).toEqual([
+      'faceReferences'
+    ]);
+    expect(update({ operation: 'hole', input: hole }).clearData).toEqual([
+      'faceReference'
+    ]);
+    expect(update({ operation: 'thicken', input: thicken }).clearData).toEqual([
+      'faceReference'
+    ]);
+    // Sent, a set's references replace the saved ones: nothing to clear.
+    for (const kept of [
+      update({
+        operation: 'shell',
+        input: { ...shell, openingFaceReferences: [top] }
+      }),
+      update({
+        operation: 'draft',
+        input: { ...draft, faceReferences: [top] }
+      }),
+      update({ operation: 'hole', input: { ...hole, faceReference: top } }),
+      update({
+        operation: 'thicken',
+        input: { ...thicken, faceReference: top }
+      })
+    ]) {
+      expect(kept).not.toHaveProperty('clearData');
+      expect(JSON.stringify(kept.data)).toContain('"lineageName":"top"');
+    }
+    expect(
+      update({
+        operation: 'solid-offset',
+        input: { ...base, distance: 1 }
+      })
+    ).not.toHaveProperty('clearData');
   });
 });
 

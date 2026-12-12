@@ -629,6 +629,20 @@ export function modelingFormStateFromFeature(
 }
 
 /**
+ * The `clearData` that drops a saved face reference the submission does not
+ * send. A patch skips absent keys, so without it the saved reference stayed
+ * beside the new pick: a set with one reference too few was refused (#3245),
+ * and replay bound a click whose hash a saved reference carried to that
+ * reference's lineage, another face (#3264).
+ */
+function unreferenced(
+  parameters: Record<string, unknown>,
+  key: string | undefined
+): { clearData?: string[] } {
+  return key && parameters[key] === undefined ? { clearData: [key] } : {};
+}
+
+/**
  * The `updateFeature` payload for a submission made while editing. The
  * data keys are exactly what each creation command stores (the builders
  * spread the input minus name and ids), so a round trip through the form
@@ -716,7 +730,8 @@ export function modelingFeatureUpdate(
       return {
         featureId,
         name,
-        data: { featureKind: 'hole', ...parameters }
+        data: { featureKind: 'hole', ...parameters },
+        ...unreferenced(parameters, 'faceReference')
       };
     }
     case 'split': {
@@ -753,7 +768,17 @@ export function modelingFeatureUpdate(
       return {
         featureId,
         name,
-        data: { featureKind: submission.operation, ...parameters }
+        data: { featureKind: submission.operation, ...parameters },
+        ...unreferenced(
+          parameters,
+          submission.operation === 'shell'
+            ? 'openingFaceReferences'
+            : submission.operation === 'draft'
+              ? 'faceReferences'
+              : submission.operation === 'thicken'
+                ? 'faceReference'
+                : undefined
+        )
       };
     }
     default:
@@ -1307,6 +1332,22 @@ function requireFaces(
   });
 }
 
+/**
+ * The references of a face set, one per face that has one, or none. Replay
+ * binds each hash by the reference whose `currentHash` it is and any other
+ * by the hash alone, so a named face keeps its lineage beside an unnamed one
+ * (#3245), and an edit's set replaces the saved one whole: a saved reference
+ * left beside a click would bind the clicked hash to its lineage (#3264).
+ */
+function setReferences(
+  faces: readonly ModelingFaceOption[]
+): FaceTopologyReferenceV5[] | undefined {
+  const references = faces.flatMap((face) =>
+    face.reference?.currentHash === face.hash ? [face.reference] : []
+  );
+  return references.length ? references : undefined;
+}
+
 export function buildModelingOperationSubmission(
   state: ModelingOperationFormState,
   faceOptions: readonly ModelingFaceOption[] = [],
@@ -1406,9 +1447,7 @@ export function buildModelingOperationSubmission(
       faceOptions,
       state.value.openingFaceReferences
     );
-    const references = selected.every((face) => face.reference)
-      ? selected.map((face) => face.reference!)
-      : undefined;
+    const references = setReferences(selected);
     return {
       operation: 'shell',
       input: {
@@ -1436,9 +1475,7 @@ export function buildModelingOperationSubmission(
       faceOptions,
       state.value.faceReferences
     );
-    const references = selected.every((face) => face.reference)
-      ? selected.map((face) => face.reference!)
-      : undefined;
+    const references = setReferences(selected);
     return {
       operation: 'draft',
       input: {

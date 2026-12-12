@@ -7660,8 +7660,15 @@ const FEATURE_DATA_CLEARABLE_KEYS: Partial<
   rib: ['flip'],
   // M01: clearing a hole's sketch points (schema v64) drills it at its one
   // stored position again; clearing its standard (schema v65) drills its
-  // stored diameter.
-  hole: ['points', 'standard', 'tapped'],
+  // stored diameter. A face picked again without a lineage name drops the
+  // old face's reference (#3245, #3264), as on a Shell, Draft or Thicken.
+  hole: ['points', 'standard', 'tapped', 'faceReference'],
+  // #3245, #3264: replay binds a face set's references by `currentHash`, so
+  // an edit's set replaces them, and a set with none clears them: a stale
+  // one would hold a hash only a newly clicked face now carries.
+  shell: ['openingFaceReferences'],
+  draft: ['faceReferences'],
+  thicken: ['faceReference'],
   // M17: a screw's head goes off a part that is no longer a screw, a length
   // off a part that has none (or, in a hole, is matched again), the
   // x-direction back to the default, the hole when the part is placed on a

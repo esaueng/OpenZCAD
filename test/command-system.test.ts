@@ -514,6 +514,62 @@ describe('command-system', () => {
     expect(manager.document.commandLog).toHaveLength(commandCount);
   });
 
+  it('takes a Shell set that names some openings, never a reference beside none (#3245)', () => {
+    const manager = new CommandManager(
+      createProjectDocument('Partial openings', toUserId('user_test'))
+    );
+    manager.execute(
+      commandFactories.addPrimitive({
+        name: 'Box',
+        primitiveKind: 'box',
+        dimensions: { width: 10, height: 10, depth: 10 }
+      })
+    );
+    const targetBodyId = manager.document.bodyOrder[0]!;
+    // Replay binds 84 by its reference and 7 by its hash.
+    manager.execute(
+      commandFactories.shellBody({
+        name: 'Shell',
+        targetBodyId,
+        openingFaceHashes: [7, 84],
+        openingFaceReferences: [faceReference],
+        thickness: 1
+      })
+    );
+    const shell = listFeaturesInOrder(manager.document).at(-1)!;
+    expect(shell.data).toMatchObject({
+      openingFaceHashes: [7, 84],
+      openingFaceReferences: [faceReference]
+    });
+    const commandCount = manager.document.commandLog.length;
+    // A reference whose hash the set does not hold, or two at one hash.
+    for (const openingFaceReferences of [
+      [{ ...faceReference, currentHash: 9 }],
+      [faceReference, faceReference]
+    ]) {
+      expect(() =>
+        manager.execute(
+          commandFactories.updateFeature({
+            featureId: shell.featureId,
+            data: { openingFaceReferences }
+          })
+        )
+      ).toThrow('must uniquely match');
+    }
+    // An edit's set with none clears the saved references.
+    manager.execute(
+      commandFactories.updateFeature({
+        featureId: shell.featureId,
+        data: { openingFaceHashes: [7] },
+        clearData: ['openingFaceReferences']
+      })
+    );
+    expect(manager.document.commandLog).toHaveLength(commandCount + 1);
+    expect(
+      listFeaturesInOrder(manager.document).at(-1)!.data
+    ).not.toHaveProperty('openingFaceReferences');
+  });
+
   it('renames the project through replayable undoable document history', () => {
     const base = createProjectDocument('Original Name', toUserId('user_test'));
     const manager = new CommandManager(base);

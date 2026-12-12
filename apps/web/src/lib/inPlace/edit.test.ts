@@ -3837,7 +3837,8 @@ describe('an untouched edit writes the feature back as stored', () => {
     const reference = {
       kind: 'face',
       producingFeatureId: 'feat_box',
-      lineageName: 'top'
+      lineageName: 'top',
+      currentHash: 99
     } as unknown as FaceTopologyReferenceV5;
     const asked: unknown[] = [];
     const ctx: InPlaceEditContext = {
@@ -3859,6 +3860,51 @@ describe('an untouched edit writes the feature back as stored', () => {
     expect(asked).toEqual([[99, reference]]);
     expect(armed.seed.slots.faces).toHaveLength(1);
     expect(armed.seed.notice).toBeNull();
+  });
+
+  it('pairs each saved face with the reference saved at its hash, as replay does (#3245)', () => {
+    // A set naming one face of two: the reference goes with its own hash,
+    // wherever it stands, and the unnamed face is looked up by its hash.
+    const reference = {
+      kind: 'face',
+      producingFeatureId: 'feat_box',
+      lineageName: 'top',
+      currentHash: 99
+    } as unknown as FaceTopologyReferenceV5;
+    const asked: unknown[] = [];
+    const ctx: InPlaceEditContext = {
+      ...EDIT_CTX,
+      face: (bodyId, hash, ref) => {
+        asked.push([hash, ref]);
+        return { ...TOP, bodyId, hash };
+      }
+    };
+    for (const data of [
+      {
+        featureKind: 'shell',
+        targetBodyId: BODY,
+        openingFaceHashes: [7, 99],
+        openingFaceReferences: [reference],
+        thickness: 1
+      },
+      {
+        featureKind: 'draft',
+        targetBodyId: BODY,
+        faceHashes: [7, 99],
+        faceReferences: [reference],
+        pullDirection: { x: 0, y: 0, z: 1 },
+        neutralPoint: { x: 0, y: 0, z: 0 },
+        angleDeg: 3
+      }
+    ] satisfies FeatureData[]) {
+      asked.length = 0;
+      const armed = inPlaceEditSeed(feature(data), ctx)!;
+      expect(asked).toEqual([
+        [7, undefined],
+        [99, reference]
+      ]);
+      expect(armed.seed.slots.faces).toHaveLength(2);
+    }
   });
 
   it('names what no longer resolves, and leaves that slot to pick again', () => {
