@@ -437,9 +437,16 @@ describe('one owner while the canvas moves the object', () => {
       'aria-pressed',
       'true'
     );
+    // A rebased editor still shows the stored object, so Apply waits for a
+    // real edit (#2209).
+    expect(screen.getByRole('button', { name: /apply/i })).toBeDisabled();
+    const size = screen.getByLabelText('Em size');
+    await user.clear(size);
+    await user.type(size, '14');
     await user.click(screen.getByRole('button', { name: /apply/i }));
     // X was never typed in, so the exact double goes back, not its display.
     expect(onApply.mock.calls[0]![0]).toMatchObject({
+      size: 14,
       fontStyle: 'bold',
       x: 20.904235858081403,
       y: 8
@@ -511,8 +518,28 @@ describe('text alignment in the editor', () => {
   });
 
   it('writes no alignment back onto an object that never had one', async () => {
-    const applied = await applyAlignment(TEXT_OBJECT, null);
+    // Untouched, Apply has nothing to write (#2209); a size edit is the
+    // Apply that must leave the absent alignment absent.
+    const applied = await applyEdit(TEXT_OBJECT, 'Em size', '12');
+    expect(applied).toMatchObject({ size: 12 });
     expect('align' in applied).toBe(false);
+  });
+
+  it('enables Apply for an alignment pick alone', async () => {
+    const user = userEvent.setup();
+    render(
+      <SketchEntityEditor
+        data={TEXT_OBJECT}
+        scope={{}}
+        onApply={vi.fn()}
+        onDelete={vi.fn()}
+        onClose={vi.fn()}
+      />
+    );
+    const apply = screen.getByRole('button', { name: /apply/i });
+    expect(apply).toBeDisabled();
+    await user.click(screen.getByRole('radio', { name: 'Align center' }));
+    expect(apply).toBeEnabled();
   });
 });
 
@@ -1449,4 +1476,165 @@ it('releases promotion structure explicitly and keeps pending edits out of the o
   await user.clear(screen.getByLabelText('End X'));
   await user.type(screen.getByLabelText('End X'), '25');
   expect(action).toBeDisabled();
+});
+
+describe('an untouched editor has nothing to apply (#2209)', () => {
+  // Apply on an editor still showing the stored object recorded an undo
+  // step that changed nothing, so the next Undo consumed that empty step
+  // instead of the last real edit.
+  const KINDS: [string, SketchObjectData, string][] = [
+    [
+      'closed fit spline',
+      {
+        objectKind: 'spline',
+        method: 'fit',
+        closed: true,
+        points: [
+          { x: 0, y: 0 },
+          { x: 30, y: 61 },
+          { x: 60, y: 0 },
+          { x: 30, y: -20 }
+        ]
+      },
+      'Point 2 Y'
+    ],
+    [
+      'control-point spline',
+      {
+        objectKind: 'spline',
+        method: 'control',
+        degree: 3,
+        points: [
+          { x: 0, y: 0 },
+          { x: 10, y: 9 },
+          { x: 20, y: 9 },
+          { x: 30, y: 0 }
+        ]
+      },
+      'Point 2 Y'
+    ],
+    ['line', { objectKind: 'line', x1: 0, y1: 0, x2: 10, y2: 5 }, 'End X'],
+    [
+      'arc',
+      {
+        objectKind: 'arc',
+        radius: 10,
+        centerX: 0,
+        centerY: 0,
+        startAngleDeg: 0,
+        endAngleDeg: 90
+      },
+      'Radius'
+    ],
+    [
+      'circle',
+      { objectKind: 'circle', radius: 5, centerX: 1, centerY: 2 },
+      'Radius'
+    ],
+    [
+      'ellipse',
+      {
+        objectKind: 'ellipse',
+        radiusX: 8,
+        radiusY: 4,
+        centerX: 0,
+        centerY: 0,
+        rotationDeg: 0
+      },
+      'Radius X'
+    ],
+    ['point', { objectKind: 'point', x: 3, y: 4 }, 'X'],
+    ['text', TEXT_OBJECT, 'Em size']
+  ];
+
+  it.each(KINDS)(
+    'does not apply an untouched %s, by click or Enter',
+    async (_kind, data, label) => {
+      const onApply = vi.fn();
+      const user = userEvent.setup();
+      render(
+        <SketchEntityEditor
+          data={data}
+          scope={{}}
+          onApply={onApply}
+          onDelete={vi.fn()}
+          onClose={vi.fn()}
+        />
+      );
+      const apply = screen.getByRole('button', { name: /apply/i });
+      expect(apply).toBeDisabled();
+      await user.click(apply);
+      await user.type(screen.getByLabelText(label), '{Enter}');
+      expect(onApply).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(KINDS)(
+    'still applies a real %s edit exactly once',
+    async (_kind, data, label) => {
+      const onApply = vi.fn();
+      const user = userEvent.setup();
+      render(
+        <SketchEntityEditor
+          data={data}
+          scope={{}}
+          onApply={onApply}
+          onDelete={vi.fn()}
+          onClose={vi.fn()}
+        />
+      );
+      const field = screen.getByLabelText(label);
+      await user.clear(field);
+      await user.type(field, '7');
+      await user.click(screen.getByRole('button', { name: /apply/i }));
+      expect(onApply).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it('disables Apply again once a field is typed back to its stored value', async () => {
+    const user = userEvent.setup();
+    render(
+      <SketchEntityEditor
+        data={KINDS[0]![1]}
+        scope={{}}
+        onApply={vi.fn()}
+        onDelete={vi.fn()}
+        onClose={vi.fn()}
+      />
+    );
+    const field = screen.getByLabelText('Point 2 Y');
+    const apply = screen.getByRole('button', { name: /apply/i });
+    await user.clear(field);
+    await user.type(field, '57');
+    expect(apply).toBeEnabled();
+    await user.clear(field);
+    await user.type(field, '61');
+    expect(apply).toBeDisabled();
+  });
+
+  it('applies an expression that evaluates to the stored value', async () => {
+    // A new expression is an authored change even when the geometry it
+    // evaluates to is the same: it keeps driving the point.
+    const onApply = vi.fn();
+    const user = userEvent.setup();
+    render(
+      <SketchEntityEditor
+        data={KINDS[0]![1]}
+        scope={{ h: 61 }}
+        onApply={onApply}
+        onDelete={vi.fn()}
+        onClose={vi.fn()}
+      />
+    );
+    const field = screen.getByLabelText('Point 2 Y');
+    await user.clear(field);
+    await user.type(field, 'h');
+    await user.click(screen.getByRole('button', { name: /apply/i }));
+    expect(onApply).toHaveBeenCalledTimes(1);
+    const applied = onApply.mock.calls[0]![0] as SketchObjectData;
+    expect(applied.objectKind === 'spline' && applied.points[1]).toEqual({
+      x: 30,
+      y: 'h'
+    });
+  });
 });
