@@ -7282,7 +7282,14 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       ...(assistantReady
         ? {
             autoDimension: () =>
-              planAutoDimensions(sheet, drawnViews, drawBodies, document.units)
+              planAutoDimensions(
+                sheet,
+                drawnViews,
+                drawBodies,
+                document.units,
+                undefined,
+                holeCallouts
+              )
           }
         : {})
     });
@@ -7292,7 +7299,8 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     drawnViews,
     drawBodies,
     document.units,
-    assistantReady
+    assistantReady,
+    holeCallouts
   ]);
   useEffect(() => () => onAssistantSource?.(null), [onAssistantSource]);
   /** Drawn from an earlier model than the document's: Update redraws it. */
@@ -7380,7 +7388,8 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         shownSheet,
         drawBodies,
         document.units,
-        uncheckedViews
+        uncheckedViews,
+        holeCallouts
       );
     // #2889: a view not yet drawn from its pinned parts' rows is read for
     // nothing (listed unchecked above): no body of it, never the active
@@ -7405,7 +7414,8 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       },
       bodies,
       document.units,
-      uncheckedViews
+      uncheckedViews,
+      holeCallouts
     );
   }, [
     shownSheet,
@@ -7413,7 +7423,8 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     drawBodies,
     document.units,
     uncheckedViews,
-    pendingPartRows
+    pendingPartRows,
+    holeCallouts
   ]);
   // A tool picks from one sheet's drawn model: a sheet that stops being
   // ready (a collaborator's model edit, a rebuild), or another sheet taking
@@ -7591,7 +7602,9 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       shownSheet,
       drawnViews,
       drawBodies,
-      document.units
+      document.units,
+      undefined,
+      holeCallouts
     );
     setAutoPlan({ sheet, plan });
     if (plan.annotations.length === 0)

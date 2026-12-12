@@ -44,6 +44,9 @@ import {
   fitDeviations,
   formatArcMinutes
 } from '../apps/web/src/lib/drawing/isoTolerances';
+import { auditDrawingDimensions } from '../apps/web/src/lib/drawing/dimensionAudit';
+import { planAutoDimensions } from '../apps/web/src/lib/drawing/autoDimension';
+import { drawnViews } from './helpers/drawing-auto-dimension-harness';
 
 /**
  * D07 slice B (schema v105): ISO 286 fit classes and ISO 965 / UN thread
@@ -381,6 +384,127 @@ describe('D07 fits and general tolerances (schema v105)', () => {
     // A fit on the bore states the bore, not the callout.
     const reamed = await read(drill({}), { fit: 'H7' });
     expect(reamed.ok && reamed.resolved.label).toBe('Ø5 H7 +0.012/0');
+  }, 180_000);
+
+  it('checks a classed tapped bore as covering what the unclassed one does (#2169)', async () => {
+    // The issue's 54 × 36 × 8 plate, a cosmetic tapped hole through it.
+    const document = addPrimitiveFeature(
+      createProjectDocument('Plate', toUserId('test')),
+      {
+        name: 'Plate',
+        primitiveKind: 'box',
+        dimensions: { width: 54, height: 36, depth: 8 }
+      }
+    );
+    const derived = await adapter.syncDocument(document);
+    const body = derived.bodyRepresentations[last(document)]!;
+    const face = body.topology!.faces.find(
+      (candidate) =>
+        candidate.geometry?.surfaceType === 'plane' &&
+        (candidate.geometry.normal?.z ?? 0) > 0.999 &&
+        Math.abs(
+          (candidate.geometry.centroid ?? candidate.geometry.center).z -
+            body.bbox.max.z
+        ) < 1e-6
+    )!;
+    const tapped = async (standard: HoleInput['standard'], size: number) => {
+      const holed = holeBody(document, {
+        name: 'Hole',
+        targetBodyId: last(document),
+        faceHash: face.hash,
+        ...(face.reference ? { faceReference: face.reference } : {}),
+        style: 'simple',
+        diameter: size,
+        depthMode: 'through',
+        position: { u: 0, v: 0 },
+        positionAnchor: 'centroid',
+        standard,
+        tapped: { cosmetic: true }
+      }).document;
+      const bodies = (await adapter.syncDocument(holed)).bodyRepresentations;
+      const bodyId = last(holed);
+      const rim = bodies[bodyId]!.topology!.edges.find(
+        (edge) =>
+          edge.curve?.circle &&
+          Math.abs(edge.curve.circle.radius - size / 2) < 1e-6 &&
+          Math.abs(edge.curve.circle.center.z - 8) < 1e-6
+      )!;
+      const edge = {
+        bodyId,
+        hash: rim.hash,
+        ...(rim.reference ? { reference: rim.reference } : {})
+      };
+      const holes = (featureId: FeatureId) => holeCallout(holed, featureId);
+      const audit = (extra: Record<string, unknown>) => {
+        const sheet = sheetOf(bodyId, [diameter(edge, extra)]);
+        return {
+          label: resolveSheetAnnotations(sheet, bodies, 'mm', holes).get(
+            id('d')
+          ),
+          audit: auditDrawingDimensions(sheet, bodies, 'mm', undefined, holes),
+          plan: planAutoDimensions(
+            sheet,
+            drawnViews(sheet, bodies),
+            bodies,
+            'mm',
+            undefined,
+            holes
+          ).annotations.filter((annotation) => annotation.kind === 'diameter')
+        };
+      };
+      return audit;
+    };
+    const coverage = (
+      read: ReturnType<Awaited<ReturnType<typeof tapped>>>
+    ) => ({
+      stated: read.audit.stated,
+      required: read.audit.required,
+      missing: read.audit.missing.map((entry) => entry.message),
+      unchecked: read.audit.unchecked
+    });
+
+    // 1/4-20 UNC tap drill: Ø0.201 in (5.11 mm), as in the issue.
+    const inch = await tapped(
+      { system: 'ansi', size: '1/4', kind: 'tap-drill' },
+      0.201 * 25.4
+    );
+    const none = inch({});
+    expect(none.label?.ok && none.label.resolved.label).toBe('1/4-20 UNC THRU');
+    expect(none.audit.stated).toBe(1);
+    expect(none.audit.unchecked).toEqual([]);
+    expect(none.audit.missing.map((entry) => entry.message).join()).not.toMatch(
+      /Ø5\.11 diameter/
+    );
+    expect(none.plan).toEqual([]);
+    const classed = inch({ threadClass: '2B' });
+    expect(classed.label?.ok && classed.label.resolved.label).toBe(
+      '1/4-20 UNC-2B THRU'
+    );
+    expect(coverage(classed)).toEqual(coverage(none));
+    // Auto-dimension sees the bore stated too: no second callout for it.
+    expect(classed.plan).toEqual([]);
+
+    // A metric class covers its bore alike.
+    const metric = await tapped(
+      { system: 'iso', size: 'M6', kind: 'tap-drill' },
+      5
+    );
+    const plain = metric({});
+    const six = metric({ threadClass: '6H' });
+    expect(six.label?.ok && six.label.resolved.label).toBe('M6×1-6H THRU');
+    expect(plain.audit.stated).toBe(1);
+    expect(coverage(six)).toEqual(coverage(plain));
+
+    // A class of the other system still measures nothing, as today.
+    const mismatched = metric({ threadClass: '2B' });
+    expect(mismatched.label?.ok).toBe(false);
+    expect(mismatched.audit.stated).toBe(0);
+    expect(mismatched.audit.unchecked).toEqual([
+      {
+        annotationId: id('d'),
+        message: 'It does not measure anything in the current model.'
+      }
+    ]);
   }, 180_000);
 
   it('prints the ISO 2768-1 tables and a stated block', () => {

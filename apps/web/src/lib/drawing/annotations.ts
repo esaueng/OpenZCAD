@@ -4106,7 +4106,9 @@ export function annotationModelReading(
   bodies: AnnotationBodies,
   units: UnitSystem,
   /** v73: the sheet's annotations, for points that marks mark. */
-  marks?: MarkLookup
+  marks?: MarkLookup,
+  /** #2169: the sheet's hole callouts, so a classed thread resolves. */
+  holes?: HoleCalloutLookup
 ): AnnotationModelReading | null {
   if (
     !view ||
@@ -4128,7 +4130,7 @@ export function annotationModelReading(
     view,
     bodies,
     units,
-    undefined,
+    holes,
     undefined,
     marks
   );

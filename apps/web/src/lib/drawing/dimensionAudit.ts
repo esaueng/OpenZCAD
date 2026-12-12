@@ -26,7 +26,8 @@ import {
   defaultDimensionDecimals,
   formatDrawingNumber,
   type AnnotationBodies,
-  type AnnotationModelReading
+  type AnnotationModelReading,
+  type HoleCalloutLookup
 } from './annotations';
 import { edgeRefFor } from './annotationPicking';
 import {
@@ -1332,13 +1333,16 @@ export function auditDrawingDimensions(
   bodies: AnnotationBodies,
   units: UnitSystem,
   /** F06: views whose configuration row's geometry is not in. */
-  uncheckedViews?: UncheckedViews
+  uncheckedViews?: UncheckedViews,
+  /** #2169: the sheet's hole callouts, as it resolves its bores with. */
+  holes?: HoleCalloutLookup
 ): DrawingAudit {
   const { audit, geometry } = readDimensionState(
     sheet,
     bodies,
     units,
-    uncheckedViews
+    uncheckedViews,
+    holes
   );
   if (!geometry.keyed) return audit;
   // Findings name the model body, whichever row's geometry they read.
@@ -1372,7 +1376,12 @@ export function readDimensionState(
   sourceBodies: AnnotationBodies,
   units: UnitSystem,
   /** F06: views whose configuration row's geometry is not in. */
-  uncheckedViews?: UncheckedViews
+  uncheckedViews?: UncheckedViews,
+  /**
+   * #2169: the sheet's hole callouts: a diameter with a thread class
+   * resolves only against its tapped hole's callout, as on the sheet.
+   */
+  holes?: HoleCalloutLookup
 ): DimensionState {
   const geometry = auditGeometry(source, sourceBodies);
   const { sheet, bodies } = geometry;
@@ -1442,7 +1451,8 @@ export function readDimensionState(
       views.get(annotation.viewId),
       sourceBodies,
       units,
-      marks
+      marks,
+      holes
     );
     const reading = read && keyedReading(read, geometry, annotation.viewId);
     if (!reading) {
@@ -1456,7 +1466,7 @@ export function readDimensionState(
           views.get(annotation.viewId),
           sourceBodies,
           units,
-          undefined,
+          holes,
           undefined,
           marks
         ).ok
