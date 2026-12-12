@@ -39,7 +39,12 @@ export interface DiagnosticRow {
   blockedCount?: number;
 }
 
-const FEATURE_PREFIX = /^Feature "([^"]+)":\s*/;
+/**
+ * A lead the rebuild did not attribute. The name ends at the first `":`, so
+ * a name holding quotes (`Worm "Fine"`) is read whole (#3199); a name
+ * without one ends where it always did.
+ */
+const FEATURE_PREFIX = /^Feature "((?:[^"]|"(?!:))+)":\s*/u;
 const INTERNAL_ID = /\s*\b(?:body|feat|feature|sketch|node)_[0-9a-f-]{8,}\b/gi;
 
 const REWRITES: { pattern: RegExp; sentence: string }[] = [
@@ -236,15 +241,19 @@ export function presentedDiagnostics(
         : plain.message === body
           ? gearAdviceWithUnit(plain.message, unit)
           : plain.message;
-    const message = sized
-      .replace(INTERNAL_ID, '')
-      .replace(/\s{2,}/g, ' ')
-      .trim();
+    const clean = (text: string) =>
+      text
+        .replace(INTERNAL_ID, '')
+        .replace(/\s{2,}/g, ' ')
+        .trim();
+    const message = clean(sized);
     rows.push({
       key: warning,
       featureName,
       message,
-      ...(plain.detail || message !== body
+      // A body that differs only in the units its sizes gained is no detail:
+      // the tooltip would repeat the sentence with bare numbers (#3199).
+      ...(plain.detail || clean(plain.message) !== body
         ? { detail: plain.detail ?? body }
         : {}),
       ...classified
