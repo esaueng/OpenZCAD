@@ -1328,6 +1328,56 @@ describe('a closed fit spline in the entity card (#2208)', () => {
     expect(screen.getByText(/Point 4 matches Point 1/)).toBeInTheDocument();
   });
 
+  it('checks untouched points at the authored values Apply keeps', async () => {
+    // The solver reads Points 1 and 4 at Y 0.0004 (shown as 0); the
+    // authored values Apply keeps are 0 and 0.0008.
+    const authored: SketchObjectData = {
+      objectKind: 'spline',
+      method: 'fit',
+      points: [
+        { x: 0, y: 0 },
+        { x: 0, y: 1 },
+        { x: 20, y: 15 },
+        { x: 0, y: 0.0008 }
+      ]
+    };
+    const solved: SketchObjectData = {
+      ...authored,
+      points: [
+        { x: 0, y: 0.0004 },
+        { x: 0, y: 1 },
+        { x: 20, y: 15 },
+        { x: 0, y: 0.0004 }
+      ]
+    };
+    const editor = () => (
+      <SketchEntityEditor
+        data={solved}
+        authoredData={authored}
+        scope={{}}
+        onApply={vi.fn()}
+        onDelete={vi.fn()}
+        onClose={vi.fn()}
+      />
+    );
+    // Point 2 onto the authored Point 1: a repeat in a row.
+    const { unmount } = render(editor());
+    await setFields([
+      ['Point 4 Y', '0.0'],
+      ['Point 2 Y', '0']
+    ]);
+    expect(screen.getByRole('button', { name: /apply/i })).toBeDisabled();
+    expect(screen.getByText(/same point twice in a row/)).toBeInTheDocument();
+    unmount();
+    // Point 2 onto the solved Point 1 only: distinct from what Apply keeps.
+    render(editor());
+    await setFields([
+      ['Point 4 Y', '0.0'],
+      ['Point 2 Y', '0.0004']
+    ]);
+    expect(screen.getByRole('button', { name: /apply/i })).toBeEnabled();
+  });
+
   it('keeps the in-a-row message for a repeat inside the list', async () => {
     renderSpline(closedFit());
     await setFields([

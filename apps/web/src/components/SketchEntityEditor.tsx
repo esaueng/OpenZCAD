@@ -462,28 +462,33 @@ function geometryError(
   data: SketchObjectData,
   values: Record<string, string>,
   scope: Record<string, number>,
-  units: UnitSystem
+  units: UnitSystem,
+  authored: SketchObjectData = data
 ): string | FieldsError | null {
   const kind = data.objectKind;
   const shown = initialValues(data);
-  const raw = rawValues(data);
+  const raw = rawValues(authored);
   let resolved: Record<string, number>;
   try {
     resolved = Object.fromEntries(
       fieldsFor(data).map(({ key, dimension = 'length' }) => {
-        // An untouched spline point is checked at the exact value Apply
+        // An untouched spline point is checked at the authored value Apply
         // keeps for it (see `nextData`), not at its rounded display: 0.0004
         // shows as 0 but is not the same point as 0 (#2208). Only spline
         // points: the other kinds' checks (arc sweep, line length) are
         // tuned to the values as shown.
         const stored = raw[key];
-        return [
-          key,
+        const kept =
           kind === 'spline' &&
-          typeof stored === 'number' &&
+          stored !== undefined &&
           values[key] === shown[key]
             ? stored
-            : evaluateFieldExpression(values[key] ?? '', scope, {
+            : (values[key] ?? '');
+        return [
+          key,
+          typeof kept === 'number'
+            ? kept
+            : evaluateFieldExpression(kept, scope, {
                 documentUnits: units,
                 dimension
               })
@@ -643,8 +648,12 @@ export function SketchEntityEditor({
         dimension
       }).ok
   );
+  // What Apply writes from: the authored object, whose untouched fields
+  // survive as written (see `nextData`).
+  const authored =
+    authoredData?.objectKind === data.objectKind ? authoredData : data;
   const semanticError = expressionsValid
-    ? geometryError(data, values, scope, units)
+    ? geometryError(data, values, scope, units, authored)
     : null;
   const valid = expressionsValid && !semanticError;
   const semanticMessage =
@@ -669,8 +678,6 @@ export function SketchEntityEditor({
   function submit(event: FormEvent) {
     event.preventDefault();
     if (valid && !unchanged && !disabled && !linked) {
-      const authored =
-        authoredData?.objectKind === data.objectKind ? authoredData : data;
       onApply(nextData(authored, values, textAttrs, data));
     }
   }
