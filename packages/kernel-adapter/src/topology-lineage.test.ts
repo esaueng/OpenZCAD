@@ -651,22 +651,12 @@ describe('a face a conditional boolean passes through (#3253)', () => {
 
     // Through two booleans that turned on.
     const twice = named(
-      'boolean.face.operand.1.boolean.face.operand.0.box.face.top'
+      'boolean.face.operand.0.boolean.face.operand.0.box.face.top'
     );
     expect(resolveTopologyReference(faceReference(), [twice])).toMatchObject({
       status: 'resolved',
       candidate: twice
     });
-  });
-
-  it('picks the face whose witness is unchanged, not the tool face of the same name', () => {
-    const target = named('boolean.face.operand.0.box.face.top');
-    expect(
-      resolveTopologyReference(faceReference(), [
-        named('boolean.face.operand.1.box.face.top', EVOLVED_FACE),
-        target
-      ])
-    ).toMatchObject({ status: 'resolved', candidate: target });
   });
 
   it('refuses a face the boolean changed', () => {
@@ -682,14 +672,30 @@ describe('a face a conditional boolean passes through (#3253)', () => {
     ).toMatchObject({ status: 'failed', reason: 'lineage-not-found' });
   });
 
-  it('refuses when the alias is not unique', () => {
-    // Two exact matches under different slots.
+  it("never takes a tool's face, even with the target face's exact witness", () => {
+    // A Subtract's cavity wall can share the unoriented witness of a target
+    // face that moved once the cut turned on (review of #3253).
     expect(
       resolveTopologyReference(faceReference(), [
-        named('boolean.face.operand.0.box.face.top'),
+        named('boolean.face.operand.0.box.face.top', EVOLVED_FACE),
         named('boolean.face.operand.1.box.face.top')
       ])
     ).toMatchObject({ status: 'failed', reason: 'lineage-not-found' });
+    expect(
+      resolveTopologyReference(onCut('boolean.face.operand.1.box.face.top'), [
+        named('box.face.top', SOURCE_FACE, FEATURE_ID)
+      ])
+    ).toMatchObject({ status: 'failed', reason: 'lineage-not-found' });
+    const target = named('boolean.face.operand.0.box.face.top');
+    expect(
+      resolveTopologyReference(faceReference(), [
+        named('boolean.face.operand.1.box.face.top'),
+        target
+      ])
+    ).toMatchObject({ status: 'resolved', candidate: target });
+  });
+
+  it('refuses when the alias is not unique', () => {
     // One exact match under a name another face also carries.
     expect(
       resolveTopologyReference(faceReference(), [
@@ -697,11 +703,19 @@ describe('a face a conditional boolean passes through (#3253)', () => {
         named('boolean.face.operand.0.box.face.top', EVOLVED_FACE)
       ])
     ).toMatchObject({ status: 'failed', reason: 'lineage-not-found' });
+    // Two exact matches.
+    expect(
+      resolveTopologyReference(faceReference(), [
+        named('boolean.face.operand.0.box.face.top'),
+        named('boolean.face.operand.0.boolean.face.operand.0.box.face.top')
+      ])
+    ).toMatchObject({ status: 'failed', reason: 'lineage-not-found' });
   });
 
-  it('aliases only whole operand-slot prefixes, on a bound claim', () => {
+  it('aliases only whole operand-slot-0 prefixes, on a bound claim', () => {
     for (const lineageName of [
       'boolean.face.operand.0.mybox.face.top',
+      'boolean.face.operand.10.box.face.top',
       'boolean.face.tool.box.face.top',
       'fillet.face.box.face.top',
       'box.face.top.boolean.face.operand.0'

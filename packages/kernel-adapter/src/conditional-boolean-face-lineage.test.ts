@@ -272,5 +272,65 @@ describe(
         expect.stringMatching(/Thicken face is stale/)
       ]);
     });
+
+    it("never moves a pick onto the tool's cavity wall", async () => {
+      // Review of #3253: the block grows when the cut turns on, so its x-max
+      // moves away, and the tool's x-max (the cavity wall) takes the block's
+      // old place with the same unoriented witness.
+      const manager = new CommandManager(
+        createProjectDocument('Growing block', toUserId('user_3253b'))
+      );
+      setOn(manager, 0);
+      manager.execute(
+        commandFactories.addPrimitive({
+          name: 'Block',
+          primitiveKind: 'box',
+          dimensions: { width: '4 + 8 * on', height: 10, depth: '4 + 8 * on' }
+        })
+      );
+      const block = manager.document.bodyOrder.at(-1)!;
+      manager.execute(
+        commandFactories.addPrimitive({
+          name: 'Slot',
+          primitiveKind: 'box',
+          dimensions: { width: 2, height: 10, depth: 4 }
+        })
+      );
+      const slot = manager.document.bodyOrder.at(-1)!;
+      manager.execute(
+        commandFactories.transformBody({
+          name: 'Place slot',
+          targetBodyId: slot,
+          translation: { x: 2, y: 0, z: 0 }
+        })
+      );
+      manager.execute(
+        commandFactories.booleanBodies({
+          name: 'Cut',
+          operation: 'subtract',
+          targetBodyIds: [block, slot],
+          activeWhen: 'on'
+        })
+      );
+      const body = manager.document.bodyOrder.at(-1)!;
+      const off = await rebuilt(manager);
+      const side = face(off, body, /^primitive\.box\.face\.x-max$/);
+      thicken(manager, body, side);
+      expect(problems(await rebuilt(manager))).toEqual([]);
+
+      setOn(manager, 1);
+      const on = await rebuilt(manager);
+      // The trap is real: the cavity wall carries the saved witness.
+      expect(
+        face(
+          on,
+          body,
+          /^boolean\.face\.operand\.1\.primitive\.box\.face\.x-max$/
+        ).hash
+      ).toBe(side.hash);
+      expect(problems(on)).toEqual([
+        expect.stringMatching(/Thicken face is stale/)
+      ]);
+    });
   }
 );

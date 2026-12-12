@@ -1471,15 +1471,15 @@ function lineageCandidateBound(
 }
 
 /**
- * Whether one face name is the other under one or more Boolean operand-slot
- * prefixes (`boolean.face.operand.N.`): the same operand face, passed through.
+ * Whether one face name is the other under one or more `boolean.face.operand.0.`
+ * prefixes: the first operand's face, which an inactive Boolean passes through.
  */
 function operandSlotAlias(left: string, right: string): boolean {
   const [outer, inner] =
     left.length > right.length ? [left, right] : [right, left];
   return (
     outer.endsWith(inner) &&
-    /^(?:boolean\.face\.operand\.\d+\.)+$/.test(
+    /^(?:boolean\.face\.operand\.0\.)+$/.test(
       outer.slice(0, outer.length - inner.length)
     )
   );
@@ -1638,10 +1638,11 @@ function resolveTopologyReferenceDirect(
     };
   }
   // #3253: a conditional Boolean passes its first operand's faces through
-  // under their own names while off, and names them after its operand slot
+  // under their own names while off, and names them after operand slot 0
   // while on. Either name stands for the other only on the one such face whose
   // exact witness is unchanged, under a name no other face carries: a face the
-  // cut changed refuses, and the tool's same-named faces never match.
+  // cut changed refuses. A tool's face never qualifies: a Subtract's cavity
+  // wall can share the unoriented witness of a target face that has moved.
   const passedThrough = candidates.filter(
     (candidate) =>
       reference.kind === 'face' &&
