@@ -574,6 +574,15 @@ describe('the configuration a view is labelled with (#2112)', () => {
     const names = viewConfigurationNames(sheet, renamed, kept);
     expect(names.get(frontId)).toBe('Small (deleted)');
     expect(names.get(otherId)).toBe('Small');
+    // Nor a row named as the mark would read: marked until it is unique.
+    const marked = renameConfigurationRow(
+      deleteConfigurationRow(switched, { rowId: 'small' }),
+      { rowId: 'large', name: 'Small (deleted)' }
+    );
+    const apart = viewConfigurationNames(sheet, marked, kept);
+    expect(apart.get(frontId)).toBe('Small (deleted) (deleted)');
+    expect(apart.get(sideId)).toBe('Small (deleted) (deleted)');
+    expect(apart.get(otherId)).toBe('Small (deleted)');
   });
 
   it('names a sheet’s views on another row, and none on the active row alone', () => {

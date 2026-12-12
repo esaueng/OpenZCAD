@@ -85,14 +85,28 @@ export function viewConfigurationNames(
     (view) => [view.viewId, named.get(view.viewId) ?? unnamedRow] as const
   );
   const several = new Set(drawn.map(([, rowId]) => rowId)).size > 1;
+  // A row deleted since the kept drawing was drawn: its name then, marked,
+  // and marked again while that is a name some other row goes by, so no two
+  // rows a sheet shows read the same.
+  const taken = new Set(
+    set.rows.map((row) => row.name.trim().toLocaleLowerCase())
+  );
+  const deleted = new Map<string, string>();
+  const deletedName = (rowId: string, name: string): string => {
+    let label = deleted.get(rowId);
+    if (label) return label;
+    label = `${name} (deleted)`;
+    while (taken.has(label.toLocaleLowerCase())) label += ' (deleted)';
+    taken.add(label.toLocaleLowerCase());
+    deleted.set(rowId, label);
+    return label;
+  };
   for (const [viewId, rowId] of drawn) {
     if (!several && rowId === set.activeRowId) continue;
     const name = set.rows.find((row) => row.id === rowId)?.name.trim();
-    // A row deleted since the kept drawing was drawn: its name then,
-    // marked, so another row since given that name is not taken for it.
     const gone = drawnAt?.rows.find((row) => row.id === rowId)?.name.trim();
     if (name) names.set(viewId, name);
-    else if (gone) names.set(viewId, `${gone} (deleted)`);
+    else if (gone) names.set(viewId, deletedName(rowId, gone));
   }
   return names;
 }
