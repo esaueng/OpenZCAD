@@ -1986,6 +1986,7 @@ export function coaxialCylinderFacesAt(
   radiusTolerance: number
 ): number[] {
   return Array.from(kernel.getSolidFaces(solid)).filter((handle) => {
+    if (surfaceTypeOf(kernel, handle) !== 'cylinder') return false;
     const measured = measureFaceGeometry(kernel, handle);
     if (
       measured?.surfaceType !== 'cylinder' ||

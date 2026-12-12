@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { RemusKernel, loadRemusTranslators } from './remus-runtime';
 import { kernelRefusalRecordOf } from './kernel-refusal';
 import {
@@ -15,6 +15,7 @@ import {
   ResultAcceptanceRefusal,
   type WallResizeAcceptance
 } from './result-acceptance';
+import { coaxialCylinderRadii } from './exact-cylinder-ops';
 import { measureFaceGeometry } from './exact-measure';
 
 /**
@@ -397,6 +398,31 @@ describe('cut acceptance without the point classifier (#1242)', () => {
 });
 
 describe('wall resize acceptance (K10 boss under a seam fillet)', () => {
+  it('checks the resized wall without measuring unrelated planar faces', () => {
+    const kernel = new RemusKernel();
+    try {
+      const { solid, wall } = bossOnBlock(kernel, { seamFillet: false });
+      const output = kernel.resizeCylindricalFace(solid, wall, 7);
+      const input = resizeInput(solid, wall, output, 7);
+      const area = vi.spyOn(kernel, 'faceArea');
+      expect(
+        coaxialCylinderRadii(
+          kernel,
+          output,
+          input.axisPoint,
+          input.axisDirection,
+          input.axisTolerance
+        )
+      ).toEqual([7]);
+      assertWallResizeAccepted(kernel, input);
+      expect(
+        area.mock.calls.map(([face]) => kernel.getSurfaceType(face))
+      ).not.toContain('plane');
+    } finally {
+      kernel.free();
+    }
+  });
+
   it('refuses a resize that leaves the seam fillet behind', () => {
     const kernel = new RemusKernel();
     const { solid, wall } = bossOnBlock(kernel, { seamFillet: true });

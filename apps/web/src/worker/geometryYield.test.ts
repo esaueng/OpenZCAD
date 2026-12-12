@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { geometryYield } from './geometryYield';
 
 describe('geometry worker task yields', () => {
@@ -23,6 +23,25 @@ describe('geometry worker task yields', () => {
     clock += 1;
     await yieldControl();
     expect(turns).toBe(2);
+  });
+
+  it('breaks the nested timer chain on each turn of a long rebuild', async () => {
+    const timer = vi.spyOn(globalThis, 'setTimeout');
+    try {
+      const yieldControl = geometryYield(() => 0, undefined, 0);
+      for (let i = 0; i < 10; i++) {
+        timer.mockClear();
+        const pending = yieldControl();
+        // A timer scheduled synchronously here inherits the nesting of
+        // the one that resumed the preceding feature.
+        await Promise.resolve();
+        expect(timer).not.toHaveBeenCalled();
+        await pending;
+        expect(timer).toHaveBeenCalledWith(expect.any(Function), 0);
+      }
+    } finally {
+      timer.mockRestore();
+    }
   });
 
   it('delivers tasks, which a resolved promise alone cannot deliver', async () => {
