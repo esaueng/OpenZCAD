@@ -23297,6 +23297,7 @@ export function App() {
       newFeatureName,
       refuseImportOnCard,
       validatedFeature,
+      prewarmFirstStepImport: geometry.prewarmFirstStepImport,
       importMarks,
       archiveArtifact,
       editDisabledReason: () => editDisabledReasonRef.current,
@@ -45500,6 +45501,7 @@ export function App() {
           resetKey={`${doc.projectId}:${doc.version}`}
         >
           <ViewerShell
+            deferShaderWarmup={localSaveDirty && !localSaveFailed}
             projectId={doc.projectId}
             geometryTrace={
               !previewDoc &&

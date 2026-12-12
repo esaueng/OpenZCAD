@@ -122,3 +122,26 @@ warnings, and their exact canonical input documents contain the alternating
 descriptive. Full inputs, raw intervals, checkout/adapter identities, and both
 installed WASM hashes are in
 [`cad-edit-browser-fe3c8efa.json`](performance/cad-edit-browser-fe3c8efa.json).
+
+## Drilled holder and grid preview
+
+Run these from the repository root with an idle host. Keep the kernel pin,
+Node version and fixture constant when comparing revisions.
+
+```bash
+HOLDER_PERF_RUN=1 pnpm exec vitest run --config test/perf/holder-edit.config.ts
+PATTERN_PERF_RUN=1 pnpm exec vitest run --config test/perf/pattern-preview.config.ts
+```
+
+The holder probe imports the synthetic holder, applies the opening and
+mounting-hole recipes and times eight changes of `opening_width` in a warm
+adapter. Set `HOLDER_PERF_SAMPLES` to change the count or `HOLDER_PERF_OUT`
+to append JSON lines. Compare the whole edit with the opening union and
+planar distance proofs. The stages can overlap, so do not sum them. Existing
+documents retain their original cutting masks. Rebuilding the recipe on each
+revision measures the path for newly generated holders.
+
+The grid probe interleaves three grid sizes. Check the preview and subsequent
+commit separately. A successful commit reuses the preview with zero replay.
+Use the [STEP workspace probe](browser-test-suites.md#step-import-save-and-reopen-with-a-repository-fixture)
+for browser input readiness and local transaction timing.

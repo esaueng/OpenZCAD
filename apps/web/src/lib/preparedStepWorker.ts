@@ -104,3 +104,77 @@ export function prepareStepWorker(
     }
   };
 }
+
+/**
+ * A first import's validation worker, started when the import begins rather
+ * than once its document exists. Booting a geometry worker and its exact
+ * kernel took ~0.6 s of a ~2.4 s first import, all of it after inspection;
+ * started here it loads while the file is hashed, stored and inspected.
+ */
+export interface WarmImportWorker {
+  /** The import run's own signal; its abort discards the worker. */
+  readonly signal: AbortSignal;
+  /**
+   * The worker, for the validation of the run and project it was started
+   * for. Null, and discarded, for any other, or once it failed: a worker
+   * that crashed or never loaded would swallow the validation's request, so
+   * that validation starts a fresh worker instead, exactly as without one.
+   */
+  take(projectId: string, signal: AbortSignal): Worker | null;
+  /** Terminates the worker unless a validation has taken it. Idempotent. */
+  discard(): void;
+}
+
+export function warmImportWorker(
+  worker: Worker,
+  projectId: string,
+  signal: AbortSignal
+): WarmImportWorker {
+  let owned: Worker | null = worker;
+  let failed = false;
+  const release = (): Worker | null => {
+    signal.removeEventListener('abort', discard);
+    const held = owned;
+    owned = null;
+    if (held) {
+      held.onerror = null;
+      held.onmessageerror = null;
+    }
+    return held;
+  };
+  function discard() {
+    release()?.terminate();
+  }
+  worker.onerror = () => {
+    failed = true;
+  };
+  worker.onmessageerror = () => {
+    failed = true;
+  };
+  signal.addEventListener('abort', discard, { once: true });
+  try {
+    // Loads the kernel outside the worker's queue, with no reply; the
+    // validation's sync then awaits that same load (`loadExactKernel`).
+    worker.postMessage({
+      type: 'prepare-kernel'
+    } satisfies GeometryWorkerRequest);
+  } catch {
+    failed = true;
+  }
+  return {
+    signal,
+    take(id, runSignal) {
+      if (
+        failed ||
+        signal.aborted ||
+        id !== projectId ||
+        runSignal !== signal
+      ) {
+        discard();
+        return null;
+      }
+      return release();
+    },
+    discard
+  };
+}

@@ -101,7 +101,10 @@ import {
   type PlaneBasis,
   type Vec3
 } from '@openzcad/geometry';
-import { fuseSeparatedGridRows } from './exact-grid-row-fusion';
+import {
+  fuseSeparatedGridRows,
+  gridTranslationPairClass
+} from './exact-grid-row-fusion';
 import {
   buildFeaturePattern,
   featurePatternAnchor
@@ -5924,6 +5927,25 @@ function buildPatternBody(
       ) - 360
     ) <= GEOMETRY_EPSILON;
   const linear = data.patternKind === 'linear' && target.solids.length === 1;
+  // Restrict reuse to rectangular stock. Curved intersections can vary
+  // materially under translation (e.g. near-tangent cylinders at large
+  // coordinates), changing the failed-merge warning despite equal offsets.
+  const rectangular =
+    target.solids.length === 1 && target.rectangularStock === target.solids[0];
+  const gridClass =
+    rectangular &&
+    data.patternKind === 'grid' &&
+    data.axis3 === undefined &&
+    kept[0] === 0 &&
+    solids.length === instances.length * target.solids.length
+      ? gridTranslationPairClass(
+          kept,
+          target.solids.length,
+          wholeGridRows,
+          arm.matrix,
+          Math.max(...Array.from(kernel.boundingBox(solids[0]!), Math.abs))
+        )
+      : undefined;
   const batch =
     linear && workers
       ? prepareLinearIntersections(
@@ -5947,7 +5969,7 @@ function buildPatternBody(
             const reversed = `${right % width}:${left % width}:${count - delta}`;
             return direct < reversed ? direct : reversed;
           }
-        : undefined,
+        : gridClass,
       linear,
       workers
     );
@@ -5981,19 +6003,27 @@ function buildPatternBody(
     inheritMeshOrigin(result, data.targetBodyId, feature.bodyId);
   };
   if (shared === undefined || shared > 0) {
-    const summed = solids.reduce(
-      (total, instance) =>
-        total + kernel.volume(instance, MEASUREMENT_DEFLECTION),
-      0
-    );
+    // A translated copy encloses its source's volume, so a grid measures
+    // each source solid once (the original instance always comes first).
+    const summed = gridClass
+      ? instances.length *
+        solids
+          .slice(0, target.solids.length)
+          .reduce(
+            (total, source) =>
+              total + kernel.volume(source, MEASUREMENT_DEFLECTION),
+            0
+          )
+      : solids.reduce(
+          (total, instance) =>
+            total + kernel.volume(instance, MEASUREMENT_DEFLECTION),
+          0
+        );
     // Instance labels run parallel to `solids`: every instance contributed
     // the target shape's own solid count, in order, starting with the
     // original at index 0. A refused fuse then names the copy the exact
     // engine declined rather than the whole row.
     const solidsPerInstance = Math.max(1, target.solids.length);
-    const rectangular =
-      target.solids.length === 1 &&
-      target.rectangularStock === target.solids[0];
     const complete = kept.length === count;
     const raw =
       rectangular &&

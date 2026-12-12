@@ -83,3 +83,60 @@ export function fuseSeparatedGridRows(
     scratch?.free();
   }
 }
+
+/** The linear part of a placement is exactly the identity. */
+function pureTranslation(matrix: Float64Array): boolean {
+  return [0, 1, 2].every((row) =>
+    [0, 1, 2].every(
+      (column) => matrix[4 * row + column] === (row === column ? 1 : 0)
+    )
+  );
+}
+
+/**
+ * A two-direction grid places every copy by whole lattice steps and nothing
+ * else, so two pairs with the same source slots and the same column and row
+ * offsets differ only by one common translation. Their exact intersection
+ * volume is invariant under that motion, which lets `sharedSolidVolume`
+ * measure one pair per class: nine instead of 450 for a 10 × 10 grid of
+ * mutually overlapping bars. Every pair keeps its own box filter and floor.
+ *
+ * `kept` lists each built instance's grid ordinal, parallel to the instances
+ * whose `width` solids each make up the flattened solid list; `rows` is the
+ * second direction's count, which the arm's column-major ordinals divide by.
+ * Only for rectangular stock. Apply the same world-coordinate rounding
+ * guard as row fusion to every placement, including incomplete grids.
+ */
+export function gridTranslationPairClass(
+  kept: readonly number[],
+  width: number,
+  rows: number,
+  matrix: (ordinal: number) => Float64Array,
+  sourceExtent: number
+): ((left: number, right: number) => string) | undefined {
+  if (
+    !(width >= 1 && rows >= 1) ||
+    !kept.every((ordinal) => {
+      const placement = matrix(ordinal);
+      const extent =
+        sourceExtent +
+        Math.max(
+          Math.abs(placement[3]!),
+          Math.abs(placement[7]!),
+          Math.abs(placement[11]!)
+        );
+      return (
+        32 * Number.EPSILON * extent < GEOMETRY_EPSILON &&
+        pureTranslation(placement)
+      );
+    })
+  )
+    return undefined;
+  return (left, right) => {
+    const a = kept[Math.floor(left / width)]!;
+    const b = kept[Math.floor(right / width)]!;
+    const columns = Math.floor(b / rows) - Math.floor(a / rows);
+    const offset = (b % rows) - (a % rows);
+    return `${left % width}:${right % width}:${columns}:${offset}`;
+  };
+}

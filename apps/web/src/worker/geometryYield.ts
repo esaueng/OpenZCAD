@@ -6,8 +6,7 @@
  */
 export function geometryYield(
   now: () => number = () => performance.now(),
-  task: () => Promise<void> = () =>
-    new Promise((resolve) => setTimeout(resolve, 0)),
+  task: () => Promise<void> = nextTask,
   budgetMs = 8
 ): () => Promise<void> | void {
   let lastYield = now();
@@ -17,4 +16,25 @@ export function geometryYield(
       lastYield = now();
     });
   };
+}
+
+/**
+ * Chaining zero-delay timers across a long replay incurs the browser's
+ * nested timer clamp at every feature. Start the timer in a message task
+ * to reset nesting, keeping the timer turn for already queued timers.
+ */
+function nextTask(): Promise<void> {
+  return new Promise((resolve) => {
+    if (typeof MessageChannel === 'undefined') {
+      setTimeout(resolve, 0);
+      return;
+    }
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = () => {
+      port1.close();
+      port2.close();
+      setTimeout(resolve, 0);
+    };
+    port2.postMessage(null);
+  });
 }

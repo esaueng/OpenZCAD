@@ -1437,6 +1437,7 @@ export interface ViewerPmiLabel {
 }
 
 export interface ModelViewerProps {
+  deferShaderWarmup?: boolean;
   parameterVisualPreview?: ParameterVisualPreview | null;
   bodies: GeometryBodyRepresentation[];
   sketches: SketchOverlay[];
@@ -3239,6 +3240,7 @@ const NO_PMI_LABELS: readonly ViewerPmiLabel[] = [];
 const NO_CLEAR_STAGE_REQUESTS: readonly ClearStageRequest[] = [];
 
 export function ModelViewer({
+  deferShaderWarmup = false,
   bodies: suppliedBodies,
   parameterVisualPreview = null,
   sketches,
@@ -3480,6 +3482,8 @@ export function ModelViewer({
   // Bodies shown as their preparation returns: the opening fit frames them too.
   const waitingBodiesRef = useRef(waitingBodies);
   waitingBodiesRef.current = waitingBodies;
+  const deferShaderWarmupRef = useRef(deferShaderWarmup);
+  deferShaderWarmupRef.current = deferShaderWarmup;
   const hostRef = useRef<HTMLDivElement | null>(null);
   const contextRef = useRef<SceneContext | null>(null);
   /** The opening fit following the stage under the cover (see its use). */
@@ -4372,7 +4376,8 @@ export function ModelViewer({
     };
     const interactionShaderWarmup = new InteractionShaderWarmup(
       renderer,
-      scene
+      scene,
+      () => deferShaderWarmupRef.current
     );
 
     const labelRenderer = new CSS2DRenderer();

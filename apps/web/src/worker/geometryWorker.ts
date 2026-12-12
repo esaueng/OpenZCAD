@@ -116,6 +116,13 @@ import {
   stepTranslationFormatOf
 } from '../lib/stepTranslationStore';
 import { KernelSessionPersistence } from './kernelSessionPersistence';
+import { prefetchKernelBinary } from '@openzcad/kernel-adapter/kernel-binary-prefetch';
+import {
+  epochNow,
+  kernelFetchSpans,
+  WorkerReadinessTimeline,
+  type WorkerReadiness
+} from '../lib/workerReadiness';
 import {
   measureSketchEntityFreedom,
   type SketchEntityFreedomReport
@@ -649,6 +656,8 @@ export interface GeometryWorkerState {
   stale: boolean;
   error?: string;
   progress?: RebuildProgress;
+  /** This worker's first live `ready` only: where its time went. */
+  readiness?: WorkerReadiness;
 }
 
 /**
@@ -1134,6 +1143,15 @@ async function rowMeshBodies(exact: ExactKernel, document: ProjectDocument) {
     scope
   };
 }
+/**
+ * The steps behind this worker's first live `ready` (see
+ * `lib/workerReadiness.ts`). Module evaluation reaches here once the static
+ * imports above have loaded and run, which is what `boot` covers.
+ */
+const readiness = new WorkerReadinessTimeline(epochNow, {
+  start: performance.timeOrigin,
+  end: epochNow()
+});
 let exactKernelStatus: 'idle' | 'loading' | 'ready' | 'failed' = 'idle';
 let exactKernelError: unknown;
 let exactKernelPromise: Promise<ExactKernel | null> | null = null;
@@ -1264,6 +1282,11 @@ function loadExactKernel(): Promise<ExactKernel | null> {
     return exactKernelPromise;
   }
   exactKernelStatus = 'loading';
+  readiness.begin('kernel');
+  const kernelLoadStartedMs = performance.now();
+  // The core binary's fetch and compile run beside the module's chunks
+  // instead of after them; its loader adopts the result.
+  prefetchKernelBinary();
   const attempt = import('@openzcad/kernel-adapter/exact').then((module) => {
     booleanProbeNeeded =
       'booleanEvolutionProbeNeeded' in module
@@ -1347,6 +1370,8 @@ function loadExactKernel(): Promise<ExactKernel | null> {
     (adapter) => {
       clearTimeout(budgetTimer);
       exactKernelStatus = 'ready';
+      readiness.end('kernel');
+      noteKernelFetches(kernelLoadStartedMs);
       return adapter;
     },
     (error: unknown) => {
@@ -1364,6 +1389,29 @@ function loadExactKernel(): Promise<ExactKernel | null> {
     }
   );
   return exactKernelPromise;
+}
+
+/** The kernel load's own fetches, for the first readiness (`kernel*`). */
+function noteKernelFetches(sinceMs: number): void {
+  if (readiness.done || typeof performance.getEntriesByType !== 'function')
+    return;
+  try {
+    const { scripts, wasm } = kernelFetchSpans(
+      performance.getEntriesByType('resource') as PerformanceResourceTiming[],
+      sinceMs
+    );
+    const origin = performance.timeOrigin;
+    if (scripts)
+      readiness.record(
+        'kernelScripts',
+        origin + scripts.start,
+        origin + scripts.end
+      );
+    if (wasm)
+      readiness.record('kernelWasm', origin + wasm.start, origin + wasm.end);
+  } catch {
+    // Timing only.
+  }
 }
 
 /** Results the adapter says waited on a font face or source still to come. */
@@ -2761,14 +2809,17 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
             }
             // A reopened project's stored session, when this worker's
             // history kernel does not hold the project yet.
-            const persistedSession =
+            const offersSession =
               request.type === 'sync' &&
               !request.requestId &&
               persistsLiveSession(document.projectId) &&
               !request.analysis &&
-              !request.proposeCarry
-                ? await kernelSessions.offer(exact, document, contentKey!)
-                : undefined;
+              !request.proposeCarry;
+            if (offersSession) readiness.begin('session');
+            const persistedSession = offersSession
+              ? await kernelSessions.offer(exact, document, contentKey!)
+              : undefined;
+            if (offersSession) readiness.end('session');
             // Shown body by body only when the app asked; its packets are
             // tagged so the app can still hold them (`restore`).
             const progressiveRestore =
@@ -2786,6 +2837,10 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
                   ? cancelledRequests.has(job.requestId)
                   : false) || !broadcastGate.isCurrent(job.broadcastToken)
             };
+            if (!request.requestId) {
+              readiness.begin('build');
+              readiness.begin('geometry');
+            }
             const result = await exact.syncDocument(
               document,
               geometryProgress((progress) => {
@@ -2830,6 +2885,7 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
                       onGeometryReady: (geometry: GeometryReadyState) => {
                         if (!broadcastGate.isCurrent(job.broadcastToken))
                           return;
+                        readiness.end('geometry');
                         const encodingStartedMs = performance.now();
                         const packet = projectionSender.encode(
                           document.projectId,
@@ -2868,6 +2924,7 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
                 ...(defersAnalysis(request) ? { deferAnalysis: true } : {})
               }
             );
+            if (!request.requestId) readiness.end('build');
             if (persistedSession)
               kernelSessions.noteOutcome(
                 document.projectId,
@@ -2985,7 +3042,19 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
         if (transient) scheduleEnvironmentRetry();
       }
     }
-    post(stateFor('ready', request, { stale: transient }));
+    // The first complete live result hands over where its time went; a
+    // superseded job's post is dropped, so it must not take the spans.
+    const firstReadiness =
+      !request.requestId &&
+      !transient &&
+      !readiness.done &&
+      broadcastGate.isCurrent(job.broadcastToken)
+        ? readiness.take()
+        : undefined;
+    post({
+      ...stateFor('ready', request, { stale: transient }),
+      ...(firstReadiness ? { readiness: firstReadiness } : {})
+    });
     if (request.type === 'sync')
       noteDisplayRefinement(request, derived, job.broadcastToken);
     if (request.type === 'sync' && !request.requestId)
@@ -3890,6 +3959,7 @@ self.onmessage = (
     messageBarrier.settle(event.data.id);
     return;
   }
+  readiness.end('waiting');
   // Not input: preparing the kernel must not cancel a queued warm-up.
   if (event.data.type === 'prepare-kernel') {
     void loadExactKernel();
