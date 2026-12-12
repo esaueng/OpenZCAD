@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { SelectionCalloutVerb } from './selectionCallout';
 import {
+  EXPORT_FACE_DXF_ITEM_ID,
   faceVerbMenuItems,
   selectOtherMenuItem,
   withFaceVerbs,
@@ -132,5 +133,60 @@ describe('viewport menu (I18, I19)', () => {
       { disabledReason: null }
     );
     expect(byHash.items).toHaveLength(6);
+  });
+
+  it('offers the face outline DXF export after Look at face on a planar face (#2101)', () => {
+    const shown = withFaceVerbs(
+      menu(true),
+      face,
+      VERBS,
+      { disabledReason: null },
+      { disabledReason: null }
+    );
+    expect(shown.items.map((item) => [item.id, item.section ?? false])).toEqual(
+      [
+        ['select-other', false],
+        ['verb:action:offset-face', true],
+        ['verb:action:sketch-on-face', false],
+        ['verb:tool:hole', false],
+        ['look-at-face', false],
+        ['export-face-dxf', false],
+        ['move', true],
+        ['hide', true]
+      ]
+    );
+    expect(
+      shown.items.find((item) => item.id === EXPORT_FACE_DXF_ITEM_ID)
+    ).toEqual({ id: 'export-face-dxf', label: 'Export face outline as DXF' });
+  });
+
+  it('disables the face outline export with the command’s guidance on a curved face', () => {
+    const shown = withFaceVerbs(
+      menu(false),
+      face,
+      VERBS,
+      { disabledReason: 'The face is not flat' },
+      { disabledReason: 'Select a planar face first' }
+    );
+    expect(
+      shown.items.find((item) => item.id === EXPORT_FACE_DXF_ITEM_ID)
+    ).toEqual({
+      id: 'export-face-dxf',
+      label: 'Export face outline as DXF',
+      disabled: true,
+      detail: 'Select a planar face first'
+    });
+    // Off another face, or with nothing selected, the menu is body actions.
+    const other = { ...face, topologyId: 'face-8', hash: 8 };
+    for (const selected of [other, null]) {
+      const bodyOnly = withFaceVerbs(
+        menu(false),
+        selected,
+        VERBS,
+        { disabledReason: null },
+        { disabledReason: null }
+      );
+      expect(bodyOnly.items.map((item) => item.id)).toEqual(['move', 'hide']);
+    }
   });
 });

@@ -5,7 +5,11 @@ import { DRAWING_TOOL_ACTIONS } from '../drawing/toolActions';
 import { ANNOTATION_TOOL_KEYS, ANNOTATION_TOOLS } from '../drawing/toolKeys';
 import { KEYMAP_COMMANDS, toolCommandId } from '../keymap';
 import { TOOL_GROUPS } from '../tools';
-import { LOOK_AT_FACE_ITEM_ID, SELECT_OTHER_ITEM_ID } from '../viewportMenu';
+import {
+  EXPORT_FACE_DXF_ITEM_ID,
+  LOOK_AT_FACE_ITEM_ID,
+  SELECT_OTHER_ITEM_ID
+} from '../viewportMenu';
 import {
   ACTIONS,
   type ActionMenu,
@@ -149,12 +153,16 @@ describe('action registry', () => {
       );
       expect(items.size, menu).toBeGreaterThan(0);
       // Select other is built in the viewport handler, which hands it to
-      // the selection menu too; Look at face comes from `withFaceVerbs`.
+      // the selection menu too; Look at face and the face outline export
+      // come from `withFaceVerbs`.
       expect(block(app, builders.viewport, '\n  function ')).toContain(
         'item: selectOtherMenuItem(selectOther.count)'
       );
       if (menu !== 'history-row') items.add(SELECT_OTHER_ITEM_ID);
-      if (menu === 'selection') items.add(LOOK_AT_FACE_ITEM_ID);
+      if (menu === 'selection') {
+        items.add(LOOK_AT_FACE_ITEM_ID);
+        items.add(EXPORT_FACE_DXF_ITEM_ID);
+      }
       const registered = ACTIONS.flatMap((entry) =>
         entry.menuItems
           .filter((item) => item.menu === menu)
@@ -169,6 +177,23 @@ describe('action registry', () => {
     expect(menuAction('selection', 'edit')).toBe('feature-edit');
     expect(menuAction('history-row', 'edit')).toBe('feature-edit');
     expect(menuAction('selection', 'move')).toBe('tool-transform');
+  });
+
+  it('runs File’s face outline export from a face’s menu, not a copy of it (#2101)', () => {
+    expect(menuAction('selection', EXPORT_FACE_DXF_ITEM_ID)).toBe(
+      'file-export-face-dxf'
+    );
+    // The menu item takes the palette command's reason and runs that
+    // command, so both use the selected face and refuse alike.
+    expect(app).toContain(
+      "paletteCommands.find(\n    (command) => command.id === 'file-export-face-dxf'\n  )"
+    );
+    expect(app).toContain(
+      'disabledReason: faceDxfCommand.disabledReason ?? null'
+    );
+    expect(app).toContain(
+      '} else if (itemId === EXPORT_FACE_DXF_ITEM_ID) {\n                  if (faceDxfCommand && !faceDxfCommand.disabledReason)\n                    faceDxfCommand.run();'
+    );
   });
 
   it('holds exactly the verb rail’s verbs', () => {

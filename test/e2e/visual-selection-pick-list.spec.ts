@@ -155,6 +155,10 @@ test('lists stacked faces without disturbing selection or click cycling', async 
   await expect(
     actions.getByRole('menuitem', { name: /^Look at face/ })
   ).toBeVisible();
+  // #2101: and File's face outline export, beside Look at face.
+  await expect(
+    actions.getByRole('menuitem', { name: /^Export face outline as DXF/ })
+  ).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(actions).toHaveCount(0);
 
