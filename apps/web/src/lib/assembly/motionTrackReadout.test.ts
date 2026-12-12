@@ -119,8 +119,9 @@ describe('trackReadouts (#2155)', () => {
     }
   );
 
-  it("reads a coupled lead's limit from its follower's (B = −A / 2, B ±20°)", () => {
-    const set: AssemblySet = {
+  /** Turn A leads Turn B at B = −A / 2; B is limited to ±20°. */
+  function coupledPair(): AssemblySet {
+    return {
       ...assembly([
         joint('turn_a', 'revolute', 'a', null),
         joint('turn_b', 'revolute', 'b', { min: -20, max: 20 })
@@ -136,8 +137,42 @@ describe('trackReadouts (#2155)', () => {
         }
       ]
     };
-    expect(trackReadouts(set, study({ turn_a: 80 }), 2)).toEqual([
-      { requested: 80, solved: 40, limit: 'max' }
+  }
+
+  it("reads a coupled lead held by its follower's limit as held, not its own", () => {
+    expect(trackReadouts(coupledPair(), study({ turn_a: 80 }), 2)).toEqual([
+      { requested: 80, solved: 40, limit: 'held' }
+    ]);
+  });
+
+  it('reads no hold through a coupling to a stale part, as the viewport solves it', () => {
+    // B's part is not built: the coupling ties nothing and A turns freely.
+    expect(
+      trackReadouts(
+        coupledPair(),
+        study({ turn_a: 80 }),
+        2,
+        undefined,
+        new Set(['b'])
+      )
+    ).toEqual([{ requested: 80, solved: 80, limit: null }]);
+  });
+
+  it('reads the pose it is given: a loop held short of its keys reads held, not the limit it never reaches', () => {
+    // Keyed 0° → 120°, maximum 110°; the loop's reach holds it at 95°.
+    const set = assembly([
+      joint('crank', 'revolute', 'part', { min: -180, max: 110 })
+    ]);
+    const keyed = study({ crank: 120 });
+    expect(
+      trackReadouts(set, keyed, 2, {
+        overrides: new Map([['crank', [95]]]),
+        drivers: [{ jointId: 'crank', dof: 0 }]
+      })
+    ).toEqual([{ requested: 120, solved: 95, limit: 'held' }]);
+    // Without a loop, the same keys stop at the maximum.
+    expect(trackReadouts(set, keyed, 2)).toEqual([
+      { requested: 120, solved: 110, limit: 'max' }
     ]);
   });
 

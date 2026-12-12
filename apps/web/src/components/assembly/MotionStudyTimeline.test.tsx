@@ -193,6 +193,19 @@ describe('MotionStudyTimeline', () => {
     fireEvent.pointerUp(row, { pointerId: 2 });
     expect(readout().textContent).toBe('22.5°');
     expect(readout().title).toBe('');
+    // A key dragged to 1.00 s and not yet dropped is not shown: the row
+    // claims no limit the parts are not held at, and reads the draft's
+    // keys alone, as before.
+    const last = within(track).getByRole('button', {
+      name: 'Key at 2.00 s, 90°'
+    });
+    fireEvent.pointerDown(last, { clientX: 200, pointerId: 3, button: 0 });
+    fireEvent.pointerMove(last, { clientX: 100, pointerId: 3 });
+    expect(readout().textContent).toBe('45°');
+    expect(track.querySelector('.motion-track-limit')).toBeNull();
+    // Dropped, the parts show it and the row reads the hold again.
+    fireEvent.pointerUp(last, { pointerId: 3 });
+    expect(readout().textContent).toBe('30° at max, requested 45°');
   });
 
   it('keys every track at the playhead as one study command', () => {

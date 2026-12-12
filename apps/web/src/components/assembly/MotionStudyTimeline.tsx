@@ -386,8 +386,18 @@ export function MotionStudyTimeline({
   const ticks = rulerTicks(duration);
   const jointById = new Map(set.joints.map((j) => [j.id, j]));
   const untracked = untrackedMotions(set, saved, drivenLoops);
-  // #2155: what each joint is solved to at the playhead, limits applied.
-  const readouts = trackReadouts(set, study, t);
+  // #2155: what each joint is solved to at the playhead, from the pose the
+  // parts show there (loops closed, limits applied). A key drag's draft is
+  // not shown until it lands: its rows read its keys alone.
+  const readouts = draft
+    ? []
+    : trackReadouts(
+        set,
+        saved,
+        t,
+        loopStudyPose(set, saved, t),
+        loopStudyContext().staleComponents
+      );
   /** "Gear B" or "Spindle · Slide": how a track is named on its row. */
   function trackName(track: AssemblyTrack): string {
     const joint = jointById.get(track.jointId);
@@ -1141,9 +1151,10 @@ export function MotionStudyTimeline({
           const readout = readouts[trackIndex];
           const requested = readout?.requested ?? evaluateTrack(track, t);
           const authored = formatDofValue(requested, unit, lengthUnit);
-          // #2155: a limit tightened after keying holds the joint short of
-          // its keys. The row reads the solved value and says so; the keys
-          // keep what was authored. An overridden track's lead sets it.
+          // #2155: a limit tightened after keying, or a loop's reach, holds
+          // the joint short of its keys. The row reads the solved value and
+          // says so; the keys keep what was authored. An overridden track's
+          // lead sets it.
           const solved =
             !leadName && readout?.limit
               ? formatDofValue(readout.solved, unit, lengthUnit)
@@ -1193,15 +1204,19 @@ export function MotionStudyTimeline({
                   title={
                     leadName
                       ? `This track's keys give ${authored} here; ${leadName} sets the joint.`
-                      : limit
-                        ? `Held at its ${limit}imum, ${solved}: the keys ask for ${authored} here and are kept.`
-                        : undefined
+                      : limit === 'held'
+                        ? `Held at ${solved} by the parts it moves with: the keys ask for ${authored} here and are kept.`
+                        : limit
+                          ? `Held at its ${limit}imum, ${solved}: the keys ask for ${authored} here and are kept.`
+                          : undefined
                   }
                 >
                   {solved}
                   {limit && (
                     <>
-                      <span className="motion-track-limit"> at {limit}</span>
+                      <span className="motion-track-limit">
+                        {limit === 'held' ? ' held' : ` at ${limit}`}
+                      </span>
                       <span className="visually-hidden">
                         , requested {authored}
                       </span>
