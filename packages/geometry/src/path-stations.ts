@@ -250,17 +250,23 @@ export function pathPatternFitProblem(
  * When the path is too short by less than the third decimal, the reach and
  * the length are shown to as many places as tell them apart. Only the tool
  * calls this, so the exact build's chunk keeps the plain problem.
+ * `shown` writes each length scaled into the document's display unit and
+ * named (#3208), from the exact values rather than the stored-unit text.
  */
 export function pathPatternFitWarning(
   chain: PathChain,
   count: number,
-  spacing: number
+  spacing: number,
+  shown?: { scale: number; unit: string }
 ): string | null {
   const problem = pathPatternFitProblem(chain, count, spacing);
   if (!problem || !(spacing > 0)) return problem;
   const { length, closed } = chain;
   const reach = spacing * (count - 1);
   const slack = 1e-9 * Math.max(1, length);
+  const scale = shown?.scale ?? 1;
+  const at = (value: number, places = 3) =>
+    `${Number((value * scale).toFixed(places))}${shown ? ` ${shown.unit}` : ''}`;
   if (closed && reach <= length + slack) {
     // Each way out is offered only if the fit takes it: one copy fewer
     // at this spacing, or `count` copies evenly round the loop, said as a
@@ -272,15 +278,17 @@ export function pathPatternFitWarning(
     const even = !pathPatternFitProblem(chain, count, length / count)
       ? `a spacing of 1/${count} of the path for ${count}`
       : '';
-    return `Copy ${count} would land on the original where the path starts: ${count} copies ${formatLength(spacing)} apart go exactly once round the ${formatLength(length)} path, and Count includes the original. ${fewer || even ? `Use ${[fewer, even].filter(Boolean).join(', or ')}.` : 'Lower the count or the spacing.'}`;
+    return `Copy ${count} would land on the original where the path starts: ${count} copies ${at(spacing)} apart go exactly once round the ${at(length)} path, and Count includes the original. ${fewer || even ? `Use ${[fewer, even].filter(Boolean).join(', or ')}.` : 'Lower the count or the spacing.'}`;
   }
+  // At three places, and with no `shown`, this is the plain problem.
   let places = 3;
-  while (places < 12 && reach.toFixed(places) === length.toFixed(places)) {
+  while (
+    places < 12 &&
+    (reach * scale).toFixed(places) === (length * scale).toFixed(places)
+  ) {
     places += 1;
   }
-  if (places === 3) return problem;
-  const shown = (value: number) => String(Number(value.toFixed(places)));
-  return `${count} copies ${formatLength(spacing)} apart need ${shown(reach)} of path, and the path is ${shown(length)} long${closed ? ' all the way round' : ''}. Lower the count or the spacing.`;
+  return `${count} copies ${at(spacing)} apart need ${at(reach, places)} of path, and the path is ${at(length, places)} long${closed ? ' all the way round' : ''}. Lower the count or the spacing.`;
 }
 
 function formatLength(value: number): string {

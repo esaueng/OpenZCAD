@@ -16,6 +16,7 @@ import {
   ANSI_HOLE_SIZES,
   ISO_HOLE_SIZES,
   MAX_HELICAL_SWEEP_TURNS,
+  convertLength,
   displayLengthName,
   holeStandardDiameter,
   holeStandardFromChoices,
@@ -67,7 +68,6 @@ import {
 } from './revolve';
 import type { ModelingOperationFormState } from '../modelingOperations';
 import { roundShownLength } from '../liveLabels';
-import { pathFitWithUnit } from './sizeRefusal';
 import { formatNumber } from '../model';
 import {
   holePositionAxes,
@@ -7751,14 +7751,18 @@ function pathPatternPlan(
   const count = wholeCount(values.count, 3);
   const spacing = values.spacing ?? 20;
   // Said in the display unit where it is not the stored one (#3208).
-  const fit = pathPatternFitWarning(chain, count, spacing);
-  const problem =
-    fit && ctx?.units
-      ? pathFitWithUnit(fit, {
-          units: ctx.units,
-          displayUnits: ctx.displayUnits ?? ctx.units
-        })
-      : fit;
+  const shownUnits = ctx?.displayUnits ?? ctx?.units;
+  const problem = pathPatternFitWarning(
+    chain,
+    count,
+    spacing,
+    ctx?.units && shownUnits && shownUnits !== ctx.units
+      ? {
+          scale: convertLength(1, ctx.units, shownUnits),
+          unit: displayLengthName(shownUnits)
+        }
+      : undefined
+  );
   const start = pathStationAt(chain, 0)!;
   const from = world(start.point);
   const normal = unit({

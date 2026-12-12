@@ -2802,7 +2802,7 @@ describe('M02 feature patterns and skipped copies', () => {
     );
     // #3208: a millimetre model shown in inches reads each length in
     // inches, named; one shown in its own unit reads as before.
-    const shownIn = (units: 'mm', shown?: 'inch') => {
+    const shownIn = (units: 'mm' | 'm', shown?: 'inch' | 'mm') => {
       const numbers = { count: 9, spacing };
       const unitCtx: InPlaceContext = {
         ...ctx,
@@ -2825,6 +2825,11 @@ describe('M02 feature patterns and skipped copies', () => {
       )
     );
     expect(shownIn('mm')).toEqual(Array(2).fill(hint(9, spacing)));
+    // From the exact values, not the stored-unit text's three places: in a
+    // metre document shown in millimetres, 25.708 m is not 25708 mm.
+    expect(shownIn('m', 'mm')[0]).toMatch(
+      /^Copy 9 would land on the original where the path starts: 9 copies 25707\.963 mm apart go exactly once round the 205663\.706 mm path, /
+    );
     // Said over the exact preview's refusal, for the fields to blame.
     expect(
       spec.standingRefusal?.({ count: 9, spacing }, {}, slots, ctx)
