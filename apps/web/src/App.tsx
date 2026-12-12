@@ -45182,14 +45182,6 @@ export function App() {
       }
       topBar={
         <TopBar
-          // The model panels (Diagnostics among them) exist while modeling.
-          // Settings can leave the count to the Diagnostics button alone.
-          warningCount={
-            modelingLocked || !appSettings.appearance.topBarWarnings
-              ? 0
-              : diagnostics.length
-          }
-          onShowWarnings={() => showModelPanel('diagnostics')}
           reloadPrompt={reloadPrompt}
           editPending={
             isOperationState(interaction) && interaction.phase === 'validating'

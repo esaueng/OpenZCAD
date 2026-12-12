@@ -155,19 +155,6 @@ function requiredMember<T extends string>(
 }
 
 /**
- * A boolean that older clients may omit. A missing or malformed value falls
- * back instead of rejecting the whole save.
- */
-function optionalBoolean(
-  record: Record<string, unknown>,
-  key: string,
-  fallback: boolean
-): boolean {
-  const value = record[key];
-  return typeof value === 'boolean' ? value : fallback;
-}
-
-/**
  * A member that older clients may omit. Unlike `requiredMember`, a missing
  * value falls back instead of rejecting the whole save.
  */
@@ -394,9 +381,7 @@ export function parseUpdateAppSettingsRequest(
           'libraryCardSize',
           LIBRARY_CARD_SIZES,
           'small'
-        ),
-        // Optional so clients from before the setting keep saving; shown.
-        topBarWarnings: optionalBoolean(appearance, 'topBarWarnings', true)
+        )
       },
       layout: {
         sidebarWidth: optionalPanelWidth(

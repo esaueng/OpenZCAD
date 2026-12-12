@@ -166,13 +166,6 @@ export interface TopBarProps {
    */
   onReviewConflict?(): void;
   /**
-   * How many warnings the model carries. Nonzero, with `onShowWarnings`,
-   * shows the count beside the save status; the Diagnostics button on the
-   * instrument rail carries the same number.
-   */
-  warningCount?: number;
-  onShowWarnings?(): void;
-  /**
    * Import sources that exist only in this browser because their cloud
    * archival failed. Nonzero shows the File-menu action that retries the
    * upload without reimporting.
@@ -426,8 +419,8 @@ function placeModeThumb(topbar: HTMLElement, snap = false) {
 /**
  * The labels one ordinary edit cycles the save chip through: Checking while
  * the edit's exact check runs, then Saving or Syncing, then Saved. The chip
- * reserves the widest so the cycle never resizes it and never shoves the
- * warning count beside it back and forth (beta recording, 2026-12). Other
+ * reserves the widest so the cycle never resizes it and never shoves what
+ * follows it back and forth (beta recording, 2026-12). Other
  * states (a conflict, a repair) are rare enough to take their own width.
  */
 const ROUTINE_SAVE_LABELS = [
@@ -455,8 +448,6 @@ export function TopBar({
   editRefusalReopens = false,
   onReviewEditFailure,
   onReviewConflict,
-  warningCount = 0,
-  onShowWarnings,
   reloadPrompt = null,
   localOnlySourceCount,
   artifacts: storedArtifacts,
@@ -1138,23 +1129,6 @@ export function TopBar({
             </span>
           </Tooltip>
         )}
-        {/* Warnings are a fact about the document, so they read beside its
-            status rather than only on a button far down the right rail. The
-            name gives way for the chip as it does for the status. */}
-        {projectName && warningCount > 0 && onShowWarnings ? (
-          <button
-            className="topbar-warnings topbar-action"
-            type="button"
-            onClick={onShowWarnings}
-            aria-label={`${warningCount} ${warningCount === 1 ? 'warning' : 'warnings'}: show Diagnostics`}
-            title={`${warningCount} ${warningCount === 1 ? 'warning' : 'warnings'} on this model. Show Diagnostics.`}
-          >
-            <TriangleAlert size={14} aria-hidden="true" />
-            <span aria-hidden="true">
-              {warningCount > 99 ? '99+' : warningCount}
-            </span>
-          </button>
-        ) : null}
         {/* Polite, not an alert: the chip appears and waits. The live
             region is always present (and out of the flow), so its first
             message is announced; the chip beside it takes room only when

@@ -1814,20 +1814,6 @@ export function SettingsPage({
                     }
                   />
                 </SettingRow>
-                <SettingRow
-                  title="Top bar warning count"
-                  hint="The Diagnostics button still shows it."
-                >
-                  <Toggle
-                    checked={settings.appearance.topBarWarnings}
-                    label="Top bar warning count"
-                    onChange={(topBarWarnings) =>
-                      patch({
-                        appearance: { ...settings.appearance, topBarWarnings }
-                      })
-                    }
-                  />
-                </SettingRow>
               </Group>
             </Section>
           )}

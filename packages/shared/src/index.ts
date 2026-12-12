@@ -7620,11 +7620,6 @@ export interface AppSettings {
     density: AppDensity;
     reducedMotion: boolean;
     libraryCardSize: LibraryCardSize;
-    /**
-     * Whether the top bar shows the model's warning count beside the save
-     * status. Off leaves the count on the Diagnostics button alone.
-     */
-    topBarWarnings: boolean;
   };
   /**
    * Workspace chrome widths in CSS pixels. Panel *collapse* is a per-device
@@ -7828,8 +7823,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
     theme: 'system',
     density: 'compact',
     reducedMotion: false,
-    libraryCardSize: 'small',
-    topBarWarnings: true
+    libraryCardSize: 'small'
   },
   layout: {
     sidebarWidth: PANEL_WIDTH_LIMITS.sidebar.default,
