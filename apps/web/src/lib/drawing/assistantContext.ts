@@ -26,6 +26,7 @@ import { edgeRefFor } from './annotationPicking';
 import {
   annotationBody,
   edgeEndsInPageOrder,
+  resolveDrawnSheetAnnotations,
   resolveSheetAnnotations,
   type AnnotationBodies,
   type AnnotationResolution
@@ -224,7 +225,7 @@ export function drawingAssistantDigest(input: {
   const resolutions =
     input.resolutions ??
     (ready
-      ? resolveSheetAnnotations(sheet, bodies, units)
+      ? resolveDrawnSheetAnnotations(sheet, drawn, bodies, units)
       : new Map<DrawingAnnotationId, AnnotationResolution>());
   const audit = ready ? auditDrawingDimensions(sheet, bodies, units) : null;
   return {

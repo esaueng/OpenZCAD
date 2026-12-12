@@ -246,8 +246,6 @@ import {
   printedToleranceAmount,
   formatDrawingNumber,
   type DrawingNumberFormat,
-  markHiddenLeaders,
-  markBrokenHosts,
   brokenAnnotationAdvice,
   annotationThreadSystem,
   threadClassOptions,
@@ -258,6 +256,7 @@ import {
   sheetPictures,
   balloonComponent,
   previewAnnotationLayer,
+  resolveDrawnSheetAnnotations,
   resolveSheetAnnotations,
   drawingDatumLetters,
   type DatumLetters,
@@ -7270,33 +7269,21 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   // Every annotation against the model the sheet draws: the current one, or
   // the kept one of a sheet not yet updated. Only a drawn sheet draws or
   // reports them. A leader whose edge its view no longer draws at all is
-  // broken too.
-  const resolutions = useMemo(
-    () =>
-      shownSheet
-        ? // v98: a frame whose leader is hidden leaves what hangs from it
-          // with nowhere to be drawn.
-          markBrokenHosts(
-            shownSheet,
-            markHiddenLeaders(
-              shownSheet,
-              resolveSheetAnnotations(
-                shownSheet,
-                drawBodies,
-                document.units,
-                holeCallouts,
-                bomTable,
-                pictures,
-                datumLetters
-              ),
-              drawnViews,
-              document.units,
-              drawBodies
-            )
-          )
-        : new Map<DrawingAnnotationId, AnnotationResolution>(),
+  // broken too, and (v98) a frame whose leader is hidden leaves what hangs
+  // from it with nowhere to be drawn (resolveDrawnSheetAnnotations).
+  const resolveDrawn = useCallback(
+    (target: DrawingSheet) =>
+      resolveDrawnSheetAnnotations(
+        target,
+        drawnViews,
+        drawBodies,
+        document.units,
+        holeCallouts,
+        bomTable,
+        pictures,
+        datumLetters
+      ),
     [
-      shownSheet,
       drawBodies,
       document.units,
       drawnViews,
@@ -7305,6 +7292,13 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       pictures,
       datumLetters
     ]
+  );
+  const resolutions = useMemo(
+    () =>
+      shownSheet
+        ? resolveDrawn(shownSheet)
+        : new Map<DrawingAnnotationId, AnnotationResolution>(),
+    [shownSheet, resolveDrawn]
   );
   /** Drawn and usable: matches the model, or keeps its earlier drawing. */
   const sheetReady = status?.kind === 'ready' || keptDrawing !== null;
@@ -7354,7 +7348,15 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
           views: drawnViews,
           bodies: drawBodies,
           units: document.units,
-          ready: assistantReady
+          ready: assistantReady,
+          // #3172: broken as the sheet shows it. A preview or a drag shows
+          // another sheet, so the sheet's own are resolved then, on demand.
+          ...(assistantReady
+            ? {
+                resolutions:
+                  shownSheet === sheet ? resolutions : resolveDrawn(sheet)
+              }
+            : {})
         })),
       // D06 slice E: the assistant's auto-dimension request runs the same
       // generator as the button, on the sheet's own annotations.
@@ -7368,10 +7370,13 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   }, [
     onAssistantSource,
     sheet,
+    shownSheet,
     drawnViews,
     drawBodies,
     document.units,
-    assistantReady
+    assistantReady,
+    resolutions,
+    resolveDrawn
   ]);
   useEffect(() => () => onAssistantSource?.(null), [onAssistantSource]);
   /** Drawn from an earlier model than the document's: Update redraws it. */

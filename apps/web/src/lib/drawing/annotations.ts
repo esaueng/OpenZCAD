@@ -7518,6 +7518,44 @@ export function markHiddenLeaders(
 }
 
 /**
+ * #3172: a sheet's annotations as its drawn `views` show them: resolved
+ * (resolveSheetAnnotations), a leader its view no longer draws broken
+ * (markHiddenLeaders), then whatever hangs from or cites what that broke
+ * (v98 markBrokenHosts: a frame on a datum whose leader is hidden). The
+ * workspace and the assistant's digest both read this, so the assistant
+ * never calls resolved what the sheet shows broken.
+ */
+export function resolveDrawnSheetAnnotations(
+  sheet: DrawingSheet,
+  views: readonly ComposedView[],
+  bodies: AnnotationBodies,
+  units: UnitSystem,
+  holes?: HoleCalloutLookup,
+  bom?: SheetBom,
+  pictures?: SheetPictureLookup,
+  datums?: DatumLetters | null
+): Map<DrawingAnnotationId, AnnotationResolution> {
+  return markBrokenHosts(
+    sheet,
+    markHiddenLeaders(
+      sheet,
+      resolveSheetAnnotations(
+        sheet,
+        bodies,
+        units,
+        holes,
+        bom,
+        pictures,
+        datums
+      ),
+      views,
+      units,
+      bodies
+    )
+  );
+}
+
+/**
  * The parts of a flat `[u, v, …]` piece that lie inside a page circle, each
  * a `[u0, v0, u1, v1]` segment: a detail (v78) draws only inside its
  * circle, so a leader may end only there. The page transform is affine, so
