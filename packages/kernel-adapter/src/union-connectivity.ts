@@ -242,6 +242,64 @@ export function analyzeUnionConnectivity<T>(
   };
 }
 
+/** Whether a union is disconnected, and the analysis that said so. */
+export interface UnionConnectivityVerdict {
+  connectivity: UnionConnectivity;
+  disconnected: boolean;
+}
+
+/**
+ * The union gate's connectivity question, with its `exactOverlap` proofs
+ * deferred until their answer can change the verdict.
+ *
+ * Call it before the fuse: the distance-only analysis runs at once, so a
+ * malformed distance or an oversized pair graph refuses exactly where it
+ * did. `resolve` then decides after the fuse, given whether the fused
+ * result is accepted (strictly valid, closed and one face-connected solid).
+ * The caller's warning is `!connected && !(uncertain && accepted)` of the
+ * complete analysis; the overlap proofs can only add edges, so
+ *
+ * - distance alone connected implies the complete analysis is connected;
+ * - distance alone uncertain implies the complete analysis is connected or
+ *   uncertain: every unknown pair within the contact tolerance either
+ *   becomes a proven edge or stays an unknown one, and both analyses visit
+ *   all such pairs before any proven gap can stop the search.
+ *
+ * In both cases an accepted result has no warning either way, and the
+ * overlap proofs — an exact intersection and, for face contact, a pairwise
+ * fuse with a strict validation and a mesh closure each — need not run. In
+ * every other case the complete analysis runs, reusing the distances, and
+ * decides exactly as before.
+ */
+export function deferredUnionConnectivity<T>(
+  solids: readonly UnionSolid<T>[],
+  exactDistance: (left: T, right: T) => number | null,
+  exactOverlap: (left: T, right: T) => boolean
+): { resolve: (accepted: () => boolean) => UnionConnectivityVerdict } {
+  const distances = new Map<T, Map<T, number | null>>();
+  const distance = (left: T, right: T): number | null => {
+    let row = distances.get(left);
+    if (!row) distances.set(left, (row = new Map<T, number | null>()));
+    if (!row.has(right)) row.set(right, exactDistance(left, right));
+    return row.get(right)!;
+  };
+  const byDistance = analyzeUnionConnectivity(solids, distance);
+  return {
+    resolve(accepted) {
+      let acceptance: boolean | undefined;
+      const isAccepted = () => (acceptance ??= accepted());
+      if (byDistance.connected || (byDistance.uncertain && isAccepted()))
+        return { connectivity: byDistance, disconnected: false };
+      const complete = analyzeUnionConnectivity(solids, distance, exactOverlap);
+      return {
+        connectivity: complete,
+        disconnected:
+          !complete.connected && !(complete.uncertain && isAccepted())
+      };
+    }
+  };
+}
+
 function formatGap(value: number): string {
   const magnitude = Math.abs(value);
   if (magnitude !== 0 && (magnitude < 0.001 || magnitude >= 100_000)) {
