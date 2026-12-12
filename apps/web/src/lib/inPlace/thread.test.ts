@@ -19,6 +19,7 @@ import {
   inPlacePanelState
 } from './panel';
 import type { FacePick, InPlaceContext, InPlaceSlots } from './tools';
+import { plainRefusal } from '../refusalLanguage';
 
 const evaluate = (value: ParamValue) =>
   typeof value === 'number' ? value : Number(value);
@@ -666,6 +667,47 @@ describe('in-place thread: picks and the dragged end (U11)', () => {
     expect(refuse('offset', 3, { length: 5 }, faces)).toBeNull();
     // Without a cylinder to measure, nothing is refused here.
     expect(refuse('length', 20, {}, { faces: [] })).toBeNull();
+  });
+
+  it('takes a length up to what an 18 mm bore leaves past a 1.5 offset, and says that most past it (#2211)', () => {
+    const bore: FacePick = {
+      ...BOSS,
+      cylinder: {
+        axisStart: { x: 0, y: 0, z: 18 },
+        axisEnd: { x: 0, y: 0, z: 0 },
+        radius: 9
+      },
+      point: { x: 9, y: 0, z: 17 }
+    };
+    const refuse = (length: number) =>
+      threadSpec.refuseValue!(
+        'length',
+        length,
+        { length: 10, offset: 1.5, starts: 2 },
+        { faces: [bore] }
+      );
+    expect(refuse(16.49)).toBeNull();
+    expect(refuse(16.5)).toBeNull();
+    expect(refuse(16.51)).toBe(
+      "A thread here runs at most 16.5, to the face's far end."
+    );
+    // The bar shows each refusal as itself, not as a kernel failure: led by
+    // a lowercase word, it read "The exact kernel could not build this
+    // result." Every refusal the span gives is a sentence of its own.
+    for (const refusal of [
+      refuse(16.51),
+      threadSpec.refuseValue!('offset', 18, { length: 10 }, { faces: [bore] }),
+      threadSpec.refuseValue!(
+        'offset',
+        9,
+        { length: 10, offset: 1.5 },
+        { faces: [bore] },
+        { touched: ['length'] }
+      )
+    ]) {
+      expect(refusal).not.toBeNull();
+      expect(plainRefusal(refusal!).message).toBe(refusal);
+    }
   });
 
   it('works the same on a hole in an inch document, at a length that is no tenth', () => {
