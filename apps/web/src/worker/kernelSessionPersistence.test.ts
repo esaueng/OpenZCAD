@@ -164,7 +164,7 @@ describe('offer', () => {
     await vi.advanceTimersByTimeAsync(KERNEL_SESSION_IDLE_MS);
     // An ordinary save: the store keeps the count with the content.
     expect(deps.save).toHaveBeenCalledWith({
-      writeId: expect.any(String),
+      writeId: expect.any(String) as unknown,
       projectId: document.projectId,
       contentKey: 'key',
       identity: 'identity',
@@ -367,7 +367,7 @@ describe('capture', () => {
       expect.any(Function)
     );
     expect(deps.save).toHaveBeenCalledWith({
-      writeId: expect.any(String),
+      writeId: expect.any(String) as unknown,
       projectId: document.projectId,
       contentKey: 'key',
       identity: 'identity',
