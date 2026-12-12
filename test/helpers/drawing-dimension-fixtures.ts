@@ -414,7 +414,11 @@ export const bracketOperations = () => {
  * cap to end cap. 13 → 12 over 32 is 1:16 on diameter, arctan(1/32) ≈
  * 1.79° to the axis; Remus publishes its complement, 88.21°.
  */
-export const frustumOperations = (bottomRadius: number, topRadius: number) => [
+export const frustumOperations = (
+  bottomRadius: number,
+  topRadius: number,
+  height = 32
+) => [
   {
     kind: 'add_primitive',
     name: 'Cone',
@@ -422,7 +426,7 @@ export const frustumOperations = (bottomRadius: number, topRadius: number) => [
     primitiveKind: 'cone',
     dimensions: {
       width: null,
-      height: 32,
+      height,
       depth: null,
       radius: null,
       bottomRadius,

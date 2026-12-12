@@ -715,6 +715,15 @@ describe('#2214: a frustum wall is a taper, stated to the axis', () => {
     ]);
   });
 
+  it("states a steep taper's diameter ratio the other way round, never 1:0", async () => {
+    // R13 → R1 over 0.05: 24 of diameter in 0.05 of length, 480:1.
+    const { bodies, bodyId } = await build(frustumOperations(13, 1, 0.05));
+    const audit = auditDrawingDimensions(sheetOf(bodyId), bodies, 'mm');
+    expect(messages(audit.unmeasurable)).toEqual([
+      '89.76° taper to the axis (480:1 on diameter): its size and position need a dimension this check does not read yet.'
+    ]);
+  });
+
   it('keeps an edge bevel a chamfer, sized along the axis at its angle to it', async () => {
     const { bodies, bodyId } = await build(bevelledBarOperations());
     const audit = auditDrawingDimensions(sheetOf(bodyId), bodies, 'mm');

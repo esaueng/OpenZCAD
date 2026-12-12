@@ -312,16 +312,22 @@ function format(value: number, units: UnitSystem): string {
 
 /**
  * A taper on a stated basis: its half-angle to the axis, and its change in
- * diameter per length: "1.79° taper to the axis (1:16 on diameter)" for BSPT.
+ * diameter against length: "1.79° taper to the axis (1:16 on diameter)" for
+ * BSPT. A taper whose diameter changes faster than its length reads the
+ * other way round ("480:1"), so rounding never states a ratio of 0.
  */
 function taperLabel(halfAngle: number | undefined, units: UnitSystem): string {
   if (halfAngle === undefined) return 'a taper';
   const toAxis = coneAngleToAxis(halfAngle);
   const angle = `${format((toAxis * 180) / Math.PI, units)}° taper to the axis`;
-  const perDiameter = 1 / (2 * Math.tan(toAxis));
-  return Number.isFinite(perDiameter)
-    ? `${angle} (1:${format(perDiameter, units)} on diameter)`
-    : angle;
+  // Diameter gained per unit of length.
+  const diametral = 2 * Math.tan(toAxis);
+  if (!(diametral > 0) || !Number.isFinite(diametral)) return angle;
+  const ratio =
+    diametral <= 1
+      ? `1:${format(1 / diametral, units)}`
+      : `${format(diametral, units)}:1`;
+  return `${angle} (${ratio} on diameter)`;
 }
 
 /** Whether a circle is one of `group`'s: its radius, about one of its axes. */
