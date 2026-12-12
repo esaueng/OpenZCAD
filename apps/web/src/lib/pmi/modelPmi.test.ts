@@ -46,6 +46,7 @@ function document(
   return {
     units: 'mm',
     bodyOrder: [PLATE, GAUGE, SPARE],
+    parameterOrder: [],
     nodes: {
       plate: { kind: 'body', bodyId: PLATE, name: 'Datum plate' },
       gauge: { kind: 'body', bodyId: GAUGE, name: 'Gauge block' },
@@ -121,6 +122,68 @@ describe('modelPmiProducts (#2262)', () => {
     ).toMatchObject({ cause: 'assembly' });
     expect(
       modelPmiProducts(document(assembly('cfg_short')), representations())
+    ).toBeNull();
+    // Pinned to the row that is active, the part draws the model's body.
+    expect(
+      modelPmiProducts(
+        {
+          ...document(assembly('cfg_base')),
+          configurations: { columns: [], rows: [], activeRowId: 'cfg_base' }
+        },
+        representations()
+      )
+    ).toMatchObject({ cause: 'assembly' });
+  });
+
+  it('does not count a foldered body a part pinned to another row draws', () => {
+    // The pinned row may leave the spare out, and then the file is one
+    // product: no split is claimed.
+    const doc = {
+      ...document(spareInFolder),
+      assembly: {
+        components: [
+          { id: 'cmp_spare', bodyId: SPARE, configurationId: 'cfg_short' }
+        ],
+        joints: []
+      }
+    } as unknown as ProjectDocument;
+    expect(modelPmiProducts(doc, representations())).toBeNull();
+  });
+
+  it('follows a part to its body as the export does, before asking what is written', () => {
+    // The part's source is hidden in the workspace but still built; a
+    // visible copy made from it is not what the export places.
+    const MIRROR = 'body_mirror';
+    const bodies = {
+      ...representations(),
+      [MIRROR]: { consumed: false, topology: { faces: [face(4)], edges: [] } }
+    } as unknown as Record<string, GeometryBodyRepresentation>;
+    const base = document({
+      assembly: {
+        components: [{ id: 'cmp_spare', bodyId: SPARE }],
+        joints: []
+      }
+    } as unknown as Pick<ProjectDocument, 'assembly'>);
+    const doc = {
+      ...base,
+      bodyOrder: [...base.bodyOrder, MIRROR],
+      nodes: {
+        ...base.nodes,
+        mirror: {
+          kind: 'body',
+          bodyId: MIRROR,
+          name: 'Mirror',
+          featureId: 'feat_mirror'
+        },
+        feat_mirror: {
+          kind: 'feature',
+          featureId: 'feat_mirror',
+          data: { targetBodyId: SPARE }
+        }
+      }
+    } as unknown as ProjectDocument;
+    expect(
+      modelPmiProducts(doc, bodies, (bodyId) => bodyId !== SPARE)
     ).toBeNull();
   });
 });

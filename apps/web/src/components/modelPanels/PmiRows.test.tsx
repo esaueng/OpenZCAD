@@ -299,6 +299,7 @@ describe('PmiRows', () => {
       ({
         units: 'mm',
         bodyOrder: [PLATE, BODY],
+        parameterOrder: [],
         nodes: {
           plate: { kind: 'body', bodyId: PLATE, name: 'Datum plate' },
           pin: { kind: 'body', bodyId: BODY, name: 'Gauge block' }

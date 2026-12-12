@@ -19,6 +19,7 @@ import {
 } from '@openzcad/shared';
 import {
   assemblyComponentBodies,
+  getParameterHiddenBodyIds,
   objectFolderPlacements
 } from '@openzcad/document-core';
 import { resolveFace, topologyResolutionMessage } from '../topologyResolution';
@@ -125,10 +126,13 @@ export interface ModelPmiProducts {
 
 /**
  * `isShown` leaves out bodies the workspace hides, which an export of all
- * bodies does not write; consumed bodies are left out here. A part pinned
- * to another configuration row is not counted toward a product tree: what
- * its row draws is not known here, and a split this cannot confirm is not
- * shown (the export still names any frame it leaves out).
+ * bodies does not write; consumed bodies are left out here. Assembly parts
+ * resolve to bodies as the export resolves them (built, not consumed, not
+ * hidden by a parameter), before which bodies it writes is asked. A body
+ * shown by a part pinned to another configuration row is drawn from that
+ * row, which may leave it out: it is not counted toward a product tree, nor
+ * as a written body, so a split this cannot confirm is never shown (the
+ * export still names any frame it leaves out).
  */
 export function modelPmiProducts(
   document: ProjectDocument | undefined,
@@ -136,34 +140,41 @@ export function modelPmiProducts(
   isShown: (bodyId: BodyId) => boolean = () => true
 ): ModelPmiProducts | null {
   if (!document || (!document.objectFolders && !document.assembly)) return null;
+  const parameterHidden = getParameterHiddenBodyIds(document);
+  const live = (bodyId: BodyId) => {
+    const body = bodies[bodyId];
+    return body !== undefined && !body.consumed && !parameterHidden.has(bodyId);
+  };
+  const components = document.assembly?.components ?? [];
+  const partBodies = components.length
+    ? assemblyComponentBodies(document, live)
+    : new Map<string, BodyId | null>();
+  const activeRow = document.configurations?.activeRowId;
+  const onActiveRow = (component: { configurationId?: string }) =>
+    component.configurationId === undefined ||
+    component.configurationId === activeRow;
+  const fromOtherRow = new Set<string>();
+  for (const component of components) {
+    const bodyId = partBodies.get(component.id);
+    if (bodyId && !onActiveRow(component)) fromOtherRow.add(bodyId);
+  }
   const written = new Set<string>(
-    document.bodyOrder.filter((bodyId) => {
-      const body = bodies[bodyId];
-      return body !== undefined && !body.consumed && isShown(bodyId);
-    })
+    document.bodyOrder.filter(
+      (bodyId) => live(bodyId) && isShown(bodyId) && !fromOtherRow.has(bodyId)
+    )
   );
-  const isWritten = (bodyId: BodyId) => written.has(bodyId);
   const folders = objectFolderPlacements(document);
   // An empty folder, or one holding no written body, writes no product
   // tree: the file stays one product.
   const foldered = [...written].some(
     (bodyId) => (folders.get(bodyId as BodyId) ?? null) !== null
   );
-  // A part placing a body makes a product tree whatever the folders are,
-  // so taking bodies out of folders is no remedy there.
-  const set = document.assembly;
-  const unpinned = set?.components.filter(
-    (component) => component.configurationId === undefined
-  );
-  const placed =
-    !!set &&
-    !!unpinned?.length &&
-    [
-      ...assemblyComponentBodies(
-        { ...document, assembly: { ...set, components: unpinned } },
-        isWritten
-      ).values()
-    ].some((bodyId) => bodyId !== null);
+  // A part placing a written body makes a product tree whatever the
+  // folders are, so taking bodies out of folders is no remedy there.
+  const placed = components.some((component) => {
+    const bodyId = partBodies.get(component.id);
+    return !!bodyId && onActiveRow(component) && written.has(bodyId);
+  });
   const cause = placed ? 'assembly' : foldered ? 'folders' : null;
   if (!cause) return null;
   const names = new Map<string, string>();
