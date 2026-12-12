@@ -358,6 +358,47 @@ describe('typing and hints', () => {
     }
   });
 
+  it('keeps the chords a field edits with for the field, however bound (#2150)', () => {
+    // Ctrl+A bound to Open the command bar selects the field's text, as
+    // Cmd+A does: a keydown with metaKey spells the same chord.
+    const custom = resolveKeymap(
+      withBindings({}, 'command-palette', ['Ctrl+K', 'Ctrl+A'])
+    );
+    expect(custom.commandFor('Ctrl+A', ['global'])?.id).toBe('command-palette');
+    for (const modifier of ['ctrlKey', 'metaKey'] as const) {
+      const chord = chordFromEvent({
+        key: 'a',
+        code: 'KeyA',
+        ctrlKey: false,
+        metaKey: false,
+        altKey: false,
+        shiftKey: false,
+        [modifier]: true
+      });
+      expect(chord, modifier).toBe('Ctrl+A');
+      expect(chordLeavesTypingAlone(chord ?? ''), modifier).toBe(false);
+    }
+    for (const chord of [
+      'Ctrl+C',
+      'Ctrl+V',
+      'Ctrl+X',
+      'Ctrl+Z',
+      'Ctrl+Y',
+      'Ctrl+Insert',
+      'Ctrl+Shift+Z',
+      'Ctrl+Shift+V',
+      'Ctrl+Home',
+      'Ctrl+Shift+End',
+      'Alt+Home'
+    ]) {
+      expect(chordLeavesTypingAlone(chord), chord).toBe(false);
+    }
+    // Other Ctrl chords still reach a global command from a field.
+    for (const chord of ['Ctrl+K', 'Ctrl+Shift+A', 'Ctrl+Alt+A', 'Ctrl+S']) {
+      expect(chordLeavesTypingAlone(chord), chord).toBe(true);
+    }
+  });
+
   it('names the live key in hint copy, or nothing when unbound', () => {
     expect(keyHint(DEFAULTS, 'tool-union', 'union')).toBe('U union');
     const unbound = resolveKeymap(withBindings({}, 'tool-union', []));

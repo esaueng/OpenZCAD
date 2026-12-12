@@ -3,6 +3,9 @@ import {
   createPrimitiveInPlace,
   createProject,
   expect,
+  modelPanel,
+  promptField,
+  revealModelPanel,
   stubApi,
   test
 } from './openzcad-fixtures';
@@ -200,3 +203,53 @@ test('Space bound to another command yields to a focused button', async ({
   await page.keyboard.press('Space');
   await expect(grid).not.toHaveAttribute('aria-pressed', after ?? '');
 });
+
+for (const modifier of ['Control', 'Meta'] as const) {
+  test(`Ctrl+A bound to the command bar selects a field's text and opens the bar elsewhere (${modifier}, #2150)`, async ({
+    page
+  }) => {
+    // One custom binding, two paths: from a text field the chord edits the
+    // field, as it does unbound; from the workspace it runs the command.
+    await page.addInitScript(() => {
+      if (localStorage.getItem('openzcad-app-settings:v1')) return;
+      localStorage.setItem(
+        'openzcad-app-settings:v1',
+        JSON.stringify({
+          settings: {
+            keymap: { overrides: { 'command-palette': ['Ctrl+K', 'Ctrl+A'] } }
+          },
+          syncedRevision: null
+        })
+      );
+    });
+    await stubApi(page);
+    await createProject(page, `Keymap select all ${modifier}`);
+    const options = page.getByRole('listbox', { name: 'Commands' });
+
+    await revealModelPanel(page, 'Objects');
+    const find = modelPanel(page, 'Objects').getByLabel(
+      'Find an object by name'
+    );
+    await find.click();
+    await page.keyboard.type('spindle');
+    await page.keyboard.press(`${modifier}+a`);
+    await expect(find).toBeFocused();
+    await expect(options).toHaveCount(0);
+    // Chromium selects all on Cmd on macOS and on Ctrl elsewhere (Control+A
+    // moves to the start there); both spell one chord to the keymap, so for
+    // the other modifier it is enough that the bar stayed shut.
+    if (modifier === (process.platform === 'darwin' ? 'Meta' : 'Control')) {
+      expect(
+        await find.evaluate((element: HTMLInputElement) => [
+          element.selectionStart,
+          element.selectionEnd
+        ])
+      ).toEqual([0, 7]);
+    }
+
+    await page.locator('.viewer-host canvas').click();
+    await page.keyboard.press(`${modifier}+a`);
+    await expect(promptField(page)).toBeFocused();
+    await expect(options).toBeVisible();
+  });
+}
