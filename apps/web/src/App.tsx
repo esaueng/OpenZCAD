@@ -23286,6 +23286,7 @@ export function App() {
       newFeatureName,
       refuseImportOnCard,
       validatedFeature,
+      prewarmFirstStepImport: geometry.prewarmFirstStepImport,
       importMarks,
       archiveArtifact,
       editDisabledReason: () => editDisabledReasonRef.current,

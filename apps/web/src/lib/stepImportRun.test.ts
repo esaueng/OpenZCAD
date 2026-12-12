@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { IDBFactory } from 'fake-indexeddb';
 import { CommandManager, commandFactories } from '@openzcad/command-system';
 import {
   createProjectDocument,
@@ -723,5 +724,241 @@ describe('Import CAD files from the workspace host', () => {
     expect(convertIges).not.toHaveBeenCalled();
     expect(run.aborts.finished).toEqual(run.aborts.started);
     expect(run.aborts.started).toHaveLength(1);
+  });
+
+  it("starts the host's validation worker under the import's own abort, and releases it", async () => {
+    const { importCadFileFromHost } = await load();
+    // A device with storage, as the workspace host's import has.
+    vi.stubGlobal('indexedDB', new IDBFactory());
+    vi.stubGlobal(
+      'Worker',
+      class {
+        onmessage: ((event: MessageEvent) => void) | null = null;
+        onerror = null;
+        onmessageerror = null;
+        terminate() {}
+        postMessage(message: { file?: File }) {
+          if (message.file)
+            queueMicrotask(() =>
+              this.onmessage?.({
+                data: { ok: true, solidIndices: [0] }
+              } as MessageEvent)
+            );
+        }
+      }
+    );
+    const run = harness();
+    const signals: AbortSignal[] = [];
+    const release = vi.fn();
+    const validate = vi.fn(async () => {
+      // Still held while validation runs: only the run's end lets it go.
+      expect(release).not.toHaveBeenCalled();
+      return 'rejected' as const;
+    });
+    const host = {
+      ...run.host,
+      validatedFeature: { reserve: () => ({ release() {} }), run: validate },
+      prewarmFirstStepImport: (signal: AbortSignal) => {
+        signals.push(signal);
+        return release;
+      }
+    } as unknown as Host;
+    try {
+      await importCadFileFromHost(
+        host,
+        new File([STEP_TEXT], 'sleeve.step'),
+        'model/step',
+        run.manager
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(validate).toHaveBeenCalledOnce();
+    expect(signals).toEqual([run.aborts.started[0]!.signal]);
+    expect(release).toHaveBeenCalledOnce();
+  });
+});
+
+describe('runStepImport workers started ahead of the file', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function deps(
+    manager: CommandManager,
+    signal: AbortSignal,
+    overrides: Partial<Parameters<typeof runStepImport>[0]> = {}
+  ): Parameters<typeof runStepImport>[0] {
+    return {
+      file: new File([STEP_TEXT], 'sleeve.step'),
+      contentType: 'model/step',
+      signal,
+      inspectStructure: async () => ({ solidIndices: [0] }),
+      store: {
+        ...localStepImportSourceStore,
+        ensureLocalProjectStorage: async () => 'unavailable'
+      },
+      archive: async () => 'artifact_sleeve',
+      validatedFeature: {
+        reserve: () => ({ release() {} }),
+        run: async (_command, options) => {
+          manager.execute(await options.finalize!());
+          return 'committed';
+        }
+      },
+      status: { setStatus() {}, setFeatureFormError() {} },
+      marks: {
+        inFlight: createInFlightImportChecksums(),
+        abandoned: new Set()
+      },
+      currentDocument: () => manager.document,
+      editDisabledReason: () => null,
+      newId: () => crypto.randomUUID(),
+      ...overrides
+    };
+  }
+
+  it('starts the validation worker before inspection, under its own signal, and releases it after', async () => {
+    const events: string[] = [];
+    const controller = new AbortController();
+    const manager = new CommandManager(
+      createProjectDocument('Sleeve', toUserId('user_step_prewarm'))
+    );
+    const result = await runStepImport(
+      deps(manager, controller.signal, {
+        prewarmValidation: (signal) => {
+          expect(signal).toBe(controller.signal);
+          events.push('prewarm');
+          return () => events.push('release');
+        },
+        inspectStructure: async () => {
+          events.push('inspect');
+          return { solidIndices: [0] };
+        },
+        validatedFeature: {
+          reserve: () => ({ release() {} }),
+          run: async (_command, options) => {
+            events.push('validate');
+            manager.execute(await options.finalize!());
+            return 'committed';
+          }
+        }
+      })
+    );
+    expect(result.outcome).toBe('committed');
+    expect(events).toEqual(['prewarm', 'inspect', 'validate', 'release']);
+  });
+
+  it('releases a prewarmed worker an import never validated in, and starts none for a guided import', async () => {
+    const events: string[] = [];
+    const prewarmValidation = () => {
+      events.push('prewarm');
+      return () => events.push('release');
+    };
+    const manager = new CommandManager(
+      createProjectDocument('Sleeve', toUserId('user_step_prewarm'))
+    );
+    const refused = await runStepImport(
+      deps(manager, new AbortController().signal, {
+        prewarmValidation,
+        inspectStructure: async () => {
+          throw new Error('STEP inspection failed.');
+        }
+      })
+    );
+    expect(refused.outcome).not.toBe('committed');
+    expect(events).toEqual(['prewarm', 'release']);
+
+    events.length = 0;
+    await runStepImport(
+      deps(manager, new AbortController().signal, {
+        prewarmValidation,
+        commandFactory: commandFactories.importStep,
+        inspectStructure: undefined
+      })
+    );
+    expect(events).toEqual([]);
+  });
+
+  it('creates the inspection worker before it reads the file, and inspects in it', async () => {
+    const workers: {
+      onmessage: ((event: MessageEvent) => void) | null;
+      postMessage: ReturnType<typeof vi.fn>;
+      terminate: ReturnType<typeof vi.fn>;
+    }[] = [];
+    class InspectionWorker {
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      onerror = null;
+      onmessageerror = null;
+      terminate = vi.fn();
+      postMessage = vi.fn((message: { file?: File }) => {
+        if (message.file)
+          queueMicrotask(() =>
+            this.onmessage?.({
+              data: { ok: true, solidIndices: [0] }
+            } as MessageEvent)
+          );
+      });
+      constructor() {
+        workers.push(this);
+      }
+    }
+    vi.stubGlobal('Worker', InspectionWorker);
+    let workersWhenRead = -1;
+    class ObservedFile extends File {
+      override async text() {
+        workersWhenRead = workers.length;
+        return super.text();
+      }
+    }
+    const manager = new CommandManager(
+      createProjectDocument('Sleeve', toUserId('user_step_prewarm'))
+    );
+    const result = await runStepImport(
+      deps(manager, new AbortController().signal, {
+        file: new ObservedFile([STEP_TEXT], 'sleeve.step'),
+        inspectStructure: undefined
+      })
+    );
+    expect(result.outcome).toBe('committed');
+    // Already loading while the file was read.
+    expect(workersWhenRead).toBe(1);
+    expect(workers).toHaveLength(1);
+    expect(
+      workers[0]!.postMessage.mock.calls.map(([m]) => m as unknown)
+    ).toEqual([{ warm: true }, expect.objectContaining({ structure: true })]);
+    expect(workers[0]!.terminate).toHaveBeenCalledOnce();
+  });
+
+  it('terminates the early inspection worker of an import refused before inspecting', async () => {
+    const terminate = vi.fn();
+    vi.stubGlobal(
+      'Worker',
+      class {
+        onmessage = null;
+        onerror = null;
+        onmessageerror = null;
+        postMessage = vi.fn();
+        terminate = terminate;
+      }
+    );
+    const manager = new CommandManager(
+      createProjectDocument('Sleeve', toUserId('user_step_prewarm'))
+    );
+    const controller = new AbortController();
+    const result = await runStepImport(
+      deps(manager, controller.signal, {
+        file: new (class extends File {
+          override async text() {
+            controller.abort();
+            expect(terminate).toHaveBeenCalledOnce();
+            return super.text();
+          }
+        })([STEP_TEXT], 'sleeve.step'),
+        inspectStructure: undefined
+      })
+    );
+    expect(result.outcome).toBe('cancelled');
+    expect(terminate).toHaveBeenCalledOnce();
   });
 });

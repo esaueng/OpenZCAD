@@ -68,7 +68,9 @@ vi.mock('../lib/stepImportWorkerClient', () => ({
   inspectStepInWorker: vi.fn(async () => ({ solidIndices: [0] })),
   // W01: the run waits for the inspection's translation writes before
   // validating; no worker kept any here.
-  stepInspectionWritesSettled: vi.fn(async () => undefined)
+  stepInspectionWritesSettled: vi.fn(async () => undefined),
+  // No worker is started ahead of the file here.
+  startStepInspectionWorker: vi.fn(() => undefined)
 }));
 
 const TANGENT_BOSS_DIAGNOSTIC =
@@ -4105,6 +4107,8 @@ describe('what an import reports while it runs', () => {
           logicalBytes: ref!.logicalBytes
         }
       },
+      undefined,
+      // No inspection worker was started ahead of the file (mocked above).
       undefined
     );
   });

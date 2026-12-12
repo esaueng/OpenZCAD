@@ -3,7 +3,8 @@ import type { StepStructure } from '@openzcad/kernel-adapter/exact';
 import type { StepSemanticPmi } from '@openzcad/io-step';
 import type {
   StepImportInspectionResult,
-  StepImportInspectionStored
+  StepImportInspectionStored,
+  StepImportInspectionWarm
 } from '../worker/stepImportWorker';
 import { describeWorkerFailure } from './workerFailure';
 
@@ -65,35 +66,115 @@ export async function stepInspectionWritesSettled(): Promise<void> {
   }
 }
 
+function createInspectionWorker(): Worker {
+  return observeWorker(
+    new Worker(new URL('../worker/stepImportWorker.ts', import.meta.url), {
+      type: 'module'
+    })
+  );
+}
+
+/**
+ * An inspection worker started before its file is ready, so the adapter and
+ * exact kernel load while the import still reads, hashes and stores the file
+ * instead of after. Serves one inspection, or is disposed.
+ */
+export interface PendingStepInspectionWorker {
+  /**
+   * The worker, once. Null when it was already taken or disposed, or when it
+   * failed while it waited: a worker that crashed or never loaded would
+   * swallow the request until the time limit, so the inspection starts a
+   * fresh one instead and reports that one's failure, as before.
+   */
+  take(): Worker | null;
+  /** Terminates the worker unless an inspection took it. Idempotent. */
+  dispose(): void;
+}
+
+/** Undefined where no worker can be created; the inspection then reports why. */
+export function startStepInspectionWorker(
+  signal?: AbortSignal
+): PendingStepInspectionWorker | undefined {
+  if (signal?.aborted) return undefined;
+  let worker: Worker | null;
+  try {
+    worker = createInspectionWorker();
+  } catch {
+    return undefined;
+  }
+  let failed = false;
+  worker.onerror = () => {
+    failed = true;
+  };
+  worker.onmessageerror = () => {
+    failed = true;
+  };
+  try {
+    worker.postMessage({ warm: true } satisfies StepImportInspectionWarm);
+  } catch {
+    failed = true;
+  }
+  const release = (): Worker | null => {
+    signal?.removeEventListener('abort', dispose);
+    const held = worker;
+    worker = null;
+    if (held) {
+      held.onerror = null;
+      held.onmessageerror = null;
+    }
+    return held;
+  };
+  function dispose() {
+    release()?.terminate();
+  }
+  // File.text() can outlive cancellation. Retire the worker immediately
+  // until the inspection takes over cancellation and its own timeout.
+  signal?.addEventListener('abort', dispose, { once: true });
+  return {
+    take() {
+      if (!failed) return release();
+      release()?.terminate();
+      return null;
+    },
+    dispose
+  };
+}
+
 /** The accepted solids, by the flat reader every guided import uses. */
 export async function inspectStepSolidsInWorker(
   file: File,
   signal?: AbortSignal,
-  source?: StepInspectionSource
+  source?: StepInspectionSource,
+  pending?: PendingStepInspectionWorker
 ): Promise<number[]> {
   return (
     await inspectStepInWorker(
       file,
       { structure: false, ...(source ? { source } : {}) },
-      signal
+      signal,
+      pending
     )
   ).solidIndices;
 }
 
-/** A disposable worker makes even a synchronous WASM parse cancellable. */
+/**
+ * A disposable worker makes even a synchronous WASM parse cancellable.
+ * `pending` is a worker started ahead of the file (taken here, whatever the
+ * outcome); without one, or when it failed, a fresh worker is created.
+ */
 export function inspectStepInWorker(
   file: File,
   options: { structure: boolean; source?: StepInspectionSource },
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  pending?: PendingStepInspectionWorker
 ): Promise<StepInspection> {
   const cancelled = () =>
     new DOMException('STEP inspection was cancelled.', 'AbortError');
-  if (signal?.aborted) return Promise.reject(cancelled());
-  const worker = observeWorker(
-    new Worker(new URL('../worker/stepImportWorker.ts', import.meta.url), {
-      type: 'module'
-    })
-  );
+  if (signal?.aborted) {
+    pending?.dispose();
+    return Promise.reject(cancelled());
+  }
+  const worker = pending?.take() ?? createInspectionWorker();
   return new Promise((resolve, reject) => {
     let settled = false;
     const finish = (callback: () => void, keepForWrites = false) => {

@@ -47,10 +47,50 @@ export interface StepImportInspectionRequest {
   source?: { checksumSha256: string; logicalBytes: number };
 }
 
+/** Sent by a host that started this worker before its file was ready. */
+export interface StepImportInspectionWarm {
+  warm: true;
+}
+
+async function importExact() {
+  // Named exports only: handing the module namespace on keeps every
+  // adapter export in this worker's chunk (the `exact` bundle budget).
+  const { discoverStepLayout, STEP_TRANSLATION_FORMAT } =
+    await import('@openzcad/kernel-adapter/exact');
+  return { discoverStepLayout, STEP_TRANSLATION_FORMAT };
+}
+
+let exactLoading: ReturnType<typeof importExact> | undefined;
+
+/**
+ * The adapter and its exact kernel, loaded once per worker. A host that
+ * creates this worker while it still hashes and stores the file asks for the
+ * load up front (`StepImportInspectionWarm`), so it overlaps that work rather
+ * than following it. A failed load is forgotten: the request tries again and
+ * reports its own failure, as before.
+ */
+function loadExact(): ReturnType<typeof importExact> {
+  if (!exactLoading) {
+    const loading = importExact();
+    exactLoading = loading;
+    loading.catch(() => {
+      if (exactLoading === loading) exactLoading = undefined;
+    });
+  }
+  return exactLoading;
+}
+
 /** Discover actual accepted solids off the UI thread, using the rebuild's reader. */
 self.onmessage = async (
-  event: MessageEvent<File | StepImportInspectionRequest>
+  event: MessageEvent<
+    File | StepImportInspectionRequest | StepImportInspectionWarm
+  >
 ) => {
+  if (!(event.data instanceof File) && 'warm' in event.data) {
+    // No reply: the request that follows awaits this same load.
+    void loadExact().catch(() => undefined);
+    return;
+  }
   const request =
     event.data instanceof File
       ? { file: event.data, structure: false }
@@ -58,10 +98,7 @@ self.onmessage = async (
   try {
     if (request.file.size > MAX_SOURCE_IMPORT_BYTES)
       throw new Error('STEP source exceeds the import size limit.');
-    // Named exports only: handing the module namespace on keeps every
-    // adapter export in this worker's chunk (the `exact` bundle budget).
-    const { discoverStepLayout, STEP_TRANSLATION_FORMAT } =
-      await import('@openzcad/kernel-adapter/exact');
+    const { discoverStepLayout, STEP_TRANSLATION_FORMAT } = await loadExact();
     const translations = request.source
       ? deviceStepTranslationStore(
           stepTranslationFormatOf(STEP_TRANSLATION_FORMAT)
