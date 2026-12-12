@@ -15,6 +15,7 @@ import {
   type FaceGeometry,
   type GeometryBodyRepresentation,
   type BodyId,
+  type FeatureId,
   type ModelPmiAnnotation,
   type ModelPmiId,
   type ProjectDocument,
@@ -22,9 +23,11 @@ import {
 } from '@openzcad/shared';
 import { commandFactories } from '@openzcad/command-system';
 import {
+  datumsOnOtherProducts,
   draftModelPmi,
   faceAnchor,
   modelPmiName,
+  modelPmiProducts,
   pmiFaceRef,
   PMI_DATUM_SLOTS,
   resolveModelPmi,
@@ -183,6 +186,16 @@ function rowActions(
 export function PmiRows(props: {
   document: ProjectDocument | undefined;
   representations: Readonly<Record<string, GeometryBodyRepresentation>>;
+  /**
+   * #2262: bodies hidden in the workspace, which an export of all bodies
+   * does not write.
+   */
+  hiddenBodyIds?: ReadonlySet<string>;
+  /**
+   * #2262: the steps the rebuild could not build (the session's typed
+   * warnings), whose stand-ins an export withholds.
+   */
+  failedFeatureIds?: ReadonlySet<FeatureId>;
   bodyNames: ReadonlyMap<string, string>;
   editable: boolean;
   onCommand(command: AnyCommand): boolean;
@@ -202,9 +215,23 @@ export function PmiRows(props: {
     status: setMessage
   });
   const annotations = pmi?.annotations ?? [];
+  // #2262: the products an AP242 export writes the model as, so a frame
+  // whose datum Objects folders put on another part says so.
+  const hidden = props.hiddenBodyIds;
+  const failed = props.failedFeatureIds;
+  const products = useMemo(
+    () =>
+      modelPmiProducts(
+        props.document,
+        props.representations,
+        (bodyId) => !hidden?.has(bodyId),
+        failed
+      ),
+    [props.document, props.representations, hidden, failed]
+  );
   const resolutions = useMemo(
-    () => resolveModelPmi(pmi, props.representations),
-    [pmi, props.representations]
+    () => resolveModelPmi(pmi, props.representations, products),
+    [pmi, props.representations, products]
   );
   const letters = annotations.flatMap((entry) =>
     entry.kind === 'datum-feature' ? [entry.letter] : []
@@ -238,6 +265,7 @@ export function PmiRows(props: {
       {annotations.map((annotation) => {
         const resolution = resolutions.get(annotation.pmiId);
         const broken = resolution && !resolution.ok;
+        const scope = resolution?.ok ? resolution.productScope : undefined;
         const selected = actions.selectedPmiId === annotation.pmiId;
         const name = modelPmiName(annotation);
         const body = props.bodyNames.get(annotation.face.bodyId) ?? 'a body';
@@ -245,14 +273,14 @@ export function PmiRows(props: {
         return (
           <div
             key={annotation.pmiId}
-            className={`object-row pmi-row${selected ? ' selected' : ''}${broken ? ' is-broken' : ''}${liveOnly ? ' is-live-only' : ''}`}
+            className={`object-row pmi-row${selected ? ' selected' : ''}${broken ? ' is-broken' : ''}${scope ? ' is-out-of-scope' : ''}${liveOnly ? ' is-live-only' : ''}`}
             role="listitem"
           >
             <button
               type="button"
               className="body-row-main"
               aria-pressed={selected}
-              title={`${name} on ${body}${broken ? ` — broken: ${resolution.message}` : ''}`}
+              title={`${name} on ${body}${broken ? ` — broken: ${resolution.message}` : ''}${scope ? ` — ${scope.message}` : ''}`}
               onClick={() =>
                 actions.onSelect(selected ? null : annotation.pmiId)
               }
@@ -267,6 +295,7 @@ export function PmiRows(props: {
               <span className="feature-name">
                 {name}
                 {broken ? ' (broken)' : ''}
+                {scope ? ' (not in AP242)' : ''}
               </span>
               {liveOnly}
             </button>
@@ -285,6 +314,12 @@ export function PmiRows(props: {
               <PmiEditor
                 annotation={annotation}
                 letters={letters}
+                elsewhere={datumsOnOtherProducts(
+                  pmi,
+                  resolutions,
+                  products,
+                  annotation.face.bodyId
+                )}
                 resolution={resolution}
                 actions={actions}
               />
@@ -313,6 +348,11 @@ function brokenGuidance(
 function PmiEditor(props: {
   annotation: ModelPmiAnnotation;
   letters: string[];
+  /**
+   * #2262: declared letters whose datum an AP242 export writes on another
+   * part than this entry's body, with that body's name.
+   */
+  elsewhere: ReadonlyMap<string, string>;
   resolution: ModelPmiResolution | undefined;
   actions: PmiRowActions;
 }) {
@@ -323,6 +363,11 @@ function PmiEditor(props: {
       {resolution && !resolution.ok ? (
         <p className="pmi-broken" role="alert">
           Broken: {brokenGuidance(resolution)}
+        </p>
+      ) : null}
+      {resolution?.ok && resolution.productScope ? (
+        <p className="pmi-scope" role="status">
+          {resolution.productScope.message}
         </p>
       ) : null}
       {annotation.kind === 'datum-feature' ? (
@@ -358,6 +403,7 @@ function PmiEditor(props: {
           frame={annotation}
           geometry={resolution?.face?.geometry}
           letters={props.letters}
+          elsewhere={props.elsewhere}
           units={actions.units}
           disabled={disabled}
           onUpdate={actions.onUpdate}
@@ -390,6 +436,7 @@ function FrameFields(props: {
    */
   geometry: FaceGeometry | undefined;
   letters: string[];
+  elsewhere: ReadonlyMap<string, string>;
   units: string;
   disabled: boolean;
   onUpdate: (annotation: ModelPmiAnnotation, label: string) => void;
@@ -570,6 +617,9 @@ function FrameFields(props: {
                   .map((letter) => (
                     <option key={letter} value={letter}>
                       {letter}
+                      {props.elsewhere.has(letter)
+                        ? ` (on ${props.elsewhere.get(letter)!}: not in AP242)`
+                        : ''}
                     </option>
                   ))}
               </select>

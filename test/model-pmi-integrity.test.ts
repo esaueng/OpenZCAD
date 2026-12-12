@@ -27,9 +27,15 @@ import {
 import { planStepPmi } from '../packages/kernel-adapter/src/step-pmi';
 import {
   draftModelPmi,
+  modelPmiProducts,
   pmiFaceRef,
+  pmiViewportLabels,
   resolveModelPmi
 } from '../apps/web/src/lib/pmi/modelPmi';
+import {
+  datumFeatureLayout,
+  featureControlFrameLayout
+} from '../apps/web/src/lib/drawing/toleranceFrames';
 import {
   stepPmiOmissionClause,
   stepPmiOmissionNote
@@ -605,6 +611,150 @@ describe('AP242 export reports omitted PMI (#2258)', () => {
       AP242
     );
     expect(alone.warnings).toEqual([
+      'Parallelism | 0.1 | A — its primary datum A is on a face or body this file does not write'
+    ]);
+  }, 120_000);
+
+  it('shows a frame out of AP242 in the workspace exactly when folders put its datum on another part (#2262)', async () => {
+    const m = await plateAndPin();
+    const pmi = {
+      annotations: [
+        datum('a', 'A', m.ref(m.faces.plateBottom)),
+        datum('d', 'D', m.ref(m.faces.barrel)),
+        frame('par', m.ref(m.faces.cap), {
+          characteristic: 'parallelism',
+          datums: [{ letter: 'A' }]
+        }),
+        frame('perp', m.ref(m.faces.cap), {
+          characteristic: 'perpendicularity',
+          datums: [{ letter: 'D' }]
+        })
+      ]
+    };
+    const arranged = (document: ProjectDocument): ProjectDocument => ({
+      ...document,
+      pmi
+    });
+    const workspace = (document: ProjectDocument) =>
+      resolveModelPmi(
+        document.pmi,
+        m.bodies,
+        modelPmiProducts(document, m.bodies)
+      );
+    const exported = (document: ProjectDocument) =>
+      adapter.exportStepReport(document, [m.plateId, m.pinId], AP242);
+
+    // Ungrouped: one product, both frames written and resolved plainly.
+    const plain = arranged(m.document);
+    expect(modelPmiProducts(plain, m.bodies)).toBeNull();
+    const plainState = workspace(plain);
+    expect(plainState.get(id('par'))).toMatchObject({ ok: true });
+    expect(plainState.get(id('par'))).not.toHaveProperty('productScope');
+    expect(plainState.get(id('perp'))).toMatchObject({ ok: true });
+    expect(plainState.get(id('perp'))).not.toHaveProperty('productScope');
+    const plainStep = await exported(plain);
+    expect(plainStep.text).toMatch(/PARALLELISM_TOLERANCE\(/);
+    expect(plainStep.text).toMatch(/PERPENDICULARITY_TOLERANCE\(/);
+    expect(plainStep.warnings).toEqual([]);
+
+    // An empty folder alone writes no product tree, and changes nothing.
+    const empty = arranged(
+      createObjectFolder(m.document, {
+        folderId: 'fold_empty',
+        name: 'Empty',
+        parentId: null,
+        bodyIds: []
+      })
+    );
+    expect(modelPmiProducts(empty, m.bodies)).toBeNull();
+    expect(workspace(empty).get(id('par'))).not.toHaveProperty('productScope');
+    expect((await exported(empty)).warnings).toEqual([]);
+
+    // Separate folders: the parallelism frame's datum A is on the plate,
+    // another part. The workspace says so, as the export leaves it out;
+    // the gauge's own perpendicularity frame stays plainly resolved.
+    const foldered = arranged(
+      createObjectFolder(
+        createObjectFolder(m.document, {
+          folderId: 'fold_plate',
+          name: 'Fixture',
+          parentId: null,
+          bodyIds: [m.plateId]
+        }),
+        {
+          folderId: 'fold_pin',
+          name: 'Gauge',
+          parentId: null,
+          bodyIds: [m.pinId]
+        }
+      )
+    );
+    const state = workspace(foldered);
+    expect(state.get(id('par'))).toMatchObject({
+      ok: true,
+      productScope: {
+        letter: 'A',
+        slot: 0,
+        datumBodyId: m.plateId,
+        message:
+          'AP242 leaves this frame out: its primary datum A is on Plate Body, and with Objects folders the file writes Plate Body and Pin Body as separate parts. Choose a datum on Pin Body, or take the bodies out of folders so the file writes one part.'
+      }
+    });
+    expect(state.get(id('perp'))).toMatchObject({ ok: true });
+    expect(state.get(id('perp'))).not.toHaveProperty('productScope');
+    const step = await exported(foldered);
+    expect(step.text).not.toMatch(/PARALLELISM_TOLERANCE/);
+    expect(step.text).toMatch(/PERPENDICULARITY_TOLERANCE\(/);
+    expect(step.warnings).toEqual([
+      'Parallelism | 0.1 | A — its primary datum A is on Plate Body, which this file writes as a separate part'
+    ]);
+    // The viewport label carries the same state.
+    const labels = pmiViewportLabels(
+      foldered.pmi,
+      m.bodies,
+      null,
+      { datumFeatureLayout, featureControlFrameLayout },
+      modelPmiProducts(foldered, m.bodies)
+    );
+    const par = state.get(id('par'));
+    expect(labels.find((label) => label.pmiId === id('par'))).toMatchObject({
+      broken: false,
+      exportNote: par?.ok ? par.productScope?.message : undefined
+    });
+    expect(par?.ok && par.productScope?.message).toBeTruthy();
+    expect(
+      labels.find((label) => label.pmiId === id('perp'))
+    ).not.toHaveProperty('exportNote');
+
+    // One body in a folder already makes every body its own part.
+    const one = arranged(
+      createObjectFolder(m.document, {
+        folderId: 'fold_pin',
+        name: 'Gauge',
+        parentId: null,
+        bodyIds: [m.pinId]
+      })
+    );
+    expect(workspace(one).get(id('par'))).toHaveProperty('productScope');
+    expect((await exported(one)).text).not.toMatch(/PARALLELISM_TOLERANCE/);
+
+    // With the plate in its folder but hidden, an export of all bodies
+    // writes the pin alone as one product: the frame is left out for an
+    // unwritten datum, not another part, and the workspace claims no split.
+    const plateHidden = arranged(
+      createObjectFolder(m.document, {
+        folderId: 'fold_plate',
+        name: 'Fixture',
+        parentId: null,
+        bodyIds: [m.plateId]
+      })
+    );
+    expect(
+      modelPmiProducts(plateHidden, m.bodies, (bodyId) => bodyId !== m.plateId)
+    ).toBeNull();
+    expect(
+      (await adapter.exportStepReport(plateHidden, [m.pinId], AP242)).warnings
+    ).toEqual([
       'Parallelism | 0.1 | A — its primary datum A is on a face or body this file does not write'
     ]);
   }, 120_000);
