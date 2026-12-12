@@ -312,6 +312,41 @@ describe('featureValueSummary', () => {
     expect(summary([true, false])).toBe('2 edges · R 1–4 mm · 2 stations');
   });
 
+  // #2283 re-check: a radius that does not resolve never narrows a range,
+  // and a radius reads as the build reads it, its dimension unchecked.
+  it('never narrows a fillet range over an unresolved radius', () => {
+    const fillet = (data: Partial<FeatureData>) =>
+      featureValueSummary(
+        feature({
+          featureKind: 'fillet',
+          edgeHashes: [7, 8],
+          ...data
+        } as FeatureData),
+        { divisor: 0 },
+        'mm'
+      );
+    expect(
+      fillet({
+        radius: 1,
+        endRadius: 3,
+        edgeRuns: [true, false],
+        radiusStations: [{ at: 0.5, radius: '6 / divisor' }]
+      })
+    ).toBeNull();
+    expect(
+      fillet({
+        radius: 1,
+        endRadius: 3,
+        edgeRuns: [true, true],
+        vertexRadii: [
+          { edge: 0, end: 0, radius: 'missing' },
+          { edge: 0, end: 1, radius: 0.5 }
+        ]
+      })
+    ).toBeNull();
+    expect(fillet({ edgeHashes: [7], radius: '2 deg' })).toBe('R 2 mm');
+  });
+
   // #2283 review: a station typed with a unit reads as it builds.
   it('reads a unit-suffixed fillet station', () => {
     expect(

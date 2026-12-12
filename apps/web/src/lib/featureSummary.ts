@@ -525,13 +525,19 @@ export function featureValueSummary(
       return angle === null ? null : `${angle}°`;
     }
     case 'fillet': {
-      // Typed lengths, so a suffixed station ("4 mm") reads as it builds.
-      const radius = lengthValue(data.radius);
+      // In the document's units, as the build reads them, so a suffixed
+      // station ("4 mm") reads as it builds (#2283 review).
+      const resolve = (value: ParamValue | undefined) =>
+        value === undefined ? null : evalParamValue(value, scope, units);
+      const text = (value: ParamValue | undefined) => {
+        const resolved = resolve(value);
+        return resolved === null ? null : formatNumber(shown(resolved));
+      };
+      const radius = text(data.radius);
       if (radius === null) {
         return null;
       }
-      const end =
-        data.endRadius === undefined ? null : lengthValue(data.endRadius);
+      const end = text(data.endRadius);
       // A station's `at` runs from witness end 0; read it from the end
       // `radius` holds, which is witness end 1 on an edge run backwards
       // (#2283 review). Edges run both ways have no one such end.
@@ -571,12 +577,12 @@ export function featureValueSummary(
         mixed && vertexRadii.length === 0 && stations.length > 0
           ? [data.radius, data.endRadius, ...corners]
           : corners
-      )
-        .map(storedLength)
-        .filter((value): value is number => value !== null);
+      ).map(resolve);
+      // A radius that does not resolve leaves the range unknown, not narrower.
+      if (reached.includes(null)) return null;
       if (reached.length > 0) {
-        const low = formatNumber(shown(Math.min(...reached)));
-        const high = formatNumber(shown(Math.max(...reached)));
+        const low = formatNumber(shown(Math.min(...(reached as number[]))));
+        const high = formatNumber(shown(Math.max(...(reached as number[]))));
         const count = stations.length;
         return withEdgeCount(
           data.edgeHashes,
@@ -591,7 +597,7 @@ export function featureValueSummary(
       // #2283: interior stations read in order along the edge, with where
       // they sit, so a station outside the end radii is never hidden.
       const via =
-        end === null ? [] : stations.map((s) => lengthValue(s.radius) ?? '?');
+        end === null ? [] : stations.map((s) => text(s.radius) ?? '?');
       return withEdgeCount(
         data.edgeHashes,
         data.edgeReferences,
