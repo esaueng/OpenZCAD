@@ -6524,6 +6524,17 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
             (entry) => withoutActiveDraw(entry.fingerprint) === storedFence
           ) ?? null)
       : null;
+  // #2112: views told apart by the configuration each draws: as kept,
+  // while a stale sheet shows the drawing from before a row switch.
+  const keptConfigurations = keptDrawing?.configurations;
+  const configurationNames = useMemo(
+    () =>
+      sheet
+        ? viewConfigurationNames(sheet, document, keptConfigurations)
+        : new Map<DrawingViewId, string>(),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [sheet, document.configurations, keptConfigurations]
+  );
   /**
    * #2463: the views this sheet draws from a row that cannot be built (its
    * build failed, or it stood in for a failed feature), each as the
@@ -8652,7 +8663,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         const issue = placements.get(view.viewId);
         return issue === 'off-page' || issue === 'partly-off-page';
       })
-      .map((view) => viewLabel(view));
+      .map((view) => configuredViewLabel(view, configurationNames));
     const marks = annotationIds.flatMap((annotationId) => {
       const annotation = sheet.annotations?.find(
         (entry) => entry.annotationId === annotationId
@@ -10146,8 +10157,6 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     setPdfBatch({ document, pages: [], includesOutdated: false });
   };
   // Not blocking: on the paper, but over the border or the title block.
-  // #2112: views told apart by the configuration each draws.
-  const configurationNames = viewConfigurationNames(sheet, document);
   const layoutWarning = (() => {
     const names = sheet.views
       .filter((view) => {

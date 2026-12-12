@@ -701,6 +701,14 @@ describe('DrawingWorkspace: views pinned to a configuration row', () => {
     expect(
       within(canvas).getByRole('button', { name: 'Horizontal dimension 70' })
     ).toBeTruthy();
+    // #2112: and each is named by the row it shows, though the model is
+    // now on Narrow: the unpinned view still shows Wide's drawing.
+    const list = screen.getByRole('listbox', { name: 'Views on this sheet' });
+    expect(
+      within(list)
+        .getAllByRole('option')
+        .map((option) => option.textContent)
+    ).toEqual(['Front · Wide', 'Front · Narrow']);
     expect(
       within(canvas).getByRole('button', { name: 'Horizontal dimension 40' })
     ).toBeTruthy();
@@ -718,6 +726,26 @@ describe('DrawingWorkspace: views pinned to a configuration row', () => {
     );
     expect(spans).toContain(70);
     expect(spans).toContain(40);
+  });
+
+  it('names the pinned view that runs off the paper (#2112)', async () => {
+    const sheet = twoFronts();
+    const offPaper: DrawingSheet = {
+      ...sheet,
+      views: sheet.views.map((view) =>
+        view.configurationId === NARROW
+          ? { ...view, centerMm: { x: 415, y: 150 } }
+          : view
+      )
+    };
+    render(
+      workspace({ ...configured(WIDE), drawings: { sheets: [offPaper] } })
+    );
+    await drawn();
+    // Of the two Front views, the banner says which one to move.
+    expect(
+      await screen.findByText(/^The Front · Narrow view runs off the paper\./)
+    ).toBeTruthy();
   });
 
   /** `twoFronts()` as Sheet 2, after a Sheet 1 of one Front pinned to Wide. */

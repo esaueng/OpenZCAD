@@ -65,22 +65,31 @@ export function viewNamedRows(
  * than one row (so the views on the active row are named too). A sheet
  * whose views all draw the active row names none. Read from the table, so
  * a renamed row renames the labels.
+ *
+ * `drawnAt`: the table a kept drawing was drawn at, while a stale sheet
+ * shows it. A view naming no row then shows that table's active row, not
+ * the one the model has since switched to.
  */
 export function viewConfigurationNames(
   sheet: Pick<DrawingSheet, 'views'>,
-  document: Pick<ProjectDocument, 'configurations'>
+  document: Pick<ProjectDocument, 'configurations'>,
+  drawnAt?: ProjectDocument['configurations']
 ): Map<DrawingViewId, string> {
   const names = new Map<DrawingViewId, string>();
   const set = document.configurations;
   if (!set) return names;
   const named = viewNamedRows(sheet, document);
+  const unnamedRow = drawnAt?.activeRowId ?? set.activeRowId;
   const drawn = sheet.views.map(
-    (view) => [view.viewId, named.get(view.viewId) ?? set.activeRowId] as const
+    (view) => [view.viewId, named.get(view.viewId) ?? unnamedRow] as const
   );
   const several = new Set(drawn.map(([, rowId]) => rowId)).size > 1;
   for (const [viewId, rowId] of drawn) {
     if (!several && rowId === set.activeRowId) continue;
-    const name = set.rows.find((row) => row.id === rowId)?.name.trim();
+    const name = (
+      set.rows.find((row) => row.id === rowId) ??
+      drawnAt?.rows.find((row) => row.id === rowId)
+    )?.name.trim();
     if (name) names.set(viewId, name);
   }
   return names;
