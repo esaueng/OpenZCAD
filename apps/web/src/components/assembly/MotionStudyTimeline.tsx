@@ -613,6 +613,8 @@ export function MotionStudyTimeline({
     const target = event.target as HTMLElement;
     if (target.closest('input, textarea, select, [contenteditable="true"]'))
       return;
+    // The open Add track menu keeps its keys: Space there played (#2156).
+    if (target.closest('[role="menu"]') && event.key !== 'Escape') return;
     let handled = true;
     if (event.key === ' ') {
       // Buttons other than keys keep Space for their own activation.
@@ -1297,22 +1299,42 @@ function TrackMenu({
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDivElement | null>(null);
-  const [at, setAt] = useState<{ x: number; y: number } | null>(null);
+  const [at, setAt] = useState<{ x: number; y: number; h: number } | null>(
+    null
+  );
+  // Safari does not focus a clicked button, so the menu keyboard would
+  // record the body and Escape return focus nowhere: start from Add track.
+  // Layout effects run before the hook's.
+  useLayoutEffect(() => {
+    if (!ref.current?.contains(document.activeElement))
+      anchorRef.current?.focus({ preventScroll: true });
+  }, [anchorRef]);
   useMenuKeyboard(ref);
   useLayoutEffect(() => {
     if (!floating) return;
     const place = () => {
       const anchor = anchorRef.current?.getBoundingClientRect();
-      const menu = ref.current?.getBoundingClientRect();
-      if (!anchor || !menu) return;
-      const above = anchor.top - menu.height - 2;
-      const below = window.innerHeight - menu.height - 8;
+      const element = ref.current;
+      if (!anchor || !element) return;
+      const menu = element.getBoundingClientRect();
+      // Its whole height, not the height a short window held it to.
+      const full = Math.min(
+        240,
+        element.scrollHeight + element.offsetHeight - element.clientHeight
+      );
+      const above = anchor.top - 10;
+      const below = window.innerHeight - anchor.bottom - 10;
+      // Above where it fits, else below; else the roomier side, scrolling,
+      // never over the button that closes it.
+      const up = full <= above || (full > below && above >= below);
+      const h = Math.max(0, Math.min(full, up ? above : below));
       setAt({
         x: Math.max(
           8,
           Math.min(anchor.left, window.innerWidth - menu.width - 8)
         ),
-        y: Math.max(8, above >= 8 ? above : Math.min(anchor.bottom + 2, below))
+        y: up ? anchor.top - 2 - h : anchor.bottom + 2,
+        h
       });
     };
     place();
@@ -1346,7 +1368,15 @@ function TrackMenu({
       tabIndex={-1}
       // Placed before the first paint; never hidden meanwhile, which would
       // refuse the focus the menu keyboard gives it.
-      style={floating && at ? { left: at.x, top: at.y } : undefined}
+      style={
+        floating && at ? { left: at.x, top: at.y, maxHeight: at.h } : undefined
+      }
+      // The menu keyboard focuses without scrolling: End reached an option
+      // below the menu's scroll (#2156).
+      onFocus={(event) => {
+        if (event.target !== event.currentTarget)
+          event.target.scrollIntoView?.({ block: 'nearest' });
+      }}
       onKeyDown={(event) => {
         // Last in the document, Tab would leave for the page's end: leave
         // from the button instead, as when the menu sat beside it.
