@@ -74,7 +74,8 @@ export interface KernelSessionPersistenceDeps {
   load(
     projectId: string,
     contentKey: string,
-    identity: string
+    identity: string,
+    observe: (writeId: string | undefined) => void
   ): Promise<PersistedHistorySession | null>;
   save(entry: {
     projectId: string;
@@ -82,7 +83,8 @@ export interface KernelSessionPersistenceDeps {
     identity: string;
     bytes: number;
     session: PersistedHistorySession;
-    expectedPreviousContent?: string | null;
+    writeId: string;
+    expectedWriteId?: string | null;
   }): Promise<boolean>;
   /**
    * The stored session of that content and build failed to restore: counts
@@ -131,6 +133,8 @@ interface PendingCapture {
 
 export class KernelSessionPersistence {
   /** Content this worker knows the store holds, per project. */
+  // A failed restore invalidates reuse, but its row can still be replaced.
+  private readonly observedWrites = new Map<string, string>();
   private readonly stored = new Map<string, string>();
   /**
    * Content the store rejected, per project: a capture of it refused after
@@ -177,8 +181,11 @@ export class KernelSessionPersistence {
     if (identity === null) return undefined;
     let timer: unknown;
     try {
+      let observed: string | undefined;
       const session = await Promise.race([
-        this.deps.load(document.projectId, contentKey, identity),
+        this.deps.load(document.projectId, contentKey, identity, (id) => {
+          observed = id;
+        }),
         new Promise<null>((resolve) => {
           timer = this.deps.setTimer(
             () => resolve(null),
@@ -186,6 +193,9 @@ export class KernelSessionPersistence {
           );
         })
       ]);
+      // A late read after the load deadline must not authorize a write.
+      if (observed) this.observedWrites.set(document.projectId, observed);
+      else this.observedWrites.delete(document.projectId);
       if (!session || !this.deps.isSession(session)) return undefined;
       this.stored.set(document.projectId, contentKey);
       // A stored session, not a rejection marker, is the project's row.
@@ -484,7 +494,9 @@ export class KernelSessionPersistence {
         bytes = this.deps.estimateBytes(session);
       }
       const started = this.deps.now();
+      const writeId = crypto.randomUUID();
       const saved = await this.deps.save({
+        writeId,
         projectId: document.projectId,
         contentKey,
         identity,
@@ -495,8 +507,8 @@ export class KernelSessionPersistence {
         ...(active.closeSerial === undefined
           ? {}
           : {
-              expectedPreviousContent:
-                this.stored.get(document.projectId) ?? null
+              expectedWriteId:
+                this.observedWrites.get(document.projectId) ?? null
             })
       });
       this.deps.report?.({
@@ -506,6 +518,7 @@ export class KernelSessionPersistence {
         ms: Math.round(this.deps.now() - started)
       });
       if (saved) {
+        this.observedWrites.set(document.projectId, writeId);
         this.stored.set(document.projectId, contentKey);
         // The saved row replaced any rejection marker: content rejected
         // before is an ordinary capture again.

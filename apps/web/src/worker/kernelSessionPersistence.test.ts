@@ -89,7 +89,8 @@ describe('offer', () => {
     expect(deps.load).toHaveBeenCalledWith(
       document.projectId,
       'key',
-      'identity'
+      'identity',
+      expect.any(Function)
     );
     adapter.hasHistoryFor.mockReturnValue(true);
     expect(await persistence.offer(adapter, document, 'key')).toBeUndefined();
@@ -163,6 +164,7 @@ describe('offer', () => {
     await vi.advanceTimersByTimeAsync(KERNEL_SESSION_IDLE_MS);
     // An ordinary save: the store keeps the count with the content.
     expect(deps.save).toHaveBeenCalledWith({
+      writeId: expect.any(String),
       projectId: document.projectId,
       contentKey: 'key',
       identity: 'identity',
@@ -365,6 +367,7 @@ describe('capture', () => {
       expect.any(Function)
     );
     expect(deps.save).toHaveBeenCalledWith({
+      writeId: expect.any(String),
       projectId: document.projectId,
       contentKey: 'key',
       identity: 'identity',
@@ -454,7 +457,8 @@ describe('capture', () => {
           expect.objectContaining({
             projectId: edit.projectId,
             contentKey: 'edited',
-            expectedPreviousContent: 'previous'
+            expectedWriteId: (save.mock.calls[0]![0] as { writeId: string })
+              .writeId
           })
         );
       }

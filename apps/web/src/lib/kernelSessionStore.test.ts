@@ -513,10 +513,11 @@ describe('kernel sessions across tabs', () => {
         contentKey = 'content-a'
       ) => persistence.noteOutcome('proj-a', contentKey, outcome),
       /** A live result of `contentKey`, captured once idle and saved. */
-      capture: async (contentKey = 'content-a') => {
+      capture: async (contentKey = 'content-a', close = false) => {
         const save = vi.mocked(deps.save);
         const calls = save.mock.calls.length;
         persistence.schedule(adapter, document(), contentKey);
+        if (close) persistence.close('proj-a', contentKey);
         await vi.waitFor(() => expect(save.mock.calls.length).toBe(calls + 1));
         return save.mock.results.at(-1)!.value as Promise<boolean>;
       },
@@ -551,39 +552,54 @@ describe('kernel sessions across tabs', () => {
       identity: IDENTITY,
       bytes: 1024,
       session: session('proj-a', 8),
-      expectedPreviousContent: 'previous'
+      expectedWriteId: (await row())!.writeId!
     };
     expect(await saveKernelSession(closing, 2)).toBe(true);
     await save('proj-a', 1024, 3, 'new-owner');
-    for (const expectedPreviousContent of [null, 'closing']) {
-      expect(
-        await saveKernelSession({ ...closing, expectedPreviousContent }, 4)
-      ).toBe(false);
+    for (const expectedWriteId of [null, closing.expectedWriteId]) {
+      expect(await saveKernelSession({ ...closing, expectedWriteId }, 4)).toBe(
+        false
+      );
     }
     expect(await loadKernelSession('proj-a', 'new-owner', IDENTITY)).toEqual(
       session('proj-a')
     );
   });
 
-  it('replaces a session that failed once; the replacement restores', async () => {
+  it('protects a new owner returning to the same content in the same millisecond', async () => {
     await save('proj-a', 1024, 1);
-    const a = tab(8);
-    expect(await a.offer()).toEqual(session('proj-a'));
-    a.outcome('rejected');
-    expect(await a.failure()).toBe('retry');
-    expect(await row()).toMatchObject({ failedRestores: 1 });
-    // The replay's capture is written over the stored content.
-    expect(await a.capture()).toBe(true);
+    const old = tab(8);
+    await old.offer();
+    await save('proj-a', 1024, 1, 'content-b');
+    await save('proj-a', 1024, 1);
+    expect(await old.capture('content-b', true)).toBe(false);
     expect(await loadKernelSession('proj-a', 'content-a', IDENTITY)).toEqual(
-      session('proj-a', 8)
+      session('proj-a')
     );
-    // The next reopen restores it, which clears the count.
-    const b = tab();
-    expect(await b.offer()).toEqual(session('proj-a', 8));
-    b.outcome('restored');
-    await b.touched();
-    expect(await row()).not.toHaveProperty('failedRestores');
   });
+
+  it.each([false, true])(
+    'replaces a session that failed once; the replacement restores (close %s)',
+    async (close) => {
+      await save('proj-a', 1024, 1);
+      const a = tab(8);
+      expect(await a.offer()).toEqual(session('proj-a'));
+      a.outcome('rejected');
+      expect(await a.failure()).toBe('retry');
+      expect(await row()).toMatchObject({ failedRestores: 1 });
+      // The replay's capture is written over the stored content.
+      expect(await a.capture('content-a', close)).toBe(true);
+      expect(await loadKernelSession('proj-a', 'content-a', IDENTITY)).toEqual(
+        session('proj-a', 8)
+      );
+      // The next reopen restores it, which clears the count.
+      const b = tab();
+      expect(await b.offer()).toEqual(session('proj-a', 8));
+      b.outcome('restored');
+      await b.touched();
+      expect(await row()).not.toHaveProperty('failedRestores');
+    }
+  );
 
   it('rejects after two tabs fail the same session, whichever replaced it', async () => {
     await save('proj-a', 1024, 1);
