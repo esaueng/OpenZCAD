@@ -2512,6 +2512,27 @@ describe('StartScreen folders and selection', () => {
     ).not.toBeChecked();
   });
 
+  // #2147 re-check: local cards can be picked while the account listing
+  // still loads, and a search there hides picks the same way.
+  it('drops a pick a search hides while the library is still loading', () => {
+    renderStartScreen({ projects: parts, loading: true });
+    const search = screen.getByRole('textbox', { name: 'Search projects' });
+    fireEvent.click(
+      screen.getByRole('checkbox', { name: 'Select Alpha plate' })
+    );
+    fireEvent.change(search, { target: { value: 'bravo' } });
+    fireEvent.click(
+      screen.getByRole('checkbox', { name: 'Select Bravo plate' })
+    );
+    fireEvent.change(search, { target: { value: '' } });
+    expect(
+      screen.getByRole('toolbar', { name: '1 project selected' })
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('checkbox', { name: 'Select Alpha plate' })
+    ).not.toBeChecked();
+  });
+
   it('makes room under the shelf while the selection bar shows', () => {
     const { container } = renderStartScreen({ projects: parts });
     const screenElement = container.querySelector('.start-screen')!;
