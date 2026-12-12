@@ -1909,7 +1909,9 @@ export async function setBarValues(
   bar: Locator,
   values: Record<string, string>
 ) {
-  const options = bar.locator('details.in-place-command-options');
+  // The Options fold itself: a refusal's Technical details fold on the same
+  // bar shares `in-place-command-options`.
+  const options = bar.locator('details.in-place-command-parameters');
   // An open More tools fold stands over the bar on a narrow window: fold it
   // while Options are typed, and open it again after.
   const moreTools = page.getByRole('button', { name: /^More tools/ });
@@ -1972,7 +1974,9 @@ export async function chooseBarOption(
   row: string,
   choice: string
 ) {
-  const options = bar.locator('details.in-place-command-options');
+  // Not a refusal's Technical details fold, which shares the options class:
+  // a choice that is refused (a Loft's End on its closing plane) shows one.
+  const options = bar.locator('details.in-place-command-parameters');
   if ((await options.getAttribute('open')) === null) {
     await options.locator('summary').click();
   }
