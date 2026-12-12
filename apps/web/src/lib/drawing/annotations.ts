@@ -5117,14 +5117,19 @@ export function layoutAnnotation(
   k: number,
   anchor: XY,
   /** v98: the laid-out box of the dimension or frame this is attached to. */
-  host?: AnnotationBox
+  host?: AnnotationBox,
+  /**
+   * #2237: the box of the frame laid out last on the same dimension, which
+   * a frame attached to it stacks beneath.
+   */
+  above?: AnnotationBox
 ): AnnotationLayout {
   if (resolved.kind === 'note') return noteLayout(resolved, toPage, anchor);
   if (
     resolved.kind === 'datum-feature' ||
     resolved.kind === 'feature-control-frame'
   )
-    return toleranceLayout(resolved, toPage, anchor, host);
+    return toleranceLayout(resolved, toPage, anchor, host, above);
   if (resolved.kind === 'bom-table' || resolved.kind === 'general-tolerance')
     return bomTableLayout(resolved, anchor);
   if (resolved.kind === 'hole-table') {
@@ -6841,7 +6846,9 @@ const FRAME_BELOW_HOST_MM = 1;
  * from its nearer side to the nearest drawn point of its edge; a frame
  * attached to a dimension sits just below the dimension's text, left
  * aligned, and moves with it (Y14.5 fig. 3-25: a feature of size's frame
- * under its size). A datum symbol is centred on its placement, its
+ * under its size); a further frame on the same dimension (#2237) stacks
+ * directly under the one `above` it, sharing its border, still aligned
+ * with the dimension's text. A datum symbol is centred on its placement, its
  * triangle on the nearest drawn point of its edge or of its host's box.
  */
 function toleranceLayout(
@@ -6851,7 +6858,8 @@ function toleranceLayout(
   >,
   toPage: ((u: number, v: number) => XY) | null,
   anchor: XY,
-  host: AnnotationBox | undefined
+  host: AnnotationBox | undefined,
+  above?: AnnotationBox
 ): AnnotationLayout {
   const pieces = toPage ? leaderPagePieces(resolved, toPage) : [];
   if (resolved.kind === 'datum-feature') {
@@ -6863,7 +6871,7 @@ function toleranceLayout(
   }
   const topLeft: XY =
     resolved.attached && host
-      ? [host.x, host.y - FRAME_BELOW_HOST_MM]
+      ? [host.x, above ? above.y : host.y - FRAME_BELOW_HOST_MM]
       : [anchor[0], anchor[1] + FRAME_HEIGHT_MM / 2];
   const frame = featureControlFrameLayout(resolved.cells, topLeft);
   if (!resolved.attached) {
@@ -7564,7 +7572,22 @@ export function previewAnnotationLayer(
     hosts.unshift(host);
     hostId = drawingAnnotationHost(host);
   }
-  const withDraft = { ...sheet, annotations: [...hosts, draft] };
+  // #2237: a frame stacks under the frames already on its dimension, so
+  // they are laid out with it.
+  const draftHost = drawingAnnotationHost(draft);
+  const siblings =
+    draft.kind === 'feature-control-frame' && draftHost
+      ? (sheet.annotations ?? []).filter(
+          (entry) =>
+            entry.kind === 'feature-control-frame' &&
+            entry.annotationId !== draft.annotationId &&
+            drawingAnnotationHost(entry) === draftHost
+        )
+      : [];
+  const withDraft = {
+    ...sheet,
+    annotations: [...hosts, ...siblings, draft]
+  };
   return composeSheetAnnotations(
     withDraft,
     views,
@@ -7617,6 +7640,9 @@ export function composeSheetAnnotations(
   const offPaper: DrawingAnnotationId[] = [];
   const paper = drawingPaperMm(sheet.paper);
   const drawn = new Map(views.map((entry) => [entry.view.viewId, entry]));
+  // #2237: the lowest frame laid out so far on each dimension; the next
+  // frame on it stacks beneath, in sheet order, so frames never overdraw.
+  const stacks = new Map<DrawingAnnotationId, AnnotationBox>();
   // v98: attachments after their hosts (a datum symbol may hang from a
   // frame on a dimension), each in sheet order; a sheet without them keeps
   // its order, so it lays out byte-identical.
@@ -7652,13 +7678,19 @@ export function composeSheetAnnotations(
       // A detail (v78) draws its circles at its own scale.
       k = viewPaperPerModelUnit(view, sheet, units);
     }
+    const stacked =
+      hostId && annotation.kind === 'feature-control-frame'
+        ? hostId
+        : undefined;
     const layout = layoutAnnotation(
       resolution.resolved,
       toPage,
       k,
       annotationAnchor(annotation, view),
-      host
+      host,
+      stacked && stacks.get(stacked)
     );
+    if (stacked) stacks.set(stacked, layout.box);
     strokes.push(...layout.strokes);
     texts.push(...layout.texts);
     if (layout.images) images.push(...layout.images);

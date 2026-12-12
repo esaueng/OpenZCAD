@@ -688,6 +688,101 @@ describe('D07 geometric tolerancing (schema v98)', () => {
     expect(svgAgain).toBe(svg);
   });
 
+  it('stacks frames on one dimension under each other on the sheet and in every export (#2237)', async () => {
+    const m = await model();
+    const annotations = bracketAnnotations(m);
+    // A second frame on the diameter, placed at a different click point.
+    const flat = {
+      annotationId: id('flat'),
+      kind: 'feature-control-frame',
+      viewId: topId,
+      attachedTo: id('dia'),
+      characteristic: 'flatness',
+      amount: 0.2,
+      placementMm: { x: 40, y: -15 }
+    } as DrawingAnnotation;
+    const sheet = sheetOf([m.boxId, m.pinId], [...annotations, flat]);
+    const resolutions = resolveSheetAnnotations(sheet, m.bodies, 'mm');
+    expect(reason(resolutions, 'flat')).toBe('ok');
+    const views = drawnViews(sheet, m.bodies);
+    const layer = composeSheetAnnotations(sheet, views, resolutions, 'mm');
+    const dia = layer.boxes.get(id('dia'))!;
+    const pos = layer.boxes.get(id('pos'))!;
+    const second = layer.boxes.get(id('flat'))!;
+    // The first frame keeps its place under the text; the second sits
+    // directly beneath it, sharing its border, both aligned with the text.
+    expect(pos.x).toBeCloseTo(dia.x, 9);
+    expect(pos.y + pos.height).toBeCloseTo(dia.y - 1, 9);
+    expect(second.x).toBeCloseTo(dia.x, 9);
+    expect(second.y + second.height).toBeCloseTo(pos.y, 9);
+    expect(second.height).toBe(FRAME_HEIGHT_MM);
+    // The two frames' tolerance texts sit at distinct points.
+    const amountAt = (text: string) => {
+      const found = layer.texts.filter((entry) => entry.text === text);
+      expect(found).toHaveLength(1);
+      return found[0]!;
+    };
+    const first = amountAt('Ø0.1');
+    const below = amountAt('0.2');
+    expect(below.y).toBeCloseTo(first.y - FRAME_HEIGHT_MM, 9);
+    // The placement preview of the second frame lands where it is placed.
+    const preview = previewAnnotationLayer(
+      { ...sheet, annotations },
+      flat,
+      views,
+      m.bodies,
+      'mm'
+    );
+    const previewed = preview.boxes.get(id('flat'))!;
+    expect(previewed.x).toBeCloseTo(second.x, 9);
+    expect(previewed.y).toBeCloseTo(second.y, 9);
+    // SVG and DXF draw both tolerance strings, at distinct positions.
+    const page = composeSheetPage(
+      sheet,
+      views,
+      { projectName: m.document.name, units: 'mm' },
+      layer
+    );
+    const svg = sheetPageToSvg(page, sheet.name);
+    const svgAt = (text: string) => {
+      const match = new RegExp(
+        `<text x="([^"]+)" y="([^"]+)"[^>]*>${text}</text>`
+      ).exec(svg);
+      expect(match).not.toBeNull();
+      return [Number(match![1]), Number(match![2])];
+    };
+    const [svgX1, svgY1] = svgAt('Ø0.1');
+    const [svgX2, svgY2] = svgAt('0.2');
+    expect(svgX2).toBeCloseTo(svgX1!, 3);
+    expect(svgY2! - svgY1!).toBeCloseTo(FRAME_HEIGHT_MM, 3);
+    const pairs = sheetPageToDxf(page).split(/\r?\n/);
+    const dxfTexts: { text: string; x: number; y: number }[] = [];
+    for (let i = 0; i + 1 < pairs.length; i += 2) {
+      if (pairs[i]!.trim() !== '0' || pairs[i + 1]!.trim() !== 'TEXT') continue;
+      const entity: Record<string, string> = {};
+      for (let j = i + 2; j + 1 < pairs.length; j += 2) {
+        const code = pairs[j]!.trim();
+        if (code === '0') break;
+        entity[code] ??= pairs[j + 1]!.trim();
+      }
+      dxfTexts.push({
+        text: entity['1'] ?? '',
+        x: Number(entity['10']),
+        y: Number(entity['20'])
+      });
+    }
+    const dxfAt = (text: string) => {
+      const found = dxfTexts.filter((entry) => entry.text === text);
+      expect(found).toHaveLength(1);
+      return found[0]!;
+    };
+    const flatText = dxfAt('0.2');
+    const posTexts = dxfTexts.filter((entry) => entry.text.endsWith('0.1'));
+    expect(posTexts).toHaveLength(1);
+    expect(flatText.x).toBeCloseTo(posTexts[0]!.x, 3);
+    expect(posTexts[0]!.y - flatText.y).toBeCloseTo(FRAME_HEIGHT_MM, 3);
+  });
+
   it('previews an attached frame against its host', async () => {
     const m = await model();
     const [, , dia, pos] = bracketAnnotations(m);
