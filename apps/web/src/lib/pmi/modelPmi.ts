@@ -22,6 +22,7 @@ import {
   getParameterHiddenBodyIds,
   objectFolderPlacements
 } from '@openzcad/document-core';
+import { failedHistoryExportBodies } from '../failedHistoryExport';
 import { resolveFace, topologyResolutionMessage } from '../topologyResolution';
 
 import type {
@@ -132,7 +133,9 @@ export interface ModelPmiProducts {
  * shown by a part pinned to another configuration row is drawn from that
  * row, which may leave it out: it is not counted toward a product tree, nor
  * as a written body, so a split this cannot confirm is never shown (the
- * export still names any frame it leaves out).
+ * export still names any frame it leaves out). Nor is a body STEP does not
+ * write as a solid (a mesh reference) or one a failed history step stands
+ * in for, which the export withholds.
  */
 export function modelPmiProducts(
   document: ProjectDocument | undefined,
@@ -158,9 +161,15 @@ export function modelPmiProducts(
     const bodyId = partBodies.get(component.id);
     if (bodyId && !onActiveRow(component)) fromOtherRow.add(bodyId);
   }
+  const withheld = failedHistoryExportBodies(document);
   const written = new Set<string>(
     document.bodyOrder.filter(
-      (bodyId) => live(bodyId) && isShown(bodyId) && !fromOtherRow.has(bodyId)
+      (bodyId) =>
+        live(bodyId) &&
+        bodies[bodyId]!.exportableStep &&
+        isShown(bodyId) &&
+        !fromOtherRow.has(bodyId) &&
+        !withheld.has(bodyId)
     )
   );
   const folders = objectFolderPlacements(document);

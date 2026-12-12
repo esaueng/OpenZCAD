@@ -42,6 +42,7 @@ const face = (hash: number, surfaceType: string) => ({
 
 const representations = {
   [BODY]: {
+    exportableStep: true,
     topology: {
       faces: [
         face(BARREL, 'cylinder'),
@@ -268,7 +269,10 @@ describe('PmiRows', () => {
     const TOP = 303;
     const twoBodies = {
       ...representations,
-      [PLATE]: { topology: { faces: [face(TOP, 'plane')], edges: [] } }
+      [PLATE]: {
+        exportableStep: true,
+        topology: { faces: [face(TOP, 'plane')], edges: [] }
+      }
     } as unknown as Record<string, GeometryBodyRepresentation>;
     const annotations: ModelPmiAnnotation[] = [
       {
@@ -300,6 +304,7 @@ describe('PmiRows', () => {
         units: 'mm',
         bodyOrder: [PLATE, BODY],
         parameterOrder: [],
+        featureOrder: [],
         nodes: {
           plate: { kind: 'body', bodyId: PLATE, name: 'Datum plate' },
           pin: { kind: 'body', bodyId: BODY, name: 'Gauge block' }

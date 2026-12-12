@@ -31,6 +31,7 @@ const face = (hash: number) => ({
 function representations(consumed: string[] = []) {
   const body = (bodyId: string, hash: number) => ({
     consumed: consumed.includes(bodyId),
+    exportableStep: true,
     topology: { faces: [face(hash)], edges: [] }
   });
   return {
@@ -47,6 +48,8 @@ function document(
     units: 'mm',
     bodyOrder: [PLATE, GAUGE, SPARE],
     parameterOrder: [],
+    featureOrder: [],
+    derived: { bodyRepresentations: {}, featureWarnings: [] },
     nodes: {
       plate: { kind: 'body', bodyId: PLATE, name: 'Datum plate' },
       gauge: { kind: 'body', bodyId: GAUGE, name: 'Gauge block' },
@@ -150,13 +153,75 @@ describe('modelPmiProducts (#2262)', () => {
     expect(modelPmiProducts(doc, representations())).toBeNull();
   });
 
+  it('does not count a mesh reference STEP does not write as a solid', () => {
+    const bodies = {
+      ...representations(),
+      [SPARE]: {
+        consumed: false,
+        exportableStep: false,
+        meshReference: true,
+        topology: { faces: [face(3)], edges: [] }
+      }
+    } as unknown as Record<string, GeometryBodyRepresentation>;
+    const placedMesh = document({
+      assembly: {
+        components: [{ id: 'cmp_spare', bodyId: SPARE }],
+        joints: []
+      }
+    } as unknown as Pick<ProjectDocument, 'assembly'>);
+    expect(modelPmiProducts(placedMesh, bodies)).toBeNull();
+    expect(modelPmiProducts(document(spareInFolder), bodies)).toBeNull();
+  });
+
+  it('does not count a body a failed history step stands in for', () => {
+    // A shell on the spare failed: its stand-in stays on screen, and the
+    // export withholds it, so the other two bodies stay one product.
+    const base = document({
+      assembly: {
+        components: [{ id: 'cmp_spare', bodyId: SPARE }],
+        joints: []
+      }
+    } as unknown as Pick<ProjectDocument, 'assembly'>);
+    const failed = {
+      ...base,
+      featureOrder: ['feat_shell'],
+      nodes: {
+        ...base.nodes,
+        feat_shell: {
+          kind: 'feature',
+          featureId: 'feat_shell',
+          name: 'Shell',
+          featureKind: 'shell',
+          bodyId: SPARE,
+          data: { featureKind: 'shell', targetBodyId: SPARE }
+        }
+      },
+      derived: {
+        bodyRepresentations: representations(),
+        featureWarnings: [
+          {
+            kind: 'build-failed',
+            featureId: 'feat_shell',
+            featureName: 'Shell',
+            message: 'Shell failed.'
+          }
+        ]
+      }
+    } as unknown as ProjectDocument;
+    expect(modelPmiProducts(failed, representations())).toBeNull();
+  });
+
   it('follows a part to its body as the export does, before asking what is written', () => {
     // The part's source is hidden in the workspace but still built; a
     // visible copy made from it is not what the export places.
     const MIRROR = 'body_mirror';
     const bodies = {
       ...representations(),
-      [MIRROR]: { consumed: false, topology: { faces: [face(4)], edges: [] } }
+      [MIRROR]: {
+        consumed: false,
+        exportableStep: true,
+        topology: { faces: [face(4)], edges: [] }
+      }
     } as unknown as Record<string, GeometryBodyRepresentation>;
     const base = document({
       assembly: {
