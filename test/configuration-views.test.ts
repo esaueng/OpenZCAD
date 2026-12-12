@@ -546,6 +546,36 @@ describe('the configuration a view is labelled with (#2112)', () => {
     ).toBe('Wide');
   });
 
+  it('names a stale sheet’s views by the table they were drawn at', () => {
+    const drawnAt = updateDrawingView(twoFronts(), {
+      sheetId,
+      viewId: otherId,
+      configurationId: 'large'
+    });
+    const sheet = drawnAt.drawings!.sheets[0]!;
+    const kept = drawnAt.configurations;
+    // The model has since moved to Large: the unpinned Front still shows
+    // Small, as kept, so the two stay apart.
+    const switched = activateConfiguration(drawnAt, { rowId: 'large' });
+    expect(viewConfigurationNames(sheet, switched, kept)).toEqual(
+      new Map([
+        [frontId, 'Small'],
+        [sideId, 'Small'],
+        [sectionId, 'Small'],
+        [otherId, 'Large']
+      ])
+    );
+    // Small deleted, and Large renamed to Small: the kept Small view is
+    // marked deleted, never given the renamed row's name.
+    const renamed = renameConfigurationRow(
+      deleteConfigurationRow(switched, { rowId: 'small' }),
+      { rowId: 'large', name: 'Small' }
+    );
+    const names = viewConfigurationNames(sheet, renamed, kept);
+    expect(names.get(frontId)).toBe('Small (deleted)');
+    expect(names.get(otherId)).toBe('Small');
+  });
+
   it('names a sheet’s views on another row, and none on the active row alone', () => {
     const document = twoFronts();
     expect(

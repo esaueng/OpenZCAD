@@ -68,7 +68,8 @@ export function viewNamedRows(
  *
  * `drawnAt`: the table a kept drawing was drawn at, while a stale sheet
  * shows it. A view naming no row then shows that table's active row, not
- * the one the model has since switched to.
+ * the one the model has since switched to, and is named "(deleted)" once
+ * that row has left the table.
  */
 export function viewConfigurationNames(
   sheet: Pick<DrawingSheet, 'views'>,
@@ -86,11 +87,12 @@ export function viewConfigurationNames(
   const several = new Set(drawn.map(([, rowId]) => rowId)).size > 1;
   for (const [viewId, rowId] of drawn) {
     if (!several && rowId === set.activeRowId) continue;
-    const name = (
-      set.rows.find((row) => row.id === rowId) ??
-      drawnAt?.rows.find((row) => row.id === rowId)
-    )?.name.trim();
+    const name = set.rows.find((row) => row.id === rowId)?.name.trim();
+    // A row deleted since the kept drawing was drawn: its name then,
+    // marked, so another row since given that name is not taken for it.
+    const gone = drawnAt?.rows.find((row) => row.id === rowId)?.name.trim();
     if (name) names.set(viewId, name);
+    else if (gone) names.set(viewId, `${gone} (deleted)`);
   }
   return names;
 }
