@@ -645,7 +645,21 @@ describe('which picks carry a saved reference into the submission', () => {
     // through clickOnPickedFace: a click is bound by its hash, as on main.
     const seeded = inPlaceEditFacePick(live, saved)!;
     expect(shellState([seeded]).openingFaceReferences).toEqual([saved]);
-    // The same face, unrenamed: the click is the face, bound by its hash.
+    // The saved face itself, publishing the saved lineage: the pick keeps its
+    // saved pair, which names the face the click landed on.
+    const onSaved = clickOnPickedFace(seeded, {
+      ...live,
+      hash: 11,
+      reference: { ...saved },
+      point: { x: 1, y: 2, z: 3 }
+    });
+    expect(onSaved.savedReference).toEqual({
+      reference: saved,
+      topologyId: 'f12'
+    });
+    expect(onSaved.point).toEqual({ x: 1, y: 2, z: 3 });
+    expect(shellState([onSaved]).openingFaceReferences).toEqual([saved]);
+    // The same live face under another name: bound by its hash.
     const sameFace = clickOnPickedFace(seeded, { ...live, hash: 11 });
     expect(sameFace).not.toHaveProperty('savedReference');
     expect(sameFace.hash).toBe(11);

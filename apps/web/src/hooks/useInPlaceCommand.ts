@@ -273,9 +273,6 @@ function slotIdentity(slot: unknown): string {
     slot ?? null,
     function (this: unknown, key: string, value: unknown) {
       if (PLACEMENT_KEYS.has(key)) return undefined;
-      // Whether an edit seeded a pick or a click placed a hinge on it, the
-      // pick still references the same face.
-      if (key === 'savedReference') return undefined;
       // A face or edge named by its lineage is that lineage: the hash it
       // resolves to now changes with every upstream rebuild.
       const holder = this as { reference?: unknown } | null;

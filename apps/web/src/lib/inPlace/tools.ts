@@ -311,13 +311,25 @@ export interface FacePick {
 
 /**
  * A click on a face already picked, which places a point on it (a Draft
- * hinge): the click's face, hash and point over the pick. The saved
- * reference stays behind: a click is bound by its hash, and two faces can
- * share a hash and a topology id, so nothing proves it landed on the saved
- * face rather than its twin.
+ * hinge): the click's face, hash and point over the pick. The pick keeps its
+ * saved reference only when the click is the face that reference names: the
+ * same live face (topology id and hash) publishing the saved lineage. Two
+ * faces can share a hash and a topology id, so a click on another face, or
+ * on one an upstream edit renamed, is bound by its hash as any click is.
  */
 export function clickOnPickedFace(pick: FacePick, click: FacePick): FacePick {
-  return { ...withoutSavedReference(pick), ...click };
+  const saved = pick.savedReference;
+  const named = click.reference;
+  const same =
+    saved !== undefined &&
+    named !== undefined &&
+    saved.topologyId === click.topologyId &&
+    saved.reference.currentHash === click.hash &&
+    named.producingFeatureId === saved.reference.producingFeatureId &&
+    named.lineageName === saved.reference.lineageName;
+  return same
+    ? { ...pick, ...click, savedReference: saved }
+    : { ...withoutSavedReference(pick), ...click };
 }
 
 /** A pick bound as a click is: by its hash, without a saved reference. */
@@ -329,8 +341,8 @@ export function withoutSavedReference(pick: FacePick): FacePick {
 /**
  * The saved reference a pick still holds: only while it is the live face
  * the reference was found on, at the saved hash. A click placed on the
- * pick drops it (clickOnPickedFace); this guards a pick refreshed onto
- * another face.
+ * pick keeps it only on that face (clickOnPickedFace); this guards a pick
+ * refreshed onto another face.
  */
 export function keptSavedReference(
   face: Pick<FacePick, 'hash' | 'topologyId' | 'savedReference'>
