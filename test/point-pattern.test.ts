@@ -755,6 +755,29 @@ describe('M02 patterns on sketch points: exact build', () => {
     ]);
   }, 120_000);
 
+  // #2124: a copy refuses by its chip's name ("Copy at Point 2"), its point
+  // id kept for the skip list and the face names only.
+  it('refuses a copy that misses the body by its chip name, not its id', async () => {
+    const { document: holed, holeId } = await drilled();
+    const { document, sketchId, ids } = pointsSketch(holed, PLATE.z, [
+      [10, 20],
+      [40, 10],
+      [145, 26]
+    ]);
+    const patterned = onPoints(document, sketchId, ids, {
+      targetBodyId: last(holed),
+      sourceFeatureIds: [holeId],
+      skippedInstances: [ids[1]!]
+    });
+    const text = (await adapter.syncDocument(patterned)).featureWarnings
+      ?.map((warning) => warning.message)
+      .join('\n');
+    expect(text).toMatch(
+      /Copy at Point 2 of Hole misses .*; skip it or change the pattern\./
+    );
+    expect(text).not.toContain(ids[2]!);
+  }, 120_000);
+
   it('places whole-body copies, fusing the ones that overlap', async () => {
     const block = box('Block', { x: 10, y: 10, z: 10 });
     const built = await adapter.syncDocument(block);

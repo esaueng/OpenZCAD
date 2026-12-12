@@ -9,6 +9,7 @@ import {
   createProjectDocument,
   deleteSketchObject,
   findSketch,
+  renameNode,
   holeBody,
   listFeaturesInOrder,
   patternBody,
@@ -439,7 +440,7 @@ describe('M01 holes on sketch points: exact build', () => {
 
       // A new last cut still has to remove material and names the refusing point.
       const refused = await adapter.syncDocument(move(7, 50, 30));
-      expect(warningText(refused)).toContain(`At sketch point ${ids[7]}:`);
+      expect(warningText(refused)).toContain('At point (50, 30) mm in Points:');
       cuts.mockClear();
       expect(warningText(await adapter.syncDocument(move(0, 13, 10)))).toBe('');
       expect(cuts).toHaveBeenCalledTimes(8);
@@ -580,14 +581,43 @@ describe('M01 holes on sketch points: exact build', () => {
     );
   }, 120_000);
 
-  it('refuses a point off the face by its id', async () => {
+  // #2124: a refusal names the point as people see it, never by its id.
+  it('refuses an unnamed point off the face by where it stands', async () => {
     const { document, ids } = await drill([
       [20, 20],
-      [150, 20]
+      [150, 20.25]
     ]);
     const derived = await adapter.syncDocument(document);
-    expect(warningText(derived)).toContain(`At sketch point ${ids[1]}:`);
+    expect(warningText(derived)).toContain(
+      'At point (150, 20.25) mm in Points: '
+    );
     expect(warningText(derived)).toMatch(/misses the body/);
+    expect(warningText(derived)).not.toContain(ids[1]!);
+  }, 120_000);
+
+  it('refuses a named point off the face by its name and sketch', async () => {
+    const { document, sketchId, ids } = await drill(
+      [
+        [20, 20],
+        [80, 20]
+      ],
+      {
+        style: 'counterbore',
+        counterboreDiameter: 11.5,
+        counterboreDepth: 2.75
+      }
+    );
+    const named = renameNode(document, { nodeId: ids[1]!, name: 'Point B' });
+    expect(warningText(await adapter.syncDocument(named))).toBe('');
+    const moved = updateSketchObject(named, {
+      sketchId,
+      objectId: ids[1] as never,
+      data: { objectKind: 'point', x: 145, y: 20 }
+    });
+    const text = warningText(await adapter.syncDocument(moved));
+    expect(text).toContain('At Point B in Points: ');
+    expect(text).toMatch(/misses the body/);
+    expect(text).not.toContain(ids[1]!);
   }, 120_000);
 
   it('refuses a sketch that is not parallel to the face', async () => {
