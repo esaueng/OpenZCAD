@@ -774,6 +774,144 @@ describe('MotionStudyTimeline', () => {
     expect(screen.queryByRole('button', { name: 'Add track' })).toBeNull();
   });
 
+  it('opens the floating timeline’s Add track menu outside its scrolling grid (#2156)', () => {
+    const manager = pivotProject();
+    const study = manager.document.assembly!.studies[0]!;
+    manager.execute(
+      commandFactories.setAssemblyStudy({ study: { ...study, tracks: [] } })
+    );
+    render(
+      <MotionStudyTimeline
+        assembly={manager.document.assembly}
+        execute={(command) => {
+          manager.execute(command);
+          return true;
+        }}
+        floating
+      />
+    );
+    const add = screen.getByRole('button', { name: 'Add track' });
+    fireEvent.click(add);
+    const menu = screen.getByRole('menu', { name: 'Joint motions' });
+    // The grid scrolls and clipped it there; the window holds it instead.
+    expect(add.closest('.motion-timeline-grid')!.contains(menu)).toBe(false);
+    expect(menu.parentElement).toBe(document.body);
+    // A press on the menu keeps it; a press elsewhere dismisses it.
+    fireEvent.pointerDown(menu);
+    expect(screen.queryByRole('menu', { name: 'Joint motions' })).toBe(menu);
+    fireEvent.pointerDown(document.body);
+    expect(screen.queryByRole('menu', { name: 'Joint motions' })).toBeNull();
+    expect(add.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  function mountFloating() {
+    const manager = pivotProject();
+    const study = manager.document.assembly!.studies[0]!;
+    manager.execute(
+      commandFactories.setAssemblyStudy({ study: { ...study, tracks: [] } })
+    );
+    render(
+      <MotionStudyTimeline
+        assembly={manager.document.assembly}
+        execute={(command) => {
+          manager.execute(command);
+          return true;
+        }}
+        floating
+      />
+    );
+    return screen.getByRole('button', { name: 'Add track' });
+  }
+
+  it('returns focus to Add track on Escape when a click left it unfocused (#2156 review)', () => {
+    const add = mountFloating();
+    // A click focuses nothing here, as in Safari.
+    expect(document.activeElement).not.toBe(add);
+    fireEvent.click(add);
+    const menu = screen.getByRole('menu', { name: 'Joint motions' });
+    expect(document.activeElement).toBe(menu);
+    fireEvent.keyDown(menu, { key: 'Escape' });
+    expect(screen.queryByRole('menu', { name: 'Joint motions' })).toBeNull();
+    expect(document.activeElement).toBe(add);
+  });
+
+  it('keeps keys on the open Add track menu from Play and the workspace (#2156 review)', () => {
+    const workspace = vi.fn();
+    window.addEventListener('keydown', workspace);
+    try {
+      const add = mountFloating();
+      fireEvent.click(add);
+      const menu = screen.getByRole('menu', { name: 'Joint motions' });
+      for (const key of [' ', 'Delete', 'k']) fireEvent.keyDown(menu, { key });
+      expect(screen.getByRole('button', { name: 'Play' })).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Pause' })).toBeNull();
+      // Space started the selected joint's sweep, Delete removed the
+      // workspace's selection: nothing behind the menu hears them.
+      expect(workspace).not.toHaveBeenCalled();
+      expect(screen.getByRole('menu', { name: 'Joint motions' })).toBe(menu);
+    } finally {
+      window.removeEventListener('keydown', workspace);
+    }
+  });
+
+  it('scrolls the option the arrows reach into the menu’s view (#2156 review)', () => {
+    const scrolled = vi.spyOn(Element.prototype, 'scrollIntoView');
+    const add = mountFloating();
+    fireEvent.click(add);
+    const menu = screen.getByRole('menu', { name: 'Joint motions' });
+    fireEvent.keyDown(menu, { key: 'End' });
+    const last = within(menu).getAllByRole('menuitem').at(-1)!;
+    expect(document.activeElement).toBe(last);
+    expect(scrolled.mock.contexts).toContain(last);
+  });
+
+  it('never lays the menu over Add track in a window too short for it (#2156 review)', () => {
+    const height = Object.getOwnPropertyDescriptor(window, 'innerHeight');
+    Object.defineProperty(window, 'innerHeight', {
+      configurable: true,
+      value: 200
+    });
+    vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockReturnValue(238);
+    try {
+      const add = mountFloating();
+      // 80 px above the button, 78 below: the menu's 238 fits neither.
+      add.getBoundingClientRect = () =>
+        ({
+          left: 20,
+          right: 42,
+          top: 90,
+          bottom: 112,
+          width: 22,
+          height: 22
+        }) as DOMRect;
+      fireEvent.click(add);
+      const menu = screen.getByRole('menu', { name: 'Joint motions' });
+      const top = parseFloat(menu.style.top);
+      const maxHeight = parseFloat(menu.style.maxHeight);
+      expect(maxHeight).toBe(80);
+      expect(top).toBeGreaterThanOrEqual(0);
+      expect(top + maxHeight).toBeLessThanOrEqual(90);
+    } finally {
+      if (height) Object.defineProperty(window, 'innerHeight', height);
+    }
+  });
+
+  it('keeps the compact timeline’s Add track menu in its flow (#2156)', () => {
+    const manager = pivotProject();
+    const study = manager.document.assembly!.studies[0]!;
+    manager.execute(
+      commandFactories.setAssemblyStudy({ study: { ...study, tracks: [] } })
+    );
+    mount(manager);
+    const add = screen.getByRole('button', { name: 'Add track' });
+    fireEvent.click(add);
+    expect(
+      add
+        .closest('.motion-track-add')!
+        .contains(screen.getByRole('menu', { name: 'Joint motions' }))
+    ).toBe(true);
+  });
+
   it('marks a track a coupled track overrides and keeps its keys for when the coupling goes (#2297)', () => {
     const manager = coupledPairProject({ limited: false });
     manager.execute(

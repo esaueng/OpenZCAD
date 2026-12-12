@@ -1135,7 +1135,9 @@ export interface ExactKernelAdapter {
    * the complete build of `document` the last sync published; otherwise null.
    */
   captureHistorySession?(
-    document: ProjectDocument
+    document: ProjectDocument,
+    /** Yield to foreground input before taking the kernel. False abandons capture. */
+    beforeSnapshot?: () => Promise<boolean>
   ): Promise<PersistedHistorySession | null>;
   /**
    * Whether the history kernel awaits {@link warmHistory}: a restored
@@ -6745,7 +6747,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
             withDisplayOnlyBlends(
               activeKernel,
               displayOnlyAt(nextBuildIndex),
-              () => withSyncReadMemo(readMemo, work)
+              () => withSyncReadMemo(readMemo, work, axialExtent.tracking)
             ),
           checkpoint: () =>
             yieldControl
@@ -7762,9 +7764,24 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
    * pinned kernel can snapshot it; otherwise null. Idle work: it reads the
    * kernel and copies the build, and changes nothing.
    */
-  captureHistorySession(
-    document: ProjectDocument
+  async captureHistorySession(
+    document: ProjectDocument,
+    beforeSnapshot?: () => Promise<boolean>
   ): Promise<PersistedHistorySession | null> {
+    // Never hold the history queue across a lazy fetch or a worker turn.
+    // If another job got there first, leave its state alone. A failed load
+    // is a miss and the next capture can ask again.
+    const jobs = this.historyJobs;
+    const generation = this.historyGeneration;
+    let tables: typeof RestoreMatching;
+    try {
+      tables = await import('./exact-session-restore');
+      if (beforeSnapshot && !(await beforeSnapshot())) return null;
+    } catch {
+      return null;
+    }
+    if (jobs !== this.historyJobs || generation !== this.historyGeneration)
+      return null;
     return this.runHistoryJob(async () => {
       const live = this.liveSessionFor(document);
       const kernel = this.historyKernel;
@@ -7785,13 +7802,6 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       )
         return null;
       try {
-        // The tables a restore matches against load with its code; a
-        // failed load only means this state is not persisted. Nothing here
-        // keeps the failed import: each capture asks again. An engine that
-        // caches a failed module fetch for the life of the worker refuses
-        // every later capture too, until the worker is recreated (a reload
-        // or a respawn); a reopen then replays, as it would without one.
-        const tables = await import('./exact-session-restore');
         const kernelBytes = snapshotKernel(kernel);
         const build = cloneBuildState(live.build);
         return {

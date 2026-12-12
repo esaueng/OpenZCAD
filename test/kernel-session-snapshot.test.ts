@@ -531,6 +531,53 @@ describe.skipIf(!supported)('persisted history sessions', () => {
     );
   });
 
+  it('lets the next project rebuild while close waits for the session module', async () => {
+    const source = await adapter();
+    const part = (name: string) =>
+      addPrimitiveFeature(createProjectDocument(name, user), {
+        name,
+        primitiveKind: 'box',
+        dimensions: { width: 10, height: 8, depth: 6 }
+      });
+    const a = part('A');
+    const b = part('B');
+    await source.syncDocument(a);
+    let release!: () => void;
+    const stalled = new Promise<void>((resolve) => (release = resolve));
+    const loading = vi.fn();
+    vi.doMock(
+      '../packages/kernel-adapter/src/exact-session-restore',
+      async (importOriginal) => {
+        loading();
+        await stalled;
+        return importOriginal<typeof RestoreModule>();
+      }
+    );
+    const capture = source.captureHistorySession!(a);
+    let rebuild: Promise<DerivedState> | undefined;
+    try {
+      await vi.waitFor(() => expect(loading).toHaveBeenCalledOnce());
+      rebuild = source.syncDocument(b);
+      await vi.waitFor(() =>
+        expect(source.hasHistoryFor!(b.projectId)).toBe(true)
+      );
+      expect((await rebuild).warnings).toEqual([]);
+    } finally {
+      release();
+      await Promise.allSettled([capture, rebuild]);
+      vi.doUnmock('../packages/kernel-adapter/src/exact-session-restore');
+    }
+    expect(await capture).toBeNull();
+    // Input may arrive before its rebuild reaches the adapter, for example
+    // while the worker is checking storage for the next project.
+    expect(
+      await source.captureHistorySession!(b, async () => false)
+    ).toBeNull();
+    expect((await source.captureHistorySession!(b))?.projectId).toBe(
+      b.projectId
+    );
+  });
+
   it('captures nothing but the complete state the last sync published', async () => {
     const document = await filletedPart();
     const source = await adapter();

@@ -66,6 +66,8 @@ export interface KernelSessionIndexRecord {
   identity: string;
   /** Accounted bytes of the session. */
   bytes: number;
+  /** Unique per replacement, even after an undo to identical content. */
+  writeId?: string;
   savedAt: number;
   usedAt: number;
   /** A byte-free marker row rather than a session (see the module notes). */
@@ -193,7 +195,8 @@ async function withDatabase<T>(
 export function loadKernelSession(
   projectId: string,
   contentKey: string,
-  identity: string
+  identity: string,
+  observe?: (writeId: string | undefined) => void
 ): Promise<PersistedHistorySession | null> {
   return withDatabase(async (database) => {
     const transaction = database.transaction(
@@ -217,6 +220,7 @@ export function loadKernelSession(
       session = record?.session ?? null;
     }
     await completed;
+    observe?.(index?.writeId);
     return session;
   });
 }
@@ -292,6 +296,8 @@ function pruneMarkers(
 export function saveKernelSession(
   entry: Omit<KernelSessionIndexRecord, 'savedAt' | 'usedAt' | 'marker'> & {
     session: PersistedHistorySession;
+    /** A close may outlive the writer claim. Null expects an empty row. */
+    expectedWriteId?: string | null;
   },
   now = Date.now()
 ): Promise<boolean> {
@@ -307,6 +313,16 @@ export function saveKernelSession(
       indexStore.getAll()
     )) as KernelSessionIndexRecord[];
     const current = rows.find((row) => row.projectId === entry.projectId);
+    // Compare in this transaction, before oversized captures can evict
+    // anything. A new owner can have saved while this worker was closing.
+    if (
+      entry.expectedWriteId !== undefined &&
+      current &&
+      current.writeId !== entry.expectedWriteId
+    ) {
+      await completed;
+      return false;
+    }
     if (refuses(current, entry.contentKey, entry.identity, now)) {
       await completed;
       return false;
@@ -351,6 +367,7 @@ export function saveKernelSession(
       contentKey: entry.contentKey,
       identity: entry.identity,
       bytes: entry.bytes,
+      writeId: entry.writeId ?? crypto.randomUUID(),
       savedAt: now,
       usedAt: now,
       ...(isSessionOf(current, entry.contentKey, entry.identity) &&
@@ -420,6 +437,12 @@ function writeMarker(
           projectId,
           contentKey,
           identity,
+          // Rejection changes the verdict on this snapshot. Preserve its
+          // ID so a close can still save a different, eligible edit.
+          ...(marker === 'rejected' &&
+          isSessionOf(current, contentKey, identity)
+            ? { writeId: current.writeId }
+            : {}),
           bytes: 0,
           savedAt: now,
           usedAt: now,

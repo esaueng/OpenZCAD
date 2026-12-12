@@ -300,6 +300,40 @@ describe('edit refusal ownership', () => {
     });
   });
 
+  it('allows an adopted direct edit to seed a session without dropping its check options or legacy carry', async () => {
+    const { document } = scene();
+    const rebuild = vi.fn(async () => requireExactDerivedState(document.derived));
+    const { result } = renderHook(() =>
+      useRefusalHarvest({
+        document,
+        currentDocument: () => document,
+        warnings: [],
+        rebuild,
+        track: vi.fn()
+      })
+    );
+    const options = {
+      signal: new AbortController().signal,
+      prepareBodyId: document.bodyOrder[0]!
+    };
+    const legacy = filletEdges(document, {
+      name: 'Edge finish',
+      targetBodyId: document.bodyOrder[0]!,
+      edgeHashes: [42],
+      size: 1
+    }).document;
+    await act(async () => {
+      await result.current.syncCandidate(document, undefined, [], options);
+      await result.current.syncCandidate(legacy, undefined, [], options);
+    });
+    expect(rebuild).toHaveBeenNthCalledWith(1, document, undefined, [], {
+      ...options,
+      proposeCarry: false
+    });
+    // The workspace still defaults to a proposal for a hash-only edge.
+    expect(rebuild).toHaveBeenNthCalledWith(2, legacy, undefined, [], options);
+  });
+
   it.each(['parameter', 'history'])(
     'keeps full validation for a %s edit upstream of a hash-only fillet',
     async (edit) => {

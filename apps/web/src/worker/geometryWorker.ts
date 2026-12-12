@@ -562,6 +562,8 @@ export type GeometryWorkerRequest =
        */
       type: 'cancel';
       requestId?: string;
+      /** Returning to the library after saving an owned local project. */
+      saveSessionFor?: ProjectId;
     }
   | {
       /**
@@ -1461,6 +1463,7 @@ const kernelSessions = new KernelSessionPersistence({
     sessionModule?.estimateStructuredBytes(session) ?? Number.POSITIVE_INFINITY,
   maxBytes: MAX_KERNEL_SESSION_BYTES,
   workSerial: () => workRequestSerial,
+  readBarrier: () => messageBarrier.wait(),
   yieldControl: () => geometryYield(),
   now: () => performance.now(),
   setTimer: (callback, ms) => setTimeout(callback, ms),
@@ -4056,11 +4059,18 @@ self.onmessage = (
       // Nothing is live: no draft is left to refine, no analysis to run.
       noteLiveContent(null);
       pendingAnalysisCompletion = null;
-      // The project closed: nothing of it is captured or warmed any more,
-      // so deleting it right after cannot be undone by a late write.
+      // Normal close can finish a pending snapshot of the live result.
+      // A deletion still wins in the store's retirement transaction.
+      const closing = request.saveSessionFor;
+      if (
+        closing &&
+        persistsLiveSession(closing) &&
+        liveCapturable?.document.projectId === closing
+      )
+        kernelSessions.close(closing, liveCapturable.contentKey);
+      else kernelSessions.forget();
       liveSessionPolicy = null;
       liveCapturable = null;
-      kernelSessions.forget();
     }
     // Idle again unless a drag is under way, which holds refinement back
     // until it ends or goes quiet.

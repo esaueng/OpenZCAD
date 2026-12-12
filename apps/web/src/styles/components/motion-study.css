@@ -564,14 +564,14 @@
 }
 
 .motion-track-menu {
-  position: absolute;
-  bottom: calc(100% + 2px);
-  left: 0;
+  /* Portalled out of the scrolling track grid, which clipped it (#2156);
+     placed beside Add track from script. */
+  position: fixed;
   z-index: var(--z-popover);
   display: flex;
   flex-direction: column;
   min-width: 200px;
-  max-height: 240px;
+  max-height: min(240px, calc(100dvh - 16px));
   overflow-y: auto;
   padding: 4px;
   border: var(--border-thin);

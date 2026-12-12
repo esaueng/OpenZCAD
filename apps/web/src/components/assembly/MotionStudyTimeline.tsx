@@ -6,8 +6,11 @@ import {
   useState,
   useSyncExternalStore,
   type KeyboardEvent as ReactKeyboardEvent,
-  type PointerEvent as ReactPointerEvent
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+  type RefObject
 } from 'react';
+import { createPortal } from 'react-dom';
 import {
   DiamondPlus,
   Pause,
@@ -35,6 +38,7 @@ import {
   type MotionStudyExportTarget
 } from './MotionStudyExport';
 import { useStageFootClaim } from '../../hooks/useStageFootClaim';
+import { useMenuKeyboard } from '../../lib/useMenuKeyboard';
 import {
   assemblyRuntime,
   getAssemblyRuntime,
@@ -222,6 +226,7 @@ export function MotionStudyTimeline({
   const [selectedTrack, setSelectedTrack] = useState<number | null>(null);
   const [draft, setDraft] = useState<AssemblyMotionStudy | null>(null);
   const [addOpen, setAddOpen] = useState(false);
+  const addButtonRef = useRef<HTMLButtonElement | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const dragRef = useRef<KeyDrag | null>(null);
   const scrubRef = useRef<number | null>(null);
@@ -611,6 +616,13 @@ export function MotionStudyTimeline({
     const target = event.target as HTMLElement;
     if (target.closest('input, textarea, select, [contenteditable="true"]'))
       return;
+    // The open Add track menu keeps its keys, from the timeline and from
+    // the workspace behind it: Space there played, Delete there removed
+    // whatever the workspace had selected (#2156). Escape closes it below.
+    if (target.closest('[role="menu"]') && event.key !== 'Escape') {
+      event.stopPropagation();
+      return;
+    }
     let handled = true;
     if (event.key === ' ') {
       // Buttons other than keys keep Space for their own activation.
@@ -1029,6 +1041,7 @@ export function MotionStudyTimeline({
           {!readOnly && untracked.length > 0 && (
             <div className="motion-track-add">
               <button
+                ref={addButtonRef}
                 type="button"
                 className="motion-icon-button motion-track-add-button"
                 aria-label="Add track"
@@ -1040,10 +1053,10 @@ export function MotionStudyTimeline({
                 <Plus size={12} aria-hidden="true" />
               </button>
               {addOpen && (
-                <div
-                  className="motion-track-menu"
-                  role="menu"
-                  aria-label="Joint motions"
+                <TrackMenu
+                  anchorRef={addButtonRef}
+                  floating={floating}
+                  onClose={() => setAddOpen(false)}
                 >
                   {untracked.map(({ joint, dof }) => (
                     <button
@@ -1082,7 +1095,7 @@ export function MotionStudyTimeline({
                       </span>
                     </button>
                   ))}
-                </div>
+                </TrackMenu>
               )}
             </div>
           )}
@@ -1289,6 +1302,118 @@ export function MotionStudyTimeline({
       </div>
     </section>
   );
+}
+
+/**
+ * Add track's joint motions (#2156). The floating timeline's track grid
+ * scrolls, so a menu drawn inside it was clipped above the button and the
+ * toolbar took the click at its options. There it is portalled and fixed
+ * to the window: above the button where it fits, else below, inside the
+ * window. React still bubbles its keys to the timeline, whose Escape
+ * closes it. The compact sheet keeps it in the page's flow.
+ */
+function TrackMenu({
+  anchorRef,
+  floating,
+  onClose,
+  children
+}: {
+  anchorRef: RefObject<HTMLButtonElement | null>;
+  floating: boolean;
+  onClose(): void;
+  children: ReactNode;
+}) {
+  const ref = useRef<HTMLDivElement | null>(null);
+  const [at, setAt] = useState<{ x: number; y: number; h: number } | null>(
+    null
+  );
+  // Safari does not focus a clicked button, so the menu keyboard would
+  // record the body and Escape return focus nowhere: start from Add track.
+  // Layout effects run before the hook's.
+  useLayoutEffect(() => {
+    if (!ref.current?.contains(document.activeElement))
+      anchorRef.current?.focus({ preventScroll: true });
+  }, [anchorRef]);
+  useMenuKeyboard(ref);
+  useLayoutEffect(() => {
+    if (!floating) return;
+    const place = () => {
+      const anchor = anchorRef.current?.getBoundingClientRect();
+      const element = ref.current;
+      if (!anchor || !element) return;
+      const menu = element.getBoundingClientRect();
+      // Its whole height, not the height a short window held it to.
+      const full = Math.min(
+        240,
+        element.scrollHeight + element.offsetHeight - element.clientHeight
+      );
+      const above = anchor.top - 10;
+      const below = window.innerHeight - anchor.bottom - 10;
+      // Above where it fits, else below; else the roomier side, scrolling,
+      // never over the button that closes it.
+      const up = full <= above || (full > below && above >= below);
+      const h = Math.max(0, Math.min(full, up ? above : below));
+      setAt({
+        x: Math.max(
+          8,
+          Math.min(anchor.left, window.innerWidth - menu.width - 8)
+        ),
+        y: up ? anchor.top - 2 - h : anchor.bottom + 2,
+        h
+      });
+    };
+    place();
+    // The grid scrolls the button under it; follow it.
+    window.addEventListener('resize', place);
+    window.addEventListener('scroll', place, true);
+    return () => {
+      window.removeEventListener('resize', place);
+      window.removeEventListener('scroll', place, true);
+    };
+  }, [anchorRef, floating]);
+  useEffect(() => {
+    if (!floating) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node;
+      if (
+        !ref.current?.contains(target) &&
+        !anchorRef.current?.contains(target)
+      )
+        onClose();
+    };
+    window.addEventListener('pointerdown', onPointerDown, true);
+    return () => window.removeEventListener('pointerdown', onPointerDown, true);
+  }, [anchorRef, floating, onClose]);
+  const menu = (
+    <div
+      ref={ref}
+      className="motion-track-menu"
+      role="menu"
+      aria-label="Joint motions"
+      tabIndex={-1}
+      // Placed before the first paint; never hidden meanwhile, which would
+      // refuse the focus the menu keyboard gives it.
+      style={
+        floating && at ? { left: at.x, top: at.y, maxHeight: at.h } : undefined
+      }
+      // The menu keyboard focuses without scrolling: End reached an option
+      // below the menu's scroll (#2156).
+      onFocus={(event) => {
+        if (event.target !== event.currentTarget)
+          event.target.scrollIntoView?.({ block: 'nearest' });
+      }}
+      onKeyDown={(event) => {
+        // Last in the document, Tab would leave for the page's end: leave
+        // from the button instead, as when the menu sat beside it.
+        if (!floating || event.key !== 'Tab') return;
+        anchorRef.current?.focus({ preventScroll: true });
+        onClose();
+      }}
+    >
+      {children}
+    </div>
+  );
+  return floating ? createPortal(menu, document.body) : menu;
 }
 
 interface NumberFieldProps {

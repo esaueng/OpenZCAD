@@ -20,6 +20,14 @@ interface OwnedCapture {
   version: number;
 }
 
+function mayCarry(document: ProjectDocument): boolean {
+  return listFeaturesInOrder(document).some(
+    ({ data }) =>
+      (data.featureKind === 'fillet' || data.featureKind === 'chamfer') &&
+      data.edgeReferences === undefined
+  );
+}
+
 /** Only explicit user edit checks enter here; background rebuilds use syncOnce. */
 export function useRefusalHarvest(options: {
   document: ProjectDocument | null;
@@ -93,12 +101,7 @@ export function useRefusalHarvest(options: {
   ) {
     // Legacy blends can propose a changed edge pick during an edit. Keep
     // their full validation and ordinary commit replay.
-    const mayCarry = listFeaturesInOrder(document).some(
-      ({ data }) =>
-        (data.featureKind === 'fillet' || data.featureKind === 'chamfer') &&
-        data.edgeReferences === undefined
-    );
-    return mayCarry
+    return mayCarry(document)
       ? syncFor(owner, document)
       : syncFor(owner, document, undefined, lineageDemand, {
           proposeCarry: false
@@ -197,8 +200,23 @@ export function useRefusalHarvest(options: {
         if (captureFor(owner, diagnostic) === capture) save(capture);
       };
     },
-    syncCandidate: ((...args) =>
-      syncFor('operation', ...args)) as GeometryWorkerApi['syncOnce'],
+    // With live lineage the workspace may adopt this exact check without
+    // broadcasting again. A proposal cannot seed a persisted session, so
+    // request a plain build when no edge selection can possibly carry.
+    syncCandidate: ((...args) => {
+      const [document, analysis, demand, options] = args;
+      if (
+        !analysis &&
+        demand !== undefined &&
+        options?.proposeCarry === undefined &&
+        !mayCarry(document)
+      )
+        return syncFor('operation', document, undefined, demand, {
+          ...options,
+          proposeCarry: false
+        });
+      return syncFor('operation', ...args);
+    }) as GeometryWorkerApi['syncOnce'],
     syncOperationForCommit: (
       document: ProjectDocument,
       demand: readonly BodyId[]

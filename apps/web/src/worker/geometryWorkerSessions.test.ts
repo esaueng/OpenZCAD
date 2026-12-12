@@ -245,7 +245,8 @@ describe('geometry worker persisted sessions', { timeout: 15_000 }, () => {
     await vi.waitFor(
       () =>
         expect(adapter.captureHistorySession).toHaveBeenCalledWith(
-          expect.objectContaining({ version: retained.version })
+          expect.objectContaining({ version: retained.version }),
+          expect.any(Function)
         ),
       { timeout: KERNEL_SESSION_IDLE_MS + 2_000 }
     );
@@ -556,7 +557,8 @@ describe('geometry worker persisted sessions', { timeout: 15_000 }, () => {
     expect(store.load).toHaveBeenCalledWith(
       document.projectId,
       expect.any(String),
-      'identity'
+      'identity',
+      expect.any(Function)
     );
     expect(adapter.syncDocument.mock.calls[0]?.[4]).toEqual(
       expect.objectContaining({ persistedSession: SESSION })
@@ -703,7 +705,9 @@ describe('geometry worker persisted sessions', { timeout: 15_000 }, () => {
     // The switch re-arms A's idle wait: past it twice over.
     await settle();
     await settle();
-    expect(adapter.captureHistorySession).not.toHaveBeenCalledWith(document);
+    expect(
+      adapter.captureHistorySession.mock.calls.map((args) => args.at(0))
+    ).not.toContainEqual(document);
     expect(store.save).not.toHaveBeenCalledWith(
       expect.objectContaining({ projectId: document.projectId })
     );
@@ -989,6 +993,29 @@ describe('geometry worker persisted sessions', { timeout: 15_000 }, () => {
     expect(adapter.captureHistorySession).not.toHaveBeenCalled();
     expect(store.save).not.toHaveBeenCalled();
   });
+
+  it.each([true, false])(
+    'rechecks live ownership before flushing a library close (persist=%s)',
+    async (persistSession) => {
+      const { scope, adapter } = await installWorker();
+      post(scope, {
+        type: 'sync',
+        document,
+        lineageDemand: [],
+        persistSession
+      });
+      await vi.waitFor(() =>
+        expect(published(scope, document.version)).toBe(true)
+      );
+      post(scope, { type: 'cancel', saveSessionFor: document.projectId });
+      expect(adapter.captureHistorySession).toHaveBeenCalledTimes(
+        persistSession ? 1 : 0
+      );
+      await settle();
+      expect(store.save).toHaveBeenCalledTimes(persistSession ? 1 : 0);
+      expect(adapter.warmHistory).not.toHaveBeenCalled();
+    }
+  );
 
   it('drops the pending capture and warm-up when the project closes', async () => {
     const { scope, adapter } = await installWorker();
