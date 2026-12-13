@@ -69,6 +69,7 @@ describe('the tablet stage on an iPad', () => {
     );
     expect(lowered).toHaveLength(1);
     expect(lowered[0]).toContain('.compact-tray-verbs');
+    expect(lowered[0]).toContain('.compact-tray.is-mode.is-icon-only');
     expect(lowered[0]).toContain(
       '.compact-command-row .in-place-command.is-tray'
     );

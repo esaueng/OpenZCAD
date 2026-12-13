@@ -6,8 +6,13 @@ import {
   type ReactNode
 } from 'react';
 import { createPortal } from 'react-dom';
-import { useCompactTray, useCompactTrayHost } from './compactSlots';
+import {
+  useCompactTray,
+  useCompactTrayHost,
+  type CompactTrayWork
+} from './compactSlots';
 import { trayLabel } from './shortLabels';
+import { TOOL_NAME_ATTRIBUTE, TOOL_NAMES_SIDE_ATTRIBUTE } from './ToolNames';
 
 /**
  * One verb in a mode's tray: a 44 px icon, its short word under it, and its
@@ -29,7 +34,9 @@ export interface TrayItem {
 /**
  * A mode's tray (U12 slice 7): the sheet's row at peek, each icon with a
  * short word under it (`trayLabel`). Each verb opens its page over the
- * tray, where the sheet's Back returns.
+ * tray, where the sheet's Back returns. On an iPad (U13) the row is icons
+ * alone, as Build's is: each keeps its full name for assistive tech, and
+ * its short word stands above it on demand, or always (`ToolNames`).
  */
 export function TrayRow({
   label,
@@ -40,9 +47,16 @@ export function TrayRow({
   items: readonly TrayItem[];
   page: string | null;
 }) {
-  const trailing = useCompactTray()?.trailing ?? null;
+  const tray = useCompactTray();
+  const trailing = tray?.trailing ?? null;
+  const iconOnly = tray?.iconOnly === true;
   return (
-    <div className="compact-tray is-mode" role="toolbar" aria-label={label}>
+    <div
+      className={`compact-tray is-mode${iconOnly ? ' is-icon-only' : ''}`}
+      role="toolbar"
+      aria-label={label}
+      {...(iconOnly ? { [TOOL_NAMES_SIDE_ATTRIBUTE]: 'above' } : {})}
+    >
       <div className="compact-tray-tools">
         {items.map((item) => (
           <button
@@ -56,10 +70,13 @@ export function TrayRow({
               ? { 'aria-expanded': page === item.key }
               : { 'aria-pressed': item.pressed })}
             data-tray-item={item.key}
+            {...(iconOnly
+              ? { [TOOL_NAME_ATTRIBUTE]: trayLabel(item.label) }
+              : {})}
             onClick={item.onPress}
           >
             {item.icon}
-            <TrayCaption label={trayLabel(item.label)} />
+            {iconOnly ? null : <TrayCaption label={trayLabel(item.label)} />}
           </button>
         ))}
       </div>
@@ -273,6 +290,25 @@ export function CompactTrayAnchor() {
   }, [element, setHost, tray]);
   useLayoutEffect(() => () => setHost?.(null), [setHost]);
   return <div ref={setElement} className="compact-tray-anchor" />;
+}
+
+/**
+ * Says the work a tray's open page holds while `work` is set (an Assemble
+ * card being set up, a parameter's keypad draft), so what would take the
+ * page away or cover it (Measure, the inspection palette's pages) says
+ * why instead of dropping it (`CompactTrayWork`). Withdrawn when `work`
+ * goes back to null or the holder unmounts.
+ */
+export function useTrayWork(work: CompactTrayWork | null) {
+  const holdWork = useCompactTray()?.holdWork;
+  const holder = useRef({}).current;
+  const reason = work?.reason ?? null;
+  const keptUnderPage = work?.keptUnderPage === true;
+  useEffect(() => {
+    if (!holdWork || reason === null) return;
+    holdWork(holder, { reason, keptUnderPage });
+    return () => holdWork(holder, null);
+  }, [holdWork, holder, reason, keptUnderPage]);
 }
 
 /**

@@ -377,6 +377,7 @@
     .compact-sheet[data-detent='peek'].is-row
       :is(
         .compact-tray-slot:not([hidden]) .compact-tray-verbs,
+        .compact-tray-slot:not([hidden]) .compact-tray.is-mode.is-icon-only,
         .compact-command-row .in-place-command.is-tray
       )
   )
@@ -487,6 +488,8 @@
     :is(
       .compact-header,
       .compact-stage-controls,
+      .inspect-palette,
+      .inspect-section-bar,
       .viewer-rail-stack,
       .compact-tabs:not(.is-empty)
     ) {
@@ -541,4 +544,420 @@
     opacity: 0;
     transform: translateX(14px);
   }
+}
+
+/* ── The inspection palette (U12, U13) ───────────────────────────
+   A small floating pill of icons on the stage in every 3D mode: the
+   dotted grip, Display, Measure, Section and the fold chevron. Placed in
+   pixels by InspectPalette (left and top); the probe below is the room it
+   may stand in, inset for the safe area. Its names are text beside it
+   (ToolNames), so its buttons never grow for words. */
+.inspect-palette-room {
+  position: absolute;
+  top: var(--sp-2);
+  bottom: var(--sp-2);
+  left: max(var(--sp-2), env(safe-area-inset-left));
+  right: max(var(--sp-2), env(safe-area-inset-right));
+  pointer-events: none;
+  visibility: hidden;
+}
+
+.inspect-palette {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: var(--sp-1);
+  border-radius: 999px;
+  background: var(--color-surface);
+  color: var(--color-text);
+  box-shadow: var(--surface-rim), var(--shadow-2);
+  pointer-events: auto;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.inspect-palette[hidden] {
+  display: none;
+}
+
+.inspect-palette.is-moving {
+  box-shadow:
+    0 0 0 2px var(--color-accent),
+    var(--shadow-2);
+}
+
+.inspect-palette :is(button, .inspect-palette-grip) {
+  -webkit-touch-callout: none;
+}
+
+.inspect-palette-grip,
+.inspect-palette-button,
+.inspect-palette-fold {
+  position: relative;
+  box-sizing: border-box;
+  width: var(--compact-target);
+  height: var(--compact-target);
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--color-text);
+  cursor: pointer;
+}
+
+/* The grip carries the dots: a shorter target than the tools would be
+   under 44px, so it stays as tall and tells drag from tap by distance. */
+.inspect-palette-grip {
+  color: var(--color-accent);
+  cursor: grab;
+  touch-action: none;
+}
+
+.inspect-palette.is-moving .inspect-palette-grip {
+  cursor: grabbing;
+}
+
+/* A hairline between the grip and the tools. */
+.inspect-palette:not(.is-collapsed) .inspect-palette-grip::after {
+  content: '';
+  position: absolute;
+  left: 25%;
+  right: 25%;
+  bottom: -1px;
+  height: 1px;
+  background: var(--color-border);
+}
+
+.inspect-palette-fold {
+  color: var(--color-text-muted);
+}
+
+/* Along a short stage (a small phone held sideways): a row, the hairline
+   standing after the grip. */
+.inspect-palette[data-orientation='horizontal'] {
+  flex-direction: row;
+}
+
+.inspect-palette[data-orientation='horizontal']:not(.is-collapsed)
+  .inspect-palette-grip::after {
+  left: auto;
+  right: -1px;
+  top: 25%;
+  bottom: 25%;
+  width: 1px;
+  height: auto;
+}
+
+/* Its chevron folds toward the grip, along the row. */
+.inspect-palette[data-orientation='horizontal'] .inspect-palette-fold > svg {
+  transform: rotate(90deg);
+}
+
+/* Folded, the grip is the palette: one solid button. */
+.inspect-palette.is-collapsed .inspect-palette-grip {
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+}
+
+/* The cut stays on while folded: a dot on the folded button says so. */
+.inspect-palette-badge {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  background: var(--color-on-accent);
+  box-shadow: 0 0 0 2px var(--color-accent);
+}
+
+.inspect-palette-button[aria-disabled='true'] {
+  color: var(--color-text-dim);
+}
+
+@media (hover: hover) {
+  .inspect-palette-button:hover:not(
+      [aria-pressed='true'],
+      [aria-disabled='true']
+    ),
+  .inspect-palette-fold:hover {
+    background: var(--color-surface-hover);
+  }
+}
+
+.inspect-palette-button:enabled:active:not([aria-pressed='true']),
+.inspect-palette-fold:active {
+  background: var(--color-surface-hover);
+}
+
+.inspect-palette-button[aria-expanded='true']:not([aria-pressed='true']) {
+  background: var(--color-accent-dim);
+  color: var(--color-accent);
+}
+
+/* The cut's own controls, beside the palette and moving with it. */
+.inspect-section-bar {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-1);
+  max-width: calc(100% - 2 * var(--sp-2));
+  box-sizing: border-box;
+  padding: var(--sp-1) var(--sp-1) var(--sp-1) var(--sp-2);
+  border-radius: var(--radius-xl);
+  background: var(--color-surface);
+  color: var(--color-text);
+  box-shadow: var(--surface-rim), var(--shadow-2);
+  pointer-events: auto;
+}
+
+.inspect-section-plane {
+  min-width: 64px;
+  min-height: var(--compact-target);
+  padding: 0 var(--sp-2);
+  border: var(--border-thin);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-2);
+  color: var(--color-text);
+  font: inherit;
+  font-size: 15px;
+}
+
+.inspect-section-slider {
+  flex: 1 1 112px;
+  min-width: 96px;
+  max-width: 220px;
+  height: var(--compact-target);
+  margin: 0;
+  accent-color: var(--color-accent);
+  touch-action: none;
+}
+
+.inspect-section-value {
+  min-width: 56px;
+  font-size: 13px;
+  white-space: nowrap;
+  color: var(--color-text-muted);
+}
+
+.inspect-section-note {
+  font-size: 13px;
+  color: var(--color-text-muted);
+}
+
+.inspect-section-button {
+  width: var(--compact-target);
+  height: var(--compact-target);
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--color-text);
+  cursor: pointer;
+}
+
+.inspect-section-button:active {
+  background: var(--color-surface-hover);
+}
+
+.inspect-section-button.is-warning {
+  color: var(--color-warning);
+}
+
+/* ── Tool names: text beside icon-only controls ────────────────
+   No box: the page's own background as a soft halo keeps the words
+   readable over the model, the grid and either theme, with nothing read
+   back from the canvas. They fade and slide 3px in, never over the
+   finger's control. */
+.tool-names-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: var(--z-tooltip);
+}
+
+.tool-name {
+  position: fixed;
+  left: 0;
+  top: 0;
+  max-width: 40vw;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 1px 2px;
+  font-size: 13px;
+  font-weight: var(--fw-medium);
+  line-height: 1.3;
+  color: var(--color-text);
+  text-shadow:
+    0 0 2px var(--color-bg),
+    0 0 4px var(--color-bg),
+    0 0 6px var(--color-bg),
+    0 0 8px var(--color-bg);
+  pointer-events: none;
+}
+
+.tool-name.is-always {
+  font-size: 11px;
+  color: var(--color-text-muted);
+}
+
+.tool-name.is-always.is-pointed {
+  color: var(--color-text);
+}
+
+.tool-name[data-side='right'] {
+  --tool-name-dx: -3px;
+}
+
+.tool-name[data-side='left'] {
+  --tool-name-dx: 3px;
+}
+
+.tool-name[data-side='above'] {
+  --tool-name-dy: 3px;
+}
+
+.tool-name[data-side='below'] {
+  --tool-name-dy: -3px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-reduced-motion='true']) .tool-name.is-on-demand {
+    animation: tool-name-in 150ms var(--ease-out) both;
+  }
+}
+
+@keyframes tool-name-in {
+  from {
+    opacity: 0;
+    transform: translate(var(--tool-name-dx, 0), var(--tool-name-dy, 0));
+  }
+}
+
+@media (forced-colors: active) {
+  .tool-name {
+    color: CanvasText;
+    background: Canvas;
+    text-shadow: none;
+  }
+}
+
+/* Named controls are looked at by holding them: no callout or selection
+   takes the hold. */
+[data-tool-names] [data-tool-name] {
+  -webkit-touch-callout: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* ── The iPad's icon-only rail and trays (U13) ─────────────────
+   Fixed-size icons; their names stand beside the rail and above the
+   tray, on demand or always (Settings › Controls › Tool names). */
+.app-shell[data-tablet] {
+  --tablet-rail: 72px;
+}
+
+.app-shell[data-tablet] .compact-tabs:not(.is-empty) {
+  align-items: center;
+}
+
+.app-shell[data-tablet] .compact-tab {
+  flex: none;
+  width: 48px;
+  height: 48px;
+  min-height: 48px;
+  padding: 0;
+  border-radius: var(--radius-lg);
+}
+
+.compact-tray.is-icon-only .compact-tray-row {
+  justify-content: center;
+}
+
+.compact-tray.is-icon-only .compact-tray-verbs {
+  flex: 0 1 auto;
+  gap: var(--sp-1);
+}
+
+.compact-tray.is-icon-only .compact-tray-button {
+  flex: none;
+  width: 48px;
+  min-width: 48px;
+  height: 48px;
+  padding: 0;
+}
+
+.app-shell[data-tablet] .compact-tray.is-icon-only .compact-tray-all {
+  padding-inline: 0;
+}
+
+/* Build has five targets. Other modes vary from two to six, including
+   Comments. Keep the command and tool pages at their normal width. */
+.app-shell[data-tablet]
+  .compact-sheet[data-detent='peek']:has(
+    .compact-tray-slot:not([hidden]) .compact-tray.is-icon-only:not(.is-mode)
+  ) {
+  max-width: 288px;
+}
+
+.app-shell[data-tablet]
+  .compact-sheet[data-detent='peek']:has(
+    .compact-tray-slot:not([hidden]) .compact-tray.is-icon-only.is-mode
+  ) {
+  width: max-content;
+  max-width: calc(100% - 2 * var(--tablet-gap));
+}
+
+.app-shell[data-tablet] .compact-stage-controls > .compact-tray.is-icon-only {
+  max-width: 288px;
+}
+
+/* Share the slider's column with its readout on a phone. The range still
+   receives touches over the full height, including through the readout. */
+.inspect-section-bar.is-compact:has(.inspect-section-slider):not(
+    :has(.is-warning)
+  ) {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr) repeat(3, var(--compact-target));
+  width: 100%;
+}
+
+.inspect-section-bar.is-compact .inspect-section-plane {
+  width: 64px;
+  padding-inline: 2px;
+}
+
+.inspect-section-bar.is-compact
+  :is(.inspect-section-slider, .inspect-section-value) {
+  grid-column: 2;
+  grid-row: 1;
+  min-width: 0;
+  width: 100%;
+}
+
+.inspect-section-bar.is-compact .inspect-section-slider {
+  padding-bottom: 14px;
+  box-sizing: border-box;
+}
+
+.inspect-section-bar.is-compact .inspect-section-value {
+  align-self: end;
+  text-align: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 11px;
+  pointer-events: none;
 }

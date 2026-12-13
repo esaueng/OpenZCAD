@@ -1367,10 +1367,16 @@ import {
 import {
   SHEET_INERT_ATTRIBUTE,
   yieldCompactSheet,
+  type CompactInspectProps,
   type CompactProjectSheet,
   type CompactSelectionAction,
   type CompactSelectionSheet
 } from './components/compact/compactSlots';
+import type {
+  CompactDisplayControls,
+  CompactSectionControls,
+  CompactViewsControls
+} from './components/compact/inspectPages';
 import type CompactPanelBodyComponent from './components/compact/CompactPanels';
 import type { ModelPanelSource } from './components/modelPanels/modelPanelProps';
 import { useBuildToolNavigation } from './hooks/useBuildToolNavigation';
@@ -44956,6 +44962,64 @@ export function App() {
       ...current,
       showGrid: !current.showGrid
     }));
+  // The cut, the display and the views as View's tray and the floating
+  // inspection palette both drive them: one object, so the two never drift.
+  const compactSectionControls: CompactSectionControls = {
+    current: viewportViewerSettings.sectionView ?? null,
+    rangeFor: sectionRange,
+    outline: sectionOutline,
+    units: viewportUnits ?? doc.units,
+    onToggle: toggleSectionView,
+    onPlane: setSectionPlane,
+    onOffset: setSectionOffset,
+    onCommit: commitSectionCut,
+    onFlip: flipSectionDirection,
+    onExport: () => void handleExportSectionDxf(),
+    onPick: toggleSectionPick,
+    picking: sectionPick,
+    sourceLost: shownSectionSourceLost
+  };
+  const compactDisplayControls: CompactDisplayControls = {
+    settings: viewerSettings,
+    projection,
+    onDisplayMode: setDisplayMode,
+    onToggleXray: toggleXray,
+    onToggleProjection: toggleProjection,
+    onToggleOrbitMode: toggleOrbitMode,
+    onToggleGrid: toggleGrid,
+    onFit: requestFit
+  };
+  const compactViewsControls: CompactViewsControls = {
+    onView: requestView,
+    ...(savedViewsControl ? { saved: savedViewsControl } : {})
+  };
+  // The floating inspection palette (U12, U13): in every 3D mode, Draw
+  // excepted. Measure in Build is a command of its own that ends the one
+  // running: with a command's input open, starting it would drop that
+  // input unasked, so the palette says why and leaves it (as Move's guard
+  // asks first on the rail).
+  const compactMeasureBlockedReason =
+    !modelingLocked &&
+    resolvedWorkspaceMode === 'build' &&
+    (tool !== null ||
+      inPlace.tool !== null ||
+      (interaction.mode !== 'idle' && interaction.mode !== 'sketch'))
+      ? 'Finish or cancel the running command, then measure.'
+      : null;
+  const compactInspect: CompactInspectProps | null =
+    compactShell && !drawingMode
+      ? {
+          measure: {
+            on: measuring,
+            toggle: toggleMeasure,
+            disabledReason: compactMeasureBlockedReason
+          },
+          section: compactSectionControls,
+          display: compactDisplayControls,
+          views: compactViewsControls,
+          onReason: (reason) => setStatus(reason)
+        }
+      : null;
   // U12 slice 7: View's and Tweak's tray in the compact sheet, in place of
   // View's bar and rail and Tweak's rail and flyouts. Each control runs the
   // handler those run. U12 slice 9: Draw's tray is the drawing workspace's
@@ -45017,35 +45081,9 @@ export function App() {
               toggle: toggleMeasure,
               dock: measurementDock
             }}
-            section={{
-              current: viewportViewerSettings.sectionView ?? null,
-              rangeFor: sectionRange,
-              outline: sectionOutline,
-              units: viewportUnits ?? doc.units,
-              onToggle: toggleSectionView,
-              onPlane: setSectionPlane,
-              onOffset: setSectionOffset,
-              onCommit: commitSectionCut,
-              onFlip: flipSectionDirection,
-              onExport: () => void handleExportSectionDxf(),
-              onPick: toggleSectionPick,
-              picking: sectionPick,
-              sourceLost: shownSectionSourceLost
-            }}
-            display={{
-              settings: viewerSettings,
-              projection,
-              onDisplayMode: setDisplayMode,
-              onToggleXray: toggleXray,
-              onToggleProjection: toggleProjection,
-              onToggleOrbitMode: toggleOrbitMode,
-              onToggleGrid: toggleGrid,
-              onFit: requestFit
-            }}
-            views={{
-              onView: requestView,
-              ...(savedViewsControl ? { saved: savedViewsControl } : {})
-            }}
+            section={compactSectionControls}
+            display={compactDisplayControls}
+            views={compactViewsControls}
             parts={{
               bodies: partsProps.bodies,
               hiddenBodyIds: partsProps.hiddenBodyIds,
@@ -45168,6 +45206,7 @@ export function App() {
                   : selectedFeature && featureSelectionSource !== 'inferred'
                     ? selectedFeature.name
                     : commandContextLabel(commandSelection),
+              inspect: compactInspect,
               // U12 slice 6: an open sketch takes over the shell.
               sketch:
                 interaction.mode === 'sketch'

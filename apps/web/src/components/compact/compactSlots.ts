@@ -18,6 +18,11 @@ import type { ToolAvailability, ToolId } from '../../lib/tools';
 import type { PaletteCommand } from '../CommandBar';
 import type { TopBarProps } from '../TopBar';
 import type { UnusedMeshPayloadsProps } from '../UnusedMeshPayloads';
+import type {
+  CompactDisplayControls,
+  CompactSectionControls,
+  CompactViewsControls
+} from './inspectPages';
 
 /**
  * Where an in-place command's bar goes in the compact workspace (U12 slice
@@ -328,6 +333,34 @@ export interface CompactChromeProps {
    * selection chip opens the tray's selection page. Null outside a sketch.
    */
   sketch?: CompactSketchChrome | null;
+  /**
+   * The floating inspection palette (U12, U13): Display, Measure and
+   * Section in every 3D mode, without leaving it. Null where the stage
+   * shows no model to inspect (Draw) or outside the compact workspace.
+   */
+  inspect?: CompactInspectProps | null;
+}
+
+/**
+ * What the inspection palette runs: the handlers View's tray, bar and rail
+ * already run, so the palette and the tray can never drift apart.
+ */
+export interface CompactInspectProps {
+  measure: {
+    on: boolean;
+    toggle(next: boolean): void;
+    /**
+     * Why Measure cannot start now (a sketch open, a command with input
+     * of its own running), or null. Starting it would end that command
+     * and its unapplied input with it, so the palette says why instead.
+     */
+    disabledReason?: string | null;
+  };
+  section: CompactSectionControls;
+  display: CompactDisplayControls;
+  views: CompactViewsControls;
+  /** Says a refusal in the status line, as the rails' refusals are. */
+  onReason?(reason: string): void;
 }
 
 /** What the compact header shows of an open sketch. */
@@ -509,6 +542,36 @@ export interface CompactTraySlot {
    * outside Build), so the row is the one bar at the foot. Null otherwise.
    */
   trailing?: ReactNode;
+  /**
+   * The inspection palette stands on the stage (`InspectPalette`): it says
+   * an armed section pick's prompt, so a tray leaves that to it.
+   */
+  inspectPalette?: boolean;
+  /**
+   * An iPad's tray (U13): fixed-size icons with no word under them, each
+   * name shown beside its button on demand, or always (`ToolNames`), as
+   * Build's tray does.
+   */
+  iconOnly?: boolean;
+  /**
+   * Says (or, with null, withdraws) the work the tray's open page holds
+   * that leaving it would drop (`useTrayWork` in `CompactTray`). `holder`
+   * tells several holders apart.
+   */
+  holdWork?(holder: object, work: CompactTrayWork | null): void;
+}
+
+/**
+ * Work a tray's open page holds that leaving the page would drop: an
+ * Assemble card being set up, a parameter's keypad draft. Measure, which
+ * opens a page of its own in the page's place, says `reason` instead of
+ * starting; the inspection palette's pages, which stand over it, say it
+ * too unless the work outlives being covered (`keptUnderPage`).
+ */
+export interface CompactTrayWork {
+  reason: string;
+  /** The work is kept while another page stands over its page. */
+  keptUnderPage?: boolean;
 }
 
 export const CompactTrayContext = createContext<CompactTraySlot | null>(null);
