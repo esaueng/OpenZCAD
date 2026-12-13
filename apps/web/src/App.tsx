@@ -848,6 +848,7 @@ import type { DirectEditFixtureOutcome } from './lib/directEditFixture';
 import type * as InteractionDiagnostics from './lib/interactionDiagnostics';
 import { KERNEL_BUILD, supportsBlendGroupEdits } from './lib/kernelBuild';
 import { sampledShoulderMove } from './lib/interaction/sampledShoulderMove';
+import { tapAddsEdge } from './lib/interaction/tapAddsEdge';
 import {
   chordFromEvent,
   chordLeavesTypingAlone,
@@ -26190,12 +26191,17 @@ export function App() {
 
   function selectTopologyFromViewer(
     selection: TopologySelection | null,
-    additive: boolean,
+    shiftAdds: boolean,
     detail?: PickDetail
   ) {
     if (!doc) {
       return;
     }
+    // A finger has no Shift: while a fillet or chamfer holds edges, a tap on
+    // another edge of that body adds it, and a tap on a held one drops it.
+    const additive =
+      shiftAdds ||
+      tapAddsEdge(selection, detail?.pointerType, interactionRef.current);
     if (selection && currentGeometrySnapshot !== null) {
       setStatus(
         'The model is still updating. Try that selection again when it finishes.'
@@ -26436,7 +26442,9 @@ export function App() {
     // Measuring owns the pick outright. Without this return the same click
     // went on to arm a sketch, arm a drag handle, and replace the selection —
     // so an inspection pass rewrote the state a modelling session was holding.
-    if (handleMeasurementPick(selection, additive, detail)) {
+    // Measure reads Shift itself (a run of edges, not a second pick): a
+    // tap that adds to a held fillet's edges is no Shift to it.
+    if (handleMeasurementPick(selection, shiftAdds, detail)) {
       return;
     }
     // The Plane and Axis cards ask for faces and edges: such a click is
@@ -26749,9 +26757,11 @@ export function App() {
       if (!additive) {
         setTool(null);
       }
+      const tapped =
+        detail?.pointerType === 'touch' || detail?.pointerType === 'pen';
       setStatus(
         nextEdges.length > 0
-          ? `${nextEdges.length} edge${nextEdges.length === 1 ? '' : 's'} selected.`
+          ? `${nextEdges.length} edge${nextEdges.length === 1 ? '' : 's'} selected.${tapped && appSettings.experiments.directManipulation ? ' Tap more edges to round them together.' : ''}`
           : 'Edge selection cleared.'
       );
       return;

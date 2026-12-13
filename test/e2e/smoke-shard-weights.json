@@ -39,6 +39,7 @@
   "compact-shell.spec.ts": 21,
   "compact-sketch.spec.ts": 38,
   "compact-stage-overlaps.spec.ts": 21,
+  "compact-tap-add-edges.spec.ts": 20,
   "compact-tray-labels.spec.ts": 25,
   "compact-view-tweak.spec.ts": 33,
   "configuration-export.spec.ts": 17,
