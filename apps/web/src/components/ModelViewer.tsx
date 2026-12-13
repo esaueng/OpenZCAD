@@ -3619,6 +3619,8 @@ export function ModelViewer({
   /** The selection as rendered: an exact preview may renumber the face. */
   const selectedTopologyRef = useRef(selectedTopology);
   selectedTopologyRef.current = selectedTopology;
+  const selectedEdgesRef = useRef(selectedEdges);
+  selectedEdgesRef.current = selectedEdges;
   const edgeHandleRef = useRef(edgeHandle);
   edgeHandleRef.current = edgeHandle;
   const cylinderDimensionModeRef = useRef(cylinderDimensionMode);
@@ -5097,6 +5099,12 @@ export function ModelViewer({
     const rightClickGesture = new RightClickGestureTracker();
     /** Where "select other" has reached, for repeated clicks on one spot. */
     let depthCycle: DepthCycle | null = null;
+    /**
+     * The edges the last two touch or pen taps picked (null for anything
+     * else), oldest first: two quick taps on two different edges add both
+     * to a held fillet, and are no double tap.
+     */
+    let touchTapEdges: [string | null, string | null] = [null, null];
     /**
      * Whether each of the last two primary releases ended a gesture — a
      * handle, camera, sweep or sketch drag — rather than a selection click.
@@ -9122,14 +9130,33 @@ export function ModelViewer({
               .pickAll(event)
               .filter((candidate) => candidate.selection?.kind === 'face')
           : shiftPickStack(event));
+      // A tap on an edge the fillet holds drops it: it does not step to the
+      // face behind it, as a second click at the same spot does.
+      const tapped =
+        event.pointerType === 'touch' || event.pointerType === 'pen';
+      const nearest = stack[0]?.selection;
+      const onHeldEdge =
+        tapped &&
+        nearest?.kind === 'edge' &&
+        selectedEdgesRef.current.some(
+          (edge) => edge.topologyId === nearest.topologyId
+        );
       const stepped = cycleDepthPick(
         stack,
-        depthCycle,
+        onHeldEdge ? null : depthCycle,
         event.clientX,
         event.clientY
       );
       depthCycle = stepped.cycle;
       const result = stepped.candidate;
+      if (tapped) {
+        touchTapEdges = [
+          touchTapEdges[1],
+          result?.selection?.kind === 'edge'
+            ? (result.selection.topologyId ?? null)
+            : null
+        ];
+      }
       // L08: placing a comment takes the nearest body surface under the
       // press and nothing else: no sketch profile, region, ghost plane,
       // datum or placement plane may act on it.
@@ -15358,6 +15385,16 @@ export function ModelViewer({
       )
         return;
       depthCycle = null;
+      // Two quick taps on two different edges added both to the fillet;
+      // they are not a double tap on either.
+      const pointerType = (event as PointerEvent).pointerType;
+      if (
+        (pointerType === 'touch' || pointerType === 'pen') &&
+        touchTapEdges[0] !== null &&
+        touchTapEdges[1] !== null &&
+        touchTapEdges[0] !== touchTapEdges[1]
+      )
+        return;
       // Double-clicking an edge takes the whole smooth run it belongs to.
       // Rounding a lip means selecting every edge around it, and a filleted
       // rim is a run of lines and arcs rather than one edge.

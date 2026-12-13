@@ -105,14 +105,20 @@ test.describe('Tap to add edges on a phone', () => {
       await expect(chip).toContainText('2 edges', { timeout: 30_000 });
       await page.screenshot({ path: testInfo.outputPath('2-two-edges.png') });
 
-      await tapOpenEdge(page, [first.topologyId, second.topologyId]);
+      const third = await tapOpenEdge(page, [
+        first.topologyId,
+        second.topologyId
+      ]);
       await expect(chip).toContainText('3 edges', { timeout: 30_000 });
       await page.screenshot({
         path: testInfo.outputPath('3-three-edges.png')
       });
 
-      // A tap on a held edge drops it.
-      await page.touchscreen.tap(second.x, second.y);
+      // A tap on a held edge drops it, even at the very spot it was just
+      // tapped, past the double-tap window: a second click there would
+      // otherwise step to the face behind the edge (review).
+      await page.waitForTimeout(400);
+      await page.touchscreen.tap(third.x, third.y);
       await expect(chip).toContainText('2 edges', { timeout: 30_000 });
     }
   );

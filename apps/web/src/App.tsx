@@ -26441,7 +26441,9 @@ export function App() {
     // Measuring owns the pick outright. Without this return the same click
     // went on to arm a sketch, arm a drag handle, and replace the selection —
     // so an inspection pass rewrote the state a modelling session was holding.
-    if (handleMeasurementPick(selection, additive, detail)) {
+    // Measure reads Shift itself (a run of edges, not a second pick): a
+    // tap that adds to a held fillet's edges is no Shift to it.
+    if (handleMeasurementPick(selection, shiftAdds, detail)) {
       return;
     }
     // The Plane and Axis cards ask for faces and edges: such a click is
