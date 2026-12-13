@@ -310,6 +310,11 @@ test.describe('the inspection palette on an iPad', () => {
       test.setTimeout(120_000);
       await openBox(page, { width: 1180, height: 820 }, 'tablet');
       await expect(page.locator('.app-shell[data-tablet]')).toBeVisible();
+      await expect(palette(page).getByRole('button')).toHaveCount(4);
+      await tool(page, 'Move or fold inspection tools').tap();
+      await expect(palette(page).getByRole('button')).toHaveCount(1);
+      await tool(page, 'Show inspection tools').tap();
+      await expect(tool(page, 'Section')).toBeVisible();
       const rail = page.getByRole('group', { name: 'Panels' });
       await expect(rail.locator('.compact-tab-label')).toHaveCount(0);
       for (const button of await rail.getByRole('button').all()) {

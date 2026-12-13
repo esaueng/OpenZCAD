@@ -49,6 +49,7 @@ import {
 
 /** A press that moves this far is a drag of the palette, not a tap. */
 export const PALETTE_DRAG_SLOP_PX = 4;
+const TOUCH_DRAG_SLOP_PX = 10;
 /**
  * The narrowest the section bar wraps to beside the palette: its plane,
  * a usable slider and its three buttons over two lines.
@@ -357,8 +358,12 @@ export function InspectPalette({
     }
     const dx = event.clientX - current.x;
     const dy = event.clientY - current.y;
-    if (!current.moved && Math.hypot(dx, dy) < PALETTE_DRAG_SLOP_PX) return;
     if (!current.moved) {
+      const threshold =
+        event.pointerType === 'touch' || event.pointerType === 'pen'
+          ? TOUCH_DRAG_SLOP_PX
+          : PALETTE_DRAG_SLOP_PX;
+      if (Math.hypot(dx, dy) < threshold) return;
       current.moved = true;
       setMoving(true);
     }
