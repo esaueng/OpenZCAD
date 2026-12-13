@@ -5,6 +5,7 @@ import {
   PALETTE_GAP,
   TOOL_NAMES_STORAGE_KEY,
   paletteRoom,
+  uprightMeetsCube,
   placePalette,
   placeSectionBar,
   placementAt,
@@ -139,6 +140,47 @@ describe('where the palette may stand', () => {
     });
     expect(room.right).toBe(444 - PALETTE_GAP);
     expect(room.bottom).toBe(382);
+  });
+
+  it('ends above a surface claiming the stage’s foot', () => {
+    // The modeling guide's card across a phone's stage, under its palette.
+    const obstacles = {
+      sheet: null,
+      controls: { left: 8, top: 640, right: 382, bottom: 684 },
+      rail: null,
+      cube: null
+    };
+    expect(
+      paletteRoom(PHONE_STAGE, { ...obstacles, footClaimTop: 465 }).bottom
+    ).toBe(465 - PALETTE_GAP);
+    // Lower than the floating row, or with none, the row still decides.
+    expect(
+      paletteRoom(PHONE_STAGE, { ...obstacles, footClaimTop: 700 }).bottom
+    ).toBe(640 - PALETTE_GAP);
+    expect(
+      paletteRoom(PHONE_STAGE, { ...obstacles, footClaimTop: null }).bottom
+    ).toBe(640 - PALETTE_GAP);
+  });
+
+  it('lies along the foot where the cube leaves no room under it', () => {
+    // A phone held landscape, its side sheet raised: the cube stands at the
+    // room's trailing top, and an upright palette would go beside it, out
+    // over the model.
+    const room = { left: 8, top: 60, right: 436, bottom: 289 };
+    const cube = { left: 360, top: 70, right: 424, bottom: 150 };
+    expect(uprightMeetsCube({ x: 1, y: 1 }, SIZE, room, cube)).toBe(true);
+    // Moved to the leading edge, it clears the cube upright.
+    expect(uprightMeetsCube({ x: 0, y: 1 }, SIZE, room, cube)).toBe(false);
+    // A portrait phone has room under the cube.
+    expect(
+      uprightMeetsCube({ x: 1, y: 1 }, SIZE, PHONE_STAGE, {
+        left: 300,
+        top: 70,
+        right: 376,
+        bottom: 150
+      })
+    ).toBe(false);
+    expect(uprightMeetsCube({ x: 1, y: 1 }, SIZE, room, null)).toBe(false);
   });
 
   it('starts right of an iPad’s rail, and ignores a phone’s bar below', () => {

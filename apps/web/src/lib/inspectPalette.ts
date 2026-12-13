@@ -231,6 +231,11 @@ export interface PaletteObstacles {
   rail: PaletteRect | null;
   /** The view cube and its neighbours, or null. */
   cube: PaletteRect | null;
+  /**
+   * Where the stage's foot claim starts (`useStageFootClaim`): the top of
+   * the modeling guide's card or Assemble's timeline, or null with none.
+   */
+  footClaimTop?: number | null;
 }
 
 /** Gap kept between the palette and whatever it stands beside. */
@@ -267,6 +272,19 @@ export function paletteRoom(
   }
   if (controls && controls.bottom > controls.top) {
     bottom = Math.min(bottom, controls.top - PALETTE_GAP);
+  }
+  // A surface claiming the stage's foot (the modeling guide, Assemble's
+  // timeline) keeps its controls: the room ends above it, as a floating
+  // panel's lane does (quiet-stage.css), so the palette never stands over
+  // the guide's Next.
+  const { footClaimTop } = obstacles;
+  if (
+    footClaimTop !== null &&
+    footClaimTop !== undefined &&
+    footClaimTop > top &&
+    footClaimTop < room.bottom
+  ) {
+    bottom = Math.min(bottom, footClaimTop - PALETTE_GAP);
   }
   // A rail on the stage's leading edge, upright beside the model; the
   // phone's panel bar stands under the stage and leaves the room as it is.
@@ -315,6 +333,30 @@ function overlaps(
     at.left + at.size.width > rect.left &&
     at.top < rect.bottom &&
     at.top + at.size.height > rect.top
+  );
+}
+
+/**
+ * Whether the palette, stood upright at `placement`, would meet the cube
+ * with no room under it: `placePalette` would then put it beside the cube,
+ * out in the stage's middle, where a short stage (a phone held landscape)
+ * has its model and its handles. Laid along the room's foot instead, it
+ * keeps to its edge.
+ */
+export function uprightMeetsCube(
+  placement: Pick<InspectPalettePlacement, 'x' | 'y'>,
+  size: { width: number; height: number },
+  room: PaletteRect,
+  cube: PaletteRect | null
+): boolean {
+  if (!cube) return false;
+  const spanX = Math.max(0, room.right - room.left - size.width);
+  const spanY = Math.max(0, room.bottom - room.top - size.height);
+  const left = room.left + spanX * (fraction(placement.x) ?? 1);
+  const top = room.top + spanY * (fraction(placement.y) ?? 1);
+  return (
+    overlaps({ left, top, size }, cube) &&
+    cube.bottom + PALETTE_GAP + size.height > room.bottom
   );
 }
 
