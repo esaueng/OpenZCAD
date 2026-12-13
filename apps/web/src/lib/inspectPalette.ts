@@ -231,34 +231,6 @@ export interface PaletteObstacles {
   rail: PaletteRect | null;
   /** The view cube and its neighbours, or null. */
   cube: PaletteRect | null;
-  /**
-   * Where the stage's foot claim starts (`useStageFootClaim`): the top of
-   * the modeling guide's card or Assemble's timeline, or null with none.
-   */
-  footClaimTop?: number | null;
-  /**
-   * The least height the palette needs above a foot claim
-   * (`paletteFootDepth`): a claim that leaves less room above it than
-   * this, with the gap, is not honoured, since the palette, or its section
-   * bar over it, would stand over the claim anyway.
-   */
-  paletteThickness?: number;
-}
-
-/**
- * The least height the palette needs in its room: its depth laid along
- * the foot, and with the section bar open, room for the bar above or below
- * it wherever it stands. Stood in the middle it leaves half the room's
- * spare height on each side, so the bar's height and gap are kept twice.
- */
-export function paletteFootDepth(
-  unit: number,
-  barHeight: number | null
-): number {
-  const palette = unit + 8;
-  return barHeight && barHeight > 0
-    ? palette + 2 * (PALETTE_GAP + barHeight)
-    : palette;
 }
 
 /** Gap kept between the palette and whatever it stands beside. */
@@ -295,20 +267,6 @@ export function paletteRoom(
   }
   if (controls && controls.bottom > controls.top) {
     bottom = Math.min(bottom, controls.top - PALETTE_GAP);
-  }
-  // A surface claiming the stage's foot (the modeling guide, Assemble's
-  // timeline) keeps its controls: the room ends above it, as a floating
-  // panel's lane does (quiet-stage.css), so the palette never stands over
-  // the guide's Next. A claim reaching so high that not even a palette
-  // laid along the foot fits above it leaves the room as it was.
-  const { footClaimTop, paletteThickness = 0 } = obstacles;
-  if (
-    footClaimTop !== null &&
-    footClaimTop !== undefined &&
-    footClaimTop < room.bottom &&
-    footClaimTop - PALETTE_GAP - top >= paletteThickness
-  ) {
-    bottom = Math.min(bottom, footClaimTop - PALETTE_GAP);
   }
   // A rail on the stage's leading edge, upright beside the model; the
   // phone's panel bar stands under the stage and leaves the room as it is.

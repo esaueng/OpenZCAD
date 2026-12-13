@@ -22,10 +22,8 @@ import {
 import { createPortal } from 'react-dom';
 import type { SectionPlaneId } from '@openzcad/viewport';
 import { useInspectPalettePlacement } from '../../hooks/useInspectPalette';
-import type { StageFootClaim } from '../../hooks/useStageFootClaim';
 import {
   PALETTE_GAP,
-  paletteFootDepth,
   paletteRoom,
   placePalette,
   placeSectionBar,
@@ -71,27 +69,6 @@ function rectOf(element: Element | null | undefined): PaletteRect | null {
   if (!element || element.getClientRects().length === 0) return null;
   const { left, top, right, bottom } = element.getBoundingClientRect();
   return right > left && bottom > top ? { left, top, right, bottom } : null;
-}
-
-/** The foot claims `useStageFootClaim` writes on the viewer area. */
-const FOOT_CLAIMS: readonly StageFootClaim[] = [
-  '--workspace-tour-claim',
-  '--motion-timeline-claim'
-];
-
-/**
- * Where the highest claim on the stage's foot starts, in viewport pixels,
- * or null when nothing claims it.
- */
-function footClaimTop(area: Element | null): number | null {
-  if (!(area instanceof HTMLElement)) return null;
-  const claim = Math.max(
-    0,
-    ...FOOT_CLAIMS.map(
-      (property) => parseFloat(area.style.getPropertyValue(property)) || 0
-    )
-  );
-  return claim > 0 ? area.getBoundingClientRect().bottom - claim : null;
 }
 
 /** The cut's offset as the bar shows it: enough digits, no float tail. */
@@ -187,27 +164,18 @@ export function InspectPalette({
     const chrome = palette.closest('.compact-chrome') ?? document;
     const shell = palette.closest('.app-shell') ?? document;
     const controls = chrome.querySelector('.compact-stage-controls');
-    const count = palette.children.length;
-    const unit =
-      (palette.firstElementChild as HTMLElement | null)?.offsetWidth || 44;
     const room = paletteRoom(inset, {
       sheet: rectOf(chrome.querySelector('.compact-sheet:not([hidden])')),
       controls: rectOf(controls),
       rail: rectOf(chrome.querySelector('.compact-tabs:not(.is-empty)')),
-      cube: null,
-      footClaimTop: footClaimTop(shell.querySelector('.viewer-area')),
-      // With the section bar open, room for it too: squeezed into one row
-      // above the claim, the bar would stand over the palette.
-      paletteThickness: paletteFootDepth(
-        unit,
-        barRef.current && !barRef.current.hidden
-          ? barRef.current.offsetHeight
-          : null
-      )
+      cube: null
     });
     roomRect.current = room;
     // Upright where the stage is tall enough for it; a short stage (a
     // small phone held sideways) lays it along the stage instead.
+    const count = palette.children.length;
+    const unit =
+      (palette.firstElementChild as HTMLElement | null)?.offsetWidth || 44;
     const upright = count * unit + (count - 1) * 2 + 8;
     const cube = rectOf(shell.querySelector('.viewer-rail-stack'));
     // On a short portrait phone the cube can push a vertical palette
@@ -307,19 +275,11 @@ export function InspectPalette({
         ? null
         : new ResizeObserver(schedule);
     for (const element of observed) resize?.observe(element);
-    // The stage's foot claims are written on the viewer area's style.
-    const area = palette?.closest('.app-shell')?.querySelector('.viewer-area');
-    const claims =
-      area && typeof MutationObserver !== 'undefined'
-        ? new MutationObserver(schedule)
-        : null;
-    if (area) claims?.observe(area, { attributeFilter: ['style'] });
     window.addEventListener('resize', schedule);
     window.visualViewport?.addEventListener('resize', schedule);
     return () => {
       if (frameId !== null) window.cancelAnimationFrame(frameId);
       resize?.disconnect();
-      claims?.disconnect();
       window.removeEventListener('resize', schedule);
       window.visualViewport?.removeEventListener('resize', schedule);
     };
