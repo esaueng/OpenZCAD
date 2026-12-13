@@ -179,25 +179,48 @@ describe('where the palette may stand', () => {
         paletteThickness: 52
       }).bottom
     ).toBe(120 - PALETTE_GAP);
-    // With the section bar open the palette needs room to stack it: 100 px
-    // above the claim takes the palette or the bar, not both, so the room
-    // stays as it was rather than the bar covering the palette.
+    // With the section bar open the palette needs room for the bar above
+    // or below it wherever it stands: a claim leaving less is not honoured,
+    // rather than the bar falling back onto the palette's row.
     expect(paletteFootDepth(44, null)).toBe(52);
-    expect(paletteFootDepth(44, 52)).toBe(52 + PALETTE_GAP + 52);
-    expect(
-      paletteRoom(PHONE_STAGE, {
-        ...obstacles,
-        footClaimTop: 60 + 100 + PALETTE_GAP,
-        paletteThickness: paletteFootDepth(44, 52)
-      }).bottom
-    ).toBe(640 - PALETTE_GAP);
-    expect(
-      paletteRoom(PHONE_STAGE, {
-        ...obstacles,
-        footClaimTop: 60 + 100 + PALETTE_GAP,
-        paletteThickness: paletteFootDepth(44, null)
-      }).bottom
-    ).toBe(60 + 100);
+    expect(paletteFootDepth(44, 52)).toBe(52 + 2 * (PALETTE_GAP + 52));
+    for (const above of [100, 112]) {
+      expect(
+        paletteRoom(PHONE_STAGE, {
+          ...obstacles,
+          footClaimTop: 60 + above + PALETTE_GAP,
+          paletteThickness: paletteFootDepth(44, 52)
+        }).bottom
+      ).toBe(640 - PALETTE_GAP);
+    }
+    // Honoured, the bar clears the palette wherever it is dragged.
+    const depth = paletteFootDepth(44, 52);
+    const honoured = paletteRoom(PHONE_STAGE, {
+      ...obstacles,
+      footClaimTop: 60 + depth + PALETTE_GAP,
+      paletteThickness: depth
+    });
+    expect(honoured.bottom).toBe(60 + depth);
+    const lying = { width: 200, height: 52 };
+    const bar = { width: 360, height: 52 };
+    for (const y of [0, 0.25, 0.5, 0.75, 1]) {
+      const at = placePalette({ x: 1, y }, lying, honoured);
+      const placed = placeSectionBar(
+        {
+          left: at.left,
+          top: at.top,
+          right: at.left + lying.width,
+          bottom: at.top + lying.height
+        },
+        at.top + lying.height / 2,
+        bar,
+        honoured
+      );
+      const clear =
+        placed.top + bar.height <= at.top ||
+        placed.top >= at.top + lying.height;
+      expect(clear, `palette at y ${y}`).toBe(true);
+    }
   });
 
   it('starts right of an iPad’s rail, and ignores a phone’s bar below', () => {

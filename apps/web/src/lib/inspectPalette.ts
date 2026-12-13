@@ -247,7 +247,9 @@ export interface PaletteObstacles {
 
 /**
  * The least height the palette needs in its room: its depth laid along
- * the foot, and with the section bar open, the bar stacked over it too.
+ * the foot, and with the section bar open, room for the bar above or below
+ * it wherever it stands. Stood in the middle it leaves half the room's
+ * spare height on each side, so the bar's height and gap are kept twice.
  */
 export function paletteFootDepth(
   unit: number,
@@ -255,7 +257,7 @@ export function paletteFootDepth(
 ): number {
   const palette = unit + 8;
   return barHeight && barHeight > 0
-    ? palette + PALETTE_GAP + barHeight
+    ? palette + 2 * (PALETTE_GAP + barHeight)
     : palette;
 }
 
