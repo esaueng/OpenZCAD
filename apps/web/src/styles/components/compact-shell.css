@@ -3114,6 +3114,12 @@
   }
 }
 
+.compact-alerts {
+  display: flex;
+  flex: none;
+  border-radius: 999px;
+}
+
 /* ── The header's warning count (slice 5) ──
    The top bar's warning badge, which the compact header stands in for:
    it opens Diagnostics in the panel sheet. */
@@ -3157,7 +3163,6 @@
 /* The top bar's "Edit not applied" in the header: it brings back the
    refused edit, as the top bar's chip does. */
 .compact-refusal-chip {
-  /* Its words are whole: the project's name gives way first. */
   flex: 0 0 auto;
   box-sizing: border-box;
   min-width: var(--compact-target);
@@ -3190,38 +3195,57 @@
   font-weight: var(--fw-semibold);
 }
 
-/* Beside the warning count, a phone's header has no room for the chip's
-   words as well as a finger's width of the name (at 360px the name was
-   squeezed to nothing): the chip keeps its icon, a 44px button, and its
-   label says what it is. In a header 430px wide and up (its content box),
-   the words fit beside a count. */
+/* Size against the usable header after safe areas. A 440pt phone
+   cannot fit two full alerts alongside the project name and mode. */
 .compact-header {
   container: compact-header / inline-size;
 }
 
-@container compact-header (max-width: 429.98px) {
-  /* A crowded phone header (a refused edit, a warning count): the mode pill
-     is its icon alone, a finger's width, and its name stays its accessible
-     name; the project name keeps its room. */
-  .compact-header:has(> .compact-refusal-chip, > .compact-warning-badge)
+@container compact-header (width < 540px) {
+  .compact-refusal-chip {
+    justify-content: center;
+    padding-inline: var(--sp-1);
+  }
+
+  .compact-refusal-text {
+    font-size: 12px;
+  }
+
+  .compact-warning-badge {
+    padding-inline: 6px;
+    gap: 3px;
+    justify-content: center;
+  }
+
+  .compact-warning-count {
+    font-size: 13px;
+  }
+}
+
+/* Even a lone refusal would squeeze the name below a touch target. */
+@container compact-header (width < 352px) {
+  .compact-refusal-text {
+    display: none;
+  }
+}
+
+@container compact-header (400px <= width < 540px) {
+  /* Keep the mode name and disclosure arrow on larger phones. */
+  .compact-header:has(.compact-alerts) .compact-mode-button > svg:first-child {
+    display: none;
+  }
+}
+
+@container compact-header (width < 400px) {
+  .compact-header:has(.compact-alerts)
     :is(.compact-mode-label, .compact-mode-chevron) {
     display: none;
   }
 
-  .compact-header:has(> .compact-refusal-chip, > .compact-warning-badge)
-    .compact-mode-button {
+  .compact-header:has(.compact-alerts) .compact-mode-button {
     width: var(--compact-target);
     justify-content: center;
     padding: 0;
-  }
-
-  .compact-header:has(> .compact-warning-badge) .compact-refusal-chip {
-    justify-content: center;
-    padding: 0;
-  }
-
-  .compact-header:has(> .compact-warning-badge) .compact-refusal-text {
-    display: none;
   }
 }
 

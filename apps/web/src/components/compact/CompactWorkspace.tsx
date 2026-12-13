@@ -9,6 +9,7 @@ import {
   FileText,
   FolderOpen,
   PanelsTopLeft,
+  PencilOff,
   Map as MapIcon,
   Maximize2,
   Redo2,
@@ -43,6 +44,7 @@ import {
   analysisRuntime,
   useAnalysisRuntime
 } from '../../lib/analysis/analysisRuntime';
+import CompactActionSheet from './CompactActionSheet';
 import { MenuList } from './CompactMenuList';
 import { CompactPanelSheet, PANEL_ICONS } from './CompactPanelSheet';
 import { CompactSelectionPage } from './CompactSelectionPage';
@@ -1296,6 +1298,19 @@ export default function CompactWorkspace({
     }
   };
 
+  const [alertsOpen, setAlertsOpen] = useState(false);
+  const pairedAlerts = Boolean(editRefusal && panels.warningCount > 0);
+  const warnings = `${panels.warningCount} ${panels.warningCount === 1 ? 'warning' : 'warnings'}`;
+  useEffect(() => {
+    if (!pairedAlerts) setAlertsOpen(false);
+  }, [pairedAlerts]);
+  const reviewEdit = () => {
+    // The edit returns as the sheet's content, with no page over it.
+    dispatch({ type: 'leave' });
+    editRefusal?.onReview();
+  };
+  const showDiagnostics = () => panels.onOpen('diagnostics');
+
   const [modeMenuOpen, setModeMenuOpen] = useState(false);
   const modeMenuRef = useRef<HTMLDivElement | null>(null);
   const modeMenuId = useId();
@@ -1400,6 +1415,31 @@ export default function CompactWorkspace({
 
   return (
     <div ref={chromeCallback} className="compact-chrome">
+      {alertsOpen && pairedAlerts ? (
+        <CompactActionSheet
+          menu={{
+            x: 0,
+            y: 0,
+            heading: 'Project alerts',
+            items: [
+              {
+                id: 'edit',
+                label: 'Edit not applied',
+                detail: 'Reopen edit',
+                icon: <PencilOff size={20} />
+              },
+              {
+                id: 'diagnostics',
+                label: warnings,
+                detail: 'Show Diagnostics',
+                icon: <AlertTriangle size={20} />
+              }
+            ]
+          }}
+          onSelect={(id) => (id === 'edit' ? reviewEdit() : showDiagnostics())}
+          onClose={() => setAlertsOpen(false)}
+        />
+      ) : null}
       {modeMenuOpen ? (
         // Takes the tap that closes the menu, so it never lands on the
         // model (a pick) or a tray under it.
@@ -1469,39 +1509,47 @@ export default function CompactWorkspace({
             <span aria-hidden="true">Finish</span>
           </button>
         ) : null}
-        {editRefusal ? (
-          // The top bar's "Edit not applied", with its handler: it brings
-          // back the refused edit, its value and why it was refused.
-          <button
-            type="button"
-            className="compact-refusal-chip"
-            aria-label="Edit not applied: reopen it"
-            title={`${editRefusal.message} Reopen the edit to see why.`}
-            onClick={() => {
-              // The edit comes back as the sheet's content: no page stays
-              // over it.
-              dispatch({ type: 'leave' });
-              editRefusal.onReview();
-            }}
-          >
-            <AlertTriangle size={16} aria-hidden="true" />
-            <span className="compact-refusal-text">Edit not applied</span>
-          </button>
-        ) : null}
-        {panels.warningCount > 0 ? (
-          <button
-            type="button"
-            className="compact-warning-badge"
-            aria-label={`${panels.warningCount} ${
-              panels.warningCount === 1 ? 'warning' : 'warnings'
-            }: show Diagnostics`}
-            onClick={() => panels.onOpen('diagnostics')}
-          >
-            <AlertTriangle size={18} aria-hidden="true" />
-            <span className="compact-warning-count mono">
-              {panels.warningCount}
-            </span>
-          </button>
+        {editRefusal || panels.warningCount > 0 ? (
+          <div className="compact-alerts">
+            {pairedAlerts ? (
+              <button
+                type="button"
+                className="compact-refusal-chip"
+                aria-label={`Project alerts: edit not applied, ${warnings}`}
+                aria-haspopup="menu"
+                aria-expanded={alertsOpen}
+                onClick={() => setAlertsOpen(true)}
+              >
+                <AlertTriangle size={18} aria-hidden="true" />
+                <span className="compact-warning-count mono">
+                  {panels.warningCount + 1}
+                </span>
+              </button>
+            ) : editRefusal ? (
+              <button
+                type="button"
+                className="compact-refusal-chip"
+                aria-label="Edit not applied: reopen it"
+                title={`${editRefusal.message} Reopen the edit to see why.`}
+                onClick={reviewEdit}
+              >
+                <PencilOff size={19} aria-hidden="true" />
+                <span className="compact-refusal-text">Edit not applied</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="compact-warning-badge"
+                aria-label={`${warnings}: show Diagnostics`}
+                onClick={showDiagnostics}
+              >
+                <AlertTriangle size={18} aria-hidden="true" />
+                <span className="compact-warning-count mono">
+                  {panels.warningCount}
+                </span>
+              </button>
+            )}
+          </div>
         ) : null}
         {tablet && modes.length > 1 ? (
           <div

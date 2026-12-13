@@ -1429,6 +1429,38 @@ describe('AppShell in the compact workspace', () => {
     expect(screen.getByRole('button', { name: 'Panels' })).toBeDisabled();
   });
 
+  it('keeps reopening a refused edit and showing diagnostics separate in the alert group', async () => {
+    const onReview = vi.fn();
+    const onOpen = vi.fn();
+    render(
+      shell(
+        chrome({
+          editRefusal: { message: 'Edit refused', onReview },
+          panels: { ...chrome().panels, warningCount: 1, onOpen }
+        })
+      )
+    );
+    const trigger = await screen.findByRole('button', {
+      name: 'Project alerts: edit not applied, 1 warning'
+    });
+    expect(trigger).toHaveTextContent('2');
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Cancel' }));
+    expect(onReview).not.toHaveBeenCalled();
+    expect(onOpen).not.toHaveBeenCalled();
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole('menuitem', { name: /Edit not applied/ }));
+    expect(onReview).toHaveBeenCalledOnce();
+    expect(onOpen).not.toHaveBeenCalled();
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(trigger);
+    fireEvent.click(
+      screen.getByRole('menuitem', { name: /1 warning.*Show Diagnostics/ })
+    );
+    expect(onOpen).toHaveBeenCalledWith('diagnostics');
+    expect(onReview).toHaveBeenCalledOnce();
+  });
+
   it('opens Diagnostics from the header’s warning count', async () => {
     const onOpen = vi.fn();
     const { rerender } = render(shell(chrome()));

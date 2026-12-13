@@ -187,6 +187,7 @@
   box-shadow: var(--surface-rim), var(--shadow-2);
 }
 
+.app-shell[data-floating-header] .compact-alerts,
 .app-shell[data-floating-header] .compact-header > .compact-icon-button,
 .app-shell[data-floating-header] .compact-project-group,
 .tablet-modes {
