@@ -53,10 +53,13 @@ import { createRemusModelingOperations } from './remus-modeling-operations';
  *
  * Remus 1c7415d (esaueng/remus#2287) keeps sealed cavities through
  * booleans, Split and Draft, and files each cavity as an inner shell of its
- * own: the issues' cases below now build at their closed forms. What still
- * refuses for the cavity is pinned with the same body beside it: a through
- * hole beside a torus-shaped cavity, an island united inside the void, and a
- * draft steep enough to reach the cavity.
+ * own: the issues' cases below now build at their closed forms. Remus
+ * c1aa1cd (esaueng/remus#2319) carries a torus-shaped cavity the same way,
+ * so a through hole beside one builds too. What still refuses for the
+ * cavity is pinned with the body it should build beside it: a pocket whose
+ * floor cuts the torus-shaped cavity (the kernel cannot split that torus
+ * face, and refuses the same pocket on a plain torus), an island united
+ * inside the void, and a draft steep enough to reach the cavity.
  *
  * The fixtures are the issues' own: a 64 × 42 × 16 stock at the origin, an
  * R3 × 6 cylinder standing at (52, 21) from z = 5 to z = 11, and a
@@ -149,6 +152,9 @@ interface Expected {
   volume: number;
   shells: number[];
   bounds: number[];
+  /** Points that must be material, and points that must be void or outside. */
+  inside?: readonly Point[];
+  outside?: readonly Point[];
 }
 
 /**
@@ -176,6 +182,16 @@ function settle(
   result.bounds.forEach((value, index) =>
     expect(value).toBeCloseTo(expected.bounds[index]!, 6)
   );
+  for (const [points, side] of [
+    [expected.inside ?? [], 'inside'],
+    [expected.outside ?? [], 'outside']
+  ] as const) {
+    for (const point of points) {
+      expect(kernel.classifyPoint(solid, ...point, 1e-7), String(point)).toBe(
+        side
+      );
+    }
+  }
   return 'builds';
 }
 
@@ -249,9 +265,9 @@ describe('sealed internal cavities on the exact kernel', () => {
     );
   /**
    * The stock with a sealed R5 × r2 torus-shaped cavity lying flat at
-   * (30, 21, 8). The pin builds it ([6, 1]), but a torus face is outside
-   * the shell reading esaueng/remus#2287 added, so a through hole beside it
-   * still refuses for the cavity.
+   * (30, 21, 8), one toroidal face in an inner shell ([6, 1]). Through Remus
+   * 2026.1.210 a through hole beside it refused for the cavity; from Remus
+   * c1aa1cd (esaueng/remus#2319) the hole builds and keeps it.
    */
   const ringed = () =>
     exactCut(
@@ -262,10 +278,55 @@ describe('sealed internal cavities on the exact kernel', () => {
         translation(30, 21, 8)
       )
     );
-  /** What `ringed` minus `hole` should build. */
+  /**
+   * What `ringed` minus `hole` builds. The points sit 1.5 mm inside and
+   * 2.5 mm outside the hole's R2 about (10, 10) and the cavity's r2 tube
+   * about the R5 ring at (30, 21, 8), so a hole or cavity off its axis
+   * fails.
+   */
   const ringedAndDrilled: Expected = {
     volume: STOCK - TORUS - HOLE,
     shells: [7, 1],
+    bounds: [0, 0, 0, 64, 42, 16],
+    inside: [
+      [7.5, 10, 8],
+      [12.5, 10, 8],
+      [10, 12.5, 8],
+      [35, 21, 10.5],
+      [30, 21, 8]
+    ],
+    outside: [
+      [8.5, 10, 8],
+      [11.5, 10, 8],
+      [10, 8.5, 8],
+      [35, 21, 8],
+      [25, 21, 9.5]
+    ]
+  };
+  /**
+   * A 10 × 10 pocket down to z = 9 over the quarter of the ring at x ≥ 30,
+   * y ≥ 21. Its floor cuts the upper half of the torus-shaped cavity, which
+   * the kernel cannot split (it refuses the same pocket on a plain torus),
+   * while the filled stock takes it: the cavity is what still refuses.
+   */
+  const quarterPocket = () => box(10, 10, 10, 30, 21, 9);
+  /**
+   * What `ringed` minus `quarterPocket` should build: the cavity opens into
+   * the pocket, so the pocket removes its 700 mm³ in the stock less the
+   * quarter of the torus above z = 9 that was void already. That cap of the
+   * r2 tube cross-section, 1 mm above its centre, is the circular segment
+   * 4·acos(1/2) − √3, centred on the R5 ring, so a quarter turn of it is
+   * (π/2)·5 by Pappus. One shell: the stock's six faces, four pocket walls,
+   * the floor in two (the tube crosses it), and the one toroidal face left,
+   * as the full-depth pocket over the same quarter builds it with no floor.
+   */
+  const ringedAndQuartered: Expected = {
+    volume:
+      STOCK -
+      TORUS -
+      10 * 10 * 7 +
+      (Math.PI / 2) * 5 * (4 * Math.acos(0.5) - Math.sqrt(3)),
+    shells: [13],
     bounds: [0, 0, 0, 64, 42, 16]
   };
 
@@ -398,13 +459,23 @@ describe('sealed internal cavities on the exact kernel', () => {
             upper
           )
         ).toBe('builds');
-        // The through hole beside the torus-shaped cavity still refuses, and
-        // the cancellable path names the cavity as the plain one does.
+        // The through hole beside the torus-shaped cavity builds and keeps
+        // it (esaueng/remus#2319).
         expect(
           settle(
             kernel,
             () => exactCutWithCancellation(kernel, ringed(), hole(), live),
             ringedAndDrilled
+          )
+        ).toBe('builds');
+        // The pocket over the ring still refuses, and the cancellable path
+        // names the cavity as the plain one does.
+        expect(
+          settle(
+            kernel,
+            () =>
+              exactCutWithCancellation(kernel, ringed(), quarterPocket(), live),
+            ringedAndQuartered
           )
         ).toBe('refuses');
         // A refusal is not a cancellation: the build's token stays unlatched.
@@ -455,7 +526,7 @@ describe('sealed internal cavities on the exact kernel', () => {
         const during = cancellation(() => (polls += 1) > 1);
         let thrown: unknown;
         try {
-          exactCutWithCancellation(kernel, ringed(), hole(), during);
+          exactCutWithCancellation(kernel, ringed(), quarterPocket(), during);
         } catch (error) {
           thrown = error;
         }
@@ -491,11 +562,31 @@ describe('sealed internal cavities on the exact kernel', () => {
       ).toBe('builds');
     });
 
+    it('builds a through hole beside a torus-shaped cavity, and keeps the cavity', () => {
+      // Refused for the cavity through Remus 2026.1.210 (esaueng/remus#2304,
+      // fixed by esaueng/remus#2319).
+      expect(
+        settle(
+          kernel,
+          () => exactCut(kernel, ringed(), hole()),
+          ringedAndDrilled
+        )
+      ).toBe('builds');
+      expect(
+        settle(
+          kernel,
+          () => exactCut(kernel, ringed(), quarterPocket()),
+          ringedAndQuartered
+        )
+      ).toBe('refuses');
+    });
+
     it('names a cavity that still blocks the cut in the sentence, and advises no move', () => {
-      // The torus-shaped cavity: the same hole builds in the filled stock.
+      // The pocket over the torus-shaped cavity: the same pocket builds in
+      // the filled stock.
       let thrown: unknown;
       try {
-        exactCut(kernel, ringed(), hole(), ['Housing', 'Hole']);
+        exactCut(kernel, ringed(), quarterPocket(), ['Housing', 'Pocket']);
       } catch (error) {
         thrown = error;
       }
@@ -510,7 +601,7 @@ describe('sealed internal cavities on the exact kernel', () => {
       });
       const [sentence, detail] = refusal.message.split('\n');
       expect(sentence).toBe(
-        'Subtract refused: "Housing" and "Hole" could not be cut exactly because a body has a sealed internal cavity: the same subtract builds once the cavity is ignored. The exact modeling engine cannot carry this sealed cavity through the operation yet.'
+        'Subtract refused: "Housing" and "Pocket" could not be cut exactly because a body has a sealed internal cavity: the same subtract builds once the cavity is ignored. The exact modeling engine cannot carry this sealed cavity through the operation yet.'
       );
       expect(sentence).not.toMatch(/reposition/i);
       expect(detail).toMatch(
@@ -790,7 +881,12 @@ describe('sealed internal cavities on the exact kernel', () => {
         trace.push(...solids);
         return kernel.serializeSolids(solids);
       };
-      const outcome = exactBooleanOutcome(traced, 'cut', ringed(), hole());
+      const outcome = exactBooleanOutcome(
+        traced,
+        'cut',
+        ringed(),
+        quarterPocket()
+      );
       expect(outcome.status).toBe('refused');
       if (outcome.status === 'refused') {
         expect(outcome.refusal.kernelReason).toBeUndefined();
@@ -1259,7 +1355,7 @@ describe('sealed internal cavities on the exact kernel', () => {
       };
     };
     const body = ringed();
-    const clip = hole();
+    const clip = quarterPocket();
     const outcome = exactBooleanOutcome(kernel, 'cut', body, clip);
     expect(outcome.status).toBe('refused');
     if (outcome.status !== 'refused') return;
@@ -1293,7 +1389,7 @@ describe('sealed internal cavities on the exact kernel', () => {
     expect(calls).toEqual([]);
     expect(arena()).toEqual(slots);
     expect(read(kernel, body)).toEqual(before);
-    expect(kernel.volume(clip, DEFLECTION)).toBeCloseTo(Math.PI * 4 * 30, 3);
+    expect(kernel.volume(clip, DEFLECTION)).toBeCloseTo(10 * 10 * 10, 3);
   });
 
   describe('#2384 and #2386: Split and Draft on a body with a sealed cavity', () => {

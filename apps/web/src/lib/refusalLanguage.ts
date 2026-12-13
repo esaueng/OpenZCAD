@@ -412,9 +412,10 @@ export const SPLIT_CURVED_SECTION =
  *   smaller angle is the move that keeps the face clear.
  * - Shell and the edge blends still rebuild only the outer shell and refuse
  *   any body with a cavity.
- * - A boolean the kernel cannot carry the cavity through (a torus-shaped
- *   void beside a new hole, an island united inside the void) offers no
- *   move: the cavity is part of the body asked for.
+ * - A boolean the kernel cannot carry the cavity through (a pocket whose
+ *   floor cuts a torus-shaped void, an island united inside the void)
+ *   offers no move: the cavity is part of the body asked for. Since Remus
+ *   c1aa1cd (esaueng/remus#2319) a hole beside a torus-shaped void builds.
  *
  * `test/sealed-cavity-operations.test.ts` runs these on the issues' fixtures.
  */
