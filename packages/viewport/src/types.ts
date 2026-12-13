@@ -186,6 +186,12 @@ export interface PickDetail {
    * rather than whatever the bare selection would derive.
    */
   snap?: PickSnap;
+  /**
+   * The pointer that picked (`'mouse'`, `'touch'`, `'pen'`), when the pick
+   * came from one: a finger has no Shift, so a touch pick may add where a
+   * mouse click replaces.
+   */
+  pointerType?: string;
 }
 
 /** A snap a pick was locked onto: the kind its glyph named, and its source. */

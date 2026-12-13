@@ -9265,7 +9265,8 @@ export function ModelViewer({
                     ...(snapped.source ? { source: snapped.source } : {})
                   }
                 }
-              : {})
+              : {}),
+            ...(event.pointerType ? { pointerType: event.pointerType } : {})
           }
         : undefined;
       // Orbiting should turn about whatever was just clicked, not the model

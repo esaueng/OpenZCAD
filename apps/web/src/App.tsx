@@ -847,6 +847,7 @@ import type { DirectEditFixtureOutcome } from './lib/directEditFixture';
 import type * as InteractionDiagnostics from './lib/interactionDiagnostics';
 import { KERNEL_BUILD, supportsBlendGroupEdits } from './lib/kernelBuild';
 import { sampledShoulderMove } from './lib/interaction/sampledShoulderMove';
+import { tapAddsEdge } from './lib/interaction/tapAddsEdge';
 import {
   chordFromEvent,
   chordLeavesTypingAlone,
@@ -26189,12 +26190,17 @@ export function App() {
 
   function selectTopologyFromViewer(
     selection: TopologySelection | null,
-    additive: boolean,
+    shiftAdds: boolean,
     detail?: PickDetail
   ) {
     if (!doc) {
       return;
     }
+    // A finger has no Shift: while a fillet or chamfer holds edges, a tap on
+    // another edge of that body adds it, and a tap on a held one drops it.
+    const additive =
+      shiftAdds ||
+      tapAddsEdge(selection, detail?.pointerType, interactionRef.current);
     if (selection && currentGeometrySnapshot !== null) {
       setStatus(
         'The model is still updating. Try that selection again when it finishes.'
@@ -26748,9 +26754,11 @@ export function App() {
       if (!additive) {
         setTool(null);
       }
+      const tapped =
+        detail?.pointerType === 'touch' || detail?.pointerType === 'pen';
       setStatus(
         nextEdges.length > 0
-          ? `${nextEdges.length} edge${nextEdges.length === 1 ? '' : 's'} selected.`
+          ? `${nextEdges.length} edge${nextEdges.length === 1 ? '' : 's'} selected.${tapped && appSettings.experiments.directManipulation ? ' Tap more edges to round them together.' : ''}`
           : 'Edge selection cleared.'
       );
       return;
