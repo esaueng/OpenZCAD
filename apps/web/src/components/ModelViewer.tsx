@@ -5115,6 +5115,8 @@ export function ModelViewer({
     let lastTapAt = -Infinity;
     /** The touch recognizer's count for the release being handled. */
     let recognizerTapCount: 1 | 2 | null = null;
+    /** Whether a mouse click came after the last touch or pen tap. */
+    let mouseClickedSinceTap = false;
     /**
      * Whether each of the last two primary releases ended a gesture — a
      * handle, camera, sweep or sketch drag — rather than a selection click.
@@ -9170,6 +9172,7 @@ export function ModelViewer({
       const result = stepped.candidate;
       if (tapped) {
         lastTapAt = event.timeStamp;
+        mouseClickedSinceTap = false;
         touchTapEdges = [
           touchTapEdges[1],
           result?.selection?.kind === 'edge'
@@ -9179,7 +9182,7 @@ export function ModelViewer({
       } else {
         // A mouse click is not half of a tap pair: a mouse double click
         // right after two pen taps keeps its run shortcut.
-        touchTapEdges = [null, null];
+        mouseClickedSinceTap = true;
       }
       // L08: placing a comment takes the nearest body surface under the
       // press and nothing else: no sketch profile, region, ghost plane,
@@ -15412,7 +15415,13 @@ export function ModelViewer({
       // Two quick taps on two different edges added both to the fillet;
       // they are not a double tap on either. Read from the taps themselves:
       // a pen's native double click may carry no pointer type.
-      if (tapPairSplitAcrossEdges(touchTapEdges, event.timeStamp - lastTapAt))
+      if (
+        tapPairSplitAcrossEdges(touchTapEdges, event.timeStamp - lastTapAt, {
+          fromTouchRecognizer:
+            (event as Partial<PointerEvent>).pointerType === 'touch',
+          mouseClickedSinceTap
+        })
+      )
         return;
       // Double-clicking an edge takes the whole smooth run it belongs to.
       // Rounding a lip means selecting every edge around it, and a filleted

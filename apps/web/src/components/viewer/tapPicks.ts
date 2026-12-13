@@ -59,12 +59,19 @@ export function tapRestartsDepthCycle(tap: {
 /**
  * Whether a double tap (or a pen's native double click, which may carry no
  * pointer type) was really two taps on two different edges: each added its
- * edge, and neither is a double tap on one.
+ * edge, and neither is a double tap on one. A native double click after a
+ * mouse click is the mouse's own; the touch recognizer's double tap is
+ * always the last two finger taps, whatever the mouse did between them.
  */
 export function tapPairSplitAcrossEdges(
   edges: readonly [string | null, string | null],
-  sinceLastTapMs: number
+  sinceLastTapMs: number,
+  source: { fromTouchRecognizer: boolean; mouseClickedSinceTap: boolean } = {
+    fromTouchRecognizer: false,
+    mouseClickedSinceTap: false
+  }
 ): boolean {
+  if (!source.fromTouchRecognizer && source.mouseClickedSinceTap) return false;
   return (
     sinceLastTapMs <= TAP_PAIR_MS + DBLCLICK_LAG_MS &&
     edges[0] !== null &&

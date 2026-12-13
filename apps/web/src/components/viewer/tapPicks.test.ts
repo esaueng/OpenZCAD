@@ -109,4 +109,21 @@ describe('tapPairSplitAcrossEdges', () => {
     expect(tapPairSplitAcrossEdges([null, 'a'], 100)).toBe(false);
     expect(tapPairSplitAcrossEdges(['a', 'b'], 5000)).toBe(false);
   });
+
+  it("leaves a mouse double click to the mouse, but not a finger's double tap", () => {
+    // Review: two pen taps then a mouse double click lost its run shortcut.
+    const afterMouse = {
+      fromTouchRecognizer: false,
+      mouseClickedSinceTap: true
+    };
+    expect(tapPairSplitAcrossEdges(['a', 'b'], 100, afterMouse)).toBe(false);
+    // Review: a mouse click between two finger taps on two edges must not
+    // let the recognizer's double tap promote the second edge to its body.
+    expect(
+      tapPairSplitAcrossEdges(['a', 'b'], 100, {
+        fromTouchRecognizer: true,
+        mouseClickedSinceTap: true
+      })
+    ).toBe(true);
+  });
 });
