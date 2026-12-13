@@ -4,6 +4,7 @@ import {
   INSPECT_PALETTE_STORAGE_KEY,
   PALETTE_GAP,
   TOOL_NAMES_STORAGE_KEY,
+  paletteFootDepth,
   paletteRoom,
   placePalette,
   placeSectionBar,
@@ -178,6 +179,25 @@ describe('where the palette may stand', () => {
         paletteThickness: 52
       }).bottom
     ).toBe(120 - PALETTE_GAP);
+    // With the section bar open the palette needs room to stack it: 100 px
+    // above the claim takes the palette or the bar, not both, so the room
+    // stays as it was rather than the bar covering the palette.
+    expect(paletteFootDepth(44, null)).toBe(52);
+    expect(paletteFootDepth(44, 52)).toBe(52 + PALETTE_GAP + 52);
+    expect(
+      paletteRoom(PHONE_STAGE, {
+        ...obstacles,
+        footClaimTop: 60 + 100 + PALETTE_GAP,
+        paletteThickness: paletteFootDepth(44, 52)
+      }).bottom
+    ).toBe(640 - PALETTE_GAP);
+    expect(
+      paletteRoom(PHONE_STAGE, {
+        ...obstacles,
+        footClaimTop: 60 + 100 + PALETTE_GAP,
+        paletteThickness: paletteFootDepth(44, null)
+      }).bottom
+    ).toBe(60 + 100);
   });
 
   it('starts right of an iPad’s rail, and ignores a phone’s bar below', () => {

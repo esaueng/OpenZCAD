@@ -237,11 +237,26 @@ export interface PaletteObstacles {
    */
   footClaimTop?: number | null;
   /**
-   * The palette's thinnest extent (its depth laid along the foot): a foot
-   * claim that leaves less room above it than this, with the gap, is not
-   * honoured, since the palette would stand over the claim anyway.
+   * The least height the palette needs above a foot claim
+   * (`paletteFootDepth`): a claim that leaves less room above it than
+   * this, with the gap, is not honoured, since the palette, or its section
+   * bar over it, would stand over the claim anyway.
    */
   paletteThickness?: number;
+}
+
+/**
+ * The least height the palette needs in its room: its depth laid along
+ * the foot, and with the section bar open, the bar stacked over it too.
+ */
+export function paletteFootDepth(
+  unit: number,
+  barHeight: number | null
+): number {
+  const palette = unit + 8;
+  return barHeight && barHeight > 0
+    ? palette + PALETTE_GAP + barHeight
+    : palette;
 }
 
 /** Gap kept between the palette and whatever it stands beside. */

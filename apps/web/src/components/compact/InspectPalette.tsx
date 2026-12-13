@@ -25,6 +25,7 @@ import { useInspectPalettePlacement } from '../../hooks/useInspectPalette';
 import type { StageFootClaim } from '../../hooks/useStageFootClaim';
 import {
   PALETTE_GAP,
+  paletteFootDepth,
   paletteRoom,
   placePalette,
   placeSectionBar,
@@ -195,7 +196,14 @@ export function InspectPalette({
       rail: rectOf(chrome.querySelector('.compact-tabs:not(.is-empty)')),
       cube: null,
       footClaimTop: footClaimTop(shell.querySelector('.viewer-area')),
-      paletteThickness: unit + 8
+      // With the section bar open, room for it too: squeezed into one row
+      // above the claim, the bar would stand over the palette.
+      paletteThickness: paletteFootDepth(
+        unit,
+        barRef.current && !barRef.current.hidden
+          ? barRef.current.offsetHeight
+          : null
+      )
     });
     roomRect.current = room;
     // Upright where the stage is tall enough for it; a short stage (a
