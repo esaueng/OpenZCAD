@@ -229,7 +229,11 @@ test('lists stacked faces without disturbing selection or click cycling', async 
 
   // A click establishes the cycle at the front candidate. Opening and
   // dismissing the list must leave that state alone, so the next click still
-  // advances exactly one row deeper.
+  // advances exactly one row deeper. Start from an empty selection: while a
+  // fillet holds an edge (the right-click above can take one), a click on
+  // another edge of the body adds it rather than replacing it.
+  await page.keyboard.press('Escape');
+  await expect(canvas).not.toHaveAttribute('data-e2e-selected-edges');
   const expectCandidate = (index: number) =>
     expect(canvas).toHaveAttribute(
       probe!.kinds[index] === 'edge'
