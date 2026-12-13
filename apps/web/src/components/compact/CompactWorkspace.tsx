@@ -516,10 +516,16 @@ export default function CompactWorkspace({
     },
     []
   );
+  // A joint's manually selected type and a motion's edited range live in
+  // the card itself. Keep its portal mounted behind inspection pages.
+  const coveredTrayKey =
+    trayWork?.keptUnderPage && isInspectPage(state.stack.at(-1)?.key)
+      ? (trayEntry?.key ?? null)
+      : null;
   const traySlot = useMemo<CompactTraySlot>(
     () => ({
       page: trayPage,
-      pageHost: trayPageOnTop ? trayPageHost : null,
+      pageHost: trayPageOnTop || coveredTrayKey ? trayPageHost : null,
       openPage(key, title) {
         trayTitles.current.set(key, title);
         // One tray page at a time: another one open goes first. A sheet
@@ -538,7 +544,15 @@ export default function CompactWorkspace({
       stageHost: trayStageHost,
       holdWork
     }),
-    [dispatch, trayPage, trayPageOnTop, trayPageHost, trayStageHost, holdWork]
+    [
+      dispatch,
+      trayPage,
+      coveredTrayKey,
+      trayPageOnTop,
+      trayPageHost,
+      trayStageHost,
+      holdWork
+    ]
   );
   // Back from a tray page (its Back, Escape, or the page closing itself)
   // lowers the sheet to the tray's peek, unless the workspace has content
@@ -1721,6 +1735,7 @@ export default function CompactWorkspace({
           dispatch={dispatch}
           hasRoot={hasRoot}
           renderPage={renderPage}
+          coveredPageKey={coveredTrayKey}
           reducedMotion={reducedMotion}
           background={background}
           companions={companions}

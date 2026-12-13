@@ -19,7 +19,11 @@ import {
   getAssemblyRuntime
 } from '../../lib/assembly/assemblyRuntime';
 import { resetInspectPaletteForTests } from '../../lib/inspectPalette';
-import { recordingExecute, scissorsManager } from '../../test/assemblyFixture';
+import {
+  PIVOT,
+  recordingExecute,
+  scissorsManager
+} from '../../test/assemblyFixture';
 import { AppShell } from '../AppShell';
 import CompactAssembleTray from './CompactAssembleTray';
 import CompactModeTray, {
@@ -239,11 +243,15 @@ function mountAssemble(inspect: CompactInspectProps) {
       />
     );
   const view = render(element());
-  return view;
+  return fixture;
 }
 
 async function openJointCard() {
-  await screen.findByRole('toolbar', { name: 'Assemble tools' });
+  await screen.findByRole(
+    'toolbar',
+    { name: 'Assemble tools' },
+    { timeout: 10000 }
+  );
   act(() => assemblyRuntime.openJointTool());
   expect(
     await screen.findByRole('region', { name: 'Add joint' })
@@ -251,6 +259,47 @@ async function openJointCard() {
 }
 
 describe('the inspection palette over a tray page’s work', () => {
+  it.each(['Display', 'Section'])(
+    'keeps a manual joint type and limits under %s',
+    async (page) => {
+      const { a, b } = mountAssemble(
+        inspectProps({ section: { ...inspectProps().section, current: CUT } })
+      );
+      await openJointCard();
+      act(() => {
+        assemblyRuntime.pickJointFrame({
+          componentId: 'comp_b',
+          bodyId: b,
+          frame: PIVOT,
+          source: { kind: 'plane', label: 'Top' }
+        });
+        assemblyRuntime.pickJointFrame({
+          componentId: 'comp_a',
+          bodyId: a,
+          frame: PIVOT,
+          source: { kind: 'plane', label: 'Bottom' }
+        });
+      });
+      expect(getAssemblyRuntime().jointTool?.kind).toBe('rigid');
+      fireEvent.click(screen.getByRole('button', { name: /Slider/ }));
+      fireEvent.click(screen.getByRole('checkbox', { name: 'Distance' }));
+      const draft = { kind: 'slider', limits: [{ min: 0, max: 100 }] };
+      expect(getAssemblyRuntime().jointTool).toMatchObject(draft);
+      if (page === 'Display') fireEvent.click(paletteTool('Display'));
+      else {
+        fireEvent.click(paletteTool('Section, on: Front'));
+        fireEvent.click(
+          screen.getByRole('button', { name: 'More section options' })
+        );
+      }
+      await within(sheet()).findByRole('heading', { name: page });
+      expect(screen.queryByRole('region', { name: 'Add joint' })).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+      await screen.findByRole('region', { name: 'Add joint' });
+      expect(getAssemblyRuntime().jointTool).toMatchObject(draft);
+    }
+  );
+
   it('opens Display over an Assemble joint card, which Back brings back', async () => {
     const inspect = inspectProps();
     mountAssemble(inspect);

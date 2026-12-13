@@ -1,5 +1,7 @@
 import {
   addPrimitiveFeature,
+  addSketchFeature,
+  extrudeSketch,
   createProjectDocument
 } from '@openzcad/document-core';
 import { toUserId, type ProjectDocument } from '@openzcad/shared';
@@ -33,9 +35,8 @@ function boxDocument(name: string): ProjectDocument {
 }
 
 /** Opens the box in the phone's touch workspace. */
-async function openBox(page: Page) {
+async function openBox(page: Page, document = boxDocument('Guarded block')) {
   await stubApi(page, { panelLayout: MODEL_ONLY });
-  const document = boxDocument('Guarded block');
   await page.route('**/api/projects', (route) =>
     route.request().method() === 'POST'
       ? route.fulfill({
@@ -137,6 +138,75 @@ test.describe('the inspection palette beside a running command', () => {
       await expect(measure).toHaveAttribute('aria-disabled', 'false');
       await measure.tap();
       await expect(measure).toHaveAttribute('aria-pressed', 'true');
+    }
+  );
+
+  test(
+    'Measure preserves a distance edited from History',
+    { tag: '@ci-smoke' },
+    async ({ page }) => {
+      test.setTimeout(120_000);
+      const sketch = addSketchFeature(
+        createProjectDocument('Edit from History', toUserId('user_e2e')),
+        {
+          name: 'Profile',
+          plane: 'XY',
+          offset: 0,
+          objects: [
+            {
+              objectKind: 'rectangle',
+              width: 20,
+              height: 15,
+              centerX: 0,
+              centerY: 0
+            }
+          ]
+        }
+      );
+      await openBox(
+        page,
+        extrudeSketch(sketch.document, {
+          name: 'Post',
+          sketchId: sketch.sketchId,
+          distance: 10
+        }).document
+      );
+      await page
+        .locator('.compact-tabs')
+        .getByRole('button', { name: 'History' })
+        .tap();
+      await sheet(page)
+        .locator('.compact-row-main')
+        .filter({ hasText: 'Post' })
+        .tap();
+      await sheet(page)
+        .getByRole('button', { name: /^Edit Post options/ })
+        .tap();
+      const distance = sheet(page).getByRole('button', {
+        name: 'Distance',
+        exact: true
+      });
+      await distance.tap();
+      await page.keyboard.press('7');
+      await page.keyboard.press('Enter');
+      // Accepting the keypad folds Options. The handle shows the draft.
+      const handle = page.getByRole('button', { name: '7 mm', exact: true });
+      await expect(handle).toBeVisible();
+      const measure = tool(page, 'Measure');
+      await expect(measure).toHaveAttribute('aria-disabled', 'true');
+      const target = (await measure.boundingBox())!;
+      await page.touchscreen.tap(
+        target.x + target.width / 2,
+        target.y + target.height / 2
+      );
+      await expect(page.locator('.workspace-toast-body')).toContainText(
+        'Finish or cancel the running command'
+      );
+      await expect(measure).toHaveAttribute('aria-pressed', 'false');
+      await expect(
+        sheet(page).getByRole('group', { name: 'Edit Post command' })
+      ).toBeVisible();
+      await expect(handle).toBeVisible();
     }
   );
 

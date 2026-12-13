@@ -187,14 +187,18 @@ test.describe('the inspection palette on a phone', () => {
       expect(await overlaps(page)).toEqual([]);
 
       // A tap runs the tool at once and names it a moment.
-      await tool(page, 'Measure').tap();
+      // Start watching before the tap. The transient name can expire
+      // while Playwright waits for the command and viewport to settle.
+      await Promise.all([
+        expect(
+          page.locator('.tool-name', { hasText: 'Measure' })
+        ).toBeVisible(),
+        tool(page, 'Measure').tap()
+      ]);
       await expect(tool(page, 'Measure')).toHaveAttribute(
         'aria-pressed',
         'true'
       );
-      await expect(
-        page.locator('.tool-name', { hasText: 'Measure' })
-      ).toBeVisible();
       await expect(page.locator('.tool-name')).toHaveCount(0, {
         timeout: 5_000
       });

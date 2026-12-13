@@ -45001,7 +45001,9 @@ export function App() {
   const compactMeasureBlockedReason =
     !modelingLocked &&
     resolvedWorkspaceMode === 'build' &&
-    (tool !== null ||
+    (extrudeEdit !== null ||
+      keypad !== null ||
+      tool !== null ||
       inPlace.tool !== null ||
       (interaction.mode !== 'idle' && interaction.mode !== 'sketch'))
       ? 'Finish or cancel the running command, then measure.'
