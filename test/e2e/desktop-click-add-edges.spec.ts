@@ -73,10 +73,7 @@ test.describe('Click to add edges on a desktop', () => {
       });
       await held(2);
 
-      const third = await clickOpenEdge(page, [
-        first.topologyId,
-        second.topologyId
-      ]);
+      await clickOpenEdge(page, [first.topologyId, second.topologyId]);
       await expect(status).toContainText('3 edges selected.', {
         timeout: 30_000
       });
