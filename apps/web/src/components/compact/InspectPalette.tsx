@@ -13,6 +13,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -118,11 +119,25 @@ export function InspectPalette({
   onSectionPage,
   promptHost
 }: InspectPaletteProps) {
-  const [stored, store] = useInspectPalettePlacement(frame);
+  const [saved, save] = useInspectPalettePlacement(frame);
+  // A phone sketch needs the middle of the canvas for drawing. Start
+  // folded and keep any sketch adjustments local to this sketch session.
+  const phoneSketch = sketchOpen && frame === 'phone';
+  const [sketchPlacement, setSketchPlacement] =
+    useState<InspectPalettePlacement | null>(null);
+  useEffect(() => {
+    if (!sketchOpen) setSketchPlacement(null);
+  }, [sketchOpen]);
+  const stored = useMemo(
+    () =>
+      phoneSketch ? (sketchPlacement ?? { ...saved, collapsed: true }) : saved,
+    [phoneSketch, sketchPlacement, saved]
+  );
+  const store = phoneSketch ? setSketchPlacement : save;
   const placementRef = useRef<InspectPalettePlacement>(stored);
   const [collapsed, setCollapsed] = useState(stored.collapsed);
   // Another tab, or this one's other frame coming back: follow the store.
-  useEffect(() => {
+  useLayoutEffect(() => {
     placementRef.current = stored;
     setCollapsed(stored.collapsed);
   }, [stored]);
@@ -268,7 +283,7 @@ export function InspectPalette({
       window.removeEventListener('resize', schedule);
       window.visualViewport?.removeEventListener('resize', schedule);
     };
-  }, [hidden, layout, collapsed, barShown]);
+  }, [hidden, layout, collapsed, barShown, phoneSketch, frame]);
 
   const persist = useCallback(
     (next: Partial<InspectPalettePlacement>) => {

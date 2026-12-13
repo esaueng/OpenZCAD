@@ -157,9 +157,33 @@ describe('the inspection palette', () => {
     );
   });
 
+  it('temporarily folds on phone sketches and restores the saved placement', () => {
+    const saved = readInspectPalette('phone');
+    const { rerender } = render(<Palette />);
+    rerender(<Palette sketchOpen />);
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Show inspection tools' })
+    );
+    fireEvent.keyDown(
+      screen.getByRole('button', { name: 'Move or fold inspection tools' }),
+      { key: 'ArrowLeft' }
+    );
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Fold inspection tools' })
+    );
+    expect(readInspectPalette('phone')).toEqual(saved);
+    rerender(<Palette />);
+    expect(screen.getByRole('button', { name: 'Display' })).toBeVisible();
+    rerender(<Palette frame="tablet" sketchOpen />);
+    expect(screen.getByRole('button', { name: 'Display' })).toBeVisible();
+  });
+
   it('keeps Measure for after the sketch, and lets it be turned off', () => {
     const inspect = inspectProps();
     const { rerender } = render(<Palette inspect={inspect} sketchOpen />);
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Show inspection tools' })
+    );
     fireEvent.click(screen.getByRole('button', { name: 'Measure' }));
     expect(inspect.onReason).toHaveBeenCalledWith(
       'Finish the sketch before measuring.'
