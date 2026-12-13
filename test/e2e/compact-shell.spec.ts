@@ -266,10 +266,7 @@ test.describe('the compact workspace frame', () => {
           page,
           'A long project name for a phone header'
         );
-        // The chip CompactWorkspace draws for a refused edit, and the warning
-        // count it draws while Diagnostics has warnings, where it draws them
-        // (after the name, before the mode pill): a held kernel refusal and a
-        // warning raise them for real, and only their fit is measured here.
+        // Mirror the lone refusal or the single combined alert trigger.
         await page.locator('.compact-header').evaluate((header, warnings) => {
           const pill = header.querySelector('.compact-mode-switch');
           header.querySelector('.compact-quick-search')?.remove();
@@ -279,19 +276,16 @@ test.describe('the compact workspace frame', () => {
           const chip = document.createElement('button');
           chip.type = 'button';
           chip.className = 'compact-refusal-chip';
-          chip.setAttribute('aria-label', 'Edit not applied: reopen it');
-          chip.innerHTML =
-            '<svg width="19" height="19" aria-hidden="true"></svg><span class="compact-refusal-text">Edit not applied</span>';
+          chip.setAttribute(
+            'aria-label',
+            warnings
+              ? 'Project alerts: edit not applied, 12 warnings'
+              : 'Edit not applied: reopen it'
+          );
+          chip.innerHTML = warnings
+            ? '<svg width="18" height="18" aria-hidden="true"></svg><span class="compact-warning-count mono">13</span>'
+            : '<svg width="19" height="19" aria-hidden="true"></svg><span class="compact-refusal-text">Edit not applied</span>';
           alerts.append(chip);
-          if (warnings) {
-            const badge = document.createElement('button');
-            badge.type = 'button';
-            badge.className = 'compact-warning-badge';
-            badge.setAttribute('aria-label', '12 warnings: show Diagnostics');
-            badge.innerHTML =
-              '<svg width="18" height="18" aria-hidden="true"></svg><span class="compact-warning-count mono">12</span>';
-            alerts.append(badge);
-          }
         }, withWarnings);
         for (const width of [320, 360, 390, 414, 430, 440, 540, 600]) {
           await page.setViewportSize({ width, height: 844 });
@@ -299,7 +293,7 @@ test.describe('the compact workspace frame', () => {
             .locator('.compact-header')
             .evaluate((header) => {
               const words = header.querySelector<HTMLElement>(
-                '.compact-refusal-text'
+                '.compact-refusal-text, .compact-warning-count'
               )!;
               const name = header.querySelector('.compact-project-button')!;
               // The name's tappable width as drawn: its box cut by every box
@@ -344,7 +338,8 @@ test.describe('the compact workspace frame', () => {
           }
           if (width === 440 && withWarnings) {
             await expect(page.locator('.compact-refusal-text')).toBeHidden();
-            expect(fit.nameShown).toBeGreaterThanOrEqual(100);
+            await expect(page.locator('.compact-warning-count')).toBeVisible();
+            expect(fit.nameShown).toBeGreaterThanOrEqual(140);
             await expect(page.locator('.compact-mode-label')).toBeVisible();
           }
         }

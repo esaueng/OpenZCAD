@@ -3114,25 +3114,10 @@
   }
 }
 
-/* Group related alerts without combining their actions or hit areas. */
 .compact-alerts {
   display: flex;
-  align-items: center;
   flex: none;
   border-radius: 999px;
-}
-
-.compact-alerts > button + button::before {
-  content: '';
-  position: absolute;
-  left: 0;
-  height: 18px;
-  width: 1px;
-  background: var(--color-border-strong);
-}
-
-.compact-alerts > button {
-  position: relative;
 }
 
 /* ── The header's warning count (slice 5) ──
@@ -3224,10 +3209,6 @@
 
   .compact-refusal-text {
     font-size: 12px;
-  }
-
-  .compact-alerts:has(.compact-warning-badge) .compact-refusal-text {
-    display: none;
   }
 
   .compact-warning-badge {

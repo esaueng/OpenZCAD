@@ -571,9 +571,9 @@ test('the compact workspace reopens a set-aside refusal from History and its hea
     .click();
   await expect(page.locator('.app-shell[data-shell="compact"]')).toBeVisible();
 
-  // The header carries the top bar's chip.
+  // The project also has a diagnostic, so the header combines both actions.
   const chip = page.getByRole('button', {
-    name: 'Edit not applied: reopen it'
+    name: 'Project alerts: edit not applied, 1 warning'
   });
   await expect(chip).toBeVisible();
 
@@ -598,6 +598,14 @@ test('the compact workspace reopens a set-aside refusal from History and its hea
   await park();
   await expect(chip).toBeVisible();
   await chip.click();
+  const alerts = page.getByRole('menu', { name: 'Project alerts' });
+  await expect(
+    alerts.getByRole('menuitem', { name: /1 warning.*Show Diagnostics/ })
+  ).toBeVisible();
+  await alerts
+    .getByRole('menuitem', { name: /Edit not applied.*Reopen edit/ })
+    .click();
+  await expect(alerts).toBeHidden();
   await expectReopened();
 });
 

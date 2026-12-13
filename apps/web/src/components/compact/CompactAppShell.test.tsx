@@ -1440,16 +1440,22 @@ describe('AppShell in the compact workspace', () => {
         })
       )
     );
-    const alerts = within(
-      await screen.findByRole('group', { name: 'Project alerts' })
-    );
-    fireEvent.click(
-      alerts.getByRole('button', { name: 'Edit not applied: reopen it' })
-    );
+    const trigger = await screen.findByRole('button', {
+      name: 'Project alerts: edit not applied, 1 warning'
+    });
+    expect(trigger).toHaveTextContent('2');
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Cancel' }));
+    expect(onReview).not.toHaveBeenCalled();
+    expect(onOpen).not.toHaveBeenCalled();
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole('menuitem', { name: /Edit not applied/ }));
     expect(onReview).toHaveBeenCalledOnce();
     expect(onOpen).not.toHaveBeenCalled();
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(trigger);
     fireEvent.click(
-      alerts.getByRole('button', { name: '1 warning: show Diagnostics' })
+      screen.getByRole('menuitem', { name: /1 warning.*Show Diagnostics/ })
     );
     expect(onOpen).toHaveBeenCalledWith('diagnostics');
     expect(onReview).toHaveBeenCalledOnce();

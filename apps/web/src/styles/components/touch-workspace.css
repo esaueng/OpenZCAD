@@ -187,14 +187,6 @@
   box-shadow: var(--surface-rim), var(--shadow-2);
 }
 
-/* Separate the two-alert group without moving Back or More. */
-@media (min-width: 360px) {
-  .app-shell[data-floating-header]:not([data-tablet])
-    .compact-alerts:has(> button + button) {
-    margin-inline: var(--sp-1);
-  }
-}
-
 .app-shell[data-floating-header] .compact-alerts,
 .app-shell[data-floating-header] .compact-header > .compact-icon-button,
 .app-shell[data-floating-header] .compact-project-group,
