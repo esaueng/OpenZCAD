@@ -25,6 +25,8 @@ export interface ViewerPick {
   pointerType: string;
   edgeId: string | null;
   at: number;
+  /** A mouse's repeat click at one spot: "select other", which replaces. */
+  selectsOther?: boolean;
 }
 
 /** The last two picks of one double-click source, oldest first. */
@@ -34,6 +36,19 @@ export const NO_PICKS: PickPair = [null, null];
 
 export function recordPick(pair: PickPair, pick: ViewerPick): PickPair {
   return [pair[1], pick];
+}
+
+/**
+ * Whether a pick is "select other", which replaces the selection rather than
+ * adding to a held fillet: a mouse's repeat click at one spot (`repeat` from
+ * the depth cycle, the wrap back to the front included). Touch and pen keep
+ * adding what their cycle reaches.
+ */
+export function pickSelectsOther(
+  pointerType: string | undefined,
+  repeat: boolean
+): boolean {
+  return pointerType === 'mouse' && repeat;
 }
 
 /**
@@ -48,7 +63,7 @@ export function secondTapOfPair(tap: {
   pointerType: string | undefined;
   /** The touch recognizer's count for this release, when it made one. */
   recognizerCount: 1 | 2 | null;
-  /** The previous pick from the same double-click source. */
+  /** The same pointer's previous pick. */
   previous: ViewerPick | null;
   at: number;
 }): boolean {
@@ -93,7 +108,10 @@ export function pickRestartsDepthCycle(pick: {
  * added its edge, and neither is a double click on one. Each source keeps its
  * own pair: the touch recognizer's double tap is its last two finger taps,
  * and a native double click (mouse, or a pen, which may carry no pointer
- * type) is the last two mouse or pen clicks, made by the same pointer.
+ * type) is the last two mouse or pen clicks, made by the same pointer. A
+ * second click that stepped the select-other cycle landed on the first
+ * one's spot: that is a double click there (X-ray: the edge behind), not a
+ * second edge added.
  */
 export function pickPairSplitAcrossEdges(pair: PickPair, at: number): boolean {
   const [first, second] = pair;
@@ -101,6 +119,7 @@ export function pickPairSplitAcrossEdges(pair: PickPair, at: number): boolean {
     first !== null &&
     second !== null &&
     first.pointerType === second.pointerType &&
+    !second.selectsOther &&
     at - second.at <= TAP_PAIR_MS + DBLCLICK_LAG_MS &&
     first.edgeId !== null &&
     second.edgeId !== null &&

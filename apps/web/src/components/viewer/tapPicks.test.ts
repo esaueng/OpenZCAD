@@ -4,6 +4,7 @@ import {
   TAP_PAIR_MS,
   pickPairSplitAcrossEdges,
   pickRestartsDepthCycle,
+  pickSelectsOther,
   recordPick,
   secondTapOfPair,
   type ViewerPick
@@ -98,6 +99,21 @@ describe('pickRestartsDepthCycle', () => {
   });
 });
 
+describe('pickSelectsOther', () => {
+  it("treats a mouse's repeat click, the wrap included, as select other", () => {
+    // Review: a third click that wrapped to the front edge added it to the
+    // rear edge the second click had taken.
+    expect(pickSelectsOther('mouse', true)).toBe(true);
+    expect(pickSelectsOther('mouse', false)).toBe(false);
+  });
+
+  it('lets touch and pen add what their cycle reaches', () => {
+    // Review: face, then edge A, then edge B by slow taps holds A and B.
+    expect(pickSelectsOther('touch', true)).toBe(false);
+    expect(pickSelectsOther('pen', true)).toBe(false);
+  });
+});
+
 describe('secondTapOfPair', () => {
   it("takes a finger's double tap from the touch recognizer, not event times", () => {
     // Review: a first release that waited in the queue put the events more
@@ -160,6 +176,17 @@ describe('pickPairSplitAcrossEdges', () => {
       pickPairSplitAcrossEdges(pair(pick('a', 0), pick('b', 80)), 5000)
     ).toBe(false);
     expect(pickPairSplitAcrossEdges(pair(pick('a', 0)), 10)).toBe(false);
+  });
+
+  it('keeps a double click whose second click stepped to the edge behind', () => {
+    // Review: in X-ray, a double click on one pixel steps its second click
+    // to the rear edge; it is still a double click on the front edge.
+    expect(
+      pickPairSplitAcrossEdges(
+        pair(pick('front', 0), { ...pick('rear', 80), selectsOther: true }),
+        90
+      )
+    ).toBe(false);
   });
 
   it('reads only picks by the same pointer', () => {

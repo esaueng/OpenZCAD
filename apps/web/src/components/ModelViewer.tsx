@@ -5,8 +5,10 @@ import {
   pickPairSplitAcrossEdges,
   pickRestartsDepthCycle,
   recordPick,
+  pickSelectsOther,
   secondTapOfPair,
-  type PickPair
+  type PickPair,
+  type ViewerPick
 } from './viewer/tapPicks';
 import {
   cylinderRadiusProxyBounds,
@@ -5116,6 +5118,8 @@ export function ModelViewer({
      */
     let fingerPicks: PickPair = NO_PICKS;
     let clickPicks: PickPair = NO_PICKS;
+    /** Each pointer's last pick, which times its next tap. */
+    const lastPickBy = new Map<string, ViewerPick>();
     /** The touch recognizer's count for the release being handled. */
     let recognizerTapCount: 1 | 2 | null = null;
     /**
@@ -9153,7 +9157,7 @@ export function ModelViewer({
         secondOfPair: secondTapOfPair({
           pointerType: event.pointerType,
           recognizerCount: recognizerTapCount,
-          previous: (byFinger ? fingerPicks : clickPicks)[1],
+          previous: lastPickBy.get(event.pointerType) ?? null,
           at: event.timeStamp
         }),
         blendArmed: edgeHandleRef.current != null,
@@ -9172,16 +9176,18 @@ export function ModelViewer({
       );
       depthCycle = stepped.cycle;
       const result = stepped.candidate;
-      const selectsOther = (stepped.cycle?.index ?? 0) > 0;
+      const selectsOther = pickSelectsOther(event.pointerType, stepped.repeat);
       if (isPickPointer(event.pointerType)) {
-        const pick = {
+        const pick: ViewerPick = {
           pointerType: event.pointerType,
           edgeId:
             result?.selection?.kind === 'edge'
               ? (result.selection.topologyId ?? null)
               : null,
-          at: event.timeStamp
+          at: event.timeStamp,
+          selectsOther
         };
+        lastPickBy.set(event.pointerType, pick);
         if (byFinger) fingerPicks = recordPick(fingerPicks, pick);
         else clickPicks = recordPick(clickPicks, pick);
       }

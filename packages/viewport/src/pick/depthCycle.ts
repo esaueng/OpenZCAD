@@ -30,6 +30,11 @@ function stackKey(candidates: PickCandidate[]): string {
 export interface DepthCycleResult {
   candidate: PickCandidate | null;
   cycle: DepthCycle | null;
+  /**
+   * The click continued the last one's cycle (same spot, same stack): a
+   * "select other" step, including the wrap back to the front.
+   */
+  repeat: boolean;
 }
 
 /**
@@ -48,7 +53,7 @@ export function cycleDepthPick(
   tolerancePx = SAME_SPOT_PX
 ): DepthCycleResult {
   if (candidates.length === 0) {
-    return { candidate: null, cycle: null };
+    return { candidate: null, cycle: null, repeat: false };
   }
   const stack = stackKey(candidates);
   const sameSpot =
@@ -59,6 +64,7 @@ export function cycleDepthPick(
   const index = sameSpot ? (previous.index + 1) % candidates.length : 0;
   return {
     candidate: candidates[index] ?? null,
-    cycle: { x, y, stack, index }
+    cycle: { x, y, stack, index },
+    repeat: sameSpot
   };
 }
