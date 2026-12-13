@@ -79,7 +79,10 @@ test(
       })
       .not.toBeNull();
     // Wait for the device save before leaving the open project.
-    await expect(page.locator('.save-state')).not.toHaveText('Saving');
+    await expect(page.locator('.save-state')).not.toHaveAttribute(
+      'data-phase',
+      'saving'
+    );
     await expect
       .poll(() =>
         page.evaluate(

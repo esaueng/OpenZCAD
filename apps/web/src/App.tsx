@@ -45121,6 +45121,14 @@ export function App() {
         )}
       </ErrorBoundary>
     ));
+  const directEditValidating =
+    isOperationState(interaction) && interaction.phase === 'validating';
+  // Not known to be device-only until the account has answered.
+  const offerSaveToAccount =
+    cloudFunctionsEnabled &&
+    !!session &&
+    !activeProjectIsCloud &&
+    accountProjectListReached;
   const workspace = (
     <WorkspaceAppShell
       covered={sharePage !== null}
@@ -45327,9 +45335,7 @@ export function App() {
       topBar={
         <TopBar
           reloadPrompt={reloadPrompt}
-          editPending={
-            isOperationState(interaction) && interaction.phase === 'validating'
-          }
+          editPending={directEditValidating}
           editRefusal={
             lastDirectEditFailure?.projectId === doc.projectId &&
             lastDirectEditFailure.version === doc.version
@@ -45392,13 +45398,7 @@ export function App() {
             shownExactExportState
           )}
           saveState={presentedSaveState}
-          saveToAccount={
-            // Not known to be device-only until the account has answered.
-            cloudFunctionsEnabled &&
-            !!session &&
-            !activeProjectIsCloud &&
-            accountProjectListReached
-          }
+          saveToAccount={offerSaveToAccount}
           knownDeviceOnly={knownDeviceOnlyProject({
             signedIn: !!session,
             cloudFunctionsEnabled,
@@ -48338,6 +48338,9 @@ export function App() {
             warningCount={diagnostics.length}
             documentVersion={doc.version}
             saveState={presentedSaveState}
+            // The top bar offers "Save to my account" through a check
+            // rather than reading it as Saving; the footer keeps Local only.
+            editPending={directEditValidating && !offerSaveToAccount}
             orbitMode={appSettings.viewport.orbitMode}
             repeatingToast={statusRepeatedByToast(toast)}
             searchBar={

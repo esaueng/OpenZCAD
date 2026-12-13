@@ -69,8 +69,11 @@ export const WORKSPACE_SAVE_STATE_PRESENTATION: Record<
     statusBarLabel: 'Local only',
     title: 'Saved on this device. Not in your account.'
   },
+  // The top bar reads "Saving" until the account has the edit, so one edit
+  // is Saving → Saved rather than Saving → Syncing → Saved; the footer and
+  // the tooltip still say the device copy is safe.
   syncing: {
-    topBarLabel: 'Syncing',
+    topBarLabel: 'Saving',
     statusBarLabel: 'Syncing',
     title: 'Saved on this device · copying to your account…'
   },
