@@ -295,6 +295,27 @@ async function partPoint(
   return at!;
 }
 
+/**
+ * The first of `points` whose projection lands on the stage rather than the
+ * chrome: on the smallest phone the inspection palette covers part of the
+ * model, and a tap there reaches the palette, not the part.
+ */
+async function openPartPoint(
+  page: Page,
+  points: [number, number, number][]
+): Promise<{ x: number; y: number }> {
+  for (const point of points) {
+    const at = await partPoint(page, point);
+    const onStage = await page.evaluate(
+      ({ x, y }) =>
+        document.elementFromPoint(x, y)?.closest('.viewer-host') !== null,
+      at
+    );
+    if (onStage) return at;
+  }
+  throw new Error('No point of the part is clear of the compact chrome');
+}
+
 test.describe('Assemble in the compact sheet', () => {
   test.use({ hasTouch: true, isMobile: true });
 
@@ -340,10 +361,20 @@ test.describe('Assemble in the compact sheet', () => {
         );
         await expect(card).not.toContainText('Click');
         await expectTidy(page);
-        const arm = await partPoint(page, [80, 5, 10]);
+        const arm = await openPartPoint(page, [
+          [80, 5, 10],
+          [90, 5, 10],
+          [70, 5, 10],
+          [95, 5, 10],
+          [65, 5, 10]
+        ]);
         await page.touchscreen.tap(arm.x, arm.y);
         await expect(card).toContainText('Arm ·');
-        const base = await partPoint(page, [20, 5, 40]);
+        const base = await openPartPoint(page, [
+          [20, 5, 40],
+          [10, 5, 40],
+          [30, 5, 40]
+        ]);
         await page.touchscreen.tap(base.x, base.y);
         await expect(card).toContainText('Base ·');
         await tapInSheet(card.getByRole('button', { name: /^Revolute/ }));
