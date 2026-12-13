@@ -103,14 +103,20 @@ describe('pickSelectsOther', () => {
   it("treats a mouse's repeat click, the wrap included, as select other", () => {
     // Review: a third click that wrapped to the front edge added it to the
     // rear edge the second click had taken.
-    expect(pickSelectsOther('mouse', true)).toBe(true);
-    expect(pickSelectsOther('mouse', false)).toBe(false);
+    expect(pickSelectsOther('mouse', true, 2)).toBe(true);
+    expect(pickSelectsOther('mouse', false, 2)).toBe(false);
+  });
+
+  it('drops a held edge on a repeat click with nothing behind it', () => {
+    // Review: with A and B held, a slow repeat click on isolated B replaced
+    // the selection with B instead of dropping it.
+    expect(pickSelectsOther('mouse', true, 1)).toBe(false);
   });
 
   it('lets touch and pen add what their cycle reaches', () => {
     // Review: face, then edge A, then edge B by slow taps holds A and B.
-    expect(pickSelectsOther('touch', true)).toBe(false);
-    expect(pickSelectsOther('pen', true)).toBe(false);
+    expect(pickSelectsOther('touch', true, 3)).toBe(false);
+    expect(pickSelectsOther('pen', true, 3)).toBe(false);
   });
 });
 

@@ -9176,7 +9176,11 @@ export function ModelViewer({
       );
       depthCycle = stepped.cycle;
       const result = stepped.candidate;
-      const selectsOther = pickSelectsOther(event.pointerType, stepped.repeat);
+      const selectsOther = pickSelectsOther(
+        event.pointerType,
+        stepped.repeat,
+        stack.length
+      );
       if (isPickPointer(event.pointerType)) {
         const pick: ViewerPick = {
           pointerType: event.pointerType,
@@ -9185,7 +9189,9 @@ export function ModelViewer({
               ? (result.selection.topologyId ?? null)
               : null,
           at: event.timeStamp,
-          selectsOther
+          // Measure records both releases as its targets, so a double click
+          // there stays split even when its second click stepped behind.
+          selectsOther: selectsOther && !onMeasurePreviewRef.current
         };
         lastPickBy.set(event.pointerType, pick);
         if (byFinger) fingerPicks = recordPick(fingerPicks, pick);

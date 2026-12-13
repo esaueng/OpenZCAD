@@ -41,14 +41,17 @@ export function recordPick(pair: PickPair, pick: ViewerPick): PickPair {
 /**
  * Whether a pick is "select other", which replaces the selection rather than
  * adding to a held fillet: a mouse's repeat click at one spot (`repeat` from
- * the depth cycle, the wrap back to the front included). Touch and pen keep
- * adding what their cycle reaches.
+ * the depth cycle, the wrap back to the front included) over more than one
+ * candidate. With one candidate there is nothing other to select, so a
+ * repeat click on a held edge drops it. Touch and pen keep adding what
+ * their cycle reaches.
  */
 export function pickSelectsOther(
   pointerType: string | undefined,
-  repeat: boolean
+  repeat: boolean,
+  candidates: number
 ): boolean {
-  return pointerType === 'mouse' && repeat;
+  return pointerType === 'mouse' && repeat && candidates > 1;
 }
 
 /**
