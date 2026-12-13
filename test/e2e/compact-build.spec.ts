@@ -933,6 +933,14 @@ test.describe('Build in the compact workspace', () => {
         translation: { x: 80, y: 0, z: 0 }
       }).document;
       await openCompact(page, size, document);
+      // Folded, the quick tools palette stays out of the arrow's way: open
+      // on a short landscape stage it stands beside the cube, over the
+      // stage's middle, where the arrow is kept (#3295).
+      const palette = page.getByRole('toolbar', { name: 'Inspection tools' });
+      await palette
+        .getByRole('button', { name: 'Move or fold inspection tools' })
+        .tap();
+      await expect(palette.getByRole('button')).toHaveCount(1);
       const canvas = page.locator('.viewer-host canvas');
       const topFace = (select: boolean) =>
         canvas.evaluate(

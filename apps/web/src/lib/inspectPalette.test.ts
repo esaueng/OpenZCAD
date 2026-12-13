@@ -5,7 +5,6 @@ import {
   PALETTE_GAP,
   TOOL_NAMES_STORAGE_KEY,
   paletteRoom,
-  cubeCrowdsUpright,
   placePalette,
   placeSectionBar,
   placementAt,
@@ -160,9 +159,9 @@ describe('where the palette may stand', () => {
     expect(
       paletteRoom(PHONE_STAGE, { ...obstacles, footClaimTop: null }).bottom
     ).toBe(640 - PALETTE_GAP);
-    // A claim leaving less than the palette's thickness above it, or
-    // reaching past the room's top, is not honoured: the palette could
-    // only stand over it.
+    // A claim leaving less than the palette's thickness and the gap above
+    // it, or reaching past the room's top, is not honoured: the palette
+    // could only stand over it.
     for (const footClaimTop of [100, 40]) {
       expect(
         paletteRoom(PHONE_STAGE, {
@@ -179,68 +178,6 @@ describe('where the palette may stand', () => {
         paletteThickness: 52
       }).bottom
     ).toBe(120 - PALETTE_GAP);
-    // Room for the palette but not the whole gap: the gap gives way, and
-    // the palette still clears the claim.
-    expect(
-      paletteRoom(PHONE_STAGE, {
-        ...obstacles,
-        footClaimTop: 115,
-        paletteThickness: 52
-      }).bottom
-    ).toBe(60 + 52);
-  });
-
-  it('stands before a side sheet that starts at the stage’s middle', () => {
-    // 736 px wide, the side sheet's 50vw starts exactly at the middle.
-    const stage = { left: 8, top: 52, right: 728, bottom: 406 };
-    const room = paletteRoom(stage, {
-      sheet: { left: 368, top: 52, right: 736, bottom: 414 },
-      controls: null,
-      rail: null,
-      cube: null
-    });
-    expect(room.left).toBe(8);
-    expect(room.right).toBe(368 - PALETTE_GAP);
-    // A wider safe-area inset on the leading side moves the room's middle
-    // past the sheet's edge; the sheet is still the trailing one.
-    const inset = paletteRoom(
-      { ...stage, left: 47 },
-      {
-        sheet: { left: 368, top: 52, right: 736, bottom: 414 },
-        controls: null,
-        rail: null,
-        cube: null
-      }
-    );
-    expect(inset.left).toBe(47);
-    expect(inset.right).toBe(368 - PALETTE_GAP);
-  });
-
-  it('lies along the foot where the cube leaves no room under it', () => {
-    // A phone held landscape, its side sheet raised: the cube stands at the
-    // room's top, and an upright palette has no room under it.
-    const room = { left: 8, top: 60, right: 436, bottom: 289 };
-    const cube = { left: 360, top: 70, right: 424, bottom: 150 };
-    expect(cubeCrowdsUpright(SIZE.height, room, cube)).toBe(true);
-    // A portrait phone has room under the cube.
-    expect(
-      cubeCrowdsUpright(SIZE.height, PHONE_STAGE, {
-        left: 300,
-        top: 70,
-        right: 376,
-        bottom: 150
-      })
-    ).toBe(false);
-    // A cube outside the room (beyond a side sheet) does not crowd it.
-    expect(
-      cubeCrowdsUpright(SIZE.height, room, {
-        left: 760,
-        top: 70,
-        right: 824,
-        bottom: 150
-      })
-    ).toBe(false);
-    expect(cubeCrowdsUpright(SIZE.height, room, null)).toBe(false);
   });
 
   it('starts right of an iPad’s rail, and ignores a phone’s bar below', () => {

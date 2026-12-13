@@ -29,7 +29,6 @@ import {
   placePalette,
   placeSectionBar,
   placementAt,
-  cubeCrowdsUpright,
   type InspectPaletteFrame,
   type InspectPalettePlacement,
   type PaletteRect
@@ -208,7 +207,6 @@ export function InspectPalette({
     const along =
       count > 1 &&
       (room.bottom - room.top < upright ||
-        cubeCrowdsUpright(upright, room, cube) ||
         (barRef.current !== null &&
           cube !== null &&
           room.bottom - cube.bottom - PALETTE_GAP < upright &&
