@@ -272,6 +272,9 @@ test.describe('the compact sketch', () => {
           page.getByRole('img', { name: /^Sketch state:/ })
         ).toBeVisible();
         await expect(sheet(page)).toHaveAttribute('data-detent', 'peek');
+        await expect(
+          page.getByRole('button', { name: 'Show inspection tools' })
+        ).toBeVisible();
         // No rail stands on the stage: the canvas keeps its width.
         expect(await canvasShare(page)).toBeGreaterThanOrEqual(0.9);
         await expectLargeTargets(page);
@@ -439,6 +442,9 @@ test.describe('the compact sketch', () => {
 
         // Finish, then Extrude the circle's region from Build's tray.
         await finish(page).tap();
+        await expect(
+          page.getByRole('button', { name: 'Move or fold inspection tools' })
+        ).toBeVisible();
         await expect(sketchTools(page)).toHaveCount(0);
         await expect(compactModePill(page)).toBeVisible();
         await expect(page.getByRole('group', { name: 'Panels' })).toBeVisible();

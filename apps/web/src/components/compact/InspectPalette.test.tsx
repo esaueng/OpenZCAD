@@ -1,0 +1,531 @@
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within
+} from '@testing-library/react';
+import { useState } from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { SectionViewSettings } from '@openzcad/viewport';
+import { commandContextFor } from '../../lib/commandContext';
+import {
+  INSPECT_PALETTE_STORAGE_KEY,
+  readInspectPalette,
+  resetInspectPaletteForTests
+} from '../../lib/inspectPalette';
+import CompactWorkspace from './CompactWorkspace';
+import { InspectPalette } from './InspectPalette';
+import type { CompactBuildProps, CompactInspectProps } from './compactSlots';
+import { COMPACT_PANEL_ORDER } from './panelSheet';
+import { TOOL_NAME_ATTRIBUTE } from './ToolNames';
+
+afterEach(() => {
+  resetInspectPaletteForTests();
+  localStorage.clear();
+  vi.restoreAllMocks();
+});
+
+const CUT: SectionViewSettings = { plane: 'XZ', offset: 5 };
+
+function inspectProps(
+  overrides: Partial<CompactInspectProps> = {}
+): CompactInspectProps {
+  return {
+    measure: { on: false, toggle: vi.fn(), disabledReason: null },
+    section: {
+      current: null,
+      rangeFor: () => ({ min: 0, max: 10 }),
+      outline: { kind: 'none' } as never,
+      units: 'mm',
+      onToggle: vi.fn(),
+      onPlane: vi.fn(),
+      onOffset: vi.fn(),
+      onCommit: vi.fn(),
+      onFlip: vi.fn(),
+      onExport: vi.fn(),
+      onPick: vi.fn(),
+      picking: false,
+      sourceLost: null
+    },
+    display: {
+      settings: {
+        displayMode: 'shaded-edges',
+        showGrid: true
+      } as never,
+      projection: 'perspective',
+      onDisplayMode: vi.fn(),
+      onToggleXray: vi.fn(),
+      onToggleProjection: vi.fn(),
+      onToggleOrbitMode: vi.fn(),
+      onToggleGrid: vi.fn(),
+      onFit: vi.fn()
+    },
+    views: { onView: vi.fn() },
+    onReason: vi.fn(),
+    ...overrides
+  };
+}
+
+/** The palette with a cut it switches itself, as the workspace does. */
+function Palette({
+  inspect = inspectProps(),
+  frame = 'phone',
+  sketchOpen = false,
+  onDisplay = vi.fn(),
+  onSectionPage = vi.fn(),
+  promptHost = null
+}: {
+  inspect?: CompactInspectProps;
+  frame?: 'phone' | 'tablet';
+  sketchOpen?: boolean;
+  onDisplay?: () => void;
+  onSectionPage?: () => void;
+  promptHost?: HTMLElement | null;
+}) {
+  const [cut, setCut] = useState<SectionViewSettings | null>(
+    inspect.section.current
+  );
+  return (
+    <div className="compact-chrome">
+      <div className="compact-stage-layer">
+        <InspectPalette
+          inspect={{
+            ...inspect,
+            section: {
+              ...inspect.section,
+              current: cut,
+              onToggle: () => {
+                inspect.section.onToggle();
+                setCut((current) => (current ? null : CUT));
+              }
+            }
+          }}
+          frame={frame}
+          hidden={false}
+          sketchOpen={sketchOpen}
+          displayOpen={false}
+          onDisplay={onDisplay}
+          onSectionPage={onSectionPage}
+          promptHost={promptHost}
+        />
+      </div>
+    </div>
+  );
+}
+
+const palette = () => screen.getByRole('toolbar', { name: 'Inspection tools' });
+
+describe('the inspection palette', () => {
+  it('offers Display, Measure and Section, each named', () => {
+    render(<Palette />);
+    const tools = within(palette());
+    for (const name of ['Display', 'Measure', 'Section']) {
+      const button = tools.getByRole('button', { name });
+      expect(button).toHaveAttribute(TOOL_NAME_ATTRIBUTE, name);
+    }
+    expect(
+      tools.getByRole('button', { name: 'Move or fold inspection tools' })
+    ).toHaveAttribute('aria-expanded', 'true');
+  });
+
+  it('opens Display without leaving the mode, and measures with one tap', () => {
+    const onDisplay = vi.fn();
+    const inspect = inspectProps();
+    render(<Palette inspect={inspect} onDisplay={onDisplay} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Display' }));
+    expect(onDisplay).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole('button', { name: 'Measure' }));
+    expect(inspect.measure.toggle).toHaveBeenCalledWith(true);
+  });
+
+  it('says why Measure waits, rather than dropping a command’s input', () => {
+    const inspect = inspectProps({
+      measure: {
+        on: false,
+        toggle: vi.fn(),
+        disabledReason: 'Finish or cancel the running command, then measure.'
+      }
+    });
+    render(<Palette inspect={inspect} />);
+    const measure = screen.getByRole('button', { name: 'Measure' });
+    expect(measure).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(measure);
+    expect(inspect.measure.toggle).not.toHaveBeenCalled();
+    expect(inspect.onReason).toHaveBeenCalledWith(
+      'Finish or cancel the running command, then measure.'
+    );
+  });
+
+  it('temporarily folds on phone sketches and restores the saved placement', () => {
+    const saved = readInspectPalette('phone');
+    const { rerender } = render(<Palette />);
+    rerender(<Palette sketchOpen />);
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Show inspection tools' })
+    );
+    fireEvent.keyDown(
+      screen.getByRole('button', { name: 'Move or fold inspection tools' }),
+      { key: 'ArrowLeft' }
+    );
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Fold inspection tools' })
+    );
+    expect(readInspectPalette('phone')).toEqual(saved);
+    rerender(<Palette />);
+    expect(screen.getByRole('button', { name: 'Display' })).toBeVisible();
+    rerender(<Palette frame="tablet" sketchOpen />);
+    expect(screen.getByRole('button', { name: 'Display' })).toBeVisible();
+  });
+
+  it('keeps Measure for after the sketch, and lets it be turned off', () => {
+    const inspect = inspectProps();
+    const { rerender } = render(<Palette inspect={inspect} sketchOpen />);
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Show inspection tools' })
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Measure' }));
+    expect(inspect.onReason).toHaveBeenCalledWith(
+      'Finish the sketch before measuring.'
+    );
+    const on = inspectProps({
+      measure: { on: true, toggle: vi.fn(), disabledReason: 'busy' }
+    });
+    rerender(<Palette inspect={on} sketchOpen />);
+    const measure = screen.getByRole('button', { name: 'Measure' });
+    expect(measure).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(measure);
+    expect(on.measure.toggle).toHaveBeenCalledWith(false);
+  });
+
+  it('cuts with one tap and adjusts the cut beside the palette', () => {
+    const inspect = inspectProps();
+    const onSectionPage = vi.fn();
+    render(<Palette inspect={inspect} onSectionPage={onSectionPage} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Section' }));
+    expect(inspect.section.onToggle).toHaveBeenCalledOnce();
+    const section = screen.getByRole('button', { name: 'Section, on: Front' });
+    expect(section).toHaveAttribute('aria-pressed', 'true');
+    const bar = screen.getByRole('group', { name: 'Section cut' });
+
+    fireEvent.change(
+      within(bar).getByRole('combobox', { name: 'Section plane' }),
+      {
+        target: { value: 'XY' }
+      }
+    );
+    expect(inspect.section.onPlane).toHaveBeenCalledWith('XY');
+
+    const slider = within(bar).getByRole('slider', { name: 'Cut position' });
+    expect(slider).toHaveAttribute('aria-valuetext', '5 mm');
+    fireEvent.change(slider, { target: { value: '7' } });
+    // Released (`change`): the exact cut, at the slider's value.
+    expect(inspect.section.onCommit).toHaveBeenCalledWith(7);
+    expect(inspect.section.onOffset).toHaveBeenCalledWith(7);
+
+    fireEvent.click(
+      within(bar).getByRole('button', { name: 'Flip cut direction' })
+    );
+    expect(inspect.section.onFlip).toHaveBeenCalledOnce();
+    // Pick a face or export: the whole Section page, one tap away.
+    fireEvent.click(
+      within(bar).getByRole('button', { name: 'More section options' })
+    );
+    expect(onSectionPage).toHaveBeenCalledOnce();
+
+    fireEvent.click(
+      within(bar).getByRole('button', { name: 'Turn section view off' })
+    );
+    expect(inspect.section.onToggle).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole('group', { name: 'Section cut' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Section' })).toHaveAttribute(
+      'aria-pressed',
+      'false'
+    );
+  });
+
+  it('folds the bar away with the cut kept, and brings it back', () => {
+    const inspect = inspectProps({
+      section: { ...inspectProps().section, current: CUT }
+    });
+    render(<Palette inspect={inspect} />);
+    const section = screen.getByRole('button', { name: 'Section, on: Front' });
+    fireEvent.click(section);
+    expect(screen.getByRole('group', { name: 'Section cut' })).toBeVisible();
+    fireEvent.click(section);
+    expect(screen.queryByRole('group', { name: 'Section cut' })).toBeNull();
+    expect(inspect.section.onToggle).not.toHaveBeenCalled();
+  });
+
+  it('folds to one button that still says the cut is on, and remembers it', () => {
+    const inspect = inspectProps({
+      section: { ...inspectProps().section, current: CUT }
+    });
+    const { unmount } = render(<Palette inspect={inspect} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Section, on: Front' }));
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Fold inspection tools' })
+    );
+    const folded = screen.getByRole('button', {
+      name: 'Show inspection tools (section on)'
+    });
+    expect(folded).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByRole('button', { name: 'Measure' })).toBeNull();
+    expect(screen.queryByRole('group', { name: 'Section cut' })).toBeNull();
+    expect(readInspectPalette('phone').collapsed).toBe(true);
+    expect(readInspectPalette('tablet').collapsed).toBe(false);
+
+    // Back on this device, it is still folded.
+    unmount();
+    resetInspectPaletteForTests();
+    render(<Palette inspect={inspect} />);
+    const again = screen.getByRole('button', {
+      name: 'Show inspection tools (section on)'
+    });
+    fireEvent.click(again);
+    expect(screen.getByRole('button', { name: 'Measure' })).toBeVisible();
+    const stored = JSON.parse(
+      localStorage.getItem(INSPECT_PALETTE_STORAGE_KEY)!
+    ) as { phone: { collapsed: boolean } };
+    expect(stored.phone.collapsed).toBe(false);
+  });
+
+  it('folds on a tap of the grip, and moves on a drag of it without folding', () => {
+    // The stage it stands on, as a phone draws it.
+    const room = { left: 8, top: 60, right: 382, bottom: 780 };
+    vi.spyOn(Element.prototype, 'getClientRects').mockReturnValue([
+      {}
+    ] as unknown as DOMRectList);
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(
+      function (this: Element) {
+        const rect = this.classList.contains('inspect-palette-room')
+          ? room
+          : this.classList.contains('compact-stage-layer')
+            ? { left: 0, top: 52, right: 390, bottom: 790 }
+            : { left: 0, top: 0, right: 0, bottom: 0 };
+        return {
+          ...rect,
+          x: rect.left,
+          y: rect.top,
+          width: rect.right - rect.left,
+          height: rect.bottom - rect.top,
+          toJSON: () => rect
+        };
+      }
+    );
+    render(<Palette />);
+    const grip = screen.getByRole('button', {
+      name: 'Move or fold inspection tools'
+    });
+    fireEvent.pointerDown(grip, { pointerId: 1, clientX: 300, clientY: 600 });
+    fireEvent.pointerMove(grip, { pointerId: 1, clientX: 100, clientY: 200 });
+    fireEvent.pointerUp(grip, { pointerId: 1, clientX: 100, clientY: 200 });
+    fireEvent.click(grip);
+    // Dragged to the leading, upper part of the stage, and still open.
+    const placed = readInspectPalette('phone');
+    expect(placed.x).toBe(0);
+    expect(placed.y).toBe(0);
+    expect(placed.collapsed).toBe(false);
+    expect(screen.getByRole('button', { name: 'Measure' })).toBeVisible();
+
+    fireEvent.pointerDown(grip, { pointerId: 2, clientX: 10, clientY: 10 });
+    fireEvent.pointerUp(grip, { pointerId: 2, clientX: 11, clientY: 10 });
+    fireEvent.click(grip);
+    expect(readInspectPalette('phone').collapsed).toBe(true);
+  });
+
+  it('moves by the arrow keys on its grip', () => {
+    render(<Palette />);
+    const grip = screen.getByRole('button', {
+      name: 'Move or fold inspection tools'
+    });
+    fireEvent.keyDown(grip, { key: 'ArrowLeft' });
+    fireEvent.keyDown(grip, { key: 'ArrowUp' });
+    const placed = readInspectPalette('phone');
+    expect(placed.x).toBeCloseTo(0.95);
+    expect(placed.y).toBeCloseTo(0.95);
+    expect(placed.collapsed).toBe(false);
+  });
+
+  it('says an armed pick’s prompt on the stage, with Cancel', () => {
+    const host = document.createElement('div');
+    document.body.append(host);
+    const inspect = inspectProps({
+      section: { ...inspectProps().section, current: CUT, picking: true }
+    });
+    render(<Palette inspect={inspect} promptHost={host} />);
+    expect(within(host).getByRole('status')).toHaveTextContent(
+      'Tap a face or a plane to cut on'
+    );
+    fireEvent.click(within(host).getByRole('button', { name: 'Cancel' }));
+    expect(inspect.section.onPick).toHaveBeenCalledOnce();
+    host.remove();
+  });
+});
+
+function build(): CompactBuildProps {
+  return {
+    context: commandContextFor({
+      edgeCount: 0,
+      faceSelected: false,
+      bodyCount: 0,
+      regionCount: 0
+    }),
+    pick: null,
+    availability: {
+      sketchCount: 0,
+      liveBodyCount: 0,
+      exactGeometryReady: true,
+      hasEdgeSelected: false
+    },
+    activeTool: null,
+    recentTools: [],
+    pinnedTools: ['box'],
+    onLaunchTool: vi.fn()
+  };
+}
+
+function workspace(
+  overrides: Partial<Parameters<typeof CompactWorkspace>[0]> = {}
+) {
+  return (
+    <div className="app-shell" data-shell="compact">
+      <CompactWorkspace
+        projectName="Bracket"
+        saveState="synced"
+        workspaceMode="build"
+        modeLockedReason={() => null}
+        shareLink={false}
+        onWorkspaceMode={vi.fn()}
+        canUndo={false}
+        canRedo={false}
+        onUndo={vi.fn()}
+        onRedo={vi.fn()}
+        onFit={vi.fn()}
+        onHome={vi.fn()}
+        onSearch={vi.fn()}
+        onSettings={vi.fn()}
+        onHelp={vi.fn()}
+        fileCommands={[]}
+        selectionLabel={null}
+        reducedMotion={false}
+        panels={{
+          open: null,
+          available: COMPACT_PANEL_ORDER,
+          disabledReason: null,
+          content: null,
+          onOpen: vi.fn(),
+          warningCount: 0
+        }}
+        selection={null}
+        editRefusal={null}
+        build={build()}
+        inspect={inspectProps()}
+        sheetContent={null}
+        hasSheetContent={false}
+        sheetKey=""
+        onCommandRowHost={vi.fn()}
+        onOverlayHost={vi.fn()}
+        {...overrides}
+      />
+    </div>
+  );
+}
+
+describe('the inspection palette in the touch workspace', () => {
+  it('stands in Build beside the tray, and opens Display as a sheet page', async () => {
+    const { container } = render(workspace());
+    expect(palette()).toBeVisible();
+    // Fit stays reachable on its own button.
+    expect(screen.getByRole('button', { name: 'Fit view' })).toBeVisible();
+    fireEvent.click(within(palette()).getByRole('button', { name: 'Display' }));
+    const sheet = container.querySelector<HTMLElement>('.compact-sheet')!;
+    expect(
+      await within(sheet).findByRole('heading', { name: 'Display' })
+    ).toBeVisible();
+    expect(
+      within(sheet).getByRole('group', { name: 'Display mode' })
+    ).toBeVisible();
+    expect(
+      within(sheet).getByRole('group', { name: 'Standard views' })
+    ).toBeVisible();
+    expect(
+      within(palette()).getByRole('button', { name: 'Display' })
+    ).toHaveAttribute('aria-expanded', 'true');
+    // Build's mode is unchanged: its tray waits under the page.
+    expect(screen.getByRole('button', { name: 'Workspace mode: Build' }));
+    fireEvent.click(within(palette()).getByRole('button', { name: 'Display' }));
+    await waitFor(() =>
+      expect(
+        within(sheet).queryByRole('heading', { name: 'Display' })
+      ).toBeNull()
+    );
+  });
+
+  it('opens the whole Section page from the bar, with Pick and Export', async () => {
+    const { container } = render(
+      workspace({
+        inspect: inspectProps({
+          section: { ...inspectProps().section, current: CUT }
+        })
+      })
+    );
+    fireEvent.click(
+      within(palette()).getByRole('button', { name: 'Section, on: Front' })
+    );
+    fireEvent.click(
+      screen.getByRole('button', { name: 'More section options' })
+    );
+    const sheet = container.querySelector<HTMLElement>('.compact-sheet')!;
+    expect(
+      await within(sheet).findByRole('heading', { name: 'Section' })
+    ).toBeVisible();
+    expect(
+      within(sheet).getByRole('button', {
+        name: 'Pick a face or plane to cut on'
+      })
+    ).toBeVisible();
+    expect(
+      within(sheet).getByRole('button', { name: 'Export the section as DXF' })
+    ).toBeVisible();
+  });
+
+  it('stands down while the search covers the stage, and in Draw', () => {
+    const { rerender } = render(workspace({ searchOpen: true }));
+    expect(
+      screen.queryByRole('toolbar', { name: 'Inspection tools' })
+    ).toBeNull();
+    rerender(workspace({ workspaceMode: 'drawing', build: null }));
+    expect(
+      screen.queryByRole('toolbar', { name: 'Inspection tools' })
+    ).toBeNull();
+    rerender(workspace({ inspect: null }));
+    expect(
+      screen.queryByRole('toolbar', { name: 'Inspection tools' })
+    ).toBeNull();
+  });
+
+  it('draws an iPad’s rail and Build tray as icons alone, each named', () => {
+    const { container } = render(workspace({ tablet: true }));
+    const rail = screen.getByRole('group', { name: 'Panels' });
+    expect(rail).toHaveAttribute('data-tool-names', 'right');
+    expect(container.querySelector('.compact-tab-label')).toBeNull();
+    const history = within(rail).getByRole('button', { name: 'History' });
+    expect(history).toHaveAttribute(TOOL_NAME_ATTRIBUTE, 'History');
+    const tray = screen.getByRole('group', { name: 'Build tray' });
+    expect(tray).toHaveClass('is-icon-only');
+    expect(tray).toHaveAttribute('data-tool-names', 'above');
+    expect(tray.querySelector('.compact-tray-caption')).toBeNull();
+    expect(
+      within(tray).getByRole('button', { name: 'All tools' })
+    ).toHaveAttribute(TOOL_NAME_ATTRIBUTE, 'All tools');
+  });
+
+  it('keeps the phone’s words under its tray and tabs', () => {
+    const { container } = render(workspace());
+    expect(container.querySelector('.compact-tab-label')).not.toBeNull();
+    const tray = screen.getByRole('group', { name: 'Build tray' });
+    expect(tray).not.toHaveClass('is-icon-only');
+    expect(tray).not.toHaveAttribute('data-tool-names');
+  });
+});

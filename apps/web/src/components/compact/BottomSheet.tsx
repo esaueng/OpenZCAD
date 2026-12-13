@@ -159,6 +159,8 @@ interface BottomSheetProps {
   hasRoot: boolean;
   /** The root page: what the workspace puts in the sheet. */
   children?: ReactNode;
+  /** Keep this page mounted and inert behind the top page while inspecting a draft. */
+  coveredPageKey?: string | null;
   /**
    * A pushed page's title and content, drawn from current state on every
    * render; null draws it empty.
@@ -242,6 +244,7 @@ export function BottomSheet({
   hasRoot,
   children,
   renderPage,
+  coveredPageKey,
   reducedMotion = false,
   background,
   companions,
@@ -1064,35 +1067,45 @@ export function BottomSheet({
           lands on it there. */}
         <div
           className="compact-sheet-body"
+          data-sheet-root=""
           hidden={page !== null}
           inert={page !== null}
         >
           {children}
         </div>
-        {page ? (
-          <div
-            key={page.key}
-            data-page={page.key}
-            className={`compact-sheet-body${swipeX !== null ? ' is-swiping' : ''}`}
-            style={
-              swipeX !== null
-                ? {
-                    transform: `translateX(${Math.round(swipeX)}px)`,
-                    opacity: Math.max(0.4, 1 - swipeX / 320)
-                  }
-                : undefined
-            }
-            onPointerDown={onPagePointerDown}
-            onPointerMove={onPagePointerMove}
-            onPointerUp={onPagePointerUp}
-            onPointerCancel={onPagePointerCancel}
-            {...{ [OWN_ENTER_ATTRIBUTE]: '' }}
-          >
-            <SheetHeadActionHost.Provider value={headActionHost}>
-              {drawn?.content}
-            </SheetHeadActionHost.Provider>
-          </div>
-        ) : null}
+        {page &&
+          [coveredPageKey, page.key].map((key) => {
+            if (!key) return null;
+            const hidden = key !== page.key;
+            return (
+              <div
+                key={key}
+                hidden={hidden}
+                inert={hidden}
+                data-page={hidden ? undefined : key}
+                className={`compact-sheet-body${swipeX !== null ? ' is-swiping' : ''}`}
+                style={
+                  swipeX !== null
+                    ? {
+                        transform: `translateX(${Math.round(swipeX)}px)`,
+                        opacity: Math.max(0.4, 1 - swipeX / 320)
+                      }
+                    : undefined
+                }
+                onPointerDown={onPagePointerDown}
+                onPointerMove={onPagePointerMove}
+                onPointerUp={onPagePointerUp}
+                onPointerCancel={onPagePointerCancel}
+                {...{ [OWN_ENTER_ATTRIBUTE]: '' }}
+              >
+                <SheetHeadActionHost.Provider
+                  value={hidden ? null : headActionHost}
+                >
+                  {hidden ? renderPage(key)?.content : drawn?.content}
+                </SheetHeadActionHost.Provider>
+              </div>
+            );
+          })}
         {/* The page the row opens when let go, drawn as it will stand
           (its head, then its body) and uncovered as the sheet is pulled
           up: a picture only, which the finger never reaches. */}

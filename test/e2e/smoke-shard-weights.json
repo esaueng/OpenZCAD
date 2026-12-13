@@ -30,6 +30,8 @@
   "compact-assemble.spec.ts": 41,
   "compact-build.spec.ts": 32,
   "compact-draw.spec.ts": 121,
+  "compact-inspect-guards.spec.ts": 10,
+  "compact-inspect-palette.spec.ts": 14,
   "compact-library-settings.spec.ts": 38,
   "compact-panel-density.spec.ts": 5,
   "compact-panel-gates.spec.ts": 40,

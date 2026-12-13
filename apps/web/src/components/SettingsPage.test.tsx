@@ -34,6 +34,10 @@ import { POINTER_CONTROL_GROUPS } from '../lib/controlReference';
 import { api } from '../lib/api';
 import { modalHoldsKeyboard, useModalFocus } from '../lib/useModalFocus';
 import { updateSettingsViewState } from '../lib/settingsViewState';
+import {
+  TOOL_NAMES_STORAGE_KEY,
+  resetInspectPaletteForTests
+} from '../lib/inspectPalette';
 import { loadAssistantStatus } from '../lib/assistantStream';
 import { resetBuiltInAssistantConsentStore } from '../lib/assistant/builtInAssistantConsent';
 
@@ -553,6 +557,30 @@ describe('settings layout choice', () => {
     ).toEqual(['Automatic', 'Phone', 'Tablet', 'Full']);
     expect(screen.getByText('This device only.')).toBeInTheDocument();
     expect(screen.queryByText(/preview/i)).toBeNull();
+  });
+});
+
+describe('settings tool names', () => {
+  afterEach(() => {
+    resetInspectPaletteForTests();
+    localStorage.removeItem(TOOL_NAMES_STORAGE_KEY);
+  });
+
+  it('shows touch tool names on demand by default, or always, on this device', () => {
+    // A device habit beside the touch rows: it never reaches the account.
+    const onChange = vi.fn();
+    renderSettings(null, { initialSection: 'controls', onChange });
+    const names = screen.getByRole('radiogroup', { name: 'Tool names' });
+    const radios = within(names).getAllByRole('radio');
+    expect(radios.map((radio) => radio.closest('label')?.textContent)).toEqual([
+      'On demand',
+      'Always show'
+    ]);
+    expect(radios[0]).toBeChecked();
+    fireEvent.click(radios[1]!);
+    expect(localStorage.getItem(TOOL_NAMES_STORAGE_KEY)).toBe('always');
+    expect(within(names).getAllByRole('radio')[1]).toBeChecked();
+    expect(onChange).not.toHaveBeenCalled();
   });
 });
 

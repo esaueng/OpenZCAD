@@ -934,7 +934,7 @@
   opacity: calc(var(--sheet-raise) * 5 - 1.25);
 }
 
-.compact-sheet.is-lowering > .compact-sheet-body[hidden]:not([data-page]) {
+.compact-sheet.is-lowering > .compact-sheet-body[hidden][data-sheet-root] {
   position: absolute;
   top: 12px;
   left: 0;

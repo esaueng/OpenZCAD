@@ -141,6 +141,8 @@ import { DataDownload } from './DataDownload';
 import { ActivityLogSettings } from './ActivityLogSettings';
 import { useLayoutPreference } from '../hooks/useWorkspaceShell';
 import type { LayoutPreference } from '../lib/layoutPreference';
+import { useToolNamesMode } from '../hooks/useInspectPalette';
+import type { ToolNamesMode } from '../lib/inspectPalette';
 import {
   PrivateText,
   setPersonalInfoVisible,
@@ -478,6 +480,12 @@ const LAYOUT_OPTIONS: readonly SegmentOption<LayoutPreference>[] = [
   { value: 'compact', label: 'Phone' },
   { value: 'tablet', label: 'Tablet' },
   { value: 'full', label: 'Full' }
+];
+
+/** How the touch layouts name their icon-only controls (U12, U13). */
+const TOOL_NAMES_OPTIONS: readonly SegmentOption<ToolNamesMode>[] = [
+  { value: 'on-demand', label: 'On demand' },
+  { value: 'always', label: 'Always show' }
 ];
 
 const LIBRARY_CARD_SIZE_OPTIONS: readonly SegmentOption<
@@ -1388,6 +1396,7 @@ export function SettingsPage({
     visibleSections.find((section) => section.id === active)?.label ??
     'Settings';
   const [layoutPreference, setLayoutPreference] = useLayoutPreference();
+  const [toolNamesMode, setToolNamesMode] = useToolNamesMode();
   // A search result tapped: its row brought into view in its section.
   useLayoutEffect(() => {
     const found = compactFoundRef.current;
@@ -2035,6 +2044,23 @@ export function SettingsPage({
                         viewport: { ...settings.viewport, pencilDrawsOnly }
                       })
                     }
+                  />
+                </SettingRow>
+                {/* A device habit, like the layout: kept in this browser,
+                    never the account. The buttons never grow for words. */}
+                <SettingRow
+                  title="Tool names"
+                  hint="Phone and Tablet layouts. This device only."
+                  details={{
+                    summary: 'More',
+                    body: 'On demand shows a name while you hover or hold an icon, and briefly after a tap. Always show keeps every name beside its icon.'
+                  }}
+                >
+                  <Segmented
+                    label="Tool names"
+                    value={toolNamesMode}
+                    options={TOOL_NAMES_OPTIONS}
+                    onChange={setToolNamesMode}
                   />
                 </SettingRow>
               </Group>

@@ -235,6 +235,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
       'Zoom toward the pointer',
       'Undo with two fingers',
       'Only Apple Pencil draws',
+      'Tool names',
       '3D mouse',
       'Pan and zoom speed',
       'Rotation speed',
