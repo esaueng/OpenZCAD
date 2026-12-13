@@ -11,13 +11,10 @@ import {
   type Vector3
 } from '@openzcad/shared';
 import { blendInputPredecessor } from './inPlace/blendEdgeRemap';
+import { resolveEdge } from './topologyResolution';
 
-/** A body as far as joining needs it: its published edges. */
-interface JoinBody {
-  topology?: {
-    edges: readonly EdgeTopology[];
-  };
-}
+/** A body as far as joining needs it. */
+type JoinBody = Parameters<typeof resolveEdge>[0];
 
 /**
  * A new fillet (or chamfer) whose edges touch the blend that made their body,
@@ -115,27 +112,28 @@ export function blendInputArcPredecessor(
       return false;
     const span = arcAngles(candidate);
     if (!span) return false;
-    // The clicked arc's samples, measured in the candidate's frame.
+    // The clicked arc's samples, measured in the candidate's frame and
+    // unwrapped continuously along the clicked arc, so an arc that crosses
+    // the candidate's missing sector leaves its range instead of wrapping
+    // back into it sample by sample.
     const frame: EdgeTopology = {
       ...candidate,
       points: [...candidate.points.slice(0, 3), ...clicked.points]
     };
     const measured = arcAngles(frame);
-    if (!measured) return false;
-    const low = Math.min(span[0]!, span.at(-1)!) - ANGLE_TOLERANCE;
-    const high = Math.max(span[0]!, span.at(-1)!) + ANGLE_TOLERANCE;
+    if (!measured || measured.length < 3) return false;
+    const sweep = span.at(-1)!;
+    if (Math.abs(sweep) <= ANGLE_TOLERANCE) return false;
+    // Counted the way the candidate runs, from its start at zero.
+    const direction = Math.sign(sweep);
+    const reach = Math.abs(sweep);
     const turn = 2 * Math.PI;
-    const inside = (angle: number) =>
-      [angle, angle - turn, angle + turn].some(
-        (value) => value >= low && value <= high
-      );
-    const own = measured.slice(1);
-    return (
-      own.length >= 2 &&
-      inside(own[0]!) &&
-      inside(own.at(-1)!) &&
-      inside(own[Math.floor(own.length / 2)]!)
-    );
+    const own = measured.slice(1).map((angle) => angle * direction);
+    const shift = turn * Math.floor((own[0]! + ANGLE_TOLERANCE) / turn);
+    return own.every((angle) => {
+      const value = angle - shift;
+      return value >= -ANGLE_TOLERANCE && value <= reach + ANGLE_TOLERANCE;
+    });
   });
   return holders.length === 1 ? holders[0]! : null;
 }
@@ -164,11 +162,16 @@ function joinableBlend(feature: FeatureNode, op: 'fillet' | 'chamfer') {
  * the fillet that made their body becomes an edit of that fillet with the new
  * edges added, and a chamfer likewise for a chamfer.
  *
- * Joins only when every picked edge is on the blend's result body and can be
- * named on the blend's input (unchanged there, by fingerprint, or cut short
- * from exactly one input line or arc), and at least one of them meets an
- * edge the blend rounds there. Otherwise null, and the pick makes a new
- * feature as before.
+ * Joins only when:
+ * - the blend is the last step that touches its body (nothing later in
+ *   History names the body, so the edit cannot break a later feature or
+ *   reach past a Move that reshaped it);
+ * - every edge the blend rounds still resolves on its input;
+ * - every picked edge is on the blend's result body and can be named on the
+ *   blend's input (unchanged there, by fingerprint, or cut short from
+ *   exactly one input line or arc);
+ * - and at least one of them meets an edge the blend rounds there.
+ * Otherwise null, and the pick makes a new feature as before.
  */
 export function blendJoinFor(
   document: ProjectDocument,
@@ -187,9 +190,40 @@ export function blendJoinFor(
   const data = feature.data;
   if (data.featureKind !== 'fillet' && data.featureKind !== 'chamfer')
     return null;
-  const result = bodies[bodyId]?.topology;
-  const input = bodies[data.targetBodyId]?.topology;
+  // Nothing later may name the body: a later feature that uses its edges
+  // or faces (a datum on an edge, a sketch on a face) is not re-judged by
+  // the blend's edit, and a later in-place step (a Move) leaves the picked
+  // edges where the blend's input does not have them.
+  const order = document.featureOrder.indexOf(feature.featureId);
+  if (order < 0) return null;
+  for (const laterId of document.featureOrder.slice(order + 1)) {
+    const later = findFeature(document, laterId);
+    if (!later) continue;
+    if (later.bodyId === bodyId || JSON.stringify(later.data).includes(bodyId))
+      return null;
+  }
+  const resultBody = bodies[bodyId];
+  const inputBody = bodies[data.targetBodyId];
+  const result = resultBody?.topology;
+  const input = inputBody?.topology;
   if (!result || !input) return null;
+
+  // The edges the blend rounds, as its build resolves them: by lineage name
+  // first, then fingerprint, so an upstream edit that moved their hashes
+  // still finds them.
+  const named = data.edgeReferences?.length === data.edgeHashes.length;
+  const rounded: EdgeTopology[] = [];
+  for (const [index, hash] of data.edgeHashes.entries()) {
+    const reference =
+      data.edgeReferences?.find((entry) => entry.currentHash === hash) ??
+      (named ? data.edgeReferences![index] : undefined);
+    const found = resolveEdge(inputBody, {
+      hash,
+      ...(reference ? { reference } : {})
+    });
+    if (!found.ok) return null;
+    rounded.push(found.entry);
+  }
 
   const predecessorOf = (edge: EdgeTopology): EdgeTopology | null => {
     const same = input.edges.find((candidate) => candidate.hash === edge.hash);
@@ -226,35 +260,42 @@ export function blendJoinFor(
   // with an edge the blend rounds. Read on the input, not the result: there
   // the blend has moved the meeting point onto its band, and sometimes past a
   // short new edge it made (a concave fillet extends the wall it rounds into).
-  const blended = new Set(data.edgeHashes);
   const roundedVertices = new Set<number>();
-  for (const edge of input.edges) {
-    if (blended.has(edge.hash))
-      edge.vertexIds?.forEach((vertex) => roundedVertices.add(vertex));
+  for (const edge of rounded) {
+    edge.vertexIds?.forEach((vertex) => roundedVertices.add(vertex));
   }
   const touches = mapped.some((edge) =>
     edge.vertexIds?.some((vertex) => roundedVertices.has(vertex))
   );
   if (!touches) return null;
 
-  const edgeHashes = [...data.edgeHashes];
-  const references = data.edgeReferences ? [...data.edgeReferences] : null;
-  let added = 0;
-  for (const edge of mapped) {
-    if (edgeHashes.includes(edge.hash)) continue;
-    edgeHashes.push(edge.hash);
-    references?.push(...(edge.reference ? [edge.reference] : []));
-    added += 1;
-  }
-  if (added === 0) return null;
+  const roundedHashes = new Set(rounded.map((edge) => edge.hash));
+  const fresh = mapped.filter(
+    (edge, index) =>
+      !roundedHashes.has(edge.hash) &&
+      mapped.findIndex((other) => other.hash === edge.hash) === index
+  );
+  if (fresh.length === 0) return null;
+  // Stored names stay with their stored hashes when every new edge has a
+  // name too. Otherwise the set is stored hash-only, by the fingerprints the
+  // edges have now, which is what a hash-only set resolves by.
+  const keepNames = named && fresh.every((edge) => edge.reference);
+  const edgeHashes = keepNames
+    ? [...data.edgeHashes, ...fresh.map((edge) => edge.hash)]
+    : [...rounded, ...fresh].map((edge) => edge.hash);
   return {
     feature,
     targetBodyId: data.targetBodyId,
     size: data.featureKind === 'fillet' ? data.radius : data.distance,
     edgeHashes,
-    ...(references && references.length === edgeHashes.length
-      ? { edgeReferences: references }
+    ...(keepNames
+      ? {
+          edgeReferences: [
+            ...data.edgeReferences!,
+            ...fresh.map((edge) => edge.reference!)
+          ]
+        }
       : {}),
-    added
+    added: fresh.length
   };
 }

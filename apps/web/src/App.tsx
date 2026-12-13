@@ -36262,9 +36262,11 @@ export function App() {
     if (currentInteraction.mode !== 'edges') return null;
     const base = baseDocument ?? managerRef.current?.document;
     if (!base) return null;
+    // The topology the document itself carries: the preview's callbacks
+    // outlive the render that made them, and its representations with it.
     return blendJoinFor(
       base,
-      representations,
+      base.derived.bodyRepresentations,
       currentInteraction.edges,
       currentInteraction.op
     );
@@ -36283,6 +36285,22 @@ export function App() {
       ...(join.edgeReferences ? { edgeReferences: join.edgeReferences } : {}),
       size
     });
+  }
+
+  /**
+   * Whether `command` is the one `join` asks for: an edit of the joined
+   * blend when there is a join, a new feature when there is none.
+   */
+  function joinedBlendCommandMatches(
+    command: BlendCommand,
+    join: BlendJoin | null
+  ): boolean {
+    const payload = command.payload as { featureId?: FeatureId };
+    return join
+      ? 'featureId' in command.payload &&
+          !('targetBodyId' in command.payload) &&
+          payload.featureId === join.feature.featureId
+      : !('featureId' in command.payload) || 'targetBodyId' in command.payload;
   }
 
   /** The feature a joined blend's preview and commit are judged by. */
@@ -36493,6 +36511,10 @@ export function App() {
       reportPreviewFailure(message, size, undefined, message);
       return;
     }
+    // Whether the edges join the blend they meet, read once from the
+    // committed document: a preview built either way is reused only if it
+    // was built the same way.
+    const join = edgeBlendJoin();
     // A passing preview at this size, or one still rebuilding it, is the
     // commit's rebuild: see handleOffsetCommit.
     const reuse =
@@ -36506,12 +36528,11 @@ export function App() {
                 managerRef.current?.document,
                 interactionRef.current,
                 rounded
-              )
+              ) && joinedBlendCommandMatches(candidate.command, join)
           )
         : null;
     const command =
       reuse?.candidate.command ?? buildEdgeModifierCommand(exact ?? rounded);
-    const join = command ? edgeBlendJoin() : null;
     if (command && join) {
       // An edit of the blend the edges meet: its body, judged under its name.
       stopEdgePreview();

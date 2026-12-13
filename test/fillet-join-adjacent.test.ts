@@ -4,7 +4,9 @@ import {
   addPrimitiveFeature,
   createProjectDocument,
   filletEdges,
-  chamferEdges
+  chamferEdges,
+  transformBody,
+  updateFeature
 } from '@openzcad/document-core';
 import {
   createExactKernelAdapter,
@@ -234,6 +236,115 @@ describe('a new blend joins the blend it touches', { timeout: 300_000 }, () => {
       });
     const { joinedBuilt } = await joinAndBuild(document, boxId, front, side);
     expect(joinedBuilt.warnings).toEqual([]);
+  });
+
+  /** The box's top edges at y=0 (front) and x=30 (side), on `edges`. */
+  const frontTop = (edges: readonly EdgeTopology[]) =>
+    edges.filter((edge) => {
+      const { lo, hi } = bounds(edge);
+      return (
+        near(lo[1]!, 0) && near(hi[1]!, 0) && near(lo[2]!, hi[2]!) && lo[2]! > 1
+      );
+    });
+  const sideTop = (edges: readonly EdgeTopology[]) =>
+    edges.filter((edge) => {
+      const { lo, hi } = bounds(edge);
+      return (
+        near(lo[0]!, 30) &&
+        near(hi[0]!, 30) &&
+        near(lo[2]!, hi[2]!) &&
+        lo[2]! > 1
+      );
+    });
+
+  it('finds the rounded edges by name after an upstream resize moved their hashes', async () => {
+    // Review: the box grows 24 → 25 deep after the fillet; its stored hash
+    // is stale, its name still finds the edge, and the side edge still
+    // meets it.
+    const { document, boxId } = boxDocument();
+    const base = await adapter.syncDocument(document);
+    const front = frontTop(base.bodyRepresentations[boxId]!.topology!.edges);
+    expect(front).toHaveLength(1);
+    expect(front[0]!.reference).toBeDefined();
+    const made = filletEdges(document, {
+      name: 'Fillet',
+      targetBodyId: boxId,
+      edgeHashes: [front[0]!.hash],
+      edgeReferences: [front[0]!.reference!],
+      size: 1
+    });
+    const boxFeature = document.featureOrder[0]!;
+    const resized = updateFeature(made.document, {
+      featureId: boxFeature,
+      data: { dimensions: { width: 30, height: 18, depth: 25 } }
+    });
+    const built = await adapter.syncDocument(resized);
+    expect(built.warnings).toEqual([]);
+    const side = sideTop(
+      built.bodyRepresentations[made.bodyId]!.topology!.edges
+    );
+    expect(side).toHaveLength(1);
+    const join = blendJoinFor(
+      resized,
+      built.bodyRepresentations,
+      [pick(made.bodyId, side[0]!)],
+      'fillet'
+    );
+    expect(join).not.toBeNull();
+    const joined = new CommandManager(resized).execute(
+      commandFactories.updateFeature(
+        {
+          featureId: join!.feature.featureId,
+          data: {
+            edgeHashes: join!.edgeHashes,
+            edgeReferences: join!.edgeReferences
+          }
+        },
+        'Join'
+      )
+    );
+    expect((await adapter.syncDocument(joined)).warnings).toEqual([]);
+  });
+
+  it('does not join past a later step on the body', async () => {
+    // Review: a Move after the fillet leaves the picked edges where the
+    // fillet's input does not have them, and a later feature that names the
+    // body is not re-judged by the fillet's edit.
+    const { document, boxId } = boxDocument();
+    const base = await adapter.syncDocument(document);
+    const front = frontTop(base.bodyRepresentations[boxId]!.topology!.edges);
+    const made = filletEdges(document, {
+      name: 'Fillet',
+      targetBodyId: boxId,
+      edgeHashes: [front[0]!.hash],
+      size: 1
+    });
+    const moved = transformBody(made.document, {
+      name: 'Move',
+      targetBodyId: made.bodyId,
+      translation: { x: -0.5, y: 0, z: 0 }
+    });
+    const built = await adapter.syncDocument(moved.document);
+    expect(built.warnings).toEqual([]);
+    const shown = built.bodyRepresentations[moved.bodyId]!.topology!.edges;
+    const side = shown.filter((edge) => {
+      const { lo, hi } = bounds(edge);
+      return (
+        near(lo[0]!, 29.5) &&
+        near(hi[0]!, 29.5) &&
+        near(lo[2]!, hi[2]!) &&
+        lo[2]! > 1
+      );
+    });
+    expect(side).toHaveLength(1);
+    expect(
+      blendJoinFor(
+        moved.document,
+        built.bodyRepresentations,
+        [pick(moved.bodyId, side[0]!)],
+        'fillet'
+      )
+    ).toBeNull();
   });
 
   it('does not join an edge that stays clear of the blend', async () => {

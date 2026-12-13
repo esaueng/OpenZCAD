@@ -63,6 +63,13 @@ describe('blendInputArcPredecessor', () => {
     ).toBeNull();
   });
 
+  it("names none for an arc that runs across the input arc's gap", () => {
+    // Review: 340°–380° wraps past 360° into the sector a 0°–350° arc lacks.
+    const input = [arc(1, 0, 350)];
+    expect(blendInputArcPredecessor(arc(9, 340, 380), input)).toBeNull();
+    expect(blendInputArcPredecessor(arc(9, 300, 345), input)?.hash).toBe(1);
+  });
+
   it('refuses rather than guesses when two input arcs hold it', () => {
     const input = [arc(1, 0, 90), arc(2, 0, 90)];
     expect(blendInputArcPredecessor(arc(9, 10, 80), input)).toBeNull();
