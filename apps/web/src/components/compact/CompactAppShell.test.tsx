@@ -1429,6 +1429,32 @@ describe('AppShell in the compact workspace', () => {
     expect(screen.getByRole('button', { name: 'Panels' })).toBeDisabled();
   });
 
+  it('keeps reopening a refused edit and showing diagnostics separate in the alert group', async () => {
+    const onReview = vi.fn();
+    const onOpen = vi.fn();
+    render(
+      shell(
+        chrome({
+          editRefusal: { message: 'Edit refused', onReview },
+          panels: { ...chrome().panels, warningCount: 1, onOpen }
+        })
+      )
+    );
+    const alerts = within(
+      await screen.findByRole('group', { name: 'Project alerts' })
+    );
+    fireEvent.click(
+      alerts.getByRole('button', { name: 'Edit not applied: reopen it' })
+    );
+    expect(onReview).toHaveBeenCalledOnce();
+    expect(onOpen).not.toHaveBeenCalled();
+    fireEvent.click(
+      alerts.getByRole('button', { name: '1 warning: show Diagnostics' })
+    );
+    expect(onOpen).toHaveBeenCalledWith('diagnostics');
+    expect(onReview).toHaveBeenCalledOnce();
+  });
+
   it('opens Diagnostics from the header’s warning count', async () => {
     const onOpen = vi.fn();
     const { rerender } = render(shell(chrome()));

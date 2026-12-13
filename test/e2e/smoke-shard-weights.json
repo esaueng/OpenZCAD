@@ -36,7 +36,7 @@
   "compact-panel-density.spec.ts": 5,
   "compact-panel-gates.spec.ts": 40,
   "compact-panels.spec.ts": 29,
-  "compact-shell.spec.ts": 17,
+  "compact-shell.spec.ts": 21,
   "compact-sketch.spec.ts": 38,
   "compact-stage-overlaps.spec.ts": 21,
   "compact-tray-labels.spec.ts": 25,

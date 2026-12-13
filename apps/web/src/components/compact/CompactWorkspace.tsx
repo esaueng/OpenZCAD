@@ -9,6 +9,7 @@ import {
   FileText,
   FolderOpen,
   PanelsTopLeft,
+  PencilOff,
   Map as MapIcon,
   Maximize2,
   Redo2,
@@ -1469,39 +1470,47 @@ export default function CompactWorkspace({
             <span aria-hidden="true">Finish</span>
           </button>
         ) : null}
-        {editRefusal ? (
-          // The top bar's "Edit not applied", with its handler: it brings
-          // back the refused edit, its value and why it was refused.
-          <button
-            type="button"
-            className="compact-refusal-chip"
-            aria-label="Edit not applied: reopen it"
-            title={`${editRefusal.message} Reopen the edit to see why.`}
-            onClick={() => {
-              // The edit comes back as the sheet's content: no page stays
-              // over it.
-              dispatch({ type: 'leave' });
-              editRefusal.onReview();
-            }}
+        {editRefusal || panels.warningCount > 0 ? (
+          <div
+            className="compact-alerts"
+            role="group"
+            aria-label="Project alerts"
           >
-            <AlertTriangle size={16} aria-hidden="true" />
-            <span className="compact-refusal-text">Edit not applied</span>
-          </button>
-        ) : null}
-        {panels.warningCount > 0 ? (
-          <button
-            type="button"
-            className="compact-warning-badge"
-            aria-label={`${panels.warningCount} ${
-              panels.warningCount === 1 ? 'warning' : 'warnings'
-            }: show Diagnostics`}
-            onClick={() => panels.onOpen('diagnostics')}
-          >
-            <AlertTriangle size={18} aria-hidden="true" />
-            <span className="compact-warning-count mono">
-              {panels.warningCount}
-            </span>
-          </button>
+            {editRefusal ? (
+              // The top bar's "Edit not applied", with its handler: it brings
+              // back the refused edit, its value and why it was refused.
+              <button
+                type="button"
+                className="compact-refusal-chip"
+                aria-label="Edit not applied: reopen it"
+                title={`${editRefusal.message} Reopen the edit to see why.`}
+                onClick={() => {
+                  // The edit comes back as the sheet's content: no page stays
+                  // over it.
+                  dispatch({ type: 'leave' });
+                  editRefusal.onReview();
+                }}
+              >
+                <PencilOff size={19} aria-hidden="true" />
+                <span className="compact-refusal-text">Edit not applied</span>
+              </button>
+            ) : null}
+            {panels.warningCount > 0 ? (
+              <button
+                type="button"
+                className="compact-warning-badge"
+                aria-label={`${panels.warningCount} ${
+                  panels.warningCount === 1 ? 'warning' : 'warnings'
+                }: show Diagnostics`}
+                onClick={() => panels.onOpen('diagnostics')}
+              >
+                <AlertTriangle size={18} aria-hidden="true" />
+                <span className="compact-warning-count mono">
+                  {panels.warningCount}
+                </span>
+              </button>
+            ) : null}
+          </div>
         ) : null}
         {tablet && modes.length > 1 ? (
           <div

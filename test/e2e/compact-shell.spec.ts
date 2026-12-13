@@ -254,76 +254,102 @@ test.describe('the compact workspace frame', () => {
   }
 
   for (const withWarnings of [false, true]) {
-    test(`keeps the header’s “Edit not applied” whole at 360px${
-      withWarnings ? ' beside the warning count' : ''
-    }, and the name a finger’s width`, async ({ page }) => {
-      test.setTimeout(120_000);
-      await page.setViewportSize({ width: 360, height: 640 });
-      await openCompactProject(page, 'A long project name for a phone header');
-      // The chip CompactWorkspace draws for a refused edit, and the warning
-      // count it draws while Diagnostics has warnings, where it draws them
-      // (after the name, before the mode pill): a held kernel refusal and a
-      // warning raise them for real, and only their fit is measured here.
-      await page.locator('.compact-header').evaluate((header, warnings) => {
-        const pill = header.querySelector('.compact-mode-switch');
-        const chip = document.createElement('button');
-        chip.type = 'button';
-        chip.className = 'compact-refusal-chip';
-        chip.setAttribute('aria-label', 'Edit not applied: reopen it');
-        chip.innerHTML =
-          '<svg width="16" height="16" aria-hidden="true"></svg><span class="compact-refusal-text">Edit not applied</span>';
-        header.insertBefore(chip, pill);
-        if (warnings) {
-          const badge = document.createElement('button');
-          badge.type = 'button';
-          badge.className = 'compact-warning-badge';
-          badge.setAttribute('aria-label', '12 warnings: show Diagnostics');
-          badge.innerHTML =
-            '<svg width="18" height="18" aria-hidden="true"></svg><span class="compact-warning-count mono">12</span>';
-          header.insertBefore(badge, pill);
+    test(
+      `keeps the header’s “Edit not applied” whole across phone sizes${
+        withWarnings ? ' beside the warning count' : ''
+      }, and the name a finger’s width`,
+      { tag: '@ci-smoke' },
+      async ({ page }) => {
+        test.setTimeout(120_000);
+        await page.setViewportSize({ width: 360, height: 640 });
+        await openCompactProject(
+          page,
+          'A long project name for a phone header'
+        );
+        // The chip CompactWorkspace draws for a refused edit, and the warning
+        // count it draws while Diagnostics has warnings, where it draws them
+        // (after the name, before the mode pill): a held kernel refusal and a
+        // warning raise them for real, and only their fit is measured here.
+        await page.locator('.compact-header').evaluate((header, warnings) => {
+          const pill = header.querySelector('.compact-mode-switch');
+          header.querySelector('.compact-quick-search')?.remove();
+          const alerts = document.createElement('div');
+          alerts.className = 'compact-alerts';
+          header.insertBefore(alerts, pill);
+          const chip = document.createElement('button');
+          chip.type = 'button';
+          chip.className = 'compact-refusal-chip';
+          chip.setAttribute('aria-label', 'Edit not applied: reopen it');
+          chip.innerHTML =
+            '<svg width="19" height="19" aria-hidden="true"></svg><span class="compact-refusal-text">Edit not applied</span>';
+          alerts.append(chip);
+          if (warnings) {
+            const badge = document.createElement('button');
+            badge.type = 'button';
+            badge.className = 'compact-warning-badge';
+            badge.setAttribute('aria-label', '12 warnings: show Diagnostics');
+            badge.innerHTML =
+              '<svg width="18" height="18" aria-hidden="true"></svg><span class="compact-warning-count mono">12</span>';
+            alerts.append(badge);
+          }
+        }, withWarnings);
+        for (const width of [320, 360, 390, 414, 430, 440, 540, 600]) {
+          await page.setViewportSize({ width, height: 844 });
+          const fit = await page
+            .locator('.compact-header')
+            .evaluate((header) => {
+              const words = header.querySelector<HTMLElement>(
+                '.compact-refusal-text'
+              )!;
+              const name = header.querySelector('.compact-project-button')!;
+              // The name's tappable width as drawn: its box cut by every box
+              // around it that clips, up to the header.
+              let { left, right } = name.getBoundingClientRect();
+              for (
+                let clip = name.parentElement;
+                clip;
+                clip = clip === header ? null : clip.parentElement
+              ) {
+                if (getComputedStyle(clip).overflowX === 'visible') continue;
+                const box = clip.getBoundingClientRect();
+                left = Math.max(left, box.left);
+                right = Math.min(right, box.right);
+              }
+              return {
+                // Whole, or (with no room for them) not drawn at all: never cut.
+                wordsWhole:
+                  words.getClientRects().length === 0 ||
+                  words.scrollWidth <= words.clientWidth,
+                nameShown: Math.round(right - left),
+                headerFits: header.scrollWidth <= header.clientWidth
+              };
+            });
+          expect(fit.wordsWhole).toBe(true);
+          expect(fit.nameShown).toBeGreaterThanOrEqual(44);
+          expect(fit.headerFits).toBe(true);
+          // Every header control a finger's size, measured as a finger meets
+          // it: the name's clipped box included. Polled, as the header fades in.
+          await expect
+            .poll(async () =>
+              (
+                await smallTouchTargets(page, { within: '.compact-header' })
+              ).map(
+                (target) =>
+                  `${target.kind} "${target.name}" ${target.hit.width}×${target.hit.height}${target.hidden ? ' hidden' : ''}`
+              )
+            )
+            .toEqual([]);
+          if (!withWarnings && width >= 360) {
+            await expect(page.locator('.compact-refusal-text')).toBeVisible();
+          }
+          if (width === 440 && withWarnings) {
+            await expect(page.locator('.compact-refusal-text')).toBeHidden();
+            expect(fit.nameShown).toBeGreaterThanOrEqual(100);
+            await expect(page.locator('.compact-mode-label')).toBeVisible();
+          }
         }
-      }, withWarnings);
-      const fit = await page.locator('.compact-header').evaluate((header) => {
-        const words = header.querySelector<HTMLElement>(
-          '.compact-refusal-text'
-        )!;
-        const name = header.querySelector('.compact-project-button')!;
-        // The name's tappable width as drawn: its box cut by every box
-        // around it that clips, up to the header.
-        let { left, right } = name.getBoundingClientRect();
-        for (
-          let clip = name.parentElement;
-          clip;
-          clip = clip === header ? null : clip.parentElement
-        ) {
-          if (getComputedStyle(clip).overflowX === 'visible') continue;
-          const box = clip.getBoundingClientRect();
-          left = Math.max(left, box.left);
-          right = Math.min(right, box.right);
-        }
-        return {
-          // Whole, or (with no room for them) not drawn at all: never cut.
-          wordsWhole:
-            words.getClientRects().length === 0 ||
-            words.scrollWidth <= words.clientWidth,
-          nameShown: Math.round(right - left),
-          headerFits: header.scrollWidth <= header.clientWidth
-        };
-      });
-      expect(fit.wordsWhole).toBe(true);
-      expect(fit.nameShown).toBeGreaterThanOrEqual(44);
-      expect(fit.headerFits).toBe(true);
-      // Every header control a finger's size, measured as a finger meets
-      // it: the name's clipped box included. Polled, as the header fades in.
-      await expect
-        .poll(async () =>
-          (await smallTouchTargets(page, { within: '.compact-header' })).map(
-            (target) =>
-              `${target.kind} "${target.name}" ${target.hit.width}×${target.hit.height}${target.hidden ? ' hidden' : ''}`
-          )
-        )
-        .toEqual([]);
-    });
+      }
+    );
   }
 
   test('moves the undo pair with the sheet, never on a clock of its own', async ({
