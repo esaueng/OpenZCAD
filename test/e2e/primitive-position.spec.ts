@@ -75,9 +75,9 @@ test('places a cylinder on a box from the position its Options name', async ({
   });
   const expectCenter = async (center: string) => {
     await selectCylinder();
-    await mass.locator('summary').click();
+    await mass.locator(':scope > summary').click();
     await expect(mass).toContainText(center);
-    await mass.locator('summary').click();
+    await mass.locator(':scope > summary').click();
   };
 
   await selectCylinder();
