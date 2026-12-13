@@ -303,28 +303,33 @@ export function CloudDataDeletionDialog({
               {scope !== 'projects' ? (
                 // What it means for encryption, said before, not after
                 // (design review I84): the key tables go with the profile.
-                <p>
-                  If you set up end-to-end encryption, the keys stored with your
-                  account go too: your identity, your devices and their wrapped
-                  keys. Your recovery key will no longer unlock anything.
-                </p>
+                <div>
+                  If you set up end-to-end encryption, its keys go too. Your
+                  recovery key will no longer unlock anything.
+                  <MoreText summary="Details">
+                    That is every key stored with your account: your identity,
+                    your devices and their wrapped keys.
+                  </MoreText>
+                </div>
               ) : null}
               {scope === 'profile' && encryptedProjectCount > 0 ? (
                 // Issue #1704: the retained projects stay encrypted to the
                 // erased keys. Signing in again returns to this account,
                 // but new keys continue none of the old ones.
-                <p>
+                <div>
                   {countLabel(
                     encryptedProjectCount,
                     'kept project is',
                     'kept projects are'
                   )}{' '}
                   end-to-end encrypted with those keys. Your account will not be
-                  able to open their cloud copies again, even if you sign in
-                  again and set up encryption anew, and your other devices will
-                  stop syncing them. Export any you want to keep working on
-                  first.
-                </p>
+                  able to open their cloud copies again. Export any you want to
+                  keep working on first.
+                  <MoreText summary="Details">
+                    Not even if you sign in again and set up encryption anew.
+                    Your other devices will stop syncing them.
+                  </MoreText>
+                </div>
               ) : null}
               <MoreText summary="Backups">
                 Live OpenZCAD cloud data is removed immediately. Provider

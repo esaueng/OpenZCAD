@@ -2362,7 +2362,7 @@ function rowsUnavailableMessage(
  * in cannot be told from the drawing, so it waits on an Update.
  */
 const KEPT_PINNED_PART_REASON =
-  'This sheet shows its drawing from before the model changed, and it draws a part the assembly pins to a configuration. Update the sheet to check that part, then export.';
+  'This sheet is out of date and draws a part pinned to a configuration. Update it, then export.';
 
 /**
  * #2463: why a sheet is not exported while a view is drawn from a row build
@@ -2373,10 +2373,10 @@ const KEPT_PINNED_PART_REASON =
  * configuration row is still being built: its line is not known yet.
  */
 const BOM_WAITING_REASON =
-  'A part this sheet lists shows a configuration that is still being built. Export once it has.';
+  'A listed part’s configuration is still building. Export once it has.';
 
 const WAITING_ROW_REASON =
-  'A configuration this sheet draws is still waiting for a font or an imported file. Export once it has built.';
+  'A configuration on this sheet waits for a font or imported file. Export once it has built.';
 
 /** D01 (v171): the New view choices beyond the named orientations. */
 const CUSTOM_FROM_CAMERA = 'custom-camera';
@@ -10175,7 +10175,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
           ];
     if (overlaps.length > 0)
       parts.push(
-        `${overlaps.map(([a, b]) => `The ${configuredViewLabel(a, configurationNames)} and ${configuredViewLabel(b, configurationNames)} views overlap`).join('; ')} and would print over each other. Move them apart, or change a scale, before printing.`
+        `${overlaps.map(([a, b]) => `The ${configuredViewLabel(a, configurationNames)} and ${configuredViewLabel(b, configurationNames)} views overlap`).join('; ')}. Move them apart, or change a scale, before printing.`
       );
     return parts.length === 0 ? null : parts.join(' ');
   })();
@@ -10823,10 +10823,12 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
                   <Camera size={13} aria-hidden="true" /> Match 3D view
                 </button>
                 <p className="drawing-hint">
-                  Azimuth turns from the front toward the right side; elevation
-                  looks down from above. Lengths are true only where they lie
-                  parallel to this view.
+                  Lengths are true only parallel to this view.
                 </p>
+                <MoreText summary="Details">
+                  Azimuth turns from the front toward the right side; elevation
+                  looks down from above.
+                </MoreText>
               </>
             );
           })()}

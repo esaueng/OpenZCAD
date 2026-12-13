@@ -906,7 +906,7 @@ export function SketchEntityEditor({
           <p className="muted">
             These constraints control this geometry.
             {constraints.some(({ editable }) => editable) &&
-              ' Edit a driving dimension below to change its constrained size.'}
+              ' Edit a driving dimension below to resize it.'}
           </p>
           <ul className="sketch-constraint-list">
             {constraints.map(({ constraintId, kind, label, editable }) => {

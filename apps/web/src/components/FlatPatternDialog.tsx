@@ -13,12 +13,14 @@ import { useModalFocus } from '../lib/useModalFocus';
 import { unitLabel } from '../lib/measurements';
 import { exportFileStem } from '../lib/model';
 import { sampledCurvesNote } from '../lib/dxfSampledCurves';
+import { MoreText } from './MoreText';
 import {
   bendTableCsv,
   bendTableHeadings,
   bendTableRows,
   flatPatternChangedWarning,
-  flatPatternFilesHint,
+  FLAT_PATTERN_NOMINAL_NOTE,
+  flatPatternFilesLine,
   flatPatternScaledNote
 } from '../lib/sheetMetalFlatPattern';
 
@@ -320,7 +322,12 @@ export function FlatPatternDialog({
                 </table>
               </div>
             )}
-            <p className="export-dialog-hint">{flatPatternFilesHint(units)}</p>
+            {/* The scale and the caveat on one line; why the values are
+                nominal, one tap away. */}
+            <div className="export-dialog-hint">
+              {flatPatternFilesLine(units)} Nominal shop values.
+              <MoreText summary="Details">{FLAT_PATTERN_NOMINAL_NOTE}</MoreText>
+            </div>
           </>
         )}
         <div className="export-dialog-status" role="status">

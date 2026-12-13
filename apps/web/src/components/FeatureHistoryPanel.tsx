@@ -211,8 +211,7 @@ export function FeatureHistoryPanel({
             <>
               <p role="alert">
                 {blockedByLabel(blocked)} failed first, and this step’s pick was
-                made on the model it built. Until that step builds again, the
-                picked face or edge does not exist: repair it first.
+                made on the model it built. Repair it first.
               </p>
               <button
                 type="button"

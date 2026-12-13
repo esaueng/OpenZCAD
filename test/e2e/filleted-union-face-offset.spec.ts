@@ -915,7 +915,7 @@ test(
     await page.mouse.up();
     await expect(
       page.getByRole('region', { name: 'Edit check' })
-    ).toContainText('1 more edit waits');
+    ).toContainText('1 more queued');
     expect(await page.evaluate(() => window.__framesBehindCheck)).toBe(0);
     await answerChecks();
     await expect.poll(endX, { timeout: 30_000 }).toBeCloseTo(23, 4);

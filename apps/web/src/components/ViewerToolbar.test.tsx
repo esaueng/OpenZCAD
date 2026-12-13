@@ -185,10 +185,9 @@ describe('the section panel', () => {
     // UX-013: two holes cut into 64-sided polygons were labelled Exact.
     expect(screen.queryByText('Exact')).toBeNull();
     expect(screen.getByText('Approximate')).toBeTruthy();
+    expect(screen.getByText('About 3143.54 mm² of material')).toBeTruthy();
     expect(
-      screen.getByText(
-        'About 3143.54 mm² of material. Curved edges are cut as straight segments.'
-      )
+      screen.getByText('Curved edges are cut as straight segments.')
     ).toBeTruthy();
     const button = screen.getByLabelText('Export the section as DXF');
     expect(button).toHaveProperty('disabled', false);
@@ -205,9 +204,8 @@ describe('the section panel', () => {
       missed: 1,
       unsectioned: 0
     });
-    expect(
-      screen.getByText('540 mm² of material, 1 body is not cut here')
-    ).toBeTruthy();
+    expect(screen.getByText('540 mm² of material')).toBeTruthy();
+    expect(screen.getByText('1 body is not cut here.')).toBeTruthy();
     // The exporter treats a plane that misses a body as an ordinary section,
     // so the drawing is complete and the button stays live.
     expect(screen.getByLabelText('Export the section as DXF')).toHaveProperty(
@@ -233,9 +231,10 @@ describe('the section panel', () => {
     // the rail still names it; the drawing would be missing the other body's
     // material, and `exportSectionDxf` refuses rather than dropping it.
     expect(screen.getByText('Partial')).toBeTruthy();
+    expect(screen.getByText('540 mm² of material')).toBeTruthy();
     expect(
       screen.getByText(
-        '540 mm² of material, 1 body has no exact section, so there is no drawing to export'
+        '1 body has no exact section, so there is no drawing to export.'
       )
     ).toBeTruthy();
     const button = screen.getByLabelText('Export the section as DXF');

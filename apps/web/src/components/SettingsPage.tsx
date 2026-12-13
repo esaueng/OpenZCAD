@@ -2792,8 +2792,11 @@ export function SettingsPage({
                           >
                             Keep this device unlocked for your next sign-in?
                             Removing its keys means approving it again or
-                            entering your recovery key; it stays in your device
-                            list until another device removes it.
+                            entering your recovery key.
+                            <MoreText summary="Details">
+                              It stays in your device list until another device
+                              removes it.
+                            </MoreText>
                           </Notice>
                         ) : null}
                         <SettingRow

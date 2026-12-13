@@ -820,12 +820,18 @@
   border-top: var(--border-thin);
 }
 
+/* The measurement on one line, its notes under "Details". Room for two
+   lines whatever the state, so the panel keeps its height while a drag
+   swaps the preview's line for a refusal's. */
+.rail-section-state-text {
+  flex: 1;
+  min-width: 0;
+  min-height: calc(2em * var(--lh-normal));
+}
+
 .rail-section-state-detail {
   flex: 1;
   min-width: 0;
-  /* Room for three lines whatever the sentence, so the panel keeps its
-     height while a drag swaps the preview's line for a refusal's. */
-  min-height: calc(3em * var(--lh-normal));
   margin: 0;
   font-size: var(--fs-xs);
   line-height: var(--lh-normal);
@@ -872,13 +878,33 @@
    (SECTION_OVERLAP_COLOR in the viewport), so the words name what is drawn. */
 .rail-section-overlap {
   display: flex;
-  align-items: flex-start;
-  gap: 6px;
+  flex-direction: column;
+  gap: 2px;
   margin: 0;
   font-size: var(--fs-xs);
   line-height: var(--lh-normal);
   color: var(--color-text-muted);
   overflow-wrap: anywhere;
+}
+
+.rail-section-overlap-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0;
+}
+
+.rail-section-more {
+  font-size: var(--fs-xs);
+}
+
+.rail-section-more ul {
+  margin: 0;
+  padding-left: 1.1em;
+}
+
+.rail-section-more p {
+  margin: 4px 0 0;
 }
 
 .rail-section-overlap-swatch {

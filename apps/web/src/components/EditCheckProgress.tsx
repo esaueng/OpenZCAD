@@ -48,10 +48,7 @@ export function EditCheckProgress({
   const elapsed = Math.max(0, reading.at - reading.since);
   if (elapsed < EDIT_CHECK_SHOWN_AFTER_MS) return null;
   const slow = elapsed >= EDIT_CHECK_SLOW_AFTER_MS;
-  const queued =
-    reading.queued > 0
-      ? ` ${reading.queued} more ${reading.queued === 1 ? 'edit waits' : 'edits wait'} behind it.`
-      : '';
+  const queued = reading.queued > 0 ? ` · ${reading.queued} more queued` : '';
   return (
     <div
       className={`edit-check-progress${slow ? ' is-slow' : ''}`}
@@ -60,12 +57,10 @@ export function EditCheckProgress({
     >
       <span role="status">
         {waitingFor
-          ? `Checking the edit, after the model finishes rebuilding (${waitingFor}).`
-          : 'Checking the edit against the exact model.'}
+          ? `Checking the edit after the rebuild (${waitingFor})`
+          : 'Checking the edit'}
         {queued}
-        {slow
-          ? ' This is taking longer than usual; cancel to keep the model as it is.'
-          : ''}
+        {slow ? ' · Slow: Cancel keeps the model as it is' : ''}
       </span>
       {/* Ticking seconds would be read out every second: the status says
           what changes (slow, queued, waiting on a rebuild). */}

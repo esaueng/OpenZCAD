@@ -3506,7 +3506,7 @@ describe('DrawingWorkspace QA fixes', () => {
     );
     expect(
       await screen.findByText(
-        'The Isometric and Detail A views overlap and would print over each other. Move them apart, or change a scale, before printing.'
+        'The Isometric and Detail A views overlap. Move them apart, or change a scale, before printing.'
       )
     ).toBeTruthy();
     expect(
