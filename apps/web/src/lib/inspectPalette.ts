@@ -267,9 +267,10 @@ export function paletteRoom(
   if (sheet && sheet.bottom > sheet.top && sheet.right > sheet.left) {
     const side = sheet.bottom - sheet.top >= height * 0.75;
     if (side) {
-      // A sheet starting at the middle (736 px wide its 50vw does) is on
-      // the trailing side, so the room is the half before it.
-      if (sheet.left >= (room.left + room.right) / 2) {
+      // Which side by the sheet's middle: one starting at the stage's
+      // middle (736 px wide its 50vw does), or past an uneven safe-area
+      // inset, is still on the trailing side.
+      if ((sheet.left + sheet.right) / 2 > (room.left + room.right) / 2) {
         right = Math.min(right, sheet.left - PALETTE_GAP);
       } else {
         left = Math.max(left, sheet.right + PALETTE_GAP);
@@ -284,16 +285,21 @@ export function paletteRoom(
   // A surface claiming the stage's foot (the modeling guide, Assemble's
   // timeline) keeps its controls: the room ends above it, as a floating
   // panel's lane does (quiet-stage.css), so the palette never stands over
-  // the guide's Next. A claim reaching so high that not even a palette
-  // laid along the foot fits above it leaves the room as it was.
+  // the guide's Next. Where the gap would not leave a palette laid along
+  // the foot room above the claim, the gap gives way first; a claim
+  // reaching so high that the palette cannot clear it at all leaves the
+  // room as it was.
   const { footClaimTop, paletteThickness = 0 } = obstacles;
   if (
     footClaimTop !== null &&
     footClaimTop !== undefined &&
     footClaimTop < room.bottom &&
-    footClaimTop - PALETTE_GAP - top >= paletteThickness
+    footClaimTop - top >= paletteThickness
   ) {
-    bottom = Math.min(bottom, footClaimTop - PALETTE_GAP);
+    bottom = Math.min(
+      bottom,
+      Math.max(footClaimTop - PALETTE_GAP, top + paletteThickness)
+    );
   }
   // A rail on the stage's leading edge, upright beside the model; the
   // phone's panel bar stands under the stage and leaves the room as it is.
@@ -346,27 +352,26 @@ function overlaps(
 }
 
 /**
- * Whether the palette, stood upright at `placement`, would meet the cube
- * with no room under it: `placePalette` would then put it beside the cube,
- * out in the stage's middle, where a short stage (a phone held landscape)
- * has its model and its handles. Laid along the room's foot instead, it
- * keeps to its edge.
+ * Whether the view cube leaves no room under an upright palette: it stands
+ * within the room, and what is left of the room below it is shorter than
+ * the palette. `placePalette` would put an upright palette near it beside
+ * it, out in the stage's middle, where a short stage (a phone held
+ * landscape) has its model and its handles; laid along the foot instead,
+ * it keeps to the room's edge. The room alone decides, not where the
+ * palette stands, so a drag never turns it under the finger.
  */
-export function uprightMeetsCube(
-  placement: Pick<InspectPalettePlacement, 'x' | 'y'>,
-  size: { width: number; height: number },
+export function cubeCrowdsUpright(
+  uprightHeight: number,
   room: PaletteRect,
   cube: PaletteRect | null
 ): boolean {
   if (!cube) return false;
-  const spanX = Math.max(0, room.right - room.left - size.width);
-  const spanY = Math.max(0, room.bottom - room.top - size.height);
-  const left = room.left + spanX * (fraction(placement.x) ?? 1);
-  const top = room.top + spanY * (fraction(placement.y) ?? 1);
-  return (
-    overlaps({ left, top, size }, cube) &&
-    cube.bottom + PALETTE_GAP + size.height > room.bottom
-  );
+  const within =
+    cube.left < room.right &&
+    cube.right > room.left &&
+    cube.top < room.bottom &&
+    cube.bottom > room.top;
+  return within && room.bottom - cube.bottom - PALETTE_GAP < uprightHeight;
 }
 
 /**

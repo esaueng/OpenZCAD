@@ -342,7 +342,7 @@ describe('the inspection palette', () => {
     expect(readInspectPalette('phone').collapsed).toBe(true);
   });
 
-  it('keeps its orientation under the finger while dragged past the cube', () => {
+  it('keeps to the finger, laid along, when dragged where upright clears the cube', async () => {
     // A phone held landscape, its side sheet raised: the cube stands at the
     // room's trailing top, so the palette starts laid along the foot.
     const room = { left: 8, top: 60, right: 436, bottom: 289 };
@@ -410,19 +410,22 @@ describe('the inspection palette', () => {
         name: 'Move or fold inspection tools'
       });
       fireEvent.pointerDown(grip, { pointerId: 1, clientX: 250, clientY: 260 });
-      // 58 px left: upright there, it would clear the cube, but the finger
-      // still holds the palette it picked up.
+      // 58 px left, where an upright palette would clear the cube: it does
+      // not turn, and stays under the finger.
       fireEvent.pointerMove(grip, { pointerId: 1, clientX: 192, clientY: 260 });
       expect(toolbar.dataset.orientation).toBe('horizontal');
       expect(toolbar.style.left).toBe('178px');
       fireEvent.pointerMove(grip, { pointerId: 1, clientX: 191, clientY: 260 });
       expect(toolbar.style.left).toBe('177px');
-      // Let go, it stands upright about the corner it was left at.
       fireEvent.pointerUp(grip, { pointerId: 1, clientX: 191, clientY: 260 });
-      expect(toolbar.dataset.orientation).toBe('vertical');
+      expect(toolbar.dataset.orientation).toBe('horizontal');
       expect(toolbar.style.left).toBe('177px');
+      // What it saved stands it there again, laid along, after a relayout.
       const placed = readInspectPalette('phone');
-      expect(8 + placed.x * (room.right - room.left - 52)).toBeCloseTo(177);
+      expect(8 + placed.x * (room.right - room.left - 200)).toBeCloseTo(177);
+      fireEvent(window, new Event('resize'));
+      await waitFor(() => expect(toolbar.style.left).toBe('177px'));
+      expect(toolbar.dataset.orientation).toBe('horizontal');
     } finally {
       rail.remove();
     }
