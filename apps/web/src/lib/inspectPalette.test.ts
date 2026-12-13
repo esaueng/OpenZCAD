@@ -160,6 +160,38 @@ describe('where the palette may stand', () => {
     expect(
       paletteRoom(PHONE_STAGE, { ...obstacles, footClaimTop: null }).bottom
     ).toBe(640 - PALETTE_GAP);
+    // A claim leaving less than the palette's thickness above it, or
+    // reaching past the room's top, is not honoured: the palette could
+    // only stand over it.
+    for (const footClaimTop of [100, 40]) {
+      expect(
+        paletteRoom(PHONE_STAGE, {
+          ...obstacles,
+          footClaimTop,
+          paletteThickness: 52
+        }).bottom
+      ).toBe(640 - PALETTE_GAP);
+    }
+    expect(
+      paletteRoom(PHONE_STAGE, {
+        ...obstacles,
+        footClaimTop: 120,
+        paletteThickness: 52
+      }).bottom
+    ).toBe(120 - PALETTE_GAP);
+  });
+
+  it('stands before a side sheet that starts at the stage’s middle', () => {
+    // 736 px wide, the side sheet's 50vw starts exactly at the middle.
+    const stage = { left: 8, top: 52, right: 728, bottom: 406 };
+    const room = paletteRoom(stage, {
+      sheet: { left: 368, top: 52, right: 736, bottom: 414 },
+      controls: null,
+      rail: null,
+      cube: null
+    });
+    expect(room.left).toBe(8);
+    expect(room.right).toBe(368 - PALETTE_GAP);
   });
 
   it('lies along the foot where the cube leaves no room under it', () => {

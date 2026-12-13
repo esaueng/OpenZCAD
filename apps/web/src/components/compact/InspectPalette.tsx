@@ -174,6 +174,11 @@ export function InspectPalette({
   const barRef = useRef<HTMLDivElement | null>(null);
   const sectionButtonRef = useRef<HTMLButtonElement | null>(null);
   const roomRect = useRef<PaletteRect | null>(null);
+  /**
+   * Held through a drag: the palette keeps the orientation it was picked up
+   * in, so it never changes size, and jumps, under the finger.
+   */
+  const holdOrientation = useRef(false);
 
   /** Places the palette (and the bar beside it) for the stage as it is now. */
   const layout = useCallback(() => {
@@ -187,19 +192,20 @@ export function InspectPalette({
     const chrome = palette.closest('.compact-chrome') ?? document;
     const shell = palette.closest('.app-shell') ?? document;
     const controls = chrome.querySelector('.compact-stage-controls');
+    const count = palette.children.length;
+    const unit =
+      (palette.firstElementChild as HTMLElement | null)?.offsetWidth || 44;
     const room = paletteRoom(inset, {
       sheet: rectOf(chrome.querySelector('.compact-sheet:not([hidden])')),
       controls: rectOf(controls),
       rail: rectOf(chrome.querySelector('.compact-tabs:not(.is-empty)')),
       cube: null,
-      footClaimTop: footClaimTop(shell.querySelector('.viewer-area'))
+      footClaimTop: footClaimTop(shell.querySelector('.viewer-area')),
+      paletteThickness: unit + 8
     });
     roomRect.current = room;
     // Upright where the stage is tall enough for it; a short stage (a
     // small phone held sideways) lays it along the stage instead.
-    const count = palette.children.length;
-    const unit =
-      (palette.firstElementChild as HTMLElement | null)?.offsetWidth || 44;
     const upright = count * unit + (count - 1) * 2 + 8;
     const cube = rectOf(shell.querySelector('.viewer-rail-stack'));
     // On a short portrait phone the cube can push a vertical palette
@@ -217,7 +223,13 @@ export function InspectPalette({
           cube !== null &&
           room.bottom - cube.bottom - PALETTE_GAP < upright &&
           room.right - room.left < 2 * SECTION_BAR_MIN_WIDTH));
-    const orientation = along ? 'horizontal' : 'vertical';
+    const held = palette.dataset.orientation;
+    const orientation =
+      holdOrientation.current && (held === 'horizontal' || held === 'vertical')
+        ? held
+        : along
+          ? 'horizontal'
+          : 'vertical';
     if (palette.dataset.orientation !== orientation) {
       palette.dataset.orientation = orientation;
       palette.setAttribute('aria-orientation', orientation);
@@ -403,6 +415,7 @@ export function InspectPalette({
           : PALETTE_DRAG_SLOP_PX;
       if (Math.hypot(dx, dy) < threshold) return;
       current.moved = true;
+      holdOrientation.current = true;
       setMoving(true);
     }
     const { x, y } = placementAt(
@@ -419,8 +432,30 @@ export function InspectPalette({
     if (!current || current.id !== event.pointerId) return;
     drag.current = null;
     setMoving(false);
+    holdOrientation.current = false;
     if (current.moved) {
       dragged.current = true;
+      // Let go where the other orientation suits the room (beside the
+      // cube, say): it turns about its corner, where the finger left it,
+      // rather than its fractions moving a palette of another size.
+      const palette = paletteRef.current;
+      const before = palette?.dataset.orientation;
+      const corner = palette?.getBoundingClientRect();
+      layout();
+      const room = roomRect.current;
+      if (palette && corner && room && palette.dataset.orientation !== before) {
+        const { x, y } = placementAt(
+          corner.left,
+          corner.top,
+          { width: palette.offsetWidth, height: palette.offsetHeight },
+          room
+        );
+        placementRef.current = { ...placementRef.current, x, y };
+        // Placed in the orientation it just took, not judged again.
+        holdOrientation.current = true;
+        layout();
+        holdOrientation.current = false;
+      }
       persist({});
     }
   };

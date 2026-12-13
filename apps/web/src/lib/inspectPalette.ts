@@ -236,6 +236,12 @@ export interface PaletteObstacles {
    * the modeling guide's card or Assemble's timeline, or null with none.
    */
   footClaimTop?: number | null;
+  /**
+   * The palette's thinnest extent (its depth laid along the foot): a foot
+   * claim that leaves less room above it than this is not honoured, since
+   * the palette would stand over the claim anyway.
+   */
+  paletteThickness?: number;
 }
 
 /** Gap kept between the palette and whatever it stands beside. */
@@ -261,7 +267,9 @@ export function paletteRoom(
   if (sheet && sheet.bottom > sheet.top && sheet.right > sheet.left) {
     const side = sheet.bottom - sheet.top >= height * 0.75;
     if (side) {
-      if (sheet.left > (room.left + room.right) / 2) {
+      // A sheet starting at the middle (736 px wide its 50vw does) is on
+      // the trailing side, so the room is the half before it.
+      if (sheet.left >= (room.left + room.right) / 2) {
         right = Math.min(right, sheet.left - PALETTE_GAP);
       } else {
         left = Math.max(left, sheet.right + PALETTE_GAP);
@@ -276,13 +284,14 @@ export function paletteRoom(
   // A surface claiming the stage's foot (the modeling guide, Assemble's
   // timeline) keeps its controls: the room ends above it, as a floating
   // panel's lane does (quiet-stage.css), so the palette never stands over
-  // the guide's Next.
-  const { footClaimTop } = obstacles;
+  // the guide's Next. A claim reaching so high that not even a palette
+  // laid along the foot fits above it leaves the room as it was.
+  const { footClaimTop, paletteThickness = 0 } = obstacles;
   if (
     footClaimTop !== null &&
     footClaimTop !== undefined &&
-    footClaimTop > top &&
-    footClaimTop < room.bottom
+    footClaimTop < room.bottom &&
+    footClaimTop - PALETTE_GAP - top >= paletteThickness
   ) {
     bottom = Math.min(bottom, footClaimTop - PALETTE_GAP);
   }

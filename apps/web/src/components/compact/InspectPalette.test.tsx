@@ -342,6 +342,92 @@ describe('the inspection palette', () => {
     expect(readInspectPalette('phone').collapsed).toBe(true);
   });
 
+  it('keeps its orientation under the finger while dragged past the cube', () => {
+    // A phone held landscape, its side sheet raised: the cube stands at the
+    // room's trailing top, so the palette starts laid along the foot.
+    const room = { left: 8, top: 60, right: 436, bottom: 289 };
+    const cube = { left: 360, top: 70, right: 424, bottom: 150 };
+    const lying = (element: HTMLElement) =>
+      element.dataset.orientation === 'horizontal';
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(
+      function (this: HTMLElement) {
+        if (this.classList.contains('inspect-palette')) {
+          return lying(this) ? 200 : 52;
+        }
+        return 44;
+      }
+    );
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(
+      function (this: HTMLElement) {
+        if (this.classList.contains('inspect-palette')) {
+          return lying(this) ? 52 : 196;
+        }
+        return 44;
+      }
+    );
+    vi.spyOn(Element.prototype, 'getClientRects').mockReturnValue([
+      {}
+    ] as unknown as DOMRectList);
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(
+      function (this: Element) {
+        let rect = { left: 0, top: 0, right: 0, bottom: 0 };
+        if (this.classList.contains('inspect-palette-room')) rect = room;
+        else if (this.classList.contains('viewer-rail-stack')) rect = cube;
+        else if (this.classList.contains('compact-stage-layer')) {
+          rect = { left: 0, top: 0, right: 844, bottom: 390 };
+        } else if (
+          this instanceof HTMLElement &&
+          this.classList.contains('inspect-palette')
+        ) {
+          const left = parseFloat(this.style.left) || 0;
+          const top = parseFloat(this.style.top) || 0;
+          rect = {
+            left,
+            top,
+            right: left + this.offsetWidth,
+            bottom: top + this.offsetHeight
+          };
+        }
+        return {
+          ...rect,
+          x: rect.left,
+          y: rect.top,
+          width: rect.right - rect.left,
+          height: rect.bottom - rect.top,
+          toJSON: () => rect
+        };
+      }
+    );
+    const rail = document.createElement('div');
+    rail.className = 'viewer-rail-stack';
+    document.body.append(rail);
+    try {
+      render(<Palette />);
+      const toolbar = palette();
+      expect(toolbar.dataset.orientation).toBe('horizontal');
+      expect(toolbar.style.left).toBe('236px');
+      const grip = screen.getByRole('button', {
+        name: 'Move or fold inspection tools'
+      });
+      fireEvent.pointerDown(grip, { pointerId: 1, clientX: 250, clientY: 260 });
+      // 58 px left: upright there, it would clear the cube, but the finger
+      // still holds the palette it picked up.
+      fireEvent.pointerMove(grip, { pointerId: 1, clientX: 192, clientY: 260 });
+      expect(toolbar.dataset.orientation).toBe('horizontal');
+      expect(toolbar.style.left).toBe('178px');
+      fireEvent.pointerMove(grip, { pointerId: 1, clientX: 191, clientY: 260 });
+      expect(toolbar.style.left).toBe('177px');
+      // Let go, it stands upright about the corner it was left at.
+      fireEvent.pointerUp(grip, { pointerId: 1, clientX: 191, clientY: 260 });
+      expect(toolbar.dataset.orientation).toBe('vertical');
+      expect(toolbar.style.left).toBe('177px');
+      const placed = readInspectPalette('phone');
+      expect(8 + placed.x * (room.right - room.left - 52)).toBeCloseTo(177);
+    } finally {
+      rail.remove();
+    }
+  });
+
   it('moves by the arrow keys on its grip', () => {
     render(<Palette />);
     const grip = screen.getByRole('button', {
