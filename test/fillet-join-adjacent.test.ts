@@ -372,7 +372,14 @@ describe('a new blend joins the blend it touches', { timeout: 300_000 }, () => {
         bodyId: made.bodyId,
         faceHash: face.hash,
         sourceArea: 1,
-        sourceCenter: { x: 0, y: 0, z: 0 }
+        sourceCenter: { x: 0, y: 0, z: 0 },
+        sourceNormal: { x: 0, y: 0, z: 1 },
+        frame: {
+          origin: { x: 0, y: 0, z: 0 },
+          xAxis: { x: 1, y: 0, z: 0 },
+          yAxis: { x: 0, y: 1, z: 0 },
+          zAxis: { x: 0, y: 0, z: 1 }
+        }
       }
     });
     // Without the sketch the side edge joins; with it, it does not.
