@@ -815,11 +815,11 @@ export function BodyStats({
             Inertia is at unit density. Multiply by material density.
           </p>
         ) : null}
-        <p className="muted">
-          {densityKgPerM3 === null
-            ? 'From face geometry, not the mesh. Curved trim outlines are sampled.'
-            : `${describeMassDensitySelection(shownSelection)} · from face geometry, not the mesh. Curved trim outlines are sampled.`}
-        </p>
+        {/* How it is measured, one tap away: the title already names the
+            density. */}
+        <MoreText summary="Details">
+          From face geometry, not the mesh. Curved trim outlines are sampled.
+        </MoreText>
       </CollapsibleSection>
     </>
   );

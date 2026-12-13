@@ -17,10 +17,12 @@ import type { SectionPlaneId, SectionViewSettings } from '@openzcad/viewport';
 import { sectionSourceLabel } from '../lib/sectionPlaneLabels';
 import {
   describeSectionOutline,
+  type SectionOutlineStatus,
   sectionOutlineExportable,
   type SectionOutlineState
 } from '../lib/sectionOutline';
 import { Tooltip } from './Tooltip';
+import { MoreText } from './MoreText';
 import { sectionSliderStep, snapSectionOffset } from '../lib/sectionAxisRange';
 
 // The slider grid lives with the axis range so the workspace can place a
@@ -83,6 +85,14 @@ function useSettledStateKind<K extends string>(
     return () => window.clearTimeout(timer);
   }, [kind, computing]);
   return computing ? shown : kind;
+}
+
+/** A status's line and notes, as one comparable string. */
+function statusText(status: SectionOutlineStatus): string {
+  return JSON.stringify({
+    headline: status.headline ?? status.detail,
+    notes: status.notes ?? []
+  });
 }
 
 /** Slider ends: enough digits to place the cut, not a float's tail. */
@@ -155,6 +165,17 @@ export function describeSectionOverlap(
     );
   const more = overlap.length > 3 ? `, and ${overlap.length - 3} more` : '';
   return `Overlap in this cut: ${listed.join('; ')}${more}. From the screen mesh, not an exact clash check.`;
+}
+
+/** The overlap pairs, one line each, for the panel's details. */
+export function sectionOverlapLines(
+  overlap: readonly SectionOverlapNote[],
+  units: string
+): string[] {
+  return overlap.map(
+    (pair) =>
+      `${pair.a} and ${pair.b} · about ${formatMeasuredQuantity(pair.area)} ${units}²`
+  );
 }
 
 interface SectionToolboxProps {
@@ -347,11 +368,16 @@ export function SectionToolbox({
   );
   // The sentence under the slider waits the same way, so a quick exact
   // section does not swap it out and back either.
-  const detail = useSettledStateKind(
-    status.detail,
+  // Settled as one string, so the line and its notes change together.
+  const settledText = useSettledStateKind(
+    statusText(status),
     liveStateKind === 'computing',
-    describeSectionOutline({ kind: 'clipping' }, units).detail
+    statusText(describeSectionOutline({ kind: 'clipping' }, units))
   );
+  const { headline: detail, notes: detailNotes } = JSON.parse(settledText) as {
+    headline: string;
+    notes: string[];
+  };
   const stateLabel =
     stateKind === 'off'
       ? 'Off'
@@ -867,10 +893,27 @@ export function SectionToolbox({
         </div>
       </div>
       {active && overlapText ? (
-        <p className="rail-section-overlap" role="note">
-          <span className="rail-section-overlap-swatch" aria-hidden="true" />
-          {overlapText}
-        </p>
+        // The pairs and the caveat are a tap away; the line says there is
+        // overlap and how much. The whole sentence is the note's name.
+        <div
+          className="rail-section-overlap"
+          role="note"
+          aria-label={overlapText}
+        >
+          <p className="rail-section-overlap-line">
+            <span className="rail-section-overlap-swatch" aria-hidden="true" />
+            Overlap in this cut · {overlap.length}{' '}
+            {overlap.length === 1 ? 'pair' : 'pairs'} · mesh estimate
+          </p>
+          <MoreText summary="Details" className="rail-section-more">
+            <ul>
+              {sectionOverlapLines(overlap, units).map((line, index) => (
+                <li key={index}>{line}</li>
+              ))}
+            </ul>
+            <p>From the screen mesh, not an exact clash check.</p>
+          </MoreText>
+        </div>
       ) : null}
       <div className="rail-section-footer">
         {active && sourceLost ? (
@@ -892,9 +935,22 @@ export function SectionToolbox({
             ) : null}
           </div>
         ) : (
-          <p id={detailId} className="rail-section-state-detail">
-            {active ? detail : 'The cut is off. Switch it on or pick a plane.'}
-          </p>
+          <div className="rail-section-state-text">
+            <p id={detailId} className="rail-section-state-detail">
+              {active
+                ? detail
+                : 'The cut is off. Switch it on or pick a plane.'}
+            </p>
+            {active && detailNotes.length > 0 ? (
+              <MoreText summary="Details" className="rail-section-more">
+                <ul>
+                  {detailNotes.map((note) => (
+                    <li key={note}>{note}</li>
+                  ))}
+                </ul>
+              </MoreText>
+            ) : null}
+          </div>
         )}
         <Tooltip
           label="Export section"

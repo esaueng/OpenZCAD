@@ -300,7 +300,18 @@ export function sectionOutlineFor(
  */
 export interface SectionOutlineStatus {
   kind: SectionOutlineState['kind'] | 'approximate' | 'checking';
+  /** Everything there is to say, in one sentence. */
   detail: string;
+  /**
+   * The line the panel shows: the measurement alone. Left out, it is
+   * `detail`.
+   */
+  headline?: string;
+  /**
+   * The rest of `detail`, a sentence each, which the panel keeps one tap
+   * away under the headline.
+   */
+  notes?: readonly string[];
 }
 
 /**
@@ -541,6 +552,22 @@ function sectionAreaText(
     : `${quantity} of material`;
 }
 
+/** The cut area alone, for the panel's one line. */
+function sectionAreaHeadline(
+  outline: Extract<SectionOutlineState, { kind: 'exact' }>,
+  units: string
+): string {
+  const quantity = `${formatMeasuredQuantity(outline.area)} ${units}²`;
+  const solids = outline.regions.length;
+  return solids > 1
+    ? `${quantity} over ${solids} solids`
+    : `${quantity} of material`;
+}
+
+function sentence(text: string): string {
+  return `${text.charAt(0).toUpperCase()}${text.slice(1)}${/[.…]$/.test(text) ? '' : '.'}`;
+}
+
 export function describeSectionOutline(
   outline: SectionOutlineState,
   units: string
@@ -560,12 +587,22 @@ export function describeSectionOutline(
       );
     }
     const area = sectionAreaText(outline, units);
+    const headline = sectionAreaHeadline(outline, units);
+    // The panel's notes: the same facts as `detail`, each its own line.
+    const panelNotes = [
+      ...(outline.regions.length > 1
+        ? ['Overlapping regions count more than once.']
+        : []),
+      ...notes.map(sentence)
+    ];
     if (outline.boundary === 'checking') {
       // Not exact until the check says so: quoted as "about", like an
       // approximate one, and never labelled exact meanwhile.
       return {
         kind: 'checking',
-        detail: `${[`About ${area}`, ...notes].join(', ')}. Checking the curved edges…`
+        detail: `${[`About ${area}`, ...notes].join(', ')}. Checking the curved edges…`,
+        headline: `About ${headline} · checking curved edges…`,
+        notes: panelNotes
       };
     }
     if (outline.boundary !== 'exact') {
@@ -574,12 +611,16 @@ export function describeSectionOutline(
       // none can be certified, and one that understates is worse than none.
       return {
         kind: 'approximate',
-        detail: `${[`About ${area}`, ...notes].join(', ')}. Curved edges are cut as straight segments.`
+        detail: `${[`About ${area}`, ...notes].join(', ')}. Curved edges are cut as straight segments.`,
+        headline: `About ${headline}`,
+        notes: ['Curved edges are cut as straight segments.', ...panelNotes]
       };
     }
     return {
       kind: 'exact',
-      detail: [area, ...notes].join(', ')
+      detail: [area, ...notes].join(', '),
+      headline,
+      notes: panelNotes
     };
   }
   if (outline.kind === 'refused') {

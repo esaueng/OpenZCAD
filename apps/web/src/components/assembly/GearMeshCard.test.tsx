@@ -351,7 +351,7 @@ describe('Place gears card', () => {
         })
       ).toHaveValue('comp_plate');
       expect(
-        within(form).getByText(/own joint on Plate, which Place fixes in place/)
+        within(form).getByText(/joint on Plate, which Place fixes\./)
       ).toBeVisible();
       expect(within(form).getByText('0.5, the other way')).toBeInTheDocument();
       fireEvent.click(within(form).getByRole('button', { name: 'Place' }));

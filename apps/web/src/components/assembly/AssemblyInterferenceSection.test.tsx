@@ -91,7 +91,7 @@ describe('Assembly interference section (AS04)', () => {
     const check = vi.fn<CheckInterference>(async () => overlapping);
     const { section, onStatus } = renderPanel(check);
     expect(within(section()).getByRole('status')).toHaveTextContent(
-      'Checks every pair of parts at the rest position'
+      'Checks every pair of parts at rest.'
     );
     await act(async () => {
       fireEvent.click(within(section()).getByRole('button', { name: 'Check' }));

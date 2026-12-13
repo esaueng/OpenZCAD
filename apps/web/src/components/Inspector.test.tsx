@@ -985,10 +985,14 @@ describe('mass properties tensor, axes and density', () => {
     expect(within(inspector).getByText('2 · (0, 1, 0)')).toBeVisible();
     expect(within(inspector).getByText('3 · (0, 0, 1)')).toBeVisible();
     // Provenance states the method without claiming a verdict it has no
-    // evidence for.
-    expect(
-      within(inspector).getByText(/face geometry, not the mesh/)
-    ).toBeVisible();
+    // evidence for, one tap away under Details.
+    const provenance = within(inspector).getByText(
+      /face geometry, not the mesh/
+    );
+    const fold = provenance.closest('details')!;
+    expect(fold.open).toBe(false);
+    fireEvent.click(fold.querySelector('summary')!);
+    expect(provenance).toBeVisible();
     expect(within(inspector).queryByText(/Exact/)).not.toBeInTheDocument();
   });
 

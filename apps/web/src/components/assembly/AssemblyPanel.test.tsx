@@ -1039,7 +1039,7 @@ describe('AssemblyPanel (one left sidebar)', () => {
     });
     rerender();
     expect(screen.getByRole('note')).toHaveTextContent(
-      'Recording into Animation 1: a value set here is keyed at 2.00 s.'
+      'Recording into Animation 1: values key at 2.00 s.'
     );
   });
 

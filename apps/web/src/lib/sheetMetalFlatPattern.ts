@@ -128,6 +128,15 @@ const UNIT_NAMES: Record<UnitSystem, string> = {
 };
 
 /** #2305: the files' scale and unit, with the unit written out. */
+export function flatPatternFilesLine(units: UnitSystem): string {
+  return `Files are at 1:1 scale in ${UNIT_NAMES[units]}.`;
+}
+
+/** Why the bend values are nominal: shown one tap away. */
+export const FLAT_PATTERN_NOMINAL_NOTE =
+  'K-factor and allowances are rules of thumb, not a certification.';
+
+/** The whole note: the nominal caveat, then the files' scale and unit. */
 export function flatPatternFilesHint(units: UnitSystem): string {
-  return `Nominal shop values (K-factor and allowances are rules of thumb, not a certification). Files are at 1:1 scale in ${UNIT_NAMES[units]}.`;
+  return `Nominal shop values (${FLAT_PATTERN_NOMINAL_NOTE.replace(/\.$/, '')}). ${flatPatternFilesLine(units)}`;
 }

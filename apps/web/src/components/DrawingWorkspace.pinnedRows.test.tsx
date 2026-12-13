@@ -2708,7 +2708,7 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
       placementMm: { x: 300, y: 40 }
     };
     const keptHeld =
-      'This sheet shows its drawing from before the model changed, and it draws a part the assembly pins to a configuration. Update the sheet to check that part, then export.';
+      'This sheet is out of date and draws a part pinned to a configuration. Update it, then export.';
 
     const held = async (reason: string) => {
       for (const name of ['Export SVG', 'Export DXF']) {
@@ -4726,7 +4726,7 @@ describe('DrawingWorkspace: pinned rows read one answer per row', () => {
       name: 'Horizontal dimension 40'
     });
     const reason =
-      'A configuration this sheet draws is still waiting for a font or an imported file. Export once it has built.';
+      'A configuration on this sheet waits for a font or imported file. Export once it has built.';
     for (const format of ['PDF', 'SVG', 'DXF'])
       await waitFor(() => {
         const button = screen.getByRole('button', {

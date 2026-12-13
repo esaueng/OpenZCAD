@@ -22,6 +22,7 @@ import {
   type UnitSystem
 } from '@openzcad/shared';
 import { commandFactories } from '@openzcad/command-system';
+import { MoreText } from '../MoreText';
 import {
   datumsOnOtherProducts,
   draftModelPmi,
@@ -366,9 +367,14 @@ function PmiEditor(props: {
         </p>
       ) : null}
       {resolution?.ok && resolution.productScope ? (
-        <p className="pmi-scope" role="status">
-          {resolution.productScope.message}
-        </p>
+        // The verdict on one line; which parts and the way out, one tap
+        // away (the full sentence stays in the status's text).
+        <div className="pmi-scope" role="status">
+          Not written to AP242: its datum is on another part.
+          <MoreText summary="Details">
+            {resolution.productScope.message}
+          </MoreText>
+        </div>
       ) : null}
       {annotation.kind === 'datum-feature' ? (
         <label className="pmi-field">

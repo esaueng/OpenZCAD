@@ -239,8 +239,8 @@ function GearMeshForm({
               ) : null}
               <span className="assembly-muted">
                 {plan?.groundCarrier
-                  ? `Each gets its own joint on ${carrierName(plan.carrierId)}, which Place fixes in place. Moving one moves the other.`
-                  : 'Each gets its own joint on the part they are mounted on. Moving one moves the other.'}
+                  ? `Each gets a joint on ${carrierName(plan.carrierId)}, which Place fixes. They move together.`
+                  : 'Each gets a joint on the part it is mounted on. They move together.'}
               </span>
             </>
           )}
@@ -255,8 +255,8 @@ function GearMeshForm({
           </p>
         ) : (
           <p className="assembly-muted">
-            {existing.name} already moves this pair together. Remove it from
-            either joint to place the gears again.
+            {existing.name} already moves this pair together. Remove it to place
+            the gears again.
           </p>
         )
       ) : null}

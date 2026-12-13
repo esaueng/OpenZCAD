@@ -477,9 +477,9 @@ export function JointDetails({
         <p className="assembly-recording" role="note">
           <span className="motion-recording-dot" aria-hidden="true" />
           <span>
-            Recording into {study.name}: a value set here is keyed at{' '}
+            Recording into {study.name}: values key at{' '}
             {formatStudyTime(Math.min(studyTimeS, study.durationS))} s. Close
-            the animation to change where the joint rests.
+            the animation to edit the rest pose.
           </span>
         </p>
       ) : null}

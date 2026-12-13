@@ -1427,8 +1427,8 @@ export function ExportDialog({
             >
               <p>
                 {freshReport.refined === 'still-over'
-                  ? `Meshed as tight as ${freshReport.meshDeflection} mm, it still measures over the ${freshReport.deflection} mm allowed. Choose a finer quality, or accept the deviation to export.`
-                  : `The mesh is off by more than the ${freshReport.deflection} mm you chose. Refine it, or accept the deviation to export as is.`}
+                  ? `Still over ${freshReport.deflection} mm after refining the mesh to ${freshReport.meshDeflection} mm. Choose a finer quality, or accept the deviation.`
+                  : 'Refine the mesh, or accept the deviation to export.'}
               </p>
               <div className="export-dialog-overlimit-actions">
                 {tighterMeshDeflection(
@@ -1513,7 +1513,7 @@ export function ExportDialog({
               </ul>
               <p className="export-dialog-hint">
                 {overlap?.label === 'Bodies overlap'
-                  ? 'The file keeps the overlap as it is, and a slicer may print the shared material twice. Combine the bodies, or export as is if the overlap is intended.'
+                  ? 'A slicer may print the shared material twice. Combine the bodies, or export as is if intended.'
                   : 'These bodies may or may not share material. The file keeps them as they are.'}
               </p>
             </>

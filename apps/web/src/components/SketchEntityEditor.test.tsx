@@ -766,9 +766,7 @@ describe('editor feedback', () => {
     );
     expect(
       screen.getByRole('region', { name: 'Constraints' })
-    ).toHaveTextContent(
-      'Edit a driving dimension below to change its constrained size.'
-    );
+    ).toHaveTextContent('Edit a driving dimension below to resize it.');
   });
 });
 
