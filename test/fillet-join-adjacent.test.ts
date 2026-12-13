@@ -3,6 +3,7 @@ import { CommandManager, commandFactories } from '@openzcad/command-system';
 import {
   addPrimitiveFeature,
   createProjectDocument,
+  addSketchFeature,
   filletEdges,
   chamferEdges,
   transformBody,
@@ -345,6 +346,126 @@ describe('a new blend joins the blend it touches', { timeout: 300_000 }, () => {
         'fillet'
       )
     ).toBeNull();
+  });
+
+  it('does not join when a later sketch stands on the body', async () => {
+    // Re-check: a sketch keeps its plane (and linked edges) on the sketch
+    // and its objects, not on its feature's data.
+    const { document, boxId } = boxDocument();
+    const base = await adapter.syncDocument(document);
+    const front = frontTop(base.bodyRepresentations[boxId]!.topology!.edges);
+    const made = filletEdges(document, {
+      name: 'Fillet',
+      targetBodyId: boxId,
+      edgeHashes: [front[0]!.hash],
+      size: 1
+    });
+    const built = await adapter.syncDocument(made.document);
+    const result = built.bodyRepresentations[made.bodyId]!.topology!;
+    const side = sideTop(result.edges);
+    expect(side).toHaveLength(1);
+    const face = result.faces[0]!;
+    const sketched = addSketchFeature(made.document, {
+      name: 'Sketch',
+      planeRef: {
+        type: 'face',
+        bodyId: made.bodyId,
+        faceHash: face.hash,
+        sourceArea: 1,
+        sourceCenter: { x: 0, y: 0, z: 0 }
+      }
+    });
+    // Without the sketch the side edge joins; with it, it does not.
+    expect(
+      blendJoinFor(
+        made.document,
+        built.bodyRepresentations,
+        [pick(made.bodyId, side[0]!)],
+        'fillet'
+      )
+    ).not.toBeNull();
+    expect(
+      blendJoinFor(
+        sketched.document,
+        built.bodyRepresentations,
+        [pick(made.bodyId, side[0]!)],
+        'fillet'
+      )
+    ).toBeNull();
+  });
+
+  it('stores current fingerprints when an upstream turn moved a stored one onto the picked edge', async () => {
+    // Re-check: a square box, turned a quarter turn by a Move before the
+    // fillet after the fillet was made. The named rounded edge moves, and
+    // another edge takes its old fingerprint; joining that edge must not
+    // store the same hash twice.
+    let document = createProjectDocument('Join turn', toUserId('user_join'));
+    document = addPrimitiveFeature(document, {
+      name: 'Box',
+      primitiveKind: 'box',
+      dimensions: { width: 20, height: 20, depth: 24 }
+    });
+    const boxId = document.bodyOrder.at(-1)!;
+    const moved = transformBody(document, {
+      name: 'Move',
+      targetBodyId: boxId,
+      translation: { x: 0, y: 0, z: 0 },
+      rotationDeg: { x: 0, y: 0, z: 0 },
+      pivot: { x: 10, y: 10, z: 12 }
+    });
+    const moveId = moved.document.featureOrder.at(-1)!;
+    const base = await adapter.syncDocument(moved.document);
+    expect(base.warnings).toEqual([]);
+    const front = frontTop(
+      base.bodyRepresentations[moved.bodyId]!.topology!.edges
+    );
+    expect(front).toHaveLength(1);
+    expect(front[0]!.reference).toBeDefined();
+    const made = filletEdges(moved.document, {
+      name: 'Fillet',
+      targetBodyId: moved.bodyId,
+      edgeHashes: [front[0]!.hash],
+      edgeReferences: [front[0]!.reference!],
+      size: 1
+    });
+    const turned = updateFeature(made.document, {
+      featureId: moveId,
+      data: {
+        transform: {
+          translation: { x: 0, y: 0, z: 0 },
+          rotationDeg: { x: 0, y: 0, z: 90 },
+          pivot: { x: 10, y: 10, z: 12 }
+        }
+      }
+    });
+    const built = await adapter.syncDocument(turned);
+    expect(built.warnings).toEqual([]);
+    // The edge at the stored edge's old place, y = 0 along the top.
+    const atOldPlace = frontTop(
+      built.bodyRepresentations[made.bodyId]!.topology!.edges
+    );
+    expect(atOldPlace).toHaveLength(1);
+    const join = blendJoinFor(
+      turned,
+      built.bodyRepresentations,
+      [pick(made.bodyId, atOldPlace[0]!)],
+      'fillet'
+    );
+    expect(join).not.toBeNull();
+    expect(new Set(join!.edgeHashes).size).toBe(join!.edgeHashes.length);
+    const joined = new CommandManager(turned).execute(
+      commandFactories.updateFeature(
+        {
+          featureId: join!.feature.featureId,
+          data: {
+            edgeHashes: join!.edgeHashes,
+            edgeReferences: join!.edgeReferences
+          }
+        },
+        'Join'
+      )
+    );
+    expect((await adapter.syncDocument(joined)).warnings).toEqual([]);
   });
 
   it('does not join an edge that stays clear of the blend', async () => {

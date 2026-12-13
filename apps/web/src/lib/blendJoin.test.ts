@@ -70,6 +70,12 @@ describe('blendInputArcPredecessor', () => {
     expect(blendInputArcPredecessor(arc(9, 300, 345), input)?.hash).toBe(1);
   });
 
+  it('names a whole input circle for an arc across its sampling seam', () => {
+    expect(
+      blendInputArcPredecessor(arc(9, 340, 380), [arc(1, 0, 360)])?.hash
+    ).toBe(1);
+  });
+
   it('refuses rather than guesses when two input arcs hold it', () => {
     const input = [arc(1, 0, 90), arc(2, 0, 90)];
     expect(blendInputArcPredecessor(arc(9, 10, 80), input)).toBeNull();

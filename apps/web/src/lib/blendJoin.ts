@@ -128,6 +128,8 @@ export function blendInputArcPredecessor(
     const direction = Math.sign(sweep);
     const reach = Math.abs(sweep);
     const turn = 2 * Math.PI;
+    // A whole circle holds every arc of itself, across its sampling seam too.
+    if (reach >= turn - ANGLE_TOLERANCE) return true;
     const own = measured.slice(1).map((angle) => angle * direction);
     const shift = turn * Math.floor((own[0]! + ANGLE_TOLERANCE) / turn);
     return own.every((angle) => {
@@ -190,18 +192,26 @@ export function blendJoinFor(
   const data = feature.data;
   if (data.featureKind !== 'fillet' && data.featureKind !== 'chamfer')
     return null;
-  // Nothing later may name the body: a later feature that uses its edges
-  // or faces (a datum on an edge, a sketch on a face) is not re-judged by
-  // the blend's edit, and a later in-place step (a Move) leaves the picked
-  // edges where the blend's input does not have them.
-  const order = document.featureOrder.indexOf(feature.featureId);
-  if (order < 0) return null;
-  for (const laterId of document.featureOrder.slice(order + 1)) {
-    const later = findFeature(document, laterId);
-    if (!later) continue;
-    if (later.bodyId === bodyId || JSON.stringify(later.data).includes(bodyId))
-      return null;
-  }
+  // Nothing else may name the body: a feature that uses its edges or faces
+  // (a datum on an edge), a sketch on one of its faces or an edge projected
+  // into a sketch is not re-judged by the blend's edit, and an in-place step
+  // (a Move) leaves the picked edges where the blend's input does not have
+  // them. The body exists only from this blend on, so anything naming it
+  // comes later. Sketches keep their plane on the sketch and their linked
+  // edges on its objects, not on the sketch's feature, so those are read too.
+  const namesBody = Object.values(document.nodes).some((node) => {
+    if (node.kind === 'feature') {
+      return (
+        node.featureId !== feature.featureId &&
+        (node.bodyId === bodyId || JSON.stringify(node.data).includes(bodyId))
+      );
+    }
+    if (node.kind === 'sketch' || node.kind === 'sketch-object') {
+      return JSON.stringify(node).includes(bodyId);
+    }
+    return false;
+  });
+  if (namesBody) return null;
   const resultBody = bodies[bodyId];
   const inputBody = bodies[data.targetBodyId];
   const result = resultBody?.topology;
@@ -276,26 +286,22 @@ export function blendJoinFor(
       mapped.findIndex((other) => other.hash === edge.hash) === index
   );
   if (fresh.length === 0) return null;
-  // Stored names stay with their stored hashes when every new edge has a
-  // name too. Otherwise the set is stored hash-only, by the fingerprints the
-  // edges have now, which is what a hash-only set resolves by.
-  const keepNames = named && fresh.every((edge) => edge.reference);
-  const edgeHashes = keepNames
-    ? [...data.edgeHashes, ...fresh.map((edge) => edge.hash)]
-    : [...rounded, ...fresh].map((edge) => edge.hash);
+  // Stored by the fingerprints the edges have now: an upstream edit can move
+  // a stored hash onto another edge (a square turned a quarter turn), and
+  // storing the old one beside that edge's own would name it twice. Names go
+  // with them when every edge has one, each as the edge publishes it now.
+  const edges = [...rounded, ...fresh];
+  const edgeHashes = edges.map((edge) => edge.hash);
+  if (new Set(edgeHashes).size !== edgeHashes.length) return null;
+  const edgeReferences = edges.map((edge) => edge.reference);
+  const keepNames =
+    named && edgeReferences.every((reference) => reference !== undefined);
   return {
     feature,
     targetBodyId: data.targetBodyId,
     size: data.featureKind === 'fillet' ? data.radius : data.distance,
     edgeHashes,
-    ...(keepNames
-      ? {
-          edgeReferences: [
-            ...data.edgeReferences!,
-            ...fresh.map((edge) => edge.reference!)
-          ]
-        }
-      : {}),
+    ...(keepNames ? { edgeReferences: edgeReferences } : {}),
     added: fresh.length
   };
 }
