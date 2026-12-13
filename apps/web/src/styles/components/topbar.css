@@ -984,7 +984,7 @@ button.save-state:focus-visible,
 
   /* The reserved width (ROUTINE_SAVE_LABELS) is text only; the glyph and
      its gap ride beside the visible text, so the reservation counts them
-     too, or "Checking" still widened the chip past "Saved". */
+     too, or "Saving" still widened the chip past "Saved". */
   .save-state > .stable-label::after {
     padding-inline-start: 19px;
   }

@@ -239,7 +239,7 @@ test(
       await page.keyboard.up('Shift');
       await expect.poll(syncs).toBe(count + 1);
       await expect(
-        page.getByRole('status', { name: 'Checking', exact: true })
+        page.locator('.save-state[data-phase="checking"]')
       ).toBeVisible();
       if (height === 26)
         await page.screenshot({
