@@ -169,7 +169,7 @@ describe('the inspection palette', () => {
       { key: 'ArrowLeft' }
     );
     fireEvent.click(
-      screen.getByRole('button', { name: 'Fold inspection tools' })
+      screen.getByRole('button', { name: 'Move or fold inspection tools' })
     );
     expect(readInspectPalette('phone')).toEqual(saved);
     rerender(<Palette />);
@@ -264,7 +264,7 @@ describe('the inspection palette', () => {
     const { unmount } = render(<Palette inspect={inspect} />);
     fireEvent.click(screen.getByRole('button', { name: 'Section, on: Front' }));
     fireEvent.click(
-      screen.getByRole('button', { name: 'Fold inspection tools' })
+      screen.getByRole('button', { name: 'Move or fold inspection tools' })
     );
     const folded = screen.getByRole('button', {
       name: 'Show inspection tools (section on)'

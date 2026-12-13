@@ -596,8 +596,7 @@
 }
 
 .inspect-palette-grip,
-.inspect-palette-button,
-.inspect-palette-fold {
+.inspect-palette-button {
   position: relative;
   box-sizing: border-box;
   width: var(--compact-target);
@@ -635,10 +634,6 @@
   background: var(--color-border);
 }
 
-.inspect-palette-fold {
-  color: var(--color-text-muted);
-}
-
 /* Along a short stage (a small phone held sideways): a row, the hairline
    standing after the grip. */
 .inspect-palette[data-orientation='horizontal'] {
@@ -653,11 +648,6 @@
   bottom: 25%;
   width: 1px;
   height: auto;
-}
-
-/* Its chevron folds toward the grip, along the row. */
-.inspect-palette[data-orientation='horizontal'] .inspect-palette-fold > svg {
-  transform: rotate(90deg);
 }
 
 /* Folded, the grip is the palette: one solid button. */
@@ -686,14 +676,12 @@
   .inspect-palette-button:hover:not(
       [aria-pressed='true'],
       [aria-disabled='true']
-    ),
-  .inspect-palette-fold:hover {
+    ) {
     background: var(--color-surface-hover);
   }
 }
 
-.inspect-palette-button:enabled:active:not([aria-pressed='true']),
-.inspect-palette-fold:active {
+.inspect-palette-button:enabled:active:not([aria-pressed='true']) {
   background: var(--color-surface-hover);
 }
 

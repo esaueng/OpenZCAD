@@ -1,7 +1,6 @@
 import {
   AlertTriangle,
   ArrowLeftRight,
-  ChevronDown,
   Ellipsis,
   GripVertical,
   Ruler,
@@ -100,7 +99,7 @@ export interface InspectPaletteProps {
  *
  * - The dotted grip drags it anywhere on the stage, kept clear of the safe
  *   area, the sheet, the floating row, the iPad's rail and the view cube,
- *   through turns and narrower windows; a tap on the grip, or the chevron,
+ *   through turns and narrower windows; a tap on the grip
  *   folds it to one button, which drags the same way and opens it again.
  * - Where it stands and whether it is folded are this device's, per frame
  *   (`inspectPalette.ts`).
@@ -531,14 +530,6 @@ export function InspectPalette({
               onClick={onSection}
             >
               <SquareSplitVertical size={20} aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              className="inspect-palette-fold"
-              aria-label="Fold inspection tools"
-              onClick={toggleCollapsed}
-            >
-              <ChevronDown size={18} aria-hidden="true" />
             </button>
           </>
         )}
