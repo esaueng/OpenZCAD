@@ -39,14 +39,16 @@ import { RemusKernel } from '../packages/kernel-adapter/src/remus-runtime';
  * not theirs.
  *
  * Each must build the correct body or refuse with a typed cause and a
- * sentence that names it. The pinned kernel (Remus 2026.1.173) cannot build
- * the four as filed, so each case pins its typed refusal and the sentence a
- * person reads; the kernel-level twin
+ * sentence that names it. Remus 2026.1.173 could not build the four as
+ * filed, so each case that still refuses pins its typed refusal and the
+ * sentence a person reads; the kernel-level twin
  * (`packages/kernel-adapter/src/valid-boolean-refusals.test.ts`) carries the
  * body each should build and fails the moment a kernel update builds one.
  * The controls and the neighbours that do build are held to closed-form
  * volume, bounds, a closed mesh and a STEP round trip. From Remus 2b99337
- * the kernel builds the #2075 side-opening groove, which is held to the same.
+ * the kernel builds the #2075 side-opening groove, and from Remus c1aa1cd
+ * (esaueng/remus#2319) the #2333 torus inside a torus; both are held to the
+ * same.
  */
 
 const user = toUserId('user_valid_boolean');
@@ -248,10 +250,12 @@ function integrate(
   return (sum * h) / 3;
 }
 
-describe('#2333: Subtract of a torus wholly inside another', () => {
+describe('#2333: Subtract of a tool wholly inside its target', () => {
   const TORUS = (minor: number) => 2 * Math.PI ** 2 * 20 * minor ** 2;
 
-  it('refuses by naming the sealed cavity it would leave, and keeps both tori', async () => {
+  it('builds the toroidal cavity: one solid with one void, through STEP', async () => {
+    // Refused as `creates_sealed_cavity` through Remus 2026.1.210. Remus
+    // c1aa1cd (esaueng/remus#2319) keeps the whole inner torus as a void.
     const outer = placed(createProjectDocument('Tori', user), 'Outer', {
       primitiveKind: 'torus',
       dimensions: { majorRadius: 20, minorRadius: 3 }
@@ -259,6 +263,31 @@ describe('#2333: Subtract of a torus wholly inside another', () => {
     const inner = placed(outer.document, 'Inner', {
       primitiveKind: 'torus',
       dimensions: { majorRadius: 20, minorRadius: 1.8 }
+    });
+    const subtract = booleanBodies(inner.document, {
+      name: 'Hollow',
+      operation: 'subtract',
+      targetBodyIds: [outer.bodyId, inner.bodyId]
+    });
+    const body = await built(subtract.document, subtract.bodyId);
+    expect(body.volume).toBeCloseTo(TORUS(3) - TORUS(1.8), 3);
+    expectBounds(body, { x: -23, y: -23, z: -3 }, { x: 23, y: 23, z: 3 });
+    const again = await roundTrip(subtract.document, subtract.bodyId);
+    expect({ plain: again.plain, withVoids: again.withVoids }).toEqual({
+      plain: 0,
+      withVoids: 1
+    });
+    expect(again.body.volume).toBeCloseTo(TORUS(3) - TORUS(1.8), 3);
+  }, 300_000);
+
+  it('refuses a sphere inside a sphere by naming the sealed cavity it would leave, and keeps both', async () => {
+    const outer = placed(createProjectDocument('Spheres', user), 'Outer', {
+      primitiveKind: 'sphere',
+      dimensions: { radius: 10 }
+    });
+    const inner = placed(outer.document, 'Inner', {
+      primitiveKind: 'sphere',
+      dimensions: { radius: 5 }
     });
     const subtract = booleanBodies(inner.document, {
       name: 'Hollow',
@@ -276,14 +305,12 @@ describe('#2333: Subtract of a torus wholly inside another', () => {
     );
     expect(message).not.toMatch(/reposition/i);
     // The refused operation leaves its operands as they were.
-    expect(requireExactBody(derived.bodyRepresentations[outer.bodyId]!).volume).toBeCloseTo(
-      TORUS(3),
-      3
-    );
-    expect(requireExactBody(derived.bodyRepresentations[inner.bodyId]!).volume).toBeCloseTo(
-      TORUS(1.8),
-      3
-    );
+    expect(
+      requireExactBody(derived.bodyRepresentations[outer.bodyId]!).volume
+    ).toBeCloseTo((4 / 3) * Math.PI * 10 ** 3, 3);
+    expect(
+      requireExactBody(derived.bodyRepresentations[inner.bodyId]!).volume
+    ).toBeCloseTo((4 / 3) * Math.PI * 5 ** 3, 3);
   }, 300_000);
 
   it('builds the same toroidal cavity in a box: one solid with one void, through STEP', async () => {

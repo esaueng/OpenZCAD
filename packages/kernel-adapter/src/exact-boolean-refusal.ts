@@ -188,13 +188,14 @@ function refusalRemedy(
 ): string | null {
   switch (cause) {
     // Moving the overlap cannot help a pair the cavity itself blocks (a
-    // through hole 14 mm clear of a torus-shaped cavity refuses), so this
+    // pocket whose floor cuts a torus-shaped cavity refuses), so this
     // states the limit and offers no move.
     case SEALED_CAVITY_REASON:
       return 'The exact modeling engine cannot carry this sealed cavity through the operation yet.';
     // No move either: the cavity is the body that was asked for (#2333).
-    // The engine does build some enclosed voids (a torus inside a box), so
-    // the limit is stated for this one and not for cavities at large.
+    // The engine does build some enclosed voids (a torus inside a box or
+    // inside another torus), so the limit is stated for this one and not
+    // for cavities at large.
     case CREATES_SEALED_CAVITY_REASON:
       return 'The exact modeling engine cannot build this enclosed void yet.';
     // Offered as something that sometimes works, never promised. Measured
@@ -548,9 +549,10 @@ function sealedCavityDiagnosis(
  * cavity refused as `exact_only_unattainable` wherever the tool sat (issues
  * #2383 and #2385), and the category's sentence advised repositioning the
  * overlap. That pin reads those shells by their surface flux
- * (esaueng/remus#2287), but not every shell: a torus-shaped cavity keeps the
- * old reading, and a through hole beside one still refuses, as does an
- * island united inside a void.
+ * (esaueng/remus#2287), and Remus c1aa1cd (esaueng/remus#2319) reads a
+ * torus-shaped cavity's shell too, so a through hole beside one builds. A
+ * pocket whose floor cuts a torus-shaped cavity still refuses (the kernel
+ * cannot split that torus face), as does an island united inside a void.
  *
  * {@link sealedCavityDiagnosis} reruns the refused pair with the cavities
  * filled, on the failure path only. It is diagnosis, never a rescue: the

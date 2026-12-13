@@ -45,9 +45,10 @@ import {
  *
  * Remus 1c7415d (esaueng/remus#2287) builds all four, so each is held to the
  * body it should build from closed forms: volume, bounds and STEP shell
- * structure. What still refuses for the cavity (a taper that reaches it, a
- * hole beside a torus-shaped void) pins its typed refusal and the sentence a
- * person reads. The kernel-level twin
+ * structure. Remus c1aa1cd (esaueng/remus#2319) carries a torus-shaped void
+ * as well, so a hole beside one builds. What still refuses for the cavity (a
+ * taper that reaches it, a pocket whose floor cuts a torus-shaped void) pins
+ * its typed refusal and the sentence a person reads. The kernel-level twin
  * (`packages/kernel-adapter/src/sealed-cavity-refusal.test.ts`) pins the
  * same outcomes on the bare kernel.
  */
@@ -767,10 +768,8 @@ describe('a through hole drilled beside the sealed cavity', () => {
     });
   }, 300_000);
 
-  it('names the cavity where a hole beside a torus-shaped cavity still refuses', async () => {
-    // An R5 × r2 torus lying flat at (30, 21, 8): a torus face is outside
-    // the shell reading esaueng/remus#2287 added, and the same hole builds
-    // in the filled stock, so the cavity is what the engine cannot carry.
+  /** The stock with an R5 × r2 torus-shaped cavity lying flat at (30, 21, 8). */
+  function ringed(): { document: ProjectDocument; bodyId: BodyId } {
     const stock = stockDocument();
     const ringDocument = placed(
       stock,
@@ -781,20 +780,54 @@ describe('a through hole drilled beside the sealed cavity', () => {
       },
       { x: 30, y: 21, z: 8 }
     );
-    const ringed = boolean(ringDocument, 'subtract', [
+    return boolean(ringDocument, 'subtract', [
       last(stock),
       last(ringDocument)
     ]);
-    const [ring] = await built(ringed.document, [ringed.bodyId]);
-    expect(ring!.volume).toBeCloseTo(STOCK - 2 * Math.PI ** 2 * 5 * 4, 3);
-    const tooled = withHole(ringed.document);
-    const cut = boolean(tooled, 'subtract', [ringed.bodyId, last(tooled)]);
-    await refused(
+  }
+  const TORUS = 2 * Math.PI ** 2 * 5 * 2 ** 2;
+
+  it('builds a hole beside a torus-shaped cavity and writes the cavity as a void', async () => {
+    // Refused for the cavity through Remus 2026.1.210, where a torus face
+    // was outside the shell reading esaueng/remus#2287 added. Remus c1aa1cd
+    // (esaueng/remus#2319) keeps the torus as an inner shell of its own.
+    const ring = ringed();
+    const [hollow] = await built(ring.document, [ring.bodyId]);
+    expect(hollow!.volume).toBeCloseTo(STOCK - TORUS, 3);
+    const tooled = withHole(ring.document);
+    const cut = boolean(tooled, 'subtract', [ring.bodyId, last(tooled)]);
+    const [body] = await built(cut.document, [cut.bodyId]);
+    expect(body!.volume).toBeCloseTo(STOCK - TORUS - HOLE, 3);
+    expectBounds(body!, { x: 0, y: 0, z: 0 }, { x: 64, y: 42, z: 16 });
+    expect(await stepShells(cut.document, [cut.bodyId])).toEqual({
+      plain: 0,
+      voids: [1]
+    });
+  }, 300_000);
+
+  it('names the cavity where a pocket cutting a torus-shaped cavity still refuses', async () => {
+    // A 10 × 10 pocket down to z = 9 over a quarter of the ring: its floor
+    // cuts the torus face, which the kernel cannot split (it refuses the
+    // same pocket on a plain torus), and the same pocket builds in the
+    // filled stock, so the cavity is what the engine cannot carry.
+    const ring = ringed();
+    const tooled = placed(
+      ring.document,
+      'Pocket',
+      { primitiveKind: 'box', dimensions: { width: 10, height: 10, depth: 10 } },
+      { x: 30, y: 21, z: 9 }
+    );
+    const cut = boolean(tooled, 'subtract', [ring.bodyId, last(tooled)]);
+    const derived = await refused(
       cut.document,
       'Boolean',
       BOOLEAN_CAVITY('cut'),
       BOOLEAN_SEALED_CAVITY
     );
+    // The refused operation leaves the ringed stock as it was.
+    expect(
+      requireExactBody(derived.bodyRepresentations[ring.bodyId]!).volume
+    ).toBeCloseTo(STOCK - TORUS, 3);
   }, 300_000);
 
   it('still writes the bodies whose shells are whole', async () => {
