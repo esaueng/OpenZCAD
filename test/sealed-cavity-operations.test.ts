@@ -30,6 +30,10 @@ import {
   inspectTriangleMeshClosure,
   isClosedConsistentlyOrientedMesh
 } from '../packages/kernel-adapter/src/boolean-result-validation';
+import {
+  RemusKernel,
+  loadRemusTranslators
+} from '../packages/kernel-adapter/src/remus-runtime';
 
 /**
  * Issues #2383–#2386 through the document: Subtract, Intersect, Split and
@@ -171,6 +175,34 @@ async function built(
     ).toBe(true);
     return { volume: body!.volume, min: body!.bbox.min, max: body!.bbox.max };
   });
+}
+
+type Point = [number, number, number];
+
+/**
+ * Where `points` fall in `bodyId`: its exact STEP export read back into a
+ * kernel of its own and asked by the point classifier, so a body with the
+ * right volume, bounds and shells but its features in the wrong place fails.
+ */
+async function sidesOf(
+  document: ProjectDocument,
+  bodyId: BodyId,
+  points: readonly Point[]
+): Promise<string[]> {
+  const io = await loadRemusTranslators();
+  const stepText = await adapter.exportStep(document, [bodyId]);
+  const kernel = new RemusKernel();
+  try {
+    const solids = kernel.deserializeSolids(
+      io.importStep(new TextEncoder().encode(stepText))
+    );
+    expect(solids.length, 'one solid').toBe(1);
+    return points.map((point) =>
+      kernel.classifyPoint(solids[0]!, ...point, 1e-7)
+    );
+  } finally {
+    kernel.free();
+  }
 }
 
 function expectBounds(body: Built, min: Vec, max: Vec): void {
@@ -799,6 +831,34 @@ describe('a through hole drilled beside the sealed cavity', () => {
     const [body] = await built(cut.document, [cut.bodyId]);
     expect(body!.volume).toBeCloseTo(STOCK - TORUS - HOLE, 3);
     expectBounds(body!, { x: 0, y: 0, z: 0 }, { x: 64, y: 42, z: 16 });
+    // The R2 hole about (10, 10) and the cavity's r2 tube about the R5 ring
+    // at (30, 21, 8): void 1.5 mm from either axis, material 2.5 mm from
+    // the hole's, so a hole or cavity moved off its axis fails here.
+    expect(
+      await sidesOf(cut.document, cut.bodyId, [
+        [8.5, 10, 8],
+        [11.5, 10, 8],
+        [10, 8.5, 8],
+        [7.5, 10, 8],
+        [12.5, 10, 8],
+        [10, 12.5, 8],
+        [35, 21, 8],
+        [25, 21, 9.5],
+        [35, 21, 10.5],
+        [30, 21, 8]
+      ])
+    ).toEqual([
+      'outside',
+      'outside',
+      'outside',
+      'inside',
+      'inside',
+      'inside',
+      'outside',
+      'outside',
+      'inside',
+      'inside'
+    ]);
     expect(await stepShells(cut.document, [cut.bodyId])).toEqual({
       plain: 0,
       voids: [1]

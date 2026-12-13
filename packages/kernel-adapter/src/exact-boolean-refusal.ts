@@ -187,9 +187,11 @@ function refusalRemedy(
   cause?: BooleanRefusalCause
 ): string | null {
   switch (cause) {
-    // Moving the overlap cannot help a pair the cavity itself blocks (a
-    // pocket whose floor cuts a torus-shaped cavity refuses), so this
-    // states the limit and offers no move.
+    // The limit is opening the cavity where the operation asks for it (a
+    // pocket whose floor cuts a torus-shaped cavity refuses at that depth,
+    // while one clear of the cavity builds and keeps it). Moving the tool
+    // would build a different body, not the one requested, so this states
+    // the limit and offers no move.
     case SEALED_CAVITY_REASON:
       return 'The exact modeling engine cannot carry this sealed cavity through the operation yet.';
     // No move either: the cavity is the body that was asked for (#2333).

@@ -68,6 +68,9 @@ interface Expected {
   /** Face count of each shell, outer first. */
   shells: number[];
   bounds: number[];
+  /** Points that must be material, and points that must be void or outside. */
+  inside?: readonly (readonly [number, number, number])[];
+  outside?: readonly (readonly [number, number, number])[];
 }
 
 /**
@@ -103,6 +106,16 @@ function settle(
   Array.from(kernel.boundingBox(solid)).forEach((value, index) =>
     expect(value).toBeCloseTo(expected.bounds[index]!, 6)
   );
+  for (const [points, side] of [
+    [expected.inside ?? [], 'inside'],
+    [expected.outside ?? [], 'outside']
+  ] as const) {
+    for (const point of points) {
+      expect(kernel.classifyPoint(solid, ...point, 1e-7), String(point)).toBe(
+        side
+      );
+    }
+  }
   return 'builds';
 }
 
@@ -166,7 +179,20 @@ describe('exact Subtracts of valid geometry the pinned kernel refuses', () => {
           {
             volume: TORUS(3) - TORUS(1.8),
             shells: [1, 1],
-            bounds: [-23, -23, -3, 23, 23, 3]
+            bounds: [-23, -23, -3, 23, 23, 3],
+            // Material between the r1.8 and r3 tubes about the R20 ring,
+            // void inside the r1.8 one: a cavity moved in the tube fails.
+            inside: [
+              [20, 0, 2.4],
+              [20, 0, -2.4],
+              [17.6, 0, 0]
+            ],
+            outside: [
+              [20, 0, -1.6],
+              [20, 0, 1.6],
+              [21.6, 0, 0],
+              [20, 0, 3.4]
+            ]
           },
           CREATES_SEALED_CAVITY_REASON
         )

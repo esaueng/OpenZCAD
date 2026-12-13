@@ -31,7 +31,10 @@ import {
   inspectTriangleMeshClosure,
   isClosedConsistentlyOrientedMesh
 } from '../packages/kernel-adapter/src/boolean-result-validation';
-import { RemusKernel } from '../packages/kernel-adapter/src/remus-runtime';
+import {
+  RemusKernel,
+  loadRemusTranslators
+} from '../packages/kernel-adapter/src/remus-runtime';
 
 /**
  * Issues #2333, #2075, #2161 and #2175 through the document: exact Subtracts
@@ -93,6 +96,34 @@ async function built(
     'closed mesh'
   ).toBe(true);
   return { volume: body!.volume, min: body!.bbox.min, max: body!.bbox.max };
+}
+
+type Point = [number, number, number];
+
+/**
+ * Where `points` fall in `bodyId`: its exact STEP export read back into a
+ * kernel of its own and asked by the point classifier, so a body with the
+ * right volume, bounds and shells but its features in the wrong place fails.
+ */
+async function sidesOf(
+  document: ProjectDocument,
+  bodyId: BodyId,
+  points: readonly Point[]
+): Promise<string[]> {
+  const io = await loadRemusTranslators();
+  const stepText = await adapter.exportStep(document, [bodyId]);
+  const kernel = new RemusKernel();
+  try {
+    const solids = kernel.deserializeSolids(
+      io.importStep(new TextEncoder().encode(stepText))
+    );
+    expect(solids.length, 'one solid').toBe(1);
+    return points.map((point) =>
+      kernel.classifyPoint(solids[0]!, ...point, 1e-7)
+    );
+  } finally {
+    kernel.free();
+  }
 }
 
 function expectBounds(body: Built, min: Vec, max: Vec): void {
@@ -272,6 +303,28 @@ describe('#2333: Subtract of a tool wholly inside its target', () => {
     const body = await built(subtract.document, subtract.bodyId);
     expect(body.volume).toBeCloseTo(TORUS(3) - TORUS(1.8), 3);
     expectBounds(body, { x: -23, y: -23, z: -3 }, { x: 23, y: 23, z: 3 });
+    // The void is the r1.8 tube about the R20 ring and the material the
+    // shell between r1.8 and r3: a cavity shifted or resized inside the
+    // tube keeps the measures above but moves these points.
+    expect(
+      await sidesOf(subtract.document, subtract.bodyId, [
+        [20, 0, -1.6],
+        [20, 0, 1.6],
+        [21.6, 0, 0],
+        [20, 0, 2.4],
+        [20, 0, -2.4],
+        [17.6, 0, 0],
+        [20, 0, 3.4]
+      ])
+    ).toEqual([
+      'outside',
+      'outside',
+      'outside',
+      'inside',
+      'inside',
+      'inside',
+      'outside'
+    ]);
     const again = await roundTrip(subtract.document, subtract.bodyId);
     expect({ plain: again.plain, withVoids: again.withVoids }).toEqual({
       plain: 0,

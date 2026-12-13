@@ -152,6 +152,9 @@ interface Expected {
   volume: number;
   shells: number[];
   bounds: number[];
+  /** Points that must be material, and points that must be void or outside. */
+  inside?: readonly Point[];
+  outside?: readonly Point[];
 }
 
 /**
@@ -179,6 +182,16 @@ function settle(
   result.bounds.forEach((value, index) =>
     expect(value).toBeCloseTo(expected.bounds[index]!, 6)
   );
+  for (const [points, side] of [
+    [expected.inside ?? [], 'inside'],
+    [expected.outside ?? [], 'outside']
+  ] as const) {
+    for (const point of points) {
+      expect(kernel.classifyPoint(solid, ...point, 1e-7), String(point)).toBe(
+        side
+      );
+    }
+  }
   return 'builds';
 }
 
@@ -265,11 +278,30 @@ describe('sealed internal cavities on the exact kernel', () => {
         translation(30, 21, 8)
       )
     );
-  /** What `ringed` minus `hole` builds. */
+  /**
+   * What `ringed` minus `hole` builds. The points sit 1.5 mm inside and
+   * 2.5 mm outside the hole's R2 about (10, 10) and the cavity's r2 tube
+   * about the R5 ring at (30, 21, 8), so a hole or cavity off its axis
+   * fails.
+   */
   const ringedAndDrilled: Expected = {
     volume: STOCK - TORUS - HOLE,
     shells: [7, 1],
-    bounds: [0, 0, 0, 64, 42, 16]
+    bounds: [0, 0, 0, 64, 42, 16],
+    inside: [
+      [7.5, 10, 8],
+      [12.5, 10, 8],
+      [10, 12.5, 8],
+      [35, 21, 10.5],
+      [30, 21, 8]
+    ],
+    outside: [
+      [8.5, 10, 8],
+      [11.5, 10, 8],
+      [10, 8.5, 8],
+      [35, 21, 8],
+      [25, 21, 9.5]
+    ]
   };
   /**
    * A 10 × 10 pocket down to z = 9 over the quarter of the ring at x ≥ 30,
