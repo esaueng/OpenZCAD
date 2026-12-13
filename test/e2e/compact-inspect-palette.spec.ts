@@ -225,9 +225,12 @@ test.describe('the inspection palette on a phone', () => {
       test.setTimeout(120_000);
       await openBox(page, { width: 390, height: 844 });
       await tool(page, 'Section').tap();
-      await page
-        .getByRole('button', { name: 'Fold inspection tools', exact: true })
-        .tap();
+      const grip = page.getByRole('button', {
+        name: 'Move or fold inspection tools'
+      });
+      // Only the grip and the three tools occupy the expanded palette.
+      await expect(palette(page).getByRole('button')).toHaveCount(4);
+      await grip.tap();
       const folded = page.getByRole('button', {
         name: 'Show inspection tools (section on)'
       });
@@ -242,9 +245,6 @@ test.describe('the inspection palette on a phone', () => {
 
       // Dragged by its grip to the stage's upper leading part: it goes
       // there, stays open, and is remembered.
-      const grip = page.getByRole('button', {
-        name: 'Move or fold inspection tools'
-      });
       const before = (await palette(page).boundingBox())!;
       const from = (await grip.boundingBox())!;
       await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
@@ -310,6 +310,11 @@ test.describe('the inspection palette on an iPad', () => {
       test.setTimeout(120_000);
       await openBox(page, { width: 1180, height: 820 }, 'tablet');
       await expect(page.locator('.app-shell[data-tablet]')).toBeVisible();
+      await expect(palette(page).getByRole('button')).toHaveCount(4);
+      await tool(page, 'Move or fold inspection tools').tap();
+      await expect(palette(page).getByRole('button')).toHaveCount(1);
+      await tool(page, 'Show inspection tools').tap();
+      await expect(tool(page, 'Section')).toBeVisible();
       const rail = page.getByRole('group', { name: 'Panels' });
       await expect(rail.locator('.compact-tab-label')).toHaveCount(0);
       for (const button of await rail.getByRole('button').all()) {

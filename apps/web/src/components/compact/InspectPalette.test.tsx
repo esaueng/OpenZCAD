@@ -169,7 +169,7 @@ describe('the inspection palette', () => {
       { key: 'ArrowLeft' }
     );
     fireEvent.click(
-      screen.getByRole('button', { name: 'Fold inspection tools' })
+      screen.getByRole('button', { name: 'Move or fold inspection tools' })
     );
     expect(readInspectPalette('phone')).toEqual(saved);
     rerender(<Palette />);
@@ -264,7 +264,7 @@ describe('the inspection palette', () => {
     const { unmount } = render(<Palette inspect={inspect} />);
     fireEvent.click(screen.getByRole('button', { name: 'Section, on: Front' }));
     fireEvent.click(
-      screen.getByRole('button', { name: 'Fold inspection tools' })
+      screen.getByRole('button', { name: 'Move or fold inspection tools' })
     );
     const folded = screen.getByRole('button', {
       name: 'Show inspection tools (section on)'
@@ -328,8 +328,16 @@ describe('the inspection palette', () => {
     expect(placed.collapsed).toBe(false);
     expect(screen.getByRole('button', { name: 'Measure' })).toBeVisible();
 
-    fireEvent.pointerDown(grip, { pointerId: 2, clientX: 10, clientY: 10 });
-    fireEvent.pointerUp(grip, { pointerId: 2, clientX: 11, clientY: 10 });
+    // A little fingertip movement should still fold the palette.
+    const tap = {
+      pointerId: 2,
+      pointerType: 'touch',
+      clientX: 10,
+      clientY: 10
+    };
+    fireEvent.pointerDown(grip, tap);
+    fireEvent.pointerMove(grip, { ...tap, clientX: 16 });
+    fireEvent.pointerUp(grip, { ...tap, clientX: 16 });
     fireEvent.click(grip);
     expect(readInspectPalette('phone').collapsed).toBe(true);
   });
