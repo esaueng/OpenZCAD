@@ -219,9 +219,38 @@ async function emptyStagePoint(page: Page) {
   return { x: stage.x + 20, y: stage.y + 72 };
 }
 
+/**
+ * The middle of the model's front face on the page: a tap there takes the
+ * face, well clear of its edges, wherever the opening fit framed the model.
+ */
 async function modelCenter(page: Page) {
-  const stage = (await page.locator('.viewer-host canvas').boundingBox())!;
-  return { x: stage.x + stage.width / 2, y: stage.y + stage.height * 0.4 };
+  type Projection = {
+    box: { min: number[]; max: number[] } | null;
+    points: { x: number; y: number }[];
+  };
+  const canvas = page.locator('.viewer-host canvas');
+  const project = (points: [number, number, number][]) =>
+    canvas.evaluate(
+      (element, list) =>
+        new Promise<Projection>((resolve) => {
+          element.dispatchEvent(
+            new CustomEvent('openzcad:e2e-project-points', {
+              detail: { points: list, resolve }
+            })
+          );
+        }),
+      points
+    );
+  const { box } = await project([]);
+  expect(box, 'the model has bounds').not.toBeNull();
+  const { min, max } = box!;
+  const front: [number, number, number] = [
+    (min[0]! + max[0]!) / 2,
+    min[1]!,
+    (min[2]! + max[2]!) / 2
+  ];
+  const [point] = (await project([front])).points;
+  return { x: point!.x, y: point!.y };
 }
 
 /** Where the stage's own controls stand: the handles' value and mode chips. */
@@ -889,6 +918,13 @@ test.describe('the compact workspace panels', () => {
     alsoReached('view-grid');
     alsoReached('view-projection');
     alsoReached('view-xray');
+    // The loop left X-ray on, and an X-ray tap picks through faces to the
+    // edges and body behind them; the face picks below need it off again.
+    {
+      const actions = await holdModel(page, empty.x, empty.y);
+      await actions.getByRole('menuitem', { name: /^Turn X-ray off$/ }).tap();
+      await expect(actions).toHaveCount(0);
+    }
 
     // A tap on the model picks; the chip opens the selection sheet.
     let center = await modelPoint(page);

@@ -708,6 +708,15 @@ for (const size of SIZES) {
   }) => {
     test.setTimeout(180_000);
     await page.setViewportSize(size);
+    // The quick tools palette, folded to its one button at the stage's top
+    // as a person can leave it: open at its default foot it covers the
+    // expanded guide's Next and Close (#3295).
+    await page.addInitScript(() => {
+      localStorage.setItem(
+        'openzcad.inspect-palette:v1',
+        JSON.stringify({ phone: { x: 1, y: 0, collapsed: true } })
+      );
+    });
     // The first-model guide shows here; other specs start with it dismissed.
     await openCompactLibrary(page, { workspaceTour: true });
     await newProject(page, 'Guide part');

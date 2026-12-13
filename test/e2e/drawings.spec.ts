@@ -378,12 +378,13 @@ test('refuses a parameter-only undo or redo in the Draw workspace', async ({
   await page.getByRole('button', { name: 'Add parameter' }).click();
   await expect(page.locator('.param-row')).toContainText('w');
 
-  // The newest history entry only sets a parameter; Draw edits sheets only.
+  // The newest history entry only sets a parameter; Draw edits sheets only,
+  // so Undo names the step and where to undo it (#3229).
   await mode(page, 'Draw').click();
   await expect(page.getByRole('region', { name: 'Drawings' })).toBeVisible();
   await page.keyboard.press('ControlOrMeta+z');
   await expect(page.getByRole('contentinfo')).toContainText(
-    'Cannot undo: Draw mode edits drawing sheets only'
+    "Undo the model's Set parameter w in Tweak first"
   );
   await mode(page, 'Build').click();
   await expect(page.locator('.param-row')).toContainText('w');
