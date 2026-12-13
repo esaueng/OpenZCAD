@@ -206,8 +206,17 @@ export function blendJoinFor(
         (node.bodyId === bodyId || JSON.stringify(node.data).includes(bodyId))
       );
     }
-    if (node.kind === 'sketch' || node.kind === 'sketch-object') {
+    if (node.kind === 'sketch') {
       return JSON.stringify(node).includes(bodyId);
+    }
+    if (node.kind === 'sketch-object') {
+      // An unlinked copy keeps its source only as provenance; nothing reads
+      // it in a rebuild, so it does not tie the sketch to the body.
+      const { projection, ...rest } = node.data;
+      return JSON.stringify({
+        ...node,
+        data: projection?.mode === 'unlinked' ? rest : node.data
+      }).includes(bodyId);
     }
     return false;
   });

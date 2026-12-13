@@ -394,6 +394,50 @@ describe('a new blend joins the blend it touches', { timeout: 300_000 }, () => {
     ).toBeNull();
   });
 
+  it('joins past an unlinked copy of a body edge, not past a linked one', async () => {
+    // Re-check: an unlinked projection keeps its source body only as
+    // provenance; a linked one is re-projected from the body on rebuild.
+    const { document, boxId } = boxDocument();
+    const base = await adapter.syncDocument(document);
+    const front = frontTop(base.bodyRepresentations[boxId]!.topology!.edges);
+    const made = filletEdges(document, {
+      name: 'Fillet',
+      targetBodyId: boxId,
+      edgeHashes: [front[0]!.hash],
+      size: 1
+    });
+    const built = await adapter.syncDocument(made.document);
+    const side = sideTop(
+      built.bodyRepresentations[made.bodyId]!.topology!.edges
+    );
+    expect(side[0]!.reference).toBeDefined();
+    const source = { bodyId: made.bodyId, edgeReference: side[0]!.reference! };
+    const projected = (mode: 'linked' | 'unlinked') =>
+      addSketchFeature(made.document, {
+        name: 'Sketch',
+        planeRef: { type: 'canonical', plane: 'XY', offset: 0 },
+        objects: [
+          {
+            objectKind: 'line',
+            x1: 30,
+            y1: 1,
+            x2: 30,
+            y2: 18,
+            projection: { mode, source }
+          }
+        ]
+      }).document;
+    const joinWith = (doc: ProjectDocument) =>
+      blendJoinFor(
+        doc,
+        built.bodyRepresentations,
+        [pick(made.bodyId, side[0]!)],
+        'fillet'
+      );
+    expect(joinWith(projected('unlinked'))).not.toBeNull();
+    expect(joinWith(projected('linked'))).toBeNull();
+  });
+
   it('stores current fingerprints when an upstream turn moved a stored one onto the picked edge', async () => {
     // Re-check: a square box, turned a quarter turn by a Move before the
     // fillet after the fillet was made. The named rounded edge moves, and
