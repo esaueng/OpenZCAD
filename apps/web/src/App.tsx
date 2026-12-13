@@ -48338,6 +48338,10 @@ export function App() {
             warningCount={diagnostics.length}
             documentVersion={doc.version}
             saveState={presentedSaveState}
+            editPending={
+              isOperationState(interaction) &&
+              interaction.phase === 'validating'
+            }
             orbitMode={appSettings.viewport.orbitMode}
             repeatingToast={statusRepeatedByToast(toast)}
             searchBar={

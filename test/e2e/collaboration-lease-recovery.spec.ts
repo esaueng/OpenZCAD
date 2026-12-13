@@ -174,7 +174,9 @@ for (const outcome of ['unconfirmed', 'accepted', 'read-only'] as const) {
       await expect.poll(async () => (await publications(0)).length).toBe(1);
       const submitted = (await publications(0))[0]!.document;
       await expect(
-        page.locator('.save-state[data-phase="syncing"]')
+        page
+          .getByRole('status', { name: 'Saving', exact: true })
+          .and(page.locator('[data-phase="syncing"]'))
       ).toBeVisible();
       await page.evaluate(() =>
         (
@@ -233,7 +235,9 @@ for (const outcome of ['unconfirmed', 'accepted', 'read-only'] as const) {
           submitted.version
         );
         await expect(
-          page.locator('.save-state[data-phase="syncing"]')
+          page
+            .getByRole('status', { name: 'Saving', exact: true })
+            .and(page.locator('[data-phase="syncing"]'))
         ).toBeVisible();
         await page.evaluate(
           (version) =>
