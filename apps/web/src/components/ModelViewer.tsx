@@ -1,6 +1,7 @@
 import { denseBodyNeedsPreparation } from './viewer/bodyPreparationPolicy';
 import {
   isTapPointer,
+  secondTapOfPair,
   tapPairSplitAcrossEdges,
   tapRestartsDepthCycle
 } from './viewer/tapPicks';
@@ -5112,6 +5113,8 @@ export function ModelViewer({
     let touchTapEdges: [string | null, string | null] = [null, null];
     /** When the last touch or pen tap picked (event time). */
     let lastTapAt = -Infinity;
+    /** The touch recognizer's count for the release being handled. */
+    let recognizerTapCount: 1 | 2 | null = null;
     /**
      * Whether each of the last two primary releases ended a gesture — a
      * handle, camera, sweep or sketch drag — rather than a selection click.
@@ -9141,11 +9144,14 @@ export function ModelViewer({
       // double tap, takes the nearest thing under it rather than stepping to
       // the one behind (see tapRestartsDepthCycle).
       const tapped = isTapPointer(event.pointerType);
-      const sinceLastTapMs = event.timeStamp - lastTapAt;
       const nearest = stack[0]?.selection;
       const restart = tapRestartsDepthCycle({
         pointerType: event.pointerType,
-        sinceLastTapMs,
+        secondOfPair: secondTapOfPair({
+          pointerType: event.pointerType,
+          recognizerCount: recognizerTapCount,
+          sinceLastTapMs: event.timeStamp - lastTapAt
+        }),
         blendArmed: edgeHandleRef.current != null,
         measuring: Boolean(onMeasurePreviewRef.current),
         nearestIsHeldEdge:
@@ -9170,6 +9176,10 @@ export function ModelViewer({
             ? (result.selection.topologyId ?? null)
             : null
         ];
+      } else {
+        // A mouse click is not half of a tap pair: a mouse double click
+        // right after two pen taps keeps its run shortcut.
+        touchTapEdges = [null, null];
       }
       // L08: placing a comment takes the nearest body surface under the
       // press and nothing else: no sketch profile, region, ghost plane,
@@ -15525,9 +15535,14 @@ export function ModelViewer({
           requestRender();
         }
       },
-      pressUp: (event) => {
+      pressUp: (event, tapCount) => {
         touchLoupe.hide();
-        handlePointerUp(event);
+        recognizerTapCount = tapCount ?? null;
+        try {
+          handlePointerUp(event);
+        } finally {
+          recognizerTapCount = null;
+        }
       },
       pressCancel: (event) => {
         touchLoupe.hide();

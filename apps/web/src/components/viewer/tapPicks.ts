@@ -16,24 +16,44 @@ export function isTapPointer(pointerType: string | undefined): boolean {
 }
 
 /**
+ * Whether a tap is the second of a double tap. A finger's tap asks the touch
+ * recognizer, which also decides when to run the double tap: its clock is
+ * when it handled each release, which can differ from the event times when
+ * the first release waits in the queue. A pen has no recognizer, so its taps
+ * are timed by event time, as its native double click is.
+ */
+export function secondTapOfPair(tap: {
+  pointerType: string | undefined;
+  /** The touch recognizer's count for this release, when it made one. */
+  recognizerCount: 1 | 2 | null;
+  sinceLastTapMs: number;
+}): boolean {
+  if (!isTapPointer(tap.pointerType)) return false;
+  if (tap.pointerType === 'touch' && tap.recognizerCount !== null)
+    return tap.recognizerCount === 2;
+  return tap.sinceLastTapMs <= TAP_PAIR_MS;
+}
+
+/**
  * Whether a tap picks the nearest thing under it rather than stepping the
  * depth cycle to the next one behind, as a second click at the same spot
- * does:
- * - the second tap of a quick pair is a double tap, never a request for
- *   what is behind (its run shortcut reads the nearest edge);
- * - and while a fillet or chamfer is armed (not measuring), a tap on an
- *   edge it holds drops that edge.
+ * does. Measure always steps: its second target is often what is behind.
+ * Otherwise:
+ * - the second tap of a double tap never asks for what is behind (its run
+ *   shortcut reads the nearest edge);
+ * - and while a fillet or chamfer is armed, a tap on an edge it holds drops
+ *   that edge.
  */
 export function tapRestartsDepthCycle(tap: {
   pointerType: string | undefined;
-  sinceLastTapMs: number;
+  secondOfPair: boolean;
   blendArmed: boolean;
   measuring: boolean;
   nearestIsHeldEdge: boolean;
 }): boolean {
-  if (!isTapPointer(tap.pointerType)) return false;
-  if (tap.sinceLastTapMs <= TAP_PAIR_MS) return true;
-  return tap.blendArmed && !tap.measuring && tap.nearestIsHeldEdge;
+  if (!isTapPointer(tap.pointerType) || tap.measuring) return false;
+  if (tap.secondOfPair) return true;
+  return tap.blendArmed && tap.nearestIsHeldEdge;
 }
 
 /**

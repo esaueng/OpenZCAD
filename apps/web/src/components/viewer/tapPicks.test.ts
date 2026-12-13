@@ -1,13 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
   TAP_PAIR_MS,
+  secondTapOfPair,
   tapPairSplitAcrossEdges,
   tapRestartsDepthCycle
 } from './tapPicks';
 
 const tap = {
   pointerType: 'touch',
-  sinceLastTapMs: 1000,
+  secondOfPair: false,
   blendArmed: true,
   measuring: false,
   nearestIsHeldEdge: true
@@ -35,20 +36,64 @@ describe('tapRestartsDepthCycle', () => {
     expect(
       tapRestartsDepthCycle({
         ...tap,
-        sinceLastTapMs: TAP_PAIR_MS - 1,
+        secondOfPair: true,
         blendArmed: false,
         nearestIsHeldEdge: false
       })
     ).toBe(true);
   });
 
+  it('keeps Measure on the depth cycle even for a quick re-tap', () => {
+    // Review: a pen re-tap 240 ms later on an edge with a face behind it
+    // returned the edge again instead of stepping to the face.
+    expect(
+      tapRestartsDepthCycle({
+        ...tap,
+        pointerType: 'pen',
+        secondOfPair: true,
+        measuring: true
+      })
+    ).toBe(false);
+  });
+
   it('leaves the mouse to the depth cycle', () => {
     expect(
-      tapRestartsDepthCycle({ ...tap, pointerType: 'mouse', sinceLastTapMs: 0 })
+      tapRestartsDepthCycle({
+        ...tap,
+        pointerType: 'mouse',
+        secondOfPair: true
+      })
     ).toBe(false);
     expect(tapRestartsDepthCycle({ ...tap, pointerType: undefined })).toBe(
       false
     );
+  });
+});
+
+describe('secondTapOfPair', () => {
+  it("takes a finger's double tap from the touch recognizer, not event times", () => {
+    // Review: a first release that waited in the queue put the events more
+    // than 300 ms apart while the recognizer still saw a double tap.
+    const finger = { pointerType: 'touch', sinceLastTapMs: TAP_PAIR_MS + 80 };
+    expect(secondTapOfPair({ ...finger, recognizerCount: 2 })).toBe(true);
+    expect(
+      secondTapOfPair({ ...finger, recognizerCount: 1, sinceLastTapMs: 50 })
+    ).toBe(false);
+  });
+
+  it('times a pen by event time, and never pairs a mouse', () => {
+    const pen = { pointerType: 'pen', recognizerCount: null };
+    expect(secondTapOfPair({ ...pen, sinceLastTapMs: TAP_PAIR_MS })).toBe(true);
+    expect(secondTapOfPair({ ...pen, sinceLastTapMs: TAP_PAIR_MS + 1 })).toBe(
+      false
+    );
+    expect(
+      secondTapOfPair({
+        pointerType: 'mouse',
+        recognizerCount: null,
+        sinceLastTapMs: 0
+      })
+    ).toBe(false);
   });
 });
 
