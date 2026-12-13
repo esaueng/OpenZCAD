@@ -622,6 +622,7 @@ import {
   blendInputPredecessor,
   remappedBlendEdge
 } from './lib/inPlace/blendEdgeRemap';
+import { blendJoinFor, type BlendJoin } from './lib/blendJoin';
 import { edgePickOf, refreshedEdgePicks } from './lib/inPlace/edgePick';
 import { cancelCommandChipEntry } from './lib/inPlace/chipCancel';
 import {
@@ -35242,6 +35243,24 @@ export function App() {
     })();
   }
 
+  /** The size of the earlier blend the picked edges join, if they join one. */
+  const joinedBlendSize = useMemo(() => {
+    if (!doc || interaction.mode !== 'edges' || interaction.edges.length === 0)
+      return null;
+    const join = blendJoinFor(
+      doc,
+      representations,
+      interaction.edges,
+      interaction.op
+    );
+    if (!join) return null;
+    const size =
+      typeof join.size === 'number'
+        ? join.size
+        : evalParamValue(join.size, getParameterScope(doc).scope);
+    return size !== null && Number.isFinite(size) && size > 0 ? size : null;
+  }, [doc, representations, interaction]);
+
   /** Armed edge handle; memoized for the same rig-stability reason as faces. */
   const edgeHandleTarget = useMemo(() => {
     if (
@@ -35289,9 +35308,12 @@ export function App() {
       topologyId: last.topologyId ?? '',
       op: interaction.op,
       edgeCount: interaction.edges.length,
-      initialValue: interaction.lastValue ?? 0
+      // Edges joining an earlier blend start at its size: the whole blend
+      // rebuilds at whatever the handle holds, so starting at zero would
+      // flatten the corner already there.
+      initialValue: interaction.lastValue ?? joinedBlendSize ?? 0
     };
-  }, [interaction]);
+  }, [interaction, joinedBlendSize]);
 
   const offsetHandleTarget = useOffsetFaceHandle(
     doc,
@@ -35974,7 +35996,10 @@ export function App() {
       if (current.mode === 'face' && current.op === 'edit-fillet') {
         target = editFilletPreviewTarget(base, current.target.filletFeatureId);
       } else if (current.mode === 'edges') {
-        target = newBlendValidationTarget(command);
+        const join = edgeBlendJoin(base);
+        target = join
+          ? joinedBlendTarget(join)
+          : newBlendValidationTarget(command);
       }
       return {
         command,
@@ -36228,6 +36253,68 @@ export function App() {
     };
   }
 
+  /**
+   * The earlier blend the edges picked for a new fillet or chamfer join, if
+   * they meet it (see `blendJoinFor`).
+   */
+  function edgeBlendJoin(baseDocument?: ProjectDocument): BlendJoin | null {
+    const currentInteraction = interactionRef.current;
+    if (currentInteraction.mode !== 'edges') return null;
+    const base = baseDocument ?? managerRef.current?.document;
+    if (!base) return null;
+    // The topology the document itself carries: the preview's callbacks
+    // outlive the render that made them, and its representations with it.
+    return blendJoinFor(
+      base,
+      base.derived.bodyRepresentations,
+      currentInteraction.edges,
+      currentInteraction.op
+    );
+  }
+
+  /** The edit that adds a join's edges to its blend, at `size`. */
+  function joinedBlendCommand(
+    join: BlendJoin,
+    op: 'fillet' | 'chamfer',
+    size: ParamValue
+  ): BlendCommand {
+    return edgeModifierCommand(join.feature, op, {
+      name: join.feature.name,
+      targetBodyId: join.targetBodyId,
+      edgeHashes: join.edgeHashes,
+      ...(join.edgeReferences ? { edgeReferences: join.edgeReferences } : {}),
+      size
+    });
+  }
+
+  /**
+   * Whether `command` is the one `join` asks for: an edit of the joined
+   * blend when there is a join, a new feature when there is none.
+   */
+  function joinedBlendCommandMatches(
+    command: BlendCommand,
+    join: BlendJoin | null
+  ): boolean {
+    const payload = command.payload as { featureId?: FeatureId };
+    return join
+      ? 'featureId' in command.payload &&
+          !('targetBodyId' in command.payload) &&
+          payload.featureId === join.feature.featureId
+      : !('featureId' in command.payload) || 'targetBodyId' in command.payload;
+  }
+
+  /** The feature a joined blend's preview and commit are judged by. */
+  function joinedBlendTarget(join: BlendJoin): AffectedFeatureTarget | null {
+    const resultBodyId: BodyId | undefined = join.feature.bodyId;
+    return resultBodyId
+      ? {
+          featureId: join.feature.featureId,
+          featureName: join.feature.name,
+          resultBodyId
+        }
+      : null;
+  }
+
   function buildEdgeModifierCommand(
     size: ParamValue,
     baseDocument?: ProjectDocument
@@ -36329,6 +36416,13 @@ export function App() {
     if (currentInteraction.mode !== 'edges') {
       return null;
     }
+    // Edges that meet the fillet (or chamfer) that made their body join it:
+    // built one after the other the second is refused, built together they
+    // meet in a blended corner.
+    const join = edgeBlendJoin(baseDocument);
+    if (join) {
+      return joinedBlendCommand(join, currentInteraction.op, size);
+    }
     const edges = currentInteraction.edges;
     const bodyId = edges[0]?.bodyId;
     const edgeHashes = edges
@@ -36417,6 +36511,10 @@ export function App() {
       reportPreviewFailure(message, size, undefined, message);
       return;
     }
+    // Whether the edges join the blend they meet, read once from the
+    // committed document: a preview built either way is reused only if it
+    // was built the same way.
+    const join = edgeBlendJoin();
     // A passing preview at this size, or one still rebuilding it, is the
     // commit's rebuild: see handleOffsetCommit.
     const reuse =
@@ -36430,11 +36528,35 @@ export function App() {
                 managerRef.current?.document,
                 interactionRef.current,
                 rounded
-              )
+              ) && joinedBlendCommandMatches(candidate.command, join)
           )
         : null;
     const command =
       reuse?.candidate.command ?? buildEdgeModifierCommand(exact ?? rounded);
+    if (command && join) {
+      // An edit of the blend the edges meet: its body, judged under its name.
+      stopEdgePreview();
+      const target = joinedBlendTarget(join);
+      const op = interaction.op;
+      void executeValidatedDirectEdit(
+        command,
+        target?.resultBodyId ?? (join.feature.bodyId as BodyId),
+        `Added ${join.added === 1 ? '1 edge' : `${join.added} edges`} to ${join.feature.name} · ${op === 'fillet' ? 'radius' : 'distance'} ${formatDocumentLength(doc, rounded)}.`,
+        rounded,
+        () => clearEdgePreview(),
+        target ? [target] : undefined,
+        reuse
+          ? {
+              baseProjectId: reuse.candidate.baseProjectId,
+              baseVersion: reuse.candidate.baseVersion,
+              derived: reuse.derived
+            }
+          : undefined
+      ).then((committed) => {
+        if (!committed) clearEdgePreview();
+      });
+      return;
+    }
     if (
       !command ||
       !('targetBodyId' in command.payload) ||
