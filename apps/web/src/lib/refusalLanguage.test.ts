@@ -673,6 +673,19 @@ describe('exact-only typed refusals', () => {
       );
     });
 
+    it('reads the kernel\'s general "operation" wording too', () => {
+      // Remus #2348 leads this refusal with "operation" instead of
+      // "move-face".
+      const reworded = captured.replace(
+        'move-face would change topology',
+        'operation would change topology'
+      );
+      expect(reworded).not.toBe(captured);
+      expect(plainRefusal(reworded).message).toBe(
+        'A neighbouring face would shrink to nothing past -6.4. Try a smaller offset.'
+      );
+    });
+
     it('keeps the adapter sentence and the kernel words behind Why', () => {
       const adapter = `A neighbouring face would shrink to nothing past -6.4. Try a smaller offset.\n${captured}`;
       expect(plainRefusal(adapter, { category: 'invalid_topology' })).toEqual({
