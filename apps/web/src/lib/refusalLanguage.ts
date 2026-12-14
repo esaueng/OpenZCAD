@@ -1085,7 +1085,7 @@ const TRANSLATIONS: readonly Translation[] = [
     // stated signed like the move, as the adapter's typed refusal states it
     // (the workspace adds the unit: `offsetLimitInUnits`).
     pattern:
-      /move-face would change topology.*?would (?:collapse|reverse): a move of (-?)[\d.]+(?:e-?\d+)? against a fixed-to-moving extent of (\d+(?:\.\d+)?(?:e-?\d+)?)/i,
+      /(?:move-face|operation) would change topology.*?would (?:collapse|reverse): a move of (-?)[\d.]+(?:e-?\d+)? against a fixed-to-moving extent of (\d+(?:\.\d+)?(?:e-?\d+)?)/i,
     sentence: (match) => {
       const extent = Math.round(Number(match[2]) * 100) / 100;
       return `A neighbouring face would shrink to nothing past ${

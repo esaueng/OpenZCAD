@@ -4388,7 +4388,9 @@ describe('exact kernel adapter', { timeout: 30_000 }, () => {
     // reaches a nonadjacent support. The important contract is fail-closed:
     // an overcut must never yield a body or fall back to the face prism.
     expect(overcut.warnings).toHaveLength(1);
-    expect(overcut.warnings[0]).toContain('move-face would change topology');
+    expect(overcut.warnings[0]).toMatch(
+      /(?:move-face|operation) would change topology/
+    );
     expect(overcut.warnings[0]).toContain(
       'swept face reaches nonadjacent face'
     );

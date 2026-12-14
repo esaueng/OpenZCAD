@@ -55,6 +55,22 @@ describe('offsetFaceRefusalOf', () => {
     );
   });
 
+  it('reads the kernel\'s general "operation" wording too', () => {
+    // Remus #2348 renamed this refusal's lead from "move-face" to
+    // "operation"; both spellings must still type it.
+    const cause = new Error(
+      kernelText('reverse', -9).replace(
+        'move-face would change topology',
+        'operation would change topology'
+      )
+    );
+    const refusal = offsetFaceRefusalOf(cause, -9);
+    expect(kernelRefusalRecordOf(refusal)?.code).toBe(
+      OFFSET_FACE_COLLAPSES_NEIGHBOR
+    );
+    expect(refusal?.limit).toBe(-6.4);
+  });
+
   it('leaves every other failure alone', () => {
     expect(
       offsetFaceRefusalOf(new Error('swept face reaches nonadjacent face'), -9)
@@ -92,6 +108,16 @@ describe('offsetBlendMoveRefusalOf', () => {
       category: 'invalid_topology',
       code: 'offset_face_blend_reaches_fixed_rim'
     });
+  });
+
+  it('types a fixed-rim reach under the "operation" wording too', () => {
+    const error = new Error(
+      prefix +
+        '(resize blend: unexpected volume); exact prismatic blend translation failed (offset: operation would change topology at face Some(Id(55)), edge None: moving blend reaches fixed rim face 19 before completing the move)'
+    );
+    expect(kernelRefusalRecordOf(offsetBlendMoveRefusalOf(error))?.code).toBe(
+      'offset_face_blend_reaches_fixed_rim'
+    );
   });
 
   it('keeps unrelated combined failures on their existing path', () => {

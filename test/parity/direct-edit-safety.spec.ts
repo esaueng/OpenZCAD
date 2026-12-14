@@ -204,7 +204,7 @@ describe(
         const derived = await adapter.syncDocument(overcut);
         expect(derived.warnings, adapter.kind).toHaveLength(1);
         expect(derived.warnings[0], adapter.kind).toMatch(
-          /empty result|does not produce a valid solid|move-face would change topology/
+          /empty result|does not produce a valid solid|(?:move-face|operation) would change topology/
         );
         const preserved = bodyOf(derived, bodyId);
         expect(preserved.volume, adapter.kind).toBeCloseTo(6000, 4);
