@@ -136,7 +136,11 @@ the hash-only branch of `resolveDirectEditFace`). The rules:
 
 - **Only after zero hash matches**, only for a pick with no v5 reference.
   A hash that names several faces stays ambiguous, and lineage resolution is
-  unchanged.
+  unchanged. The legacy boss-contact reading
+  (`packages/kernel-adapter/src/legacy-boss-contact.ts`) runs first. It
+  recognizes a boss wall's pre-2026.3.0 contact on a cylinder resize and
+  already resolves the mixed-radius steps above. This fallback covers the
+  hash-only picks that reading does not reach.
 - **Never for a legacy positional hash.** A missing hash in `[1, face count]`
   refuses as a pre-ADR-011 ordinal before any measurement is consulted.
 - **Only where the measurements pin the face as tightly as the fingerprint:**
