@@ -12,6 +12,7 @@ import {
 } from '@openzcad/kernel-adapter/exact';
 import {
   toUserId,
+  type BodyId,
   type BodyRepresentation,
   type EdgeTopology
 } from '@openzcad/shared';
@@ -235,6 +236,15 @@ describe(
       };
     }
 
+    /** The STEP writer takes the body: a solid, not just the flag. */
+    async function expectStepWrites(
+      result: { document: Parameters<typeof filletEdges>[0]; bodyId: BodyId },
+      label?: string
+    ) {
+      const step = await adapter.exportStep(result.document, [result.bodyId]);
+      expect(step, label).toContain('MANIFOLD_SOLID_BREP');
+    }
+
     /** Fillets the edges `pick` takes at radius `r` as one feature. */
     async function filleted(
       seam: number,
@@ -264,6 +274,8 @@ describe(
       const live = liveBodySolid(adapter, result.bodyId);
       expect(live).not.toBeNull();
       return {
+        document: result.document,
+        bodyId: result.bodyId,
         edges,
         before: base.body,
         derived,
@@ -312,6 +324,7 @@ describe(
           });
           expect(result.valid).toBe(0);
           expect(result.body.exportableStep).toBe(true);
+          await expectStepWrites(result);
           expectClosedMesh(result.body, 'filleted body');
           const removed = runs.reduce(
             (sum, run) => sum + removedVolume(run, r),
@@ -370,6 +383,7 @@ describe(
             });
             expect(result.valid, label).toBe(0);
             expect(result.body.exportableStep, label).toBe(true);
+            await expectStepWrites(result, label);
             expectClosedMesh(result.body, label);
             // remus#2361: the patch is cubic across its sections (the former
             // ruled band was degree (2, 1)) ...
@@ -429,11 +443,32 @@ describe(
        * other seam angle (R1: +4.975 against +4.806; R2: +18.818 against
        * +17.639). The raw, unmerged fuse builds the smooth corner there.
        */
+      /** Material the R1 ruled corner adds on the unified boss (remus#2408). */
+      const UNIFIED_BOSS_R1_ADDED: Record<number, number> = {
+        180: 4.9753,
+        [-135]: 4.9753
+      };
       for (const seam of [180, -135]) {
-        it(`seam ${seam}° on the unified boss still builds a valid corner`, async () => {
+        it(`seam ${seam}° on the unified boss builds the known ruled corner or the smooth one`, async () => {
+          const reference = await cornerFillet(0, 1);
           const result = await cornerFillet(seam, 1);
           expect(result.valid).toBe(0);
           expect(result.body.exportableStep).toBe(true);
+          await expectStepWrites(result);
+          const added = result.body.volume - result.before.volume;
+          if (result.degrees[0]?.[1] === 3) {
+            // remus#2408 fixed: the smooth corner and the same material as 0°.
+            expect(result.degrees).toEqual([[2, 3]]);
+            expect(
+              Math.abs(result.body.volume - reference.body.volume) /
+                reference.body.volume
+            ).toBeLessThan(1e-7);
+          } else {
+            // remus#2408 as filed: the ruled carrier and its known excess, so
+            // any other wrong corner fails here.
+            expect(result.degrees).toEqual([[2, 1]]);
+            expect(added).toBeCloseTo(UNIFIED_BOSS_R1_ADDED[seam]!, 3);
+          }
         });
 
         // When remus#2408 is fixed this starts passing: drop the `.fails`
