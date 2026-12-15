@@ -510,7 +510,7 @@
     "cylinder×cylinder/off-centre/subtract/cap-offset/direct-grow": "typed-refusal",
     "cylinder×cylinder/off-centre/subtract/cap-offset/reopen": "qualified",
     "cylinder×cylinder/off-centre/intersect/no-modifier/none": "qualified",
-    "cylinder×cylinder/off-centre/intersect/no-modifier/source-grow": "typed-refusal",
+    "cylinder×cylinder/off-centre/intersect/no-modifier/source-grow": "qualified",
     "cylinder×cylinder/off-centre/intersect/no-modifier/source-shrink": "qualified",
     "cylinder×cylinder/off-centre/intersect/no-modifier/direct-grow": "typed-refusal",
     "cylinder×cylinder/off-centre/intersect/no-modifier/direct-shrink": "typed-refusal",

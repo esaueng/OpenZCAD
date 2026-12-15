@@ -1113,9 +1113,8 @@ function obliqueFaces(body: BodyRepresentation): string[] {
  * bottom one builds with a bevel face whose normal leans in Y
  * (≈ 0.68, 0.27, −0.68) and removes 0.8333. Counts as fixed: 1747.5 with one
  * 45° (+X, −Z) bevel at x = 14.5 and no other oblique face, or a typed
- * refusal. The setup is asserted by a passing test, and a missing setup
- * makes the pin itself pass, which `it.fails` reports, so neither can stand
- * in for the bug.
+ * refusal. The setup is asserted by a passing test. Fixed by Remus #2365
+ * (v2026.2.8 and later): the bottom rim now removes 2.5 like the top one.
  */
 describe('Cell 4c: the same rim chamfer on the notch floor', () => {
   let cut: DerivedState | undefined;
@@ -1180,10 +1179,9 @@ describe('Cell 4c: the same rim chamfer on the notch floor', () => {
     ).toBe(true);
   });
 
-  it.fails('removes 2.5 with one 45° bevel, like the top rim', () => {
+  it('removes 2.5 with one 45° bevel, like the top rim', () => {
     const body = floor?.bodyRepresentations[floorBodyId!];
-    // Missing setup passes here, which fails this pin loudly.
-    if (!body) return;
+    expect(body, 'the floor chamfer built no body').toBeDefined();
     if (refusal(floor!, 'floor')) return;
     near(requireExactBody(body).volume, BLOCK - SHARED - 2.5, 'floor');
     expect(obliqueFaces(requireExactBody(body))).toEqual(['0.707107,0,-0.707107@14.5']);
