@@ -72,6 +72,7 @@ import {
   faceWitnessOf,
   registerSolidWitnesses
 } from './exact-witnesses';
+import { legacyBossMatches } from './legacy-boss-contact';
 import { surfaceTypeOf } from './exact-sync-memo';
 import {
   DIRECT_EDIT_TOLERANCE,
@@ -186,12 +187,20 @@ function previewSourceGeometry(kernel: RemusKernel, face: number) {
   ).geometry;
 }
 
+type DirectEditFacePick = Pick<
+  DxfFaceSelector,
+  'faceHash' | 'faceReference'
+> & {
+  kind?: string;
+  concavity?: 'boss' | 'hole';
+};
+
 /**
  * Reference-first per ADR-013, exactly like fillet/chamfer edges: a stored
  * face hash embeds radius-dependent measurements (a cap's perimeter, a
  * wall's radius), so only the lineage identity survives an upstream
  * parametric edit. Operations saved without a v5 reference keep the hash
- * resolver and its diagnostics byte-for-byte; a v5 lineage failure is
+ * resolver, including its historical aliases; a v5 lineage failure is
  * terminal while lineage is available. Without lineage, fallback still
  * requires a unique complete witness; a hash alone cannot vouch for a v5 pick.
  */
@@ -199,7 +208,7 @@ export function resolveDirectEditFace(
   kernel: RemusKernel,
   target: ExactShape,
   solid: number,
-  operation: Pick<DxfFaceSelector, 'faceHash' | 'faceReference'>
+  operation: DirectEditFacePick
 ): { face: number; viaLineage: boolean } {
   return resolveDirectEditFaceInSolids(
     kernel,
@@ -212,7 +221,7 @@ export function resolveDirectEditFace(
 function resolveDirectEditFaceInSolids(
   kernel: RemusKernel,
   solids: readonly number[],
-  operation: Pick<DxfFaceSelector, 'faceHash' | 'faceReference'>,
+  operation: DirectEditFacePick,
   lineage: RemusLineageState | undefined
 ): { face: number; viaLineage: boolean } {
   const reference = operation.faceReference;
@@ -223,6 +232,16 @@ function resolveDirectEditFaceInSolids(
       (solid) =>
         faceHandlesByFingerprint(kernel, solid).get(operation.faceHash) ?? []
     );
+    // Hash-only histories predating the smooth boss corner. The resize
+    // still checks the recorded radius and both ends of the cylinder axis.
+    if (
+      matches.length === 0 &&
+      operation.kind === 'resize-cylindrical-face' &&
+      operation.concavity === 'boss'
+    ) {
+      for (const solid of solids)
+        matches.push(...legacyBossMatches(kernel, solid, operation.faceHash));
+    }
     if (matches.length === 0) {
       throw unresolvedReferenceError(
         'face',

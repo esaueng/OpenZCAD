@@ -36,6 +36,7 @@ import {
   type Vector3
 } from '@openzcad/shared';
 
+import { RemusKernel, loadRemusTranslators } from './remus-runtime';
 import { RemusKernelAdapter } from './exact';
 import {
   MIXED_RADIUS_BOSS_TOP_OFFSET_STEP,
@@ -527,3 +528,29 @@ describe('mixed-radius boss history', () => {
     REBUILD_TIMEOUT_MS
   );
 });
+
+it(
+  'replays the saved boss resize and downstream offset into one full-volume STEP solid',
+  async () => {
+    expect(failures(savedState)).toEqual([]);
+    expect(savedState.exportableBodyIds).toContain(bodyId);
+    const originalVolume = 237402.35617125576;
+    expect(committed(savedState).volume).toBeCloseTo(originalVolume, 4);
+    const exported = await adapter.exportStepBodies(saved);
+    expect(exported.skipped).toEqual([]);
+    expect(exported.bodies).toEqual([{ bodyId, solidCount: 1 }]);
+    const io = await loadRemusTranslators();
+    const kernel = new RemusKernel();
+    try {
+      const ids = kernel.deserializeSolids(
+        io.importStep(new TextEncoder().encode(exported.text))
+      );
+      expect(ids).toHaveLength(1);
+      // The raw STEP reader reports millimetres for this metre-based document.
+      expect(kernel.volume(ids[0]!, 0.01) / 1e9).toBeCloseTo(originalVolume, 4);
+    } finally {
+      kernel.free();
+    }
+  },
+  REBUILD_TIMEOUT_MS
+);
