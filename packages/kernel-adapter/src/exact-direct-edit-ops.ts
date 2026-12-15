@@ -72,6 +72,8 @@ import {
   faceWitnessOf,
   registerSolidWitnesses
 } from './exact-witnesses';
+import { referenceRecaptureHooks } from './reference-recapture-slot';
+import { legacyBossMatches } from './legacy-boss-contact';
 import { surfaceTypeOf } from './exact-sync-memo';
 import {
   DIRECT_EDIT_TOLERANCE,
@@ -193,12 +195,20 @@ function previewSourceGeometry(kernel: RemusKernel, face: number) {
   ).geometry;
 }
 
+type DirectEditFacePick = Pick<
+  DxfFaceSelector,
+  'faceHash' | 'faceReference'
+> & {
+  kind?: string;
+  concavity?: 'boss' | 'hole';
+};
+
 /**
  * Reference-first per ADR-013, exactly like fillet/chamfer edges: a stored
  * face hash embeds radius-dependent measurements (a cap's perimeter, a
  * wall's radius), so only the lineage identity survives an upstream
  * parametric edit. Operations saved without a v5 reference keep the hash
- * resolver and its diagnostics byte-for-byte; a v5 lineage failure is
+ * resolver, including its historical aliases; a v5 lineage failure is
  * terminal while lineage is available. Without lineage, fallback still
  * requires a unique complete witness; a hash alone cannot vouch for a v5 pick.
  *
@@ -215,7 +225,7 @@ export function resolveDirectEditFace(
   kernel: RemusKernel,
   target: ExactShape,
   solid: number,
-  operation: Pick<DxfFaceSelector, 'faceHash' | 'faceReference'>,
+  operation: DirectEditFacePick,
   recorded?: RecordedFacePin
 ): { face: number; viaLineage: boolean } {
   return resolveDirectEditFaceInSolids(
@@ -230,7 +240,7 @@ export function resolveDirectEditFace(
 function resolveDirectEditFaceInSolids(
   kernel: RemusKernel,
   solids: readonly number[],
-  operation: Pick<DxfFaceSelector, 'faceHash' | 'faceReference'>,
+  operation: DirectEditFacePick,
   lineage: RemusLineageState | undefined,
   recorded?: RecordedFacePin
 ): { face: number; viaLineage: boolean } {
@@ -238,17 +248,35 @@ function resolveDirectEditFaceInSolids(
   if (!reference) {
     // Include the legacy fingerprint aliases, and require uniqueness across
     // the entire body rather than taking the first solid with a match.
-    const matches = solids.flatMap(
+    let matches = solids.flatMap(
       (solid) =>
         faceHandlesByFingerprint(kernel, solid).get(operation.faceHash) ?? []
     );
+    // Hash-only histories predating the smooth boss corner. The resize
+    // still checks the recorded radius and both ends of the cylinder axis.
+    if (
+      matches.length === 0 &&
+      operation.kind === 'resize-cylindrical-face' &&
+      operation.concavity === 'boss'
+    ) {
+      matches = solids.flatMap((solid) =>
+        legacyBossMatches(kernel, solid, operation.faceHash)
+      );
+      if (matches.length === 1) {
+        referenceRecaptureHooks()?.noteFaceAlias?.(
+          operation.faceHash,
+          faceWitnessOf(kernel, matches[0]!)
+        );
+      }
+    }
     if (matches.length === 0) {
       const faceCount = solids.reduce(
         (count, solid) => count + kernel.getSolidFaces(solid).length,
         0
       );
       // Only the perimeter term of an unchanged face's fingerprint may have
-      // moved (ADR-011, December 2026): a unique match on every recorded pin
+      // moved (ADR-011, December 2026), on any covered edit the legacy boss
+      // reading above does not reach: a unique match on every recorded pin
       // whose own fingerprint, perimeter aside, is the stored hash. A legacy
       // positional ordinal never takes this path.
       const described =

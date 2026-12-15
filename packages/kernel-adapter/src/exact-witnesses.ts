@@ -274,11 +274,28 @@ export function faceFingerprintSample(
   kernel: RemusKernel,
   face: number
 ): FaceSample {
-  const surfaceType = surfaceTypeOf(kernel, face);
   let perimeter = 0;
   for (const edge of kernel.getFaceEdges(face)) {
     perimeter += kernel.edgeLength(edge);
   }
+  return faceSampleAtPerimeter(kernel, face, perimeter);
+}
+
+/** Reuse the entire ADR-011 signature for a historical perimeter reading. */
+export function faceFingerprintAtPerimeter(
+  kernel: RemusKernel,
+  face: number,
+  perimeter: number
+): number {
+  return faceFingerprintOf(faceSampleAtPerimeter(kernel, face, perimeter));
+}
+
+function faceSampleAtPerimeter(
+  kernel: RemusKernel,
+  face: number,
+  perimeter: number
+): FaceSample {
+  const surfaceType = surfaceTypeOf(kernel, face);
   let analytic = '';
   let parameters: unknown;
   try {

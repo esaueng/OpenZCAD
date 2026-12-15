@@ -782,6 +782,16 @@ class RecordingSession implements ReferenceRecaptureHooks {
     return result;
   }
 
+  noteFaceAlias(hash: number, witness: FaceWitnessV1): void {
+    // Translate the actual face witness and write an ordinary ADR-011
+    // fingerprint in the new units, never the sampled lookup perimeter.
+    this.addTopology(currentScoped(hashKey('face', hash)), {
+      kind: 'face',
+      witness,
+      scheme: 'fingerprint'
+    });
+  }
+
   fingerprintMap(
     map: Map<number, number[]>,
     probe: FingerprintProbe
