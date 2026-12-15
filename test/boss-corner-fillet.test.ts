@@ -401,7 +401,7 @@ describe(
         }
       );
 
-      it('keeps the smooth corner across the arena round trip solids cross kernels by', async () => {
+      it('keeps the smooth corner through a serialize round trip into a fresh kernel', async () => {
         const result = await cornerFillet(30, 1);
         const volume = result.kernel.volume(result.solid, 0.002);
         const bytes = result.kernel.serializeSolids(
@@ -421,27 +421,36 @@ describe(
       });
 
       /**
-       * Tripwire, not a requirement. With the seam on the far side of the boss
-       * (180°, −135°) the union's face unification leaves the boss side as one
-       * face and its top arc cut at 45°; on that body the pinned kernel still
-       * builds the corner (no refusal) but with the former ruled degree-(2, 1)
-       * carrier, two of its boundary edges not G1, and more material than at
-       * every other seam angle (R1: +4.975 against +4.806; R2: +18.818
-       * against +17.639). The raw, unmerged fuse builds the smooth corner
-       * there. When this fails, move these angles into the sweep above.
+       * remus#2408. With the seam on the far side of the boss (180°, −135°)
+       * the union's face unification leaves the boss side as one face and its
+       * top arc cut at 45°; on that body the pinned kernel still builds the
+       * corner (no refusal) but with the former ruled degree-(2, 1) carrier,
+       * two of its boundary edges not G1, and more material than at every
+       * other seam angle (R1: +4.975 against +4.806; R2: +18.818 against
+       * +17.639). The raw, unmerged fuse builds the smooth corner there.
        */
-      it.each([180, -135])(
-        'seam %d° on the unified boss still builds, on the ruled carrier',
-        async (seam) => {
+      for (const seam of [180, -135]) {
+        it(`seam ${seam}° on the unified boss still builds a valid corner`, async () => {
           const result = await cornerFillet(seam, 1);
           expect(result.valid).toBe(0);
           expect(result.body.exportableStep).toBe(true);
-          expect(
-            result.degrees,
-            'The pinned kernel now builds the smooth corner on the unified boss: add this angle to CORNER_SEAMS.'
-          ).toEqual([[2, 1]]);
-        }
-      );
+        });
+
+        // When remus#2408 is fixed this starts passing: drop the `.fails`
+        // and move the angle into CORNER_SEAMS.
+        it.fails(
+          `seam ${seam}° on the unified boss builds the smooth corner (remus#2408)`,
+          async () => {
+            const reference = await cornerFillet(0, 1);
+            const result = await cornerFillet(seam, 1);
+            expect(result.degrees).toEqual([[2, 3]]);
+            expect(
+              Math.abs(result.body.volume - reference.body.volume) /
+                reference.body.volume
+            ).toBeLessThan(1e-7);
+          }
+        );
+      }
     });
   }
 );
