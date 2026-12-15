@@ -61,6 +61,8 @@ function isBossContact(
     }) &&
     patch.weights[0]!.every((w) => w === 1) &&
     // The rational sections turn from a minor arc to a quarter circle.
+    // The final middle weight is cos(pi/4), up to frame arithmetic.
+    Math.abs(patch.weights[1]!.at(-1)! - Math.SQRT1_2) <= 64 * Number.EPSILON &&
     patch.weights[1]![0]! > patch.weights[1]!.at(-1)! &&
     patch.weights[1]![0]! < 1 &&
     patch.weights[2]!.every((w) => w === 1) &&

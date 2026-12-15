@@ -1,17 +1,29 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { resolveDirectEditFace } from './exact-direct-edit-ops';
-import { faceFingerprint, faceFingerprintAtPerimeter } from './exact-witnesses';
+import { claimReferenceRecapture } from './reference-recapture-slot';
+import {
+  faceFingerprint,
+  faceFingerprintAtPerimeter,
+  faceWitnessOf
+} from './exact-witnesses';
 import type { RemusKernel } from './remus-runtime';
 
-// Isolate the lookup from the kernel version installed by CI. A straight
-// unit-speed probe makes every one of the historical chords exactly 1/512.
+// Independent of the installed kernel. Sample the closed-form rolling
+// contact of the R17.5 boss and R2 round from feature 17. The expected
+// lengths below were measured on the two real kernel versions.
+function contact(t: number) {
+  const angle = ((t - 1) * Math.PI) / 2;
+  const y = ((2 + 4 * Math.sin(angle)) * 17.5) / 19.5;
+  return [Math.sqrt(17.5 ** 2 - y ** 2), y, 4 * Math.cos(angle)];
+}
+
 function fixture() {
   const stations = Array.from({ length: 9 }, (_, i) => i / 8);
   const multiplicities = stations.map((t) => (t === 0 || t === 1 ? 4 : 2));
   const knots = stations.flatMap((t, i) =>
     Array<number>(multiplicities[i]!).fill(t)
   );
-  const points = Array.from({ length: 18 }, (_, i) => [1, 0, i / 17]);
+  const points = Array.from({ length: 18 }, (_, i) => contact(i / 17));
   const weights = points.map(() => 1);
   const patch = {
     degreeU: 2,
@@ -35,7 +47,7 @@ function fixture() {
     getFaceVertices: () => new Uint32Array(),
     faceArea: () => 10,
     getAnalyticSurfaceParams: () =>
-      '{"origin":[0,0,0],"axis":[0,0,1],"radius":1}',
+      '{"origin":[0,0,0],"axis":[0,0,1],"radius":17.5}',
     getFaceEdges: (face: number) =>
       face === 2 ? Uint32Array.of(11, 13) : Uint32Array.of(face + 10),
     getEdgeCurveType: () => 'BSPLINE_CURVE',
@@ -43,13 +55,13 @@ function fixture() {
     getNurbsCurveData: () =>
       JSON.stringify({ degree: 3, knots, weights, controlPoints: points }),
     getNurbsSurfaceData: () => JSON.stringify(patch),
-    edgeLength: () => 1.00003,
-    evaluateEdgeCurve: (_edge: number, t: number) => [1, 0, t]
+    edgeLength: () => 5.9697173034584265,
+    evaluateEdgeCurve: (_edge: number, t: number) => contact(t)
   } as unknown as RemusKernel;
   const pick = {
     kind: 'resize-cylindrical-face',
     concavity: 'boss' as const,
-    faceHash: faceFingerprintAtPerimeter(kernel, 1, 1)
+    faceHash: faceFingerprintAtPerimeter(kernel, 1, 5.969687216084531)
   };
   const resolve = (
     overrides: Partial<Parameters<typeof resolveDirectEditFace>[3]> = {}
@@ -97,4 +109,39 @@ it('does not borrow the perimeter of a subspan, seam fit or unrelated patch', ()
   patch.weights[1]![0] = 0.8;
   patch.controlPoints[0] = [[2, 0, 0]];
   expect(() => resolve()).toThrow(/no longer exists/);
+});
+
+it('rejects a shared cubic whose neighboring patch no longer ends in a quarter circle', () => {
+  const { patch, resolve } = fixture();
+  patch.weights[1]![17] = 0.6;
+  expect(() => resolve()).toThrow(/no longer exists/);
+});
+
+it('reports the current face witness under the historical hash for unit conversion', async () => {
+  const { kernel, pick, resolve, faces } = fixture();
+  const claim = claimReferenceRecapture()!;
+  const noteFaceAlias = vi.fn();
+  try {
+    await claim.build(
+      {
+        fingerprintMap: (map) => map,
+        resolveTopology: (reference, _candidates, _availability, resolve) =>
+          resolve(reference),
+        resolveProfile: (reference, _profiles, resolve) => resolve(reference),
+        noteFaceAlias
+      },
+      async () => {
+        resolve();
+        expect(noteFaceAlias).toHaveBeenCalledWith(
+          pick.faceHash,
+          faceWitnessOf(kernel, 1)
+        );
+        faces.push(3);
+        expect(() => resolve()).toThrow(/ambiguous/);
+        expect(noteFaceAlias).toHaveBeenCalledTimes(1);
+      }
+    );
+  } finally {
+    claim.release();
+  }
 });

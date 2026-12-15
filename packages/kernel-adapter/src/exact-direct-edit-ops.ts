@@ -72,6 +72,7 @@ import {
   faceWitnessOf,
   registerSolidWitnesses
 } from './exact-witnesses';
+import { referenceRecaptureHooks } from './reference-recapture-slot';
 import { legacyBossMatches } from './legacy-boss-contact';
 import { surfaceTypeOf } from './exact-sync-memo';
 import {
@@ -241,6 +242,12 @@ function resolveDirectEditFaceInSolids(
     ) {
       for (const solid of solids)
         matches.push(...legacyBossMatches(kernel, solid, operation.faceHash));
+      if (matches.length === 1) {
+        referenceRecaptureHooks()?.noteFaceAlias?.(
+          operation.faceHash,
+          faceWitnessOf(kernel, matches[0]!)
+        );
+      }
     }
     if (matches.length === 0) {
       throw unresolvedReferenceError(
