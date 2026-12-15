@@ -229,7 +229,7 @@ function resolveDirectEditFaceInSolids(
   if (!reference) {
     // Include the legacy fingerprint aliases, and require uniqueness across
     // the entire body rather than taking the first solid with a match.
-    const matches = solids.flatMap(
+    let matches = solids.flatMap(
       (solid) =>
         faceHandlesByFingerprint(kernel, solid).get(operation.faceHash) ?? []
     );
@@ -240,8 +240,9 @@ function resolveDirectEditFaceInSolids(
       operation.kind === 'resize-cylindrical-face' &&
       operation.concavity === 'boss'
     ) {
-      for (const solid of solids)
-        matches.push(...legacyBossMatches(kernel, solid, operation.faceHash));
+      matches = solids.flatMap((solid) =>
+        legacyBossMatches(kernel, solid, operation.faceHash)
+      );
       if (matches.length === 1) {
         referenceRecaptureHooks()?.noteFaceAlias?.(
           operation.faceHash,
