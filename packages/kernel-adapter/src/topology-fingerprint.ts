@@ -196,6 +196,9 @@ export function faceFingerprintOf(sample: FaceSample): number {
   return fingerprintOfSignature(faceSignatureOf(sample));
 }
 
+/** The most perimeter quanta either side a window search ever visits. */
+export const MAX_PERIMETER_WINDOW_STEPS = 10_000;
+
 /**
  * Whether `hash` is this face's fingerprint with only its perimeter term
  * moved by at most `window` (document units). Every other term — surface
@@ -204,20 +207,36 @@ export function faceFingerprintOf(sample: FaceSample): number {
  * boundary edges summed to a slightly different length. The signatures are
  * built from the quantized perimeter integers directly, one per quantum in
  * the window, with the same layout `faceSignatureOf` uses.
+ *
+ * The search has a fixed bound whatever the inputs: at most
+ * {@link MAX_PERIMETER_WINDOW_STEPS} quanta either side, and none at all
+ * (no match) when the window is not a finite non-negative length or the
+ * quantized perimeter plus or minus the window is not a safe integer, where
+ * consecutive quanta would no longer be distinct numbers.
  */
 export function faceFingerprintWithinPerimeterWindow(
   sample: FaceSample,
   hash: number,
   window: number
 ): boolean {
+  if (!Number.isFinite(window) || window < 0) return false;
+  const measured = quantizeCoordinate(sample.perimeter);
+  const steps = Math.min(
+    MAX_PERIMETER_WINDOW_STEPS,
+    Math.ceil(window / GEOMETRY_LINEAR_TOLERANCE)
+  );
+  if (
+    !Number.isSafeInteger(measured - steps) ||
+    !Number.isSafeInteger(measured + steps)
+  )
+    return false;
   const head = `${sample.surfaceType}:P:`;
   const tail = `:${sample.analytic}:${
     sample.centroid ? quantizedPoint(sample.centroid) : 'nc'
   }`;
-  const measured = quantizeCoordinate(sample.perimeter);
-  const steps = Math.round(window / GEOMETRY_LINEAR_TOLERANCE);
-  for (let step = measured - steps; step <= measured + steps; step += 1) {
-    if (fingerprintOfSignature(`${head}${step}${tail}`) === hash) return true;
+  for (let offset = -steps; offset <= steps; offset += 1) {
+    if (fingerprintOfSignature(`${head}${measured + offset}${tail}`) === hash)
+      return true;
   }
   return false;
 }

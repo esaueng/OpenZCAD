@@ -36,7 +36,8 @@ import { RemusKernelAdapter } from './exact';
 import {
   DESCRIPTOR_DIRECTION_TOLERANCE,
   DESCRIPTOR_LINEAR_TOLERANCE,
-  PERIMETER_DRIFT_WINDOW,
+  PERIMETER_DRIFT_CAP,
+  perimeterDriftWindow,
   recordedFacePinOf,
   uniqueDescriptorMatch,
   type DescriptorCandidate,
@@ -46,6 +47,7 @@ import {
   cylinderAnalyticSignature,
   faceFingerprintOf,
   faceFingerprintWithinPerimeterWindow,
+  MAX_PERIMETER_WINDOW_STEPS,
   planeAnalyticSignature,
   type FaceSample
 } from './topology-fingerprint';
@@ -58,7 +60,7 @@ const POSITIONAL =
   'A selected face was saved by an older version of OpenZCAD that recorded positions instead of geometry. Re-select the face(s) and re-create this feature.';
 /** A perimeter drift inside the window, and one just beyond it. */
 const DRIFT = 0.004;
-const BEYOND = PERIMETER_DRIFT_WINDOW + 100 * GEOMETRY_LINEAR_TOLERANCE;
+const BEYOND = PERIMETER_DRIFT_CAP + 100 * GEOMETRY_LINEAR_TOLERANCE;
 
 describe('faceFingerprintWithinPerimeterWindow', () => {
   const sample: FaceSample = {
@@ -71,27 +73,27 @@ describe('faceFingerprintWithinPerimeterWindow', () => {
     faceFingerprintOf({ ...sample, ...overrides, perimeter });
 
   it('finds the hash the same face had at any perimeter inside the window', () => {
-    for (const shift of [0, 1e-6, -DRIFT, PERIMETER_DRIFT_WINDOW])
+    for (const shift of [0, 1e-6, -DRIFT, PERIMETER_DRIFT_CAP])
       expect(
         faceFingerprintWithinPerimeterWindow(
           sample,
           at(36 + shift),
-          PERIMETER_DRIFT_WINDOW
+          PERIMETER_DRIFT_CAP
         )
       ).toBe(true);
   });
 
   it('refuses a perimeter just beyond the window', () => {
     for (const shift of [
-      PERIMETER_DRIFT_WINDOW + GEOMETRY_LINEAR_TOLERANCE,
-      -(PERIMETER_DRIFT_WINDOW + GEOMETRY_LINEAR_TOLERANCE),
+      PERIMETER_DRIFT_CAP + GEOMETRY_LINEAR_TOLERANCE,
+      -(PERIMETER_DRIFT_CAP + GEOMETRY_LINEAR_TOLERANCE),
       24 // the post inside a frame: perimeter 12 against the frame's 36
     ])
       expect(
         faceFingerprintWithinPerimeterWindow(
           sample,
           at(36 + shift),
-          PERIMETER_DRIFT_WINDOW
+          PERIMETER_DRIFT_CAP
         )
       ).toBe(false);
   });
@@ -107,9 +109,103 @@ describe('faceFingerprintWithinPerimeterWindow', () => {
         faceFingerprintWithinPerimeterWindow(
           sample,
           at(36, other),
-          PERIMETER_DRIFT_WINDOW
+          PERIMETER_DRIFT_CAP
         )
       ).toBe(false);
+  });
+});
+
+describe('perimeterDriftWindow', () => {
+  it('is 1e-4 of the perimeter, capped at 0.01 and never under a quantum', () => {
+    // The mixed-radius boss wall, 331.79 mm round, takes the cap.
+    expect(perimeterDriftWindow(331.7851358294481)).toBe(PERIMETER_DRIFT_CAP);
+    expect(perimeterDriftWindow(36)).toBeCloseTo(0.0036, 15);
+    expect(perimeterDriftWindow(0.0048)).toBe(GEOMETRY_LINEAR_TOLERANCE);
+    expect(perimeterDriftWindow(0)).toBe(GEOMETRY_LINEAR_TOLERANCE);
+  });
+
+  it('keeps a small post out of a small frame it shares every other term with', () => {
+    // Re-check finding 1 (f0cbefb): the frame and post 2500x smaller across.
+    // Their perimeters, 0.0144 and 0.0048 mm, sit inside an absolute
+    // ±0.01 mm of each other, but not within 1e-4 of the post's own.
+    const post: FaceSample = {
+      surfaceType: 'plane',
+      perimeter: 0.0048,
+      analytic: planeAnalyticSignature({ x: 0, y: 0, z: 1 }, 3),
+      centroid: { x: 0.001, y: 0.001, z: 3 }
+    };
+    const frameHash = faceFingerprintOf({ ...post, perimeter: 0.0144 });
+    expect(
+      faceFingerprintWithinPerimeterWindow(post, frameHash, PERIMETER_DRIFT_CAP)
+    ).toBe(true);
+    expect(
+      faceFingerprintWithinPerimeterWindow(
+        post,
+        frameHash,
+        perimeterDriftWindow(post.perimeter)
+      )
+    ).toBe(false);
+    // The post's own hash still matches exactly.
+    expect(
+      faceFingerprintWithinPerimeterWindow(
+        post,
+        faceFingerprintOf(post),
+        perimeterDriftWindow(post.perimeter)
+      )
+    ).toBe(true);
+  });
+});
+
+describe('the perimeter window search bound', () => {
+  const sample: FaceSample = {
+    surfaceType: 'plane',
+    perimeter: 1.2e10,
+    analytic: planeAnalyticSignature({ x: 0, y: 0, z: 1 }, 100),
+    centroid: { x: 1.5e9, y: 1.5e9, z: 100 }
+  };
+
+  it('refuses, at once, a perimeter whose quanta are past the safe integers', () => {
+    // Re-check finding 2 (f0cbefb): a 3e9 mm box's top quantizes to about
+    // 1.2e16, where step + 1 === step and the old loop never ended.
+    const started = performance.now();
+    expect(
+      faceFingerprintWithinPerimeterWindow(
+        sample,
+        987654321,
+        PERIMETER_DRIFT_CAP
+      )
+    ).toBe(false);
+    expect(
+      faceFingerprintWithinPerimeterWindow(
+        { ...sample, perimeter: Number.MAX_VALUE },
+        987654321,
+        PERIMETER_DRIFT_CAP
+      )
+    ).toBe(false);
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
+
+  it('visits at most the capped number of quanta whatever the window', () => {
+    const small = { ...sample, perimeter: 10 };
+    const beyondCap = faceFingerprintOf({
+      ...small,
+      perimeter:
+        10 + (MAX_PERIMETER_WINDOW_STEPS + 1) * GEOMETRY_LINEAR_TOLERANCE
+    });
+    const atCap = faceFingerprintOf({
+      ...small,
+      perimeter: 10 + MAX_PERIMETER_WINDOW_STEPS * GEOMETRY_LINEAR_TOLERANCE
+    });
+    const started = performance.now();
+    expect(faceFingerprintWithinPerimeterWindow(small, beyondCap, 1e9)).toBe(
+      false
+    );
+    expect(faceFingerprintWithinPerimeterWindow(small, atCap, 1e9)).toBe(true);
+    for (const window of [Number.NaN, Number.POSITIVE_INFINITY, -1])
+      expect(faceFingerprintWithinPerimeterWindow(small, atCap, window)).toBe(
+        false
+      );
+    expect(performance.now() - started).toBeLessThan(1000);
   });
 });
 
@@ -449,11 +545,15 @@ function box(
 
 /**
  * A square frame `outer` wide around a 4 × 4 opening, 2 tall, with a 3 × 3
- * post centred in the opening at the frame's height, as two bodies. At
- * outer 5 the frame's top and the post's top share a plane, a vertex-mean
- * centre and a 9 mm² area.
+ * post centred in the opening at the frame's height, as two bodies, all
+ * scaled by `xy` across (never in height). At outer 5 the frame's top and
+ * the post's top share a plane, a vertex-mean centre and an area (9 mm²
+ * unscaled).
  */
-function frameParts(outer: number): {
+function frameParts(
+  outer: number,
+  xy = 1
+): {
   document: ProjectDocument;
   ring: BodyId;
   post: BodyId;
@@ -461,14 +561,14 @@ function frameParts(outer: number): {
   const frame = box(
     createProjectDocument('Frame and post', toUserId('user_fallback')),
     'Frame',
-    { x: outer, y: outer, z: 2 },
-    { x: 2.5 - outer / 2, y: 2.5 - outer / 2, z: 1 }
+    { x: outer * xy, y: outer * xy, z: 2 },
+    { x: (2.5 - outer / 2) * xy, y: (2.5 - outer / 2) * xy, z: 1 }
   );
   const opening = box(
     frame.document,
     'Opening',
-    { x: 4, y: 4, z: 4 },
-    { x: 0.5, y: 0.5, z: 0 }
+    { x: 4 * xy, y: 4 * xy, z: 4 },
+    { x: 0.5 * xy, y: 0.5 * xy, z: 0 }
   );
   const ring = booleanBodies(opening.document, {
     name: 'Ring',
@@ -478,22 +578,23 @@ function frameParts(outer: number): {
   const post = box(
     ring.document,
     'Post',
-    { x: 3, y: 3, z: 2 },
-    { x: 1, y: 1, z: 1 }
+    { x: 3 * xy, y: 3 * xy, z: 2 },
+    { x: xy, y: xy, z: 1 }
   );
   return { document: post.document, ring: ring.bodyId, post: post.body };
 }
 
 /** The frame and post fused onto an 8 × 8 base plate: one solid. */
 function frameAndPostOnPlate(
-  outer: number
+  outer: number,
+  xy = 1
 ): Promise<{ document: ProjectDocument; body: BodyId }> {
-  const parts = frameParts(outer);
+  const parts = frameParts(outer, xy);
   const base = box(
     parts.document,
     'Base',
-    { x: 8, y: 8, z: 1 },
-    { x: -1.5, y: -1.5, z: 0 }
+    { x: 8 * xy, y: 8 * xy, z: 1 },
+    { x: -1.5 * xy, y: -1.5 * xy, z: 0 }
   );
   const framed = booleanBodies(base.document, {
     name: 'Frame on base',
@@ -957,14 +1058,17 @@ describe('descriptor fallback on a rebuilt body', () => {
   );
 
   it.each([
-    ['one solid on a base plate', 'plate'],
-    ['an imported body of two solids', 'compound']
+    ['one solid on a base plate', 'plate', 1],
+    ['an imported body of two solids', 'compound', 1],
+    // Re-check finding 1 (f0cbefb): 2500x smaller across, the two tops'
+    // perimeters (0.0144 and 0.0048 mm) fit an absolute ±0.01 mm window.
+    ['one solid 2500x smaller across', 'plate', 0.0004]
   ] as const)(
     'refuses a frame offset whose measurements now name only the post inside it, on %s',
-    async (_name, form) => {
+    async (_name, form, xy) => {
       const frameAndPost = (outer: number) =>
         form === 'plate'
-          ? frameAndPostOnPlate(outer)
+          ? frameAndPostOnPlate(outer, xy)
           : frameAndPostCompound(adapter, outer);
       // Review finding 1 (round 1). At outer 5 the frame's top and the post's
       // top share plane, centre and area; widening the frame upstream leaves
@@ -979,9 +1083,11 @@ describe('descriptor fallback on a rebuilt body', () => {
           Math.abs(face.geometry.center.z - 3) < 1e-9
       );
       expect(tops).toHaveLength(2);
-      for (const top of tops) expect(top.geometry!.area).toBeCloseTo(9, 9);
+      for (const top of tops)
+        expect(top.geometry!.area).toBeCloseTo(9 * xy * xy, 12);
       const frameTop = tops.find(
-        (face) => face.reference!.witness.perimeter === 36_000_000
+        (face) =>
+          face.reference!.witness.perimeter === Math.round(36_000_000 * xy)
       )!;
       expect(frameTop, 'the frame top').toBeDefined();
       const operation = offsetOf(frameTop, 2);
@@ -996,6 +1102,37 @@ describe('descriptor fallback on a rebuilt body', () => {
         3,
         9
       );
+    },
+    TIMEOUT_MS
+  );
+
+  it(
+    'refuses a stale hash on a box too large for its perimeter quanta, at once',
+    async () => {
+      // Re-check finding 2 (f0cbefb): the top of a 3e9 × 3e9 box matches its
+      // recorded measurements uniquely, and its perimeter (1.2e10 mm) is past
+      // the safe integers in quanta. The search must refuse, not spin.
+      const huge = box(
+        createProjectDocument('Huge box', toUserId('user_fallback')),
+        'Huge',
+        { x: 3e9, y: 3e9, z: 100 },
+        { x: 0, y: 0, z: 0 }
+      );
+      const before = await adapter.syncDocument(huge.document);
+      expect(failuresOf(before)).toEqual([]);
+      const top = topologyOf(before, huge.body).find(
+        (face) =>
+          face.geometry?.surfaceType === 'plane' &&
+          face.geometry.normal?.z === 1
+      )!;
+      expect(top).toBeDefined();
+      const started = performance.now();
+      const state = await buildOn(huge.document, huge.body, {
+        ...offsetOf(top, 2),
+        faceHash: top.hash === 987654321 ? 987654322 : 987654321
+      });
+      expect(failuresOf(state)).toEqual([`Feature "Edit": ${MISSING}`]);
+      expect(performance.now() - started).toBeLessThan(60_000);
     },
     TIMEOUT_MS
   );

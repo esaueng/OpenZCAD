@@ -16,7 +16,8 @@
  * and a face is accepted only when
  * 1. exactly one face of the body satisfies every pin, and
  * 2. that face's own fingerprint reproduces the stored hash with only its
- *    perimeter term moved, by at most PERIMETER_DRIFT_WINDOW (0.01 mm):
+ *    perimeter term moved, by at most perimeterDriftWindow (1e-4 of its
+ *    perimeter, capped at 0.01 mm):
  *    same surface class, same analytic signature, same vertex centroid.
  * The second proof is what makes the face the SAME face rather than another
  * one that happens to share the recorded measurements (a post the size of a
@@ -65,19 +66,39 @@ export const DESCRIPTOR_LINEAR_TOLERANCE = GEOMETRY_LINEAR_TOLERANCE;
 export const DESCRIPTOR_DIRECTION_TOLERANCE = GEOMETRY_LINEAR_TOLERANCE / 1000;
 /** Area sanity pin: the planar offset's own measurement guard. */
 export const DESCRIPTOR_RELATIVE_AREA_TOLERANCE = 1e-5;
+/** The window's relative size: a fraction of the face's own perimeter. */
+export const PERIMETER_DRIFT_RELATIVE = 1e-4;
+/** The window's absolute cap, in document units. */
+export const PERIMETER_DRIFT_CAP = 0.01;
+
 /**
  * How far (document units) a face's perimeter may have moved since its hash
- * was stored. Remus #2361 moved individual contact edges at a filleted boss
- * corner by up to about 6e-3 mm, and the mixed-radius boss wall's perimeter
- * by 3.0e-5 mm (30 quanta, measured on that history); 0.01 mm covers an
- * edge-sized drift with margin while staying far below any boundary a user
- * edits (a real resize or offset moves a perimeter by whole millimetres). Only the perimeter term may move: surface class,
- * analytic signature and vertex centroid must reproduce the stored hash
- * exactly. The window spans 2e4 + 1 quanta, so an unrelated hash collides
- * with odds of about 5e-6, and only on a face that already matched every
- * recorded pin.
+ * was stored: 1e-4 of the face's measured perimeter, capped at 0.01 mm and
+ * never under one quantum, so an exact match always counts.
+ *
+ * Relative, because an absolute window lets a different face through on a
+ * small part: scaled down 2500x across, a frame top and the post inside it
+ * share plane, centre and area, and their perimeters (0.0144 and 0.0048 mm)
+ * both fit inside ±0.01 mm. Two distinct coplanar faces with the same
+ * centroid and recorded measurements do not have perimeters within 0.01% of
+ * each other. The cap bounds the search at 1e4 quanta either side, where an
+ * unrelated hash lands with odds of about 5e-6, and only on a face that
+ * already matched every recorded measurement.
+ *
+ * What it must cover: Remus #2361 moved individual contact edges at a
+ * filleted boss corner by up to about 6e-3 mm, and the mixed-radius boss
+ * wall's perimeter (331.79 mm) by 3.0e-5 mm, 9.0e-8 of it. The 0.01 mm cap
+ * that applies there leaves a margin of more than 300x; the relative rule
+ * alone would leave 1100x. A boundary a user edits moves a perimeter by
+ * whole percent. Only the perimeter term may move: surface class, analytic
+ * signature and vertex centroid must reproduce the stored hash exactly.
  */
-export const PERIMETER_DRIFT_WINDOW = 0.01;
+export function perimeterDriftWindow(perimeter: number): number {
+  return Math.max(
+    GEOMETRY_LINEAR_TOLERANCE,
+    Math.min(PERIMETER_DRIFT_CAP, PERIMETER_DRIFT_RELATIVE * perimeter)
+  );
+}
 
 /** What a hash-only direct edit recorded about the face it picked. */
 export type RecordedFacePin =
@@ -292,7 +313,7 @@ function descriptorCandidates(
 /**
  * The single face of `solids` that matches what the edit recorded and whose
  * own fingerprint, with only its perimeter moved within
- * {@link PERIMETER_DRIFT_WINDOW}, is `storedHash`; null otherwise. Called
+ * {@link perimeterDriftWindow}, is `storedHash`; null otherwise. Called
  * only after the stored hash named no face; the caller keeps its refusal on
  * null.
  */
@@ -307,10 +328,11 @@ export function resolveFaceByRecordedPin(
     descriptorCandidates(kernel, solids, pin.surface)
   );
   if (handle === null) return null;
+  const sample = faceFingerprintSample(kernel, handle);
   return faceFingerprintWithinPerimeterWindow(
-    faceFingerprintSample(kernel, handle),
+    sample,
     storedHash,
-    PERIMETER_DRIFT_WINDOW
+    perimeterDriftWindow(sample.perimeter)
   )
     ? handle
     : null;

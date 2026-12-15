@@ -22,8 +22,8 @@ must continue resolving those persisted values.
 **Amended 2026-12-15.** A hash-only direct-edit face whose hash names no face
 falls back to the measurements the edit recorded, when exactly one face
 matches them and that face's own fingerprint reproduces the stored hash with
-only its perimeter moved by at most 0.01 mm; see the amendment before
-Consequences.
+only its perimeter moved, by at most 1e-4 of that perimeter (capped at
+0.01 mm); see the amendment before Consequences.
 
 ## Context
 
@@ -163,17 +163,34 @@ the hash-only branch of `resolveDirectEditFace`). The rules:
   quarter of a cylinder shares a quarter wall's radius, axis span and
   concavity. So the one matching face's fingerprint is recomputed from its own
   surface class, analytic signature and vertex centroid, with the quantized
-  perimeter stepped over every quantum within ±0.01 mm of its measured
-  perimeter; the face is accepted only if one of those fingerprints is the
-  stored hash. The signatures are built from the quantized integers directly,
-  about 2e4 of them, for that one face. 0.01 mm covers the drift Remus #2361
-  produced (up to about 6e-3 mm on a single contact edge; 3.0e-5 mm on the
-  mixed-radius boss wall's perimeter, measured) and is far below any boundary
-  change a user makes. A face whose perimeter moved further, or whose
-  centroid or analytic term moved at all, is a different face as far as the
-  stored pick can tell, and refuses. An unrelated hash lands in the window
-  with odds of about 5e-6, and only on a face that already matched every
-  recorded measurement.
+  perimeter stepped over every quantum within ±δ of its measured perimeter
+  P; the face is accepted only if one of those fingerprints is the stored
+  hash. δ = min(0.01 mm, 1e-4 × P), and never under one quantum, so an
+  exact match always counts.
+  - **Relative**, because an absolute window lets a different face through
+    on a small part: 2500× smaller across, the frame top and the post inside
+    it have perimeters of 0.0144 and 0.0048 mm, both inside ±0.01 mm. Two
+    distinct coplanar faces with the same centroid and recorded
+    measurements do not have perimeters within 0.01% of each other.
+  - **Enough:** Remus #2361 moved single contact edges by up to about
+    6e-3 mm, and the mixed-radius boss wall's perimeter (331.79 mm) by
+    3.0e-5 mm, 9.0e-8 of it (measured). The 0.01 mm cap that applies there
+    leaves more than 300× margin; the relative rule alone would leave
+    1100×. A face under 60 mm round whose perimeter moved by a whole
+    edge-sized 6e-3 mm falls outside its window and refuses, as it did
+    before this amendment. A boundary change a user makes moves a perimeter
+    by whole percent.
+  - **Bounded:** the search visits at most 1e4 quanta either side, built
+    from the quantized integers directly for that one face, and none when
+    the quantized perimeter ± δ is not a safe integer (a perimeter past
+    about 9e9 mm), where consecutive quanta are no longer distinct numbers.
+    That case refuses.
+
+  A face whose perimeter moved further, or whose centroid or analytic term
+  moved at all, is a different face as far as the stored pick can tell, and
+  refuses. An unrelated hash lands in the window with odds of about 5e-6,
+  and only on a face that already matched every recorded measurement.
+
 - **Nothing is written back.** The stored hash stays as it was, so no
   reference repair is offered for the pick, and the edit's own measurement
   guard still runs on the face as on any hash-resolved face.
