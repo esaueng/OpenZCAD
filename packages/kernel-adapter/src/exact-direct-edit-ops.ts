@@ -168,6 +168,12 @@ import {
   sameBlendCarrier
 } from './exact-direct-edit-reblend';
 import { withResizeBlendRefusal } from './exact-resize-blend-refusal';
+import {
+  planarFacePin,
+  recordedFacePinOf,
+  resolveFaceByRecordedPin,
+  type RecordedFacePin
+} from './exact-face-descriptor-fallback';
 
 // The restored drag source is immutable. Exact face digests keep its costly
 // area/domain measurement reusable without trusting recycled handle numbers.
@@ -194,18 +200,27 @@ function previewSourceGeometry(kernel: RemusKernel, face: number) {
  * resolver and its diagnostics byte-for-byte; a v5 lineage failure is
  * terminal while lineage is available. Without lineage, fallback still
  * requires a unique complete witness; a hash alone cannot vouch for a v5 pick.
+ *
+ * `recorded` is the picked face's own recorded measurements, passed only by
+ * the edits whose measurements pin a face as tightly as its fingerprint (see
+ * `exact-face-descriptor-fallback.ts`). A hash-only pick whose hash names no
+ * face then resolves to the one face that matches them, if exactly one does;
+ * the edit's own measurement guard still runs on it, as on any hash-resolved
+ * face. Lineage picks never take this path.
  */
 export function resolveDirectEditFace(
   kernel: RemusKernel,
   target: ExactShape,
   solid: number,
-  operation: Pick<DxfFaceSelector, 'faceHash' | 'faceReference'>
+  operation: Pick<DxfFaceSelector, 'faceHash' | 'faceReference'>,
+  recorded?: RecordedFacePin
 ): { face: number; viaLineage: boolean } {
   return resolveDirectEditFaceInSolids(
     kernel,
     [solid],
     operation,
-    target.solids.length === 1 ? target.lineage : undefined
+    target.solids.length === 1 ? target.lineage : undefined,
+    recorded
   );
 }
 
@@ -213,7 +228,8 @@ function resolveDirectEditFaceInSolids(
   kernel: RemusKernel,
   solids: readonly number[],
   operation: Pick<DxfFaceSelector, 'faceHash' | 'faceReference'>,
-  lineage: RemusLineageState | undefined
+  lineage: RemusLineageState | undefined,
+  recorded?: RecordedFacePin
 ): { face: number; viaLineage: boolean } {
   const reference = operation.faceReference;
   if (!reference) {
@@ -224,6 +240,12 @@ function resolveDirectEditFaceInSolids(
         faceHandlesByFingerprint(kernel, solid).get(operation.faceHash) ?? []
     );
     if (matches.length === 0) {
+      // A fingerprint term moved under an unchanged face (ADR-011, December
+      // 2026): only a unique match on every recorded pin stands in for it.
+      const described = recorded
+        ? resolveFaceByRecordedPin(kernel, solids, recorded)
+        : null;
+      if (described !== null) return { face: described, viaLineage: false };
       throw unresolvedReferenceError(
         'face',
         operation.faceHash,
@@ -315,7 +337,8 @@ function offsetCompoundFace(
     kernel,
     target.solids,
     operation,
-    target.lineage
+    target.lineage,
+    planarFacePin(operation)
   );
   const ownerIndex = target.solids.findIndex((solid) =>
     kernel.getSolidFaces(solid).includes(face)
@@ -2830,7 +2853,13 @@ function offsetFaces(
     const label = index + 2;
     let resolved: { face: number; viaLineage: boolean };
     try {
-      resolved = resolveDirectEditFace(kernel, target, solid, snapshot);
+      resolved = resolveDirectEditFace(
+        kernel,
+        target,
+        solid,
+        snapshot,
+        planarFacePin(snapshot)
+      );
     } catch (error) {
       throw offsetSetFaceDrifted(label, error);
     }
@@ -3284,7 +3313,13 @@ export function applyDirectEdit(
           ),
           viaLineage: false
         }
-      : resolveDirectEditFace(kernel, target, solid, operation);
+      : resolveDirectEditFace(
+          kernel,
+          target,
+          solid,
+          operation,
+          recordedFacePinOf(operation)
+        );
   const { face, viaLineage } = resolved;
   if (operation.kind === 'resize-through-hole') {
     const resized = resizeThroughHole(

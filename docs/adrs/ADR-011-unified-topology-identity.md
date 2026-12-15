@@ -19,6 +19,10 @@ dependency without changing this identity contract. BrepKit references below
 name the historical producer and legacy hashes; current rebuilds use Remus and
 must continue resolving those persisted values.
 
+**Amended 2026-12-15.** A hash-only direct-edit face whose hash names no face
+falls back to the measurements the edit recorded, when exactly one face
+matches them; see the amendment before Consequences.
+
 ## Context
 
 OpenZCAD builds every document on one of two exact kernels: BrepKit normally,
@@ -72,7 +76,10 @@ itself is decided by quantized endpoint coincidence so both kernels agree.
 A reference resolves only when exactly one sub-shape carries the hash. Zero
 matches raise "no longer exists"; multiple matches raise "geometrically
 ambiguous". A missed resolution can never select a nearby or positional
-substitute.
+substitute. The one exception is the recorded-measurement fallback for
+hash-only direct-edit faces (amendment of December 2026, below): it applies
+only after zero hash matches, only to measurements recorded with the pick, and
+only to a unique match.
 
 ### Cross-kernel guarantees and limits
 
@@ -103,6 +110,60 @@ the kernel that created them and otherwise fail closed — never silently remap.
   the error says the feature was saved by an older version and must be
   re-created from a fresh selection. Silent positional interpretation is the
   one unacceptable outcome.
+
+## Amendment (December 2026): hash-only direct-edit faces fall back to their recorded measurements
+
+A fingerprint is only as stable as each of its terms, and a face's perimeter
+term is the exact length of its boundary edges. Remus #2361 (package
+2026.3.0) corrected the contact edges a fillet leaves at a boss corner: their
+lengths moved by up to about 6e-3 mm while every vertex stayed where it was.
+The faces those edges bound, the boss's own cylindrical wall included, are the
+same faces at the same places, yet hash differently. A pick saved with a v5
+reference still resolves by lineage (ADR-013); a pick saved with only a
+`faceHash` named nothing and refused as "no longer exists" (the
+mixed-radius boss history's "Resize Cylinder" step, and the "Offset face" on
+the boss cap after it).
+
+A direct edit also records the picked face's own measurements, which it
+already re-checks once a hash resolves. When a hash-only pick's hash names no
+face, the face is searched for by those measurements instead
+(`packages/kernel-adapter/src/exact-face-descriptor-fallback.ts`, called from
+the hash-only branch of `resolveDirectEditFace`). The rules:
+
+- **Only after zero hash matches**, only for a pick with no v5 reference.
+  A hash that names several faces stays ambiguous, and lineage resolution is
+  unchanged.
+- **Only where the measurements pin the face as tightly as the fingerprint:**
+  - `resize-cylindrical-face`: a non-blend cylinder with the recorded radius,
+    the recorded axis segment (either way round) and the recorded concavity
+    (hole or boss, read from the face's oriented normal);
+  - `resize-through-hole`: the same, with the recorded diameter and a hole's
+    concavity;
+  - `offset-face`, and each face of `offset-faces`: a plane with the recorded
+    unit normal (either sign), vertex-mean centre and area.
+- **Tolerances.** Each recorded value is a full-precision measurement, so the
+  same face reproduces it within rounding. Radius, axis ends and centre are
+  held to `GEOMETRY_LINEAR_TOLERANCE` (1e-6 mm), and a normal to 1e-9: the
+  fingerprint's own coordinate and direction quanta. Area is a sanity pin,
+  held to the edit's existing measurement guard (1e-5 relative), because the
+  boundary corrections that change a hash also move the area of the faces
+  they bound.
+- **Exactly one face must match.** None, or more than one (a wall split into
+  two arcs of one cylinder, say), raises the same "no longer exists" refusal
+  as before.
+- **Nothing is written back.** The stored hash stays as it was, so no
+  reference repair is offered for the pick, and the edit's own measurement
+  guard still runs on the face as on any hash-resolved face.
+
+Other hash-only face picks keep the hash rule unchanged, because what they
+record does not single out one face as tightly: `remove-face-feature` and
+`remove-faces` record a surface class, area and centre but no normal;
+the imported-hole resizes record the hole, not the picked face; `resize-blend`
+and `remove-blends` record a carrier that one blend can spread over several
+faces; and `set-face-distance` records only a distance. Face picks outside
+direct edits (shell openings, draft faces, hole, thicken, thread and on-body
+gear faces) resolve through their own paths, which this amendment does not
+change; face-attached sketches and datums follow ADR-014.
 
 ## Consequences
 
