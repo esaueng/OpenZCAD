@@ -1183,7 +1183,7 @@ describe('Cell 4c: the same rim chamfer on the notch floor', () => {
     const body = floor?.bodyRepresentations[floorBodyId!];
     expect(body, 'the floor chamfer built no body').toBeDefined();
     if (refusal(floor!, 'floor')) return;
-    near(requireExactBody(body).volume, BLOCK - SHARED - 2.5, 'floor');
-    expect(obliqueFaces(requireExactBody(body))).toEqual(['0.707107,0,-0.707107@14.5']);
+    near(requireExactBody(body!).volume, BLOCK - SHARED - 2.5, 'floor');
+    expect(obliqueFaces(requireExactBody(body!))).toEqual(['0.707107,0,-0.707107@14.5']);
   });
 });
