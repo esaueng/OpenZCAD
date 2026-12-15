@@ -1,7 +1,7 @@
 {
   "summary": {
-    "qualified": 1215,
-    "typed-refusal": 177,
+    "qualified": 1216,
+    "typed-refusal": 176,
     "untyped-refusal": 0,
     "wrong": 0,
     "timeout": 0
@@ -510,7 +510,7 @@
     "cylinder×cylinder/off-centre/subtract/cap-offset/direct-grow": "typed-refusal",
     "cylinder×cylinder/off-centre/subtract/cap-offset/reopen": "qualified",
     "cylinder×cylinder/off-centre/intersect/no-modifier/none": "qualified",
-    "cylinder×cylinder/off-centre/intersect/no-modifier/source-grow": "typed-refusal",
+    "cylinder×cylinder/off-centre/intersect/no-modifier/source-grow": "qualified",
     "cylinder×cylinder/off-centre/intersect/no-modifier/source-shrink": "qualified",
     "cylinder×cylinder/off-centre/intersect/no-modifier/direct-grow": "typed-refusal",
     "cylinder×cylinder/off-centre/intersect/no-modifier/direct-shrink": "typed-refusal",

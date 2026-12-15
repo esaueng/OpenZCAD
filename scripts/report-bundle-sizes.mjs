@@ -186,8 +186,12 @@ const APPROVED_LAZY_ASSETS = [
     // structure reader (I02) and the exact IGES B-rep reader and writer (I06)
     // took it 32 KiB past 4 MiB. It is still fetched only around an import
     // or export, never at start-up.
+    // 2026-12-15: raised from 4.5 MiB to 4.75 MiB at the maintainer's
+    // direction. Remus 2db76e4 (v2026.2.17) is 4,741,243 bytes: the kernel
+    // fixes it links in (remus#2377, #2380, #2383) took it 22.1 KiB past
+    // 4.5 MiB.
     pattern: TRANSLATOR_WASM_ASSET_PATTERN,
-    maxBytes: 4.5 * 1024 * 1024,
+    maxBytes: 4.75 * 1024 * 1024,
     reason:
       'Remus file-format translators, loaded only around an import or export'
   },
