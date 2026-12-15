@@ -1477,6 +1477,332 @@ describe('Done with a number still being typed in Options', () => {
   });
 });
 
+describe('a refusal naming something that reads like an entry lead (re-check of #3181)', () => {
+  it('keeps a sketch name whole', () => {
+    // The adapter names a Hole's points sketch as the user wrote it.
+    render(
+      <InPlaceCommandBar
+        title="Hole"
+        hint="Pick points"
+        canFinish={false}
+        refusal={
+          "Pilot layout diameter is 2; rough is not parallel to the hole's entry face, so its points cannot place the hole."
+        }
+        onDone={vi.fn()}
+        onCancel={vi.fn()}
+      />
+    );
+    const command = screen.getByRole('group', { name: 'Hole command' });
+    expect(command).toHaveTextContent(
+      "Pilot layout diameter is 2; rough is not parallel to the hole's entry face"
+    );
+    // Read as itself, not cut at "is 2; " into a kernel failure.
+    expect(command).not.toHaveTextContent(/exact kernel/i);
+  });
+
+  it('keeps a name that reads like an entry lead', () => {
+    // An entry's "N; " or "reach is N; " lead is stripped; a feature named
+    // `Radius is 2; finish` is not one.
+    render(
+      <InPlaceCommandBar
+        title="Fillet"
+        hint="Drag the arrow for the radius"
+        canFinish={false}
+        refusal={'Feature "Radius is 2; finish": Pick a smaller radius here.'}
+        refusalFeatureName="Radius is 2; finish"
+        onDone={vi.fn()}
+        onCancel={vi.fn()}
+      />
+    );
+    const command = screen.getByRole('group', { name: 'Fillet command' });
+    expect(command).toHaveTextContent('Pick a smaller radius here.');
+    expect(command).not.toHaveTextContent(/exact kernel/i);
+  });
+});
+
+describe('a refused Options entry given up on leaving the field (#2211)', () => {
+  // A two-start internal thread on an 18 mm bore face, Length 10 at Offset
+  // 1.5: the face leaves at most 16.5 mm. As the app holds them, a typed
+  // value the thread refuses stands as the bar's refusal and holds Done
+  // until it is taken or given up (`refuseEntry` / `dropRefusal`).
+  function ThreadEdit({
+    onRefusal,
+    hideRef,
+    standing = null
+  }: {
+    onRefusal?(refusal: string | null): void;
+    hideRef?: { current: (() => void) | null };
+    /** A refusal already standing (a length refused on its chip). */
+    standing?: string | null;
+  } = {}) {
+    const [length, setLength] = useState(10);
+    const [starts, setStarts] = useState(2);
+    const [refusal, setRefusal] = useState<string | null>(standing);
+    const [hidden, setHidden] = useState(false);
+    if (hideRef) hideRef.current = () => setHidden(true);
+    onRefusal?.(refusal);
+    if (hidden) return null;
+    return (
+      <InPlaceCommandBar
+        title="Thread"
+        hint="Drag the arrow for a partial thread"
+        canFinish={refusal === null}
+        refusal={refusal}
+        unitLabel="mm"
+        values={[
+          {
+            id: 'length',
+            label: 'Length',
+            text: String(length),
+            suffix: 'mm',
+            value: length,
+            min: 0
+          },
+          {
+            id: 'starts',
+            label: 'Starts',
+            text: String(starts),
+            value: starts,
+            min: 1,
+            max: 16,
+            integer: true
+          }
+        ]}
+        onValueCommit={(id, text) => {
+          const next = Number(text);
+          if (id === 'starts') {
+            if (!Number.isInteger(next) || next < 1 || next > 16) {
+              setRefusal(`${text}; Thread starts takes whole numbers 1 to 16.`);
+              return false;
+            }
+            setStarts(next);
+          } else {
+            // Parameters `reach` (16.51) and `huge` (1e21); two inches.
+            const parameters: Record<string, number> = {
+              reach: 16.51,
+              huge: 1e21,
+              '2 * 1"': 50.8
+            };
+            // Read, but not as a length: the app's own sentence, no lead.
+            if (text === '90deg') {
+              setRefusal('Length was not applied: 90deg is an angle.');
+              return false;
+            }
+            const parameter = parameters[text];
+            const value = parameter ?? next;
+            // Unreadable: refused, though a warning that outranks an
+            // entry's (a missing target) still stands in the bar.
+            if (!Number.isFinite(value)) return false;
+            if (value > 16.5) {
+              setRefusal(
+                `${parameter === undefined ? text : `${text} is ${value}`}; A thread here runs at most 16.5, to the face's far end.`
+              );
+              return false;
+            }
+            setLength(next);
+          }
+          setRefusal(null);
+          return true;
+        }}
+        onValueRestore={() => setRefusal(null)}
+        onDone={vi.fn()}
+        onCancel={vi.fn()}
+      />
+    );
+  }
+
+  /** Types `text` into the field and tabs out of it. */
+  function typeAndLeave(field: HTMLElement, text: string) {
+    fireEvent.focus(field);
+    fireEvent.input(field, { target: { value: text } });
+    fireEvent.blur(field);
+  }
+
+  it.each([
+    ['2.5', 'a fraction'],
+    ['17', 'more than 16']
+  ])('says why Starts %s (%s) was put back, and what it holds', (entry) => {
+    render(<ThreadEdit />);
+    const field = screen.getByRole('textbox', { name: 'Starts' });
+    typeAndLeave(field, entry);
+    // Put back, as before: the last valid value stands and Done takes it.
+    expect(field).toHaveValue('2');
+    expect(field).not.toHaveAttribute('aria-invalid');
+    expect(screen.getByRole('button', { name: /Done/ })).toBeEnabled();
+    // But not silently: the field says the rule, the entry and the value.
+    const note = screen.getByRole('alert');
+    expect(note).toHaveTextContent(
+      `Starts must be a whole number from 1 to 16. ${entry} was not applied; Starts is 2 again.`
+    );
+    expect(field).toHaveAttribute('aria-describedby', note.id);
+  });
+
+  it('says the most the face leaves for a Length past it, from the bar refusal', () => {
+    render(<ThreadEdit />);
+    const field = screen.getByRole('textbox', { name: 'Length' });
+    typeAndLeave(field, '16.51');
+    expect(field).toHaveValue('10');
+    expect(screen.getByRole('button', { name: /Done/ })).toBeEnabled();
+    const note = screen.getByRole('alert');
+    // The bar's reason, as it reads there (it is no kernel failure).
+    expect(note).toHaveTextContent(
+      "A thread here runs at most 16.5, to the face's far end. 16.51 mm was not applied; Length is 10 mm again."
+    );
+    expect(field).toHaveAttribute('aria-describedby', note.id);
+    // Laid out as a refusal is, under the field across the row, so the
+    // field keeps its width; but not outlined as one.
+    expect(field.parentElement).toHaveClass('is-noted');
+    expect(field.parentElement).not.toHaveClass('is-refused');
+    // Entering the field again starts a new entry: the note goes.
+    fireEvent.focus(field);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(field).not.toHaveAttribute('aria-describedby');
+  });
+
+  it('keeps the same reason when Enter refused the entry before Tab', () => {
+    render(<ThreadEdit />);
+    const field = screen.getByRole('textbox', { name: 'Length' });
+    fireEvent.focus(field);
+    fireEvent.input(field, { target: { value: '16.51' } });
+    fireEvent.keyDown(field, { key: 'Enter' });
+    expect(field).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByRole('button', { name: /Done/ })).toBeDisabled();
+    fireEvent.blur(field);
+    expect(field).toHaveValue('10');
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      "A thread here runs at most 16.5, to the face's far end. 16.51 mm was not applied; Length is 10 mm again."
+    );
+  });
+
+  it('says the limit when the same refusal already stood (review of #3181)', () => {
+    // 16.51 refused on the length's chip; 16.52 typed in Options reads the
+    // same sentence in the bar, and is still this entry's reason.
+    render(
+      <ThreadEdit standing="16.51; A thread here runs at most 16.5, to the face's far end." />
+    );
+    const field = screen.getByRole('textbox', { name: 'Length' });
+    typeAndLeave(field, '16.52');
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      "A thread here runs at most 16.5, to the face's far end. 16.52 mm was not applied; Length is 10 mm again."
+    );
+  });
+
+  it('says the limit for an expression past it, not a kernel failure (review of #3181)', () => {
+    render(<ThreadEdit />);
+    const field = screen.getByRole('textbox', { name: 'Length' });
+    // Its refusal opens "reach is 16.51; ": the note gives what follows.
+    typeAndLeave(field, 'reach');
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      "A thread here runs at most 16.5, to the face's far end. reach was not applied; Length is 10 mm again."
+    );
+  });
+
+  it('says the limit for an expression worth 1e+21 (re-check of #3181)', () => {
+    render(<ThreadEdit />);
+    const field = screen.getByRole('textbox', { name: 'Length' });
+    typeAndLeave(field, 'huge');
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      "A thread here runs at most 16.5, to the face's far end. huge was not applied; Length is 10 mm again."
+    );
+  });
+
+  it('gives its own reason when another warning outranks its refusal (re-check of #3181)', () => {
+    render(
+      <ThreadEdit standing="The body this thread was on no longer exists." />
+    );
+    const field = screen.getByRole('textbox', { name: 'Length' });
+    typeAndLeave(field, '2 +');
+    const note = screen.getByRole('alert');
+    expect(note).toHaveTextContent(
+      /^Length was not applied: .+\. 2 \+ was not applied; Length is 10 mm again\.$/
+    );
+    expect(note).not.toHaveTextContent(/no longer exists/);
+  });
+
+  it.each([
+    [
+      '2 * 1"',
+      `A thread here runs at most 16.5, to the face's far end. 2 * 1" was not applied; Length is 10 mm again.`
+    ],
+    [
+      '90deg',
+      'Length was not applied: 90deg is an angle. 90deg was not applied; Length is 10 mm again.'
+    ]
+  ])(
+    'says the reason its own refusal gave for %s (second re-check of #3181)',
+    (entry, said) => {
+      render(<ThreadEdit />);
+      const field = screen.getByRole('textbox', { name: 'Length' });
+      typeAndLeave(field, entry);
+      expect(screen.getByRole('alert')).toHaveTextContent(said);
+    }
+  );
+
+  it('gives its own reason after Enter when another warning outranks its refusal (third re-check of #3181)', () => {
+    render(
+      <ThreadEdit standing="The body this thread was on no longer exists." />
+    );
+    const field = screen.getByRole('textbox', { name: 'Length' });
+    fireEvent.focus(field);
+    fireEvent.input(field, { target: { value: '2 +' } });
+    fireEvent.keyDown(field, { key: 'Enter' });
+    expect(field).toHaveAttribute('aria-invalid', 'true');
+    fireEvent.blur(field);
+    const note = screen.getByRole('alert');
+    expect(note).toHaveTextContent(
+      /^Length was not applied: .+\. 2 \+ was not applied; Length is 10 mm again\.$/
+    );
+    expect(note).not.toHaveTextContent(/no longer exists/);
+  });
+
+  it.each(['16.49', '16.5'])(
+    'takes Length %s, up to the face end, with no note',
+    (entry) => {
+      render(<ThreadEdit />);
+      const field = screen.getByRole('textbox', { name: 'Length' });
+      typeAndLeave(field, entry);
+      expect(field).toHaveValue(entry);
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(field).not.toHaveAttribute('aria-describedby');
+    }
+  );
+
+  it('still gives the entry up when the field goes in the same update', () => {
+    // The note is read a layout pass later; a field gone by then must not
+    // leave its refusal holding Done.
+    let refusal: string | null = null;
+    const hideRef: { current: (() => void) | null } = { current: null };
+    render(
+      <ThreadEdit
+        hideRef={hideRef}
+        onRefusal={(next) => {
+          refusal = next;
+        }}
+      />
+    );
+    const field = screen.getByRole('textbox', { name: 'Starts' });
+    fireEvent.focus(field);
+    fireEvent.input(field, { target: { value: '17' } });
+    act(() => {
+      field.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+      hideRef.current?.();
+    });
+    expect(screen.queryByRole('textbox', { name: 'Starts' })).toBeNull();
+    expect(refusal).toBeNull();
+  });
+
+  it('says nothing when Escape gives the entry up', () => {
+    render(<ThreadEdit />);
+    const field = screen.getByRole('textbox', { name: 'Starts' });
+    fireEvent.focus(field);
+    fireEvent.input(field, { target: { value: '2.5' } });
+    fireEvent.keyDown(field, { key: 'Escape' });
+    fireEvent.blur(field);
+    expect(field).toHaveValue('2');
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+});
+
 describe('the state pill', () => {
   it('counts the seconds of a preview that takes a while', () => {
     // QA 2026-11-14 #16: a 10 x 10 grid's preview built for 72 s behind a
