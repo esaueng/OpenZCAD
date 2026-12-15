@@ -11,20 +11,24 @@ import type { RemusKernel } from './remus-runtime';
 // Independent of the installed kernel. Sample the closed-form rolling
 // contact of the R17.5 boss and R2 round from feature 17. The expected
 // lengths below were measured on the two real kernel versions.
-function contact(t: number) {
+function contact(t: number, offset: number) {
   const angle = ((t - 1) * Math.PI) / 2;
   const y = ((2 + 4 * Math.sin(angle)) * 17.5) / 19.5;
-  return [Math.sqrt(17.5 ** 2 - y ** 2), y, 4 * Math.cos(angle)];
+  return [offset + Math.sqrt(17.5 ** 2 - y ** 2), y, 4 * Math.cos(angle)];
 }
 
-function fixture() {
+function fixture(offset = 0) {
   const stations = Array.from({ length: 9 }, (_, i) => i / 8);
   const multiplicities = stations.map((t) => (t === 0 || t === 1 ? 4 : 2));
   const knots = stations.flatMap((t, i) =>
     Array<number>(multiplicities[i]!).fill(t)
   );
-  const points = Array.from({ length: 18 }, (_, i) => contact(i / 17));
+  const points = Array.from({ length: 18 }, (_, i) => contact(i / 17, offset));
   const weights = points.map(() => 1);
+  // CircSection::half_angle uses the chord after world placement.
+  const opposite = [offset + Math.sqrt(19.5 ** 2 - 4), 2, 2];
+  const chord = Math.hypot(...points.at(-1)!.map((v, i) => v - opposite[i]!));
+  const endWeight = Math.cos(Math.asin(chord / 4));
   const patch = {
     degreeU: 2,
     degreeV: 3,
@@ -34,10 +38,10 @@ function fixture() {
     knotsV: knots,
     weights: [
       weights,
-      weights.map((_, i) => (i === 0 ? 0.8 : Math.SQRT1_2)),
+      weights.map((_, i) => (i === 0 ? 0.8 : endWeight)),
       weights
     ],
-    controlPoints: [points, points, points]
+    controlPoints: [points, points, [...points.slice(0, -1), opposite]]
   };
   const faces = [1, 2];
   const span = [0, 1];
@@ -47,7 +51,7 @@ function fixture() {
     getFaceVertices: () => new Uint32Array(),
     faceArea: () => 10,
     getAnalyticSurfaceParams: () =>
-      '{"origin":[0,0,0],"axis":[0,0,1],"radius":17.5}',
+      JSON.stringify({ origin: [offset, 0, 0], axis: [0, 0, 1], radius: 17.5 }),
     getFaceEdges: (face: number) =>
       face === 2 ? Uint32Array.of(11, 13) : Uint32Array.of(face + 10),
     getEdgeCurveType: () => 'BSPLINE_CURVE',
@@ -56,7 +60,7 @@ function fixture() {
       JSON.stringify({ degree: 3, knots, weights, controlPoints: points }),
     getNurbsSurfaceData: () => JSON.stringify(patch),
     edgeLength: () => 5.9697173034584265,
-    evaluateEdgeCurve: (_edge: number, t: number) => contact(t)
+    evaluateEdgeCurve: (_edge: number, t: number) => contact(t, offset)
   } as unknown as RemusKernel;
   const pick = {
     kind: 'resize-cylindrical-face',
@@ -144,4 +148,12 @@ it('reports the current face witness under the historical hash for unit conversi
   } finally {
     claim.release();
   }
+});
+
+it('allows the endpoint chord rounding of a boss built 4096 units away', () => {
+  const { patch, resolve } = fixture(4096);
+  expect(patch.weights[1]!.at(-1)).toBeCloseTo(0.7071067811864846, 14);
+  expect(resolve()).toEqual({ face: 1, viaLineage: false });
+  patch.weights[1]![17] = 0.6;
+  expect(() => resolve()).toThrow(/no longer exists/);
 });

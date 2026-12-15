@@ -20,6 +20,24 @@ interface Corner {
   distinctKnotsV: number[];
 }
 
+// Remus computes cos(asin(chord / diameter)) from the placed endpoints.
+// Near a quarter turn the absolute weight error is about 1/sqrt(2)
+// times the relative chord error. Allow for rounding both coordinates
+// before subtraction, capped so poorly resolved sections fail closed.
+function endsInQuarterCircle(patch: Corner): boolean {
+  const a = patch.controlPoints[0]!.at(-1)!;
+  const b = patch.controlPoints[2]!.at(-1)!;
+  const chord = Math.hypot(...a.map((x, i) => x - b[i]!));
+  if (!(chord > 0)) return false;
+  const scale = Math.max(Math.hypot(...a), Math.hypot(...b));
+  const uncertainty = Number.EPSILON * (64 + 8 * (scale / chord));
+  const weight = patch.weights[1]!.at(-1)!;
+  return (
+    Math.abs(weight - Math.SQRT1_2) <=
+    Math.min(uncertainty, Math.sqrt(Number.EPSILON))
+  );
+}
+
 /**
  * Remus #2361 replaced the 513-station linear boss contact with a cubic.
  * Only recognize the full first row of the adjacent smooth corner, with
@@ -61,8 +79,7 @@ function isBossContact(
     }) &&
     patch.weights[0]!.every((w) => w === 1) &&
     // The rational sections turn from a minor arc to a quarter circle.
-    // The final middle weight is cos(pi/4), up to frame arithmetic.
-    Math.abs(patch.weights[1]!.at(-1)! - Math.SQRT1_2) <= 64 * Number.EPSILON &&
+    endsInQuarterCircle(patch) &&
     patch.weights[1]![0]! > patch.weights[1]!.at(-1)! &&
     patch.weights[1]![0]! < 1 &&
     patch.weights[2]!.every((w) => w === 1) &&
