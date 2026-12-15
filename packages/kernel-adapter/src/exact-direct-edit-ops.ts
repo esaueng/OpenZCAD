@@ -100,6 +100,7 @@ import {
 } from './kernel-validation';
 import {
   ambiguousReferenceError,
+  isLegacyPositionalHash,
   quantizeCoordinate,
   unresolvedReferenceError
 } from './topology-fingerprint';
@@ -204,9 +205,11 @@ function previewSourceGeometry(kernel: RemusKernel, face: number) {
  * `recorded` is the picked face's own recorded measurements, passed only by
  * the edits whose measurements pin a face as tightly as its fingerprint (see
  * `exact-face-descriptor-fallback.ts`). A hash-only pick whose hash names no
- * face then resolves to the one face that matches them, if exactly one does;
- * the edit's own measurement guard still runs on it, as on any hash-resolved
- * face. Lineage picks never take this path.
+ * face, outside the legacy positional range, then resolves to the one face
+ * that matches them, if exactly one does and its own fingerprint with only
+ * the perimeter moved is the stored hash; the edit's own measurement guard
+ * still runs on it, as on any hash-resolved face. Lineage picks never take
+ * this path.
  */
 export function resolveDirectEditFace(
   kernel: RemusKernel,
@@ -240,20 +243,25 @@ function resolveDirectEditFaceInSolids(
         faceHandlesByFingerprint(kernel, solid).get(operation.faceHash) ?? []
     );
     if (matches.length === 0) {
-      // A fingerprint term moved under an unchanged face (ADR-011, December
-      // 2026): only a unique match on every recorded pin stands in for it.
-      const described = recorded
-        ? resolveFaceByRecordedPin(kernel, solids, recorded)
-        : null;
-      if (described !== null) return { face: described, viaLineage: false };
-      throw unresolvedReferenceError(
-        'face',
-        operation.faceHash,
-        solids.reduce(
-          (count, solid) => count + kernel.getSolidFaces(solid).length,
-          0
-        )
+      const faceCount = solids.reduce(
+        (count, solid) => count + kernel.getSolidFaces(solid).length,
+        0
       );
+      // Only the perimeter term of an unchanged face's fingerprint may have
+      // moved (ADR-011, December 2026): a unique match on every recorded pin
+      // whose own fingerprint, perimeter aside, is the stored hash. A legacy
+      // positional ordinal never takes this path.
+      const described =
+        recorded && !isLegacyPositionalHash(operation.faceHash, faceCount)
+          ? resolveFaceByRecordedPin(
+              kernel,
+              solids,
+              recorded,
+              operation.faceHash
+            )
+          : null;
+      if (described !== null) return { face: described, viaLineage: false };
+      throw unresolvedReferenceError('face', operation.faceHash, faceCount);
     }
     if (matches.length !== 1) throw ambiguousReferenceError('face');
     return { face: matches[0]!, viaLineage: false };

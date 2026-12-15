@@ -21,7 +21,9 @@ must continue resolving those persisted values.
 
 **Amended 2026-12-15.** A hash-only direct-edit face whose hash names no face
 falls back to the measurements the edit recorded, when exactly one face
-matches them; see the amendment before Consequences.
+matches them and that face's own fingerprint reproduces the stored hash with
+only its perimeter moved by at most 0.01 mm; see the amendment before
+Consequences.
 
 ## Context
 
@@ -78,8 +80,9 @@ matches raise "no longer exists"; multiple matches raise "geometrically
 ambiguous". A missed resolution can never select a nearby or positional
 substitute. The one exception is the recorded-measurement fallback for
 hash-only direct-edit faces (amendment of December 2026, below): it applies
-only after zero hash matches, only to measurements recorded with the pick, and
-only to a unique match.
+only after zero hash matches, never to a positional hash, only to a unique
+match on the measurements recorded with the pick, and only when that face's
+own fingerprint, perimeter aside, is the stored hash.
 
 ### Cross-kernel guarantees and limits
 
@@ -126,13 +129,16 @@ the boss cap after it).
 
 A direct edit also records the picked face's own measurements, which it
 already re-checks once a hash resolves. When a hash-only pick's hash names no
-face, the face is searched for by those measurements instead
+face, the face is searched for by those measurements, and then proven to be
+the face the hash was written for
 (`packages/kernel-adapter/src/exact-face-descriptor-fallback.ts`, called from
 the hash-only branch of `resolveDirectEditFace`). The rules:
 
 - **Only after zero hash matches**, only for a pick with no v5 reference.
   A hash that names several faces stays ambiguous, and lineage resolution is
   unchanged.
+- **Never for a legacy positional hash.** A missing hash in `[1, face count]`
+  refuses as a pre-ADR-011 ordinal before any measurement is consulted.
 - **Only where the measurements pin the face as tightly as the fingerprint:**
   - `resize-cylindrical-face`: a non-blend cylinder with the recorded radius,
     the recorded axis segment (either way round) and the recorded concavity
@@ -151,6 +157,23 @@ the hash-only branch of `resolveDirectEditFace`). The rules:
 - **Exactly one face must match.** None, or more than one (a wall split into
   two arcs of one cylinder, say), raises the same "no longer exists" refusal
   as before.
+- **The match must be the same face, with only its perimeter moved.**
+  Measurements alone can describe a different face: a post inside a frame
+  shares the frame top's plane, vertex-mean centre and area, and the opposite
+  quarter of a cylinder shares a quarter wall's radius, axis span and
+  concavity. So the one matching face's fingerprint is recomputed from its own
+  surface class, analytic signature and vertex centroid, with the quantized
+  perimeter stepped over every quantum within ±0.01 mm of its measured
+  perimeter; the face is accepted only if one of those fingerprints is the
+  stored hash. The signatures are built from the quantized integers directly,
+  about 2e4 of them, for that one face. 0.01 mm covers the drift Remus #2361
+  produced (up to about 6e-3 mm on a single contact edge; 3.0e-5 mm on the
+  mixed-radius boss wall's perimeter, measured) and is far below any boundary
+  change a user makes. A face whose perimeter moved further, or whose
+  centroid or analytic term moved at all, is a different face as far as the
+  stored pick can tell, and refuses. An unrelated hash lands in the window
+  with odds of about 5e-6, and only on a face that already matched every
+  recorded measurement.
 - **Nothing is written back.** The stored hash stays as it was, so no
   reference repair is offered for the pick, and the edit's own measurement
   guard still runs on the face as on any hash-resolved face.

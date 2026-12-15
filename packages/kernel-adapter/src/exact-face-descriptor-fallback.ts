@@ -13,9 +13,17 @@
  * The direct edits below also record the picked face's own measurements,
  * which the edit already re-checks after a hash resolves. When the stored
  * hash names no face at all, those measurements are searched for instead,
- * and a face is accepted only when exactly one face of the body satisfies
- * every pin. None, or more than one, leaves the caller's refusal exactly as
- * it was: a wrong silent match is far worse than a refusal.
+ * and a face is accepted only when
+ * 1. exactly one face of the body satisfies every pin, and
+ * 2. that face's own fingerprint reproduces the stored hash with only its
+ *    perimeter term moved, by at most PERIMETER_DRIFT_WINDOW (0.01 mm):
+ *    same surface class, same analytic signature, same vertex centroid.
+ * The second proof is what makes the face the SAME face rather than another
+ * one that happens to share the recorded measurements (a post the size of a
+ * frame's rim, the opposite quarter of a cylinder). Anything else leaves the
+ * caller's refusal exactly as it was, and a missing hash in the legacy
+ * positional range never gets here: a wrong silent match is far worse than
+ * a refusal.
  *
  * Tolerances. Every recorded value is a full-precision float64 measurement,
  * so the same face measures to it within rounding; only a kernel change can
@@ -48,6 +56,8 @@ import { isBlendFace } from './exact-brep';
 import { measureFaceGeometry } from './exact-measure';
 import { finiteVec3, normalized, subtract, dot, length } from './exact-math';
 import { surfaceTypeOf } from './exact-sync-memo';
+import { faceFingerprintSample } from './exact-witnesses';
+import { faceFingerprintWithinPerimeterWindow } from './topology-fingerprint';
 
 /** Position and radius pins: the fingerprint's coordinate quantum. */
 export const DESCRIPTOR_LINEAR_TOLERANCE = GEOMETRY_LINEAR_TOLERANCE;
@@ -55,6 +65,19 @@ export const DESCRIPTOR_LINEAR_TOLERANCE = GEOMETRY_LINEAR_TOLERANCE;
 export const DESCRIPTOR_DIRECTION_TOLERANCE = GEOMETRY_LINEAR_TOLERANCE / 1000;
 /** Area sanity pin: the planar offset's own measurement guard. */
 export const DESCRIPTOR_RELATIVE_AREA_TOLERANCE = 1e-5;
+/**
+ * How far (document units) a face's perimeter may have moved since its hash
+ * was stored. Remus #2361 moved individual contact edges at a filleted boss
+ * corner by up to about 6e-3 mm, and the mixed-radius boss wall's perimeter
+ * by 3.0e-5 mm (30 quanta, measured on that history); 0.01 mm covers an
+ * edge-sized drift with margin while staying far below any boundary a user
+ * edits (a real resize or offset moves a perimeter by whole millimetres). Only the perimeter term may move: surface class,
+ * analytic signature and vertex centroid must reproduce the stored hash
+ * exactly. The window spans 2e4 + 1 quanta, so an unrelated hash collides
+ * with odds of about 5e-6, and only on a face that already matched every
+ * recorded pin.
+ */
+export const PERIMETER_DRIFT_WINDOW = 0.01;
 
 /** What a hash-only direct edit recorded about the face it picked. */
 export type RecordedFacePin =
@@ -267,17 +290,28 @@ function descriptorCandidates(
 }
 
 /**
- * The single face of `solids` that matches what the edit recorded, or null.
- * Called only after the stored hash named no face; the caller keeps its
- * refusal on null.
+ * The single face of `solids` that matches what the edit recorded and whose
+ * own fingerprint, with only its perimeter moved within
+ * {@link PERIMETER_DRIFT_WINDOW}, is `storedHash`; null otherwise. Called
+ * only after the stored hash named no face; the caller keeps its refusal on
+ * null.
  */
 export function resolveFaceByRecordedPin(
   kernel: RemusKernel,
   solids: readonly number[],
-  pin: RecordedFacePin
+  pin: RecordedFacePin,
+  storedHash: number
 ): number | null {
-  return uniqueDescriptorMatch(
+  const handle = uniqueDescriptorMatch(
     pin,
     descriptorCandidates(kernel, solids, pin.surface)
   );
+  if (handle === null) return null;
+  return faceFingerprintWithinPerimeterWindow(
+    faceFingerprintSample(kernel, handle),
+    storedHash,
+    PERIMETER_DRIFT_WINDOW
+  )
+    ? handle
+    : null;
 }

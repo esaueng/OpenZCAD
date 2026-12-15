@@ -196,6 +196,32 @@ export function faceFingerprintOf(sample: FaceSample): number {
   return fingerprintOfSignature(faceSignatureOf(sample));
 }
 
+/**
+ * Whether `hash` is this face's fingerprint with only its perimeter term
+ * moved by at most `window` (document units). Every other term — surface
+ * class, analytic signature, vertex centroid — is the face's own, so a match
+ * proves the stored hash was written for this very face, measured when its
+ * boundary edges summed to a slightly different length. The signatures are
+ * built from the quantized perimeter integers directly, one per quantum in
+ * the window, with the same layout `faceSignatureOf` uses.
+ */
+export function faceFingerprintWithinPerimeterWindow(
+  sample: FaceSample,
+  hash: number,
+  window: number
+): boolean {
+  const head = `${sample.surfaceType}:P:`;
+  const tail = `:${sample.analytic}:${
+    sample.centroid ? quantizedPoint(sample.centroid) : 'nc'
+  }`;
+  const measured = quantizeCoordinate(sample.perimeter);
+  const steps = Math.round(window / GEOMETRY_LINEAR_TOLERANCE);
+  for (let step = measured - steps; step <= measured + steps; step += 1) {
+    if (fingerprintOfSignature(`${head}${step}${tail}`) === hash) return true;
+  }
+  return false;
+}
+
 /** Plane as canonical (normal, signed offset); sign-flips cancel jointly. */
 export function planeAnalyticSignature(
   unitNormal: Vec3,
@@ -227,6 +253,18 @@ export function cylinderAnalyticSignature(
 }
 
 /**
+ * A missing hash in [1, count] is almost certainly a 1-based traversal
+ * ordinal persisted by the pre-ADR-011 OpenCascade adapter; nothing may
+ * stand in for it, however well a face matches the pick's measurements.
+ */
+export function isLegacyPositionalHash(
+  hash: number,
+  candidateCount: number
+): boolean {
+  return Number.isInteger(hash) && hash >= 1 && hash <= candidateCount;
+}
+
+/**
  * Fail-closed diagnostics for unresolved references. Hashes in [1, count]
  * are almost certainly 1-based traversal ordinals persisted by the pre-ADR-011
  * OpenCascade adapter; interpreting them positionally is exactly the silent
@@ -239,7 +277,7 @@ export function unresolvedReferenceError(
   /** Why an upstream edit's carry of the pick was refused, when one was. */
   carryRefusal?: string
 ): Error {
-  if (Number.isInteger(hash) && hash >= 1 && hash <= candidateCount) {
+  if (isLegacyPositionalHash(hash, candidateCount)) {
     return new AdapterRefusal(
       'reference_positional',
       `A selected ${kind} was saved by an older version of OpenZCAD that ` +

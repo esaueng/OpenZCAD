@@ -20,7 +20,8 @@ import {
   isClosedEdge,
   planeAnalyticSignature,
   quantizeCoordinate,
-  type EdgeSample
+  type EdgeSample,
+  type FaceSample
 } from './topology-fingerprint';
 import { faceVertexCentroid } from './exact-brep';
 import {
@@ -265,6 +266,14 @@ export function analyticParamsSignature(kernel: RemusKernel, face: number): stri
  * ADR-008/ADR-010 establish for edges).
  */
 export function faceFingerprint(kernel: RemusKernel, face: number): number {
+  return faceFingerprintOf(faceFingerprintSample(kernel, face));
+}
+
+/** The exact quantities `faceFingerprint` hashes, before hashing. */
+export function faceFingerprintSample(
+  kernel: RemusKernel,
+  face: number
+): FaceSample {
   const surfaceType = surfaceTypeOf(kernel, face);
   let perimeter = 0;
   for (const edge of kernel.getFaceEdges(face)) {
@@ -299,12 +308,12 @@ export function faceFingerprint(kernel: RemusKernel, face: number): number {
       analytic = cylinderAnalyticSignature(origin, axis, radius);
     }
   }
-  return faceFingerprintOf({
+  return {
     surfaceType,
     perimeter,
     analytic,
     centroid: faceVertexCentroid(kernel, face)
-  });
+  };
 }
 
 export function quantizedPoint(point: Vec3): QuantizedTopologyPoint {
