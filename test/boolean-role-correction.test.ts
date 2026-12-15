@@ -1182,7 +1182,8 @@ describe('Cell 4c: the same rim chamfer on the notch floor', () => {
   it('removes 2.5 with one 45° bevel, like the top rim', () => {
     const body = floor?.bodyRepresentations[floorBodyId!];
     expect(body, 'the floor chamfer built no body').toBeDefined();
-    if (refusal(floor!, 'floor')) return;
+    // Fixed since Remus #2365, so a typed refusal is now a regression too.
+    expect(refusal(floor!, 'floor')).toBeNull();
     near(requireExactBody(body!).volume, BLOCK - SHARED - 2.5, 'floor');
     expect(obliqueFaces(requireExactBody(body!))).toEqual(['0.707107,0,-0.707107@14.5']);
   });
