@@ -128,3 +128,78 @@ export async function importStartScreenFiles(
     host.pending.current = null;
   }
 }
+
+/** What a finished Library import is checked against (#2246). */
+export interface StartScreenImportCleanupHost {
+  /** The document open now; null on the Library. */
+  current(): { projectId: string; version: number } | null;
+  /** True while another import run holds the workspace. */
+  importRunning(): boolean;
+  /** The version of the project's saved device copy, once Home closed it. */
+  savedVersion(): Promise<number | undefined>;
+  /** The last status line written, and when. */
+  lastStatus(): { text: string; at: number };
+  /** Closes the project for the Library, as Home does. */
+  goHome(): Promise<void>;
+  /** Destroys the project made for the files, in both stores. */
+  destroy(): Promise<void>;
+  setStatus(text: string, options: { refusal: true }): void;
+  /** A warning toast. */
+  warn(message: string): void;
+}
+
+/**
+ * After the files made a project from the Library have been imported into
+ * it: when nothing landed — the file had no geometry the importer takes,
+ * failed to read, or the import was cancelled — the project is only the
+ * empty shell made to receive them. It is closed and destroyed, and the
+ * Library restates why, rather than listing a "No geometry" project named
+ * after a file that never imported (#2246). Anything committed to it, by the
+ * import or the user, keeps it. Only the project made for the files is ever
+ * a candidate, never one that existed before the import.
+ */
+export async function discardEmptyStartScreenImport(
+  host: StartScreenImportCleanupHost,
+  made: { projectId: string; version: number },
+  files: File[],
+  statusAtStart: number
+): Promise<boolean> {
+  // A Shapr3D pair stops at its preview card and applies later; a lone
+  // .shapr or a wrong set is refused before any preview, like a bad file.
+  if (
+    files.length === 2 &&
+    files.some((file) => /\.shapr$/i.test(file.name)) &&
+    files.some((file) => /\.(?:step|stp)$/i.test(file.name))
+  )
+    return false;
+  const untouched = () => {
+    const open = host.current();
+    return (
+      open?.projectId === made.projectId &&
+      open.version === made.version &&
+      !host.importRunning()
+    );
+  };
+  if (!untouched()) return false;
+  const status = host.lastStatus();
+  const message =
+    status.at !== statusAtStart && status.text
+      ? status.text
+      : `${files.length === 1 ? files[0]!.name : countLabel(files.length, 'file', 'files')} was not imported.`;
+  await host.goHome();
+  // Home stops when the save failed or another navigation took over: the
+  // project is then still open, or another one is, and either way kept.
+  if (host.current() !== null) return false;
+  // Home saved whatever was edited while it closed the project: kept then.
+  if ((await host.savedVersion()) !== made.version) return false;
+  let said = message;
+  try {
+    await host.destroy();
+  } catch {
+    // Still listed: the Library shows the empty project it could not remove.
+    said = `${message} Its empty project could not be removed.`;
+  }
+  host.setStatus(said, { refusal: true });
+  host.warn(said);
+  return true;
+}
