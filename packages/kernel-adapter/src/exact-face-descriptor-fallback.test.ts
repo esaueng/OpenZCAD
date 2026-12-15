@@ -324,12 +324,12 @@ describe('descriptor fallback on a rebuilt body', () => {
     return hash;
   }
 
+  /** The bore (`through-hole`) or the boss wall (no feature role, so no blend). */
   function cylinderWall(featureType: 'through-hole' | undefined) {
     const walls = facesOf(baseState).filter(
       (face) =>
         face.geometry?.surfaceType === 'cylinder' &&
-        face.geometry.featureType === featureType &&
-        face.geometry.featureType !== 'blend'
+        face.geometry.featureType === featureType
     );
     expect(walls).toHaveLength(1);
     return walls[0]!;
