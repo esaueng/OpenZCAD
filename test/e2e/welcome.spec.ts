@@ -35,7 +35,7 @@ test(
     const about = page.getByRole('dialog', { name: 'About OpenZCAD' });
     await expect(about).toContainText('Exact parametric modeling');
     await about.getByRole('tab', { name: 'Plans' }).click();
-    await expect(about.getByRole('table')).toContainText('Cloud projects');
+    await expect(about.getByRole('tabpanel')).toContainText('Cloud projects');
     await page.keyboard.press('Escape');
     await expect(about).toBeHidden();
 

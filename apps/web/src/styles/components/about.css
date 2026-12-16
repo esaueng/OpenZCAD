@@ -24,8 +24,17 @@
   width: min(480px, 100%);
 }
 
+/* About is a page to browse, so it gets room: the overview's points in
+   two columns and the plans side by side. Its height is fixed, so moving
+   between the tabs does not make the card jump. */
 .about-panel {
-  width: min(560px, 100%);
+  width: min(760px, 100%);
+}
+
+@media (min-width: 481px) {
+  .about-panel {
+    height: min(600px, calc(100dvh - 12vh - 32px));
+  }
 }
 
 .about-header {
@@ -58,7 +67,9 @@
 }
 
 .about-body {
-  padding: var(--sp-3) var(--sp-4);
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: var(--sp-4);
   overflow-y: auto;
 }
 
@@ -74,12 +85,20 @@
   line-height: 1.45;
 }
 
+/* One column in the welcome card and on a phone, two where About has
+   the width for them. */
 .about-highlights {
   display: grid;
-  gap: var(--sp-3);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+  gap: var(--sp-4) var(--sp-5);
   margin: 0;
   padding: 0;
   list-style: none;
+}
+
+/* An odd point out takes the whole last row instead of leaving a hole. */
+.about-highlights li:last-child:nth-child(odd) {
+  grid-column: 1 / -1;
 }
 
 .about-highlights li {
@@ -172,6 +191,22 @@
   line-height: 1.45;
 }
 
+/* In About's fixed-height card the overview fills the body and its note
+   sits at the foot, a quiet callout instead of a stray line mid-card. */
+.about-panel .about-overview {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+}
+
+.about-panel .about-note {
+  margin-top: auto;
+  padding: var(--sp-2) var(--sp-3);
+  color: var(--color-text-muted);
+  background: var(--color-surface-2);
+  border-radius: var(--radius-md);
+}
+
 .about-actions {
   display: flex;
   flex-wrap: wrap;
@@ -228,17 +263,23 @@
   margin-left: auto;
 }
 
+/* Overview and Plans as one segmented control under the identity. */
 .about-tabs {
   display: flex;
+  align-self: flex-start;
   gap: 2px;
-  padding: var(--sp-3) var(--sp-4) 0;
+  margin: var(--sp-3) var(--sp-4) 0;
+  padding: 2px;
+  background: var(--color-surface-2);
+  border-radius: var(--radius-md);
 }
 
 .about-tabs button {
+  min-width: 96px;
   min-height: 28px;
   padding: 0 var(--sp-3);
   color: var(--color-text-muted);
-  border-radius: var(--radius-md);
+  border-radius: calc(var(--radius-md) - 2px);
   font-size: var(--fs-base);
 }
 
@@ -255,35 +296,105 @@
 .about-plans {
   display: grid;
   gap: var(--sp-3);
-  justify-items: start;
 }
 
-.about-plans-table {
-  width: 100%;
-  border-collapse: collapse;
+.about-plans-shared {
+  margin: 0;
+  color: var(--color-text-muted);
   font-size: var(--fs-sm);
+  line-height: 1.45;
 }
 
-.about-plans-table th,
-.about-plans-table td {
-  padding: 6px var(--sp-2);
-  text-align: left;
-  vertical-align: top;
-  border-bottom: var(--border-thin);
+/* A card per plan, side by side even on a phone: the allowances are
+   short, and the same rows in the same order line up across the cards. */
+.about-plan-cards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
 
-.about-plans-table thead th {
-  color: var(--color-text);
+.about-plan-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-4);
+  background: var(--color-surface-2);
+  border: var(--border-thin);
+  border-radius: var(--radius-lg);
+}
+
+.about-plan-card.is-premium {
+  border-color: var(--color-accent);
+  box-shadow: inset 0 0 0 1px var(--color-accent-dim);
+}
+
+.about-plan-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-1) var(--sp-2);
+}
+
+.about-plan-head h3 {
+  margin: 0;
+  font-size: var(--fs-lg);
+}
+
+.about-plan-badge {
+  padding: 2px var(--sp-2);
+  color: var(--color-accent);
+  background: var(--color-accent-dim);
+  border-radius: 999px;
+  font-size: var(--fs-xs);
   font-weight: 600;
 }
 
-.about-plans-table tbody th {
+.about-plan-tagline {
+  margin: 0;
   color: var(--color-text-muted);
-  font-weight: 400;
+  font-size: var(--fs-sm);
+  line-height: 1.4;
 }
 
-.about-plans-table tbody tr:last-child > * {
-  border-bottom: 0;
+/* Each allowance as its figure over its name, so the numbers scan. */
+/* Two figures a row where the card has room, one on a phone. */
+.about-plan-allowances {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 130px), 1fr));
+  gap: var(--sp-3);
+  margin: var(--sp-2) 0 0;
+  padding-top: var(--sp-3);
+  border-top: var(--border-thin);
+}
+
+/* The figure (dd) drawn over its name (dt); flex-end keeps both at the
+   row's top, so a name that wraps does not push its figure down. */
+.about-plan-allowances > div {
+  display: flex;
+  flex-direction: column-reverse;
+  justify-content: flex-end;
+  gap: 2px;
+}
+
+.about-plan-allowances dt {
+  color: var(--color-text-muted);
+  font-size: var(--fs-sm);
+}
+
+.about-plan-allowances dd {
+  margin: 0;
+  color: var(--color-text);
+  font-size: var(--fs-lg);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.about-upgrade {
+  margin-top: auto;
+  align-self: stretch;
 }
 
 .about-upgrade:disabled {
@@ -336,9 +447,8 @@
     max-height: calc(100dvh - 32px);
   }
 
-  .about-plans-table th,
-  .about-plans-table td {
-    padding: 6px 4px;
+  .about-plan-card {
+    padding: var(--sp-3);
   }
 
   /* The hint takes its own line, so the two answers stay side by side. */
@@ -412,11 +522,8 @@
 }
 
 :root[data-shell='compact'] .about-tabs {
-  gap: 2px;
+  align-self: stretch;
   margin: var(--sp-3) var(--sp-3) 0;
-  padding: 2px;
-  background: var(--color-surface-2);
-  border-radius: var(--radius-md);
 }
 
 :root[data-shell='compact'] .about-tabs button {
@@ -537,19 +644,10 @@
   min-height: var(--compact-target, 44px);
 }
 
-/* Plans on a phone: the note and the button span the page like the rows
-   above them, and the table keeps room between its columns. */
-:root[data-shell='compact'] .about-plans {
-  justify-items: stretch;
-}
-
-:root[data-shell='compact'] .about-plans-table {
-  font-size: var(--fs-sm);
-}
-
-:root[data-shell='compact'] .about-plans-table th,
-:root[data-shell='compact'] .about-plans-table td {
-  padding: 10px var(--sp-1);
+/* Plans on a phone: the cards on the page's background, a little tighter. */
+:root[data-shell='compact'] .about-plan-card {
+  padding: var(--sp-3);
+  background: var(--color-surface);
 }
 
 :root[data-shell='compact'] .about-upgrade {
