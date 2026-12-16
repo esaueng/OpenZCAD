@@ -16,7 +16,10 @@ import {
   type BodyRepresentation,
   type EdgeTopology
 } from '@openzcad/shared';
-import { inspectTriangleMeshClosure } from '../packages/kernel-adapter/src/boolean-result-validation';
+import {
+  inspectTriangleMeshClosure,
+  isClosedConsistentlyOrientedMesh
+} from '../packages/kernel-adapter/src/boolean-result-validation';
 import { approximateBlendAdvisory } from '../packages/kernel-adapter/src/exact-edge-modifiers';
 import { RemusKernel } from '../packages/kernel-adapter/src/remus-runtime';
 import { liveBodySolid } from './support/exact-adapter-access';
@@ -153,14 +156,15 @@ function removedVolume(run: Run, r: number): number {
 }
 
 function expectClosedMesh(body: BodyRepresentation, label: string) {
+  // Also requires triangles: an empty mesh has no open edges either.
+  const closure = inspectTriangleMeshClosure(
+    body.mesh.vertices,
+    body.mesh.indices
+  );
   expect(
-    inspectTriangleMeshClosure(body.mesh.vertices, body.mesh.indices),
-    label
-  ).toMatchObject({
-    boundaryEdges: 0,
-    nonManifoldEdges: 0,
-    inconsistentWindingEdges: 0
-  });
+    isClosedConsistentlyOrientedMesh(closure),
+    `${label}: ${JSON.stringify(closure)}`
+  ).toBe(true);
 }
 
 /** Face census by surface type, with each analytic face's radii. */

@@ -447,10 +447,14 @@ async function assertCornerPostOffset(
           g.center.z < capZ
       )
     ).toHaveLength(2);
-    expectVolume(
-      after.volume - part.body.volume,
-      section * distance + join.prismaticResidual
-    );
+    // The residual on its own: expectVolume's 0.05 floor would accept zero
+    // or a reversed correction. The two cells measure +0.0200884 and
+    // +0.0201361, so 1e-3 holds both with margin and rejects either.
+    const residual = after.volume - part.body.volume - section * distance;
+    expect(
+      Math.abs(residual - join.prismaticResidual),
+      `cap join residual ${residual}`
+    ).toBeLessThan(1e-3);
     // No from-scratch reference exists past the limit: the kernel refuses it.
     await expect(referencePart(session, 'A', sourceSize)).rejects.toMatchObject(
       join.sourceRefusal
