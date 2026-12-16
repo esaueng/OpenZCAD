@@ -67,6 +67,9 @@ describe('About OpenZCAD', () => {
       within(about).getAllByText(/open-source parametric CAD/)
     ).toHaveLength(1);
     expect(
+      within(about).getByRole('link', { name: 'Website' })
+    ).toHaveAttribute('href', 'https://openzcad.com');
+    expect(
       within(about).getByRole('link', { name: 'Source code' })
     ).toBeVisible();
     expect(

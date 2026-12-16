@@ -4,6 +4,7 @@ import {
   ArrowUpRight,
   Cloud,
   Code,
+  Globe,
   History,
   HardDrive,
   MousePointer2,
@@ -24,6 +25,9 @@ import { ExternalAnchor } from './ExternalAnchor';
 import { MoreText } from './MoreText';
 
 export const SOURCE_REPOSITORY_URL = 'https://github.com/esaueng/OpenZCAD';
+
+/** The project's public site (still being built). */
+export const WEBSITE_URL = 'https://openzcad.com';
 
 type Highlight = {
   Icon: typeof History;
@@ -419,6 +423,15 @@ export function AboutDialog({
         {tab === 'overview' ? <AboutOverview lead={false} /> : <PlansPanel />}
       </div>
       <footer className="about-actions about-links">
+        <ExternalAnchor className="about-link" href={WEBSITE_URL}>
+          <Globe size={16} aria-hidden="true" />
+          <span>Website</span>
+          <ArrowUpRight
+            className="about-link-out"
+            size={14}
+            aria-hidden="true"
+          />
+        </ExternalAnchor>
         <ExternalAnchor className="about-link" href={SOURCE_REPOSITORY_URL}>
           <Code size={16} aria-hidden="true" />
           <span>Source code</span>
