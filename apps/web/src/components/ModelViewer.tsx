@@ -221,6 +221,7 @@ import {
   installSilhouetteUpdates,
   createAnalyticCylinderGhost,
   createFaceHighlightGeometry,
+  wholeFaceFrom,
   createAxesGizmo,
   createDimensionGraphic,
   createFatLine,
@@ -17343,9 +17344,17 @@ export function ModelViewer({
               (face) => face.topologyId === selectedTopology.topologyId
             )
           : undefined;
+      // A wall an exporter wrote in pieces is selected whole: its film and
+      // rim cover every piece, as its hover did.
+      const selectedWall =
+        selectedFace && body.topology
+          ? wholeFaceFrom(body.topology, selectedFace.topologyId)
+          : [];
       edgeOverlay?.setSelectedFaceBoundary(
         selectedFace
-          ? selectedFace.hash
+          ? selectedWall.length > 1
+            ? selectedWall.map((face) => face.hash)
+            : selectedFace.hash
           : bodyFocusFaces.length > 0
             ? bodyFocusFaces.map((face) => face.hash)
             : null
@@ -17433,11 +17442,10 @@ export function ModelViewer({
         object.add(focusOverlay);
       }
       if (selectedFace) {
-        const geometry = createFaceHighlightGeometry(object, selectedFace);
-        const hiddenGeometry = createFaceHighlightGeometry(
-          object,
-          selectedFace
-        );
+        const filmFaces =
+          selectedWall.length > 1 ? selectedWall : selectedFace;
+        const geometry = createFaceHighlightGeometry(object, filmFaces);
+        const hiddenGeometry = createFaceHighlightGeometry(object, filmFaces);
         if (!geometry || !hiddenGeometry) {
           geometry?.dispose();
           hiddenGeometry?.dispose();

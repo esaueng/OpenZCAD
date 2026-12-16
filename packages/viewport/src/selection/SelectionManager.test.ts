@@ -1054,7 +1054,7 @@ describe('rebuild reset', () => {
 });
 
 describe('face hover hop', () => {
-  function threeFaceBody() {
+  function threeFaceBody(edges: unknown[] = []) {
     const { manager, objectsByBodyId, setBodies } = makeManager();
     const bodyId = toBodyId('body-three-face');
     const geometry = new THREE.BufferGeometry();
@@ -1093,7 +1093,7 @@ describe('face hover hop', () => {
               triangleCount: 1
             })
           ),
-          edges: []
+          edges
         }
       } as unknown as BodyRepresentation
     ]);
@@ -1290,5 +1290,37 @@ describe('face hover hop', () => {
     expect(disposedMaterialCount).toBe(4);
     expect(attached.every((mesh) => mesh.parent === null)).toBe(true);
     expect(manager.isSettling).toBe(false);
+  });
+
+  it('lights a wall an exporter wrote in halves whole, from either half', () => {
+    // Faces a and b are one round wall: the seam between them is not drawn,
+    // so the hover lights both, and crossing it is not a hop.
+    const { manager, bodyId, object } = threeFaceBody([
+      {
+        topologyId: 'edge-seam',
+        hash: 10,
+        displayRole: 'seam',
+        adjacentFaceHashes: [1, 2],
+        points: []
+      }
+    ]);
+
+    manager.setHoverFace({ bodyId, kind: 'face', topologyId: 'face-a' });
+    settle(manager);
+    const film = manager.hoverFaceMesh;
+    expect(Array.from(film.geometry.getIndex()?.array ?? [])).toEqual([
+      0, 1, 2, 3, 4, 5
+    ]);
+
+    manager.setHoverFace({ bodyId, kind: 'face', topologyId: 'face-b' });
+    expect(manager.hoverFaceMesh).toBe(film);
+    expect(manager.isSettling).toBe(false);
+    expect(attachedFaceSlots(object)).toEqual([film]);
+
+    manager.setHoverFace({ bodyId, kind: 'face', topologyId: 'face-c' });
+    expect(manager.hoverFaceMesh).not.toBe(film);
+    expect(
+      Array.from(manager.hoverFaceMesh.geometry.getIndex()?.array ?? [])
+    ).toEqual([6, 7, 8]);
   });
 });

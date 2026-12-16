@@ -28,6 +28,7 @@ import {
 } from '../render/scene';
 import { SELECTION_SEMANTICS } from '../render/semantics';
 import { createFaceHighlightGeometry } from './faceHighlightGeometry';
+import { wholeFaceFrom } from './wholeFace';
 import { easeToward, fadeStepMs, SETTLE_EPSILON } from '../motion';
 
 const HOVER_EMISSIVE = SELECTION_SEMANTICS.hover.faceEmissive;
@@ -498,16 +499,28 @@ export class SelectionManager {
   }
 
   /**
-   * Rebuilds the preselection film over one exact face. The film being left
-   * cuts off and the entering one cuts on in the same call, so a hop between
-   * neighbours never shows both. Their x-ray passes cross-fade, which is why
+   * Rebuilds the preselection film over one exact face — the whole wall when
+   * an exporter wrote it in pieces (`wholeFaceFrom`), as a click selects it.
+   * The film being left cuts off and the entering one cuts on in the same
+   * call, so a hop between neighbours never shows both; a hop between pieces
+   * of one wall keeps its film. Their x-ray passes cross-fade, which is why
    * there are two slots: the one being left keeps its geometry until its
    * pass has faded out, then releases it and detaches from the body.
    */
   setHoverFace(selection: TopologySelection | null) {
+    const body =
+      selection?.kind === 'face' && selection.topologyId
+        ? this.options
+            .bodies()
+            .find((candidate) => candidate.bodyId === selection.bodyId)
+        : undefined;
+    const faces =
+      selection?.kind === 'face' && selection.topologyId && body?.topology
+        ? wholeFaceFrom(body.topology, selection.topologyId)
+        : [];
     const key =
       selection?.kind === 'face' && selection.topologyId
-        ? `${selection.bodyId}:${selection.topologyId}`
+        ? `${selection.bodyId}:${faces[0]?.topologyId ?? selection.topologyId}`
         : null;
     if (this.hoverFaceKey === key) {
       return;
@@ -520,17 +533,11 @@ export class SelectionManager {
     if (!key || selection?.kind !== 'face') {
       return;
     }
-    const body = this.options
-      .bodies()
-      .find((candidate) => candidate.bodyId === selection.bodyId);
-    const face = body?.topology?.faces.find(
-      (candidate) => candidate.topologyId === selection.topologyId
-    );
     const object = this.options.objectsByBodyId.get(selection.bodyId);
-    if (!face || !object) {
+    if (faces.length === 0 || !object) {
       return;
     }
-    const geometry = createFaceHighlightGeometry(object, face);
+    const geometry = createFaceHighlightGeometry(object, faces);
     if (!geometry) {
       return;
     }
