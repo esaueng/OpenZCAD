@@ -79,4 +79,17 @@ describe('createFaceHighlightGeometry over a wall held in pieces', () => {
       ])
     ).toBeNull();
   });
+  it('skips a piece the tessellation left without triangles', () => {
+    const highlight = createFaceHighlightGeometry(bodyWithTriangles(2), [
+      { triangleStart: 1, triangleCount: 0 },
+      { triangleStart: 1, triangleCount: 1 }
+    ]);
+
+    expect(Array.from(highlight?.getIndex()?.array ?? [])).toEqual([1, 2, 3]);
+    expect(
+      createFaceHighlightGeometry(bodyWithTriangles(2), [
+        { triangleStart: 1, triangleCount: 0 }
+      ])
+    ).toBeNull();
+  });
 });

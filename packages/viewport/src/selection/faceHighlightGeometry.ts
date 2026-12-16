@@ -19,7 +19,8 @@ type FaceSlice = Pick<FaceTopology, 'triangleStart' | 'triangleCount'>;
  * Sharing the position and normal attributes keeps selection shading identical
  * to the body, including its topology-aware smoothing groups. Several faces
  * (one wall an exporter wrote in pieces, see `wholeFaceFrom`) make one slice;
- * a piece whose range the buffers do not hold fails the whole slice.
+ * a piece without triangles is skipped, and one whose range the buffers do
+ * not hold fails the whole slice.
  */
 export function createFaceHighlightGeometry(
   bodyObject: THREE.Object3D,
@@ -51,12 +52,14 @@ export function createFaceHighlightGeometry(
       !Number.isInteger(start) ||
       !Number.isInteger(end) ||
       start < 0 ||
-      end <= start ||
+      end < start ||
       end > index.count
     ) {
       return null;
     }
-    ranges.push([start, end]);
+    // A piece the tessellation left without triangles draws nothing; the
+    // rest of its wall still does.
+    if (end > start) ranges.push([start, end]);
   }
   if (ranges.length === 0) {
     return null;

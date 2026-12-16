@@ -107,4 +107,29 @@ describe('wholeFaceFrom', () => {
     };
     expect(wholeFaceFrom(rebuilt, 'face:1').map((f) => f.hash)).toEqual([1]);
   });
+  it('names the first of two hemispheres that share one id, as lookups by id do', () => {
+    // A native sphere: both hemispheres hash alike, so both publish one id
+    // and the equator names one hash on both sides.
+    const north = face(7, 0);
+    const south = face(7, 40);
+    const edges = [edge(20, [7, 7], 'seam')];
+
+    expect(wholeFaceFrom({ faces: [north, south], edges }, 'face:7')).toEqual([
+      north
+    ]);
+  });
+
+  it('groups a wall split into many pieces in any order', () => {
+    const count = 2000;
+    const faces = Array.from({ length: count }, (_, at) => face(at + 1, at));
+    // Seams listed from the far end inward, the order that built the longest
+    // parent chain.
+    const edges = Array.from({ length: count - 1 }, (_, at) =>
+      edge(10_000 + at, [count - at - 1, count - at], 'seam')
+    );
+
+    const wall = wholeFaceFrom({ faces, edges }, 'face:1');
+    expect(wall).toHaveLength(count);
+    expect(wholeFaceFrom({ faces, edges }, `face:${count}`)).toBe(wall);
+  });
 });

@@ -32,6 +32,13 @@ function buildGroups(topology: FaceAndEdges): FaceGroups {
   const root = (hash: number): number => {
     let at = hash;
     while (parent.has(at) && parent.get(at) !== at) at = parent.get(at)!;
+    // Point the whole path at its root, so a long wall stays linear to group.
+    let step = hash;
+    while (step !== at) {
+      const next = parent.get(step)!;
+      parent.set(step, at);
+      step = next;
+    }
     return at;
   };
   for (const edge of topology.edges) {
@@ -54,10 +61,20 @@ function buildGroups(topology: FaceAndEdges): FaceGroups {
     members.set(key, list);
   }
   const byTopologyId = new Map<string, readonly FaceTopology[]>();
-  for (const face of topology.faces) byTopologyId.set(face.topologyId, [face]);
+  // A topology id two faces share (a native sphere's hemispheres) names the
+  // first, as every other lookup by id does.
+  for (const face of topology.faces) {
+    if (!byTopologyId.has(face.topologyId)) {
+      byTopologyId.set(face.topologyId, [face]);
+    }
+  }
   for (const list of members.values()) {
     if (list.length < 2) continue;
-    for (const face of list) byTopologyId.set(face.topologyId, list);
+    for (const face of list) {
+      if (byTopologyId.get(face.topologyId)?.[0] === face) {
+        byTopologyId.set(face.topologyId, list);
+      }
+    }
   }
   return { byTopologyId };
 }
