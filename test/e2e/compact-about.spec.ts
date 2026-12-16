@@ -51,6 +51,25 @@ test(
   }
 );
 
+test('the plan cards keep their figures level on a phone', async ({ page }) => {
+  const dialog = await openAbout(page, { width: 390, height: 844 });
+  await dialog.getByRole('tab', { name: 'Plans' }).tap();
+  // Premium's head carries a badge that wraps at this width; its figures
+  // still start level with Free's, so the cards compare row by row.
+  const tops = async (name: string) =>
+    dialog
+      .getByRole('listitem', { name })
+      .locator('dd')
+      .evaluateAll((figures) =>
+        figures.map((figure) => Math.round(figure.getBoundingClientRect().y))
+      );
+  const free = await tops('Free');
+  const premium = await tops('Premium');
+  expect(free).toHaveLength(premium.length);
+  expect(free.length).toBeGreaterThan(0);
+  expect(premium).toEqual(free);
+});
+
 test('a short screen scrolls About to its links, and their focus ring shows whole', async ({
   page
 }) => {

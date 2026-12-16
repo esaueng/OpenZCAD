@@ -85,6 +85,11 @@ describe('About OpenZCAD', () => {
     expect(about).toHaveTextContent(
       'Both plans include modeling and export on this device and private AI (zero data retention).'
     );
+    // An explicit list role: WebKit drops list semantics from a list
+    // drawn without markers, so VoiceOver on iPhone and iPad lost it.
+    expect(
+      within(about).getByRole('list', { name: 'Free and Premium plans' })
+    ).toHaveAttribute('role', 'list');
     const free = within(about).getByRole('listitem', { name: 'Free' });
     const premium = within(about).getByRole('listitem', { name: 'Premium' });
     expect(free).toHaveTextContent('Account storage100 MB');

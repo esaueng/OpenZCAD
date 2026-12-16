@@ -194,7 +194,13 @@ export function PlansPanel() {
           Both plans include {listSentence(shared.map((row) => row.label))}.
         </p>
       )}
-      <ul className="about-plan-cards" aria-label="Free and Premium plans">
+      {/* role="list": WebKit (the iPhone and iPad app) drops list semantics
+          from a list drawn without markers. */}
+      <ul
+        className="about-plan-cards"
+        role="list"
+        aria-label="Free and Premium plans"
+      >
         {plans.map((plan) => (
           <li
             key={plan.key}

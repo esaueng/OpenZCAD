@@ -305,21 +305,26 @@
   line-height: 1.45;
 }
 
-/* A card per plan, side by side even on a phone: the allowances are
-   short, and the same rows in the same order line up across the cards. */
+/* A card per plan, side by side even on a phone. Each card's head,
+   tagline, figures and button share the cards' row tracks (subgrid), so
+   when one card's head or tagline wraps (Premium's badge on a phone) the
+   figures still line up across the cards for comparison. */
 .about-plan-cards {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--sp-3);
+  grid-template-rows: repeat(4, auto);
+  gap: 0 var(--sp-3);
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
 .about-plan-card {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-2);
+  display: grid;
+  grid-row: span 4;
+  grid-template-rows: subgrid;
+  align-content: start;
+  row-gap: var(--sp-2);
   padding: var(--sp-4);
   background: var(--color-surface-2);
   border: var(--border-thin);
@@ -331,9 +336,12 @@
   box-shadow: inset 0 0 0 1px var(--color-accent-dim);
 }
 
+/* Held at the top of its row, which Premium's wrapped badge may make
+   taller than Free's name. */
 .about-plan-head {
   display: flex;
   flex-wrap: wrap;
+  align-content: flex-start;
   align-items: center;
   gap: var(--sp-1) var(--sp-2);
 }
@@ -393,8 +401,7 @@
 }
 
 .about-upgrade {
-  margin-top: auto;
-  align-self: stretch;
+  align-self: end;
 }
 
 .about-upgrade:disabled {
