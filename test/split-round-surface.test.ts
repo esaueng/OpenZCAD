@@ -30,6 +30,7 @@ import {
   wholeEdgeFrom
 } from '../packages/viewport/src/pick/edgeChain';
 import { edgeBoundsRegion } from '@openzcad/geometry';
+import { wholeFaceFrom } from '../packages/viewport/src/selection/wholeFace';
 import { projectionPickEdges } from '../apps/web/src/lib/sketch/projectionPickEdges';
 
 type Vec = { x: number; y: number; z: number };
@@ -126,7 +127,7 @@ function publishedEdges(kernel: RemusKernel, solid: number): EdgeTopology[] {
 }
 
 describe('a round surface held as two faces', () => {
-  it('publishes the joins between half cylinders of an imported bar as seams', async () => {
+  it('publishes the joins between half cylinders of an imported bar as seams and picks the bar whole', async () => {
     const kernel = new RemusKernel();
     const adapter = await createExactKernelAdapter();
     try {
@@ -161,6 +162,24 @@ describe('a round surface held as two faces', () => {
       expect(new Set(rims.map((edge) => edge.displayRole))).toEqual(
         new Set(['feature'])
       );
+
+      // A click on either half selects the whole wall, and only the wall.
+      const topology = result.bodyRepresentations[imported.bodyId]!.topology!;
+      const halves = topology.faces.filter(
+        (face) => face.geometry?.surfaceType.toLowerCase() === 'cylinder'
+      );
+      expect(halves).toHaveLength(2);
+      for (const half of halves) {
+        expect(
+          wholeFaceFrom(topology, half.topologyId)
+            .map((face) => face.topologyId)
+            .sort()
+        ).toEqual(halves.map((face) => face.topologyId).sort());
+      }
+      for (const face of topology.faces) {
+        if (halves.includes(face)) continue;
+        expect(wholeFaceFrom(topology, face.topologyId)).toEqual([face]);
+      }
     } finally {
       adapter.dispose();
       kernel.free();

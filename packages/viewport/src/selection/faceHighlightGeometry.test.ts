@@ -44,3 +44,39 @@ describe('createFaceHighlightGeometry', () => {
     ).toBeNull();
   });
 });
+
+describe('createFaceHighlightGeometry over a wall held in pieces', () => {
+  function bodyWithTriangles(count: number) {
+    const source = new THREE.BufferGeometry();
+    const position = new THREE.Float32BufferAttribute(
+      new Array((count + 2) * 3).fill(0),
+      3
+    );
+    source.setAttribute('position', position);
+    source.setAttribute('normal', position.clone());
+    source.setIndex(
+      Array.from({ length: count }, (_, at) => [at, at + 1, at + 2]).flat()
+    );
+    return new THREE.Mesh(source, new THREE.MeshPhongMaterial());
+  }
+
+  it('joins every piece into one slice', () => {
+    const highlight = createFaceHighlightGeometry(bodyWithTriangles(4), [
+      { triangleStart: 0, triangleCount: 1 },
+      { triangleStart: 2, triangleCount: 2 }
+    ]);
+
+    expect(Array.from(highlight?.getIndex()?.array ?? [])).toEqual([
+      0, 1, 2, 2, 3, 4, 3, 4, 5
+    ]);
+  });
+
+  it('fails closed when one piece lies outside the installed buffers', () => {
+    expect(
+      createFaceHighlightGeometry(bodyWithTriangles(2), [
+        { triangleStart: 0, triangleCount: 1 },
+        { triangleStart: 1, triangleCount: 2 }
+      ])
+    ).toBeNull();
+  });
+});

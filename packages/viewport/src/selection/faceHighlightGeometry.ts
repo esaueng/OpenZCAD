@@ -12,14 +12,18 @@ class FaceHighlightGeometry extends THREE.BufferGeometry {
   }
 }
 
+type FaceSlice = Pick<FaceTopology, 'triangleStart' | 'triangleCount'>;
+
 /**
  * Builds one face-only index slice over the body's installed render buffers.
  * Sharing the position and normal attributes keeps selection shading identical
- * to the body, including its topology-aware smoothing groups.
+ * to the body, including its topology-aware smoothing groups. Several faces
+ * (one wall an exporter wrote in pieces, see `wholeFaceFrom`) make one slice;
+ * a piece whose range the buffers do not hold fails the whole slice.
  */
 export function createFaceHighlightGeometry(
   bodyObject: THREE.Object3D,
-  face: Pick<FaceTopology, 'triangleStart' | 'triangleCount'>
+  face: FaceSlice | readonly FaceSlice[]
 ): THREE.BufferGeometry | null {
   const installed: THREE.BufferGeometry[] = [];
   forEachMesh(bodyObject, (mesh) => {
@@ -35,26 +39,49 @@ export function createFaceHighlightGeometry(
   const position = source.getAttribute('position');
   const normal = source.getAttribute('normal');
   const index = source.getIndex();
-  const start = face.triangleStart * 3;
-  const end = (face.triangleStart + face.triangleCount) * 3;
-  if (
-    !position ||
-    !normal ||
-    !index ||
-    !Number.isInteger(start) ||
-    !Number.isInteger(end) ||
-    start < 0 ||
-    end <= start ||
-    end > index.count
-  ) {
+  if (!position || !normal || !index) {
+    return null;
+  }
+  const faces: readonly FaceSlice[] = Array.isArray(face) ? face : [face];
+  const ranges: [number, number][] = [];
+  for (const piece of faces) {
+    const start = piece.triangleStart * 3;
+    const end = (piece.triangleStart + piece.triangleCount) * 3;
+    if (
+      !Number.isInteger(start) ||
+      !Number.isInteger(end) ||
+      start < 0 ||
+      end <= start ||
+      end > index.count
+    ) {
+      return null;
+    }
+    ranges.push([start, end]);
+  }
+  if (ranges.length === 0) {
     return null;
   }
 
   const geometry = new FaceHighlightGeometry();
   geometry.setAttribute('position', position);
   geometry.setAttribute('normal', normal);
-  geometry.setIndex(
-    new THREE.BufferAttribute(index.array.slice(start, end), 1)
-  );
+  if (ranges.length === 1) {
+    const [start, end] = ranges[0]!;
+    geometry.setIndex(
+      new THREE.BufferAttribute(index.array.slice(start, end), 1)
+    );
+    return geometry;
+  }
+  const indices = index.array;
+  const total = ranges.reduce((sum, [start, end]) => sum + end - start, 0);
+  const slice = new (
+    indices.constructor as new (length: number) => typeof indices
+  )(total);
+  let at = 0;
+  for (const [start, end] of ranges) {
+    slice.set(indices.subarray(start, end), at);
+    at += end - start;
+  }
+  geometry.setIndex(new THREE.BufferAttribute(slice, 1));
   return geometry;
 }
