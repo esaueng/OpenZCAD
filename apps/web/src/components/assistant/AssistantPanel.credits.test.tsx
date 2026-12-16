@@ -178,7 +178,9 @@ describe('assistant credits', () => {
     await user.click(screen.getByRole('button', { name: 'See plans' }));
     const plans = await screen.findByRole('tab', { name: 'Plans' });
     expect(plans.getAttribute('aria-selected')).toBe('true');
-    expect(await screen.findByText('AI credits per month')).toBeTruthy();
+    // Free's card, with its monthly credits, is what the panel points to.
+    const free = await screen.findByRole('listitem', { name: 'Free' });
+    expect(free.textContent).toContain('AI credits per month');
   });
 
   it('does not offer Plans to Premium', async () => {

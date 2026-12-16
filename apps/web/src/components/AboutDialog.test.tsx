@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type * as NativeShell from '../lib/nativeShell';
 import type * as DesktopBridge from '../lib/desktopBridge';
@@ -67,6 +67,9 @@ describe('About OpenZCAD', () => {
       within(about).getAllByText(/open-source parametric CAD/)
     ).toHaveLength(1);
     expect(
+      within(about).getByRole('link', { name: 'Website' })
+    ).toHaveAttribute('href', 'https://openzcad.com');
+    expect(
       within(about).getByRole('link', { name: 'Source code' })
     ).toBeVisible();
     expect(
@@ -74,5 +77,44 @@ describe('About OpenZCAD', () => {
     ).toBeVisible();
     within(about).getByRole('button', { name: 'Show welcome again' }).click();
     expect(onShowWelcomeAgain).toHaveBeenCalledTimes(1);
+  });
+
+  it('compares the plans on a card each, saying shared allowances once', () => {
+    render(<AboutDialog initialTab="plans" onClose={vi.fn()} />);
+    const about = screen.getByRole('dialog', { name: 'About OpenZCAD' });
+    expect(about).toHaveTextContent(
+      'Both plans include modeling and export on this device and private AI (zero data retention).'
+    );
+    // An explicit list role: WebKit drops list semantics from a list
+    // drawn without markers, so VoiceOver on iPhone and iPad lost it.
+    expect(
+      within(about).getByRole('list', { name: 'Free and Premium plans' })
+    ).toHaveAttribute('role', 'list');
+    const free = within(about).getByRole('listitem', { name: 'Free' });
+    const premium = within(about).getByRole('listitem', { name: 'Premium' });
+    expect(free).toHaveTextContent('Account storage100 MB');
+    expect(premium).toHaveTextContent('Account storage1 GB');
+    // Shared rows are not repeated on the cards.
+    expect(free).not.toHaveTextContent('Private AI');
+    expect(
+      within(premium).getByRole('button', { name: 'Upgrade · coming soon' })
+    ).toBeDisabled();
+    fireEvent.click(within(about).getByText('How credits work'));
+    expect(about).toHaveTextContent('$10 a month or $50 a year');
+  });
+
+  // App Store Review Guideline 3.1.1: no price or upgrade path that is
+  // not Apple's in-app purchase inside the iPhone and iPad app.
+  it('states the allowances but no price or upgrade button on iPhone and iPad', () => {
+    host.ios = true;
+    render(<AboutDialog initialTab="plans" onClose={vi.fn()} />);
+    const about = screen.getByRole('dialog', { name: 'About OpenZCAD' });
+    expect(
+      within(about).getByRole('listitem', { name: 'Premium' })
+    ).toHaveTextContent('Cloud projects10,000');
+    fireEvent.click(within(about).getByText('How credits work'));
+    expect(about).not.toHaveTextContent('$');
+    expect(about).not.toHaveTextContent(/paid plans/i);
+    expect(within(about).queryByRole('button', { name: /Upgrade/ })).toBeNull();
   });
 });

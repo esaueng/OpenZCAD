@@ -4,6 +4,7 @@ import {
   ArrowUpRight,
   Cloud,
   Code,
+  Globe,
   History,
   HardDrive,
   MousePointer2,
@@ -24,6 +25,9 @@ import { ExternalAnchor } from './ExternalAnchor';
 import { MoreText } from './MoreText';
 
 export const SOURCE_REPOSITORY_URL = 'https://github.com/esaueng/OpenZCAD';
+
+/** The project's public site (still being built). */
+export const WEBSITE_URL = 'https://openzcad.com';
 
 type Highlight = {
   Icon: typeof History;
@@ -139,40 +143,101 @@ function AboutIdentity() {
   );
 }
 
-/** Free beside Premium, from the deployment's default allowances. */
-export function PlansTable() {
+/**
+ * The allowances both plans share (modeling on this device, private AI),
+ * said once in a line, and the ones that differ, side by side on a card per
+ * plan. Both come from the same `planRows()`, so the cards cannot drift
+ * from the deployment's defaults.
+ */
+function splitPlanRows() {
+  const rows = planRows();
+  return {
+    shared: rows.filter((row) => row.free === row.premium),
+    compared: rows.filter((row) => row.free !== row.premium)
+  };
+}
+
+/** "a, b and c", each label's first letter lowercased to sit mid-sentence. */
+function listSentence(labels: readonly string[]): string {
+  const words = labels.map(
+    (label) => label.charAt(0).toLowerCase() + label.slice(1)
+  );
+  if (words.length < 2) return words.join('');
+  return `${words.slice(0, -1).join(', ')} and ${words.at(-1)}`;
+}
+
+/**
+ * Free beside Premium, from the deployment's default allowances.
+ *
+ * The iPhone and iPad app states the allowances but not the price or an
+ * upgrade button: App Store Review Guideline 3.1.1 keeps an app from
+ * pointing people at a way to pay other than Apple's in-app purchase, and
+ * there is no in-app purchase yet. Premium is invite-only in the beta, so
+ * nothing there can be bought anyway.
+ */
+export function PlansPanel() {
+  const id = useId();
+  const { shared, compared } = splitPlanRows();
+  const ios = aboutHost() === 'ios';
+  const plans = [
+    { key: 'free', name: 'Free', tagline: 'Everything you need to model.' },
+    {
+      key: 'premium',
+      name: 'Premium',
+      tagline: 'More cloud room and AI credits.'
+    }
+  ] as const;
   return (
     <div className="about-plans">
-      <table className="about-plans-table">
-        <caption className="visually-hidden">Free and Premium plans</caption>
-        <thead>
-          <tr>
-            <td />
-            <th scope="col">Free</th>
-            <th scope="col">Premium</th>
-          </tr>
-        </thead>
-        <tbody>
-          {planRows().map((row) => (
-            <tr key={row.label}>
-              <th scope="row">{row.label}</th>
-              <td>{row.free}</td>
-              <td>{row.premium}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      <p className="about-note">Premium is invite-only during the beta.</p>
-      <MoreText>
-        A message to the assistant costs 1 credit, or 3 with drawings attached;
-        credits reset on the 1st of each month. {PLANS_PRIVATE_AI_NOTE} Premium
-        gives you 10× the credits, more storage and more requests at once. Paid
-        plans ($10 a month or $50 a year) are on the way. Settings › Account
-        shows your own allowances.
+      {shared.length > 0 && (
+        <p className="about-plans-shared">
+          Both plans include {listSentence(shared.map((row) => row.label))}.
+        </p>
+      )}
+      {/* role="list": WebKit (the iPhone and iPad app) drops list semantics
+          from a list drawn without markers. */}
+      <ul
+        className="about-plan-cards"
+        role="list"
+        aria-label="Free and Premium plans"
+      >
+        {plans.map((plan) => (
+          <li
+            key={plan.key}
+            className={`about-plan-card${plan.key === 'premium' ? ' is-premium' : ''}`}
+            aria-labelledby={`${id}-${plan.key}`}
+          >
+            <div className="about-plan-head">
+              <h3 id={`${id}-${plan.key}`}>{plan.name}</h3>
+              {plan.key === 'premium' && (
+                <span className="about-plan-badge">Invite-only</span>
+              )}
+            </div>
+            <p className="about-plan-tagline">{plan.tagline}</p>
+            <dl className="about-plan-allowances">
+              {compared.map((row) => (
+                <div key={row.label}>
+                  <dt>{row.label}</dt>
+                  <dd>{row[plan.key]}</dd>
+                </div>
+              ))}
+            </dl>
+            {plan.key === 'premium' && !ios && (
+              <button type="button" className="primary about-upgrade" disabled>
+                Upgrade · coming soon
+              </button>
+            )}
+          </li>
+        ))}
+      </ul>
+      <MoreText summary="How credits work">
+        Premium is invite-only during the beta. A message to the assistant costs
+        1 credit, or 3 with drawings attached; credits reset on the 1st of each
+        month. {PLANS_PRIVATE_AI_NOTE}{' '}
+        {ios
+          ? 'Settings › Account shows your own allowances.'
+          : 'Paid plans ($10 a month or $50 a year) are on the way. Settings › Account shows your own allowances.'}
       </MoreText>
-      <button type="button" className="primary about-upgrade" disabled>
-        Upgrade · coming soon
-      </button>
     </div>
   );
 }
@@ -361,9 +426,18 @@ export function AboutDialog({
         role="tabpanel"
         aria-labelledby={`${id}-tab-${tab}`}
       >
-        {tab === 'overview' ? <AboutOverview lead={false} /> : <PlansTable />}
+        {tab === 'overview' ? <AboutOverview lead={false} /> : <PlansPanel />}
       </div>
       <footer className="about-actions about-links">
+        <ExternalAnchor className="about-link" href={WEBSITE_URL}>
+          <Globe size={16} aria-hidden="true" />
+          <span>Website</span>
+          <ArrowUpRight
+            className="about-link-out"
+            size={14}
+            aria-hidden="true"
+          />
+        </ExternalAnchor>
         <ExternalAnchor className="about-link" href={SOURCE_REPOSITORY_URL}>
           <Code size={16} aria-hidden="true" />
           <span>Source code</span>
