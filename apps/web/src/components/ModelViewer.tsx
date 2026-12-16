@@ -9629,10 +9629,10 @@ export function ModelViewer({
     /** Applies a hover now and tells the dwell that is what is on screen. */
     function applyHover(result: PickCandidate | null) {
       hoverDwellRef.current.reset(result);
-      // I01: Project takes the one edge under the pointer, never the smooth
-      // run it continues into, so its hover lights that edge alone.
+      // I01: Project takes the one edge under the pointer, never the rest
+      // of the curve it was cut from, so its hover lights that edge alone.
       selection.applyHover(result, {
-        edgeRun: !sketchToolTakesReference(sketchModeRef.current?.tool)
+        wholeEdge: !sketchToolTakesReference(sketchModeRef.current?.tool)
       });
       syncE2eHoverState(result);
       const nextProfileId = result?.region?.profileId ?? null;

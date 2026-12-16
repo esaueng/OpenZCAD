@@ -12,7 +12,7 @@ import {
   type BatchedEdgeTarget
 } from '../render/edgeOverlay';
 import { findBodyId, forEachMesh } from '../pick/meshes';
-import { edgeRunFrom } from '../pick/edgeChain';
+import { wholeEdgeFrom } from '../pick/edgeChain';
 import {
   EDGE_HOVER_COLOR,
   EDGE_HOVER_WIDTH,
@@ -353,8 +353,8 @@ export class SelectionManager {
 
   private options: SelectionManagerOptions;
   private hoveredEdgeTarget: EdgeHoverTarget | null = null;
-  /** Whether the last edge hover lit the smooth run (see `applyHover`). */
-  private hoverEdgeRun = true;
+  /** Whether the last edge hover lit the whole curve (see `applyHover`). */
+  private hoverWholeEdge = true;
   private hoverFaceKey: string | null = null;
   /** Last cursor written, so an unchanged one is not rewritten per frame. */
   private lastCursor: string | null = null;
@@ -649,19 +649,25 @@ export class SelectionManager {
    * whole-body picks, which are imported meshes without face topology — a
    * body-wide emissive lift.
    *
-   * `edgeRun: false` lights only the edge under the pointer, never the
-   * smooth run it continues into: a step that takes that one edge (the
-   * sketch's Project) must not show more than it will take.
+   * An edge lights what a single click on it picks (`wholeEdgeFrom`): every
+   * piece of the curve it was cut from, never the longer smooth run a double
+   * click walks. `wholeEdge: false` lights only the edge under the pointer:
+   * a step that takes that one edge (the sketch's Project) must not show
+   * more than it will take.
    */
   applyHover(
     candidate: PickCandidate | null,
-    options: { edgeRun?: boolean } = {}
+    options: {
+      wholeEdge?: boolean;
+      /** @deprecated The former name of `wholeEdge`; still honoured. */
+      edgeRun?: boolean;
+    } = {}
   ) {
-    const edgeRun = options.edgeRun ?? true;
-    if (edgeRun !== this.hoverEdgeRun) {
+    const wholeEdge = options.wholeEdge ?? options.edgeRun ?? true;
+    if (wholeEdge !== this.hoverWholeEdge) {
       // The same edge re-hovered keeps what it lit; a change of rule must
       // relight it, so it is dropped first.
-      this.hoverEdgeRun = edgeRun;
+      this.hoverWholeEdge = wholeEdge;
       this.setEdgeHover(null);
     }
     this.setRegionHover(candidate?.region ? candidate.hit.object : null);
@@ -677,7 +683,7 @@ export class SelectionManager {
         : null;
     let hoveredTopologyIds: readonly string[] = [];
     if (
-      edgeRun &&
+      wholeEdge &&
       hoveredEdge &&
       isBatchedEdgeTarget(hoveredEdge) &&
       !(
@@ -689,8 +695,11 @@ export class SelectionManager {
         .bodies()
         .find((body) => body.bodyId === hoveredEdge.owner.bodyId)?.topology;
       if (topology) {
-        const run = edgeRunFrom(topology.edges, hoveredEdge.owner.topologyId);
-        hoveredTopologyIds = run.length > 1 ? run : [];
+        const pieces = wholeEdgeFrom(
+          topology.edges,
+          hoveredEdge.owner.topologyId
+        );
+        hoveredTopologyIds = pieces.length > 1 ? pieces : [];
       }
     }
     this.setEdgeHover(hoveredEdge, hoveredTopologyIds);
