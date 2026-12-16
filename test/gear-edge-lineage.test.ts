@@ -147,7 +147,7 @@ describe('gear edge names (M14)', { timeout: 300_000 }, () => {
     expect(edgeNames(back)).toEqual(names);
   });
 
-  it('names whole-face and keep-diameter teeth, leaving unnamed only the halves a collar seam cuts', async () => {
+  it('names whole-face and keep-diameter teeth, hiding the seams where tips run flush into the collars', async () => {
     const whole = await teethOnBoss(adapter, {});
     // A plain boss leaves no face but the gear's: 20 teeth × 24 edges.
     expect(expectAllNamed(whole.body)).toHaveLength(480);
@@ -158,19 +158,33 @@ describe('gear edge names (M14)', { timeout: 300_000 }, () => {
       edge.reference ? [edge.reference.lineageName] : []
     );
     expect(new Set(names).size).toBe(names.length);
-    // The tips stand flush on the collars, and each collar's seam cuts the
-    // arc it shares with one tip in two. Neither half is "the" edge between
-    // the two faces, and at one height nothing fixed tells them apart, so
-    // both go unnamed rather than risk one taking the other's name. They are
-    // smooth edges: no fillet or chamfer applies to them.
+    // The tips stand flush on the collars: tip and collar are one cylinder,
+    // so where they meet is a seam of that surface, hidden and never picked,
+    // like the line between a STEP exporter's two half cylinders. No fillet
+    // or chamfer applies to a smooth edge, so nothing is lost by it.
     const faceName = new Map(
       partial.body.topology!.faces.map(
         (face) => [face.hash, face.reference!.lineageName] as const
       )
     );
-    const unnamed = edges.filter((edge) => !edge.reference);
-    expect(unnamed).toHaveLength(4);
-    for (const edge of unnamed) expect(edge.isSmooth).toBe(true);
+    expect(edges.filter((edge) => !edge.reference)).toEqual([]);
+    const tipJoins = partial.body.topology!.edges.filter((edge) => {
+      const faces = edge.adjacentFaceHashes!.map((hash) => faceName.get(hash)!);
+      return (
+        faces.some((face) => /\.collar\./.test(face)) &&
+        faces.some((face) => /\.tip$/.test(face))
+      );
+    });
+    // Every one of the 20 tips meets both collars, and each collar's own
+    // seam cuts the arc it shares with tooth 0 in two.
+    expect(tipJoins).toHaveLength(42);
+    for (const edge of tipJoins) {
+      expect(edge).toMatchObject({ displayRole: 'seam', isSmooth: true });
+    }
+    // Neither half of a cut arc is "the" edge between the two faces, and at
+    // one height nothing fixed tells them apart, so both still go unnamed
+    // rather than risk one taking the other's name.
+    const unnamed = tipJoins.filter((edge) => !edge.reference);
     expect(
       unnamed
         .map((edge) =>
@@ -186,10 +200,13 @@ describe('gear edge names (M14)', { timeout: 300_000 }, () => {
       'gear.face.collar.start|gear.face.tooth[0].tip',
       'gear.face.collar.start|gear.face.tooth[0].tip'
     ]);
+    const seamNames = tipJoins.flatMap((edge) =>
+      edge.reference ? [edge.reference.lineageName] : []
+    );
     for (const end of ['start', 'end'] as const) {
-      expect(names).not.toContain(between(`collar.${end}`, 'tooth[0].tip'));
-      // Every other tip meets the collar in one edge.
-      expect(names).toContain(between(`collar.${end}`, 'tooth[7].tip'));
+      expect(seamNames).not.toContain(between(`collar.${end}`, 'tooth[0].tip'));
+      // Every other tip meets the collar in one edge, still named.
+      expect(seamNames).toContain(between(`collar.${end}`, 'tooth[7].tip'));
     }
     expect(names.filter((name) => /\.piece\./.test(name))).toEqual([]);
     for (const name of [

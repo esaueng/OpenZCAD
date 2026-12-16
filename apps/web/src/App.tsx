@@ -1093,8 +1093,8 @@ import {
   translationForRoundedMove
 } from '@openzcad/viewport/move-transform';
 import {
-  closedCircleLoopSelections,
-  edgeRunSelections
+  edgeRunSelections,
+  wholeEdgeSelections
 } from '@openzcad/viewport/edge-chain';
 import {
   faceBoundaryEdges,
@@ -25688,22 +25688,23 @@ export function App() {
   }
 
   /**
-   * What a click on `selection` picks: the whole circle when it is one arc of
-   * a circle the body holds in pieces (see `closedCircleLoopSelections`),
-   * otherwise the selection itself.
+   * What a click on `selection` picks: every piece of the curve it is one
+   * piece of — a circle the body holds in pieces, or a curve split where it
+   * crosses a hidden seam (see `wholeEdgeSelections`) — otherwise the
+   * selection itself. Hover lights the same pieces.
    */
-  function wholeCircleOf(selection: TopologySelection): TopologySelection[] {
+  function wholeEdgeOf(selection: TopologySelection): TopologySelection[] {
     const edges =
       selection.kind === 'edge'
         ? representations[selection.bodyId]?.topology?.edges
         : undefined;
     if (!edges || !selection.topologyId) return [selection];
-    const loop = closedCircleLoopSelections(
+    const pieces = wholeEdgeSelections(
       edges,
       selection.topologyId,
       selection.bodyId
     );
-    return loop.length > 1 ? loop : [selection];
+    return pieces.length > 1 ? pieces : [selection];
   }
 
   /** Resolve every member before changing the command's edge selection. */
@@ -25728,7 +25729,7 @@ export function App() {
     }
     if (!toggle) return command.setEdges(picks);
 
-    // The pieces of one circle go in or come out together on a single click.
+    // The pieces of one curve go in or come out together on a single click.
     const held = command.slots.edges.filter(
       (edge) => edge.bodyId === picks[0]!.bodyId
     );
@@ -25899,7 +25900,7 @@ export function App() {
       // under it.
       const command = inPlaceRef.current;
       if (selection?.kind === 'edge' && command.spec?.edgeMode) {
-        const pieces = wholeCircleOf(selection);
+        const pieces = wholeEdgeOf(selection);
         if (pieces.length === 1) {
           const edge = inPlaceEdgeForSelection(selection);
           return edge ? command.pickEdge(edge) : true;
@@ -26704,7 +26705,7 @@ export function App() {
       const sameBody = selectedEdges.every(
         (edge) => edge.bodyId === selection.bodyId
       );
-      const pieces = wholeCircleOf(selection);
+      const pieces = wholeEdgeOf(selection);
       const pieceIds = new Set(pieces.map((piece) => piece.topologyId));
       const alreadySelected = selectedEdges.some(
         (edge) => edge.topologyId === selection.topologyId

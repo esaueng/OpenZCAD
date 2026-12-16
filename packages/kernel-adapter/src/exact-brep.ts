@@ -13,6 +13,7 @@ import {
   type EdgeCurve
 } from '@openzcad/shared';
 import {
+  ANALYTIC_MATCH_EPSILON,
   GEOMETRY_EPSILON,
   add,
   cross,
@@ -64,43 +65,142 @@ function cylinderSurface(
   return origin && axis && radius !== null ? { origin, axis, radius } : null;
 }
 
-export function sameSphereSurface(kernel: RemusKernel, faces: number[]): boolean {
+/** Absolute size of every coordinate and length in `values`, at least 1. */
+function surfaceScale(values: readonly (Vec3 | number)[]): number {
+  let largest = 1;
+  for (const value of values) {
+    if (typeof value === 'number') {
+      largest = Math.max(largest, Math.abs(value));
+    } else {
+      largest = Math.max(
+        largest,
+        Math.abs(value.x),
+        Math.abs(value.y),
+        Math.abs(value.z)
+      );
+    }
+  }
+  return largest;
+}
+
+function samePoint(a: Vec3, b: Vec3, tolerance: number): boolean {
+  return length(subtract(a, b)) <= tolerance;
+}
+
+/** Unit directions on one line, either way round. */
+function parallel(a: Vec3, b: Vec3): boolean {
+  return 1 - Math.abs(dot(a, b)) <= ANALYTIC_MATCH_EPSILON;
+}
+
+/**
+ * Whether two analytic records describe one and the same surface. Each copy
+ * of a split surface can carry its own placement — a STEP file gives each half
+ * cylinder its own axis origin — so a cylinder is compared by its axis *line*,
+ * not by the point the record happens to name on it.
+ *
+ * A torus record publishes no axis, so its centre and radii are necessary but
+ * not sufficient; `brepEdgeDisplayRole` asks the kernel's G1 verdict for it.
+ */
+function sameRecordedSurface(
+  type: string,
+  first: Record<string, unknown> | null,
+  second: Record<string, unknown> | null
+): boolean {
+  if (type === 'cylinder') {
+    const a = cylinderSurface(first);
+    const b = cylinderSurface(second);
+    if (!a || !b) return false;
+    const tolerance =
+      surfaceScale([a.origin, b.origin, a.radius, b.radius]) *
+      ANALYTIC_MATCH_EPSILON;
+    const offset = subtract(b.origin, a.origin);
+    const offAxis = length(
+      subtract(offset, scale(a.axis, dot(offset, a.axis)))
+    );
+    return (
+      parallel(a.axis, b.axis) &&
+      offAxis <= tolerance &&
+      Math.abs(a.radius - b.radius) <= tolerance
+    );
+  }
+  if (type === 'cone') {
+    const apexes = [finiteVec3(first?.apex), finiteVec3(second?.apex)];
+    const rawAxes = [finiteVec3(first?.axis), finiteVec3(second?.axis)];
+    const axes = rawAxes.map((axis) => (axis ? normalized(axis) : null));
+    const angles = [first?.halfAngle, second?.halfAngle];
+    if (
+      !apexes[0] ||
+      !apexes[1] ||
+      !axes[0] ||
+      !axes[1] ||
+      typeof angles[0] !== 'number' ||
+      typeof angles[1] !== 'number'
+    ) {
+      return false;
+    }
+    const tolerance =
+      surfaceScale([apexes[0], apexes[1]]) * ANALYTIC_MATCH_EPSILON;
+    // Same direction, not merely parallel: the opposite nappe shares the apex.
+    return (
+      dot(axes[0], axes[1]) >= 1 - ANALYTIC_MATCH_EPSILON &&
+      samePoint(apexes[0], apexes[1], tolerance) &&
+      Math.abs(angles[0] - angles[1]) <= ANALYTIC_MATCH_EPSILON
+    );
+  }
+  if (type === 'sphere' || type === 'torus') {
+    const centers = [finiteVec3(first?.center), finiteVec3(second?.center)];
+    const radiusKeys =
+      type === 'sphere' ? ['radius'] : ['majorRadius', 'minorRadius'];
+    const radii = radiusKeys.map((key) => [first?.[key], second?.[key]]);
+    if (
+      !centers[0] ||
+      !centers[1] ||
+      radii.some(([a, b]) => typeof a !== 'number' || typeof b !== 'number')
+    ) {
+      return false;
+    }
+    const numbers = radii.flat() as number[];
+    const tolerance =
+      surfaceScale([centers[0], centers[1], ...numbers]) *
+      ANALYTIC_MATCH_EPSILON;
+    return (
+      samePoint(centers[0], centers[1], tolerance) &&
+      radii.every(
+        ([a, b]) => Math.abs((a as number) - (b as number)) <= tolerance
+      )
+    );
+  }
+  return false;
+}
+
+/**
+ * True when `faces` are two different faces lying on one round surface, so
+ * the edge they share is only where that surface was cut in two.
+ *
+ * Remus builds a sphere from two hemispheres, and many STEP exporters write
+ * every cylinder, cone and torus as two half faces, each on its own copy of
+ * the same surface. The edge between two such faces is not a corner of the
+ * part: drawn, it is the line down the side of an imported pipe and along its
+ * bore, and the place a click on the pipe's saddle stopped short.
+ */
+export function sameRoundSurface(
+  kernel: RemusKernel,
+  faces: number[]
+): boolean {
+  if (faces.length !== 2 || faces[0] === faces[1]) {
+    return false;
+  }
+  const type = surfaceTypeOf(kernel, faces[0]!);
   if (
-    faces.length !== 2 ||
-    faces.some((face) => surfaceTypeOf(kernel, face) !== 'sphere')
+    !PERIODIC_SURFACE_TYPES.has(type) ||
+    surfaceTypeOf(kernel, faces[1]!) !== type
   ) {
     return false;
   }
-  const records = faces.map((face) => analyticSurfaceRecord(kernel, face));
-  const centers = records.map((record) => finiteVec3(record?.center));
-  const radii = records.map((record) => record?.radius);
-  if (
-    !centers[0] ||
-    !centers[1] ||
-    typeof radii[0] !== 'number' ||
-    typeof radii[1] !== 'number'
-  ) {
-    return false;
-  }
-  const scale = Math.max(
-    1,
-    Math.abs(centers[0].x),
-    Math.abs(centers[0].y),
-    Math.abs(centers[0].z),
-    Math.abs(centers[1].x),
-    Math.abs(centers[1].y),
-    Math.abs(centers[1].z),
-    Math.abs(radii[0]),
-    Math.abs(radii[1])
-  );
-  const tolerance = scale * GEOMETRY_EPSILON;
-  return (
-    Math.abs(radii[0] - radii[1]) <= tolerance &&
-    Math.hypot(
-      centers[0].x - centers[1].x,
-      centers[0].y - centers[1].y,
-      centers[0].z - centers[1].z
-    ) <= tolerance
+  return sameRecordedSurface(
+    type,
+    analyticSurfaceRecord(kernel, faces[0]!),
+    analyticSurfaceRecord(kernel, faces[1]!)
   );
 }
 
@@ -504,12 +604,15 @@ export function brepSmoothEdges(
 }
 
 /**
- * A periodic face references its UV-closing seam twice. Remus's sphere is
- * currently built from two same-surface hemispheres, so their smooth equator
- * fragments are display seams too. Neither case is a physical feature edge.
+ * A periodic face references its UV-closing seam twice. A round surface can
+ * also be held as two faces on one surface — Remus's sphere is two
+ * hemispheres, and STEP exporters commonly write cylinders, cones and tori as
+ * two halves — and the edge between those halves is a seam too (see
+ * `sameRoundSurface`). None of these is a physical feature edge.
  * Spline self-seams require RemusKernel.getSolidSmoothEdges's G1 verdict:
  * smooth self-owned edges are seams; creases and unavailable verdicts stay
- * features. Spline closure flags alone cannot rule out a real crease.
+ * features. Spline closure flags alone cannot rule out a real crease. A torus
+ * record names no axis, so a torus split needs that verdict as well.
  */
 export function brepEdgeDisplayRole(
   kernel: RemusKernel,
@@ -531,7 +634,13 @@ export function brepEdgeDisplayRole(
       return 'seam';
     }
   }
-  return sameSphereSurface(kernel, uniqueOwners) ? 'seam' : 'feature';
+  if (!sameRoundSurface(kernel, uniqueOwners)) {
+    return 'feature';
+  }
+  return surfaceTypeOf(kernel, uniqueOwners[0]!) === 'torus' &&
+    isSmooth !== true
+    ? 'feature'
+    : 'seam';
 }
 
 /**

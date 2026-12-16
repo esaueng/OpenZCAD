@@ -202,7 +202,7 @@ describe('edge hover styling', () => {
     expect(overlay.hoverEdges.material.opacity).toBe(0);
   });
 
-  it('computes a smooth run only when the edge candidate changes', () => {
+  it('computes the whole edge only when the edge candidate changes', () => {
     const { manager, renders, setBodies } = makeManager();
     const { bodyId, overlay, selection, hit, topology } = makeBatchedEdge(true);
     setBodies([{ bodyId, topology } as unknown as BodyRepresentation]);
@@ -215,26 +215,45 @@ describe('edge hover styling', () => {
     expect(renders()).toBe(afterFirstCandidate);
   });
 
-  it('lights only the hovered edge, not its smooth run, when asked to', () => {
+  it('lights only the hovered edge, not the rest of its curve, when asked to', () => {
     const { manager, setBodies } = makeManager();
     const { bodyId, overlay, selection, hit, topology } = makeBatchedEdge(true);
     setBodies([{ bodyId, topology } as unknown as BodyRepresentation]);
     const hovered = candidate({ kind: 'edge', selection, hit });
 
-    manager.applyHover(hovered, { edgeRun: false });
+    manager.applyHover(hovered, { wholeEdge: false });
     expect(overlay.hoverEdges.geometry.instanceCount).toBe(2);
     expect(manager.hoveredEdgeTopologyIds()).toEqual([selection.topologyId]);
 
-    // The same edge under the default rule relights with its run, and back.
+    // The same edge under the default rule relights with its other piece,
+    // and back.
     manager.applyHover(hovered);
     expect(overlay.hoverEdges.geometry.instanceCount).toBe(3);
     expect(manager.hoveredEdgeTopologyIds()).toHaveLength(2);
-    manager.applyHover(hovered, { edgeRun: false });
+    manager.applyHover(hovered, { wholeEdge: false });
     expect(overlay.hoverEdges.geometry.instanceCount).toBe(2);
     expect(manager.hoveredEdgeTopologyIds()).toEqual([selection.topologyId]);
 
-    manager.applyHover(null, { edgeRun: false });
+    manager.applyHover(null, { wholeEdge: false });
     expect(manager.hoveredEdgeTopologyIds()).toEqual([]);
+  });
+
+  it('lights what a click takes, not the run a double click walks', () => {
+    // A third edge meets the shared vertex, so the straight continuation is
+    // a double-click run and not one curve cut in two.
+    const { manager, setBodies } = makeManager();
+    const { bodyId, overlay, selection, hit, topology } = makeBatchedEdge(true);
+    topology.edges.push({
+      topologyId: 'edge-wall',
+      hash: 44,
+      vertexIds: [2, 4],
+      points: [2, 0, 0, 2, 0, -1]
+    });
+    setBodies([{ bodyId, topology } as unknown as BodyRepresentation]);
+
+    manager.applyHover(candidate({ kind: 'edge', selection, hit }));
+    expect(manager.hoveredEdgeTopologyIds()).toEqual([selection.topologyId]);
+    expect(overlay.hoverEdges.geometry.instanceCount).toBe(2);
   });
 
   it('does not duplicate a selected edge with the batched hover overlay', () => {

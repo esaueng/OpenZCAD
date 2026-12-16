@@ -102,6 +102,19 @@ const TANGENT_TOLERANCE_DEG = 50;
  */
 const EXACT_TANGENT_AGREEMENT = Math.cos((20 * Math.PI) / 180);
 
+/**
+ * Degrees two pieces may turn at a split vertex and still be one curve, for
+ * `splitCurveFrom`.
+ *
+ * Much tighter than `TANGENT_TOLERANCE_DEG`, which deliberately admits a 45
+ * degree chamfer kink into a double-click run. A single click is not asking
+ * for a run, only for the curve that was cut: where a boolean or a STEP
+ * exporter splits an intersection curve at a seam, the two pieces continue
+ * each other to within the couple of degrees of chord error a display
+ * polyline carries. A real corner, even a shallow one, stays a corner.
+ */
+const SPLIT_CURVE_TOLERANCE_DEG = 10;
+
 type Vec3 = readonly [number, number, number];
 
 export interface EdgeChainOptions {
@@ -452,6 +465,11 @@ interface RunIndex {
   /** Every non-seam edge, walkable or not. */
   visibleIds: Set<string>;
   incidence: Incidence;
+  /**
+   * How many visible edge ends meet at each kernel vertex. A closed edge
+   * counts twice at its one vertex, like any edge that leaves and returns.
+   */
+  vertexDegree: Map<number, number>;
 }
 
 function buildRunIndex(
@@ -475,12 +493,19 @@ function buildRunIndex(
       byId.set(entry.topologyId, entry);
     }
   }
+  const vertexDegree = new Map<number, number>();
+  for (const edge of visibleEdges) {
+    for (const vertex of edge.vertexIds ?? []) {
+      vertexDegree.set(vertex, (vertexDegree.get(vertex) ?? 0) + 1);
+    }
+  }
   return {
     requestedWeld: weldTolerance,
     weld,
     byId,
     visibleIds: new Set(visibleEdges.map((edge) => edge.topologyId)),
-    incidence: indexEdges(ends)
+    incidence: indexEdges(ends),
+    vertexDegree
   };
 }
 
@@ -763,6 +788,94 @@ export function closedCircleLoopSelections(
 ): TopologySelection[] {
   const byId = new Map(edges.map((edge) => [edge.topologyId, edge]));
   return closedCircleLoopFrom(edges, seedTopologyId).map((topologyId) => {
+    const edge = byId.get(topologyId);
+    return {
+      bodyId,
+      kind: 'edge' as const,
+      topologyId,
+      hash: edge?.hash,
+      ...(edge?.reference ? { reference: edge.reference } : {})
+    };
+  });
+}
+
+/**
+ * The pieces of one curve that `seedTopologyId` was cut from, in order along
+ * it — or just the seed when it was not cut.
+ *
+ * A periodic surface needs a seam, and wherever a curve crosses one the
+ * kernel puts a vertex: the saddle where a branch pipe meets the main pipe
+ * is split into halves at the main pipe's seam, and its seam is hidden, so on
+ * screen it is one unbroken line of which a click took half. A vertex like
+ * that is recognisable from topology alone: once seams are set aside, only
+ * the curve's own two pieces meet there. Where a third visible edge meets —
+ * any real corner of the part, or the vertical tangent edge at a slot's
+ * end — the curve has genuinely ended, so a filleted rim still needs the
+ * deliberate double click of `edgeRunFrom`. The two pieces must also continue
+ * each other within `SPLIT_CURVE_TOLERANCE_DEG`.
+ *
+ * Only edges that publish `vertexIds` are joined; without them there is no
+ * way to tell a split point from a corner.
+ */
+export function splitCurveFrom(
+  edges: EdgeTopology[],
+  seedTopologyId: string
+): string[] {
+  const minDot = Math.cos((SPLIT_CURVE_TOLERANCE_DEG * Math.PI) / 180);
+  const { weld, byId, visibleIds, incidence, vertexDegree } = runIndexFor(
+    edges,
+    undefined
+  );
+  const seed = byId.get(seedTopologyId);
+  if (!seed) {
+    return visibleIds.has(seedTopologyId) ? [seedTopologyId] : [];
+  }
+  if (seed.closed) {
+    return [seed.topologyId];
+  }
+  const splitAt = (joint: Joint) =>
+    joint.vertex !== undefined && vertexDegree.get(joint.vertex) === 2;
+  const visited = new Set([seed.topologyId]);
+  const walk = (first: Step): string[] => {
+    const found: string[] = [];
+    let step: Step | null = first;
+    while (step && splitAt(step.joint)) {
+      step = continuation(step, incidence, visited, weld, minDot);
+      if (step) {
+        visited.add(step.edge.topologyId);
+        found.push(step.edge.topologyId);
+      }
+    }
+    return found;
+  };
+  const forward = walk(stepForward(seed));
+  const backward = walk(stepBackward(seed));
+  return [...backward.reverse(), seed.topologyId, ...forward];
+}
+
+/**
+ * Everything a single click on `seedTopologyId` picks: the whole circle when
+ * it is one arc of a circle held in pieces (`closedCircleLoopFrom`), otherwise
+ * the whole curve it was split from (`splitCurveFrom`), and otherwise the edge
+ * alone. Hover lights the same set, so the highlight never promises more or
+ * less than the click takes.
+ */
+export function wholeEdgeFrom(
+  edges: EdgeTopology[],
+  seedTopologyId: string
+): string[] {
+  const loop = closedCircleLoopFrom(edges, seedTopologyId);
+  return loop.length > 1 ? loop : splitCurveFrom(edges, seedTopologyId);
+}
+
+/** `wholeEdgeFrom` as selections; see `edgeRunSelections`. */
+export function wholeEdgeSelections(
+  edges: EdgeTopology[],
+  seedTopologyId: string,
+  bodyId: BodyId
+): TopologySelection[] {
+  const byId = new Map(edges.map((edge) => [edge.topologyId, edge]));
+  return wholeEdgeFrom(edges, seedTopologyId).map((topologyId) => {
     const edge = byId.get(topologyId);
     return {
       bodyId,
