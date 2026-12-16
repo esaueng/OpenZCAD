@@ -236,6 +236,10 @@ describe('edge hover styling', () => {
 
     manager.applyHover(null, { wholeEdge: false });
     expect(manager.hoveredEdgeTopologyIds()).toEqual([]);
+
+    // The option's former name is still honoured.
+    manager.applyHover(hovered, { edgeRun: false });
+    expect(manager.hoveredEdgeTopologyIds()).toEqual([selection.topologyId]);
   });
 
   it('lights what a click takes, not the run a double click walks', () => {

@@ -657,9 +657,13 @@ export class SelectionManager {
    */
   applyHover(
     candidate: PickCandidate | null,
-    options: { wholeEdge?: boolean } = {}
+    options: {
+      wholeEdge?: boolean;
+      /** @deprecated The former name of `wholeEdge`; still honoured. */
+      edgeRun?: boolean;
+    } = {}
   ) {
-    const wholeEdge = options.wholeEdge ?? true;
+    const wholeEdge = options.wholeEdge ?? options.edgeRun ?? true;
     if (wholeEdge !== this.hoverWholeEdge) {
       // The same edge re-hovered keeps what it lit; a change of rule must
       // relight it, so it is dropped first.

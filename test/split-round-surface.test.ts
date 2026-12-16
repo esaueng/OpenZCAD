@@ -18,14 +18,19 @@ import {
   brepSmoothEdges
 } from '../packages/kernel-adapter/src/exact-brep';
 import { transformMatrix } from '../packages/kernel-adapter/src/exact-math';
+import { silhouetteFaceOf } from '../packages/kernel-adapter/src/exact-sketch-projection';
+import { surfaceTypeOf } from '../packages/kernel-adapter/src/exact-sync-memo';
 import {
   RemusKernel,
   loadRemusTranslators
 } from '../packages/kernel-adapter/src/remus-runtime';
 import {
   edgeRunFrom,
+  splitCurveFrom,
   wholeEdgeFrom
 } from '../packages/viewport/src/pick/edgeChain';
+import { edgeBoundsRegion } from '@openzcad/geometry';
+import { projectionPickEdges } from '../apps/web/src/lib/sketch/projectionPickEdges';
 
 type Vec = { x: number; y: number; z: number };
 
@@ -162,6 +167,72 @@ describe('a round surface held as two faces', () => {
     }
   });
 
+  it('keeps two equal cylinders that cross a feature, however far from the origin', () => {
+    // Axes 5 mm apart: the edges where they cross are sharp. A tolerance that
+    // grew with the placement took the two for one surface 1e8 mm out.
+    for (const offset of [0, 1e8]) {
+      const kernel = new RemusKernel();
+      try {
+        const first = pipe(kernel, 10);
+        const second = placed(kernel, pipe(kernel, 10), { x: 0, y: 5, z: 0 });
+        const solid = placed(
+          kernel,
+          kernel.fuseAll(Uint32Array.of(first, second)),
+          { x: offset, y: 0, z: 0 }
+        );
+        const owners = JSON.parse(kernel.edgeToFaceMap(solid)) as Record<
+          string,
+          number[]
+        >;
+        const smooth = brepSmoothEdges(kernel, solid);
+        // Only where the two cylinders cross: the boolean also cuts each
+        // cylinder into several faces, and those joins are seams.
+        const record = (face: number) => kernel.getAnalyticSurfaceParams(face);
+        const crossings = Array.from(kernel.getSolidEdges(solid)).filter(
+          (edge) => {
+            const faces = [...new Set(owners[String(edge)] ?? [])];
+            return (
+              faces.length === 2 &&
+              faces.every(
+                (face) => surfaceTypeOf(kernel, face) === 'cylinder'
+              ) &&
+              record(faces[0]!) !== record(faces[1]!)
+            );
+          }
+        );
+        expect(crossings.length, `offset ${offset}`).toBeGreaterThan(0);
+        for (const edge of crossings) {
+          expect(
+            brepEdgeDisplayRole(kernel, edge, owners, smooth?.has(edge)),
+            `offset ${offset}`
+          ).toBe('feature');
+        }
+      } finally {
+        kernel.free();
+      }
+    }
+  });
+
+  it('still traces a half cylinder to the seams that bound it', () => {
+    // Hidden on screen, the join to the other half is still where this face
+    // ends: Project must not drop it from the face's outline.
+    const kernel = new RemusKernel();
+    try {
+      const solid = splitBar(kernel);
+      const half = Array.from(kernel.getSolidFaces(solid)).find(
+        (face) => surfaceTypeOf(kernel, face) === 'cylinder'
+      )!;
+      const read = silhouetteFaceOf(kernel, { solids: [solid] }, half);
+      expect(read.surface.kind).toBe('cylinder');
+      expect(read.boundary).toHaveLength(kernel.getFaceEdges(half).length);
+      expect(
+        read.boundary.filter((curve) => curve.kind === 'line')
+      ).toHaveLength(2);
+    } finally {
+      kernel.free();
+    }
+  });
+
   it('keeps the edge between two different cylinders a feature', () => {
     const kernel = new RemusKernel();
     try {
@@ -202,6 +273,17 @@ describe('which two faces are one round surface', () => {
       'feature'
     );
     expect(role(fake('cylinder', a, { ...a, radius: 10.5 }))).toBe('feature');
+    // Placement far out does not widen the match to a different cylinder.
+    const far = { ...a, origin: [1e8, 0, 0] };
+    expect(
+      role(fake('cylinder', far, { ...far, origin: [1e8, 0.001, 0] }))
+    ).toBe('feature');
+    expect(role(fake('cylinder', far, { ...far, origin: [2e8, 0, 0] }))).toBe(
+      'seam'
+    );
+    // A crease the kernel measured is a real edge, whatever the records say.
+    expect(role(fake('cylinder', a, { ...a }), false)).toBe('feature');
+    expect(role(fake('cylinder', a, { ...a }), true)).toBe('seam');
   });
 
   it('keeps the two nappes of a double cone apart', () => {
@@ -275,5 +357,64 @@ describe('a click on a curve cut at a seam', () => {
     } finally {
       kernel.free();
     }
+  });
+});
+
+describe('a seam to another face on the face outline Project traces', () => {
+  const ownSeam = {
+    topologyId: 'own',
+    hash: 1,
+    displayRole: 'seam' as const,
+    adjacentFaceHashes: [10, 10],
+    points: []
+  };
+  const toCollar = {
+    ...ownSeam,
+    topologyId: 'collar',
+    adjacentFaceHashes: [10, 11]
+  };
+  const rim = {
+    ...ownSeam,
+    topologyId: 'rim',
+    displayRole: 'feature' as const,
+    adjacentFaceHashes: [10, 12]
+  };
+
+  it('keeps a seam to a face outside the region and drops one inside it', () => {
+    expect(edgeBoundsRegion(ownSeam, new Set([10]))).toBe(false);
+    expect(edgeBoundsRegion(toCollar, new Set([10]))).toBe(true);
+    expect(edgeBoundsRegion(toCollar, new Set([10, 11]))).toBe(false);
+    expect(edgeBoundsRegion(rim, new Set([10]))).toBe(true);
+    expect(edgeBoundsRegion({ displayRole: 'seam' }, new Set([10]))).toBe(
+      false
+    );
+  });
+
+  it('picks the seam to the collar as part of the face boundary', () => {
+    expect(
+      projectionPickEdges([ownSeam, toCollar, rim], {
+        kind: 'face',
+        hash: 10
+      }).map((edge) => edge.topologyId)
+    ).toEqual(['collar', 'rim']);
+  });
+});
+
+describe('a single click never leaves its solid', () => {
+  it("does not weld onto another solid's edge that starts at the split point", () => {
+    const line = (id: string, from: number[], to: number[]) => ({
+      topologyId: id,
+      hash: 0,
+      points: [...from, ...to]
+    });
+    const edges: EdgeTopology[] = [
+      // Two keyed edges meeting at a right angle: a corner, not a split.
+      { ...line('a', [0, 0, 0], [10, 0, 0]), vertexIds: [1, 2] },
+      { ...line('b', [10, 0, 0], [10, 10, 0]), vertexIds: [2, 3] },
+      // Another solid's edge, with no vertices, running straight on.
+      line('other', [10, 0, 0], [20, 0, 0])
+    ];
+    expect(splitCurveFrom(edges, 'a')).toEqual(['a']);
+    expect(splitCurveFrom(edges, 'other')).toEqual(['other']);
   });
 });

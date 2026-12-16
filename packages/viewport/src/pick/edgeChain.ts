@@ -510,6 +510,26 @@ function buildRunIndex(
 }
 
 /**
+ * Each edge array's edges by topology id, built once: hover asks for the
+ * whole curve under every newly hovered edge, inside the render frame, and
+ * a map of a 100k-edge import rebuilt per hover cost milliseconds of it.
+ * Like `runIndexes`, an array identifies its contents.
+ */
+const edgeMaps = new WeakMap<EdgeTopology[], Map<string, EdgeTopology>>();
+
+function edgesById(edges: EdgeTopology[]): Map<string, EdgeTopology> {
+  let byId = edgeMaps.get(edges);
+  if (!byId) {
+    byId = new Map();
+    for (const edge of edges) {
+      if (!byId.has(edge.topologyId)) byId.set(edge.topologyId, edge);
+    }
+    edgeMaps.set(edges, byId);
+  }
+  return byId;
+}
+
+/**
  * The last index built for each edge array. Hover walks the run under every
  * newly hovered edge, inside the render frame, and re-indexing a 20k-edge
  * import each time cost around 5 ms of it. A body's `topology.edges` is
@@ -755,7 +775,7 @@ export function closedCircleLoopFrom(
   edges: EdgeTopology[],
   seedTopologyId: string
 ): string[] {
-  const byId = new Map(edges.map((edge) => [edge.topologyId, edge]));
+  const byId = edgesById(edges);
   const seed = byId.get(seedTopologyId);
   const circle = seed ? edgeCircle(seed) : null;
   if (!seed || !circle) {
@@ -835,12 +855,16 @@ export function splitCurveFrom(
   }
   const splitAt = (joint: Joint) =>
     joint.vertex !== undefined && vertexDegree.get(joint.vertex) === 2;
+  // Joined through kernel vertices only. An edge without `vertexIds` is
+  // reachable only by position, which cannot tell a split point from another
+  // solid's edge that merely starts there.
+  const keyed: Incidence = { ...incidence, unkeyed: [] };
   const visited = new Set([seed.topologyId]);
   const walk = (first: Step): string[] => {
     const found: string[] = [];
     let step: Step | null = first;
     while (step && splitAt(step.joint)) {
-      step = continuation(step, incidence, visited, weld, minDot);
+      step = continuation(step, keyed, visited, weld, minDot);
       if (step) {
         visited.add(step.edge.topologyId);
         found.push(step.edge.topologyId);
@@ -874,7 +898,7 @@ export function wholeEdgeSelections(
   seedTopologyId: string,
   bodyId: BodyId
 ): TopologySelection[] {
-  const byId = new Map(edges.map((edge) => [edge.topologyId, edge]));
+  const byId = edgesById(edges);
   return wholeEdgeFrom(edges, seedTopologyId).map((topologyId) => {
     const edge = byId.get(topologyId);
     return {

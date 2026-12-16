@@ -53,7 +53,7 @@ export type SilhouetteSurface =
 
 export interface SilhouetteFace {
   surface: SilhouetteSurface;
-  /** The face's boundary edges, seams left out. */
+  /** The face's boundary edges, leaving out seams inside the traced region. */
   boundary: readonly ProjectableEdgeCurve[];
   /**
    * Points on the face (its mesh triangles' centroids): which side of a
@@ -889,8 +889,26 @@ export function isSilhouetteSurfaceType(
  * measurements, its non-seam boundary edges, and its display triangles'
  * centroids.
  */
+/**
+ * Whether `edge` is part of the outline of the region made of the faces in
+ * `region`. A seam bounds nothing when every face it touches is in the
+ * region (a closed face's own seam, the seam between two traced sphere
+ * patches), but a seam to a face outside the region is still where the
+ * region ends: a gear tip flush on its collar, an exporter's half cylinder.
+ * A seam that names no faces is taken to bound nothing, as before.
+ */
+export function edgeBoundsRegion(
+  edge: Pick<EdgeTopology, 'displayRole' | 'adjacentFaceHashes'>,
+  region: ReadonlySet<number>
+): boolean {
+  if (edge.displayRole !== 'seam') return true;
+  const owners = edge.adjacentFaceHashes ?? [];
+  return owners.some((owner) => !region.has(owner));
+}
+
 export function silhouetteFaceFromTopology(
-  face: Pick<FaceTopology, 'geometry' | 'triangleStart' | 'triangleCount'>,
+  face: Pick<FaceTopology, 'geometry' | 'triangleStart' | 'triangleCount'> &
+    Partial<Pick<FaceTopology, 'hash'>>,
   edges: readonly EdgeTopology[],
   mesh: Pick<DerivedBodyRepresentation, 'mesh'>['mesh'] | undefined,
   /**
@@ -898,11 +916,18 @@ export function silhouetteFaceFromTopology(
    * included (`sphereSiblingFaces`), whose region the outline traces, since
    * the seams joining them bound nothing. `edges` are then all of theirs.
    */
-  patches: readonly Pick<
+  patches: readonly (Pick<
     FaceTopology,
     'geometry' | 'triangleStart' | 'triangleCount'
-  >[] = [face]
+  > &
+    Partial<Pick<FaceTopology, 'hash'>>)[] = [face]
 ): SilhouetteFace {
+  // The traced region by hash, when every face in it names one; without
+  // hashes every seam is left out, as it always was.
+  const regionFaces = [face, ...patches];
+  const region = regionFaces.every((entry) => entry.hash !== undefined)
+    ? new Set(regionFaces.map((entry) => entry.hash!))
+    : null;
   const geometry = face.geometry;
   const type = geometry?.surfaceType.toLowerCase() ?? 'unknown';
   let surface: SilhouetteSurface = { kind: 'unsupported', surfaceType: type };
@@ -946,7 +971,9 @@ export function silhouetteFaceFromTopology(
   return {
     surface,
     boundary: edges
-      .filter((edge) => edge.displayRole !== 'seam')
+      .filter((edge) =>
+        region ? edgeBoundsRegion(edge, region) : edge.displayRole !== 'seam'
+      )
       .map((edge) => projectableCurveFromTopology(edge)),
     interior:
       surface.kind === 'sphere'

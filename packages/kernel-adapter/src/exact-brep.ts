@@ -65,22 +65,35 @@ function cylinderSurface(
   return origin && axis && radius !== null ? { origin, axis, radius } : null;
 }
 
-/** Absolute size of every coordinate and length in `values`, at least 1. */
-function surfaceScale(values: readonly (Vec3 | number)[]): number {
-  let largest = 1;
-  for (const value of values) {
-    if (typeof value === 'number') {
-      largest = Math.max(largest, Math.abs(value));
-    } else {
-      largest = Math.max(
-        largest,
-        Math.abs(value.x),
-        Math.abs(value.y),
-        Math.abs(value.z)
-      );
-    }
-  }
-  return largest;
+/**
+ * Rounding a placement coordinate may carry, relative to its magnitude: a few
+ * thousand ulps, far above double rounding and far below any modelled offset.
+ */
+const PLACEMENT_RELATIVE_EPSILON = 1e-12;
+
+/**
+ * How far two records of one surface may disagree: `ANALYTIC_MATCH_EPSILON`
+ * of the surface's own size (its radii), plus the rounding its placement
+ * carries. Deliberately NOT relative to the placement alone: a part modelled
+ * far from the origin would otherwise grow a tolerance of whole millimetres
+ * and take two different cylinders for one.
+ */
+function matchTolerance(
+  sizes: readonly number[],
+  placements: readonly Vec3[]
+): number {
+  const size = Math.max(1, ...sizes.map(Math.abs));
+  const placement = Math.max(
+    0,
+    ...placements.flatMap((point) => [
+      Math.abs(point.x),
+      Math.abs(point.y),
+      Math.abs(point.z)
+    ])
+  );
+  return (
+    size * ANALYTIC_MATCH_EPSILON + placement * PLACEMENT_RELATIVE_EPSILON
+  );
 }
 
 function samePoint(a: Vec3, b: Vec3, tolerance: number): boolean {
@@ -110,9 +123,7 @@ function sameRecordedSurface(
     const a = cylinderSurface(first);
     const b = cylinderSurface(second);
     if (!a || !b) return false;
-    const tolerance =
-      surfaceScale([a.origin, b.origin, a.radius, b.radius]) *
-      ANALYTIC_MATCH_EPSILON;
+    const tolerance = matchTolerance([a.radius, b.radius], [a.origin, b.origin]);
     const offset = subtract(b.origin, a.origin);
     const offAxis = length(
       subtract(offset, scale(a.axis, dot(offset, a.axis)))
@@ -138,8 +149,7 @@ function sameRecordedSurface(
     ) {
       return false;
     }
-    const tolerance =
-      surfaceScale([apexes[0], apexes[1]]) * ANALYTIC_MATCH_EPSILON;
+    const tolerance = matchTolerance([], [apexes[0], apexes[1]]);
     // Same direction, not merely parallel: the opposite nappe shares the apex.
     return (
       dot(axes[0], axes[1]) >= 1 - ANALYTIC_MATCH_EPSILON &&
@@ -160,9 +170,7 @@ function sameRecordedSurface(
       return false;
     }
     const numbers = radii.flat() as number[];
-    const tolerance =
-      surfaceScale([centers[0], centers[1], ...numbers]) *
-      ANALYTIC_MATCH_EPSILON;
+    const tolerance = matchTolerance(numbers, [centers[0], centers[1]]);
     return (
       samePoint(centers[0], centers[1], tolerance) &&
       radii.every(
@@ -611,8 +619,9 @@ export function brepSmoothEdges(
  * `sameRoundSurface`). None of these is a physical feature edge.
  * Spline self-seams require RemusKernel.getSolidSmoothEdges's G1 verdict:
  * smooth self-owned edges are seams; creases and unavailable verdicts stay
- * features. Spline closure flags alone cannot rule out a real crease. A torus
- * record names no axis, so a torus split needs that verdict as well.
+ * features. Spline closure flags alone cannot rule out a real crease. A
+ * split cylinder or cone is refused by a measured crease, and a torus split,
+ * whose record names no axis, needs an affirmative verdict.
  */
 export function brepEdgeDisplayRole(
   kernel: RemusKernel,
@@ -637,10 +646,13 @@ export function brepEdgeDisplayRole(
   if (!sameRoundSurface(kernel, uniqueOwners)) {
     return 'feature';
   }
-  return surfaceTypeOf(kernel, uniqueOwners[0]!) === 'torus' &&
-    isSmooth !== true
-    ? 'feature'
-    : 'seam';
+  // Two faces of one surface meet smoothly by construction, so a crease the
+  // kernel measured means the records only look alike: keep it drawn. The
+  // sphere rule predates this and is kept as it was.
+  const surfaceType = surfaceTypeOf(kernel, uniqueOwners[0]!);
+  if (surfaceType === 'sphere') return 'seam';
+  if (surfaceType === 'torus') return isSmooth === true ? 'seam' : 'feature';
+  return isSmooth === false ? 'feature' : 'seam';
 }
 
 /**
