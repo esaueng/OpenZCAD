@@ -278,6 +278,47 @@ describe('edit refusal ownership', () => {
     expect(track).not.toHaveBeenCalled();
   });
 
+  it('discards a held operation and late checks even when the next size fails identically', async () => {
+    const { document, warning, derived } = scene();
+    const save = vi.fn();
+    const { result } = renderHook(() =>
+      useRefusalHarvest({
+        document,
+        currentDocument: () => document,
+        warnings: [],
+        rebuild: async () => derived,
+        track: vi.fn()
+      })
+    );
+    const action = () =>
+      result.current.reproductionFor('operation', warning.message, save);
+    await act(async () => {
+      await result.current.syncCandidate(document);
+    });
+    const previous = action();
+    expect(previous).toBeDefined();
+    act(() => result.current.discardOperation());
+    previous!();
+    expect(save).not.toHaveBeenCalled();
+    await act(async () => {
+      const checking = result.current.syncCandidate(document);
+      result.current.discardOperation();
+      await checking;
+    });
+    expect(action()).toBeUndefined();
+    await act(async () => {
+      const checking = result.current.syncParameterCandidate(
+        'height',
+        document
+      );
+      result.current.discardOperation();
+      await checking;
+    });
+    expect(
+      result.current.captureFor('parameter:height', warning.message)
+    ).not.toBeNull();
+  });
+
   it('checks parameters with the same body lineage requested by the viewport', async () => {
     const { document } = scene();
     const demand = document.bodyOrder;

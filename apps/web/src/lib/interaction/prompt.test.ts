@@ -5,6 +5,7 @@ import {
   commitParksRefusal,
   dragSettlementEvent,
   projectedFrameSettlement,
+  toolCardFor,
   type PreviewSettlement,
   escapeTarget,
   holdsRefusal,
@@ -420,7 +421,12 @@ describe('a drag whose frame under the hand was refused', () => {
       'Release to apply · type to enter an exact value instead'
     );
     expect(
-      commandPrompt(faceState('dragging', 'resize-cylinder-radius'))?.step
+      commandPrompt(
+        drag(faceState('armed', 'resize-cylinder-radius'), {
+          type: 'radius-preview',
+          status: 'built'
+        })
+      )?.step
     ).toBe('Release to apply · type to enter an exact value instead');
     expect(commandPrompt(edgeState('dragging', 'chamfer'))?.step).toBe(
       'Release to apply the chamfer · type to enter an exact value'
@@ -500,6 +506,34 @@ describe('the release a refused drag promises is the one it makes', () => {
     diagnostic: refusal,
     value
   });
+  it('checks each radius anew and exposes only the held refusal while dragging', () => {
+    const start = drag(faceState('armed', 'resize-cylinder-radius'));
+    const pending = { type: 'radius-preview', status: 'checking' } as const;
+    const built = { type: 'radius-preview', status: 'built' } as const;
+    expect(commandPromptChip(start)).toBe('Release to check');
+    const checking = interactionReducer(start, pending);
+    expect(commandPromptChip(checking)).toBe('Checking this size…');
+    const accepted = interactionReducer(checking, built);
+    expect(commandPromptChip(accepted)).toBe('Release to apply');
+    const moved = interactionReducer(accepted, pending);
+    expect(commandPromptText(moved)).not.toContain('Release to apply');
+    const held = interactionReducer(moved, refused(7));
+    expect(toolCardFor(held)).toMatchObject({
+      phase: 'dragging',
+      error: refusal
+    });
+    expect(escapeTarget(held)).toBe('cancel-drag');
+    expect(commandPromptChip(held)).toBe('Release checks this');
+    const next = interactionReducer(held, pending);
+    expect(toolCardFor(next)?.error).toBeUndefined();
+    expect(commandPromptChip(next)).toBe('Checking this size…');
+    const cancelled = interactionReducer(next, { type: 'reset-value' });
+    expect(interactionReducer(cancelled, built)).toBe(cancelled);
+    expect(commandPromptChip(drag(cancelled))).toBe('Release to check');
+    const other = faceState('dragging');
+    expect(interactionReducer(other, built)).toBe(other);
+  });
+
   function faceSet(): InteractionState {
     const armed = faceState('armed');
     if (armed.mode !== 'face') throw new Error('face state');
@@ -582,8 +616,11 @@ describe('the release a refused drag promises is the one it makes', () => {
     const left = interactionReducer(state, { type: 'preview-left' });
     expect(holdsRefusal(left)).toBe(false);
     // A value that builds is what earns "Release to apply" back.
-    const built = interactionReducer(left, { type: 'drag-engage' });
-    expect(commandPrompt(built)?.step).toBe(plain);
+    const built = interactionReducer(left, {
+      type: 'radius-preview',
+      status: 'built'
+    });
+    expect(commandPromptChip(built)).toBe('Release to apply');
   });
 
   it('a face offset says the same across an unchecked projected frame', () => {
@@ -623,9 +660,11 @@ describe('the release a refused drag promises is the one it makes', () => {
     // The success for the radius under the hand is a verdict on it.
     expect(builtPreviewSettlement(9.6, 9.6)).toBe('built');
     expect(builtPreviewSettlement(9.6, null)).toBe('built');
-    expect(commandPrompt(settle(late, 'built'))?.step).toBe(
-      'Release to apply · type to enter an exact value instead'
-    );
+    expect(
+      commandPrompt(
+        interactionReducer(late, { type: 'radius-preview', status: 'built' })
+      )?.step
+    ).toBe('Release to apply · type to enter an exact value instead');
   });
 
   // PR #2060 re-check: a projected step-profile drag back to exactly zero
@@ -655,7 +694,7 @@ describe('the release a refused drag promises is the one it makes', () => {
     expect(released).not.toHaveProperty('priorRefusal');
     const again = interactionReducer(released, { type: 'drag-engage' });
     expect(commandPrompt(again)?.step).toBe(
-      'Release to apply · type to enter an exact value instead'
+      'Release to check this size · or type an exact value'
     );
   });
 });

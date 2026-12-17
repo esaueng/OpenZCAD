@@ -927,8 +927,12 @@ describe('bounded progressive gestures', () => {
       preview.request(4);
       await vi.advanceTimersByTimeAsync(10);
       expect(starts).toEqual([0, 32]);
+      // A rest check must wait even in the gap between display frames.
+      expect(preview.running).toBeNull();
+      expect(preview.busy).toBe(true);
       await vi.advanceTimersByTimeAsync(100);
       expect(starts).toEqual([0, 32, 282]);
+      expect(preview.busy).toBe(false);
       preview.clear();
     } finally {
       vi.useRealTimers();

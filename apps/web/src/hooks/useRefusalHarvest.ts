@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { BodyId, FeatureWarning, ProjectDocument } from '@openzcad/shared';
 import { listFeaturesInOrder } from '@openzcad/document-core';
 import type { GeometryWorkerApi } from './useGeometryWorker';
@@ -40,7 +40,7 @@ export function useRefusalHarvest(options: {
   live.current = options;
   const [held, setHeld] = useState<OwnedCapture | null>(null);
   const heldRef = useRef<OwnedCapture | null>(null);
-  const request = useRef({ generation: 0 });
+  const request = useRef({ generation: 0, owner: '' });
   // The harvester loads in its own chunk, off the launcher's entry chunk.
   // It is asked for on mount, so it is there long before the first edit
   // check; a chunk that fails to load is asked for again by the next check,
@@ -119,6 +119,7 @@ export function useRefusalHarvest(options: {
       featureWarnings: live.current.warnings,
       derived: base.derived
     };
+    request.current.owner = owner;
     const token = ++request.current.generation;
     heldRef.current = null;
     setHeld(null);
@@ -188,6 +189,16 @@ export function useRefusalHarvest(options: {
   return {
     // Read state so a new capture, even another refusal, refreshes its surfaces.
     held,
+    // Two sizes of one wall can fail with identical wording. Invalidate
+    // both the capture and any pending observation as soon as the hand moves.
+    discardOperation: useCallback(() => {
+      if (request.current.owner !== 'operation') return;
+      request.current.owner = '';
+      ++request.current.generation;
+      harvesterRef.current?.clear();
+      heldRef.current = null;
+      setHeld(null);
+    }, []),
     captureFor,
     reproductionFor(
       owner: string,

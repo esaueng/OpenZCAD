@@ -1,4 +1,11 @@
 import type { Page } from '@playwright/test';
+import { createProjectDocument, importStepBody } from '@openzcad/document-core';
+import { toUserId } from '@openzcad/shared';
+import {
+  RemusKernel,
+  loadRemusTranslators
+} from '../../packages/kernel-adapter/src/remus-runtime';
+import { transformMatrix } from '../../packages/kernel-adapter/src/exact-math';
 import { steppedCylinderDocument } from '../support/stepped-cylinder';
 import { splitRimCylinderDocument } from '../support/split-rim-cylinder';
 import {
@@ -99,6 +106,10 @@ for (const dimension of ['radius', 'height', 'bottom-height'] as const) {
           page.getByText('Preview · exact on release', { exact: true })
         ).toHaveCount(0);
         expect(await syncs()).toBe(count);
+        if (dimension === 'radius')
+          await expect(page.locator('.workspace-step-chip')).toHaveText(
+            'Release to check'
+          );
         if (outcome === 'cancel') {
           await page.keyboard.press('Escape');
           await page.mouse.up();
@@ -891,4 +902,202 @@ for (const { name, build, sense } of [
     }
     expect(errors).toEqual([]);
   });
+}
+
+// Export and reimport a synthetic tee. The main pipe is Ø30 with a Ø24
+// bore. Its branch crosses the wall, so the pinned kernel refuses a resize.
+async function importedTee() {
+  const kernel = new RemusKernel();
+  try {
+    const io = await loadRemusTranslators();
+    function main(radius: number, length: number) {
+      const solid = kernel.makeCylinder(radius, length);
+      kernel.transformSolid(
+        solid,
+        transformMatrix({ x: -length / 2, y: 0, z: 0 }, { x: 0, y: 90, z: 0 })
+      );
+      return solid;
+    }
+    const outer = kernel.fuseAll(
+      Uint32Array.of(main(15, 80), kernel.makeCylinder(10, 40))
+    );
+    const tee = kernel.cut(
+      kernel.cut(outer, main(12, 82)),
+      kernel.makeCylinder(7, 41)
+    );
+    return importStepBody(
+      createProjectDocument('Pipe tee', toUserId('user_test')),
+      {
+        name: 'Pipe tee',
+        artifactId: 'artifact_tee',
+        sourceName: 'tee.step',
+        stepText: new TextDecoder().decode(
+          io.exportStep(kernel.serializeSolid(tee))
+        )
+      }
+    ).document;
+  } finally {
+    kernel.free();
+  }
+}
+
+interface TeeTrace {
+  frames: (() => void)[];
+  checks: (() => void)[];
+  full: number;
+  holdDisplay: boolean;
+}
+type TeeWindow = typeof window & { tee: TeeTrace };
+
+for (const compact of [false, true]) {
+  test(
+    `imported tee radius validation on ${compact ? 'compact' : 'desktop'}`,
+    { tag: '@ci-smoke' },
+    async ({ page }) => {
+      test.setTimeout(120_000);
+      await stubApi(page);
+      await page.setViewportSize(
+        compact ? { width: 430, height: 932 } : { width: 1440, height: 1000 }
+      );
+      // Hold actual requests rather than racing the kernel or sleeping. The
+      // pointer can move while display geometry is behind, then rest while a
+      // complete refusal is harvested for exactly the held size.
+      await page.addInitScript((small) => {
+        if (small) localStorage.setItem('openzcad.layout:v1', 'compact');
+        const trace: TeeTrace = {
+          frames: [],
+          checks: [],
+          full: 0,
+          holdDisplay: true
+        };
+        (window as TeeWindow).tee = trace;
+        const send = Worker.prototype.postMessage;
+        Worker.prototype.postMessage = function (message, transfer) {
+          const forward = () =>
+            send.call(this, message, transfer as StructuredSerializeOptions);
+          const request = message as {
+            type?: string;
+            requestId?: string;
+            document?: { name: string };
+          };
+          if (request.requestId && request.document?.name === 'Pipe tee') {
+            if (request.type === 'preview-geometry' && trace.holdDisplay)
+              return void trace.frames.push(forward);
+            if (request.type === 'sync') {
+              trace.full++;
+              return void trace.checks.push(forward);
+            }
+          }
+          forward();
+        };
+      }, compact);
+      const document = await importedTee();
+      await page.goto('/');
+      await page.getByLabel('Import project backup').setInputFiles({
+        name: 'tee.openzcad',
+        mimeType: 'application/json',
+        buffer: Buffer.from(
+          JSON.stringify({
+            format: 'openzcad-project',
+            version: 1,
+            document,
+            files: []
+          })
+        )
+      });
+      const canvas = page.locator('.viewer-host canvas');
+      await expect(canvas).toHaveAttribute('data-e2e-rendered-bodies', '1', {
+        timeout: 30_000
+      });
+      await waitForStillViewport(page);
+      const drag = async () => {
+        const h = await selectHandle(canvas, 'openzcad:e2e-select-cylinder', {
+          surface: 'wall',
+          radius: 15
+        });
+        const bounds = (await canvas.boundingBox())!;
+        const move = (distance: number) =>
+          page.mouse.move(
+            bounds.x + h.x + h.dx * h.scale * distance,
+            bounds.y + h.y + h.dy * h.scale * distance
+          );
+        await move(0);
+        await page.mouse.down();
+        await move(2);
+        return move;
+      };
+      const step = page.locator(
+        compact ? '.compact-command-row .oz-step-chip' : '.workspace-step-chip'
+      );
+      const why = page.locator('.edit-refusal-why');
+      const save = page
+        .locator('.edit-refusal-card')
+        .getByRole('button', { name: 'Save reproduction' });
+      const checks = () => page.evaluate(() => (window as TeeWindow).tee.full);
+      const releaseCheck = () =>
+        page.evaluate(() => (window as TeeWindow).tee.checks.shift()!());
+      const move = await drag();
+      // Cross the original size while a frame is in flight. Hold two
+      // different sizes inside the bore, neither of which can build.
+      await move(-5);
+      await expect(step).toBeVisible();
+      await expect(step).toHaveText('Checking this size…');
+      expect(await checks()).toBe(0);
+      await page.evaluate(() => {
+        const trace = (window as TeeWindow).tee;
+        trace.holdDisplay = false;
+        trace.frames.splice(0).forEach((send) => send());
+      });
+      await expect.poll(checks, { timeout: 30_000 }).toBe(1);
+      await expect(why).toBeVisible();
+      // Keyboard activation leaves pointer capture with the handle.
+      const explain = async () => {
+        await why.focus();
+        await page.keyboard.press('Space');
+        await expect(why).toHaveAttribute('aria-expanded', 'true');
+      };
+      await explain();
+      await expect(save).toHaveCount(0);
+      await releaseCheck();
+      await expect(save).toBeVisible({ timeout: 30_000 });
+      await page.keyboard.press('Escape');
+      await move(-6);
+      await expect.poll(checks, { timeout: 30_000 }).toBe(2);
+      await explain();
+      await expect(save).toHaveCount(0);
+      await page.keyboard.press('Escape');
+      if (compact) {
+        await page.keyboard.press('Escape');
+        await page.mouse.up();
+        await releaseCheck();
+        await expect(why).toHaveCount(0);
+        await expect(step).toHaveCount(0);
+      } else {
+        await releaseCheck();
+        await explain();
+        await expect(save).toBeVisible({ timeout: 30_000 });
+        const download = page.waitForEvent('download');
+        await save.press('Space');
+        const stream = await (await download).createReadStream();
+        const chunks: Buffer[] = [];
+        for await (const chunk of stream) chunks.push(chunk as Buffer);
+        expect(JSON.parse(Buffer.concat(chunks).toString())).toMatchObject({
+          document: null,
+          documentOmitted: 'imported-source',
+          edit: {
+            op: 'feature-build',
+            operationKind: 'resize-cylindrical-face'
+          },
+          observed: { outcome: 'refused' }
+        });
+        await page.mouse.up();
+        await expect(
+          page.locator('.save-state[data-phase="checking"]')
+        ).toHaveCount(0);
+        await expect(why).toBeVisible();
+        await expect(page.locator('.feature-row')).toHaveCount(1);
+      }
+      expect(await checks()).toBe(2);
+    }
+  );
 }

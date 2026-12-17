@@ -292,6 +292,9 @@ for (const completed of [true, false]) {
             { timeout: 30_000 }
           )
           .not.toBeNull();
+      await expect(page.locator('.workspace-step-chip')).toHaveText(
+        completed ? 'Release to apply' : 'Checking this size…'
+      );
       const released = Date.now();
       await page.mouse.up();
       if (!completed) {

@@ -184,6 +184,11 @@ export class LivePreview<TDocument, TDerived> {
     return this.runningPreview;
   }
 
+  /** Includes a newest value still waiting for the presentation interval. */
+  get busy(): boolean {
+    return this.inFlight || this.pending !== null;
+  }
+
   private get slowFrameMs(): number {
     return this.options.slowFrameMs ?? DEFAULT_SLOW_FRAME_MS;
   }
