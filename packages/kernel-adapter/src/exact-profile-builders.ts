@@ -3984,9 +3984,13 @@ function touchingRoundPath(
       const ends = kernel.getEdgeVertices(edge);
       const inv = 1 / kernel.getEdgeCurveParameters(edge)[1]!;
       return {
-        x: (ends[3]! - ends[0]!) * inv,
-        y: (ends[4]! - ends[1]!) * inv,
-        z: (ends[5]! - ends[2]!) * inv
+        start: { x: ends[0]!, y: ends[1]!, z: ends[2]! },
+        end: { x: ends[3]!, y: ends[4]!, z: ends[5]! },
+        tangent: {
+          x: (ends[3]! - ends[0]!) * inv,
+          y: (ends[4]! - ends[1]!) * inv,
+          z: (ends[5]! - ends[2]!) * inv
+        }
       };
     }
   );

@@ -563,7 +563,10 @@ describe('round corners on a path of lines', () => {
         ],
         1.1e8,
         1e-6,
-        (id) => (id === 'b' ? { x: -x, y: 0, z: -z } : outer)
+        (id) => {
+          const tangent = id === 'b' ? { x: -x, y: 0, z: -z } : outer;
+          return { start: { x: 0, y: 0, z: 0 }, end: tangent, tangent };
+        }
       );
     };
     // Fused cosine 0.9999999999995001, unfused 0.9999999999995.

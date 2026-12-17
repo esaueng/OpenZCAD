@@ -567,6 +567,96 @@ describe('exact sweep round corners (M04, v135)', { timeout: 120_000 }, () => {
     });
   });
 
+  // The second line starts just below the previous tip. Closing the loop
+  // moves it onto that tip, changing which shallow corners Remus rounds.
+  function closedShallowRounds(
+    b: number,
+    x: number,
+    z: number,
+    radius: number,
+    reversed: boolean
+  ) {
+    const L = 2 ** 25;
+    const q1 = x + L;
+    const q2 = q1 + 47e6;
+    const q3 = q2 + L;
+    const points: [number, number][] = [
+      [0, -L],
+      [0, 0],
+      [x, z],
+      [x, z + L],
+      [q1, z + 2 * L],
+      [q2, z + 2 * L],
+      [q3, z + L],
+      [q3, z],
+      [q3, -L],
+      [q3, -2 * L],
+      [q2, -3 * L],
+      [L, -3 * L],
+      [0, -2 * L],
+      [0, -L]
+    ];
+    const path = points.slice(1).map(([x, y], i): SketchObjectData => {
+      const x1 = points[i]![0] / 1024;
+      const y1 = (i === 1 ? b : points[i]![1]) / 1024;
+      const x2 = x / 1024;
+      const y2 = y / 1024;
+      return i === 1 && reversed
+        ? { objectKind: 'line', x1: x2, y1: y2, x2: x1, y2: y1 }
+        : { objectKind: 'line', x1, y1, x2, y2 };
+    });
+    const start = profileSketch(
+      createProjectDocument('Closed', user),
+      {
+        objectKind: 'rectangle',
+        width: 6,
+        height: 6,
+        centerX: 0,
+        centerY: 0
+      },
+      -L / 1024
+    );
+    return built(sweepWith(start, path, { cornerRadius: radius / 1024 }));
+  }
+
+  it.each([false, true])(
+    'refuses overlapping rounds activated by closing a path (reversed edge %s)',
+    async (reversed) => {
+      const { document, bodyId } = await closedShallowRounds(
+        -2.5579538487363607e-13,
+        0.000050075024007493555,
+        50.0750189999747,
+        50075014.04249441,
+        reversed
+      );
+      expect(document.derived.bodyRepresentations[bodyId]).toBeUndefined();
+      expect(
+        document.derived.featureWarnings?.[0]?.kernelRefusal
+      ).toMatchObject({
+        code: 'exact_sweep_refused'
+      });
+    }
+  );
+
+  it.each([false, true])(
+    'keeps a closed sweep when closure makes the shallow turns tangent (reversed edge %s)',
+    async (reversed) => {
+      const { document, bodyId } = await closedShallowRounds(
+        -2.8421709430404007e-13,
+        0.000049999169999991664,
+        49.99999999997472,
+        50000830.06377489,
+        reversed
+      );
+      expect(document.derived.warnings).toEqual([]);
+      expect(document.derived.featureWarnings ?? []).toEqual([]);
+      expect(document.derived.bodyRepresentations[bodyId]!.volume).toBeCloseTo(
+        16450564.2606,
+        3
+      );
+    }
+  );
+
   // Rounds of 6000 exactly consume the 12 m straight between the corners.
   const gappedBy = (gap: number): SketchObjectData[] => [
     { objectKind: 'line', x1: 0, y1: 0, x2: 0, y2: 10_000 - gap },

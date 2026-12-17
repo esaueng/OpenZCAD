@@ -647,7 +647,7 @@ const ROUND_G1_ANGLE = 1e-6;
 
 // Remus uses nested fused multiply-adds for a 3D dot product. At the G1
 // threshold a single bit in the cosine decides whether a round exists.
-// Emulate one rounding for unit-vector components (Dekker product,
+// Emulate one rounding for the dot product and length (Dekker product,
 // Knuth TwoSum and Boldo–Melquiond round-to-odd correction).
 function tangentMultiplyAdd(a: number, b: number, c: number): number {
   const product = a * b;
@@ -679,6 +679,69 @@ function tangentMultiplyAdd(a: number, b: number, c: number): number {
   return sum + bits.getFloat64(0);
 }
 
+interface WorldLine {
+  start: Vec3;
+  end: Vec3;
+  tangent: Vec3;
+}
+
+function tangentAngle(a: Vec3, b: Vec3): number {
+  const dot = tangentMultiplyAdd(
+    a.x,
+    b.x,
+    tangentMultiplyAdd(a.y, b.y, a.z * b.z)
+  );
+  return Math.acos(Math.max(-1, Math.min(1, dot)));
+}
+
+// Remus sums the squared components in x, y, z order, fusing each addition.
+function worldLength(x: number, y: number, z: number): number {
+  return Math.sqrt(tangentMultiplyAdd(z, z, tangentMultiplyAdd(y, y, x * x)));
+}
+
+/** Mirror the straight-line case of Remus exact_sweep::close_exactly.
+ * The first edge stays put. Only the last edge can move at both ends.
+ * Keep the drawn geometry separately for the actual overlap measurement.
+ */
+function closedTangents(lines: WorldLine[]): Vec3[] {
+  const tangents = lines.map((line) => line.tangent);
+  // Sketch chaining also accepts gaps that Remus leaves open. Remus
+  // allows for 16 roundings separately on each world coordinate.
+  const gap = (a: number, b: number) =>
+    Math.max(
+      0,
+      Math.abs(a - b) - 16 * Number.EPSILON * Math.max(Math.abs(a), Math.abs(b))
+    );
+  for (const [i, line] of lines.entries()) {
+    const a = line.end;
+    const b = lines[(i + 1) % lines.length]!.start;
+    if (
+      worldLength(gap(a.x, b.x), gap(a.y, b.y), gap(a.z, b.z)) >
+      PATH_JOIN_TOLERANCE
+    ) {
+      return tangents;
+    }
+  }
+  const same = (a: Vec3, b: Vec3) => a.x === b.x && a.y === b.y && a.z === b.z;
+  for (let i = 1; i < lines.length; ++i) {
+    const line = lines[i]!;
+    const start = lines[i - 1]!.end;
+    const end = i === lines.length - 1 ? lines[0]!.start : line.end;
+    if (same(start, line.start) && same(end, line.end)) continue;
+    const x = end.x - start.x;
+    const y = end.y - start.y;
+    const z = end.z - start.z;
+    const length = worldLength(x, y, z);
+    if (!(length > 0)) continue;
+    const inv = 1 / length;
+    const joined = { x: x * inv, y: y * inv, z: z * inv };
+    if (tangentAngle(line.tangent, joined) <= ROUND_G1_ANGLE) {
+      tangents[i] = joined;
+    }
+  }
+  return tangents;
+}
+
 /** As the kernel: a corner within about 0.1° of turning straight back. */
 const TURN_BACK = (0.1 * Math.PI) / 180;
 
@@ -706,7 +769,7 @@ export function planRoundLineCorners(
   lines: readonly { id: string; start: Point2; end: Point2 }[],
   radius: number,
   joinTolerance: number,
-  edgeTangent?: (id: string) => Vec3
+  readLine?: (id: string) => WorldLine
 ):
   | { pieces: RoundedPathPiece[]; consumedLines: number }
   | { overlap: number }
@@ -785,21 +848,31 @@ export function planRoundLineCorners(
   // Use the drawn turn for the setback, but only compare setbacks if
   // Remus would actually round both joints. Ask for the world tangents
   // lazily, only when an overlap would otherwise veto the sweep.
+  const directedLine = (i: number): WorldLine => {
+    const piece = chain.pieces[i]!;
+    const line = readLine!(piece.curve.id);
+    if (piece.forward) return line;
+    const { x, y, z } = line.tangent;
+    return {
+      start: line.end,
+      end: line.start,
+      tangent: { x: -x, y: -y, z: -z }
+    };
+  };
+  let closed: Vec3[] | undefined;
+  const tangent = (i: number) => {
+    if (!chain.closed) return directedLine(i).tangent;
+    closed ??= closedTangents(
+      chain.pieces.map((_, index) => directedLine(index))
+    );
+    return closed[i]!;
+  };
   const isRounded = (i: number) => {
     const next = (i + 1) % count;
-    if (!edgeTangent)
-      return turnBetween(drawn[i]!, drawn[next]!) > ROUND_G1_ANGLE;
-    const before = chain.pieces[i]!;
-    const after = chain.pieces[next]!;
-    const a = edgeTangent(before.curve.id);
-    const b = edgeTangent(after.curve.id);
-    const dot = tangentMultiplyAdd(
-      a.x,
-      b.x,
-      tangentMultiplyAdd(a.y, b.y, a.z * b.z)
-    );
-    const cosine = before.forward === after.forward ? dot : -dot;
-    return Math.acos(Math.max(-1, Math.min(1, cosine))) > ROUND_G1_ANGLE;
+    const angle = readLine
+      ? tangentAngle(tangent(i), tangent(next))
+      : turnBetween(drawn[i]!, drawn[next]!);
+    return angle > ROUND_G1_ANGLE;
   };
   const trims = gaps.map((_, i) => {
     const before = drawn[i]!;
