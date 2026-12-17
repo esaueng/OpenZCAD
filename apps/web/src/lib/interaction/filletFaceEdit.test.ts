@@ -17,6 +17,7 @@ import {
   type ProjectDocument
 } from '@openzcad/shared';
 import {
+  blendPullPlacement,
   blendRadialDirection,
   canRemoveImportedBlendFace,
   editableFilletFeature,
@@ -384,6 +385,189 @@ describe('fillet face editing', () => {
     expect(blendRadialDirection(torus, point(5, 0, 2), point(1, 0, 0))).toEqual(
       point(0, 0, 1)
     );
+  });
+
+  describe('the picked fillet arrow', () => {
+    /** A face strip swept over `angles` (radians) by `at`, two rows deep. */
+    function strip(
+      at: (angle: number, row: number) => { x: number; y: number; z: number },
+      from: number,
+      to: number
+    ) {
+      const steps = 6;
+      const vertices: number[] = [];
+      const indices: number[] = [];
+      for (let i = 0; i <= steps; i += 1) {
+        for (const row of [0, 1]) {
+          const p = at(from + ((to - from) * i) / steps, row);
+          vertices.push(p.x, p.y, p.z);
+        }
+      }
+      for (let i = 0; i < steps; i += 1) {
+        const a = i * 2;
+        indices.push(a, a + 2, a + 1, a + 1, a + 2, a + 3);
+      }
+      return {
+        mesh: { vertices, indices },
+        face: { triangleStart: 0, triangleCount: steps * 2 }
+      };
+    }
+    const close = (
+      actual: { x: number; y: number; z: number },
+      expected: { x: number; y: number; z: number }
+    ) => {
+      expect(actual.x).toBeCloseTo(expected.x, 9);
+      expect(actual.y).toBeCloseTo(expected.y, 9);
+      expect(actual.z).toBeCloseTo(expected.z, 9);
+    };
+    const r2 = Math.SQRT1_2;
+
+    it('stands off an outside corner and is pulled away from the body to grow', () => {
+      // R2 round on the box edge x = y = 10 along z; the body is x, y < 10.
+      const cylinder: FaceGeometry = {
+        surfaceType: 'cylinder',
+        area: 10,
+        center: point(8, 8, 2),
+        axisStart: point(8, 8, 0),
+        axisEnd: point(8, 8, 4),
+        featureType: 'blend',
+        blendRadius: 2
+      };
+      const { mesh, face } = strip(
+        (angle, row) =>
+          point(8 + 2 * Math.cos(angle), 8 + 2 * Math.sin(angle), row * 4),
+        0,
+        Math.PI / 2
+      );
+      // Picked well off the arc's middle: the old frame leaned with the pick.
+      const angle = Math.PI / 6;
+      const pick = point(8 + 2 * Math.cos(angle), 8 + 2 * Math.sin(angle), 1);
+      const normal = point(Math.cos(angle), Math.sin(angle), 0);
+      const pull = blendPullPlacement(cylinder, mesh, face, pick, normal)!;
+      close(pull.origin, point(10, 10, 1));
+      close(pull.direction, point(r2, r2, 0));
+      expect(pull.travel).toBeCloseTo(-(Math.SQRT2 - 1), 9);
+      expect(pull.reach).toBe(1);
+      // The arc's middle sits r(√2 − 1) in from the corner, against the pull.
+      close(
+        {
+          x: pull.origin.x + pull.direction.x * pull.travel * 2,
+          y: pull.origin.y + pull.direction.y * pull.travel * 2,
+          z: pull.origin.z
+        },
+        point(8 + 2 * r2, 8 + 2 * r2, 1)
+      );
+    });
+
+    it('pulls out of an inside corner, into the air, to grow', () => {
+      // R2 round in the inside corner of walls x = 0 and y = 0; the air is
+      // x, y > 0 and the arc's centre stands in it.
+      const cylinder: FaceGeometry = {
+        surfaceType: 'cylinder',
+        area: 10,
+        center: point(2, 2, 2),
+        axisStart: point(2, 2, 0),
+        axisEnd: point(2, 2, 4),
+        featureType: 'blend',
+        blendRadius: 2
+      };
+      const { mesh, face } = strip(
+        (angle, row) =>
+          point(2 + 2 * Math.cos(angle), 2 + 2 * Math.sin(angle), row * 4),
+        Math.PI,
+        1.5 * Math.PI
+      );
+      const angle = 1.1 * Math.PI;
+      const pick = point(2 + 2 * Math.cos(angle), 2 + 2 * Math.sin(angle), 3);
+      // Out of the material, toward the arc's centre.
+      const normal = point(-Math.cos(angle), -Math.sin(angle), 0);
+      const pull = blendPullPlacement(cylinder, mesh, face, pick, normal)!;
+      close(pull.origin, point(0, 0, 3));
+      close(pull.direction, point(r2, r2, 0));
+      expect(pull.travel).toBeCloseTo(Math.SQRT2 - 1, 9);
+      expect(pull.reach).toBe(1);
+    });
+
+    it('stands off a round rim along its meridian', () => {
+      // R2 round on the top rim of a radius-10 boss whose top is z = 5.
+      const torus: FaceGeometry = {
+        surfaceType: 'torus',
+        area: 10,
+        center: point(0, 0, 3),
+        torusCenter: point(0, 0, 3),
+        axis: point(0, 0, 1),
+        majorRadius: 8,
+        minorRadius: 2,
+        featureType: 'blend',
+        blendRadius: 2
+      };
+      // Rows at two ring angles, neither the pick's.
+      const { mesh, face } = strip(
+        (angle, row) => {
+          const ring = 0.4 + row * 0.5;
+          const reach = 8 + 2 * Math.cos(angle);
+          return point(
+            reach * Math.cos(ring),
+            reach * Math.sin(ring),
+            3 + 2 * Math.sin(angle)
+          );
+        },
+        0,
+        Math.PI / 2
+      );
+      const pick = point(8 + 2 * Math.cos(0.3), 0, 3 + 2 * Math.sin(0.3));
+      const normal = point(Math.cos(0.3), 0, Math.sin(0.3));
+      const pull = blendPullPlacement(torus, mesh, face, pick, normal)!;
+      close(pull.origin, point(10, 0, 5));
+      close(pull.direction, point(r2, 0, r2));
+      expect(pull.travel).toBeCloseTo(-(Math.SQRT2 - 1), 9);
+    });
+
+    it('keeps the radial frame where the arc cannot be spanned', () => {
+      const cylinder: FaceGeometry = {
+        surfaceType: 'cylinder',
+        area: 10,
+        center: point(0, 0, 2),
+        axisStart: point(0, 0, 0),
+        axisEnd: point(0, 0, 4),
+        featureType: 'blend',
+        blendRadius: 2
+      };
+      const pick = point(2, 0, 1);
+      const normal = point(1, 0, 0);
+      const nearlyFlat = strip(
+        (angle, row) => point(2 * Math.cos(angle), 2 * Math.sin(angle), row),
+        -1.47,
+        1.47
+      );
+      expect(
+        blendPullPlacement(
+          cylinder,
+          nearlyFlat.mesh,
+          nearlyFlat.face,
+          pick,
+          normal
+        )
+      ).toBeNull();
+      expect(
+        blendPullPlacement(
+          cylinder,
+          { vertices: [], indices: [] },
+          { triangleStart: 0, triangleCount: 0 },
+          pick,
+          normal
+        )
+      ).toBeNull();
+      expect(
+        blendPullPlacement(
+          { ...cylinder, surfaceType: 'bspline' },
+          nearlyFlat.mesh,
+          nearlyFlat.face,
+          pick,
+          normal
+        )
+      ).toBeNull();
+    });
   });
 
   it('reselects only by exact evolution identity without using hash or geometry', () => {

@@ -1157,6 +1157,7 @@ import {
   resolveOffsetPreviewFace
 } from './lib/interaction/offsetPreview';
 import {
+  blendPullFields,
   blendRadialDirection,
   canRemoveImportedBlendFace,
   importedBlendCarriers,
@@ -26687,7 +26688,16 @@ export function App() {
                   filletRadialDirection.z
                 ] as [number, number, number]
               }
-            : {})
+            : {}),
+        ...(filletRadialDirection
+          ? blendPullFields(
+              geometry,
+              representations[selection.bodyId],
+              faceTopology,
+              detail.point,
+              detail.normal
+            )
+          : {})
       };
       dispatchInteraction({ type: 'select-face', target });
     } else if (
@@ -35284,27 +35294,33 @@ export function App() {
       interaction.target.blendRadius !== undefined &&
       interaction.target.radialDirection
     ) {
+      const pull = interaction.target.blendPull;
+      const vector = (value: readonly [number, number, number]) => ({
+        x: value[0],
+        y: value[1],
+        z: value[2]
+      });
       return {
         bodyId: interaction.target.bodyId,
         topologyId: interaction.target.topologyId,
         op: 'fillet' as const,
         edgeCount: 1,
         initialValue: interaction.lastValue ?? interaction.target.blendRadius,
-        placement: {
-          origin: {
-            x: interaction.target.point[0],
-            y: interaction.target.point[1],
-            z: interaction.target.point[2]
-          },
-          direction: {
-            x: interaction.target.radialDirection[0],
-            y: interaction.target.radialDirection[1],
-            z: interaction.target.radialDirection[2]
-          },
-          // The arrow stands on the picked point at the radius it was picked
-          // at, and moves off it by the change.
-          baseValue: interaction.target.blendRadius
-        },
+        // Off the corner the fillet rounds, pulled away from the material to
+        // grow it: the arrow a sharp edge gives, standing the radius out.
+        placement: pull
+          ? {
+              origin: vector(pull.origin),
+              direction: vector(pull.direction),
+              reach: pull.reach
+            }
+          : {
+              origin: vector(interaction.target.point),
+              direction: vector(interaction.target.radialDirection),
+              // Failing that, it stands on the picked point at the radius it
+              // was picked at, and moves off it by the change.
+              baseValue: interaction.target.blendRadius
+            },
         label: 'Edit Fillet',
         allowRemoval: true
       };
@@ -36862,8 +36878,11 @@ export function App() {
                     z: current.target.normal[2]
                   }
             );
-            const { reference: _staleReference, ...stableTarget } =
-              current.target;
+            const {
+              reference: _staleReference,
+              blendPull: _stalePull,
+              ...stableTarget
+            } = current.target;
             const nextTarget: FaceTarget = {
               ...stableTarget,
               topologyId: regenerated.topologyId,
@@ -36904,7 +36923,26 @@ export function App() {
                       number
                     ]
                   }
-                : {})
+                : {}),
+              // The corner the fillet rounds stays put; it is read again
+              // from the regenerated arc rather than carried over.
+              ...blendPullFields(
+                regenerated.geometry,
+                committed?.derived.bodyRepresentations[
+                  current.target.bodyId as BodyId
+                ],
+                regenerated,
+                {
+                  x: current.target.point[0],
+                  y: current.target.point[1],
+                  z: current.target.point[2]
+                },
+                {
+                  x: current.target.normal[0],
+                  y: current.target.normal[1],
+                  z: current.target.normal[2]
+                }
+              )
             };
             const selection: TopologySelection = {
               bodyId: current.target.bodyId as BodyId,

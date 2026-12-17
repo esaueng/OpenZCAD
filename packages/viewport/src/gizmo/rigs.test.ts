@@ -231,32 +231,78 @@ describe('the offset-face rig', () => {
 });
 
 describe('the edge-radius rig', () => {
-  it('stands a double-headed pin on the bisector it is given', () => {
+  it('lays a flat keylined glyph in the screen along the drag', () => {
     const rig = buildEdgeRadiusHandle({
-      origin: { x: 1, y: 2, z: 3 },
-      direction: { x: 1, y: 0, z: 0 }
+      origin: { x: 0, y: 0, z: 0 },
+      direction: { x: 1, y: 0, z: 1 }
     });
-    // Local +Y is the arrow's axis, as on every pin.
+    const camera = new THREE.PerspectiveCamera();
+    camera.position.set(0, -10, 0);
+    camera.lookAt(0, 0, 0);
+    camera.updateMatrixWorld();
+    rig.orient!(camera);
+    // Local +Z faces the camera, so the flat glyph shows its whole shape.
+    const facing = new THREE.Vector3(0, 0, 1).applyQuaternion(
+      rig.group.quaternion
+    );
+    expect(facing.y).toBeCloseTo(-1, 9);
+    // Local +Y, its arrow, lies along the drag as the screen shows it.
     const axis = new THREE.Vector3(0, 1, 0).applyQuaternion(
       rig.group.quaternion
     );
-    expect(axis.x).toBeCloseTo(1, 12);
-    expect(axis.y).toBeCloseTo(0, 12);
-    const cones = rig.group.children.filter(
-      (child) =>
-        child instanceof THREE.Mesh &&
-        child.geometry instanceof THREE.ConeGeometry
+    expect(axis.x).toBeCloseTo(Math.SQRT1_2, 9);
+    expect(axis.z).toBeCloseTo(Math.SQRT1_2, 9);
+    rig.group.updateMatrixWorld(true);
+    // A grip dot on the origin, an arrow out of it, all keylined in white.
+    const grip = rig.group.getObjectByName('edge-radius-grip')!;
+    expect(grip.position.length()).toBe(0);
+    const arrow = rig.group.children.filter(
+      (child) => child.name === 'edge-radius-arrow'
     );
-    expect(cones).toHaveLength(2);
+    expect(arrow).toHaveLength(3);
+    // The arrow runs out of the grip the way that grows the value.
+    for (const stroke of arrow) {
+      const box = new THREE.Box3().setFromObject(stroke);
+      expect(box.max.clone().sub(rig.group.position).dot(axis)).toBeGreaterThan(
+        0
+      );
+    }
+    expect(
+      rig.group.children.filter((child) => child.name === 'edge-radius-keyline')
+    ).toHaveLength(4);
+    // No solid pin parts: nothing stands on end as the view turns.
+    expect(
+      rig.group.children.some(
+        (child) =>
+          child instanceof THREE.Mesh &&
+          child.geometry instanceof THREE.ConeGeometry
+      )
+    ).toBe(false);
     rig.dispose();
   });
 
-  it('follows the hand outward while the leader starts on the blend', () => {
-    // An outside edge: pulled along +x, the blend's middle sinks along -x.
+  it('shows the whole glyph when the drag points at the camera', () => {
+    const rig = buildEdgeRadiusHandle({
+      origin: { x: 0, y: 0, z: 0 },
+      direction: { x: 0, y: -1, z: 0 }
+    });
+    const camera = new THREE.PerspectiveCamera();
+    camera.position.set(0, -10, 0);
+    camera.lookAt(0, 0, 0);
+    camera.updateMatrixWorld();
+    rig.orient!(camera);
+    const facing = new THREE.Vector3(0, 0, 1).applyQuaternion(
+      rig.group.quaternion
+    );
+    expect(facing.y).toBeCloseTo(-1, 9);
+    expect(rig.group.quaternion.toArray().every(Number.isFinite)).toBe(true);
+    rig.dispose();
+  });
+
+  it('follows the hand outward with a leader back to where the edge was', () => {
     const rig = buildEdgeRadiusHandle({
       origin: { x: 4, y: 0, z: 0 },
-      direction: { x: 1, y: 0, z: 0 },
-      travel: -0.5
+      direction: { x: 1, y: 0, z: 0 }
     });
     const leader = rig.worldGroup.getObjectByName('edge-radius-leader')!;
     // At a sharp edge there is no blend yet and so no line.
@@ -271,20 +317,19 @@ describe('the edge-radius rig', () => {
     rig.dispose();
   });
 
-  it('reports a label line from the blend out past the arrow head', () => {
+  it('reports a label line from the edge out past the glyph head', () => {
     const rig = buildEdgeRadiusHandle({
       origin: { x: 4, y: 0, z: 0 },
-      direction: { x: 1, y: 0, z: 0 },
-      travel: -0.5
+      direction: { x: 1, y: 0, z: 0 }
     });
     rig.group.userData.gizmoScale = 2;
     rig.setValue(3);
     const line = rig.chipLine!()!;
-    // Starts on the middle of the blend, eaten 1.5 into the corner.
-    expect(line.start.x).toBeCloseTo(2.5, 12);
-    // Ends past the arrow (at 7) by more than its half length at this scale,
-    // so a label laid on from there clears the outer head.
-    expect(line.end.x).toBeGreaterThan(7 + 0.5 * 2);
+    // Starts where the edge was: the line is the pull the value names.
+    expect(line.start.x).toBe(4);
+    // Ends past the glyph (at 7) by more than its half length at this
+    // scale, so a label laid on from there clears the outer head.
+    expect(line.end.x).toBeGreaterThan(7 + 0.3 * 2);
     expect(line.end.y).toBe(0);
     rig.dispose();
   });
@@ -606,12 +651,10 @@ describe('the edge-radius rig', () => {
       origin: { x: 0, y: 0, z: 0 },
       direction: { x: 0, y: 0, z: 1 }
     });
-    const shaft = rig.group.children.find(
-      (child) =>
-        child instanceof THREE.Mesh &&
-        child.geometry instanceof THREE.CylinderGeometry &&
-        child.userData.directHandle !== true
-    ) as THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>;
+    const shaft = rig.group.getObjectByName('edge-radius-grip') as THREE.Mesh<
+      THREE.BufferGeometry,
+      THREE.MeshBasicMaterial
+    >;
     expect(shaft).toBeDefined();
 
     rig.setHot?.(true);

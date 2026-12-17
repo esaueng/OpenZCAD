@@ -539,6 +539,45 @@
   border-color: var(--hud-warning);
 }
 
+/* A tag, not a pill: square-ish corners on the line and at rest alike. */
+.handle-value-chip[data-rig='edge-radius'] {
+  border-radius: 4px;
+}
+
+/* The fillet/chamfer value at rest: the line variant's light tag, upright
+   beside the glyph, so the label does not change look when the drag starts.
+   (At rest the chip is the pin variant, or the default one beside the
+   Fillet/Chamfer switch.) */
+.handle-value-chip[data-rig='edge-radius']:not([data-variant='line']) {
+  color: #1c2026;
+  background: rgba(252, 253, 255, 0.96);
+  border: 1.5px solid color-mix(in srgb, var(--color-select) 75%, transparent);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+  backdrop-filter: none;
+  font-family: var(--font-ui);
+  font-weight: 700;
+}
+
+.handle-value-chip[data-rig='edge-radius']:not([data-variant='line']):hover {
+  color: #1c2026;
+  background: #ffffff;
+  border-color: var(--color-select);
+}
+
+.handle-value-chip[data-rig='edge-radius']:not([data-variant='line'])
+  .chip-prefix,
+.handle-value-chip[data-rig='edge-radius']:not([data-variant='line'])
+  .chip-units {
+  opacity: 0.8;
+}
+
+.handle-value-chip[data-rig='edge-radius']:not(
+    [data-variant='line']
+  )[data-state='warning'] {
+  background: #fff4dc;
+  border-color: var(--hud-warning);
+}
+
 .handle-dimension-prefix {
   padding: 0;
   color: inherit;

@@ -1309,12 +1309,18 @@ export interface EdgeHandleTarget {
   edgeCount: number;
   /** Restored after a failed exact-kernel validation. */
   initialValue?: number;
-  /** Face-backed fillet edits already have an exact pick/radial frame. */
+  /**
+   * A picked fillet's frame, read from its face: the corner it rounds and
+   * the pull off it (`blendPullPlacement`), or failing that the pick and its
+   * radial line.
+   */
   placement?: {
     origin: { x: number; y: number; z: number };
     direction: { x: number; y: number; z: number };
-    /** The value the arrow stands on `origin` at (the picked radius). */
+    /** The value the arrow stands on `origin` at; default 0, the corner. */
     baseValue?: number;
+    /** As `edgePullPlacement`'s: the arrow's travel per unit value. */
+    reach?: number;
   };
   /**
    * Names an edit of an existing blend. A labelled handle offers no
@@ -2939,14 +2945,10 @@ function sameCylinderHandleTarget(
 
 /**
  * Where the live edge rig stands and how it moves: `edgePullPlacement`'s
- * signed blend `travel` and arrow `reach` for the armed operation. Absent,
- * the leader starts where the arrow did (a face-backed edit, or an edge whose
- * faces could not be read) and the arrow moves a unit per unit of value.
+ * arrow `reach` for the armed operation, or a picked fillet's own. Absent,
+ * the arrow moves a unit per unit of value.
  */
-type EdgeRigPlacement = NonNullable<EdgeHandleTarget['placement']> & {
-  travel?: number;
-  reach?: number;
-};
+type EdgeRigPlacement = NonNullable<EdgeHandleTarget['placement']>;
 
 /** Whether two edge handles round the same edge with the same tool. */
 function sameEdgeHandleTarget(
@@ -2969,7 +2971,6 @@ function sameEdgeRigPlacement(a: EdgeRigPlacement, b: EdgeRigPlacement) {
   return (
     near(a.origin, b.origin) &&
     near(a.direction, b.direction) &&
-    Math.abs((a.travel ?? 0) - (b.travel ?? 0)) < 1e-9 &&
     Math.abs((a.reach ?? 1) - (b.reach ?? 1)) < 1e-9 &&
     Math.abs((a.baseValue ?? 0) - (b.baseValue ?? 0)) < 1e-9
   );
@@ -10668,12 +10669,9 @@ export function ModelViewer({
             true
         );
       } else if (e2eCanvasHooksEnabled && rig?.kind === 'edge-radius') {
-        const scale =
-          (rig.group.userData.gizmoScale as number | undefined) ?? 1;
+        // The glyph lies flat in the screen round its centre.
         const hitScreen = projectToScreen(
-          rig.group.position
-            .clone()
-            .addScaledVector(rig.direction, 0.4 * scale),
+          rig.group.position,
           context.activeCamera,
           canvasWidth(),
           canvasHeight()
@@ -10751,6 +10749,10 @@ export function ModelViewer({
           : rig?.kind === 'offset-face' || dimensionChipBesidePin
             ? 'pin'
             : 'default';
+      // The fillet/chamfer value is a light tag beside its glyph at rest as
+      // well as on the line, so the number reads as the same label throughout.
+      const chipRig = rig?.kind ?? '';
+      if (chip.dataset.rig !== chipRig) chip.dataset.rig = chipRig;
       const pairedEdge =
         rig?.kind === 'edge-radius' &&
         !edgeHandleRef.current?.label &&
@@ -18923,8 +18925,7 @@ export function ModelViewer({
           placement = {
             origin: pull.origin,
             direction: pull.direction,
-            reach: pull.reach,
-            ...(pull.travel !== undefined ? { travel: pull.travel } : {})
+            reach: pull.reach
           };
         }
       }
