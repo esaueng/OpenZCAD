@@ -64,7 +64,7 @@ function edgeModifierTarget(feature: FeatureNode): BodyId | undefined {
     : undefined;
 }
 
-interface FeatureIndex {
+export interface FeatureIndex {
   byFeatureId: Map<FeatureId, FeatureNode>;
   byBodyId: Map<BodyId, FeatureNode>;
   /** The stored name of the body each feature made, keyed by its BodyId. */
@@ -73,7 +73,7 @@ interface FeatureIndex {
   order: Map<FeatureId, number>;
 }
 
-function indexFeatures(
+export function indexFeatures(
   document: ProjectDocument,
   includeStamps = false
 ): FeatureIndex {

@@ -15,6 +15,7 @@ import {
 } from './featureValidation';
 import type { CommandDiagnostic } from './interaction/machine';
 import { foldedOffsetLimit } from './interaction/offsetPreview';
+import { commandOperation, withRefusalSource } from './refusalSource';
 import type { ValidatedFeatureTarget } from '../hooks/useValidatedFeatureCommit';
 
 export interface DirectEditVerdictInput {
@@ -96,9 +97,15 @@ export function directEditVerdict(
     featureId
   );
   if (!message) return null;
+  // Worded for where its face came from: an imported wall has no size in
+  // History to change (`refusalSource.ts`).
   const refusal = splitRefusal(
     message,
-    warning?.kernelRefusal ?? warning?.category
+    withRefusalSource(
+      warning?.kernelRefusal ?? warning?.category,
+      base,
+      commandOperation(resolved.payload)
+    )
   );
   // How far the face can go, as the preview carries it, so a typed value
   // refused at commit offers the value just inside the limit too. A fold's

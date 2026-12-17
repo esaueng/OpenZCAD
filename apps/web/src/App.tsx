@@ -1120,6 +1120,7 @@ import {
 import {
   CYLINDER_RADIUS_TOO_SMALL,
   cylinderRadiusCommand,
+  cylinderRadiusPreviewCandidate,
   localBlendGroupBoss as sharedLocalBlendGroupBoss,
   type CylinderRadiusCommand
 } from './lib/interaction/cylinderRadiusCommand';
@@ -1277,6 +1278,7 @@ import {
   withFaceSweepReading,
   type FaceSweepReading
 } from './lib/refusalLanguage';
+import { withFeatureRefusalSource } from './lib/refusalSource';
 import { extrudeCapAncestor } from './lib/interaction/extrudeCapAncestry';
 import { updateProfileSelection } from './lib/profileSelection';
 import {
@@ -7354,24 +7356,12 @@ export function App() {
       const base = managerRef.current?.document;
       const current = interactionRef.current;
       if (!plan || !base || current.mode !== 'face') return null;
-      return {
+      // A second drag folded into the resize before it carries that
+      // feature (`amends`) through the held preview and the rest check.
+      return cylinderRadiusPreviewCandidate(base, plan, radius, {
         selectionKey: `${current.op}:${current.target.bodyId}:${current.target.topologyId}:${Boolean(current.target.localFaceOffset)}`,
-        document: plan.command.apply(base),
-        command: plan.command,
-        radius,
-        bodyId: current.target.bodyId as BodyId,
-        label: plan.command.label,
-        baseProjectId: base.projectId,
-        baseVersion: base.version,
-        ...(plan.sourceFeatureId
-          ? {
-              validationTargets: affectedFeatureTargets(
-                base,
-                plan.sourceFeatureId
-              )
-            }
-          : {})
-      };
+        bodyId: current.target.bodyId as BodyId
+      });
     },
     derive: async (candidate, signal) => {
       // New group-edit bindings keep the source picking metadata while
@@ -7704,6 +7694,7 @@ export function App() {
           command: candidate.command,
           amends: candidate.amends,
           foldedOffset: candidate.foldedOffset,
+          document: candidate.document,
           ...(candidate.validationTargets
             ? { validationTargets: candidate.validationTargets }
             : {}),
@@ -7893,6 +7884,7 @@ export function App() {
           label: candidate.label,
           bodyId: candidate.bodyId,
           command: candidate.command,
+          document: candidate.document,
           derived,
           documentMoved: !previewBaseIsCurrent(candidate)
         });
@@ -49040,7 +49032,16 @@ export function App() {
               failures={
                 doc
                   ? withNamesakeSteps(
-                      pendingResume.failures,
+                      // Worded for where a refused face came from, as the
+                      // edit's own refusal is (`refusalSource.ts`).
+                      pendingResume.failures.map((failure) => ({
+                        ...failure,
+                        kernelRefusal: withFeatureRefusalSource(
+                          failure.kernelRefusal,
+                          doc,
+                          failure.featureId
+                        )
+                      })),
                       listFeaturesInOrder(doc)
                     )
                   : pendingResume.failures
