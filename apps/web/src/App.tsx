@@ -1532,6 +1532,22 @@ function faceOffsetTargetFields(
   return box ? { resizeBodyFeatureId: box.primitive.featureId } : {};
 }
 
+/** A Boolean result can still carry the cylinder wall of its STEP operand. */
+function importedCylinderWall(document: ProjectDocument, target: FaceTarget) {
+  const body = ownEntry(
+    document.derived.bodyRepresentations,
+    target.bodyId as BodyId
+  );
+  if (body?.source === 'imported-step') return true;
+  const { hash, reference } = target;
+  return (
+    hash !== undefined &&
+    reference !== undefined &&
+    faceProducingFeature(document, { hash, reference })?.data.featureKind ===
+      'imported-step'
+  );
+}
+
 /** `localBlendGroupBoss` for the kernel this bundle carries. */
 function localBlendGroupBoss(
   body: DerivedBodyRepresentation | undefined,
@@ -7440,17 +7456,40 @@ export function App() {
       // Rest validates the actual candidate completely. The same result can
       // answer a release; a display-only snapshot cannot author a commit.
       derive: async (candidate) => {
-        const abort = new AbortController();
-        const result = syncCandidate(
-          restCheckDocument(candidate),
-          undefined,
-          geometry.liveLineageDemand(),
-          { signal: abort.signal }
-        );
-        radiusRestResult.current = { candidate, derived: result, abort };
+        const current = interactionRef.current;
+        const retaken =
+          current.mode === 'face' && current.op === 'resize-cylinder-radius'
+            ? retakenRelease.matchingCheck(
+                current.op,
+                current.target,
+                candidate.radius
+              )
+            : null;
+        const base = managerRef.current?.document;
+        let result = retaken?.precomputed.derived;
+        let checked = candidate;
+        if (base && retaken && result) {
+          // Borrow the release's check, including the feature id it judged.
+          // The next pointer move must not abort the release Escape restores.
+          refusalHarvest.resumeOperation(retaken.precomputed.abort?.signal);
+          checked = {
+            ...candidate,
+            command: retaken.command,
+            document: retaken.command.apply(base)
+          };
+        } else {
+          const abort = new AbortController();
+          result = syncCandidate(
+            restCheckDocument(candidate),
+            undefined,
+            geometry.liveLineageDemand(),
+            { signal: abort.signal }
+          );
+          radiusRestResult.current = { candidate, derived: result, abort };
+        }
         const derived = await result;
         const rejection = offsetPreviewRejection({
-          ...candidate,
+          ...checked,
           derived,
           documentMoved: !previewBaseIsCurrent(candidate)
         });
@@ -35751,10 +35790,7 @@ export function App() {
         !keypadRef.current &&
         edit === 'cylindrical-face' &&
         !!base &&
-        ownEntry(
-          base.derived.bodyRepresentations,
-          current.target.bodyId as BodyId
-        )?.source === 'imported-step');
+        importedCylinderWall(base, current.target));
     radiusDragStatus(exactGeometry ? 'checking' : 'unchecked');
     if (exactGeometry) {
       if (!cylinderRadiusPreview.request(radius)) {
@@ -35920,8 +35956,10 @@ export function App() {
       return false;
     }
     const retaken = retakenRelease.take('resize-cylinder-radius');
-    if (exact === undefined && retaken?.submittedValue === radius)
+    if (exact === undefined && retaken?.submittedValue === radius) {
+      refusalHarvest.resumeOperation(retaken.precomputed.abort?.signal);
       return retakenRelease.commit(retaken);
+    }
     const rest = radiusRestResult.current;
     const restReuse =
       exact === undefined &&
@@ -37862,7 +37900,11 @@ export function App() {
     if (atOriginal) retakenRelease.drop('resize-cylinder-radius');
     const retaken = retakenRelease.take('resize-cylinder-radius');
     handleCylinderRadiusCancel();
-    return retaken ? retakenRelease.commit(retaken) : false;
+    if (!retaken) return false;
+    // A later deselection must retire this resumed capture too.
+    cylinderRadiusHandValue.current = retaken.submittedValue;
+    refusalHarvest.resumeOperation(retaken.precomputed.abort?.signal);
+    return retakenRelease.commit(retaken);
   }
 
   /**

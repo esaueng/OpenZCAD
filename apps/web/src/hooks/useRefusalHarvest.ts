@@ -41,6 +41,9 @@ export function useRefusalHarvest(options: {
   const [held, setHeld] = useState<OwnedCapture | null>(null);
   const heldRef = useRef<OwnedCapture | null>(null);
   const request = useRef({ generation: 0, owner: '' });
+  // Only the release holding this exact worker check can reclaim it. A
+  // detached check may finish while another size owns the same diagnostic.
+  const resumable = useRef(new WeakMap<AbortSignal, () => void>());
   // The harvester loads in its own chunk, off the launcher's entry chunk.
   // It is asked for on mount, so it is there long before the first edit
   // check; a chunk that fails to load is asked for again by the next check,
@@ -83,6 +86,7 @@ export function useRefusalHarvest(options: {
   const projectId = options.document?.projectId;
   const version = options.document?.version;
   useEffect(() => {
+    resumable.current = new WeakMap();
     const pending = request.current;
     ++pending.generation;
     harvesterRef.current?.clear();
@@ -120,37 +124,56 @@ export function useRefusalHarvest(options: {
       derived: base.derived
     };
     request.current.owner = owner;
-    const token = ++request.current.generation;
+    const attempt: { token: number; publish?: () => void } = {
+      token: ++request.current.generation
+    };
+    const signal = args[3]?.signal;
+    if (owner === 'operation' && signal) {
+      resumable.current.set(signal, () => {
+        const current = live.current.currentDocument();
+        if (
+          signal.aborted ||
+          current?.projectId !== base.projectId ||
+          current.version !== base.version ||
+          attempt.token === request.current.generation
+        )
+          return;
+        request.current.owner = owner;
+        attempt.token = ++request.current.generation;
+        heldRef.current = null;
+        setHeld(null);
+        attempt.publish?.();
+      });
+    }
     heldRef.current = null;
     setHeld(null);
     const harvesterReady = loadHarvester();
     const derived = await live.current.rebuild(...args);
     const harvester =
       harvesterRef.current ?? (await harvesterWithin(harvesterReady));
-    const current = live.current.currentDocument();
-    if (
-      !harvester ||
-      token !== request.current.generation ||
-      !current ||
-      current.projectId !== base.projectId ||
-      current.version !== base.version
-    )
-      return derived;
-    try {
-      const capture = harvester.observe(args[0], derived, baseline);
-      const next = capture
-        ? {
-            capture,
-            owner,
-            projectId: base.projectId,
-            version: base.version
-          }
-        : null;
-      heldRef.current = next;
-      setHeld(next);
-    } catch {
-      // Diagnostics must never fail the edit they observe.
-    }
+    attempt.publish = () => {
+      const current = live.current.currentDocument();
+      if (
+        !harvester ||
+        signal?.aborted ||
+        attempt.token !== request.current.generation ||
+        !current ||
+        current.projectId !== base.projectId ||
+        current.version !== base.version
+      )
+        return;
+      try {
+        const capture = harvester.observe(args[0], derived, baseline);
+        const next = capture
+          ? { capture, owner, projectId: base.projectId, version: base.version }
+          : null;
+        heldRef.current = next;
+        setHeld(next);
+      } catch {
+        // Diagnostics must never fail the edit they observe.
+      }
+    };
+    attempt.publish();
     return derived;
   }
 
@@ -199,6 +222,9 @@ export function useRefusalHarvest(options: {
       heldRef.current = null;
       setHeld(null);
     }, []),
+    resumeOperation(signal: AbortSignal | undefined) {
+      if (signal) resumable.current.get(signal)?.();
+    },
     captureFor,
     reproductionFor(
       owner: string,
