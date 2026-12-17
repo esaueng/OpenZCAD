@@ -3879,6 +3879,8 @@ function exactSweepAlongPath(
     const endScale =
       typeof options.endScale === 'number' ? options.endScale : 1;
     const touching = touchingRoundPath(
+      kernel,
+      edges,
       document,
       path,
       options,
@@ -3929,6 +3931,8 @@ function exactSweepAlongPath(
  * Keep an exact meeting for a possible retry without allocating kernel edges.
  */
 function touchingRoundPath(
+  kernel: RemusKernel,
+  edges: readonly number[],
   document: ProjectDocument,
   path: SketchPathReference,
   options: Record<string, number | string>,
@@ -3967,7 +3971,25 @@ function touchingRoundPath(
       })
     )
   );
-  const rounded = planRoundLineCorners(lines, radius, pathJoinTolerance(reach));
+  // Straight path edges are created in entity order. Match Remus's
+  // normalization (multiply by reciprocal length) on the actual edges.
+  // A sketch-space atan2 can land on the other side of its G1 cutoff.
+  const byId = new Map(lines.map((line, i) => [line.id, edges[i]!]));
+  const rounded = planRoundLineCorners(
+    lines,
+    radius,
+    pathJoinTolerance(reach),
+    (id) => {
+      const edge = byId.get(id)!;
+      const ends = kernel.getEdgeVertices(edge);
+      const inv = 1 / kernel.getEdgeCurveParameters(edge)[1]!;
+      return {
+        x: (ends[3]! - ends[0]!) * inv,
+        y: (ends[4]! - ends[1]!) * inv,
+        z: (ends[5]! - ends[2]!) * inv
+      };
+    }
+  );
   if (!rounded) return null;
   if ('overlap' in rounded) {
     const message = `No round corner of radius ${radius} fits at joint ${rounded.overlap}.`;

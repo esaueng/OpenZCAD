@@ -645,6 +645,40 @@ export type RoundedPathPiece =
 // Remus exact_sweep::round_corners skips joints within this angle (radians).
 const ROUND_G1_ANGLE = 1e-6;
 
+// Remus uses nested fused multiply-adds for a 3D dot product. At the G1
+// threshold a single bit in the cosine decides whether a round exists.
+// Emulate one rounding for unit-vector components (Dekker product,
+// Knuth TwoSum and Boldo–Melquiond round-to-odd correction).
+function tangentMultiplyAdd(a: number, b: number, c: number): number {
+  const product = a * b;
+  if (product === 0 || c === 0) return product + c;
+  const high = (x: number) => {
+    const split = 134217729 * x; // 2^27 + 1
+    return split - (split - x);
+  };
+  const ah = high(a);
+  const bh = high(b);
+  const al = a - ah;
+  const bl = b - bh;
+  const productError = ah * bh - product + ah * bl + al * bh + al * bl;
+  const sumError = (x: number, y: number, sum: number) => {
+    const part = sum - x;
+    return x - (sum - part) + (y - part);
+  };
+  const sum = product + c;
+  const error = sumError(product, c, sum);
+  const correction = error + productError;
+  const tail = sumError(error, productError, correction);
+  if (tail === 0) return sum + correction;
+  const bits = new DataView(new ArrayBuffer(8));
+  bits.setFloat64(0, correction);
+  const word = bits.getBigUint64(0);
+  if ((word & 1n) === 0n) {
+    bits.setBigUint64(0, word + (tail > 0 === correction > 0 ? 1n : -1n));
+  }
+  return sum + bits.getFloat64(0);
+}
+
 /** As the kernel: a corner within about 0.1° of turning straight back. */
 const TURN_BACK = (0.1 * Math.PI) / 180;
 
@@ -671,7 +705,8 @@ export function roundLineCorners(
 export function planRoundLineCorners(
   lines: readonly { id: string; start: Point2; end: Point2 }[],
   radius: number,
-  joinTolerance: number
+  joinTolerance: number,
+  edgeTangent?: (id: string) => Vec3
 ):
   | { pieces: RoundedPathPiece[]; consumedLines: number }
   | { overlap: number }
@@ -747,11 +782,30 @@ export function planRoundLineCorners(
   // A transverse gap can change the turns enough to hide an overlap or
   // invent one. Give the middle line both gaps before declaring it short.
   const drawn = runs.map(({ from, to }) => segment(from, to));
+  // Use the drawn turn for the setback, but only compare setbacks if
+  // Remus would actually round both joints. Ask for the world tangents
+  // lazily, only when an overlap would otherwise veto the sweep.
+  const isRounded = (i: number) => {
+    const next = (i + 1) % count;
+    if (!edgeTangent)
+      return turnBetween(drawn[i]!, drawn[next]!) > ROUND_G1_ANGLE;
+    const before = chain.pieces[i]!;
+    const after = chain.pieces[next]!;
+    const a = edgeTangent(before.curve.id);
+    const b = edgeTangent(after.curve.id);
+    const dot = tangentMultiplyAdd(
+      a.x,
+      b.x,
+      tangentMultiplyAdd(a.y, b.y, a.z * b.z)
+    );
+    const cosine = before.forward === after.forward ? dot : -dot;
+    return Math.acos(Math.max(-1, Math.min(1, cosine))) > ROUND_G1_ANGLE;
+  };
   const trims = gaps.map((_, i) => {
     const before = drawn[i]!;
     const after = drawn[(i + 1) % count]!;
     const turn = turnBetween(before, after);
-    if (turn <= ROUND_G1_ANGLE || Math.PI - turn <= TURN_BACK) return 0;
+    if (Math.PI - turn <= TURN_BACK) return 0;
     return radius * Math.tan(turn / 2);
   });
   for (let i = chain.closed ? 0 : 1; i < trims.length; i += 1) {
@@ -761,7 +815,11 @@ export function planRoundLineCorners(
     if (!(start > 0 && end > 0)) continue;
     const line = drawn[i]!;
     const available = line.length + gaps[prev]! + gaps[i]!;
-    if (available - start - end < -trimTolerance(line, start, end)) {
+    if (
+      available - start - end < -trimTolerance(line, start, end) &&
+      isRounded(prev) &&
+      isRounded(i)
+    ) {
       return { overlap: i };
     }
   }

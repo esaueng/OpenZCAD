@@ -548,6 +548,33 @@ describe('round corners on a path of lines', () => {
     ]);
   });
 
+  it('uses the fused world tangent dot at the rounding threshold, even with a reversed line', () => {
+    // Normalized world directions of 100 mm runs in XZ at 0.114 rad
+    // and 0.114 + t. The middle line is stored backwards.
+    const outer = { x: 0.113753236401576, y: 0, z: 0.9935090342861344 };
+    const plan = (t: number, x: number, z: number) => {
+      const dx = 100 * Math.sin(t);
+      const dy = 100 * Math.cos(t);
+      return planRoundLineCorners(
+        [
+          line('a', 0, -100, 0, 0),
+          line('b', dx, dy, 0, 0),
+          line('c', dx, dy, dx, dy + 100)
+        ],
+        1.1e8,
+        1e-6,
+        (id) => (id === 'b' ? { x: -x, y: 0, z: -z } : outer)
+      );
+    };
+    // Fused cosine 0.9999999999995001, unfused 0.9999999999995.
+    expect(
+      plan(1.00001e-6, 0.11375422992048848, 0.9935089205312636)
+    ).toBeNull();
+    expect(plan(1.00005e-6, 0.11375422996022883, 0.9935089205267135)).toEqual({
+      overlap: 1
+    });
+  });
+
   /** Rounds of 6000 exactly consume the 12 m straight. */
   const gapped = (gap: number) => [
     line('a', 0, 0, 0, 10_000 - gap),

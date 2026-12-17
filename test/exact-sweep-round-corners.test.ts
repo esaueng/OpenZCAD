@@ -441,7 +441,7 @@ describe('exact sweep round corners (M04, v135)', { timeout: 120_000 }, () => {
   function shallowRounds(
     middle: number,
     gap = 0,
-    { radius = 1e5, opposite = false, shift = 0 } = {}
+    { radius = 1e5, opposite = false, shift = 0, omit = false } = {}
   ) {
     const turn = 2 * Math.atan(50 / radius);
     const bend = {
@@ -464,7 +464,7 @@ describe('exact sweep round corners (M04, v135)', { timeout: 120_000 }, () => {
             y2: bend.y + 100 * Math.cos(lastTurn)
           }
         ],
-        { cornerRadius: radius }
+        omit ? {} : { cornerRadius: radius }
       )
     );
   }
@@ -530,6 +530,41 @@ describe('exact sweep round corners (M04, v135)', { timeout: 120_000 }, () => {
         Math.PI * 9 * (200 + middle)
       )
     ).toBeLessThan(1e-6);
+  });
+
+  it('preserves an unrounded sweep when the kernel treats both turns as tangent', async () => {
+    const middle = 100 - 5e-8;
+    const options = {
+      radius: 50 / Math.tan(1.00001e-6 / 2),
+      opposite: true,
+      shift: -1e-10
+    };
+    const plain = await shallowRounds(middle, 0, { ...options, omit: true });
+    const rounded = await shallowRounds(middle, 0, options);
+    for (const { document, bodyId } of [plain, rounded]) {
+      expect(document.derived.warnings).toEqual([]);
+      expect(document.derived.featureWarnings ?? []).toEqual([]);
+      expect(surfaceCounts(document, bodyId).torus).toBeUndefined();
+      expect(document.derived.bodyRepresentations[bodyId]!.volume).toBeCloseTo(
+        8482.300163277298,
+        6
+      );
+    }
+    expect(surfaceCounts(rounded.document, rounded.bodyId)).toEqual(
+      surfaceCounts(plain.document, plain.bodyId)
+    );
+  });
+
+  it('still refuses overlapping rounds just above the kernel tangent cutoff', async () => {
+    const { document, bodyId } = await shallowRounds(100 - 5e-8, 0, {
+      radius: 50 / Math.tan(1.00005e-6 / 2),
+      opposite: true,
+      shift: -1e-10
+    });
+    expect(document.derived.bodyRepresentations[bodyId]).toBeUndefined();
+    expect(document.derived.featureWarnings?.[0]?.kernelRefusal).toMatchObject({
+      code: 'exact_sweep_refused'
+    });
   });
 
   // Rounds of 6000 exactly consume the 12 m straight between the corners.
