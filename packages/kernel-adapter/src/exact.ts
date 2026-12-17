@@ -2765,8 +2765,9 @@ function chosenColorResolver(
 
 /**
  * The colour a body is drawn and exported in: its own chosen colour, or for
- * the result of a suppressed step its input's (#2206,
- * `passThroughChosenBodyColor`), or the neutral default. The viewport and
+ * the result of a step that replaces its input (a fillet, a cut; running or
+ * suppressed, #2206) its input's (`passThroughChosenBodyColor`), or the
+ * neutral default. The viewport and
  * every STEP writer read this one rule, so an export is coloured as shown.
  */
 function shownBodyColor(
