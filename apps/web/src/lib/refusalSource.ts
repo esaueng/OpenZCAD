@@ -1,11 +1,15 @@
 import type {
   DirectEditOperation,
   FeatureId,
+  FeatureNode,
   FeatureWarning,
   ProjectDocument
 } from '@openzcad/shared';
-import { faceProducingFeature } from './faceProducerName';
-import { warningForFeature } from './featureValidation';
+import {
+  faceProducingFeature,
+  indexFeatures,
+  type FeatureIndex
+} from './faceProducerName';
 import {
   untypedResizeCause,
   type RefusalClassification,
@@ -31,16 +35,18 @@ import {
  */
 export function refusalFaceSource(
   document: ProjectDocument,
-  operation: DirectEditOperation | undefined
+  operation: DirectEditOperation | undefined,
+  index?: FeatureIndex
 ): RefusalFaceSource | undefined {
   if (!operation || !('faceHash' in operation)) return undefined;
   const reference =
     'faceReference' in operation ? operation.faceReference : undefined;
   if (!reference) return undefined;
-  const producer = faceProducingFeature(document, {
-    hash: operation.faceHash,
-    reference
-  });
+  const producer = faceProducingFeature(
+    document,
+    { hash: operation.faceHash, reference },
+    index ?? indexFeatures(document)
+  );
   if (!producer) return undefined;
   const kind = producer.data.featureKind;
   return kind === 'imported-step' || kind === 'imported-mesh'
@@ -176,12 +182,29 @@ export function recoveredResizeRefusal(
   featureId: FeatureId | undefined,
   category?: string
 ): (KernelRefusalRecord & { source: RefusalFaceSource }) | undefined {
+  if (!untypedResizeCause(text)) return undefined;
+  return recoveredFromOperation(
+    text,
+    document,
+    storedOperation(document, featureId),
+    category
+  );
+}
+
+/**
+ * {@link recoveredResizeRefusal} for an edit already found: its stored
+ * `operation`, and the document's feature index when the caller holds one.
+ */
+function recoveredFromOperation(
+  text: string,
+  document: ProjectDocument,
+  operation: DirectEditOperation | undefined,
+  category?: string,
+  index?: FeatureIndex
+): (KernelRefusalRecord & { source: RefusalFaceSource }) | undefined {
   const reason = untypedResizeCause(text);
   if (!reason) return undefined;
-  const source = refusalFaceSource(
-    document,
-    storedOperation(document, featureId)
-  );
+  const source = refusalFaceSource(document, operation, index);
   if (!source) return undefined;
   return {
     family: 'direct-edit',
@@ -213,41 +236,121 @@ export function withStoredRefusalSource(
 }
 
 /**
+ * What a saved warning's `Feature "<name>":` lead says, read only against
+ * the names the document's features have, never by where a quote falls: a
+ * name can hold `": ` itself (`QA "note": partial-wall supports must be
+ * planar`), and a lead cut there would read the rest of the name as the
+ * kernel's words.
+ *
+ * `name` is the one feature name the lead fits, as History fits one
+ * (`warningForFeature`): `Feature "<name>":` begins the warning. It is null
+ * when more than one name fits (`QA "note` and `QA "note": …`), and the
+ * warning then has no lead anyone can read without guessing. `feature` is
+ * that name's feature when it is the only feature with the name, and `body`
+ * the text after its lead, as `warningForFeature` returns it. A warning no
+ * feature name fits has no entry.
+ */
+export interface WarningLead {
+  name: string | null;
+  feature?: FeatureNode;
+  body?: string;
+}
+
+const LEAD_OPEN = 'Feature "';
+
+/**
+ * Each saved warning's lead, by its text (see {@link WarningLead}).
+ *
+ * Indexed rather than matched name by name: a lead can only end at one of
+ * its warning's own `":`, so each warning is looked up once at each of
+ * those, in a map of the document's names. The cost is the warnings' length
+ * plus the features once, not warnings × features, which a project with
+ * hundreds of steps and saved warnings paid on every Diagnostics read.
+ */
+export function documentWarningLeads(
+  document: Pick<ProjectDocument, 'nodes'>,
+  warnings: readonly string[]
+): ReadonlyMap<string, WarningLead> {
+  const leads = new Map<string, WarningLead>();
+  if (!warnings.some((warning) => warning.startsWith(LEAD_OPEN))) return leads;
+  const byName = new Map<string, FeatureNode[]>();
+  for (const node of Object.values(document.nodes)) {
+    if (node.kind !== 'feature') continue;
+    const { name } = node;
+    const named = byName.get(name);
+    if (named) named.push(node);
+    else byName.set(name, [node]);
+  }
+  for (const warning of warnings) {
+    if (leads.has(warning) || !warning.startsWith(LEAD_OPEN)) continue;
+    const fits: string[] = [];
+    for (
+      let end = warning.indexOf('":', LEAD_OPEN.length);
+      end !== -1 && fits.length < 2;
+      end = warning.indexOf('":', end + 1)
+    ) {
+      const name = warning.slice(LEAD_OPEN.length, end);
+      if (byName.has(name)) fits.push(name);
+    }
+    if (fits.length === 0) continue;
+    if (fits.length > 1) {
+      leads.set(warning, { name: null });
+      continue;
+    }
+    const name = fits[0]!;
+    const named = byName.get(name)!;
+    const body =
+      warning.slice(`${LEAD_OPEN}${name}":`.length).trim() ||
+      'This operation does not produce valid geometry.';
+    leads.set(
+      warning,
+      named.length === 1 ? { name, feature: named[0], body } : { name }
+    );
+  }
+  return leads;
+}
+
+/**
  * The records a reopened project's saved resize refusals stood for, for
  * Diagnostics, which lists the saved `warnings` with no typed record
  * (`documentSuppressionRecords`). A warning is attributed only as the
  * History panel attributes it: by a `Feature "<name>":` lead that one
  * direct edit's name claims and no other feature's name fits
- * (`warningForFeature`). A shared name, or a lead two names fit, is left
- * untyped rather than pinned to a guess.
+ * (`documentWarningLeads`, which reads it as `warningForFeature` does). A
+ * shared name, or a lead two names fit, is left untyped rather than pinned
+ * to a guess. A warning listed twice gets a record each time.
+ *
+ * `leads` is {@link documentWarningLeads} for these warnings, when the
+ * caller has already read them.
  */
 export function documentResizeRecords(
   document: ProjectDocument,
-  warnings: readonly string[]
+  warnings: readonly string[],
+  leads: ReadonlyMap<string, WarningLead> = documentWarningLeads(
+    document,
+    warnings
+  )
 ): FeatureWarning[] {
-  const features = Object.values(document.nodes).flatMap((node) =>
-    node.kind === 'feature' ? [node] : []
-  );
-  const edits = features.filter(
-    (node) => node.data.featureKind === 'direct-edit'
-  );
-  if (edits.length === 0) return [];
-  const roster = features.map((node) => node.name);
+  let index: FeatureIndex | undefined;
   return warnings.flatMap((message) => {
-    const claims = edits.flatMap((node) => {
-      const body = warningForFeature(node.name, [message], roster);
-      return body === null ? [] : [{ node, body }];
-    });
-    const claim = claims.length === 1 ? claims[0] : undefined;
-    const edit = claim?.node;
+    const lead = leads.get(message);
+    const edit = lead?.feature;
+    if (!edit || edit.data.featureKind !== 'direct-edit' || !lead.body)
+      return [];
     // Only the attributed body is read, as History reads it
     // (`refusingWarningDetail`): the lead is the feature's name, which a
     // person may have written in the kernel's own words ("QA partial-wall
     // supports must be planar"), and the refusal after it may be another.
-    const kernelRefusal = claim
-      ? recoveredResizeRefusal(claim.body, document, claim.node.featureId)
-      : undefined;
-    return edit && kernelRefusal
+    if (!untypedResizeCause(lead.body)) return [];
+    index ??= indexFeatures(document);
+    const kernelRefusal = recoveredFromOperation(
+      lead.body,
+      document,
+      edit.data.operation,
+      undefined,
+      index
+    );
+    return kernelRefusal
       ? [
           {
             featureId: edit.featureId,

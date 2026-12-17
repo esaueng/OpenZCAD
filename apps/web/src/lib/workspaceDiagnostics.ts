@@ -11,6 +11,7 @@ import {
 import { blockedFailures } from './featureRepair';
 import {
   documentResizeRecords,
+  documentWarningLeads,
   featureWarningsWithSources
 } from './refusalSource';
 import { loftFacetingAdvisories } from './loftFaceting';
@@ -43,7 +44,10 @@ export function workspaceDiagnostics(
   // A refused face edit is worded for where its face came from
   // (`refusalSource.ts`), as the edit's own refusal was. Without a record,
   // a saved resize refusal the document attributes to one edit gets its
-  // record back, so it reads as it did before the project was closed.
+  // record back, so it reads as it did before the project was closed. A
+  // lead nothing attributes is read against the document's feature names
+  // (`documentWarningLeads`), never by where a quote falls.
+  const leads = shown ? documentWarningLeads(shown, warnings) : undefined;
   const typed =
     (featureWarnings && shown
       ? featureWarningsWithSources(shown, featureWarnings)
@@ -51,7 +55,7 @@ export function workspaceDiagnostics(
     (shown
       ? [
           ...documentSuppressionRecords(shown, warnings),
-          ...documentResizeRecords(shown, warnings)
+          ...documentResizeRecords(shown, warnings, leads)
         ]
       : undefined);
   return presentedDiagnostics(
@@ -60,6 +64,7 @@ export function workspaceDiagnostics(
     shown ?? null,
     shown && featureWarnings
       ? blockedFailures(shown, featureWarnings)
-      : undefined
+      : undefined,
+    leads
   );
 }

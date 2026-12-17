@@ -27,7 +27,12 @@ export interface DiagnosticRow {
    */
   key: string;
   featureName: string | null;
-  /** The plain sentence, never the kernel's own wording or an internal id. */
+  /**
+   * The plain sentence, never the kernel's own wording or an internal id;
+   * except for a saved warning whose lead several feature names fit, which
+   * is listed as saved (less its internal ids), since no part of it can be
+   * told apart as the kernel's.
+   */
   message: string;
   /** The kernel text the sentence stands for, when it was translated. */
   detail?: string;
@@ -63,6 +68,14 @@ function rowKey(warning: string, occurrence: number): string {
 }
 
 const INTERNAL_ID = /\s*\b(?:body|feat|feature|sketch|node)_[0-9a-f-]{8,}\b/gi;
+
+/** `text` without internal ids, its spacing closed up. */
+function withoutInternalIds(text: string): string {
+  return text
+    .replace(INTERNAL_ID, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
 
 const REWRITES: { pattern: RegExp; sentence: string }[] = [
   {
@@ -154,12 +167,20 @@ export function documentSuppressionRecords(
  * explains (`blockedFailures`). Each "re-select the face" of theirs is the
  * same problem, so they are said once, as one row after the failure that
  * blocks them, instead of one row each.
+ *
+ * `leads` reads a lead the rebuild did not attribute against the names the
+ * document's features have (`documentWarningLeads`): the name a lead fits,
+ * or null when several fit. A known name is removed exactly, as an
+ * attributed one is; a lead several names fit leaves the warning as it is,
+ * because the text after any one of them may be part of another's name.
+ * Without `leads` such a lead is read by `FEATURE_PREFIX`, as before.
  */
 export function presentedDiagnostics(
   warnings: readonly string[],
   featureWarnings?: readonly FeatureWarning[],
   unit?: RefusalSizeUnit | null,
-  blocked?: ReadonlyMap<FeatureId, BlockedFailure>
+  blocked?: ReadonlyMap<FeatureId, BlockedFailure>,
+  leads?: ReadonlyMap<string, { readonly name: string | null }>
 ): DiagnosticRow[] {
   const suppressed = new Set(
     (featureWarnings ?? [])
@@ -234,11 +255,38 @@ export function presentedDiagnostics(
     const lead = withoutFeatureLead(warning, attributedName);
     const exact =
       attributedName != null && lead.adapterText && lead.text !== warning;
-    const match = exact ? null : FEATURE_PREFIX.exec(warning);
-    const featureName = exact ? attributedName : (match?.[1] ?? null);
+    // A saved warning has no attribution: its lead is read against the
+    // document's own feature names, never cut at the first `": `, which a
+    // name can hold ("QA "note": partial-wall supports must be planar"),
+    // leaving the rest of the name to be read as the kernel's cause.
+    const known = exact ? undefined : leads?.get(warning);
+    if (known && known.name === null) {
+      rows.push({
+        key,
+        featureName: null,
+        message: withoutInternalIds(warning)
+      });
+      continue;
+    }
+    const knownName = known?.name ?? null;
+    const match =
+      exact || knownName !== null ? null : FEATURE_PREFIX.exec(warning);
+    const featureName = exact
+      ? attributedName
+      : (knownName ?? match?.[1] ?? null);
     const body = (
-      exact ? lead.text : match ? warning.slice(match[0].length) : warning
+      exact
+        ? lead.text
+        : knownName !== null
+          ? warning.slice(`Feature "${knownName}":`.length).trim() ||
+            'This operation does not produce valid geometry.'
+          : match
+            ? warning.slice(match[0].length)
+            : warning
     ).trim();
+    // The adapter's own words: the lead was removed as a known name, or
+    // there was none.
+    const adapterText = lead.adapterText || knownName !== null;
     // This occurrence's own record first: one sentence can come from two
     // edits whose records differ (an imported wall and one a feature made
     // word the same refusal for different ways out, `refusalSource.ts`).
@@ -257,31 +305,26 @@ export function presentedDiagnostics(
       continue;
     }
     const plain = plainRefusal(body, refusal);
-    // A reopened project's saved warnings carry no record, so their lead
-    // is not removed as a known name; a gear's thickness advice still takes
+    // A lead neither the record nor the document's names read is not
+    // removed as a known name; a gear's thickness advice still takes
     // its unit (`gearAdviceWithUnit`), but only when it is the whole body:
     // a name holding a newline would otherwise leave its own text as the
     // sentence `plainRefusal` keeps.
     const sized = !unit
       ? plain.message
-      : lead.adapterText
+      : adapterText
         ? blendSizesWithUnit(plain.message, unit)
         : plain.message === body
           ? gearAdviceWithUnit(plain.message, unit)
           : plain.message;
-    const clean = (text: string) =>
-      text
-        .replace(INTERNAL_ID, '')
-        .replace(/\s{2,}/g, ' ')
-        .trim();
-    const message = clean(sized);
+    const message = withoutInternalIds(sized);
     rows.push({
       key,
       featureName,
       message,
       // A body that differs only in the units its sizes gained is no detail:
       // the tooltip would repeat the sentence with bare numbers (#3199).
-      ...(plain.detail || clean(plain.message) !== body
+      ...(plain.detail || withoutInternalIds(plain.message) !== body
         ? { detail: plain.detail ?? body }
         : {}),
       ...classified

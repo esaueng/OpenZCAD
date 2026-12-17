@@ -12,7 +12,9 @@
  *   their rows their own React keys.
  * - A second drag folded into the resize before it carries that feature
  *   through the held preview and the rest check, as release and Save do.
- * - A saved warning is read for its refusal, never for its step's name.
+ * - A saved warning is read for its refusal, never for its step's name:
+ *   not even a name holding `": `, which a lead is never cut at.
+ * - Attribution is indexed: one read of the document, not one per warning.
  */
 import { act, render, renderHook, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
@@ -43,7 +45,7 @@ import {
 import { offsetPreviewRejection } from './interaction/offsetPreview';
 import { KERNEL_BUILD } from './kernelBuild';
 import { CHANGE_IN_SOURCE_FILE } from './refusalLanguage';
-import { documentResizeRecords } from './refusalSource';
+import { documentResizeRecords, documentWarningLeads } from './refusalSource';
 import { workspaceDiagnostics } from './workspaceDiagnostics';
 
 const user = toUserId('user_refusal_surfaces');
@@ -590,6 +592,213 @@ describe('a second drag folded into a resize of an imported wall', () => {
       });
       expect(result.current.captureFor('operation', held)).not.toBeNull();
       expect(result.current.captureFor('operation', released)).not.toBeNull();
+    }
+  );
+});
+
+describe('a saved warning whose step name holds `": `', () => {
+  // The step's name holds the writer's own delimiter, and the kernel's words
+  // after it; the refusal is about something else entirely.
+  const name = 'QA "note": partial-wall supports must be planar';
+  const warning = `Feature "${name}": The exact kernel failed.`;
+
+  function saved(
+    document: ProjectDocument,
+    warnings: string[]
+  ): ProjectDocument {
+    return { ...document, derived: { ...document.derived, warnings } };
+  }
+
+  it('is read after the whole name, for a resize step and any other step', () => {
+    const built = scene();
+    const edit = resize(built.document, built.tee, name);
+    const other = addPrimitiveFeature(built.document, {
+      name,
+      primitiveKind: 'box',
+      dimensions: { width: 10, depth: 10, height: 10 }
+    });
+    for (const document of [edit.document, other]) {
+      const reopened = saved(document, [warning]);
+      expect(documentResizeRecords(reopened, [warning])).toEqual([]);
+      const [row] = workspaceDiagnostics(
+        reopened,
+        undefined,
+        [warning],
+        undefined
+      );
+      expect(row?.featureName).toBe(name);
+      expect(row?.category).toBeUndefined();
+      expect(row?.message).not.toContain(SUPPORT);
+      expect(row?.message).not.toContain('partial-wall');
+      expect(row?.message).not.toContain(CHANGE_IN_SOURCE_FILE);
+    }
+    // History reads the same body, so the two say the same thing.
+    const reopened = saved(edit.document, [warning]);
+    const [row] = workspaceDiagnostics(
+      reopened,
+      undefined,
+      [warning],
+      undefined
+    );
+    const card = historyCard(reopened, edit.featureId);
+    expect(card).toContain(row!.message);
+    expect(card).not.toContain(SUPPORT);
+
+    // The same step refused for that cause is read, from its body alone.
+    const refused = `Feature "${name}": ${SUPPORT_TEXT}`;
+    const [typed] = workspaceDiagnostics(
+      saved(edit.document, [refused]),
+      undefined,
+      [refused],
+      undefined
+    );
+    expect(typed).toMatchObject({
+      featureName: name,
+      message: `${SUPPORT} ${CHANGE_IN_SOURCE_FILE}`,
+      detail: SUPPORT_TEXT
+    });
+  });
+
+  it('guesses nothing when another step’s name fits the same lead', () => {
+    const built = scene();
+    const edit = resize(built.document, built.tee, name);
+    // `QA "note` fits too: its lead would leave the rest of the first name,
+    // kernel words and all, as the refusal.
+    const shorter = resize(edit.document, built.rod, 'QA "note');
+    for (const text of [warning, `Feature "${name}": ${SUPPORT_TEXT}`]) {
+      const reopened = saved(shorter.document, [text]);
+      expect(documentWarningLeads(reopened, [text]).get(text)).toEqual({
+        name: null
+      });
+      expect(documentResizeRecords(reopened, [text])).toEqual([]);
+      const [row] = workspaceDiagnostics(
+        reopened,
+        undefined,
+        [text],
+        undefined
+      );
+      // Neither name is pinned on it, and nothing in it is read as a cause:
+      // it is listed as it was saved.
+      expect(row).toEqual({ key: text, featureName: null, message: text });
+      expect(historyCard(reopened, edit.featureId)).not.toContain(SUPPORT);
+    }
+  });
+
+  it('keeps the record for each listing of a repeated warning', () => {
+    const built = scene();
+    const edit = resize(built.document, built.tee, name);
+    const refused = `Feature "${name}": ${BOUNDARY_TEXT}`;
+    const reopened = saved(edit.document, [refused, refused]);
+    const records = documentResizeRecords(reopened, [refused, refused]);
+    expect(records.map((record) => record.featureId)).toEqual([
+      edit.featureId,
+      edit.featureId
+    ]);
+    const rows = workspaceDiagnostics(
+      reopened,
+      undefined,
+      [refused, refused],
+      undefined
+    );
+    expect(rows.map((row) => row.message)).toEqual([
+      `${BOUNDARY} ${CHANGE_IN_SOURCE_FILE}`,
+      `${BOUNDARY} ${CHANGE_IN_SOURCE_FILE}`
+    ]);
+    expect(new Set(rows.map((row) => row.key)).size).toBe(2);
+  });
+});
+
+describe('saved warnings in a long history', () => {
+  /**
+   * `count` resize edits of the tee's wall and `count` other steps, every
+   * feature's name counted as it is read, and the document's nodes counted
+   * as they are listed. Counts, not times: a scan of the features for each
+   * warning shows as reads that grow with the warnings, on any machine.
+   */
+  function long(count: number) {
+    const built = scene();
+    const edit = resize(built.document, built.tee);
+    const nodes = Object.values(edit.document.nodes);
+    const resizeNode = nodes.find(
+      (node) =>
+        node.kind === 'feature' && node.data.featureKind === 'direct-edit'
+    )!;
+    const otherNode = nodes.find(
+      (node) => node.kind === 'feature' && node.data.featureKind === 'primitive'
+    )!;
+    const reads = { names: 0, listings: 0 };
+    // A copy reads its name through a counter; `id` gives a new step its
+    // own ids, and the document's own steps keep theirs.
+    const counted = <T extends object>(node: T, name: string, id?: string) => {
+      const copy = id ? { ...node, id, featureId: `feat_${id}` } : { ...node };
+      Object.defineProperty(copy, 'name', {
+        enumerable: true,
+        get: () => {
+          reads.names += 1;
+          return name;
+        }
+      });
+      return copy;
+    };
+    const many: Record<string, unknown> = {};
+    for (const node of nodes) {
+      many[node.id] = node.kind === 'feature' ? counted(node, node.name) : node;
+    }
+    for (let i = 0; i < count; i += 1) {
+      many[`node_edit_${i}`] = counted(
+        resizeNode,
+        `Edit ${i}`,
+        `node_edit_${i}`
+      );
+      many[`node_other_${i}`] = counted(
+        otherNode,
+        `Other ${i}`,
+        `node_other_${i}`
+      );
+    }
+    const listed = new Proxy(many, {
+      ownKeys(target) {
+        reads.listings += 1;
+        return Reflect.ownKeys(target);
+      }
+    });
+    const document = {
+      ...edit.document,
+      nodes: listed
+    } as unknown as ProjectDocument;
+    const features = Object.keys(many).filter(
+      (id) => (many[id] as { kind: string }).kind === 'feature'
+    ).length;
+    reads.names = 0;
+    reads.listings = 0;
+    return { document, reads, features };
+  }
+
+  it.each([20, 200])(
+    'reads each name once, not once per warning (%i edits)',
+    (count) => {
+      const { document, reads, features } = long(count);
+      const unrelated = Array.from(
+        { length: count },
+        (_, i) => `Feature "Other ${i}": The exact kernel failed.`
+      );
+      const refused = Array.from(
+        { length: count },
+        (_, i) => `Feature "Edit ${i}": ${SUPPORT_TEXT}`
+      );
+      const warnings = [...unrelated, ...refused, refused[0]!];
+      const records = documentResizeRecords(document, warnings);
+      // Every resize refusal, the repeated one twice, and nothing else.
+      expect(records).toHaveLength(count + 1);
+      expect(records.every((record) => record.kernelRefusal?.reason)).toBe(
+        true
+      );
+      expect(records.at(-1)?.featureId).toBe(records[0]?.featureId);
+      // The roster once, and each record's own name: no per-warning scan.
+      expect(reads.names).toBeLessThanOrEqual(features + records.length);
+      // The nodes listed a fixed number of times (the names, the feature
+      // index), however many warnings there are.
+      expect(reads.listings).toBeLessThanOrEqual(2);
     }
   );
 });
