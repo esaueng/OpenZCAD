@@ -82,8 +82,10 @@ Details: [AI assistant › Credits](../ai-assistant.md#credits) and
 
 ## Billing (next)
 
-- Provider: Stripe Checkout and Customer Portal, or a merchant of record
-  (Paddle, Lemon Squeezy) that handles VAT and sales tax. Owner decision.
+- Provider: Stripe Checkout and Customer Portal (owner decision, 2026-12-17).
+  The privacy policy names Stripe (section 13), and openzcad.com/terms/ and
+  /refunds/ set cancel-any-time, no refunds. Deleting a profile must delete
+  its plan and Stripe ids, as the policy's retention table states.
 - Worker routes: create a checkout session, open the portal, and a webhook
   that verifies the provider's signature, rejects stale timestamps and
   applies each event once.

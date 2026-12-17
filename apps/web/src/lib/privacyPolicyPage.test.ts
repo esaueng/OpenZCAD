@@ -92,7 +92,7 @@ describe('privacy policy page', () => {
     expect(document.querySelector('h1')?.textContent?.trim()).toBe(
       'Privacy policy'
     );
-    expect(pageText()).toContain('Effective November 30, 2026');
+    expect(pageText()).toContain('Effective December 17, 2026');
     // The security policy refuses analytics the edge could inject, and the
     // page says so instead of saying it allows them.
     expect(pageText()).toContain('blocks every other third-party script');
@@ -124,6 +124,7 @@ describe('privacy policy page', () => {
       'analytics',
       'cookies',
       'email',
+      'payments',
       'processors',
       'retention',
       'deletion',
@@ -305,6 +306,28 @@ describe('privacy policy page', () => {
     expect(sectionText('analytics')).toContain(
       'always on for the hosted service'
     );
+  });
+
+  // Paid plans are not on sale yet (docs/plans/welcome-and-plans.md). The
+  // policy names Stripe as their payment processor ahead of launch, in the
+  // future tense; when checkout ships, rewrite section 13 in the present tense.
+  it('names Stripe as the payment processor for paid plans', () => {
+    renderPolicy();
+    const payments = sectionText('payments').replace(/\s+/g, ' ');
+    expect(payments).toContain('Premium, our paid plan, is not on sale yet');
+    expect(payments).toContain('payments will be processed by Stripe');
+    expect(payments).toContain(
+      'we will not receive or store your full card number'
+    );
+    expect(
+      document.querySelector(
+        '#payments ~ p a[href="https://stripe.com/privacy"]'
+      )
+    ).not.toBeNull();
+    const processors = sectionText('processors');
+    expect(processors).toContain('Stripe');
+    expect(sectionText('retention')).toContain('Billing records');
+    expect(sectionText('transfers')).toContain('Stripe');
   });
 
   it.each(['wrangler.jsonc', 'apps/web/wrangler.jsonc'])(
