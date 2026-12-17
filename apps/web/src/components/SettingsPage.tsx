@@ -88,6 +88,7 @@ import { useCompactDocument } from '../lib/compactDocument';
 import { APP_SETTINGS_NUMBER_BOUNDS } from '../lib/appSettings';
 import { isDesktopApp } from '../lib/desktopBridge';
 import { isIosShell, nativeSessionAvailable } from '../lib/nativeShell';
+import { presentsPlans } from '../lib/storePolicy';
 import { privacyPolicyHref } from '../lib/privacyPolicy';
 import {
   KERNEL_BUILD,
@@ -1274,6 +1275,7 @@ export function SettingsPage({
     () =>
       visibleSettingsSections({
         cloudFunctionsEnabled,
+        plansPresented: presentsPlans(),
         // Until the server answers, the item holds the place it had last
         // time on this device, so the rows below it do not shift under the
         // pointer when the answer lands.
@@ -3556,7 +3558,12 @@ export function SettingsPage({
               <Group title="About this build">
                 <SettingRow
                   title="About OpenZCAD"
-                  hint="Plans, source code, and what OpenZCAD is."
+                  hint={
+                    // No Plans in the iPhone and iPad app (lib/storePolicy).
+                    presentsPlans()
+                      ? 'Plans, source code, and what OpenZCAD is.'
+                      : 'What OpenZCAD is, and its source code.'
+                  }
                 >
                   <button
                     className="secondary"

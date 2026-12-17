@@ -26,6 +26,21 @@ describe('find a setting', () => {
     }
   });
 
+  // Review of #3312: in the iPhone and iPad app, About has no Plans, so a
+  // search for pricing must not lead there.
+  it('finds About by pricing only where the app presents plans', () => {
+    const ids = (query: string, plansPresented?: boolean) =>
+      visibleSettingsSections({
+        query,
+        ...(plansPresented !== undefined && { plansPresented })
+      }).map((section) => section.id);
+    for (const query of ['pricing', 'premium', 'plans', 'free plan']) {
+      expect(ids(query)).toContain('advanced');
+      expect(ids(query, false)).not.toContain('advanced');
+    }
+    expect(ids('about', false)).toContain('advanced');
+  });
+
   it('finds the library card size by thumbnail', () => {
     for (const query of ['thumbnail', 'card size']) {
       expect(matches(query)).toContain('appearance');
