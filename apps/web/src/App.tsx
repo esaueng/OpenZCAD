@@ -1220,6 +1220,7 @@ import {
   dragSettlementEvent,
   projectedFrameSettlement,
   type PreviewSettlement,
+  type RadiusPreviewStatus,
   holdsRefusal,
   isParkableRefusal,
   refusalCancelledInPlace,
@@ -1343,7 +1344,10 @@ import {
   resolveFace
 } from './lib/topologyResolution';
 import { useLineageDemand } from './lib/lineageDemand';
-import { faceProducingFeature } from './lib/faceProducerName';
+import {
+  faceProducingFeature,
+  hasImportedStepFaceSource
+} from './lib/faceProducerName';
 import { persistsKernelSession } from './lib/kernelSessionPolicy';
 import {
   folderClickSelection,
@@ -1531,6 +1535,21 @@ function faceOffsetTargetFields(
     ? primitiveBoxFaceAncestor(document, bodyId as BodyId, reference, faceHash)
     : null;
   return box ? { resizeBodyFeatureId: box.primitive.featureId } : {};
+}
+
+/** A Boolean result can still carry the cylinder wall of its STEP operand. */
+function importedCylinderWall(document: ProjectDocument, target: FaceTarget) {
+  const body = ownEntry(
+    document.derived.bodyRepresentations,
+    target.bodyId as BodyId
+  );
+  if (body?.source === 'imported-step') return true;
+  const { hash, reference } = target;
+  return (
+    hash !== undefined &&
+    reference !== undefined &&
+    hasImportedStepFaceSource(document, { hash, reference })
+  );
 }
 
 /** `localBlendGroupBoss` for the kernel this bundle carries. */
@@ -2478,6 +2497,7 @@ import {
 } from './lib/projectShelfNames';
 import { useThumbnailCaptureActivity } from './hooks/useThumbnailCaptureActivity';
 import {
+  borrowPreviewResult,
   GEOMETRY_PREVIEW_SCHEDULING,
   LivePreview,
   type LivePreviewOptions
@@ -2966,7 +2986,7 @@ const E2E_SLOW_FRAME_MS =
 const PANEL_PENDING_DELAY_MS = 400;
 /** How long a rebuild runs before the tool palette reads it as waiting. */
 const TOOLS_WAITING_DELAY_MS = 400;
-/** How long a hole's radius handle rests before the kernel checks the size. */
+/** How long a radius handle rests before the kernel checks the size. */
 const CYLINDER_RADIUS_REST_MS = 250;
 /** How long a fillet or chamfer handle rests before its complete rebuild. */
 const EDGE_BLEND_REST_MS = 250;
@@ -6444,8 +6464,12 @@ export function App() {
       }),
     track: trackKernelRefusal
   });
-  const { syncCandidate, syncParameterCandidate, syncOperationForCommit } =
-    refusalHarvest;
+  const {
+    syncCandidate,
+    syncParameterCandidate,
+    syncOperationForCommit,
+    discardOperation
+  } = refusalHarvest;
   const reachProjectionBuilderRef = useRef(geometry.syncOnce);
   reachProjectionBuilderRef.current = geometry.syncOnce;
   const reachProjectionRequestRef = useRef<{
@@ -7140,12 +7164,12 @@ export function App() {
   const reusableRadiusPreview = useRef<{
     candidate: RadiusPreviewCandidate;
   } | null>(null);
-  const radiusRestRebuilds = useRef(
-    new PreviewRebuilds<ProjectDocument['derived']>()
-  ).current;
-  const reusableRadiusRestPreview = useRef<{
+  // Keep the raw check, including a refusal, for exactly this held value.
+  // LivePreview.running can still name an invalidated drag after cancel.
+  const radiusRestResult = useRef<{
     candidate: RadiusPreviewCandidate;
-    derived: ProjectDocument['derived'];
+    abort: AbortController;
+    derived: Promise<ProjectDocument['derived']>;
   } | null>(null);
   /**
    * The latest edit that was not applied, behind the top bar's "Edit not
@@ -7304,6 +7328,28 @@ export function App() {
    * red toast between two sizes that both built.
    */
   const cylinderRadiusHandValue = useRef<number | null>(null);
+  const radiusNeedsRest = useRef(false);
+  function radiusDragStatus(status: RadiusPreviewStatus) {
+    const current = interactionRef.current;
+    // Do not rerender the workspace at pointer frequency for a projection.
+    if (
+      current.mode === 'face' &&
+      current.op === 'resize-cylinder-radius' &&
+      (status === 'built' ||
+        current.radiusPreview !== status ||
+        current.error ||
+        current.priorRefusal)
+    )
+      dispatchInteraction({ type: 'radius-preview', status });
+  }
+  function settleRadiusPreview(radius: number, full = false) {
+    if (radius !== cylinderRadiusHandValue.current) return;
+    setPreviewVerdict({ value: radius, status: 'built' });
+    const current = interactionRef.current;
+    if (current.mode === 'face' && current.phase === 'dragging') {
+      if (full || !radiusNeedsRest.current) radiusDragStatus('built');
+    } else recoverPreviewInteraction();
+  }
   const cylinderRadiusExact = {
     build: (radius: number) => {
       const plan = buildCylinderRadiusCommand(radius);
@@ -7369,18 +7415,9 @@ export function App() {
           });
         } else if (preview) {
           traceFaceDragPublish(preview.document.radius, preview.document);
-          setPreviewVerdict({
-            value: preview.document.radius,
-            status: 'built'
-          });
-          // A late success for a radius the hand has left is no verdict on
-          // the radius held now.
-          recoverPreviewInteraction(
-            builtPreviewSettlement(
-              preview.document.radius,
-              cylinderRadiusHandValue.current
-            )
-          );
+          // Intermediate geometry can follow the pointer without settling
+          // a newer value or pre-empting a full check on an imported wall.
+          settleRadiusPreview(preview.document.radius);
         }
         reusableRadiusPreview.current =
           preview && !startFrame ? { candidate: preview.document } : null;
@@ -7401,8 +7438,8 @@ export function App() {
     })
   ).current;
   /**
-   * Once a hole drag rests, fully validate its held size off screen. The
-   * visible drag can use a viewport projection or an exact display frame;
+   * Fully check a bore or imported wall when the drag rests. The visible
+   * drag can use a viewport projection or an exact display frame, but
    * neither display-only snapshot is an authoritative commit. A refusal is
    * reported while the hand still holds that size, before release.
    */
@@ -7411,16 +7448,42 @@ export function App() {
       ...cylinderRadiusExact,
       // Rest validates the actual candidate completely. The same result can
       // answer a release; a display-only snapshot cannot author a commit.
-      derive: async (candidate) => {
-        const derived = await radiusRestRebuilds.start(candidate, () =>
-          syncCandidate(
+      derive: async (candidate, signal) => {
+        const current = interactionRef.current;
+        const retaken =
+          current.mode === 'face' && current.op === 'resize-cylinder-radius'
+            ? retakenRelease.matchingCheck(
+                current.op,
+                current.target,
+                candidate.radius
+              )
+            : null;
+        const base = managerRef.current?.document;
+        let result = retaken?.precomputed.derived;
+        let checked = candidate;
+        if (base && retaken && result) {
+          // Borrow the release's check, including the feature id it judged.
+          // The next pointer move must not abort the release Escape restores.
+          refusalHarvest.resumeOperation(retaken.precomputed.abort?.signal);
+          checked = {
+            ...candidate,
+            command: retaken.command,
+            document: retaken.command.apply(base)
+          };
+          result = borrowPreviewResult(result, signal);
+        } else {
+          const abort = new AbortController();
+          result = syncCandidate(
             restCheckDocument(candidate),
             undefined,
-            geometry.liveLineageDemand()
-          )
-        );
+            geometry.liveLineageDemand(),
+            { signal: abort.signal }
+          );
+          radiusRestResult.current = { candidate, derived: result, abort };
+        }
+        const derived = await result;
         const rejection = offsetPreviewRejection({
-          ...candidate,
+          ...checked,
           derived,
           documentMoved: !previewBaseIsCurrent(candidate)
         });
@@ -7428,37 +7491,52 @@ export function App() {
         return derived;
       },
       publish: (preview) => {
-        reusableRadiusRestPreview.current = preview
-          ? { candidate: preview.document, derived: preview.derived }
-          : null;
-        if (!preview) return;
-        if (preview.document.radius === cylinderRadiusHandValue.current) {
-          setPreviewVerdict({
-            value: preview.document.radius,
-            status: 'built'
-          });
-          recoverPreviewInteraction();
-        }
+        if (preview) settleRadiusPreview(preview.document.radius, true);
       },
       onFailure: ({ error, value }) => reportRadiusPreviewFailure(error, value),
       ...GEOMETRY_PREVIEW_SCHEDULING
     })
   ).current;
   const cylinderRadiusRestTimer = useRef<number | null>(null);
-  function stopCylinderRadiusRestCheck() {
+  const stopCylinderRadiusRestCheck = useCallback(() => {
     if (cylinderRadiusRestTimer.current !== null) {
       window.clearTimeout(cylinderRadiusRestTimer.current);
       cylinderRadiusRestTimer.current = null;
     }
     cylinderRadiusRestCheck.clear();
-  }
+    radiusRestResult.current?.abort.abort();
+    radiusRestResult.current = null;
+    radiusNeedsRest.current = false;
+  }, [cylinderRadiusRestCheck]);
+  const clearCylinderRadiusPreview = useCallback(() => {
+    cylinderRadiusPreview.clear();
+    stopCylinderRadiusRestCheck();
+    reusableRadiusPreview.current = null;
+    if (cylinderRadiusHandValue.current !== null) {
+      cylinderRadiusHandValue.current = null;
+      discardOperation();
+      setPreviewVerdict(null);
+    }
+  }, [
+    cylinderRadiusPreview,
+    stopCylinderRadiusRestCheck,
+    discardOperation,
+    setPreviewVerdict
+  ]);
   function queueCylinderRadiusRestCheck(radius: number) {
     cylinderRadiusRestTimer.current = window.setTimeout(() => {
       cylinderRadiusRestTimer.current = null;
       if (cylinderRadiusHandValue.current !== radius) return;
       // Complete the live display frame before validating it for release.
-      if (cylinderRadiusPreview.running) queueCylinderRadiusRestCheck(radius);
-      else cylinderRadiusRestCheck.request(radius);
+      if (cylinderRadiusPreview.busy) queueCylinderRadiusRestCheck(radius);
+      else {
+        if (
+          interactionRef.current.mode === 'face' &&
+          !interactionRef.current.error
+        )
+          radiusDragStatus('checking');
+        cylinderRadiusRestCheck.request(radius);
+      }
     }, CYLINDER_RADIUS_REST_MS);
   }
 
@@ -35588,8 +35666,7 @@ export function App() {
     mode: DimensionMode;
   } | null>(null);
   useEffect(() => {
-    cylinderRadiusPreview.clear();
-    stopCylinderRadiusRestCheck();
+    clearCylinderRadiusPreview();
     const carried = carriedCylinderModeRef.current;
     // Between the commit handing the body back and the wall being picked
     // again there is no wall: keep the carried mode for it.
@@ -35598,7 +35675,7 @@ export function App() {
     setCylinderDimensionMode(
       carried?.key === cylinderSelectionKey ? carried.mode : 'diameter'
     );
-  }, [cylinderSelectionKey, cylinderRadiusPreview]);
+  }, [cylinderSelectionKey, clearCylinderRadiusPreview]);
 
   function buildCylinderRadiusCommand(
     radius: ParamValue
@@ -35623,30 +35700,25 @@ export function App() {
   function handleCylinderRadiusPreview(radius: number, exactGeometry = true) {
     const current = interactionRef.current;
     if (
-      current.mode === 'face' &&
-      current.op === 'resize-cylinder-radius' &&
-      current.target.radius !== undefined &&
-      !isValidCylinderRadius(radius, current.target.radius)
-    ) {
-      // Not a radius the kernel is asked about; the commit refuses it.
-      setPreviewVerdict({ value: radius, status: 'unchecked' });
-    }
-    if (
       current.mode !== 'face' ||
       current.phase === 'validating' ||
       current.op !== 'resize-cylinder-radius' ||
-      current.target.radius === undefined ||
-      !isValidCylinderRadius(radius, current.target.radius)
-    ) {
+      current.target.radius === undefined
+    )
+      return;
+    stopCylinderRadiusRestCheck();
+    // Typing another digit can leave the number unchanged (e.g. 12.0).
+    // LivePreview coalesces that request without publishing a second verdict.
+    if (cylinderRadiusHandValue.current !== radius) setPreviewVerdict(null);
+    discardOperation();
+    cylinderRadiusHandValue.current = radius;
+    if (current.phase !== 'dragging') recoverPreviewInteraction('left');
+    if (!isValidCylinderRadius(radius, current.target.radius)) {
+      cylinderRadiusPreview.clear();
+      radiusDragStatus('unchecked');
+      setPreviewVerdict({ value: radius, status: 'unchecked' });
       return;
     }
-    cylinderRadiusHandValue.current = radius;
-    stopCylinderRadiusRestCheck();
-    // A refusal belongs to the size it was given for. The hand has left that
-    // size, so the gesture is live again; the next size the kernel refuses
-    // says so when the hand rests on it. Until a size builds, the prompt
-    // keeps the refusal and says the release checks this size.
-    recoverPreviewInteraction('left');
     // Back at the starting size the part is simply itself again. Asking the
     // kernel to rebuild it there is refused ("must differ from its current
     // diameter"), which flagged a drag that merely passed its start as
@@ -35693,35 +35765,44 @@ export function App() {
         cylinderRadiusPreview.clear();
       }
       setLastValidPreview(null);
+      radiusDragStatus('unchecked');
       setPreviewVerdict({ value: radius, status: 'unchecked' });
       recoverPreviewInteraction();
       return;
     }
     if (!directEditCommit.idle()) {
       cylinderRadiusPreview.clear();
+      radiusDragStatus('unchecked');
       setPreviewVerdict({ value: radius, status: 'unchecked' });
       return;
     }
+    // Bores already rest-check their projected wall. Imported exterior
+    // edits need that same check for a reproducible refusal. Leave simple
+    // viewport projections and native source edits on their fast path.
+    const base = managerRef.current?.document;
+    radiusNeedsRest.current =
+      current.target.concavity === 'hole' ||
+      (exactGeometry &&
+        !keypadRef.current &&
+        edit === 'cylindrical-face' &&
+        !!base &&
+        importedCylinderWall(base, current.target));
+    radiusDragStatus(exactGeometry ? 'checking' : 'unchecked');
     if (exactGeometry) {
-      if (!cylinderRadiusPreview.request(radius))
+      if (!cylinderRadiusPreview.request(radius)) {
+        radiusDragStatus('unchecked');
         setPreviewVerdict({ value: radius, status: 'unchecked' });
+      }
     } else {
-      // A simple standalone cylinder is projected with a disposable viewport
-      // transform during drag. Drop any older worker result so it cannot flash
-      // over that proxy; release still validates one exact kernel rebuild.
       cylinderRadiusPreview.clear();
     }
-    if (current.target.concavity === 'hole')
-      queueCylinderRadiusRestCheck(radius);
+    if (radiusNeedsRest.current) queueCylinderRadiusRestCheck(radius);
   }
 
   function handleCylinderRadiusCancel() {
     if (managerRef.current)
       geometry.releaseEditPreview?.(managerRef.current.document);
-    cylinderRadiusHandValue.current = null;
-    stopCylinderRadiusRestCheck();
-    cylinderRadiusPreview.clear();
-    reusableRadiusPreview.current = null;
+    clearCylinderRadiusPreview();
     setPreviewDeferred(false);
     setLastValidPreview(null);
     // A cancelled radius gesture forgets its value and any refusal of it, the
@@ -35871,18 +35952,20 @@ export function App() {
       return false;
     }
     const retaken = retakenRelease.take('resize-cylinder-radius');
-    if (exact === undefined && retaken?.submittedValue === radius)
+    if (exact === undefined && retaken?.submittedValue === radius) {
+      refusalHarvest.resumeOperation(retaken.precomputed.abort?.signal);
       return retakenRelease.commit(retaken);
+    }
+    const rest = radiusRestResult.current;
     const restReuse =
-      exact === undefined
-        ? radiusRestRebuilds.reusable(
-            reusableRadiusRestPreview.current,
-            cylinderRadiusRestCheck.running?.document,
-            (candidate) =>
-              candidate.radius === radius &&
-              previewSelectionIsCurrent(candidate)
-          )
+      exact === undefined &&
+      rest?.candidate.radius === radius &&
+      previewSelectionIsCurrent(rest.candidate)
+        ? rest
         : null;
+    // Transfer cancellation to the release before onValidationStart
+    // clears the drag. A superseded rest check stays the drag's to abort.
+    if (restReuse) radiusRestResult.current = null;
     const candidate =
       restReuse?.candidate ??
       (exact === undefined
@@ -35959,6 +36042,7 @@ export function App() {
         ? {
             baseProjectId: restReuse.candidate.baseProjectId,
             baseVersion: restReuse.candidate.baseVersion,
+            abort: restReuse.abort,
             derived: restReuse.derived
           }
         : undefined,
@@ -37042,9 +37126,8 @@ export function App() {
       ...(headline ? { headline } : {}),
       ...(advice ? { advice } : {})
     };
-    // Under a held handle the refusal is the chip's to show: the drag keeps
-    // its Escape and its held rail until it is released, and its prompt
-    // says the release will not apply.
+    // A held refusal keeps the drag's Escape and rail. The prompt says
+    // whether release parks the refusal or checks the value.
     const dragging = current.phase === 'dragging';
     dispatchInteraction({
       type: dragging ? 'preview-refused' : 'validation-failed',
@@ -37263,13 +37346,7 @@ export function App() {
     regionExtrudePreview.clear();
     offsetPreview.clear();
     offsetLeadPreview.clear();
-    cylinderRadiusPreview.clear();
-    cylinderRadiusRestCheck.clear();
-    if (cylinderRadiusRestTimer.current !== null) {
-      window.clearTimeout(cylinderRadiusRestTimer.current);
-      cylinderRadiusRestTimer.current = null;
-    }
-    cylinderRadiusHandValue.current = null;
+    clearCylinderRadiusPreview();
     edgeRestCheck.clear();
     if (edgeRestTimer.current !== null) {
       window.clearTimeout(edgeRestTimer.current);
@@ -37281,7 +37358,6 @@ export function App() {
     setPreviewDeferred(false);
     offsetPreviewValueRef.current = null;
     reusableOffsetPreviewRef.current = null;
-    reusableRadiusPreview.current = null;
     setFaceGeometryPreview(null);
     setRenderedOffsetPreview(null);
     setLastValidPreview(null);
@@ -37289,8 +37365,7 @@ export function App() {
   }, [
     regionExtrudePreview,
     offsetPreview,
-    cylinderRadiusPreview,
-    cylinderRadiusRestCheck,
+    clearCylinderRadiusPreview,
     edgePreview,
     edgeRestCheck,
     stopOffsetRestCheck,
@@ -37821,7 +37896,11 @@ export function App() {
     if (atOriginal) retakenRelease.drop('resize-cylinder-radius');
     const retaken = retakenRelease.take('resize-cylinder-radius');
     handleCylinderRadiusCancel();
-    return retaken ? retakenRelease.commit(retaken) : false;
+    if (!retaken) return false;
+    // A later deselection must retire this resumed capture too.
+    cylinderRadiusHandValue.current = retaken.submittedValue;
+    refusalHarvest.resumeOperation(retaken.precomputed.abort?.signal);
+    return retakenRelease.commit(retaken);
   }
 
   /**
@@ -43935,6 +44014,16 @@ export function App() {
     idleGuidance
   });
   const workspacePrompt = workspaceGuidance?.text ?? null;
+  // Compact hides the guidance lane. Put the live step where its Why will appear.
+  const compactRadiusStep =
+    compactShell &&
+    interaction.mode === 'face' &&
+    interaction.op === 'resize-cylinder-radius' &&
+    interaction.phase === 'dragging' &&
+    !keypad &&
+    !interaction.error
+      ? workspaceGuidance?.chip
+      : null;
   const openReferenceImageEntry =
     (openReferenceImageId &&
       doc?.referenceImages?.images.find(
@@ -47905,7 +47994,8 @@ export function App() {
             // The compact workspace has no guidance row: it is in the sheet.
             noticeInSheet={
               !savePreviewActive &&
-              (Boolean(!keypad && calloutWithOperation?.operation?.error) ||
+              (Boolean(compactRadiusStep) ||
+                Boolean(!keypad && calloutWithOperation?.operation?.error) ||
                 offsetSectionNoteShown)
             }
             notice={
@@ -47973,6 +48063,8 @@ export function App() {
                     <SectionHidesEditNotice onTurnOff={turnSectionViewOff} />
                   ) : null}
                 </>
+              ) : compactRadiusStep ? (
+                <span className="oz-step-chip">{compactRadiusStep}</span>
               ) : offsetSectionNoteShown ? (
                 <SectionHidesEditNotice onTurnOff={turnSectionViewOff} />
               ) : null

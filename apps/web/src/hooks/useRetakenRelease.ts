@@ -12,6 +12,8 @@ export type RetakeableOp = 'offset-face' | 'resize-cylinder-radius';
 export interface RetakenTarget {
   bodyId: string;
   topologyId: string;
+  hash?: number;
+  localFaceOffset?: boolean;
 }
 
 /** What the interaction is doing now, as far as a retaken drag cares. */
@@ -41,6 +43,12 @@ export interface RetakenRelease {
   retake(op: RetakeableOp, target: RetakenTarget): boolean;
   /** Whether a drag of `op` holds a set-aside release. */
   holds(op: RetakeableOp): boolean;
+  /** Borrow an existing check without consuming the release or its cancellation. */
+  matchingCheck(
+    op: RetakeableOp,
+    target: RetakenTarget,
+    value: number
+  ): SupersededDirectEdit | null;
   /**
    * Hands over the release `op`'s drag set aside, if it still applies to
    * the live document. Consumed either way: a drag ends once. A release the
@@ -132,12 +140,34 @@ export function useRetakenRelease(host: RetakenReleaseHost): RetakenRelease {
       held.current = {
         edit,
         op,
-        target: { bodyId: target.bodyId, topologyId: target.topologyId }
+        target: { ...target }
       };
       return true;
     },
     holds(op) {
       return held.current?.op === op;
+    },
+    matchingCheck(op, target, value) {
+      const release = held.current;
+      if (
+        !release ||
+        release.op !== op ||
+        release.target.bodyId !== target.bodyId ||
+        release.target.topologyId !== target.topologyId ||
+        release.target.hash !== target.hash ||
+        Boolean(release.target.localFaceOffset) !==
+          Boolean(target.localFaceOffset) ||
+        release.edit.submittedValue !== value
+      )
+        return null;
+      const base = hostRef.current.document();
+      const check = release.edit.precomputed;
+      return check.derived &&
+        !check.abort?.signal.aborted &&
+        base?.projectId === check.baseProjectId &&
+        base.version === check.baseVersion
+        ? release.edit
+        : null;
     },
     take,
     commit,

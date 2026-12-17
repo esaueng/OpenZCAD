@@ -1,4 +1,17 @@
 import type { Page } from '@playwright/test';
+import {
+  addPrimitiveFeature,
+  booleanBodies,
+  createProjectDocument,
+  importStepBody,
+  transformBody
+} from '@openzcad/document-core';
+import { toUserId } from '@openzcad/shared';
+import {
+  RemusKernel,
+  loadRemusTranslators
+} from '../../packages/kernel-adapter/src/remus-runtime';
+import { transformMatrix } from '../../packages/kernel-adapter/src/exact-math';
 import { steppedCylinderDocument } from '../support/stepped-cylinder';
 import { splitRimCylinderDocument } from '../support/split-rim-cylinder';
 import {
@@ -99,6 +112,10 @@ for (const dimension of ['radius', 'height', 'bottom-height'] as const) {
           page.getByText('Preview · exact on release', { exact: true })
         ).toHaveCount(0);
         expect(await syncs()).toBe(count);
+        if (dimension === 'radius')
+          await expect(page.locator('.workspace-step-chip')).toHaveText(
+            'Release to check'
+          );
         if (outcome === 'cancel') {
           await page.keyboard.press('Escape');
           await page.mouse.up();
@@ -334,18 +351,6 @@ test('a radius taken again while its release validates lands once, and Escape ke
       scope.holdChecks = false;
       for (const forward of scope.heldChecks.splice(0)) forward();
     });
-  /** The handle where it is drawn now, locked or not. */
-  const drawnHandle = () =>
-    canvas.evaluate((element) => {
-      const data = element.dataset;
-      return {
-        x: Number(data.e2eHandleX),
-        y: Number(data.e2eHandleY),
-        dx: Number(data.e2eHandleDx),
-        dy: Number(data.e2eHandleDy),
-        scale: Number(data.e2eHandlePixelsPerUnit)
-      };
-    });
   /** Presses `handle` and drags it out by `change`, returning the radius. */
   const pull = async (handle: Handle, change: number) => {
     const bounds = (await canvas.boundingBox())!;
@@ -369,7 +374,7 @@ test('a radius taken again while its release validates lands once, and Escape ke
   const first = await pull(await select(), 4);
   await page.mouse.up();
   await expect.poll(heldChecks).toBeGreaterThan(0);
-  const second = await pull(await drawnHandle(), 4);
+  const second = await pull(await drawnHandle(canvas), 4);
   expect(second).toBeGreaterThan(first);
   await page.mouse.up();
   await answerChecks();
@@ -389,7 +394,7 @@ test('a radius taken again while its release validates lands once, and Escape ke
   await page.mouse.up();
   await expect.poll(heldChecks).toBeGreaterThan(0);
   const checks = await heldChecks();
-  await pull(await drawnHandle(), 4);
+  await pull(await drawnHandle(canvas), 4);
   await page.keyboard.press('Escape');
   await page.mouse.up();
   await expect.poll(proxyRadius).toBeCloseTo(letGo, 3);
@@ -641,6 +646,19 @@ test('a radius let go while another pick validates waits and lands after it', as
   expect(errors).toEqual([]);
 });
 
+/** The handle where it is drawn now, locked or not. */
+const drawnHandle = (canvas: ReturnType<Page['locator']>) =>
+  canvas.evaluate((element) => {
+    const data = element.dataset;
+    return {
+      x: Number(data.e2eHandleX),
+      y: Number(data.e2eHandleY),
+      dx: Number(data.e2eHandleDx),
+      dy: Number(data.e2eHandleDy),
+      scale: Number(data.e2eHandlePixelsPerUnit)
+    };
+  });
+
 async function selectHandle(
   canvas: ReturnType<Page['locator']>,
   event: string,
@@ -891,4 +909,333 @@ for (const { name, build, sense } of [
     }
     expect(errors).toEqual([]);
   });
+}
+
+// Export and reimport a synthetic tee. The main pipe is Ø30 with a Ø24
+// bore. Its branch crosses the wall, so the pinned kernel refuses a resize.
+async function importedWall(cut: boolean, copy: boolean) {
+  const kernel = new RemusKernel();
+  try {
+    const io = await loadRemusTranslators();
+    function main(radius: number, length: number) {
+      const solid = kernel.makeCylinder(radius, length);
+      kernel.transformSolid(
+        solid,
+        transformMatrix({ x: -length / 2, y: 0, z: 0 }, { x: 0, y: 90, z: 0 })
+      );
+      return solid;
+    }
+    function tee() {
+      const outer = kernel.fuseAll(
+        Uint32Array.of(main(15, 80), kernel.makeCylinder(10, 40))
+      );
+      return kernel.cut(
+        kernel.cut(outer, main(12, 82)),
+        kernel.makeCylinder(7, 41)
+      );
+    }
+    const solid = cut ? kernel.makeCylinder(15, 40) : tee();
+    const imported = importStepBody(
+      createProjectDocument('Pipe tee', toUserId('user_test')),
+      {
+        name: 'Pipe tee',
+        artifactId: 'artifact_tee',
+        sourceName: 'tee.step',
+        stepText: new TextDecoder().decode(
+          io.exportStep(kernel.serializeSolid(solid))
+        )
+      }
+    );
+    if (!cut) return imported.document;
+    // Bore an imported cylinder off centre. Its wall belongs to a Boolean
+    // result, with the STEP source recorded only in its face lineage.
+    const wall = copy
+      ? transformBody(imported.document, {
+          name: 'Copy pipe',
+          targetBodyId: imported.bodyId,
+          translation: { x: -40, y: 0, z: 0 },
+          copy: true
+        })
+      : imported;
+    const tool = addPrimitiveFeature(wall.document, {
+      name: 'Bore cutter',
+      primitiveKind: 'cylinder',
+      dimensions: { radius: 5, height: 50 }
+    });
+    const placed = transformBody(tool, {
+      name: 'Position cutter',
+      targetBodyId: tool.bodyOrder.at(-1)!,
+      translation: { x: copy ? -32 : 8, y: 0, z: -5 }
+    }).document;
+    return booleanBodies(placed, {
+      name: 'Bore cut',
+      operation: 'subtract',
+      targetBodyIds: [wall.bodyId, placed.bodyOrder.at(-1)!]
+    }).document;
+  } finally {
+    kernel.free();
+  }
+}
+
+interface TeeTrace {
+  frames: (() => void)[];
+  checks: (() => void)[];
+  full: number;
+  holdDisplay: boolean;
+}
+type TeeWindow = typeof window & { tee: TeeTrace };
+
+for (const scenario of [
+  'desktop',
+  'compact',
+  'Boolean cut',
+  'copy then Boolean cut',
+  'retake and return',
+  'retake, return, move and Escape',
+  'retake and Escape'
+] as const) {
+  const compact = scenario === 'compact';
+  const copy = scenario === 'copy then Boolean cut';
+  const cut = copy || scenario === 'Boolean cut';
+  test(
+    cut
+      ? `imported cylinder radius validation after a ${scenario}`
+      : `imported tee radius validation on ${scenario}`,
+    { tag: '@ci-smoke' },
+    async ({ page }) => {
+      test.setTimeout(120_000);
+      await stubApi(page);
+      await page.setViewportSize(
+        compact ? { width: 390, height: 844 } : { width: 1440, height: 1000 }
+      );
+      // Hold actual requests rather than racing the kernel or sleeping. The
+      // pointer can move while display geometry is behind, then rest while a
+      // complete refusal is harvested for exactly the held size.
+      await page.addInitScript((small) => {
+        if (small) localStorage.setItem('openzcad.layout:v1', 'compact');
+        const trace: TeeTrace = {
+          frames: [],
+          checks: [],
+          full: 0,
+          holdDisplay: true
+        };
+        (window as TeeWindow).tee = trace;
+        const send = Worker.prototype.postMessage;
+        Worker.prototype.postMessage = function (message, transfer) {
+          const forward = () =>
+            send.call(this, message, transfer as StructuredSerializeOptions);
+          const request = message as {
+            type?: string;
+            requestId?: string;
+            document?: { name: string };
+          };
+          if (request.requestId && request.document?.name === 'Pipe tee') {
+            if (request.type === 'preview-geometry' && trace.holdDisplay)
+              return void trace.frames.push(forward);
+            if (request.type === 'sync') {
+              trace.full++;
+              return void trace.checks.push(forward);
+            }
+          }
+          forward();
+        };
+      }, compact);
+      const document = await importedWall(cut, copy);
+      await page.goto('/');
+      await page.getByLabel('Import project backup').setInputFiles({
+        name: 'tee.openzcad',
+        mimeType: 'application/json',
+        buffer: Buffer.from(
+          JSON.stringify({
+            format: 'openzcad-project',
+            version: 1,
+            document,
+            files: []
+          })
+        )
+      });
+      const canvas = page.locator('.viewer-host canvas');
+      await expect(canvas).toHaveAttribute(
+        'data-e2e-rendered-bodies',
+        copy ? '2' : '1',
+        {
+          timeout: 30_000
+        }
+      );
+      await waitForStillViewport(page);
+      const drag = async () => {
+        const h = await selectHandle(canvas, 'openzcad:e2e-select-cylinder', {
+          bodyId: document.bodyOrder.at(-1)!,
+          surface: 'wall',
+          radius: 15
+        });
+        const bounds = (await canvas.boundingBox())!;
+        const move = (distance: number) =>
+          page.mouse.move(
+            bounds.x + h.x + h.dx * h.scale * distance,
+            bounds.y + h.y + h.dy * h.scale * distance
+          );
+        await move(0);
+        await page.mouse.down();
+        await move(2);
+        return move;
+      };
+      const step = page.locator(
+        compact ? '.compact-command-row .oz-step-chip' : '.workspace-step-chip'
+      );
+      const why = page.locator('.edit-refusal-why');
+      const save = page
+        .locator('.edit-refusal-card')
+        .getByRole('button', { name: 'Save reproduction' });
+      const checks = () => page.evaluate(() => (window as TeeWindow).tee.full);
+      const releaseCheck = () =>
+        page.evaluate(() => (window as TeeWindow).tee.checks.shift()!());
+      const releaseFrames = () =>
+        page.evaluate(() => {
+          const trace = (window as TeeWindow).tee;
+          trace.holdDisplay = false;
+          trace.frames.splice(0).forEach((send) => send());
+        });
+      const move = await drag();
+      if (compact)
+        await expect(page.locator('.compact-sheet')).toHaveAttribute(
+          'data-detent',
+          'peek'
+        );
+      // The Boolean wall can grow. On the tee cross the original size
+      // while a frame is in flight and hold a size inside the bore.
+      await move(cut ? 4 : -5);
+      await expect(step).toBeVisible();
+      await expect(step).toHaveText('Checking this size…');
+      expect(await checks()).toBe(0);
+      // Release before the display frame can start a rest check. This
+      // pending check belongs to the release itself.
+      const moveAgain = scenario === 'retake, return, move and Escape';
+      const returning = moveAgain || scenario === 'retake and return';
+      const size = page.getByTestId('direct-manipulation-value');
+      if (returning) {
+        await expect(size).toContainText('20');
+        await page.mouse.up();
+      }
+      await releaseFrames();
+      await expect.poll(checks, { timeout: 30_000 }).toBe(1);
+      if (cut) {
+        await expect(step).toHaveText('Checking this size…');
+        await releaseCheck();
+        await expect(step).toHaveText('Release to apply', { timeout: 30_000 });
+        await page.mouse.up();
+        await expect(page.locator('.feature-row')).toHaveCount(copy ? 6 : 5);
+        expect(await checks()).toBe(1);
+        return;
+      }
+      if (!returning) await expect(why).toBeVisible();
+      // Keyboard activation leaves pointer capture with the handle.
+      const explain = async () => {
+        await expect(why).toBeInViewport({ ratio: 1 });
+        await why.evaluate((button) =>
+          (button as HTMLElement).focus({ preventScroll: true })
+        );
+        await page.keyboard.press('Space');
+        await expect(why).toHaveAttribute('aria-expanded', 'true');
+        await expect(page.locator('.edit-refusal-card')).toBeInViewport({
+          ratio: 1
+        });
+      };
+      const checkReproduction = async () => {
+        const download = page.waitForEvent('download');
+        await save.press('Space');
+        const stream = await (await download).createReadStream();
+        const chunks: Buffer[] = [];
+        for await (const chunk of stream) chunks.push(chunk as Buffer);
+        expect(JSON.parse(Buffer.concat(chunks).toString())).toMatchObject({
+          document: null,
+          documentOmitted: 'imported-source',
+          edit: {
+            op: 'feature-build',
+            operationKind: 'resize-cylindrical-face'
+          },
+          observed: { outcome: 'refused' }
+        });
+      };
+      if (returning || scenario === 'retake and Escape') {
+        if (!returning) await page.mouse.up();
+        await page.evaluate(() => {
+          (window as TeeWindow).tee.holdDisplay = true;
+        });
+        const checking = page.getByText('Validating', { exact: true });
+        await expect(checking).toBeVisible();
+        const bounds = (await canvas.boundingBox())!;
+        const h = await drawnHandle(canvas);
+        await page.mouse.move(bounds.x + h.x, bounds.y + h.y);
+        await page.mouse.down();
+        await page.mouse.move(
+          bounds.x + h.x - h.dx * h.scale * 2,
+          bounds.y + h.y - h.dy * h.scale * 2
+        );
+        await expect(step).toHaveText('Checking this size…');
+        await expect(size).toContainText('16');
+        if (returning) {
+          await page.mouse.move(bounds.x + h.x, bounds.y + h.y);
+          await expect(size).toContainText('20');
+          await releaseFrames();
+          // Hold beyond the 250 ms rest timer after display settles.
+          await expect(why).toBeVisible();
+          await page.waitForTimeout(750);
+          expect(await checks()).toBe(1);
+          if (moveAgain) {
+            // A is still held by the worker shim. Its borrower must yield
+            // the rest check to B without cancelling the release Escape owns.
+            await page.mouse.move(
+              bounds.x + h.x - h.dx * h.scale * 2,
+              bounds.y + h.y - h.dy * h.scale * 2
+            );
+            await expect(size).toContainText('16');
+            await expect.poll(checks, { timeout: 10_000 }).toBe(2);
+            await page.keyboard.press('Escape');
+          }
+        } else {
+          await page.keyboard.press('Escape');
+        }
+        await page.mouse.up();
+        await expect(checking).toBeVisible();
+        await releaseCheck();
+        await expect(checking).toHaveCount(0, { timeout: 30_000 });
+        await explain();
+        await expect(save).toBeVisible();
+        await checkReproduction();
+        if (moveAgain) await releaseCheck();
+        expect(await checks()).toBe(moveAgain ? 2 : 1);
+        return;
+      }
+      await explain();
+      await expect(save).toHaveCount(0);
+      await releaseCheck();
+      await expect(save).toBeVisible({ timeout: 30_000 });
+      await page.keyboard.press('Escape');
+      await move(-8);
+      await expect.poll(checks, { timeout: 30_000 }).toBe(2);
+      await explain();
+      await expect(save).toHaveCount(0);
+      await page.keyboard.press('Escape');
+      if (compact) {
+        await page.keyboard.press('Escape');
+        await page.mouse.up();
+        await releaseCheck();
+        await expect(why).toHaveCount(0);
+        await expect(step).toHaveCount(0);
+      } else {
+        await releaseCheck();
+        await explain();
+        await expect(save).toBeVisible({ timeout: 30_000 });
+        await checkReproduction();
+        await page.mouse.up();
+        await expect(
+          page.locator('.save-state[data-phase="checking"]')
+        ).toHaveCount(0);
+        await expect(why).toBeVisible();
+        await expect(page.locator('.feature-row')).toHaveCount(1);
+      }
+      expect(await checks()).toBe(2);
+    }
+  );
 }
