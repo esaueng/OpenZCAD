@@ -25,6 +25,8 @@ import {
 } from '../apps/web/src/lib/projectInsert';
 import { prepareProjectInsert } from '../apps/web/src/lib/projectInsertPrepare';
 
+import { buildMixedRadiusBossHistory } from '../packages/kernel-adapter/src/mixed-radius-boss-history';
+
 const user = toUserId('user_project_insert');
 
 /** "Gearbox": a red, half-clear plate, and a block united with a peg. */
@@ -102,6 +104,32 @@ function insertInto(
 }
 
 describe('insert project', { timeout: 120_000 }, () => {
+  it('inserts the fully replayed mixed-radius boss, including the downstream offsets', async () => {
+    const source = buildMixedRadiusBossHistory().document;
+    const prepared = await prepareProjectInsert(backupOf(source), user);
+    expect(prepared.skipped).toEqual([]);
+    expect(prepared.failureNote).toBeNull();
+    const target = createProjectDocument('Target', user, 'm');
+    const layout = projectInsertLayout(
+      prepared,
+      { solidIndices: [0], document: target },
+      () => 'folder_history'
+    );
+    expect(layout.dropped).toEqual([]);
+    const added = insertInto(target, prepared.stepText, layout);
+    const adapter = await createExactKernelAdapter();
+    try {
+      const state = await adapter.syncDocument(added.document);
+      expect(state.warnings).toEqual([]);
+      const body = state.bodyRepresentations[added.bodyIds[0]!]!;
+      // A failed resize can leave an exportable intermediate at Z=66.5 m.
+      expect(body.bbox.max.z).toBeCloseTo(83.5, 6);
+      expect(body.volume).toBeCloseTo(237402.35618, 4);
+    } finally {
+      adapter.dispose();
+    }
+  });
+
   it('brings each shown body in with its name, colour, size and a folder', async () => {
     const source = gearbox();
     const prepared = await prepareProjectInsert(backupOf(source), user);

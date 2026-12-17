@@ -52,7 +52,7 @@ const TOP = 24;
 const BLOCK = { width: 30, height: 18, depth: TOP };
 
 /** Seam angles where the corner is built the same as with the seam on it. */
-const CORNER_SEAMS = [0, 2, 30, 90];
+const CORNER_SEAMS = [0, 2, 30, 90, 180, -135];
 const RADII = [1, 2];
 
 type Point = [number, number, number];
@@ -437,59 +437,6 @@ describe(
           fresh.free();
         }
       });
-
-      /**
-       * remus#2408. With the seam on the far side of the boss (180°, −135°)
-       * the union's face unification leaves the boss side as one face and its
-       * top arc cut at 45°; on that body the pinned kernel still builds the
-       * corner (no refusal) but with the former ruled degree-(2, 1) carrier,
-       * two of its boundary edges not G1, and more material than at every
-       * other seam angle (R1: +4.975 against +4.806; R2: +18.818 against
-       * +17.639). The raw, unmerged fuse builds the smooth corner there.
-       */
-      /** Material the R1 ruled corner adds on the unified boss (remus#2408). */
-      const UNIFIED_BOSS_R1_ADDED: Record<number, number> = {
-        180: 4.9753,
-        [-135]: 4.9753
-      };
-      for (const seam of [180, -135]) {
-        it(`seam ${seam}° on the unified boss builds the known ruled corner or the smooth one`, async () => {
-          const reference = await cornerFillet(0, 1);
-          const result = await cornerFillet(seam, 1);
-          expect(result.valid).toBe(0);
-          expect(result.body.exportableStep).toBe(true);
-          await expectStepWrites(result);
-          const added = result.body.volume - result.before.volume;
-          if (result.degrees[0]?.[1] === 3) {
-            // remus#2408 fixed: the smooth corner and the same material as 0°.
-            expect(result.degrees).toEqual([[2, 3]]);
-            expect(
-              Math.abs(result.body.volume - reference.body.volume) /
-                reference.body.volume
-            ).toBeLessThan(1e-7);
-          } else {
-            // remus#2408 as filed: the ruled carrier and its known excess, so
-            // any other wrong corner fails here.
-            expect(result.degrees).toEqual([[2, 1]]);
-            expect(added).toBeCloseTo(UNIFIED_BOSS_R1_ADDED[seam]!, 3);
-          }
-        });
-
-        // When remus#2408 is fixed this starts passing: drop the `.fails`
-        // and move the angle into CORNER_SEAMS.
-        it.fails(
-          `seam ${seam}° on the unified boss builds the smooth corner (remus#2408)`,
-          async () => {
-            const reference = await cornerFillet(0, 1);
-            const result = await cornerFillet(seam, 1);
-            expect(result.degrees).toEqual([[2, 3]]);
-            expect(
-              Math.abs(result.body.volume - reference.body.volume) /
-                reference.body.volume
-            ).toBeLessThan(1e-7);
-          }
-        );
-      }
     });
   }
 );
