@@ -75,7 +75,7 @@ describe('the offset-face rig', () => {
     expect(rig.chipLine?.()).toBeNull();
   });
 
-  it('keeps its arrow on the face normal and rolls its face to the camera', () => {
+  it('lays its glyph flat to the camera along the face normal', () => {
     const rig = offsetRig({ x: 1, y: 0, z: 0 });
     const camera = new THREE.PerspectiveCamera();
     camera.position.set(0, -50, 0);
@@ -88,41 +88,69 @@ describe('the offset-face rig', () => {
     const localZ = new THREE.Vector3(0, 0, 1).applyQuaternion(
       rig.group.quaternion
     );
-    // The axis is the normal itself, not its screen projection.
-    expect(localY.x).toBeCloseTo(1, 6);
-    // The pin's flat face looks at the camera.
+    // Its arrows lie along the normal as the screen shows it.
+    expect(localY.x).toBeCloseTo(1, 3);
+    // The flat glyph looks at the camera.
     expect(localZ.y).toBeCloseTo(-1, 1);
   });
 
-  it('stays on the normal even when it points straight at the camera', () => {
+  it('still shows its whole glyph when the normal points at the camera', () => {
     const rig = offsetRig({ x: 0, y: -1, z: 0 });
     const camera = new THREE.PerspectiveCamera();
     camera.position.set(1, -50, 3);
     camera.lookAt(1, 0, 3);
     camera.updateMatrixWorld();
     rig.orient?.(camera);
-    const localY = new THREE.Vector3(0, 1, 0).applyQuaternion(
+    const facing = new THREE.Vector3(0, 0, 1).applyQuaternion(
       rig.group.quaternion
     );
-    expect(localY.y).toBeCloseTo(-1, 6);
-    // No roll is preferable here; whichever it picked must be a real one.
-    const q = rig.group.quaternion;
-    expect(Number.isFinite(q.x + q.y + q.z + q.w)).toBe(true);
+    expect(facing.y).toBeCloseTo(-1, 6);
+    expect(rig.group.quaternion.toArray().every(Number.isFinite)).toBe(true);
   });
 
-  it('carries a ring in the face plane for the head-on view', () => {
+  it('draws the fillet glyph with an arrow each way round its grip', () => {
     const rig = offsetRig({ x: 0, y: 0, z: 1 });
-    const ring = rig.group.children.find(
-      (child) =>
-        child instanceof THREE.Mesh &&
-        child.geometry instanceof THREE.RingGeometry
-    ) as THREE.Mesh;
-    expect(ring).toBeDefined();
-    // Its own normal lies along the rig's local +Y, the face normal.
-    const ringNormal = new THREE.Vector3(0, 0, 1).applyQuaternion(
-      ring.quaternion
+    const camera = new THREE.PerspectiveCamera();
+    camera.position.set(0, -50, 3);
+    camera.lookAt(0, 0, 3);
+    camera.updateMatrixWorld();
+    rig.orient?.(camera);
+    rig.group.updateMatrixWorld(true);
+    const axis = new THREE.Vector3(0, 1, 0).applyQuaternion(
+      rig.group.quaternion
     );
-    expect(Math.abs(ringNormal.y)).toBeCloseTo(1, 6);
+    const grip = rig.group.getObjectByName('offset-face-grip')!;
+    expect(grip.position.length()).toBe(0);
+    const strokes = rig.group.children.filter(
+      (child) => child.name === 'offset-face-arrow'
+    );
+    // One shaft through the grip and an open head at each end.
+    expect(strokes).toHaveLength(5);
+    const reach = (sense: number) =>
+      Math.max(
+        ...strokes.map((stroke) => {
+          const box = new THREE.Box3().setFromObject(stroke);
+          return Math.max(
+            box.min.clone().sub(rig.group.position).dot(axis) * sense,
+            box.max.clone().sub(rig.group.position).dot(axis) * sense
+          );
+        })
+      );
+    expect(reach(1)).toBeGreaterThan(0.4);
+    expect(reach(-1)).toBeGreaterThan(0.4);
+    expect(
+      rig.group.children.filter((child) => child.name === 'offset-face-keyline')
+    ).toHaveLength(6);
+    // No solid pin left to stand on end as the view turns.
+    expect(
+      rig.group.children.some(
+        (child) =>
+          child instanceof THREE.Mesh &&
+          (child.geometry instanceof THREE.ConeGeometry ||
+            child.geometry instanceof THREE.RingGeometry)
+      )
+    ).toBe(false);
+    rig.dispose();
   });
 
   it('measures the change with a dashed white dimension between the two levels', () => {
@@ -210,12 +238,9 @@ describe('the offset-face rig', () => {
     >;
     const ghostColor = ghost.material.color.getHex();
     rig.setWarning?.(true);
-    const visibleArrow = rig.group.children.find(
-      (child) =>
-        child instanceof THREE.Mesh &&
-        child.material instanceof THREE.MeshStandardMaterial &&
-        child.material.visible
-    ) as THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>;
+    const visibleArrow = rig.group.getObjectByName(
+      'offset-face-grip'
+    ) as THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
     const dimensionLine = rig.worldGroup.getObjectByName('offset-change-arrow')!
       .children[0] as THREE.Object3D & {
       material: { color: THREE.Color };
@@ -329,7 +354,7 @@ describe('the edge-radius rig', () => {
     expect(line.start.x).toBe(4);
     // Ends past the glyph (at 7) by more than its half length at this
     // scale, so a label laid on from there clears the outer head.
-    expect(line.end.x).toBeGreaterThan(7 + 0.3 * 2);
+    expect(line.end.x).toBeGreaterThan(7 + 0.48 * 2);
     expect(line.end.y).toBe(0);
     rig.dispose();
   });
@@ -388,7 +413,7 @@ describe('the cylinder-radius rig', () => {
     ]);
   });
 
-  it('turns its pin to face the camera along the projected radial', () => {
+  it('lays its glyph flat to the camera along the projected radial', () => {
     const rig = buildCylinderRadiusHandle({
       origin: { x: 14, y: 0, z: 8 },
       direction: { x: 1, y: 0, z: 0 },
@@ -504,21 +529,13 @@ describe('offset rig entrance and hover', () => {
       // step until the rig reports nothing left to move
     }
   };
-  const arrowColor = (rig: DragRig) => {
-    let hex = -1;
-    rig.group.traverse((child) => {
-      const material = (child as THREE.Mesh).material;
-      // The arrow is lit geometry now; the halo and hit target are not.
-      if (
-        hex === -1 &&
-        material instanceof THREE.MeshStandardMaterial &&
-        material.visible
-      ) {
-        hex = material.color.getHex();
-      }
-    });
-    return hex;
-  };
+  const arrowColor = (rig: DragRig) =>
+    (
+      rig.group.getObjectByName(`${rig.kind}-grip`) as THREE.Mesh<
+        THREE.BufferGeometry,
+        THREE.MeshBasicMaterial
+      >
+    ).material.color.getHex();
 
   it('arrives rather than appearing at full strength', () => {
     const rig = offsetRig();

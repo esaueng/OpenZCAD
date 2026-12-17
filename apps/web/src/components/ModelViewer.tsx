@@ -10636,8 +10636,8 @@ export function ModelViewer({
       } else if (e2eCanvasHooksEnabled && rig?.kind === 'offset-face') {
         const scale =
           (rig.group.userData.gizmoScale as number | undefined) ?? 1;
-        // On the shaft just below the pin: the arrow is half a unit long
-        // now, so anything further out misses its hit volume.
+        // On the shaft just below the grip, well inside the glyph's grab
+        // disc; anything past the arrow tip misses it.
         const hitCenter = rig.group.position
           .clone()
           .addScaledVector(rig.direction, -0.4 * scale);
