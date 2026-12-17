@@ -19,7 +19,12 @@ import {
 import { plainRefusal } from './refusalLanguage';
 
 export interface DiagnosticRow {
-  /** Stable enough for a React key: the raw warning text. */
+  /**
+   * A React key, unique within one list: the raw warning text, and for a
+   * text the list repeats, that text with the occurrence's ordinal after a
+   * NUL (`rowKey`). The first occurrence keeps the bare text, so a lookup
+   * by the warning still finds it.
+   */
   key: string;
   featureName: string | null;
   /** The plain sentence, never the kernel's own wording or an internal id. */
@@ -46,6 +51,17 @@ export interface DiagnosticRow {
  * where it always did.
  */
 const FEATURE_PREFIX = /^Feature "((?:[^"]|"(?!:\s))+)":\s+/u;
+/**
+ * The row key for the `occurrence`th (0-based) appearance of `warning` in
+ * one list. Two features can push the same sentence, and two rows under one
+ * key leave React unable to tell them apart: clearing both while another
+ * warning remains could keep a stale row on screen. NUL never appears in a
+ * warning, so a suffixed key cannot equal another warning's text.
+ */
+function rowKey(warning: string, occurrence: number): string {
+  return occurrence === 0 ? warning : `${warning}\u0000${occurrence + 1}`;
+}
+
 const INTERNAL_ID = /\s*\b(?:body|feat|feature|sketch|node)_[0-9a-f-]{8,}\b/gi;
 
 const REWRITES: { pattern: RegExp; sentence: string }[] = [
@@ -182,8 +198,14 @@ export function presentedDiagnostics(
     { root: BlockedFailure; steps: Set<FeatureId> }
   >();
   const rows: DiagnosticRow[] = [];
+  const seen = new Map<string, number>();
   for (const warning of warnings) {
     const record = records.get(warning)?.shift();
+    // Counted before any row is skipped, so an occurrence's key does not
+    // shift with whether an earlier one was folded or suppressed.
+    const occurrence = seen.get(warning) ?? 0;
+    seen.set(warning, occurrence + 1);
+    const key = rowKey(warning, occurrence);
     if (suppressed.has(warning)) continue;
     // Only the blocked step's missing-pick warning folds: any other
     // warning of the same step (a history fork, say) is its own problem
@@ -226,7 +248,7 @@ export function presentedDiagnostics(
     const rewrite = REWRITES.find(({ pattern }) => pattern.test(body));
     if (rewrite) {
       rows.push({
-        key: warning,
+        key,
         featureName,
         message: rewrite.sentence,
         detail: body,
@@ -254,7 +276,7 @@ export function presentedDiagnostics(
         .trim();
     const message = clean(sized);
     rows.push({
-      key: warning,
+      key,
       featureName,
       message,
       // A body that differs only in the units its sizes gained is no detail:

@@ -234,13 +234,18 @@ export function documentResizeRecords(
   if (edits.length === 0) return [];
   const roster = features.map((node) => node.name);
   return warnings.flatMap((message) => {
-    if (!untypedResizeCause(message)) return [];
-    const claimants = edits.filter(
-      (node) => warningForFeature(node.name, [message], roster) !== null
-    );
-    const edit = claimants.length === 1 ? claimants[0] : undefined;
-    const kernelRefusal = edit
-      ? recoveredResizeRefusal(message, document, edit.featureId)
+    const claims = edits.flatMap((node) => {
+      const body = warningForFeature(node.name, [message], roster);
+      return body === null ? [] : [{ node, body }];
+    });
+    const claim = claims.length === 1 ? claims[0] : undefined;
+    const edit = claim?.node;
+    // Only the attributed body is read, as History reads it
+    // (`refusingWarningDetail`): the lead is the feature's name, which a
+    // person may have written in the kernel's own words ("QA partial-wall
+    // supports must be planar"), and the refusal after it may be another.
+    const kernelRefusal = claim
+      ? recoveredResizeRefusal(claim.body, document, claim.node.featureId)
       : undefined;
     return edit && kernelRefusal
       ? [

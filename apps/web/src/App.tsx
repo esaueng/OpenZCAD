@@ -1120,6 +1120,7 @@ import {
 import {
   CYLINDER_RADIUS_TOO_SMALL,
   cylinderRadiusCommand,
+  cylinderRadiusPreviewCandidate,
   localBlendGroupBoss as sharedLocalBlendGroupBoss,
   type CylinderRadiusCommand
 } from './lib/interaction/cylinderRadiusCommand';
@@ -7309,24 +7310,12 @@ export function App() {
       const base = managerRef.current?.document;
       const current = interactionRef.current;
       if (!plan || !base || current.mode !== 'face') return null;
-      return {
+      // A second drag folded into the resize before it carries that
+      // feature (`amends`) through the held preview and the rest check.
+      return cylinderRadiusPreviewCandidate(base, plan, radius, {
         selectionKey: `${current.op}:${current.target.bodyId}:${current.target.topologyId}:${Boolean(current.target.localFaceOffset)}`,
-        document: plan.command.apply(base),
-        command: plan.command,
-        radius,
-        bodyId: current.target.bodyId as BodyId,
-        label: plan.command.label,
-        baseProjectId: base.projectId,
-        baseVersion: base.version,
-        ...(plan.sourceFeatureId
-          ? {
-              validationTargets: affectedFeatureTargets(
-                base,
-                plan.sourceFeatureId
-              )
-            }
-          : {})
-      };
+        bodyId: current.target.bodyId as BodyId
+      });
     },
     derive: async (candidate, signal) => {
       // New group-edit bindings keep the source picking metadata while
