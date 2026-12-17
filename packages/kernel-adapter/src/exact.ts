@@ -284,7 +284,6 @@ import {
   BODY_OPACITY_METADATA_KEY,
   MAX_MESH_SOLID_CONVERSION_TRIANGLES,
   millimetresPerUnit,
-  bodyDisplayColor,
   DEFAULT_BODY_COLOR,
   importedSourceReferenceOf,
   isFeatureRollbackSuppressed,
@@ -2765,8 +2764,9 @@ function chosenColorResolver(
 
 /**
  * The colour a body is drawn and exported in: its own chosen colour, or for
- * the result of a suppressed step its input's (#2206,
- * `passThroughChosenBodyColor`), or the neutral default. The viewport and
+ * the result of a step that replaces its input (a fillet, a cut; running or
+ * suppressed, #2206) its input's (`passThroughChosenBodyColor`), or the
+ * neutral default. The viewport and
  * every STEP writer read this one rule, so an export is coloured as shown.
  */
 function shownBodyColor(
@@ -6519,6 +6519,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         !isFeatureSuppressed(nextFeature)
       ) {
         const bodyRepresentations: DerivedState['bodyRepresentations'] = {};
+        const projectionColor = chosenColorResolver(document);
         let remainingBytes = 32 * 1024 * 1024;
         for (const body of listNodesByKind(document, 'body')) {
           const shape = result.shapes.get(body.bodyId);
@@ -6541,9 +6542,9 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
               bodyId: body.bodyId,
               name: body.name,
               source: 'boolean',
-              // A disposable projection: with no feature kind only a chosen
-              // colour shows, and the full build that follows decides.
-              color: bodyDisplayColor(body.metadata),
+              // A disposable projection, drawn in the colour the full build
+              // will show (an inherited one included), so it does not flash.
+              color: projectionColor(body.bodyId) ?? DEFAULT_BODY_COLOR,
               consumed: result.consumed.has(body.bodyId),
               exportableStep: false,
               faceCount: 0,
