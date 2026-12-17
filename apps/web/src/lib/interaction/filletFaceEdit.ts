@@ -463,9 +463,9 @@ function perpendicular(axis: Vector3): Vector3 | null {
 
 /**
  * The pick only seeds the section's frame: the arc's span and middle are
- * read from the mesh. A pick carried over a commit can land on the new
- * blend's axis (or tube circle), where it names no radial; any square
- * direction then serves.
+ * read from the mesh. A pick carried over a commit can land on a new
+ * cylinder's axis, or a torus's tube circle, where it names no radial; any
+ * square direction then serves.
  */
 function blendSection(
   geometry: FaceGeometry,
@@ -524,15 +524,10 @@ function blendSection(
         ? { ring, tube: addScaled(torusCenter, ring, majorRadius) }
         : null;
     };
-    const fallbackRing = perpendicular(axis);
-    const picked =
-      meridian(point) ??
-      (fallbackRing
-        ? {
-            ring: fallbackRing,
-            tube: addScaled(torusCenter, fallbackRing, majorRadius)
-          }
-        : null);
+    // On the axis itself the pick names no meridian, and unlike a
+    // cylinder's radial the meridian says which side of the ring the patch
+    // is on: keep the radial frame rather than guess one.
+    const picked = meridian(point);
     if (!picked) return null;
     const offset = subtract(point, picked.tube);
     const radial = normalized(offset) ?? picked.ring;

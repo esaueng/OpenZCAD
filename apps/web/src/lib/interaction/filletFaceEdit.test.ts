@@ -579,6 +579,11 @@ describe('fillet face editing', () => {
       close(pull.origin, point(10, 0, 5));
       close(pull.direction, point(r2, 0, r2));
       expect(pull.travel).toBeCloseTo(-(Math.SQRT2 - 1), 9);
+      // A pick on the torus's own axis names no meridian, and guessing one
+      // could put the arrow on the far side of the ring: radial frame.
+      expect(
+        blendPullPlacement(torus, mesh, face, point(0, 0, 5), normal)
+      ).toBeNull();
     });
 
     it('keeps the radial frame where the arc cannot be spanned', () => {
