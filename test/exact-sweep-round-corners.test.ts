@@ -438,13 +438,18 @@ describe('exact sweep round corners (M04, v135)', { timeout: 120_000 }, () => {
   // Two 100 m rounds each consume 50 mm on the middle line. A real
   // 5e-8 mm overlap is below the kernel's linear tolerance, but larger
   // than the error of the sketch's tangent-point calculation.
-  function shallowRounds(middle: number, gap = 0) {
-    const radius = 1e5;
+  function shallowRounds(
+    middle: number,
+    gap = 0,
+    { radius = 1e5, opposite = false, shift = 0 } = {}
+  ) {
     const turn = 2 * Math.atan(50 / radius);
     const bend = {
       x: middle * Math.sin(turn),
       y: 100 + middle * Math.cos(turn)
     };
+    const lastTurn = opposite ? 0 : 2 * turn;
+    const lastX = bend.x + shift;
     return built(
       sweepWith(
         profileSketch(createProjectDocument('Shallow', user), roundProfile(3)),
@@ -453,10 +458,10 @@ describe('exact sweep round corners (M04, v135)', { timeout: 120_000 }, () => {
           { objectKind: 'line', x1: 0, y1: 100, x2: bend.x, y2: bend.y },
           {
             objectKind: 'line',
-            x1: bend.x,
+            x1: lastX,
             y1: bend.y,
-            x2: bend.x + 100 * Math.sin(2 * turn),
-            y2: bend.y + 100 * Math.cos(2 * turn)
+            x2: lastX + 100 * Math.sin(lastTurn),
+            y2: bend.y + 100 * Math.cos(lastTurn)
           }
         ],
         { cornerRadius: radius }
@@ -495,6 +500,37 @@ describe('exact sweep round corners (M04, v135)', { timeout: 120_000 }, () => {
       );
     }
   );
+
+  it.each([-1e-10, 0, 1e-10])(
+    'refuses overlapping opposite rounds with a %s mm transverse gap',
+    async (shift) => {
+      const { document, bodyId } = await shallowRounds(100 - 5e-8, 0, {
+        opposite: true,
+        shift
+      });
+      expect(document.derived.bodyRepresentations[bodyId]).toBeUndefined();
+      expect(
+        document.derived.featureWarnings?.[0]?.kernelRefusal
+      ).toMatchObject({
+        code: 'exact_sweep_refused'
+      });
+    }
+  );
+
+  it('leaves turns within the kernel tangent tolerance unrounded', async () => {
+    const middle = 100 - 5e-8;
+    const { document, bodyId } = await shallowRounds(middle, 0, {
+      radius: 2e8
+    });
+    expect(document.derived.warnings).toEqual([]);
+    expect(document.derived.featureWarnings ?? []).toEqual([]);
+    expect(
+      rel(
+        document.derived.bodyRepresentations[bodyId]!.volume,
+        Math.PI * 9 * (200 + middle)
+      )
+    ).toBeLessThan(1e-6);
+  });
 
   // Rounds of 6000 exactly consume the 12 m straight between the corners.
   const gappedBy = (gap: number): SketchObjectData[] => [

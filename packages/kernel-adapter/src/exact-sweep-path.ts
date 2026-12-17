@@ -642,6 +642,9 @@ export type RoundedPathPiece =
       ccw: boolean;
     };
 
+// Remus exact_sweep::round_corners skips joints within this angle (radians).
+const ROUND_G1_ANGLE = 1e-6;
+
 /** As the kernel: a corner within about 0.1° of turning straight back. */
 const TURN_BACK = (0.1 * Math.PI) / 180;
 
@@ -729,6 +732,40 @@ export function planRoundLineCorners(
       before.dx * after.dx + before.dy * after.dy
     );
 
+  const trimTolerance = (line: Segment, start: number, end: number) =>
+    ROUND_MEET_ULPS *
+    Number.EPSILON *
+    (Math.abs(line.from.x) +
+      Math.abs(line.from.y) +
+      Math.abs(line.to.x) +
+      Math.abs(line.to.y) +
+      start +
+      end +
+      line.length);
+
+  // Test every pair of rounds on the drawn directions before snapping.
+  // A transverse gap can change the turns enough to hide an overlap or
+  // invent one. Give the middle line both gaps before declaring it short.
+  const drawn = runs.map(({ from, to }) => segment(from, to));
+  const trims = gaps.map((_, i) => {
+    const before = drawn[i]!;
+    const after = drawn[(i + 1) % count]!;
+    const turn = turnBetween(before, after);
+    if (turn <= ROUND_G1_ANGLE || Math.PI - turn <= TURN_BACK) return 0;
+    return radius * Math.tan(turn / 2);
+  });
+  for (let i = chain.closed ? 0 : 1; i < trims.length; i += 1) {
+    const prev = (i - 1 + count) % count;
+    const start = trims[prev]!;
+    const end = trims[i]!;
+    if (!(start > 0 && end > 0)) continue;
+    const line = drawn[i]!;
+    const available = line.length + gaps[prev]! + gaps[i]!;
+    if (available - start - end < -trimTolerance(line, start, end)) {
+      return { overlap: i };
+    }
+  }
+
   /** The round at the joint where `segments[i]` hands over to the next. */
   interface Corner {
     trim: number;
@@ -789,32 +826,8 @@ export function planRoundLineCorners(
     const endTrim = trailing?.trim ?? 0;
     const kept = here.length - startTrim - endTrim;
     // The error of this sum (see ROUND_MEET_ULPS), not a share of the radius.
-    const tolerance =
-      ROUND_MEET_ULPS *
-      Number.EPSILON *
-      (Math.abs(here.from.x) +
-        Math.abs(here.from.y) +
-        Math.abs(here.to.x) +
-        Math.abs(here.to.y) +
-        startTrim +
-        endTrim +
-        here.length);
-    if (kept < -tolerance) {
-      if (!leading?.arc || !trailing?.arc) return null;
-      // Snapping can shorten a line or change either turn. Confirm the
-      // overlap using the original directions, even granting this line
-      // the full length of both gaps. Other joints cannot lengthen it.
-      const prev = (index - 1 + count) % count;
-      const drawn = (i: number) => segment(runs[i]!.from, runs[i]!.to);
-      const middle = drawn(index);
-      const first = turnBetween(drawn(prev), middle);
-      const last = turnBetween(middle, drawn((index + 1) % count));
-      if (first <= GEOMETRY_EPSILON || last <= GEOMETRY_EPSILON) return null;
-      const required =
-        radius * Math.tan(first / 2) + radius * Math.tan(last / 2);
-      const available = middle.length + gaps[prev]! + gaps[index]!;
-      return available - required < -tolerance ? { overlap: index } : null;
-    }
+    const tolerance = trimTolerance(here, startTrim, endTrim);
+    if (kept < -tolerance) return null;
     if (kept > tolerance) {
       pieces.push({
         kind: 'line',
