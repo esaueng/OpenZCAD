@@ -5,6 +5,7 @@ import type { GeometryWorkerApi } from './useGeometryWorker';
 import type { KernelRefusalObservation } from '../lib/analytics';
 import type { RefusalCapture, RefusalHarvester } from '../lib/refusalHarvest';
 import { splitRefusal } from '../lib/featureValidation';
+import { withFeatureRefusalSource } from '../lib/refusalSource';
 import type { CommandDiagnostic } from '../lib/interaction/machine';
 
 /**
@@ -173,9 +174,14 @@ export function useRefusalHarvest(options: {
     const warning = record.capture.warning;
     if (typeof diagnostic === 'string')
       return diagnostic === warning.message ? record.capture : null;
+    // Worded as the refusal it is matched against was (`directEditVerdict`).
     const plain = splitRefusal(
       warning.message.replace(/^Feature "[^"]+":\s*/, '').trim(),
-      warning.kernelRefusal
+      withFeatureRefusalSource(
+        warning.kernelRefusal,
+        record.capture.document,
+        warning.featureId
+      )
     );
     return diagnostic.message === plain.message &&
       diagnostic.detail === plain.detail &&

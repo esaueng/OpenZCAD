@@ -144,12 +144,36 @@ export interface RefusalClassification {
   limit?: number;
   /** A value the adapter built in the refused one's place, when it did. */
   builds?: number;
+  /**
+   * Where a refused face move's face came from, when the surface showing it
+   * knows (`refusalSource.ts`): only that decides whether History holds a
+   * size to change instead.
+   */
+  source?: RefusalFaceSource;
 }
+
+/**
+ * `imported`: an imported STEP or mesh file made the face, and its import
+ * stores the shape, not the dimensions that drew it. `feature`: a feature
+ * in History made it.
+ */
+export type RefusalFaceSource = 'imported' | 'feature';
+
+/** The way out of a refused resize for a face a feature in History made. */
+const CHANGE_IN_HISTORY =
+  'Change the size on the original shape in History instead.';
+/**
+ * The way out for a face an imported file made: its import has no size to
+ * change, so the History route above does not exist (issue #3309).
+ */
+export const CHANGE_IN_SOURCE_FILE =
+  'This shape was imported, so History has no size to change. Change it in the program that made the file and import it again.';
 
 const FREEFORM_NEIGHBOR =
   "This face meets a fillet or freeform surface, which resizing and moving faces can't follow yet.";
-const CURVED_NEIGHBOR =
-  "This face meets a curved surface that resizing and moving faces can't follow yet. Change the size on the original shape in History instead.";
+const CURVED_NEIGHBOR_CAUSE =
+  "This face meets a curved surface that resizing and moving faces can't follow yet.";
+const CURVED_NEIGHBOR = `${CURVED_NEIGHBOR_CAUSE} ${CHANGE_IN_HISTORY}`;
 /**
  * A local face move the kernel refused because it could not carry, or cut
  * away and cut again, a fillet or chamfer beside the face. The app has
@@ -233,8 +257,58 @@ export function namesBlendWallTravelLimit(text: string): boolean {
   return BLEND_LEAVES_WALL.test(text);
 }
 
-const PARTIAL_WALL =
-  "This hole's wall doesn't end in full circles, which resizing can't follow yet. Change the size on the original shape in History instead.";
+const PARTIAL_WALL_CAUSE =
+  "This hole's wall doesn't end in full circles, which resizing can't follow yet.";
+const PARTIAL_WALL = `${PARTIAL_WALL_CAUSE} ${CHANGE_IN_HISTORY}`;
+/**
+ * Remus `wall_boundary_curve`: a wall that ends along a curve that is not
+ * a line or a circle. Another round wall meeting it does that: the saddle
+ * where a pipe tee's branch joins its run.
+ */
+const WALL_BOUNDARY_CURVE_CAUSE =
+  "This wall meets another curved face along a curve, such as where a tee's branch joins its run. Resizing can't follow that curve yet.";
+/**
+ * Remus `wall_support_surface`: a part of a wall that ends on curved faces
+ * rather than flat ones. A STEP file that stores one wall as two half faces
+ * gives each half its other half to end on.
+ */
+const WALL_SUPPORT_SURFACE_CAUSE =
+  "This part of the wall ends on curved faces instead of flat ones, which resizing can't follow yet. A wall stored as two half faces ends this way.";
+
+/**
+ * A refused resize's cause with the way out that exists for its face: the
+ * size in History for a face a feature made, the file it came from for an
+ * imported one. A face whose source the surface does not know keeps the
+ * History route, as every refusal said before the source was read.
+ */
+function resizeRefusal(cause: string, source?: RefusalFaceSource): string {
+  return `${cause} ${source === 'imported' ? CHANGE_IN_SOURCE_FILE : CHANGE_IN_HISTORY}`;
+}
+
+/** The kernel's own sentence for each resize cause it also types. */
+const PARTIAL_WALL_TEXT = /partial-cylinder resize currently requires/i;
+const WALL_BOUNDARY_CURVE_TEXT =
+  /partial-wall boundaries must be lines and circles/i;
+const WALL_SUPPORT_SURFACE_TEXT = /partial-wall supports must be planar/i;
+
+/**
+ * The resize cause a refusal's untyped kernel text names, when it is one of
+ * the causes whose way out depends on the face's source: a saved warning
+ * carries the kernel's words and no record (`refusalSource.ts` reads the
+ * rest). Undefined for any other text.
+ */
+export function untypedResizeCause(
+  text: string
+):
+  | 'partial_reversed_wall'
+  | 'wall_boundary_curve'
+  | 'wall_support_surface'
+  | undefined {
+  if (PARTIAL_WALL_TEXT.test(text)) return 'partial_reversed_wall';
+  if (WALL_BOUNDARY_CURVE_TEXT.test(text)) return 'wall_boundary_curve';
+  if (WALL_SUPPORT_SURFACE_TEXT.test(text)) return 'wall_support_surface';
+  return undefined;
+}
 /**
  * A refused diameter, split by the kernel's cause. `wall_meets_face` — and a
  * kernel that predates the cause (esaueng/remus#1747) — is a size limit, so a
@@ -578,12 +652,16 @@ function typedSentence(typed: RefusalClassification): string | null {
         case 'sphere':
         case 'torus':
         case 'cone':
-          return CURVED_NEIGHBOR;
+          return resizeRefusal(CURVED_NEIGHBOR_CAUSE, typed.source);
         default:
           return null;
       }
     case 'partial_reversed_wall':
-      return PARTIAL_WALL;
+      return resizeRefusal(PARTIAL_WALL_CAUSE, typed.source);
+    case 'wall_boundary_curve':
+      return resizeRefusal(WALL_BOUNDARY_CURVE_CAUSE, typed.source);
+    case 'wall_support_surface':
+      return resizeRefusal(WALL_SUPPORT_SURFACE_CAUSE, typed.source);
     default:
       return null;
   }
@@ -769,8 +847,21 @@ const TRANSLATIONS: readonly Translation[] = [
     // ending on a sphere — is a partial cylinder, and the kernel resizes a
     // partial wall only on the outside of a boss with planar sides. Editing
     // the tool's source size rebuilds the cut and works.
-    pattern: /partial-cylinder resize currently requires/i,
+    pattern: PARTIAL_WALL_TEXT,
     sentence: PARTIAL_WALL
+  },
+  {
+    // The untyped forms of `wall_boundary_curve` and `wall_support_surface`
+    // (`typedSentence`). Without the record the face's source is unknown, so
+    // these name the cause and no way out: an imported wall has no size in
+    // History, and a wall a feature made may. A saved warning the document
+    // can attribute gets its record back first (`withStoredRefusalSource`).
+    pattern: WALL_BOUNDARY_CURVE_TEXT,
+    sentence: WALL_BOUNDARY_CURVE_CAUSE
+  },
+  {
+    pattern: WALL_SUPPORT_SURFACE_TEXT,
+    sentence: WALL_SUPPORT_SURFACE_CAUSE
   },
   {
     // A local face move sweeps the face and lets only its edge neighbours
