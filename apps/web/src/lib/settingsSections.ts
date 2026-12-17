@@ -154,6 +154,18 @@ const CLOUD_SWITCH_SEARCH_TERMS = [
   'turn on cloud'
 ] as const;
 
+/**
+ * The words that find About for its Plans tab. Left out where the app
+ * presents no plans (the iPhone and iPad app, lib/storePolicy.ts), so a
+ * search for pricing does not lead to an About without them.
+ */
+const PLAN_SEARCH_TERMS: readonly string[] = [
+  'plans',
+  'pricing',
+  'premium',
+  'free plan'
+];
+
 export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
   {
     id: 'general',
@@ -563,10 +575,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
       'reset settings',
       'restore defaults',
       'about',
-      'plans',
-      'pricing',
-      'premium',
-      'free plan',
+      ...PLAN_SEARCH_TERMS,
       'welcome'
     ]
   }
@@ -580,6 +589,11 @@ export interface SettingsSectionVisibility {
    * the end-to-end encryption beta to (ADR-024); hidden otherwise.
    */
   encryptionAvailable?: boolean;
+  /**
+   * Whether About shows Plans here (`presentsPlans()`); false drops the
+   * words that find it. Defaults to true.
+   */
+  plansPresented?: boolean;
   /** Raw "Find a setting" query; blank matches everything. */
   query?: string;
   /**
@@ -608,6 +622,7 @@ function offlineAccount(section: SettingsSectionMeta): SettingsSectionMeta {
 export function visibleSettingsSections({
   cloudFunctionsEnabled = true,
   encryptionAvailable = false,
+  plansPresented = true,
   query = '',
   rowContext
 }: SettingsSectionVisibility): SettingsSectionMeta[] {
@@ -618,11 +633,22 @@ export function visibleSettingsSections({
           (section) =>
             section.id === 'account' ? offlineAccount(section) : section
         )
-  ).filter(
-    (section) =>
-      section.id !== 'encryption' ||
-      (cloudFunctionsEnabled && encryptionAvailable)
-  );
+  )
+    .filter(
+      (section) =>
+        section.id !== 'encryption' ||
+        (cloudFunctionsEnabled && encryptionAvailable)
+    )
+    .map((section) =>
+      plansPresented || !section.searchTerms
+        ? section
+        : {
+            ...section,
+            searchTerms: section.searchTerms.filter(
+              (term) => !PLAN_SEARCH_TERMS.includes(term)
+            )
+          }
+    );
   const normalized = query.trim().toLowerCase();
   return normalized
     ? available.filter((section) => {
