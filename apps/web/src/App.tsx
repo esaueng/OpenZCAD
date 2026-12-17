@@ -1342,7 +1342,10 @@ import {
   resolveFace
 } from './lib/topologyResolution';
 import { useLineageDemand } from './lib/lineageDemand';
-import { faceProducingFeature } from './lib/faceProducerName';
+import {
+  faceProducingFeature,
+  hasImportedStepFaceSource
+} from './lib/faceProducerName';
 import { persistsKernelSession } from './lib/kernelSessionPolicy';
 import {
   folderClickSelection,
@@ -1543,8 +1546,7 @@ function importedCylinderWall(document: ProjectDocument, target: FaceTarget) {
   return (
     hash !== undefined &&
     reference !== undefined &&
-    faceProducingFeature(document, { hash, reference })?.data.featureKind ===
-      'imported-step'
+    hasImportedStepFaceSource(document, { hash, reference })
   );
 }
 
@@ -2493,6 +2495,7 @@ import {
 } from './lib/projectShelfNames';
 import { useThumbnailCaptureActivity } from './hooks/useThumbnailCaptureActivity';
 import {
+  borrowPreviewResult,
   GEOMETRY_PREVIEW_SCHEDULING,
   LivePreview,
   type LivePreviewOptions
@@ -7455,7 +7458,7 @@ export function App() {
       ...cylinderRadiusExact,
       // Rest validates the actual candidate completely. The same result can
       // answer a release; a display-only snapshot cannot author a commit.
-      derive: async (candidate) => {
+      derive: async (candidate, signal) => {
         const current = interactionRef.current;
         const retaken =
           current.mode === 'face' && current.op === 'resize-cylinder-radius'
@@ -7477,6 +7480,7 @@ export function App() {
             command: retaken.command,
             document: retaken.command.apply(base)
           };
+          result = borrowPreviewResult(result, signal);
         } else {
           const abort = new AbortController();
           result = syncCandidate(

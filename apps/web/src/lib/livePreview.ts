@@ -26,6 +26,27 @@
 /** A rebuild slower than this ends live preview for the current gesture. */
 const DEFAULT_SLOW_FRAME_MS = 400;
 
+/**
+ * A release owns this work. Let the preview yield its single in-flight slot
+ * as soon as the hand moves, even if the release has yet to answer.
+ */
+export async function borrowPreviewResult<T>(
+  result: Promise<T>,
+  signal: AbortSignal
+): Promise<T> {
+  let cancel: () => void;
+  const cancelled = new Promise<never>((_, reject) => {
+    cancel = () => reject(new DOMException('Preview cancelled.', 'AbortError'));
+    if (signal.aborted) cancel();
+    else signal.addEventListener('abort', cancel, { once: true });
+  });
+  try {
+    return await Promise.race([cancelled, result]);
+  } finally {
+    signal.removeEventListener('abort', cancel!);
+  }
+}
+
 export interface LivePreviewOptions<TDocument, TDerived> {
   /** Builds the document to preview, or null when the value cannot apply. */
   build(value: number): TDocument | null;

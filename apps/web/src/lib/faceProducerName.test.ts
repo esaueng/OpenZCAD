@@ -2,10 +2,13 @@ import { describe, expect, it } from 'vitest';
 import {
   addPrimitiveFeature,
   addSketchFeature,
+  booleanBodies,
   createProjectDocument,
   extrudeSketch,
   filletEdges,
-  numberedBodyName
+  importStepBody,
+  numberedBodyName,
+  transformBody
 } from '@openzcad/document-core';
 import {
   toUserId,
@@ -18,6 +21,7 @@ import {
 import {
   faceNamerFor,
   faceProducingFeature,
+  hasImportedStepFaceSource,
   producedFaceName,
   producedFaceNames
 } from './faceProducerName';
@@ -97,6 +101,49 @@ function plateWithBoss(operation: 'add' | 'cut') {
 }
 
 describe('faces named by the feature that made them', () => {
+  it('follows only a current copied STEP face for validation and keeps the copy name', () => {
+    const imported = importStepBody(createProjectDocument('Pipe', user), {
+      name: 'Import',
+      artifactId: 'pipe',
+      sourceName: 'pipe.step',
+      stepText: 'STEP'
+    });
+    const copy = transformBody(imported.document, {
+      name: 'Move copy',
+      targetBodyId: imported.bodyId,
+      translation: { x: 40, y: 0, z: 0 },
+      copy: true
+    });
+    const tool = box(copy.document);
+    const native = transformBody(tool, {
+      name: 'Tool copy',
+      targetBodyId: tool.bodyOrder.at(-1)!,
+      translation: { x: 40, y: 0, z: 0 },
+      copy: true
+    });
+    const { document, bodyId } = booleanBodies(native.document, {
+      name: 'Cut',
+      operation: 'subtract',
+      targetBodyIds: [copy.bodyId, native.bodyId]
+    });
+    const cut = featureOfBody(document, bodyId);
+    const operand = (slot: number, name: string) =>
+      face(7, cut.featureId, `boolean.face.operand.${slot}.${name}`);
+    const step = 'import.step.face.4881c57b';
+    const wall = operand(0, step);
+    expect(faceProducingFeature(document, wall)?.name).toBe('Move copy');
+    expect(hasImportedStepFaceSource(document, wall)).toBe(true);
+    for (const other of [
+      { ...wall, hash: 8 },
+      operand(0, 'primitive.cylinder.face.wall'),
+      operand(0, `direct-edit.resize-blend.band.${step}`),
+      operand(1, 'primitive.box.face.z-max'),
+      operand(1, step),
+      operand(2, step)
+    ])
+      expect(hasImportedStepFaceSource(document, other)).toBe(false);
+  });
+
   it('reads a primitive face as its numbered body', () => {
     const document = box(box(createProjectDocument('Boxes', user)));
     const second = featureOfBody(document, document.bodyOrder[1]!);

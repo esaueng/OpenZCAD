@@ -913,7 +913,7 @@ for (const { name, build, sense } of [
 
 // Export and reimport a synthetic tee. The main pipe is Ø30 with a Ø24
 // bore. Its branch crosses the wall, so the pinned kernel refuses a resize.
-async function importedWall(cut: boolean) {
+async function importedWall(cut: boolean, copy: boolean) {
   const kernel = new RemusKernel();
   try {
     const io = await loadRemusTranslators();
@@ -949,20 +949,28 @@ async function importedWall(cut: boolean) {
     if (!cut) return imported.document;
     // Bore an imported cylinder off centre. Its wall belongs to a Boolean
     // result, with the STEP source recorded only in its face lineage.
-    const tool = addPrimitiveFeature(imported.document, {
+    const wall = copy
+      ? transformBody(imported.document, {
+          name: 'Copy pipe',
+          targetBodyId: imported.bodyId,
+          translation: { x: -40, y: 0, z: 0 },
+          copy: true
+        })
+      : imported;
+    const tool = addPrimitiveFeature(wall.document, {
       name: 'Bore cutter',
       primitiveKind: 'cylinder',
       dimensions: { radius: 5, height: 50 }
     });
     const placed = transformBody(tool, {
       name: 'Position cutter',
-      targetBodyId: tool.bodyOrder[1]!,
-      translation: { x: 8, y: 0, z: -5 }
+      targetBodyId: tool.bodyOrder.at(-1)!,
+      translation: { x: copy ? -32 : 8, y: 0, z: -5 }
     }).document;
     return booleanBodies(placed, {
       name: 'Bore cut',
       operation: 'subtract',
-      targetBodyIds: [imported.bodyId, placed.bodyOrder.at(-1)!]
+      targetBodyIds: [wall.bodyId, placed.bodyOrder.at(-1)!]
     }).document;
   } finally {
     kernel.free();
@@ -981,13 +989,17 @@ for (const scenario of [
   'desktop',
   'compact',
   'Boolean cut',
+  'copy then Boolean cut',
   'retake and return',
+  'retake, return, move and Escape',
   'retake and Escape'
 ] as const) {
   const compact = scenario === 'compact';
+  const copy = scenario === 'copy then Boolean cut';
+  const cut = copy || scenario === 'Boolean cut';
   test(
-    scenario === 'Boolean cut'
-      ? 'imported cylinder radius validation after a Boolean cut'
+    cut
+      ? `imported cylinder radius validation after a ${scenario}`
       : `imported tee radius validation on ${scenario}`,
     { tag: '@ci-smoke' },
     async ({ page }) => {
@@ -1028,7 +1040,7 @@ for (const scenario of [
           forward();
         };
       }, compact);
-      const document = await importedWall(scenario === 'Boolean cut');
+      const document = await importedWall(cut, copy);
       await page.goto('/');
       await page.getByLabel('Import project backup').setInputFiles({
         name: 'tee.openzcad',
@@ -1043,12 +1055,17 @@ for (const scenario of [
         )
       });
       const canvas = page.locator('.viewer-host canvas');
-      await expect(canvas).toHaveAttribute('data-e2e-rendered-bodies', '1', {
-        timeout: 30_000
-      });
+      await expect(canvas).toHaveAttribute(
+        'data-e2e-rendered-bodies',
+        copy ? '2' : '1',
+        {
+          timeout: 30_000
+        }
+      );
       await waitForStillViewport(page);
       const drag = async () => {
         const h = await selectHandle(canvas, 'openzcad:e2e-select-cylinder', {
+          bodyId: document.bodyOrder.at(-1)!,
           surface: 'wall',
           radius: 15
         });
@@ -1087,13 +1104,14 @@ for (const scenario of [
         );
       // The Boolean wall can grow. On the tee cross the original size
       // while a frame is in flight and hold a size inside the bore.
-      await move(scenario === 'Boolean cut' ? 4 : -5);
+      await move(cut ? 4 : -5);
       await expect(step).toBeVisible();
       await expect(step).toHaveText('Checking this size…');
       expect(await checks()).toBe(0);
       // Release before the display frame can start a rest check. This
       // pending check belongs to the release itself.
-      const returning = scenario === 'retake and return';
+      const moveAgain = scenario === 'retake, return, move and Escape';
+      const returning = moveAgain || scenario === 'retake and return';
       const size = page.getByTestId('direct-manipulation-value');
       if (returning) {
         await expect(size).toContainText('20');
@@ -1101,12 +1119,12 @@ for (const scenario of [
       }
       await releaseFrames();
       await expect.poll(checks, { timeout: 30_000 }).toBe(1);
-      if (scenario === 'Boolean cut') {
+      if (cut) {
         await expect(step).toHaveText('Checking this size…');
         await releaseCheck();
         await expect(step).toHaveText('Release to apply', { timeout: 30_000 });
         await page.mouse.up();
-        await expect(page.locator('.feature-row')).toHaveCount(5);
+        await expect(page.locator('.feature-row')).toHaveCount(copy ? 6 : 5);
         expect(await checks()).toBe(1);
         return;
       }
@@ -1164,6 +1182,17 @@ for (const scenario of [
           await expect(why).toBeVisible();
           await page.waitForTimeout(750);
           expect(await checks()).toBe(1);
+          if (moveAgain) {
+            // A is still held by the worker shim. Its borrower must yield
+            // the rest check to B without cancelling the release Escape owns.
+            await page.mouse.move(
+              bounds.x + h.x - h.dx * h.scale * 2,
+              bounds.y + h.y - h.dy * h.scale * 2
+            );
+            await expect(size).toContainText('16');
+            await expect.poll(checks, { timeout: 10_000 }).toBe(2);
+            await page.keyboard.press('Escape');
+          }
         } else {
           await page.keyboard.press('Escape');
         }
@@ -1174,7 +1203,8 @@ for (const scenario of [
         await explain();
         await expect(save).toBeVisible();
         await checkReproduction();
-        expect(await checks()).toBe(1);
+        if (moveAgain) await releaseCheck();
+        expect(await checks()).toBe(moveAgain ? 2 : 1);
         return;
       }
       await explain();
