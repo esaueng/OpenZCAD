@@ -40,6 +40,16 @@ export interface FaceTarget extends FaceCapabilityTarget {
   axisEnd?: [number, number, number];
   axialLength?: number;
   radialDirection?: [number, number, number];
+  /**
+   * A picked fillet's arrow, off the corner it rounds
+   * (`blendPullPlacement`). Absent, it stands on the pick along
+   * `radialDirection`.
+   */
+  blendPull?: {
+    origin: [number, number, number];
+    direction: [number, number, number];
+    reach: number;
+  };
   concavity?: 'hole' | 'boss';
   /** Semantic exact-surface role needed to choose the matching edit op. */
   featureType?: 'through-hole' | 'blend';

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import { retireRig, stepRetiringRigs, type DragRig } from './DragRig';
+import { headOnPixelsPerUnit, screenDragAxis } from './screenDragAxis';
 import {
   HANDLE_WARNING_COLOR,
   buildCylinderRadiusHandle,
@@ -75,7 +76,7 @@ describe('the offset-face rig', () => {
     expect(rig.chipLine?.()).toBeNull();
   });
 
-  it('keeps its arrow on the face normal and rolls its face to the camera', () => {
+  it('lays its glyph flat to the camera along the face normal', () => {
     const rig = offsetRig({ x: 1, y: 0, z: 0 });
     const camera = new THREE.PerspectiveCamera();
     camera.position.set(0, -50, 0);
@@ -88,41 +89,69 @@ describe('the offset-face rig', () => {
     const localZ = new THREE.Vector3(0, 0, 1).applyQuaternion(
       rig.group.quaternion
     );
-    // The axis is the normal itself, not its screen projection.
-    expect(localY.x).toBeCloseTo(1, 6);
-    // The pin's flat face looks at the camera.
+    // Its arrows lie along the normal as the screen shows it.
+    expect(localY.x).toBeCloseTo(1, 3);
+    // The flat glyph looks at the camera.
     expect(localZ.y).toBeCloseTo(-1, 1);
   });
 
-  it('stays on the normal even when it points straight at the camera', () => {
+  it('still shows its whole glyph when the normal points at the camera', () => {
     const rig = offsetRig({ x: 0, y: -1, z: 0 });
     const camera = new THREE.PerspectiveCamera();
     camera.position.set(1, -50, 3);
     camera.lookAt(1, 0, 3);
     camera.updateMatrixWorld();
     rig.orient?.(camera);
-    const localY = new THREE.Vector3(0, 1, 0).applyQuaternion(
+    const facing = new THREE.Vector3(0, 0, 1).applyQuaternion(
       rig.group.quaternion
     );
-    expect(localY.y).toBeCloseTo(-1, 6);
-    // No roll is preferable here; whichever it picked must be a real one.
-    const q = rig.group.quaternion;
-    expect(Number.isFinite(q.x + q.y + q.z + q.w)).toBe(true);
+    expect(facing.y).toBeCloseTo(-1, 6);
+    expect(rig.group.quaternion.toArray().every(Number.isFinite)).toBe(true);
   });
 
-  it('carries a ring in the face plane for the head-on view', () => {
+  it('draws the fillet glyph with an arrow each way round its grip', () => {
     const rig = offsetRig({ x: 0, y: 0, z: 1 });
-    const ring = rig.group.children.find(
-      (child) =>
-        child instanceof THREE.Mesh &&
-        child.geometry instanceof THREE.RingGeometry
-    ) as THREE.Mesh;
-    expect(ring).toBeDefined();
-    // Its own normal lies along the rig's local +Y, the face normal.
-    const ringNormal = new THREE.Vector3(0, 0, 1).applyQuaternion(
-      ring.quaternion
+    const camera = new THREE.PerspectiveCamera();
+    camera.position.set(0, -50, 3);
+    camera.lookAt(0, 0, 3);
+    camera.updateMatrixWorld();
+    rig.orient?.(camera);
+    rig.group.updateMatrixWorld(true);
+    const axis = new THREE.Vector3(0, 1, 0).applyQuaternion(
+      rig.group.quaternion
     );
-    expect(Math.abs(ringNormal.y)).toBeCloseTo(1, 6);
+    const grip = rig.group.getObjectByName('offset-face-grip')!;
+    expect(grip.position.length()).toBe(0);
+    const strokes = rig.group.children.filter(
+      (child) => child.name === 'offset-face-arrow'
+    );
+    // One shaft through the grip and an open head at each end.
+    expect(strokes).toHaveLength(5);
+    const reach = (sense: number) =>
+      Math.max(
+        ...strokes.map((stroke) => {
+          const box = new THREE.Box3().setFromObject(stroke);
+          return Math.max(
+            box.min.clone().sub(rig.group.position).dot(axis) * sense,
+            box.max.clone().sub(rig.group.position).dot(axis) * sense
+          );
+        })
+      );
+    expect(reach(1)).toBeGreaterThan(0.4);
+    expect(reach(-1)).toBeGreaterThan(0.4);
+    expect(
+      rig.group.children.filter((child) => child.name === 'offset-face-keyline')
+    ).toHaveLength(6);
+    // No solid pin left to stand on end as the view turns.
+    expect(
+      rig.group.children.some(
+        (child) =>
+          child instanceof THREE.Mesh &&
+          (child.geometry instanceof THREE.ConeGeometry ||
+            child.geometry instanceof THREE.RingGeometry)
+      )
+    ).toBe(false);
+    rig.dispose();
   });
 
   it('measures the change with a dashed white dimension between the two levels', () => {
@@ -210,12 +239,9 @@ describe('the offset-face rig', () => {
     >;
     const ghostColor = ghost.material.color.getHex();
     rig.setWarning?.(true);
-    const visibleArrow = rig.group.children.find(
-      (child) =>
-        child instanceof THREE.Mesh &&
-        child.material instanceof THREE.MeshStandardMaterial &&
-        child.material.visible
-    ) as THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>;
+    const visibleArrow = rig.group.getObjectByName(
+      'offset-face-grip'
+    ) as THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
     const dimensionLine = rig.worldGroup.getObjectByName('offset-change-arrow')!
       .children[0] as THREE.Object3D & {
       material: { color: THREE.Color };
@@ -231,32 +257,201 @@ describe('the offset-face rig', () => {
 });
 
 describe('the edge-radius rig', () => {
-  it('stands a double-headed pin on the bisector it is given', () => {
+  it('lays a flat keylined glyph in the screen along the drag', () => {
     const rig = buildEdgeRadiusHandle({
-      origin: { x: 1, y: 2, z: 3 },
-      direction: { x: 1, y: 0, z: 0 }
+      origin: { x: 0, y: 0, z: 0 },
+      direction: { x: 1, y: 0, z: 1 }
     });
-    // Local +Y is the arrow's axis, as on every pin.
+    const camera = new THREE.PerspectiveCamera();
+    camera.position.set(0, -10, 0);
+    camera.lookAt(0, 0, 0);
+    camera.updateMatrixWorld();
+    rig.orient!(camera);
+    // Local +Z faces the camera, so the flat glyph shows its whole shape.
+    const facing = new THREE.Vector3(0, 0, 1).applyQuaternion(
+      rig.group.quaternion
+    );
+    expect(facing.y).toBeCloseTo(-1, 9);
+    // Local +Y, its arrow, lies along the drag as the screen shows it.
     const axis = new THREE.Vector3(0, 1, 0).applyQuaternion(
       rig.group.quaternion
     );
-    expect(axis.x).toBeCloseTo(1, 12);
-    expect(axis.y).toBeCloseTo(0, 12);
-    const cones = rig.group.children.filter(
-      (child) =>
-        child instanceof THREE.Mesh &&
-        child.geometry instanceof THREE.ConeGeometry
+    expect(axis.x).toBeCloseTo(Math.SQRT1_2, 9);
+    expect(axis.z).toBeCloseTo(Math.SQRT1_2, 9);
+    rig.group.updateMatrixWorld(true);
+    // A grip dot on the origin, an arrow out of it, all keylined in white.
+    const grip = rig.group.getObjectByName('edge-radius-grip')!;
+    expect(grip.position.length()).toBe(0);
+    const arrow = rig.group.children.filter(
+      (child) => child.name === 'edge-radius-arrow'
     );
-    expect(cones).toHaveLength(2);
+    expect(arrow).toHaveLength(3);
+    // The arrow runs out of the grip the way that grows the value.
+    for (const stroke of arrow) {
+      const box = new THREE.Box3().setFromObject(stroke);
+      expect(box.max.clone().sub(rig.group.position).dot(axis)).toBeGreaterThan(
+        0
+      );
+    }
+    expect(
+      rig.group.children.filter((child) => child.name === 'edge-radius-keyline')
+    ).toHaveLength(4);
+    // No solid pin parts: nothing stands on end as the view turns.
+    expect(
+      rig.group.children.some(
+        (child) =>
+          child instanceof THREE.Mesh &&
+          child.geometry instanceof THREE.ConeGeometry
+      )
+    ).toBe(false);
     rig.dispose();
   });
 
-  it('follows the hand outward while the leader starts on the blend', () => {
-    // An outside edge: pulled along +x, the blend's middle sinks along -x.
+  it('shows the whole glyph when the drag points at the camera', () => {
+    const rig = buildEdgeRadiusHandle({
+      origin: { x: 0, y: 0, z: 0 },
+      direction: { x: 0, y: -1, z: 0 }
+    });
+    const camera = new THREE.PerspectiveCamera();
+    camera.position.set(0, -10, 0);
+    camera.lookAt(0, 0, 0);
+    camera.updateMatrixWorld();
+    rig.orient!(camera);
+    const facing = new THREE.Vector3(0, 0, 1).applyQuaternion(
+      rig.group.quaternion
+    );
+    expect(facing.y).toBeCloseTo(-1, 9);
+    expect(rig.group.quaternion.toArray().every(Number.isFinite)).toBe(true);
+    rig.dispose();
+  });
+
+  it('points up the screen where the drag stops following a head-on axis', () => {
+    // Orthographic, looking along +y with +z up the screen.
+    const camera = new THREE.OrthographicCamera(-10, 10, 10, -10, 0.1, 100);
+    camera.up.set(0, 0, 1);
+    camera.position.set(0, -50, 0);
+    camera.lookAt(0, 0, 0);
+    camera.updateMatrixWorld();
+    const axisFor = (tilt: number) => {
+      // Toward the camera, leaning `tilt` toward +x.
+      const rig = buildEdgeRadiusHandle({
+        origin: { x: 0, y: 0, z: 0 },
+        direction: { x: Math.sin(tilt), y: -Math.cos(tilt), z: 0 }
+      });
+      rig.orient!(camera);
+      const axis = new THREE.Vector3(0, 1, 0).applyQuaternion(
+        rig.group.quaternion
+      );
+      rig.dispose();
+      return axis;
+    };
+    const drag = (tilt: number) =>
+      screenDragAxis(
+        new THREE.Vector3(0, 0, 0),
+        new THREE.Vector3(Math.sin(tilt), -Math.cos(tilt), 0),
+        camera,
+        { width: 800, height: 800 },
+        40
+      );
+    // 5° off head-on: the drag reads up the screen, and so does the arrow.
+    const near = (5 * Math.PI) / 180;
+    expect(drag(near).directionY).toBe(-1);
+    expect(axisFor(near).z).toBeCloseTo(1, 9);
+    // 30° off: both follow the lean to the right.
+    const far = Math.PI / 6;
+    expect(drag(far).directionX).toBeCloseTo(1, 9);
+    expect(axisFor(far).x).toBeCloseTo(1, 9);
+  });
+
+  it('agrees with the drag near head-on under a close perspective camera', () => {
+    // Five units off, a unit step toward the camera magnifies: the drag's
+    // projected step still reads the lean where its sine alone would not.
+    const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 100);
+    camera.up.set(0, 0, 1);
+    camera.position.set(0, -5, 0);
+    camera.lookAt(0, 0, 0);
+    camera.updateMatrixWorld();
+    const viewport = { width: 800, height: 800 };
+    const origin = new THREE.Vector3(0, 0, 0);
+    const headOn = headOnPixelsPerUnit(camera, origin, viewport.height);
+    for (const degrees of [4, 8, 12, 30]) {
+      const tilt = (degrees * Math.PI) / 180;
+      const direction = { x: Math.sin(tilt), y: -Math.cos(tilt), z: 0 };
+      const drag = screenDragAxis(
+        origin,
+        new THREE.Vector3(direction.x, direction.y, direction.z),
+        camera,
+        viewport,
+        headOn
+      );
+      const rig = buildEdgeRadiusHandle({ origin, direction });
+      rig.orient!(camera);
+      const axis = new THREE.Vector3(0, 1, 0).applyQuaternion(
+        rig.group.quaternion
+      );
+      rig.dispose();
+      // Screen right is +x and screen up +z: the arrow points the way a
+      // drag grows the value, client +Y being down.
+      expect(axis.x).toBeCloseTo(drag.directionX, 6);
+      expect(axis.z).toBeCloseTo(-drag.directionY, 6);
+    }
+  });
+
+  it('stops a shrinking leader short of the arrow head it comes in past', () => {
+    // The radial frame on a picked R5: shrinking to R1 brings the glyph back
+    // past where it stood, so the leader arrives on its arrow's side.
+    const rig = buildEdgeRadiusHandle({
+      origin: { x: 0, y: 0, z: 0 },
+      direction: { x: 0, y: 0, z: 1 },
+      baseValue: 5
+    });
+    const camera = new THREE.PerspectiveCamera();
+    camera.position.set(0, -50, 0);
+    camera.lookAt(0, 0, 0);
+    camera.updateMatrixWorld();
+    rig.setValue(1);
+    rig.orient!(camera);
+    const leader = rig.worldGroup.getObjectByName('edge-radius-leader')!;
+    expect(leader.visible).toBe(true);
+    const endHead = leader.children[2]!;
+    const gap = endHead.position.distanceTo(rig.group.position);
+    // Past the arrow's tip, stroke and keyline (0.551 at scale 1).
+    expect(gap).toBeGreaterThan(0.48 + 0.036 + 0.035);
+    rig.dispose();
+  });
+
+  it('keeps that clearance on screen when the axis foreshortens', () => {
+    // Orthographic, 30° off the drag axis: the glyph keeps its size on
+    // screen while the axis the leader runs along shrinks to half.
+    const rig = buildEdgeRadiusHandle({
+      origin: { x: 0, y: 0, z: 0 },
+      direction: { x: 0, y: 0, z: 1 },
+      baseValue: 5
+    });
+    const camera = new THREE.OrthographicCamera(-10, 10, 10, -10, 0.1, 200);
+    camera.up.set(0, 1, 0);
+    camera.position.set(
+      0,
+      -50 * Math.sin(Math.PI / 6),
+      50 * Math.cos(Math.PI / 6)
+    );
+    camera.lookAt(0, 0, 0);
+    camera.updateMatrixWorld();
+    rig.setValue(1);
+    rig.orient!(camera);
+    const leader = rig.worldGroup.getObjectByName('edge-radius-leader')!;
+    expect(leader.visible).toBe(true);
+    const view = camera.getWorldDirection(new THREE.Vector3());
+    const offset = leader.children[2]!.position.clone().sub(rig.group.position);
+    const onScreen = offset.addScaledVector(view, -offset.dot(view)).length();
+    expect(onScreen).toBeGreaterThan(0.48 + 0.036 + 0.035);
+    rig.dispose();
+  });
+
+  it('follows the hand outward with a leader back to where the edge was', () => {
     const rig = buildEdgeRadiusHandle({
       origin: { x: 4, y: 0, z: 0 },
-      direction: { x: 1, y: 0, z: 0 },
-      travel: -0.5
+      direction: { x: 1, y: 0, z: 0 }
     });
     const leader = rig.worldGroup.getObjectByName('edge-radius-leader')!;
     // At a sharp edge there is no blend yet and so no line.
@@ -271,20 +466,19 @@ describe('the edge-radius rig', () => {
     rig.dispose();
   });
 
-  it('reports a label line from the blend out past the arrow head', () => {
+  it('reports a label line from the edge out past the glyph head', () => {
     const rig = buildEdgeRadiusHandle({
       origin: { x: 4, y: 0, z: 0 },
-      direction: { x: 1, y: 0, z: 0 },
-      travel: -0.5
+      direction: { x: 1, y: 0, z: 0 }
     });
     rig.group.userData.gizmoScale = 2;
     rig.setValue(3);
     const line = rig.chipLine!()!;
-    // Starts on the middle of the blend, eaten 1.5 into the corner.
-    expect(line.start.x).toBeCloseTo(2.5, 12);
-    // Ends past the arrow (at 7) by more than its half length at this scale,
-    // so a label laid on from there clears the outer head.
-    expect(line.end.x).toBeGreaterThan(7 + 0.5 * 2);
+    // Starts where the edge was: the line is the pull the value names.
+    expect(line.start.x).toBe(4);
+    // Ends past the glyph (at 7) by more than its half length at this
+    // scale, so a label laid on from there clears the outer head.
+    expect(line.end.x).toBeGreaterThan(7 + 0.48 * 2);
     expect(line.end.y).toBe(0);
     rig.dispose();
   });
@@ -343,7 +537,7 @@ describe('the cylinder-radius rig', () => {
     ]);
   });
 
-  it('turns its pin to face the camera along the projected radial', () => {
+  it('lays its glyph flat to the camera along the projected radial', () => {
     const rig = buildCylinderRadiusHandle({
       origin: { x: 14, y: 0, z: 8 },
       direction: { x: 1, y: 0, z: 0 },
@@ -459,21 +653,13 @@ describe('offset rig entrance and hover', () => {
       // step until the rig reports nothing left to move
     }
   };
-  const arrowColor = (rig: DragRig) => {
-    let hex = -1;
-    rig.group.traverse((child) => {
-      const material = (child as THREE.Mesh).material;
-      // The arrow is lit geometry now; the halo and hit target are not.
-      if (
-        hex === -1 &&
-        material instanceof THREE.MeshStandardMaterial &&
-        material.visible
-      ) {
-        hex = material.color.getHex();
-      }
-    });
-    return hex;
-  };
+  const arrowColor = (rig: DragRig) =>
+    (
+      rig.group.getObjectByName(`${rig.kind}-grip`) as THREE.Mesh<
+        THREE.BufferGeometry,
+        THREE.MeshBasicMaterial
+      >
+    ).material.color.getHex();
 
   it('arrives rather than appearing at full strength', () => {
     const rig = offsetRig();
@@ -606,12 +792,10 @@ describe('the edge-radius rig', () => {
       origin: { x: 0, y: 0, z: 0 },
       direction: { x: 0, y: 0, z: 1 }
     });
-    const shaft = rig.group.children.find(
-      (child) =>
-        child instanceof THREE.Mesh &&
-        child.geometry instanceof THREE.CylinderGeometry &&
-        child.userData.directHandle !== true
-    ) as THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>;
+    const shaft = rig.group.getObjectByName('edge-radius-grip') as THREE.Mesh<
+      THREE.BufferGeometry,
+      THREE.MeshBasicMaterial
+    >;
     expect(shaft).toBeDefined();
 
     rig.setHot?.(true);

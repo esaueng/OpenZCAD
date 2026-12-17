@@ -400,6 +400,269 @@ export function blendRadialDirection(
 }
 
 /**
+ * Where a picked fillet's arrow stands and how it moves: the same pull the
+ * arrow on a sharp edge gives (`edgePullPlacement`), read from the blend
+ * itself.
+ *
+ * The arrow stands on the bisector of the corner the fillet rounds, out past
+ * the sharp corner it replaced, and is pulled away from the material to grow
+ * the radius: it stands `value · reach` from that corner, so at rest it sits
+ * the radius off it, and the dashed leader runs from the middle of the arc to
+ * the arrow. The radial line under the pick (the old frame) faces the camera
+ * wherever the pick could see the face, so a pixel of drag read as a large
+ * jump in radius and the double-headed arrow gave no hint which way grew it.
+ */
+export interface BlendPullPlacement {
+  /** The sharp corner the fillet replaced, in the pick's cross-section. */
+  origin: Vector3;
+  /** Unit direction the hand pulls to grow the radius. */
+  direction: Vector3;
+  /**
+   * Signed travel of the arc's middle along `direction` per unit radius:
+   * negative on an outside fillet, which eats into the material.
+   */
+  travel: number;
+  /** The arrow's travel along `direction` per unit radius. */
+  reach: number;
+}
+
+/** Beyond this, a nearly flat blend puts its corner too far out to read. */
+const MAX_BLEND_PULL_TRAVEL = 8;
+
+const ORIGIN: Vector3 = { x: 0, y: 0, z: 0 };
+
+interface BlendSection {
+  /** The arc's centre in the pick's cross-section. */
+  center: Vector3;
+  /** Unit radial at the pick, and the axis that, with it, spans the plane. */
+  radial: Vector3;
+  across: Vector3;
+  /** The arc's radius. */
+  radius: number;
+  /** A vertex's angle about its own cross-section's centre, from `radial`. */
+  angleOf(vertex: Vector3): number | null;
+}
+
+function cross(left: Vector3, right: Vector3): Vector3 {
+  return {
+    x: left.y * right.z - left.z * right.y,
+    y: left.z * right.x - left.x * right.z,
+    z: left.x * right.y - left.y * right.x
+  };
+}
+
+/** Some unit direction square to `axis`. */
+function perpendicular(axis: Vector3): Vector3 | null {
+  return normalized(
+    cross(
+      axis,
+      Math.abs(axis.z) < 0.9 ? { x: 0, y: 0, z: 1 } : { x: 1, y: 0, z: 0 }
+    )
+  );
+}
+
+/**
+ * The pick only seeds the section's frame: the arc's span and middle are
+ * read from the mesh. A pick carried over a commit can land on a new
+ * cylinder's axis, or a torus's tube circle, where it names no radial; any
+ * square direction then serves.
+ */
+function blendSection(
+  geometry: FaceGeometry,
+  point: Vector3
+): BlendSection | null {
+  const radius = geometry.blendRadius;
+  if (radius === undefined || !Number.isFinite(radius) || radius <= 0) {
+    return null;
+  }
+  if (
+    geometry.surfaceType === 'cylinder' &&
+    geometry.axisStart &&
+    geometry.axisEnd
+  ) {
+    const axisStart = geometry.axisStart;
+    const axis = normalized(subtract(geometry.axisEnd, axisStart));
+    if (!axis) return null;
+    const onAxis = (vertex: Vector3) =>
+      addScaled(axisStart, axis, dot(subtract(vertex, axisStart), axis));
+    const center = onAxis(point);
+    const radial = normalized(subtract(point, center)) ?? perpendicular(axis);
+    if (!radial) return null;
+    const across = cross(axis, radial);
+    return {
+      center,
+      radial,
+      across,
+      radius,
+      angleOf(vertex) {
+        const offset = subtract(vertex, onAxis(vertex));
+        return length(offset) > 0
+          ? Math.atan2(dot(offset, across), dot(offset, radial))
+          : null;
+      }
+    };
+  }
+  if (
+    geometry.surfaceType === 'torus' &&
+    geometry.torusCenter &&
+    geometry.axis &&
+    geometry.majorRadius !== undefined
+  ) {
+    const torusCenter = geometry.torusCenter;
+    const majorRadius = geometry.majorRadius;
+    const axis = normalized(geometry.axis);
+    if (!axis) return null;
+    // Each vertex's own meridian: its ring direction and the axis. Angles
+    // measured in the meridian carry over to the pick's, the tube being the
+    // same circle swept round.
+    const meridian = (vertex: Vector3) => {
+      const fromCenter = subtract(vertex, torusCenter);
+      const ring = normalized(
+        addScaled(fromCenter, axis, -dot(fromCenter, axis))
+      );
+      return ring
+        ? { ring, tube: addScaled(torusCenter, ring, majorRadius) }
+        : null;
+    };
+    // On the axis itself the pick names no meridian, and unlike a
+    // cylinder's radial the meridian says which side of the ring the patch
+    // is on: keep the radial frame rather than guess one.
+    const picked = meridian(point);
+    if (!picked) return null;
+    const offset = subtract(point, picked.tube);
+    const radial = normalized(offset) ?? picked.ring;
+    const pickAngle = Math.atan2(dot(radial, axis), dot(radial, picked.ring));
+    // `across` turns the way the angle grows from the pick.
+    const across = addScaled(
+      addScaled(ORIGIN, picked.ring, -Math.sin(pickAngle)),
+      axis,
+      Math.cos(pickAngle)
+    );
+    return {
+      center: picked.tube,
+      radial,
+      across,
+      radius,
+      angleOf(vertex) {
+        const frame = meridian(vertex);
+        if (!frame) return null;
+        const local = subtract(vertex, frame.tube);
+        return Math.atan2(dot(local, axis), dot(local, frame.ring)) - pickAngle;
+      }
+    };
+  }
+  return null;
+}
+
+/**
+ * Pure. See {@link BlendPullPlacement}. The arc's span is read from the
+ * face's display mesh, whose vertices lie on the exact surface: its end
+ * vertices sit on the two tangent lines. Null, for the caller to keep the
+ * radial frame, on a surface it cannot section, an arc it cannot span, or a
+ * blend nearly flat enough to put its corner out of reach.
+ */
+export function blendPullPlacement(
+  geometry: FaceGeometry,
+  mesh: { vertices: ArrayLike<number>; indices: ArrayLike<number> },
+  face: Pick<FaceTopology, 'triangleStart' | 'triangleCount'>,
+  point: Vector3,
+  normal: Vector3
+): BlendPullPlacement | null {
+  const section = blendSection(geometry, point);
+  if (!section) return null;
+  let low = Infinity;
+  let high = -Infinity;
+  let reference: number | null = null;
+  const end = Math.min(
+    (face.triangleStart + face.triangleCount) * 3,
+    mesh.indices.length
+  );
+  for (let slot = face.triangleStart * 3; slot < end; slot += 1) {
+    const index = mesh.indices[slot]!;
+    const vertex = {
+      x: mesh.vertices[index * 3]!,
+      y: mesh.vertices[index * 3 + 1]!,
+      z: mesh.vertices[index * 3 + 2]!
+    };
+    const raw = section.angleOf(vertex);
+    if (raw === null || !Number.isFinite(raw)) continue;
+    // About a vertex of the arc itself: an arc under a half turn unwraps
+    // into one run either side of it. Not about the pick, which after a
+    // commit is the old blend's and may lie off the new arc altogether.
+    reference ??= raw;
+    const turn = raw - reference;
+    const angle = reference + Math.atan2(Math.sin(turn), Math.cos(turn));
+    low = Math.min(low, angle);
+    high = Math.max(high, angle);
+  }
+  const span = high - low;
+  if (!Number.isFinite(span) || span < 1e-3 || span >= Math.PI) return null;
+  const half = span / 2;
+  // θ/2 off a corner whose faces turn θ: the arc's middle sits r/cos − r in
+  // from the corner along the bisector.
+  const travel = 1 / Math.cos(half) - 1;
+  if (!Number.isFinite(travel) || travel > MAX_BLEND_PULL_TRAVEL) return null;
+  const middleAngle = (low + high) / 2;
+  const middle = normalized(
+    addScaled(
+      addScaled(ORIGIN, section.radial, Math.cos(middleAngle)),
+      section.across,
+      Math.sin(middleAngle)
+    )
+  );
+  if (!middle) return null;
+  const corner = addScaled(
+    section.center,
+    middle,
+    section.radius / Math.cos(half)
+  );
+  // Outward normal leaning with the arc's middle: the arc's centre is in the
+  // material, an outside corner. Otherwise it stands in the air of an inside
+  // one. Read against the middle rather than the radial under the pick: the
+  // pick and its normal may be the old blend's, carried over a commit that
+  // moved the centre (a shrink takes it past the old pick), while a blend
+  // stays outside or inside and every normal on its arc leans the same way.
+  const convex = dot(normal, middle) >= 0;
+  return {
+    origin: corner,
+    direction: convex ? middle : { x: -middle.x, y: -middle.y, z: -middle.z },
+    travel: convex ? -travel : travel,
+    reach: convex ? 1 : Math.max(1, travel)
+  };
+}
+
+/** {@link blendPullPlacement} for a face target's `blendPull`, or nothing. */
+export function blendPullFields(
+  geometry: FaceGeometry | undefined,
+  body:
+    | { mesh: { vertices: ArrayLike<number>; indices: ArrayLike<number> } }
+    | undefined,
+  face: Pick<FaceTopology, 'triangleStart' | 'triangleCount'> | undefined,
+  point: Vector3,
+  normal: Vector3
+): {
+  blendPull?: {
+    origin: [number, number, number];
+    direction: [number, number, number];
+    reach: number;
+  };
+} {
+  const pull =
+    geometry && body && face
+      ? blendPullPlacement(geometry, body.mesh, face, point, normal)
+      : null;
+  return pull
+    ? {
+        blendPull: {
+          origin: [pull.origin.x, pull.origin.y, pull.origin.z],
+          direction: [pull.direction.x, pull.direction.y, pull.direction.z],
+          reach: pull.reach
+        }
+      }
+    : {};
+}
+
+/**
  * Re-resolves a changed fillet face by its exact evolution identity. Hashes,
  * carrier type, and geometric proximity are deliberately not fallbacks: a
  * missing or duplicate identity leaves the edit unarmed.
