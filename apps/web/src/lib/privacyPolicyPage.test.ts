@@ -319,11 +319,19 @@ describe('privacy policy page', () => {
     expect(payments).toContain(
       'we will not receive or store your full card number'
     );
-    expect(
-      document.querySelector(
-        '#payments ~ p a[href="https://stripe.com/privacy"]'
-      )
-    ).not.toBeNull();
+    // The link to Stripe's own policy sits in section 13, before the next
+    // heading, not anywhere later on the page.
+    const sectionLinks: string[] = [];
+    for (
+      let node = document.getElementById('payments')?.nextElementSibling;
+      node && node.tagName !== 'H2';
+      node = node.nextElementSibling
+    ) {
+      for (const link of node.querySelectorAll('a[href]')) {
+        sectionLinks.push(link.getAttribute('href') ?? '');
+      }
+    }
+    expect(sectionLinks).toContain('https://stripe.com/privacy');
     const processors = sectionText('processors');
     expect(processors).toContain('Stripe');
     expect(sectionText('retention')).toContain('Billing records');
