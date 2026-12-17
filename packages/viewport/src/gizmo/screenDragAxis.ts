@@ -30,6 +30,12 @@ export interface ScreenDragAxis {
 const FORESHORTENED_FLOOR = 0.6;
 
 /**
+ * The share of the head-on scale a direction must project to for a drag to
+ * follow it; below it the drag reads screen-vertical instead.
+ */
+export const HEAD_ON_SHARE = 0.15;
+
+/**
  * Pure. Projects `direction` at `point` through `camera` into a viewport of
  * `width` × `height` CSS pixels. Falls back to screen-vertical (a drag UP the
  * screen reads positive) when the direction is nearly head-on, and never lets
@@ -52,7 +58,7 @@ export function screenDragAxis(
   const projectedY =
     (-(projectedEnd.y - projectedStart.y) * viewport.height) / 2;
   const projectedLength = Math.hypot(projectedX, projectedY);
-  const usable = projectedLength >= fallbackPixelsPerUnit * 0.15;
+  const usable = projectedLength >= fallbackPixelsPerUnit * HEAD_ON_SHARE;
   return {
     directionX: usable ? projectedX / projectedLength : 0,
     directionY: usable ? projectedY / projectedLength : -1,

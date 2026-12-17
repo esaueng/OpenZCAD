@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import { retireRig, stepRetiringRigs, type DragRig } from './DragRig';
+import { screenDragAxis } from './screenDragAxis';
 import {
   HANDLE_WARNING_COLOR,
   buildCylinderRadiusHandle,
@@ -321,6 +322,67 @@ describe('the edge-radius rig', () => {
     );
     expect(facing.y).toBeCloseTo(-1, 9);
     expect(rig.group.quaternion.toArray().every(Number.isFinite)).toBe(true);
+    rig.dispose();
+  });
+
+  it('points up the screen where the drag stops following a head-on axis', () => {
+    // Orthographic, looking along +y with +z up the screen.
+    const camera = new THREE.OrthographicCamera(-10, 10, 10, -10, 0.1, 100);
+    camera.up.set(0, 0, 1);
+    camera.position.set(0, -50, 0);
+    camera.lookAt(0, 0, 0);
+    camera.updateMatrixWorld();
+    const axisFor = (tilt: number) => {
+      // Toward the camera, leaning `tilt` toward +x.
+      const rig = buildEdgeRadiusHandle({
+        origin: { x: 0, y: 0, z: 0 },
+        direction: { x: Math.sin(tilt), y: -Math.cos(tilt), z: 0 }
+      });
+      rig.orient!(camera);
+      const axis = new THREE.Vector3(0, 1, 0).applyQuaternion(
+        rig.group.quaternion
+      );
+      rig.dispose();
+      return axis;
+    };
+    const drag = (tilt: number) =>
+      screenDragAxis(
+        new THREE.Vector3(0, 0, 0),
+        new THREE.Vector3(Math.sin(tilt), -Math.cos(tilt), 0),
+        camera,
+        { width: 800, height: 800 },
+        40
+      );
+    // 5° off head-on: the drag reads up the screen, and so does the arrow.
+    const near = (5 * Math.PI) / 180;
+    expect(drag(near).directionY).toBe(-1);
+    expect(axisFor(near).z).toBeCloseTo(1, 9);
+    // 30° off: both follow the lean to the right.
+    const far = Math.PI / 6;
+    expect(drag(far).directionX).toBeCloseTo(1, 9);
+    expect(axisFor(far).x).toBeCloseTo(1, 9);
+  });
+
+  it('stops a shrinking leader short of the arrow head it comes in past', () => {
+    // The radial frame on a picked R5: shrinking to R1 brings the glyph back
+    // past where it stood, so the leader arrives on its arrow's side.
+    const rig = buildEdgeRadiusHandle({
+      origin: { x: 0, y: 0, z: 0 },
+      direction: { x: 0, y: 0, z: 1 },
+      baseValue: 5
+    });
+    const camera = new THREE.PerspectiveCamera();
+    camera.position.set(0, -50, 0);
+    camera.lookAt(0, 0, 0);
+    camera.updateMatrixWorld();
+    rig.setValue(1);
+    rig.orient!(camera);
+    const leader = rig.worldGroup.getObjectByName('edge-radius-leader')!;
+    expect(leader.visible).toBe(true);
+    const endHead = leader.children[2]!;
+    const gap = endHead.position.distanceTo(rig.group.position);
+    // Past the arrow's tip, stroke and keyline (0.551 at scale 1).
+    expect(gap).toBeGreaterThan(0.48 + 0.036 + 0.035);
     rig.dispose();
   });
 

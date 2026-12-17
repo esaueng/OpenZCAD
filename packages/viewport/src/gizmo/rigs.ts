@@ -14,6 +14,7 @@ import { createDimensionGraphic } from '../annotation/dimensionGraphic';
 import { ANALYTIC_GHOST_COLOR } from '../selection/analyticCylinderGhost';
 import { createLevelRing } from './levelRing';
 import { easeToward, fadeStepMs, hasSettled } from '../motion';
+import { HEAD_ON_SHARE } from './screenDragAxis';
 import { SELECTION_SEMANTICS } from '../render/semantics';
 
 const ARROW_HALF_LENGTH = 0.5;
@@ -638,6 +639,8 @@ const GLYPH_MIDDLE = 0.2;
 const GLYPH_HALO_RADIUS = 0.45;
 /** How far short of the grip's centre its dimension stops. */
 const GLYPH_CLEARANCE = GRIP_RADIUS + 0.1;
+/** The same, for a dimension coming in past the arrow's open head. */
+const GLYPH_TIP_CLEARANCE = ARROW_TIP + ARROW_STROKE + GLYPH_KEYLINE + 0.1;
 /** A thumb-sized grab target round a glyph drawn for a cursor. */
 const GLYPH_HIT_RADIUS = 0.55;
 
@@ -759,7 +762,12 @@ function addGlyph(
  * Turns the glyph flat to the camera with its arrow along `direction` as
  * the screen shows it. Unlike a pin it never stands on end: a drag axis
  * pointing at the camera still shows the whole glyph, lying along the way
- * the axis leans on screen, which is the way the drag reads.
+ * the axis leans on screen, which is the way the drag reads. Where the axis
+ * is too near head-on for the drag to follow its lean (`screenDragAxis`
+ * then reads a drag up the screen), the arrow points up the screen too.
+ * The share across the screen is the drag's own test to first order: exact
+ * for an orthographic camera, and under perspective off only by the depth a
+ * unit step adds.
  */
 function orientGlyph(
   group: THREE.Group,
@@ -772,12 +780,15 @@ function orientGlyph(
   } else {
     toCamera.copy(camera.position).sub(group.position).normalize();
   }
-  const up = direction
-    .clone()
-    .addScaledVector(toCamera, -direction.dot(toCamera));
-  if (up.length() < 1e-6) {
-    // Straight at the camera: no lean to follow, so screen-up will do.
-    up.copy(camera.up).addScaledVector(toCamera, -camera.up.dot(toCamera));
+  const axis = direction.clone().normalize();
+  const up = axis.clone().addScaledVector(toCamera, -axis.dot(toCamera));
+  if (up.length() < HEAD_ON_SHARE) {
+    // Too near head-on for the drag to follow the lean: it reads a drag up
+    // the screen, so the arrow says so.
+    const screenUp = new THREE.Vector3(0, 1, 0).applyQuaternion(
+      camera.getWorldQuaternion(new THREE.Quaternion())
+    );
+    up.copy(screenUp).addScaledVector(toCamera, -screenUp.dot(toCamera));
     if (up.length() < 1e-6) up.set(1, 0, 0);
   }
   up.normalize();
@@ -865,8 +876,11 @@ export function buildEdgeRadiusHandle(params: EdgeRadiusRigParams): DragRig {
     const length = span.length();
     // Stops short of the grip so the line's head stays clear of it, and
     // only shows once there is a line to draw: at a sharp edge the glyph
-    // stands on the edge itself.
-    const clearance = GLYPH_CLEARANCE * scale;
+    // stands on the edge itself. Shrinking a radius from the radial frame
+    // brings the glyph back past where it stood, so the line comes in on
+    // the arrow's side and stops short of its head instead.
+    const ahead = change * reach >= 0;
+    const clearance = (ahead ? GLYPH_CLEARANCE : GLYPH_TIP_CLEARANCE) * scale;
     const room = length > clearance * 1.5;
     leader.object.visible = room;
     if (room) {

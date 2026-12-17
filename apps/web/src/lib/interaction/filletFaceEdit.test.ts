@@ -459,6 +459,53 @@ describe('fillet face editing', () => {
       );
     });
 
+    it('still pulls outward after a shrink moved the arc past the old pick', () => {
+      // R10 shrunk to R2 on the box edge x = y = 10: the re-arm after the
+      // commit carries the R10 pick and normal over to the R2 arc, whose
+      // centre (8, 8) now lies past that pick. Read against the radial
+      // under it, the normal turned inward and the arrow pointed into the
+      // part.
+      const cylinder: FaceGeometry = {
+        surfaceType: 'cylinder',
+        area: 10,
+        center: point(8, 8, 2),
+        axisStart: point(8, 8, 0),
+        axisEnd: point(8, 8, 4),
+        featureType: 'blend',
+        blendRadius: 2
+      };
+      const { mesh, face } = strip(
+        (angle, row) =>
+          point(8 + 2 * Math.cos(angle), 8 + 2 * Math.sin(angle), row * 4),
+        0,
+        Math.PI / 2
+      );
+      const angle = Math.PI / 6;
+      const stalePick = point(10 * Math.cos(angle), 10 * Math.sin(angle), 1);
+      const staleNormal = point(Math.cos(angle), Math.sin(angle), 0);
+      const pull = blendPullPlacement(
+        cylinder,
+        mesh,
+        face,
+        stalePick,
+        staleNormal
+      )!;
+      close(pull.origin, point(10, 10, 1));
+      close(pull.direction, point(r2, r2, 0));
+      expect(pull.reach).toBe(1);
+      // And from an old pick whose radial lies opposite the arc, where an
+      // unwrap about the pick would split the arc across the half turn.
+      const opposite = blendPullPlacement(
+        cylinder,
+        mesh,
+        face,
+        point(7, 7, 1),
+        point(r2, r2, 0)
+      )!;
+      close(opposite.origin, point(10, 10, 1));
+      close(opposite.direction, point(r2, r2, 0));
+    });
+
     it('pulls out of an inside corner, into the air, to grow', () => {
       // R2 round in the inside corner of walls x = 0 and y = 0; the air is
       // x, y > 0 and the arc's centre stands in it.

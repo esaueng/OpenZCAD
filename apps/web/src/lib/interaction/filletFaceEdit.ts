@@ -554,6 +554,7 @@ export function blendPullPlacement(
   if (!section) return null;
   let low = Infinity;
   let high = -Infinity;
+  let reference: number | null = null;
   const end = Math.min(
     (face.triangleStart + face.triangleCount) * 3,
     mesh.indices.length
@@ -567,9 +568,12 @@ export function blendPullPlacement(
     };
     const raw = section.angleOf(vertex);
     if (raw === null || !Number.isFinite(raw)) continue;
-    // About the pick, which lies on the arc: an arc under a half turn
-    // unwraps into one run either side of it.
-    const angle = Math.atan2(Math.sin(raw), Math.cos(raw));
+    // About a vertex of the arc itself: an arc under a half turn unwraps
+    // into one run either side of it. Not about the pick, which after a
+    // commit is the old blend's and may lie off the new arc altogether.
+    reference ??= raw;
+    const turn = raw - reference;
+    const angle = reference + Math.atan2(Math.sin(turn), Math.cos(turn));
     low = Math.min(low, angle);
     high = Math.max(high, angle);
   }
@@ -594,9 +598,13 @@ export function blendPullPlacement(
     middle,
     section.radius / Math.cos(half)
   );
-  // Outward normal along the radial: the arc's centre is in the material, an
-  // outside corner. Otherwise it stands in the air of an inside one.
-  const convex = dot(normal, section.radial) >= 0;
+  // Outward normal leaning with the arc's middle: the arc's centre is in the
+  // material, an outside corner. Otherwise it stands in the air of an inside
+  // one. Read against the middle rather than the radial under the pick: the
+  // pick and its normal may be the old blend's, carried over a commit that
+  // moved the centre (a shrink takes it past the old pick), while a blend
+  // stays outside or inside and every normal on its arc leans the same way.
+  const convex = dot(normal, middle) >= 0;
   return {
     origin: corner,
     direction: convex ? middle : { x: -middle.x, y: -middle.y, z: -middle.z },
