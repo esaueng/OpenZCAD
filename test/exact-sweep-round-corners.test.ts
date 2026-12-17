@@ -435,28 +435,21 @@ describe('exact sweep round corners (M04, v135)', { timeout: 120_000 }, () => {
     });
   }
 
-  // Review of #2455, round 3. Three lines turning 0.001 rad at each joint,
-  // rounded at 100 m: each round takes 50 mm off the lines beside it, and
-  // the middle line is 0.00000005 mm short of the 100 mm they need. A
-  // tolerance of 1e-12 of the radius (0.0000001 mm) read that as meeting
-  // and built the path. The review's own case, a 100 km radius and a
-  // 0.000025 mm overlap, is pinned on `roundLineCorners` in
-  // exact-sweep-path.test.ts: at that radius the pinned kernel's own
-  // rounding is unsteady (it builds that path itself, and refuses one whose
-  // rounds fit), so nothing of the adapter's can be read from a document.
-  it('refuses 100 m rounds that overlap by 0.00000005 mm on shallow turns', async () => {
+  // Two 100 m rounds each consume 50 mm on the middle line. A real
+  // 5e-8 mm overlap is below the kernel's linear tolerance, but larger
+  // than the error of the sketch's tangent-point calculation.
+  function shallowRounds(middle: number, gap = 0) {
     const radius = 1e5;
     const turn = 2 * Math.atan(50 / radius);
-    const middle = 100 - 5e-8;
     const bend = {
       x: middle * Math.sin(turn),
       y: 100 + middle * Math.cos(turn)
     };
-    const { document, bodyId } = await built(
+    return built(
       sweepWith(
         profileSketch(createProjectDocument('Shallow', user), roundProfile(3)),
         [
-          { objectKind: 'line', x1: 0, y1: 0, x2: 0, y2: 100 },
+          { objectKind: 'line', x1: 0, y1: 0, x2: 0, y2: 100 - gap },
           { objectKind: 'line', x1: 0, y1: 100, x2: bend.x, y2: bend.y },
           {
             objectKind: 'line',
@@ -469,12 +462,39 @@ describe('exact sweep round corners (M04, v135)', { timeout: 120_000 }, () => {
         { cornerRadius: radius }
       )
     );
-    expect(document.derived.bodyRepresentations[bodyId]).toBeUndefined();
-    const [warning] = document.derived.featureWarnings ?? [];
-    expect(plainRefusal(warning!.message).message).toBe(
-      'A round corner of radius 100000 does not fit the curves beside it. Use a smaller corner radius.'
-    );
-  });
+  }
+
+  it.each([0, 1e-10])(
+    'builds two meeting 100 m rounds with a %s mm joint gap',
+    async (gap) => {
+      const { document, bodyId } = await shallowRounds(100, gap);
+      expect(document.derived.warnings).toEqual([]);
+      expect(surfaceCounts(document, bodyId)).toEqual({
+        plane: 2,
+        cylinder: 2,
+        torus: 2
+      });
+      const length = 100 + 4e5 * Math.atan(50 / 1e5);
+      expect(
+        rel(
+          document.derived.bodyRepresentations[bodyId]!.volume,
+          Math.PI * 9 * length
+        )
+      ).toBeLessThan(1e-6);
+    }
+  );
+
+  it.each([0, 1e-10])(
+    'refuses 100 m rounds overlapping by 5e-8 mm with a %s mm joint gap',
+    async (gap) => {
+      const { document, bodyId } = await shallowRounds(100 - 5e-8, gap);
+      expect(document.derived.bodyRepresentations[bodyId]).toBeUndefined();
+      const [warning] = document.derived.featureWarnings ?? [];
+      expect(plainRefusal(warning!.message).message).toBe(
+        'A round corner of radius 100000 does not fit the curves beside it. Use a smaller corner radius.'
+      );
+    }
+  );
 
   // Rounds of 6000 exactly consume the 12 m straight between the corners.
   const gappedBy = (gap: number): SketchObjectData[] => [
@@ -500,8 +520,8 @@ describe('exact sweep round corners (M04, v135)', { timeout: 120_000 }, () => {
     );
   });
 
-  it('still joins the rounds across a joint the kernel itself reads as closed', async () => {
-    // 0.000005 mm apart, 17 m from the origin: inside the kernel's join.
+  it('joins the rounds across a joint within the explicit-arc retry tolerance', async () => {
+    // 0.000005 mm apart, 17 m from the origin, within the adapter’s join.
     const { document, bodyId } = await built(
       sweepWith(
         ringProfileSketch(createProjectDocument('Joined', user), 3, 1.8),

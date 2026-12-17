@@ -7,6 +7,7 @@ import {
   drawnPathCloses,
   pathArcSpan,
   pathJoinTolerance,
+  planRoundLineCorners,
   roundLineCorners,
   sampledSweepPathRuns,
   type RoundedPathPiece
@@ -564,6 +565,21 @@ describe('round corners on a path of lines', () => {
     expect(roundLineCorners(gapped(1.1e-6), 6_000)).toBeNull();
     expect(roundLineCorners(gapped(0.9e-5), 6_000, 1e-5)).not.toBeNull();
     expect(roundLineCorners(gapped(1.1e-5), 6_000, 1e-5)).toBeNull();
+  });
+
+  it('distinguishes a real overlap from one created by snapping a joint', () => {
+    const shortened = (length: number) => [
+      line('a', 0, 0, 0, 25),
+      line('b', 0, 25, length, 25),
+      line('c', 30 - 5e-8, 25, 30 - 5e-8, 43)
+    ];
+    // A snapped joint alone leaves a short straight. The drawn line
+    // still fits two R15 rounds, so defer to the kernel.
+    expect(planRoundLineCorners(shortened(30), 15, 1e-6)).toBeNull();
+    // A shorter drawn line cannot fit even after closing the gap.
+    expect(planRoundLineCorners(shortened(30 - 6e-8), 15, 1e-6)).toEqual({
+      overlap: 1
+    });
   });
 
   it('checks the joint that closes a loop of lines as well', () => {

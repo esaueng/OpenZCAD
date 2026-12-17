@@ -189,11 +189,9 @@ export function drawnPathCloses(
 }
 
 /**
- * How far apart two path curves' ends may be for the kernel to join them, in
- * model units, for a path whose farthest end stands `reach` from the model's
- * origin. Measured on the pin (Remus 2026.1.173): `sweepExact` chains two
- * edges whose ends are within 0.000001, or a billionth of that reach where
- * it is larger, and refuses a wider gap as a path that is not one chain.
+ * Join distance in model units for sampled paths and explicit-arc retries.
+ * Retain the reach used since Remus 2026.1.173 for existing documents.
+ * The exact kernel now checks coordinate rounding separately on each axis.
  */
 export function pathJoinTolerance(reach: number): number {
   return Math.max(PATH_JOIN_TOLERANCE, 1e-9 * reach);
@@ -256,8 +254,8 @@ export function pathJoinTolerance(reach: number): number {
  * turning between about 13° and 167° (1 / sin 13° ≈ 4.45). A shallower or
  * sharper corner is deliberately given no more room. Its rounds are read as
  * meeting only where the numbers bring them this close; otherwise they are
- * the overlap or the sliver of line the numbers show, and the path is left
- * to the kernel. An overlap a person could have drawn is never joined.
+ * the overlap or the sliver of line the numbers show. An overlap between
+ * two rounds on a connected sketch is refused before sweeping.
  */
 const ROUND_MEET_ULPS = 16;
 
@@ -654,18 +652,27 @@ const TURN_BACK = (0.1 * Math.PI) / 180;
  * it. Null when the lines are not one chain, a corner turns straight back,
  * or two tangent points pass each other (the rounds overlap).
  *
- * The kernel's own round-corner search asks for a positive length of every
- * line to be kept, so it refuses two rounds that exactly consume the line
- * between them, which is a valid tangent path; this builds that path for
- * the kernel to sweep as drawn arcs. `consumedLines` counts the lines left
- * with no length, which is what tells such a path from one the kernel
- * rounds itself.
+ * The adapter may retry an exact fit with explicit arcs. The count of
+ * consumed lines distinguishes such a fit from a path with room to spare.
  */
 export function roundLineCorners(
   lines: readonly { id: string; start: Point2; end: Point2 }[],
   radius: number,
   joinTolerance = PATH_JOIN_TOLERANCE
 ): { pieces: RoundedPathPiece[]; consumedLines: number } | null {
+  const plan = planRoundLineCorners(lines, radius, joinTolerance);
+  return plan && 'overlap' in plan ? null : plan;
+}
+
+/** Distinguish a measured overlap between rounds from an unknown fit. */
+export function planRoundLineCorners(
+  lines: readonly { id: string; start: Point2; end: Point2 }[],
+  radius: number,
+  joinTolerance: number
+):
+  | { pieces: RoundedPathPiece[]; consumedLines: number }
+  | { overlap: number }
+  | null {
   if (!(radius > 0) || lines.length === 0) return null;
   const chain = chainPathCurves(
     lines.map((line): PathCurve2 => ({
@@ -687,23 +694,22 @@ export function roundLineCorners(
         : { from: piece.curve.end, to: piece.curve.start }
     );
   }
-  // The chain above is found with a looser tolerance than the kernel joins
-  // with, for the pattern tools it was written for.
+  // Keep the drawn endpoints for the overlap test. The explicit-arc
+  // retry below uses a single point at each toleranced joint.
+  const gaps: number[] = [];
   for (let index = 0; index < count; index += 1) {
     if (!chain.closed && index + 1 === count) break;
     const tip = runs[index]!.to;
     const next = runs[(index + 1) % count]!.from;
-    if (!(Math.hypot(next.x - tip.x, next.y - tip.y) <= joinTolerance)) {
-      return null;
-    }
+    const gap = Math.hypot(next.x - tip.x, next.y - tip.y);
+    if (!(gap <= joinTolerance)) return null;
+    gaps.push(gap);
   }
   // An open chain of n lines has n + 1 points; a closed one returns to its
   // first.
   const points = runs.map((run) => run.from);
   if (!chain.closed) points.push(runs[count - 1]!.to);
-  const segment = (index: number) => {
-    const from = points[index]!;
-    const to = points[(index + 1) % points.length]!;
+  const segment = (from: Point2, to: Point2) => {
     const length = Math.hypot(to.x - from.x, to.y - from.y);
     return {
       from,
@@ -713,7 +719,15 @@ export function roundLineCorners(
       dy: (to.y - from.y) / length
     };
   };
-  const segments = Array.from({ length: count }, (_, index) => segment(index));
+  const segments = runs.map(({ from }, index) =>
+    segment(from, points[(index + 1) % points.length]!)
+  );
+  type Segment = (typeof segments)[number];
+  const turnBetween = (before: Segment, after: Segment) =>
+    Math.atan2(
+      Math.abs(before.dx * after.dy - before.dy * after.dx),
+      before.dx * after.dx + before.dy * after.dy
+    );
 
   /** The round at the joint where `segments[i]` hands over to the next. */
   interface Corner {
@@ -726,8 +740,7 @@ export function roundLineCorners(
     const before = segments[index]!;
     const after = segments[(index + 1) % count]!;
     const crossed = before.dx * after.dy - before.dy * after.dx;
-    const along = before.dx * after.dx + before.dy * after.dy;
-    const turn = Math.atan2(Math.abs(crossed), along);
+    const turn = turnBetween(before, after);
     if (turn <= GEOMETRY_EPSILON) return { trim: 0, arc: null };
     if (Math.PI - turn <= TURN_BACK) return null;
     const trim = radius * Math.tan(turn / 2);
@@ -786,7 +799,22 @@ export function roundLineCorners(
         startTrim +
         endTrim +
         here.length);
-    if (kept < -tolerance) return null;
+    if (kept < -tolerance) {
+      if (!leading?.arc || !trailing?.arc) return null;
+      // Snapping can shorten a line or change either turn. Confirm the
+      // overlap using the original directions, even granting this line
+      // the full length of both gaps. Other joints cannot lengthen it.
+      const prev = (index - 1 + count) % count;
+      const drawn = (i: number) => segment(runs[i]!.from, runs[i]!.to);
+      const middle = drawn(index);
+      const first = turnBetween(drawn(prev), middle);
+      const last = turnBetween(middle, drawn((index + 1) % count));
+      if (first <= GEOMETRY_EPSILON || last <= GEOMETRY_EPSILON) return null;
+      const required =
+        radius * Math.tan(first / 2) + radius * Math.tan(last / 2);
+      const available = middle.length + gaps[prev]! + gaps[index]!;
+      return available - required < -tolerance ? { overlap: index } : null;
+    }
     if (kept > tolerance) {
       pieces.push({
         kind: 'line',
