@@ -1276,6 +1276,7 @@ import {
   withFaceSweepReading,
   type FaceSweepReading
 } from './lib/refusalLanguage';
+import { withFeatureRefusalSource } from './lib/refusalSource';
 import { extrudeCapAncestor } from './lib/interaction/extrudeCapAncestry';
 import { updateProfileSelection } from './lib/profileSelection';
 import {
@@ -48948,7 +48949,16 @@ export function App() {
               failures={
                 doc
                   ? withNamesakeSteps(
-                      pendingResume.failures,
+                      // Worded for where a refused face came from, as the
+                      // edit's own refusal is (`refusalSource.ts`).
+                      pendingResume.failures.map((failure) => ({
+                        ...failure,
+                        kernelRefusal: withFeatureRefusalSource(
+                          failure.kernelRefusal,
+                          doc,
+                          failure.featureId
+                        )
+                      })),
                       listFeaturesInOrder(doc)
                     )
                   : pendingResume.failures

@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { SelectionCalloutOperation } from '../lib/selectionCallout';
 import { enterSkipsExactEntry } from '../lib/exactEntryShortcut';
 import { EditRefusal } from './EditRefusal';
+import { COMPACT_SHEET_RAISE_EVENT } from './compact/compactSlots';
 
 function refused(
   overrides: Partial<SelectionCalloutOperation> = {}
@@ -209,5 +210,38 @@ describe('EditRefusal in the display unit', () => {
     expect(
       screen.getAllByRole('button', { name: 'Try 0.49996 in' }).length
     ).toBeGreaterThan(0);
+  });
+});
+
+// Issue #3309: in the compact sheet a refused drag's line stood at peek with
+// its Why? cut off under it, and the explanation it opened stood below the
+// fold. The refusal now asks the sheet for room, as a command's does.
+describe('EditRefusal in the compact sheet', () => {
+  it('asks the sheet for room when it appears and when its Why opens', () => {
+    const raises: string[] = [];
+    const host = document.createElement('div');
+    host.addEventListener(COMPACT_SHEET_RAISE_EVENT, (event) =>
+      raises.push((event as CustomEvent<string>).detail)
+    );
+    document.body.append(host);
+    const { rerender } = render(
+      <EditRefusal operation={refused()} variant="control" unitLabel="mm" />,
+      { container: host }
+    );
+    expect(raises).toEqual(['half']);
+    const why = screen.getByRole('button', { name: 'Why?' });
+    fireEvent.click(why);
+    expect(raises).toEqual(['half', 'half']);
+    // The explanation stays the accessible group Why? controls.
+    expect(why).toHaveAttribute('aria-expanded', 'true');
+    expect(
+      screen.getByRole('group', { name: 'Can’t resize this cylinder here' })
+    ).toHaveTextContent('Refused.');
+    // Rendering the same refusal again asks for nothing more.
+    rerender(
+      <EditRefusal operation={refused()} variant="control" unitLabel="mm" />
+    );
+    expect(raises).toEqual(['half', 'half']);
+    host.remove();
   });
 });

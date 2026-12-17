@@ -9,6 +9,7 @@ import {
   type DiagnosticRow
 } from './diagnosticsRows';
 import { blockedFailures } from './featureRepair';
+import { featureWarningsWithSources } from './refusalSource';
 import { loftFacetingAdvisories } from './loftFaceting';
 import { sweepFacetingAdvisories } from './sweepFaceting';
 
@@ -36,8 +37,12 @@ export function workspaceDiagnostics(
         ...loftFacetingAdvisories(shown, shownBodies)
       ]
     : [];
+  // A refused face edit is worded for where its face came from
+  // (`refusalSource.ts`), as the edit's own refusal was.
   const typed =
-    featureWarnings ??
+    (featureWarnings && shown
+      ? featureWarningsWithSources(shown, featureWarnings)
+      : featureWarnings) ??
     (shown ? documentSuppressionRecords(shown, warnings) : undefined);
   return presentedDiagnostics(
     [...warnings, ...faceting.map((advisory) => advisory.message)],

@@ -1,5 +1,9 @@
 import { ownEntry } from '@openzcad/shared';
-import type { BodyId, ProjectDocument } from '@openzcad/shared';
+import type {
+  BodyId,
+  DirectEditOperation,
+  ProjectDocument
+} from '@openzcad/shared';
 import {
   foldedFaceOffset,
   resolveCommand,
@@ -15,6 +19,7 @@ import {
 } from './featureValidation';
 import type { CommandDiagnostic } from './interaction/machine';
 import { foldedOffsetLimit } from './interaction/offsetPreview';
+import { withRefusalSource } from './refusalSource';
 import type { ValidatedFeatureTarget } from '../hooks/useValidatedFeatureCommit';
 
 export interface DirectEditVerdictInput {
@@ -96,9 +101,15 @@ export function directEditVerdict(
     featureId
   );
   if (!message) return null;
+  // Worded for where its face came from: an imported wall has no size in
+  // History to change (`refusalSource.ts`).
   const refusal = splitRefusal(
     message,
-    warning?.kernelRefusal ?? warning?.category
+    withRefusalSource(
+      warning?.kernelRefusal ?? warning?.category,
+      base,
+      commandOperation(resolved.payload)
+    )
   );
   // How far the face can go, as the preview carries it, so a typed value
   // refused at commit offers the value just inside the limit too. A fold's
@@ -110,6 +121,24 @@ export function directEditVerdict(
     resolved.amends ? foldedFaceOffset(base, resolved.amends) : undefined
   );
   return limit === undefined ? refusal : { ...refusal, limit };
+}
+
+/**
+ * The face edit a command carries: a new direct edit's `operation`, or the
+ * one a fold writes into the feature it amends. Undefined for any other
+ * command.
+ */
+function commandOperation(payload: unknown): DirectEditOperation | undefined {
+  if (typeof payload !== 'object' || payload === null) return undefined;
+  const own = (payload as { operation?: unknown }).operation;
+  const folded = (payload as { data?: { operation?: unknown } }).data
+    ?.operation;
+  const operation = own ?? folded;
+  return typeof operation === 'object' &&
+    operation !== null &&
+    typeof (operation as { kind?: unknown }).kind === 'string'
+    ? (operation as DirectEditOperation)
+    : undefined;
 }
 
 /**

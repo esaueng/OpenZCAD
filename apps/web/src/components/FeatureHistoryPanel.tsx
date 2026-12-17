@@ -20,6 +20,7 @@ import {
   type FeatureBuildError
 } from '../lib/featureValidation';
 import { plainRefusalSentence } from '../lib/refusalLanguage';
+import { withFeatureRefusalSource } from '../lib/refusalSource';
 import { HistoryRevealContext } from './historyReveal';
 
 interface Props {
@@ -126,7 +127,11 @@ export function FeatureHistoryPanel({
   const warning = refusing
     ? plainRefusalSentence(
         refusing.reason,
-        refusing.kernelRefusal ?? refusing.category,
+        withFeatureRefusalSource(
+          refusing.kernelRefusal ?? refusing.category,
+          document,
+          selected?.featureId
+        ),
         document
       )
     : null;
