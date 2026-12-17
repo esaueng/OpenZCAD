@@ -43,6 +43,7 @@ export { rewriteNodeExpressions } from './parameter-expressions';
 import { localizeImportedSourceArtifacts } from './imported-source-artifacts';
 export { localizeImportedSourceArtifacts } from './imported-source-artifacts';
 import { mergeJsonRecords } from './collaboration-merge';
+import { passThroughChosenBodyColor } from './body-consumption';
 export { hasJsonPrefix, sameJson } from './collaboration-merge';
 export {
   assertSafeDocumentIdentifiers,
@@ -179,7 +180,6 @@ import {
   BODY_COLOR_CHOSEN_METADATA_KEY,
   BODY_COLOR_METADATA_KEY,
   BODY_OPACITY_METADATA_KEY,
-  chosenBodyColor,
   MAX_CHECKPOINT_AUTHOR_DEVICE_LENGTH,
   MAX_CHECKPOINT_AUTHOR_NAME_LENGTH,
   MAX_CHECKPOINT_NAME_LENGTH,
@@ -5417,13 +5417,15 @@ function transformCopyBody(
     }
   };
   const source = findBodyNode(document, input.targetBodyId);
-  const sourceFeature = source?.featureId
-    ? findFeature(document, source.featureId)
-    : undefined;
-  const sourceColor = chosenBodyColor(
-    source?.metadata,
-    sourceFeature?.featureKind
-  );
+  // As the source is drawn: a colour chosen on an earlier body it replaced
+  // (a fillet after a pick) carries to the copy too.
+  const sourceColor = source
+    ? passThroughChosenBodyColor(
+        source,
+        (id) => findFeature(document, id),
+        (id) => findBodyNode(document, id)
+      )
+    : null;
   const sourceOpacity = source?.metadata?.[BODY_OPACITY_METADATA_KEY];
   const copyNode = (
     id: EntityId,
