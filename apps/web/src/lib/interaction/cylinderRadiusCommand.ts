@@ -1,5 +1,9 @@
 import { commandFactories, type AnyCommand } from '@openzcad/command-system';
 import {
+  affectedFeatureTargets,
+  type AffectedFeatureTarget
+} from '@openzcad/document-core';
+import {
   ownEntry,
   type BodyId,
   type DerivedBodyRepresentation,
@@ -103,15 +107,23 @@ export function cylinderRadiusCommand(
           radius
         )
       : null;
-  const foldedCommand = (name: string) =>
+  // The fold names the feature it rewrites (`CommandDefinition.amends`), as
+  // a push folded into an Offset face does: the rebuild attributes its
+  // records to that feature, so the held preview, the rest check and
+  // release judge that feature's records, and word its refusal for where
+  // its face came from (`refusalSource.ts`), as Save reproduction does.
+  const foldedCommand = (name: string): AnyCommand | null =>
     fold
-      ? commandFactories.updateFeature(
-          {
-            featureId: fold.featureId,
-            data: { featureKind: 'direct-edit', operation: fold.operation }
-          },
-          name
-        )
+      ? {
+          ...commandFactories.updateFeature(
+            {
+              featureId: fold.featureId,
+              data: { featureKind: 'direct-edit', operation: fold.operation }
+            },
+            name
+          ),
+          amends: fold.featureId
+        }
       : null;
 
   if (target.featureType === 'through-hole' && target.diameter !== undefined) {
@@ -220,5 +232,48 @@ export function cylinderRadiusCommand(
           radius
         }
       })
+  };
+}
+
+/**
+ * The candidate a held radius drag builds for `radius` (the live preview's
+ * and the rest check's, `RadiusPreviewCandidate` in App): `plan` applied to
+ * `base`, with what its verdict judges. A fold carries the feature it
+ * amends, so the preview's records are that feature's, as release reads
+ * them (`directEditVerdict`); a plan that edits its source feature is
+ * judged by that feature's targets instead.
+ */
+export function cylinderRadiusPreviewCandidate(
+  base: ProjectDocument,
+  plan: CylinderRadiusCommand,
+  radius: number,
+  held: { selectionKey: string; bodyId: BodyId }
+): {
+  selectionKey: string;
+  document: ProjectDocument;
+  command: AnyCommand;
+  radius: number;
+  bodyId: BodyId;
+  label: string;
+  baseProjectId: ProjectDocument['projectId'];
+  baseVersion: number;
+  amends?: FeatureId;
+  validationTargets?: AffectedFeatureTarget[];
+} {
+  return {
+    selectionKey: held.selectionKey,
+    document: plan.command.apply(base),
+    command: plan.command,
+    radius,
+    bodyId: held.bodyId,
+    label: plan.command.label,
+    baseProjectId: base.projectId,
+    baseVersion: base.version,
+    ...(plan.command.amends ? { amends: plan.command.amends } : {}),
+    ...(plan.sourceFeatureId
+      ? {
+          validationTargets: affectedFeatureTargets(base, plan.sourceFeatureId)
+        }
+      : {})
   };
 }

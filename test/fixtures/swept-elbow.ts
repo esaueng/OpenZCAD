@@ -43,12 +43,13 @@ export const elbowPath: SketchObjectData = {
 /** A top-plane sketch holding one closed object, and its section reference. */
 export function profileSketch(
   document: ProjectDocument,
-  object: SketchObjectData
+  object: SketchObjectData,
+  offset = 0
 ): { document: ProjectDocument; section: SketchSectionReference } {
   const result = addSketchFeature(document, {
     name: 'Profile',
     plane: 'XY',
-    offset: 0,
+    offset,
     object
   });
   const sketch = findSketch(result.document, result.sketchId)!;

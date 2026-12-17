@@ -5,6 +5,7 @@ import type {
   FaceTopology,
   FeatureId,
   FeatureWarning,
+  ProjectDocument,
   Vector3
 } from '@openzcad/shared';
 import type { AffectedFeatureTarget } from '../affectedFeatureTargets';
@@ -15,6 +16,7 @@ import {
   splitRefusal,
   validatedFeatureRejection
 } from '../featureValidation';
+import { withFeatureRefusalSource } from '../refusalSource';
 import type { CommandDiagnostic } from './machine';
 
 export interface OffsetPreviewFaceTarget {
@@ -49,6 +51,13 @@ export interface OffsetPreviewVerdictInput {
    */
   foldedOffset?: number | undefined;
   validationTargets?: readonly AffectedFeatureTarget[];
+  /**
+   * The candidate the preview built, which holds the edit's feature: its
+   * stored face says where the face came from, so the refusal names the
+   * way out release names (`directEditVerdict`). Absent, the refusal keeps
+   * the wording of a face whose source is unknown.
+   */
+  document?: ProjectDocument;
   derived: {
     bodyRepresentations: Partial<Record<BodyId, unknown>>;
     warnings: readonly string[];
@@ -115,7 +124,16 @@ export function offsetPreviewRejection(
     input.amends ? input.foldedOffset : undefined
   );
   return {
-    ...splitRefusal(message, warning?.kernelRefusal ?? warning?.category),
+    ...splitRefusal(
+      message,
+      input.document
+        ? withFeatureRefusalSource(
+            warning?.kernelRefusal ?? warning?.category,
+            input.document,
+            featureId
+          )
+        : (warning?.kernelRefusal ?? warning?.category)
+    ),
     // How far the face can go, when the kernel named it: the chip shows it
     // and the way out offers the value just inside it.
     ...(limit !== undefined ? { limit } : {})

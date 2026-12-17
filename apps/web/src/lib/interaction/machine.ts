@@ -483,7 +483,11 @@ export interface CommandDiagnostic {
   limit?: number;
 }
 
+export type RadiusPreviewStatus = 'unchecked' | 'checking' | 'built';
+
 interface OperationLifecycle {
+  /** Only a settled check for the radius under the hand earns an apply prompt. */
+  radiusPreview?: RadiusPreviewStatus;
   phase: OperationPhase;
   /** Last submitted value, retained when exact validation fails. */
   lastValue: number | null;
@@ -586,6 +590,7 @@ export type InteractionEvent =
    */
   | { type: 'drag-retake' }
   | { type: 'drag-release' }
+  | { type: 'radius-preview'; status: RadiusPreviewStatus }
   /**
    * The hand moved a chained face set's handle to `value` (see
    * `OperationLifecycle.handValue`). Ignored for anything else.
@@ -696,6 +701,7 @@ const ARMED: OperationLifecycle = {
 function withoutDragMemory<T extends OperationLifecycle>(state: T): T {
   const {
     priorRefusal: _prior,
+    radiusPreview: _radius,
     handValue: _hand,
     typed: _typed,
     ...rest
@@ -1102,6 +1108,23 @@ function reduceInteraction(
             error: null
           }
         : state;
+    case 'radius-preview':
+      if (
+        state.mode !== 'face' ||
+        state.op !== 'resize-cylinder-radius' ||
+        state.phase !== 'dragging'
+      )
+        return state;
+      // A different size must not keep the previous size's Why or Save.
+      return state.radiusPreview === event.status &&
+        !state.error &&
+        !state.priorRefusal
+        ? state
+        : {
+            ...withoutPriorRefusal(state),
+            radiusPreview: event.status,
+            error: null
+          };
     case 'drag-retake':
       return state.mode === 'face' &&
         (state.op === 'offset-face' || state.op === 'resize-cylinder-radius') &&
@@ -1109,8 +1132,8 @@ function reduceInteraction(
         ? { ...withoutDragMemory(state), phase: 'dragging', error: null }
         : state;
     case 'drag-release':
-      // Letting go on a refused frame is the refusal: the card, its Why and
-      // its way out take over only now that the hand is off the handle.
+      // Keep a held refusal on the card after release. A radius can
+      // already show Why while the drag still owns the handle and Escape.
       return isOperationState(state) && state.phase === 'dragging'
         ? {
             ...withoutDragMemory(state),
@@ -1215,7 +1238,7 @@ function reduceInteraction(
       // handle re-arms from the committed geometry rather than from the
       // value that was just abandoned.
       return isOperationState(state) && state.phase !== 'validating'
-        ? { ...state, ...ARMED }
+        ? { ...withoutDragMemory(state), ...ARMED }
         : state;
     case 'enter-sketch':
       return {
@@ -2225,6 +2248,14 @@ function lifecycleHint(
       phase: state.phase,
       hint: 'Checking geometry…'
     };
+  }
+  if (
+    state.mode === 'face' &&
+    state.op === 'resize-cylinder-radius' &&
+    state.phase === 'dragging' &&
+    state.error
+  ) {
+    return { phase: state.phase, hint: armedHint, error: state.error };
   }
   if (state.phase === 'failed') {
     return {

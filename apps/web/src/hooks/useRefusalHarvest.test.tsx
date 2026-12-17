@@ -278,6 +278,96 @@ describe('edit refusal ownership', () => {
     expect(track).not.toHaveBeenCalled();
   });
 
+  it('discards a held operation and late checks even when the next size fails identically', async () => {
+    const { document, warning, derived } = scene();
+    const save = vi.fn();
+    const { result } = renderHook(() =>
+      useRefusalHarvest({
+        document,
+        currentDocument: () => document,
+        warnings: [],
+        rebuild: async () => derived,
+        track: vi.fn()
+      })
+    );
+    const action = () =>
+      result.current.reproductionFor('operation', warning.message, save);
+    await act(async () => {
+      await result.current.syncCandidate(document);
+    });
+    const previous = action();
+    expect(previous).toBeDefined();
+    act(() => result.current.discardOperation());
+    previous!();
+    expect(save).not.toHaveBeenCalled();
+    await act(async () => {
+      const checking = result.current.syncCandidate(document);
+      result.current.discardOperation();
+      await checking;
+    });
+    expect(action()).toBeUndefined();
+    await act(async () => {
+      const checking = result.current.syncParameterCandidate(
+        'height',
+        document
+      );
+      result.current.discardOperation();
+      await checking;
+    });
+    expect(
+      result.current.captureFor('parameter:height', warning.message)
+    ).not.toBeNull();
+  });
+
+  it.each(['pending', 'finished'])(
+    'restores only the resumed %s check after an identical refusal',
+    async (state) => {
+      const { document, warning, derived } = scene();
+      const original = setParameter(document, {
+        name: 'height',
+        expression: '-1'
+      });
+      const other = setParameter(document, {
+        name: 'height',
+        expression: '-2'
+      });
+      const release = new AbortController();
+      const { result } = renderHook(() =>
+        useRefusalHarvest({
+          document,
+          currentDocument: () => document,
+          warnings: [],
+          rebuild: async () => derived,
+          track: vi.fn()
+        })
+      );
+      const capture = () =>
+        result.current.captureFor('operation', warning.message);
+      await act(async () => {
+        const pending = result.current.syncCandidate(original, undefined, [], {
+          signal: release.signal
+        });
+        result.current.discardOperation();
+        if (state === 'finished') {
+          await pending;
+          expect(capture()).toBeNull();
+          await result.current.syncCandidate(other);
+          expect(capture()?.document).toBe(other);
+          result.current.discardOperation();
+        }
+        result.current.resumeOperation(release.signal);
+        await pending;
+      });
+      expect(capture()?.document).toBe(original);
+      act(() => {
+        result.current.discardOperation();
+        release.abort();
+        result.current.resumeOperation(release.signal);
+      });
+      expect(capture()).toBeNull();
+    }
+  );
+
   it('checks parameters with the same body lineage requested by the viewport', async () => {
     const { document } = scene();
     const demand = document.bodyOrder;

@@ -15,6 +15,7 @@ import {
   SAVE_REPRODUCTION_LABEL
 } from '../lib/selectionCalloutView';
 import { OWN_ENTER_ATTRIBUTE } from '../lib/exactEntryShortcut';
+import { raiseCompactSheet } from './compact/compactSlots';
 
 export interface EditRefusalProps {
   /** The refused operation: its error, title and ways out. */
@@ -79,6 +80,8 @@ export function EditRefusal({
   const headingId = useId();
   const detailId = useId();
   const whyRef = useRef<HTMLButtonElement | null>(null);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const cardRef = useRef<HTMLDivElement | null>(null);
   // One refusal is one operation's one sentence: any change opens closed.
   const identity = `${operation.title}\u0000${error?.message ?? ''}`;
   const [why, setWhy] = useState({ identity, open: false, details: false });
@@ -100,6 +103,28 @@ export function EditRefusal({
 
   const identityRef = useRef(identity);
   identityRef.current = identity;
+  // In the compact sheet a refusal needs the room to be read, as a
+  // command's does (`InPlaceCommandBar`): at peek the sheet showed the
+  // status line and cut off Why? under it, and an explanation opened there
+  // stood below the fold (issue #3309, an imported tee's resize). Outside a
+  // sheet the request goes nowhere.
+  const refused = Boolean(error);
+  useEffect(() => {
+    if (refused) raiseCompactSheet(rootRef.current, 'half');
+  }, [refused, identity]);
+  useEffect(() => {
+    if (!open) return;
+    raiseCompactSheet(rootRef.current, 'half');
+    // After the sheet has had a frame to rise: the explanation, whole, in
+    // the sheet's page. On the stage the card opens where it is drawn.
+    const frame = requestAnimationFrame(() => {
+      const card = cardRef.current;
+      if (card?.closest('.compact-sheet'))
+        card.scrollIntoView?.({ block: 'nearest' });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [open]);
+
   useEffect(() => {
     if (revealRequest <= 0) return;
     setWhy({ identity: identityRef.current, open: true, details: false });
@@ -147,6 +172,7 @@ export function EditRefusal({
         : `Try ${refusalSizeText(String(trySize), unitLabel, advice ? adviceSizes(advice) : [])}`;
   return (
     <div
+      ref={rootRef}
       className={`edit-refusal is-${variant}${open ? ' is-open' : ''}`}
       data-status={summary.status}
       // Enter on Why?, Keep or Try is that button's. The workspace's key
@@ -213,6 +239,7 @@ export function EditRefusal({
       </div>
       {open && (
         <div
+          ref={cardRef}
           id={cardId}
           className="edit-refusal-card"
           role="group"
