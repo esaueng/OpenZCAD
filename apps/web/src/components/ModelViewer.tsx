@@ -175,6 +175,7 @@ import {
   type FaceSetTickFace,
   type FaceSetTicks,
   screenDragAxis,
+  headOnPixelsPerUnit,
   screenDragValue,
   pointerAxisTravel,
   type ScreenDragAxis,
@@ -10019,19 +10020,12 @@ export function ModelViewer({
       direction: THREE.Vector3
     ): ScreenDragAxis {
       const rect = renderer.domElement.getBoundingClientRect();
-      const distance = Math.max(camera.position.distanceTo(point), 1);
-      const fallbackPixelsPerUnit =
-        context.projection === 'orthographic'
-          ? (rect.height * orthographic.zoom) /
-            Math.max(orthographic.top - orthographic.bottom, 0.0001)
-          : rect.height /
-            (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * distance);
       return screenDragAxis(
         point,
         direction,
         context.activeCamera,
         rect,
-        fallbackPixelsPerUnit
+        headOnPixelsPerUnit(context.activeCamera, point, rect.height)
       );
     }
 

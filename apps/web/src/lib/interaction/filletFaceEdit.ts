@@ -451,6 +451,22 @@ function cross(left: Vector3, right: Vector3): Vector3 {
   };
 }
 
+/** Some unit direction square to `axis`. */
+function perpendicular(axis: Vector3): Vector3 | null {
+  return normalized(
+    cross(
+      axis,
+      Math.abs(axis.z) < 0.9 ? { x: 0, y: 0, z: 1 } : { x: 1, y: 0, z: 0 }
+    )
+  );
+}
+
+/**
+ * The pick only seeds the section's frame: the arc's span and middle are
+ * read from the mesh. A pick carried over a commit can land on the new
+ * blend's axis (or tube circle), where it names no radial; any square
+ * direction then serves.
+ */
 function blendSection(
   geometry: FaceGeometry,
   point: Vector3
@@ -470,7 +486,7 @@ function blendSection(
     const onAxis = (vertex: Vector3) =>
       addScaled(axisStart, axis, dot(subtract(vertex, axisStart), axis));
     const center = onAxis(point);
-    const radial = normalized(subtract(point, center));
+    const radial = normalized(subtract(point, center)) ?? perpendicular(axis);
     if (!radial) return null;
     const across = cross(axis, radial);
     return {
@@ -508,12 +524,19 @@ function blendSection(
         ? { ring, tube: addScaled(torusCenter, ring, majorRadius) }
         : null;
     };
-    const picked = meridian(point);
+    const fallbackRing = perpendicular(axis);
+    const picked =
+      meridian(point) ??
+      (fallbackRing
+        ? {
+            ring: fallbackRing,
+            tube: addScaled(torusCenter, fallbackRing, majorRadius)
+          }
+        : null);
     if (!picked) return null;
     const offset = subtract(point, picked.tube);
-    const pickAngle = Math.atan2(dot(offset, axis), dot(offset, picked.ring));
-    const radial = normalized(offset);
-    if (!radial) return null;
+    const radial = normalized(offset) ?? picked.ring;
+    const pickAngle = Math.atan2(dot(radial, axis), dot(radial, picked.ring));
     // `across` turns the way the angle grows from the pick.
     const across = addScaled(
       addScaled(ORIGIN, picked.ring, -Math.sin(pickAngle)),

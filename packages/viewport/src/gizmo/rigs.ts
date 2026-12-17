@@ -14,7 +14,11 @@ import { createDimensionGraphic } from '../annotation/dimensionGraphic';
 import { ANALYTIC_GHOST_COLOR } from '../selection/analyticCylinderGhost';
 import { createLevelRing } from './levelRing';
 import { easeToward, fadeStepMs, hasSettled } from '../motion';
-import { HEAD_ON_SHARE } from './screenDragAxis';
+import {
+  HEAD_ON_SHARE,
+  headOnPixelsPerUnit,
+  screenDragAxis
+} from './screenDragAxis';
 import { SELECTION_SEMANTICS } from '../render/semantics';
 
 const ARROW_HALF_LENGTH = 0.5;
@@ -762,39 +766,76 @@ function addGlyph(
  * Turns the glyph flat to the camera with its arrow along `direction` as
  * the screen shows it. Unlike a pin it never stands on end: a drag axis
  * pointing at the camera still shows the whole glyph, lying along the way
- * the axis leans on screen, which is the way the drag reads. Where the axis
- * is too near head-on for the drag to follow its lean (`screenDragAxis`
- * then reads a drag up the screen), the arrow points up the screen too.
- * The share across the screen is the drag's own test to first order: exact
- * for an orthographic camera, and under perspective off only by the depth a
- * unit step adds.
+ * the axis leans on screen, which is the way the drag reads. It reads that
+ * lean through the drag's own projection (`screenDragAxis`), so where the
+ * axis is too near head-on for the drag to follow it and the drag reads up
+ * the screen instead, the arrow points up the screen too.
+ *
+ * Returns the share of the head-on scale a unit of the axis spans on screen,
+ * 0 where the drag stopped following it: what a length along the axis is
+ * foreshortened by against the glyph, which keeps its size.
  */
 function orientGlyph(
   group: THREE.Group,
   direction: THREE.Vector3,
   camera: THREE.Camera
-): void {
+): number {
   const toCamera = new THREE.Vector3();
   if ((camera as THREE.OrthographicCamera).isOrthographicCamera) {
     camera.getWorldDirection(toCamera).negate();
   } else {
     toCamera.copy(camera.position).sub(group.position).normalize();
   }
+  // The drag is read in CSS pixels; only the viewport's shape matters here,
+  // and the camera's own aspect is the canvas's.
+  const aspect = (camera as THREE.OrthographicCamera).isOrthographicCamera
+    ? ((camera as THREE.OrthographicCamera).right -
+        (camera as THREE.OrthographicCamera).left) /
+      Math.max(
+        (camera as THREE.OrthographicCamera).top -
+          (camera as THREE.OrthographicCamera).bottom,
+        0.0001
+      )
+    : (camera as THREE.PerspectiveCamera).aspect;
+  const viewport = { width: 1000 * aspect, height: 1000 };
+  const headOn = headOnPixelsPerUnit(camera, group.position, viewport.height);
   const axis = direction.clone().normalize();
-  const up = axis.clone().addScaledVector(toCamera, -axis.dot(toCamera));
-  if (up.length() < HEAD_ON_SHARE) {
-    // Too near head-on for the drag to follow the lean: it reads a drag up
-    // the screen, so the arrow says so.
-    const screenUp = new THREE.Vector3(0, 1, 0).applyQuaternion(
-      camera.getWorldQuaternion(new THREE.Quaternion())
-    );
-    up.copy(screenUp).addScaledVector(toCamera, -screenUp.dot(toCamera));
-    if (up.length() < 1e-6) up.set(1, 0, 0);
-  }
+  const drag = screenDragAxis(group.position, axis, camera, viewport, headOn);
+  const screenRight = new THREE.Vector3();
+  const screenUp = new THREE.Vector3();
+  camera.matrixWorld.extractBasis(screenRight, screenUp, new THREE.Vector3());
+  // Client +Y runs down the screen.
+  const up = screenRight
+    .normalize()
+    .multiplyScalar(drag.directionX)
+    .addScaledVector(screenUp.normalize(), -drag.directionY);
+  up.addScaledVector(toCamera, -up.dot(toCamera));
+  if (up.length() < 1e-6) up.set(1, 0, 0);
   up.normalize();
   const right = new THREE.Vector3().crossVectors(up, toCamera).normalize();
   group.quaternion.setFromRotationMatrix(
     new THREE.Matrix4().makeBasis(right, up, toCamera)
+  );
+  // The same test the drag made: below it the drag stopped following.
+  const share = projectedShare(group.position, axis, camera, viewport, headOn);
+  return share >= HEAD_ON_SHARE ? share : 0;
+}
+
+/** A unit of `axis` at `point` on screen, as a share of the head-on scale. */
+function projectedShare(
+  point: THREE.Vector3,
+  axis: THREE.Vector3,
+  camera: THREE.Camera,
+  viewport: { width: number; height: number },
+  headOn: number
+): number {
+  const start = point.clone().project(camera);
+  const end = point.clone().add(axis).project(camera);
+  return (
+    Math.hypot(
+      ((end.x - start.x) * viewport.width) / 2,
+      ((end.y - start.y) * viewport.height) / 2
+    ) / headOn
   );
 }
 
@@ -866,6 +907,8 @@ export function buildEdgeRadiusHandle(params: EdgeRadiusRigParams): DragRig {
   };
 
   let current = baseValue;
+  /** The axis's on-screen share, from the last `orient`; 1 until then. */
+  let share = 1;
   const place = () => {
     const change = current - baseValue;
     group.position.copy(origin).addScaledVector(direction, change * reach);
@@ -879,8 +922,12 @@ export function buildEdgeRadiusHandle(params: EdgeRadiusRigParams): DragRig {
     // stands on the edge itself. Shrinking a radius from the radial frame
     // brings the glyph back past where it stood, so the line comes in on
     // the arrow's side and stops short of its head instead.
+    // Both are glyph sizes, which hold on screen, measured along an axis
+    // that foreshortens: divided by its share, they hold on screen too.
     const ahead = change * reach >= 0;
-    const clearance = (ahead ? GLYPH_CLEARANCE : GLYPH_TIP_CLEARANCE) * scale;
+    const clearance =
+      ((ahead ? GLYPH_CLEARANCE : GLYPH_TIP_CLEARANCE) * scale) /
+      Math.max(share, HEAD_ON_SHARE);
     const room = length > clearance * 1.5;
     leader.object.visible = room;
     if (room) {
@@ -910,7 +957,7 @@ export function buildEdgeRadiusHandle(params: EdgeRadiusRigParams): DragRig {
       presence.setHot(hot);
     },
     orient(camera: THREE.Camera) {
-      orientGlyph(group, direction, camera);
+      share = orientGlyph(group, direction, camera);
       place();
       leader.orient(camera);
     },

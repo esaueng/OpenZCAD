@@ -504,6 +504,17 @@ describe('fillet face editing', () => {
       )!;
       close(opposite.origin, point(10, 10, 1));
       close(opposite.direction, point(r2, r2, 0));
+      // And from an old pick that lands on the new axis itself: R10 picked
+      // at 45° and shrunk to 10 − √50 puts it there, naming no radial.
+      const onAxis = blendPullPlacement(
+        cylinder,
+        mesh,
+        face,
+        point(8, 8, 1),
+        point(r2, r2, 0)
+      )!;
+      close(onAxis.origin, point(10, 10, 1));
+      close(onAxis.direction, point(r2, r2, 0));
     });
 
     it('pulls out of an inside corner, into the air, to grow', () => {

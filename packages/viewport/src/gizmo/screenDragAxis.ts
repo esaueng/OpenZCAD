@@ -36,6 +36,31 @@ const FORESHORTENED_FLOOR = 0.6;
 export const HEAD_ON_SHARE = 0.15;
 
 /**
+ * Pure. The head-on scale at `point`: how many CSS pixels one world unit
+ * facing `camera` spans in a viewport `viewportHeight` pixels tall. The
+ * `fallbackPixelsPerUnit` every drag axis is read against.
+ */
+export function headOnPixelsPerUnit(
+  camera: THREE.Camera,
+  point: THREE.Vector3,
+  viewportHeight: number
+): number {
+  if ((camera as THREE.OrthographicCamera).isOrthographicCamera) {
+    const orthographic = camera as THREE.OrthographicCamera;
+    return (
+      (viewportHeight * orthographic.zoom) /
+      Math.max(orthographic.top - orthographic.bottom, 0.0001)
+    );
+  }
+  const perspective = camera as THREE.PerspectiveCamera;
+  const distance = Math.max(perspective.position.distanceTo(point), 1);
+  return (
+    viewportHeight /
+    (2 * Math.tan(THREE.MathUtils.degToRad(perspective.fov / 2)) * distance)
+  );
+}
+
+/**
  * Pure. Projects `direction` at `point` through `camera` into a viewport of
  * `width` × `height` CSS pixels. Falls back to screen-vertical (a drag UP the
  * screen reads positive) when the direction is nearly head-on, and never lets

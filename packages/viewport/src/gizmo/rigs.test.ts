@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import { retireRig, stepRetiringRigs, type DragRig } from './DragRig';
-import { screenDragAxis } from './screenDragAxis';
+import { headOnPixelsPerUnit, screenDragAxis } from './screenDragAxis';
 import {
   HANDLE_WARNING_COLOR,
   buildCylinderRadiusHandle,
@@ -363,6 +363,40 @@ describe('the edge-radius rig', () => {
     expect(axisFor(far).x).toBeCloseTo(1, 9);
   });
 
+  it('agrees with the drag near head-on under a close perspective camera', () => {
+    // Five units off, a unit step toward the camera magnifies: the drag's
+    // projected step still reads the lean where its sine alone would not.
+    const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 100);
+    camera.up.set(0, 0, 1);
+    camera.position.set(0, -5, 0);
+    camera.lookAt(0, 0, 0);
+    camera.updateMatrixWorld();
+    const viewport = { width: 800, height: 800 };
+    const origin = new THREE.Vector3(0, 0, 0);
+    const headOn = headOnPixelsPerUnit(camera, origin, viewport.height);
+    for (const degrees of [4, 8, 12, 30]) {
+      const tilt = (degrees * Math.PI) / 180;
+      const direction = { x: Math.sin(tilt), y: -Math.cos(tilt), z: 0 };
+      const drag = screenDragAxis(
+        origin,
+        new THREE.Vector3(direction.x, direction.y, direction.z),
+        camera,
+        viewport,
+        headOn
+      );
+      const rig = buildEdgeRadiusHandle({ origin, direction });
+      rig.orient!(camera);
+      const axis = new THREE.Vector3(0, 1, 0).applyQuaternion(
+        rig.group.quaternion
+      );
+      rig.dispose();
+      // Screen right is +x and screen up +z: the arrow points the way a
+      // drag grows the value, client +Y being down.
+      expect(axis.x).toBeCloseTo(drag.directionX, 6);
+      expect(axis.z).toBeCloseTo(-drag.directionY, 6);
+    }
+  });
+
   it('stops a shrinking leader short of the arrow head it comes in past', () => {
     // The radial frame on a picked R5: shrinking to R1 brings the glyph back
     // past where it stood, so the leader arrives on its arrow's side.
@@ -383,6 +417,34 @@ describe('the edge-radius rig', () => {
     const gap = endHead.position.distanceTo(rig.group.position);
     // Past the arrow's tip, stroke and keyline (0.551 at scale 1).
     expect(gap).toBeGreaterThan(0.48 + 0.036 + 0.035);
+    rig.dispose();
+  });
+
+  it('keeps that clearance on screen when the axis foreshortens', () => {
+    // Orthographic, 30° off the drag axis: the glyph keeps its size on
+    // screen while the axis the leader runs along shrinks to half.
+    const rig = buildEdgeRadiusHandle({
+      origin: { x: 0, y: 0, z: 0 },
+      direction: { x: 0, y: 0, z: 1 },
+      baseValue: 5
+    });
+    const camera = new THREE.OrthographicCamera(-10, 10, 10, -10, 0.1, 200);
+    camera.up.set(0, 1, 0);
+    camera.position.set(
+      0,
+      -50 * Math.sin(Math.PI / 6),
+      50 * Math.cos(Math.PI / 6)
+    );
+    camera.lookAt(0, 0, 0);
+    camera.updateMatrixWorld();
+    rig.setValue(1);
+    rig.orient!(camera);
+    const leader = rig.worldGroup.getObjectByName('edge-radius-leader')!;
+    expect(leader.visible).toBe(true);
+    const view = camera.getWorldDirection(new THREE.Vector3());
+    const offset = leader.children[2]!.position.clone().sub(rig.group.position);
+    const onScreen = offset.addScaledVector(view, -offset.dot(view)).length();
+    expect(onScreen).toBeGreaterThan(0.48 + 0.036 + 0.035);
     rig.dispose();
   });
 
