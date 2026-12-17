@@ -20,6 +20,7 @@ import { APP_BUILD, appBuildDetail } from '../lib/appBuild';
 import { shortCommit } from '../lib/kernelBuild';
 import { isDesktopApp } from '../lib/desktopBridge';
 import { isIosShell } from '../lib/nativeShell';
+import { presentsPlans } from '../lib/storePolicy';
 import { BrandMark } from './BrandMark';
 import { ExternalAnchor } from './ExternalAnchor';
 import { MoreText } from './MoreText';
@@ -167,18 +168,13 @@ function listSentence(labels: readonly string[]): string {
 }
 
 /**
- * Free beside Premium, from the deployment's default allowances.
- *
- * The iPhone and iPad app states the allowances but not the price or an
- * upgrade button: App Store Review Guideline 3.1.1 keeps an app from
- * pointing people at a way to pay other than Apple's in-app purchase, and
- * there is no in-app purchase yet. Premium is invite-only in the beta, so
- * nothing there can be bought anyway.
+ * Free beside Premium, from the deployment's default allowances. Never in
+ * the iPhone and iPad app (`presentsPlans`), so the price and the upgrade
+ * button need no host check here.
  */
 export function PlansPanel() {
   const id = useId();
   const { shared, compared } = splitPlanRows();
-  const ios = aboutHost() === 'ios';
   const plans = [
     { key: 'free', name: 'Free', tagline: 'Everything you need to model.' },
     {
@@ -222,7 +218,7 @@ export function PlansPanel() {
                 </div>
               ))}
             </dl>
-            {plan.key === 'premium' && !ios && (
+            {plan.key === 'premium' && (
               <button type="button" className="primary about-upgrade" disabled>
                 Upgrade · coming soon
               </button>
@@ -233,10 +229,8 @@ export function PlansPanel() {
       <MoreText summary="How credits work">
         Premium is invite-only during the beta. A message to the assistant costs
         1 credit, or 3 with drawings attached; credits reset on the 1st of each
-        month. {PLANS_PRIVATE_AI_NOTE}{' '}
-        {ios
-          ? 'Settings › Account shows your own allowances.'
-          : 'Paid plans ($10 a month or $50 a year) are on the way. Settings › Account shows your own allowances.'}
+        month. {PLANS_PRIVATE_AI_NOTE} Paid plans ($10 a month or $50 a year)
+        are on the way. Settings › Account shows your own allowances.
       </MoreText>
     </div>
   );
@@ -335,9 +329,11 @@ export function WelcomeDialog({
       </div>
       <footer className="about-actions">
         <span className="about-hint">You can find this again in About.</span>
-        <button type="button" className="secondary" onClick={onShowPlans}>
-          See plans
-        </button>
+        {presentsPlans() && (
+          <button type="button" className="secondary" onClick={onShowPlans}>
+            See plans
+          </button>
+        )}
         <button
           ref={getStartedRef}
           type="button"
@@ -375,7 +371,10 @@ export function AboutDialog({
   onShowWelcomeAgain
 }: AboutDialogProps) {
   const id = useId();
-  const [tab, setTab] = useState<AboutTab>(initialTab);
+  // The iPhone and iPad app has no Plans tab, so About there is the
+  // overview alone, whatever tab a caller asked for.
+  const plans = presentsPlans();
+  const [tab, setTab] = useState<AboutTab>(plans ? initialTab : 'overview');
   return (
     <DialogFrame
       className="about-panel"
@@ -384,50 +383,62 @@ export function AboutDialog({
       onClose={onClose}
     >
       <AboutIdentity />
-      <div className="about-tabs" role="tablist" aria-label="About">
-        {TABS.map((entry, index) => (
-          <button
-            key={entry.id}
-            id={`${id}-tab-${entry.id}`}
-            type="button"
-            role="tab"
-            aria-selected={tab === entry.id}
-            aria-controls={`${id}-panel`}
-            tabIndex={tab === entry.id ? 0 : -1}
-            className={tab === entry.id ? 'is-active' : undefined}
-            onClick={() => setTab(entry.id)}
-            onKeyDown={(event) => {
-              if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') {
-                return;
-              }
-              event.preventDefault();
-              const next =
-                TABS[
-                  (index +
-                    (event.key === 'ArrowRight' ? 1 : -1) +
-                    TABS.length) %
-                    TABS.length
-                ]!;
-              setTab(next.id);
-              event.currentTarget.parentElement
-                ?.querySelector<HTMLElement>(
-                  `#${CSS.escape(`${id}-tab-${next.id}`)}`
-                )
-                ?.focus();
-            }}
+      {plans ? (
+        <>
+          <div className="about-tabs" role="tablist" aria-label="About">
+            {TABS.map((entry, index) => (
+              <button
+                key={entry.id}
+                id={`${id}-tab-${entry.id}`}
+                type="button"
+                role="tab"
+                aria-selected={tab === entry.id}
+                aria-controls={`${id}-panel`}
+                tabIndex={tab === entry.id ? 0 : -1}
+                className={tab === entry.id ? 'is-active' : undefined}
+                onClick={() => setTab(entry.id)}
+                onKeyDown={(event) => {
+                  if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') {
+                    return;
+                  }
+                  event.preventDefault();
+                  const next =
+                    TABS[
+                      (index +
+                        (event.key === 'ArrowRight' ? 1 : -1) +
+                        TABS.length) %
+                        TABS.length
+                    ]!;
+                  setTab(next.id);
+                  event.currentTarget.parentElement
+                    ?.querySelector<HTMLElement>(
+                      `#${CSS.escape(`${id}-tab-${next.id}`)}`
+                    )
+                    ?.focus();
+                }}
+              >
+                {entry.label}
+              </button>
+            ))}
+          </div>
+          <div
+            id={`${id}-panel`}
+            className="about-body"
+            role="tabpanel"
+            aria-labelledby={`${id}-tab-${tab}`}
           >
-            {entry.label}
-          </button>
-        ))}
-      </div>
-      <div
-        id={`${id}-panel`}
-        className="about-body"
-        role="tabpanel"
-        aria-labelledby={`${id}-tab-${tab}`}
-      >
-        {tab === 'overview' ? <AboutOverview lead={false} /> : <PlansPanel />}
-      </div>
+            {tab === 'overview' ? (
+              <AboutOverview lead={false} />
+            ) : (
+              <PlansPanel />
+            )}
+          </div>
+        </>
+      ) : (
+        <div className="about-body">
+          <AboutOverview lead={false} />
+        </div>
+      )}
       <footer className="about-actions about-links">
         <ExternalAnchor className="about-link" href={WEBSITE_URL}>
           <Globe size={16} aria-hidden="true" />

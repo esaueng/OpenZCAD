@@ -18,7 +18,12 @@ vi.mock('../lib/desktopBridge', async (importOriginal) => ({
   isDesktopApp: () => host.desktop
 }));
 
-import { AboutDialog, AboutOverview, aboutHost } from './AboutDialog';
+import {
+  AboutDialog,
+  AboutOverview,
+  WelcomeDialog,
+  aboutHost
+} from './AboutDialog';
 import { APP_BUILD } from '../lib/appBuild';
 
 afterEach(() => {
@@ -103,18 +108,43 @@ describe('About OpenZCAD', () => {
     expect(about).toHaveTextContent('$10 a month or $50 a year');
   });
 
-  // App Store Review Guideline 3.1.1: no price or upgrade path that is
-  // not Apple's in-app purchase inside the iPhone and iPad app.
-  it('states the allowances but no price or upgrade button on iPhone and iPad', () => {
+  // App Store Review Guidelines 3.1.1 and 3.1.3(f): Premium is sold only
+  // on the web, so the iPhone and iPad app makes no offer of it. About
+  // there is the overview alone, even when a caller asks for Plans.
+  it('shows no plans, price or upgrade on iPhone and iPad', () => {
     host.ios = true;
     render(<AboutDialog initialTab="plans" onClose={vi.fn()} />);
     const about = screen.getByRole('dialog', { name: 'About OpenZCAD' });
-    expect(
-      within(about).getByRole('listitem', { name: 'Premium' })
-    ).toHaveTextContent('Cloud projects10,000');
-    fireEvent.click(within(about).getByText('How credits work'));
-    expect(about).not.toHaveTextContent('$');
-    expect(about).not.toHaveTextContent(/paid plans/i);
+    expect(within(about).queryByRole('tablist')).toBeNull();
+    expect(within(about).queryByRole('tab')).toBeNull();
+    expect(about).toHaveTextContent('Exact parametric modeling');
+    expect(about).not.toHaveTextContent(/Premium|\$|paid plans/i);
     expect(within(about).queryByRole('button', { name: /Upgrade/ })).toBeNull();
+    // The project's own links stay.
+    expect(within(about).getByRole('link', { name: 'Website' })).toBeVisible();
+  });
+
+  it('leaves See plans off the welcome on iPhone and iPad', () => {
+    host.ios = true;
+    const { unmount } = render(
+      <WelcomeDialog
+        onGetStarted={vi.fn()}
+        onShowPlans={vi.fn()}
+        onClose={vi.fn()}
+      />
+    );
+    expect(screen.queryByRole('button', { name: 'See plans' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Get started' })).toBeVisible();
+    unmount();
+
+    host.ios = false;
+    render(
+      <WelcomeDialog
+        onGetStarted={vi.fn()}
+        onShowPlans={vi.fn()}
+        onClose={vi.fn()}
+      />
+    );
+    expect(screen.getByRole('button', { name: 'See plans' })).toBeVisible();
   });
 });
