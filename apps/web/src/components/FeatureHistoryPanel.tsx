@@ -20,7 +20,7 @@ import {
   type FeatureBuildError
 } from '../lib/featureValidation';
 import { plainRefusalSentence } from '../lib/refusalLanguage';
-import { withFeatureRefusalSource } from '../lib/refusalSource';
+import { withStoredRefusalSource } from '../lib/refusalSource';
 import { HistoryRevealContext } from './historyReveal';
 
 interface Props {
@@ -127,8 +127,11 @@ export function FeatureHistoryPanel({
   const warning = refusing
     ? plainRefusalSentence(
         refusing.reason,
-        withFeatureRefusalSource(
+        // A reopened project's saved refusal has no record: a resize's is
+        // read back from its words and this step's stored edit.
+        withStoredRefusalSource(
           refusing.kernelRefusal ?? refusing.category,
+          refusing.reason,
           document,
           selected?.featureId
         ),

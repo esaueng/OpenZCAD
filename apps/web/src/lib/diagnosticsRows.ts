@@ -153,8 +153,10 @@ export function presentedDiagnostics(
   // The rebuild's attribution carries the kernel's category alongside the
   // string it pushed, so the row this loop builds can be classified without
   // reading its words. Keyed by the message because that is what `warnings`
-  // holds; a message that repeats across features shares one category, which
-  // is true by construction — the same sentence came from the same refusal.
+  // holds. It is only the fallback for an occurrence the records do not
+  // reach: a message that repeats across features can stand for records
+  // that differ (`refusalSource.ts` gives each edit its face's source), so
+  // a row with its own occurrence's record reads that record alone.
   const refusals = new Map(
     (featureWarnings ?? []).flatMap((entry) =>
       entry.kernelRefusal ? [[entry.message, entry.kernelRefusal] as const] : []
@@ -215,7 +217,10 @@ export function presentedDiagnostics(
     const body = (
       exact ? lead.text : match ? warning.slice(match[0].length) : warning
     ).trim();
-    const refusal = refusals.get(warning);
+    // This occurrence's own record first: one sentence can come from two
+    // edits whose records differ (an imported wall and one a feature made
+    // word the same refusal for different ways out, `refusalSource.ts`).
+    const refusal = record ? record.kernelRefusal : refusals.get(warning);
     const category = refusal?.category;
     const classified = category ? { category } : {};
     const rewrite = REWRITES.find(({ pattern }) => pattern.test(body));

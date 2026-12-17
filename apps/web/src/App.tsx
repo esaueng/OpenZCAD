@@ -7358,12 +7358,12 @@ export function App() {
     if (value !== cylinderRadiusHandValue.current) return;
     const diagnostic =
       error instanceof PreviewRefusalError ? error.diagnostic : undefined;
+    // The diagnostic whole, as the offset preview reports it: split again
+    // from its sentence, it lost the kernel words behind it, and the Save
+    // reproduction no longer matched the rest check that captured it.
     reportPreviewFailure(
-      errorMessage(error, 'Exact radius preview failed.'),
-      value,
-      diagnostic?.advice,
-      diagnostic?.headline,
-      diagnostic
+      diagnostic ?? errorMessage(error, 'Exact radius preview failed.'),
+      value
     );
   }
   const cylinderRadiusPreview = useRef(
@@ -7627,6 +7627,7 @@ export function App() {
           command: candidate.command,
           amends: candidate.amends,
           foldedOffset: candidate.foldedOffset,
+          document: candidate.document,
           ...(candidate.validationTargets
             ? { validationTargets: candidate.validationTargets }
             : {}),
@@ -7816,6 +7817,7 @@ export function App() {
           label: candidate.label,
           bodyId: candidate.bodyId,
           command: candidate.command,
+          document: candidate.document,
           derived,
           documentMoved: !previewBaseIsCurrent(candidate)
         });

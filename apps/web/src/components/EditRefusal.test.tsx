@@ -4,6 +4,7 @@ import type { SelectionCalloutOperation } from '../lib/selectionCallout';
 import { enterSkipsExactEntry } from '../lib/exactEntryShortcut';
 import { EditRefusal } from './EditRefusal';
 import { COMPACT_SHEET_RAISE_EVENT } from './compact/compactSlots';
+import { CHANGE_IN_SOURCE_FILE } from '../lib/refusalLanguage';
 
 function refused(
   overrides: Partial<SelectionCalloutOperation> = {}
@@ -244,4 +245,46 @@ describe('EditRefusal in the compact sheet', () => {
     expect(raises).toEqual(['half', 'half']);
     host.remove();
   });
+});
+
+// Review of #3314: a held drag of an imported tee's wall reports its
+// refusal whole (`reportRadiusPreviewFailure`). Its Why explains all of it,
+// the way out included, wherever the refusal stands.
+describe('a held imported-wall refusal', () => {
+  const cause =
+    "This wall meets another curved face along a curve, such as where a tee's branch joins its run. Resizing can't follow that curve yet.";
+  const held = refused({
+    error: {
+      message: `${cause} ${CHANGE_IN_SOURCE_FILE}`,
+      detail:
+        'offset: move-face does not support face Id(1) (cylinder): partial-wall boundaries must be lines and circles',
+      category: 'unsupported',
+      code: 'unsupported_move_face'
+    }
+  });
+
+  it.each(['control', 'bar'] as const)(
+    'explains the cause and the way out in full (%s)',
+    (variant) => {
+      const sheet = document.createElement('div');
+      // The compact sheet's page, which the bar stands in on a phone.
+      if (variant === 'bar') sheet.className = 'compact-sheet';
+      document.body.append(sheet);
+      render(
+        <EditRefusal operation={held} variant={variant} unitLabel="mm" />,
+        {
+          container: sheet
+        }
+      );
+      const why = screen.getByRole('button', { name: 'Why?' });
+      fireEvent.click(why);
+      expect(why).toHaveAttribute('aria-expanded', 'true');
+      const card = document.getElementById(why.getAttribute('aria-controls')!);
+      expect(card).toHaveAttribute('role', 'group');
+      expect(card).toHaveTextContent(cause);
+      expect(card).toHaveTextContent(CHANGE_IN_SOURCE_FILE);
+      expect(card).not.toHaveTextContent(/History instead/);
+      sheet.remove();
+    }
+  );
 });

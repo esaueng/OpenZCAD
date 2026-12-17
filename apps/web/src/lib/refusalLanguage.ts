@@ -284,6 +284,31 @@ const WALL_SUPPORT_SURFACE_CAUSE =
 function resizeRefusal(cause: string, source?: RefusalFaceSource): string {
   return `${cause} ${source === 'imported' ? CHANGE_IN_SOURCE_FILE : CHANGE_IN_HISTORY}`;
 }
+
+/** The kernel's own sentence for each resize cause it also types. */
+const PARTIAL_WALL_TEXT = /partial-cylinder resize currently requires/i;
+const WALL_BOUNDARY_CURVE_TEXT =
+  /partial-wall boundaries must be lines and circles/i;
+const WALL_SUPPORT_SURFACE_TEXT = /partial-wall supports must be planar/i;
+
+/**
+ * The resize cause a refusal's untyped kernel text names, when it is one of
+ * the causes whose way out depends on the face's source: a saved warning
+ * carries the kernel's words and no record (`refusalSource.ts` reads the
+ * rest). Undefined for any other text.
+ */
+export function untypedResizeCause(
+  text: string
+):
+  | 'partial_reversed_wall'
+  | 'wall_boundary_curve'
+  | 'wall_support_surface'
+  | undefined {
+  if (PARTIAL_WALL_TEXT.test(text)) return 'partial_reversed_wall';
+  if (WALL_BOUNDARY_CURVE_TEXT.test(text)) return 'wall_boundary_curve';
+  if (WALL_SUPPORT_SURFACE_TEXT.test(text)) return 'wall_support_surface';
+  return undefined;
+}
 /**
  * A refused diameter, split by the kernel's cause. `wall_meets_face` — and a
  * kernel that predates the cause (esaueng/remus#1747) — is a size limit, so a
@@ -822,19 +847,20 @@ const TRANSLATIONS: readonly Translation[] = [
     // ending on a sphere — is a partial cylinder, and the kernel resizes a
     // partial wall only on the outside of a boss with planar sides. Editing
     // the tool's source size rebuilds the cut and works.
-    pattern: /partial-cylinder resize currently requires/i,
+    pattern: PARTIAL_WALL_TEXT,
     sentence: PARTIAL_WALL
   },
   {
     // The untyped forms of `wall_boundary_curve` and `wall_support_surface`
     // (`typedSentence`). Without the record the face's source is unknown, so
     // these name the cause and no way out: an imported wall has no size in
-    // History, and a wall a feature made may.
-    pattern: /partial-wall boundaries must be lines and circles/i,
+    // History, and a wall a feature made may. A saved warning the document
+    // can attribute gets its record back first (`withStoredRefusalSource`).
+    pattern: WALL_BOUNDARY_CURVE_TEXT,
     sentence: WALL_BOUNDARY_CURVE_CAUSE
   },
   {
-    pattern: /partial-wall supports must be planar/i,
+    pattern: WALL_SUPPORT_SURFACE_TEXT,
     sentence: WALL_SUPPORT_SURFACE_CAUSE
   },
   {

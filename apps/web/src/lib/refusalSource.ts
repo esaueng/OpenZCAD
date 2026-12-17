@@ -5,9 +5,11 @@ import type {
   ProjectDocument
 } from '@openzcad/shared';
 import { faceProducingFeature } from './faceProducerName';
-import type {
-  RefusalClassification,
-  RefusalFaceSource
+import { warningForFeature } from './featureValidation';
+import {
+  untypedResizeCause,
+  type RefusalClassification,
+  type RefusalFaceSource
 } from './refusalLanguage';
 
 /**
@@ -44,6 +46,26 @@ export function refusalFaceSource(
   return kind === 'imported-step' || kind === 'imported-mesh'
     ? 'imported'
     : 'feature';
+}
+
+/**
+ * The face edit a command carries: a new direct edit's `operation`, or the
+ * one a fold writes into the feature it amends. Undefined for any other
+ * command.
+ */
+export function commandOperation(
+  payload: unknown
+): DirectEditOperation | undefined {
+  if (typeof payload !== 'object' || payload === null) return undefined;
+  const own = (payload as { operation?: unknown }).operation;
+  const folded = (payload as { data?: { operation?: unknown } }).data
+    ?.operation;
+  const operation = own ?? folded;
+  return typeof operation === 'object' &&
+    operation !== null &&
+    typeof (operation as { kind?: unknown }).kind === 'string'
+    ? (operation as DirectEditOperation)
+    : undefined;
 }
 
 /** The direct edit a feature stores, if it is one. */
@@ -132,4 +154,104 @@ export function featureWarningsWithSources(
     return { ...warning, kernelRefusal };
   });
   return changed ? sourced : featureWarnings;
+}
+
+type KernelRefusalRecord = NonNullable<FeatureWarning['kernelRefusal']>;
+
+/**
+ * The record a saved resize refusal stood for, rebuilt from its words and
+ * the document: for a warning that arrived without one, as a reopened
+ * project's saved warnings do when its geometry is reused without a rebuild
+ * (#2248). Only the kernel sentences whose way out depends on the face's
+ * source are read (`untypedResizeCause`), and only for a feature whose
+ * stored edit says where its face came from. Anything else is undefined,
+ * and the warning keeps its untyped wording: nothing is guessed.
+ *
+ * The category is the untyped one when the warning kept it, else
+ * `unsupported`, which is what the kernel types every refused face move as.
+ */
+export function recoveredResizeRefusal(
+  text: string,
+  document: ProjectDocument,
+  featureId: FeatureId | undefined,
+  category?: string
+): (KernelRefusalRecord & { source: RefusalFaceSource }) | undefined {
+  const reason = untypedResizeCause(text);
+  if (!reason) return undefined;
+  const source = refusalFaceSource(
+    document,
+    storedOperation(document, featureId)
+  );
+  if (!source) return undefined;
+  return {
+    family: 'direct-edit',
+    category: category ?? 'unsupported',
+    code: 'unsupported_move_face',
+    reason,
+    source
+  };
+}
+
+/**
+ * {@link withFeatureRefusalSource} for a refusal that may have lost its
+ * record: a typed one is read as there, and an untyped one gets its record
+ * back where {@link recoveredResizeRefusal} can say it. `text` is the
+ * refusal's own words.
+ */
+export function withStoredRefusalSource(
+  classification: RefusalClassification | string | undefined,
+  text: string,
+  document: ProjectDocument,
+  featureId?: FeatureId
+): RefusalClassification | string | undefined {
+  if (typeof classification === 'object')
+    return withFeatureRefusalSource(classification, document, featureId);
+  return (
+    recoveredResizeRefusal(text, document, featureId, classification) ??
+    classification
+  );
+}
+
+/**
+ * The records a reopened project's saved resize refusals stood for, for
+ * Diagnostics, which lists the saved `warnings` with no typed record
+ * (`documentSuppressionRecords`). A warning is attributed only as the
+ * History panel attributes it: by a `Feature "<name>":` lead that one
+ * direct edit's name claims and no other feature's name fits
+ * (`warningForFeature`). A shared name, or a lead two names fit, is left
+ * untyped rather than pinned to a guess.
+ */
+export function documentResizeRecords(
+  document: ProjectDocument,
+  warnings: readonly string[]
+): FeatureWarning[] {
+  const features = Object.values(document.nodes).flatMap((node) =>
+    node.kind === 'feature' ? [node] : []
+  );
+  const edits = features.filter(
+    (node) => node.data.featureKind === 'direct-edit'
+  );
+  if (edits.length === 0) return [];
+  const roster = features.map((node) => node.name);
+  return warnings.flatMap((message) => {
+    if (!untypedResizeCause(message)) return [];
+    const claimants = edits.filter(
+      (node) => warningForFeature(node.name, [message], roster) !== null
+    );
+    const edit = claimants.length === 1 ? claimants[0] : undefined;
+    const kernelRefusal = edit
+      ? recoveredResizeRefusal(message, document, edit.featureId)
+      : undefined;
+    return edit && kernelRefusal
+      ? [
+          {
+            featureId: edit.featureId,
+            featureName: edit.name,
+            message,
+            kind: 'build-failed' as const,
+            kernelRefusal
+          }
+        ]
+      : [];
+  });
 }

@@ -9,7 +9,10 @@ import {
   type DiagnosticRow
 } from './diagnosticsRows';
 import { blockedFailures } from './featureRepair';
-import { featureWarningsWithSources } from './refusalSource';
+import {
+  documentResizeRecords,
+  featureWarningsWithSources
+} from './refusalSource';
 import { loftFacetingAdvisories } from './loftFaceting';
 import { sweepFacetingAdvisories } from './sweepFaceting';
 
@@ -38,12 +41,19 @@ export function workspaceDiagnostics(
       ]
     : [];
   // A refused face edit is worded for where its face came from
-  // (`refusalSource.ts`), as the edit's own refusal was.
+  // (`refusalSource.ts`), as the edit's own refusal was. Without a record,
+  // a saved resize refusal the document attributes to one edit gets its
+  // record back, so it reads as it did before the project was closed.
   const typed =
     (featureWarnings && shown
       ? featureWarningsWithSources(shown, featureWarnings)
       : featureWarnings) ??
-    (shown ? documentSuppressionRecords(shown, warnings) : undefined);
+    (shown
+      ? [
+          ...documentSuppressionRecords(shown, warnings),
+          ...documentResizeRecords(shown, warnings)
+        ]
+      : undefined);
   return presentedDiagnostics(
     [...warnings, ...faceting.map((advisory) => advisory.message)],
     faceting.length ? [...(typed ?? []), ...faceting] : typed,
