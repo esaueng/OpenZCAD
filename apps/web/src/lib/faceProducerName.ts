@@ -1,4 +1,4 @@
-import { isTransformCopy } from '@openzcad/shared';
+import { isTransformCopy, transformStampBodyIds } from '@openzcad/shared';
 import type {
   BodyId,
   GeometryBodyRepresentation,
@@ -73,7 +73,10 @@ interface FeatureIndex {
   order: Map<FeatureId, number>;
 }
 
-function indexFeatures(document: ProjectDocument): FeatureIndex {
+function indexFeatures(
+  document: ProjectDocument,
+  includeStamps = false
+): FeatureIndex {
   const byFeatureId = new Map<FeatureId, FeatureNode>();
   const byBodyId = new Map<BodyId, FeatureNode>();
   const bodyNames = new Map<BodyId, { featureId: FeatureId; name: string }>();
@@ -81,6 +84,10 @@ function indexFeatures(document: ProjectDocument): FeatureIndex {
     if (node.kind === 'feature') {
       byFeatureId.set(node.featureId, node);
       if (node.bodyId) byBodyId.set(node.bodyId, node);
+      if (includeStamps) {
+        for (const id of transformStampBodyIds(node.data))
+          byBodyId.set(id, node);
+      }
     } else if (node.kind === 'body') {
       bodyNames.set(node.bodyId, {
         featureId: node.featureId,
@@ -116,7 +123,7 @@ export function hasImportedStepFaceSource(
   face: Pick<FaceTopology, 'hash' | 'reference'>
 ): boolean {
   return (
-    resolveFaceProducer(face, indexFeatures(document), true)?.data
+    resolveFaceProducer(face, indexFeatures(document, true), true)?.data
       .featureKind === 'imported-step'
   );
 }

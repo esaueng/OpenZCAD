@@ -12,10 +12,12 @@ import {
 } from '@openzcad/document-core';
 import {
   toUserId,
+  transformStampBodyIds,
   type BodyId,
   type BodyRepresentation,
   type FaceTopology,
   type FeatureId,
+  type FeatureNode,
   type ProjectDocument
 } from '@openzcad/shared';
 import {
@@ -42,7 +44,7 @@ function box(document: ProjectDocument, numbered = true): ProjectDocument {
 function featureOfBody(document: ProjectDocument, bodyId: BodyId) {
   return Object.values(document.nodes).find(
     (node) => node.kind === 'feature' && node.bodyId === bodyId
-  ) as { featureId: FeatureId; name: string };
+  ) as FeatureNode;
 }
 
 /** A planar face carrying a current lineage reference. */
@@ -142,6 +144,41 @@ describe('faces named by the feature that made them', () => {
       operand(2, step)
     ])
       expect(hasImportedStepFaceSource(document, other)).toBe(false);
+  });
+
+  it('traces a Boolean operand on the second linked STEP copy', () => {
+    const imported = importStepBody(createProjectDocument('Pipe', user), {
+      name: 'Import',
+      artifactId: 'pipe',
+      sourceName: 'pipe.step',
+      stepText: 'STEP'
+    });
+    const copies = transformBody(imported.document, {
+      name: 'Copies',
+      targetBodyId: imported.bodyId,
+      translation: { x: 40, y: 0, z: 0 },
+      copy: true,
+      stamps: 2
+    });
+    const owner = featureOfBody(copies.document, copies.bodyId);
+    const second = transformStampBodyIds(owner.data)[0]!;
+    const tool = box(copies.document);
+    const { document, bodyId } = booleanBodies(tool, {
+      name: 'Cut',
+      operation: 'subtract',
+      targetBodyIds: [second, tool.bodyOrder.at(-1)!]
+    });
+    const cut = featureOfBody(document, bodyId);
+    const wall = face(
+      7,
+      cut.featureId,
+      'boolean.face.operand.0.import.step.face.4881c57b'
+    );
+    expect(hasImportedStepFaceSource(document, wall)).toBe(true);
+    expect(hasImportedStepFaceSource(document, { ...wall, hash: 8 })).toBe(
+      false
+    );
+    expect(faceProducingFeature(document, wall)).toBeNull();
   });
 
   it('reads a primitive face as its numbered body', () => {
