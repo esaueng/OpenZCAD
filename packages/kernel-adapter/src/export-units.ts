@@ -77,13 +77,25 @@ export function highestStepEntityId(step: string): number {
   return highest;
 }
 
+/** The STEP writer's own uncertainty floor, which #2324 reads as millimetres. */
+const STEP_WRITER_UNCERTAINTY_FLOOR = 1e-7;
+
 /**
  * Rewrites the STEP writer's millimetre length unit to `units`. The caller
  * has already scaled the geometry; this makes the header agree. Inches are a
  * `CONVERSION_BASED_UNIT` of 25.4 mm, the form every AP203/AP214 reader
  * (the paired importer included) resolves.
+ *
+ * `stampsInFileUnits` (#2307): the writer declares the larger of its floor and
+ * every vertex and edge tolerance stamp. When the caller restated the stamps
+ * in the export unit, an uncertainty above the floor is already a length in
+ * that unit and is kept; only the floor is restated from millimetres.
  */
-export function declareStepLengthUnit(step: string, units: UnitSystem): string {
+export function declareStepLengthUnit(
+  step: string,
+  units: UnitSystem,
+  { stampsInFileUnits = false }: { stampsInFileUnits?: boolean } = {}
+): string {
   if (units === 'mm') return step;
   const refuse = (what: string) =>
     new Error(
@@ -112,6 +124,11 @@ export function declareStepLengthUnit(step: string, units: UnitSystem): string {
         (_, open: string, value: string) => {
           if (!(Number(value) >= 0)) throw refuse('uncertainty');
           uncertainties++;
+          if (
+            stampsInFileUnits &&
+            Number(value) > STEP_WRITER_UNCERTAINTY_FLOOR
+          )
+            return `${open}${value}`;
           const [mantissa, exponent = '0'] = (
             units === 'inch' ? (Number(value) / 25.4).toExponential() : value
           ).split(/e/i);
