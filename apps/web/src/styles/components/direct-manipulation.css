@@ -539,13 +539,13 @@
   border-color: var(--hud-warning);
 }
 
-/* A tag, not a pill: square-ish corners on the line and at rest alike. */
+/* A tag, not a pill: the small radius token on the line and at rest alike. */
 .handle-value-chip:is(
   [data-rig='edge-radius'],
   [data-rig='offset-face'],
   [data-rig='cylinder-radius']
 ) {
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
 }
 
 /* The value at rest on every flat-glyph handle (fillet/chamfer, face offset,
@@ -560,7 +560,6 @@
   color: #1c2026;
   background: rgba(252, 253, 255, 0.96);
   border: 1.5px solid color-mix(in srgb, var(--color-select) 75%, transparent);
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
   backdrop-filter: none;
   font-family: var(--font-ui);
   font-weight: 700;
