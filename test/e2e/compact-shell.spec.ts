@@ -804,6 +804,11 @@ test.describe('the compact workspace frame', () => {
       exact: true
     });
     await settings.getByLabel('Find a setting').fill('Layout');
+    // A phone's search lists results alone; the row's page opens on a tap.
+    await settings
+      .getByRole('list', { name: 'Matching settings' })
+      .getByRole('button', { name: /^Layout/ })
+      .click();
     await settings
       .getByRole('radiogroup', { name: 'Layout' })
       .getByRole('radio', { name: 'Full' })
@@ -853,6 +858,11 @@ test.describe('the compact workspace frame', () => {
     // Found by its setting's name: the section's rail label hyphenates at
     // a phone's width.
     await settings.getByLabel('Find a setting').fill('Layout');
+    // A phone's search lists results alone; the row's page opens on a tap.
+    await settings
+      .getByRole('list', { name: 'Matching settings' })
+      .getByRole('button', { name: /^Layout/ })
+      .click();
     const layout = settings.getByRole('radiogroup', { name: 'Layout' });
     await expect(
       layout.getByRole('radio', { name: 'Phone', exact: true })

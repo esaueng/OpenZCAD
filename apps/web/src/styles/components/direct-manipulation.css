@@ -1648,6 +1648,18 @@
   background: var(--color-surface-hover);
 }
 
+/* The phone's way out (iPhone audit #5): a labelled Cancel, outlined like
+   a button, in place of a key a phone lacks and a × a finger can miss. The
+   compact sheet gives it a finger's width and height. */
+.sketch-plane-dismiss.is-labelled {
+  min-height: 44px;
+  padding: 0 var(--sp-3);
+  color: var(--color-text);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
+  border-color: var(--color-border-strong);
+}
+
 /* One tile per principal plane, keyed to the ghost plane's colour in the
    viewport so the card and the view say the same thing. */
 .sketch-plane-buttons {

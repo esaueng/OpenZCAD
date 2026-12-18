@@ -80,6 +80,21 @@ describe('CommentsPanel', () => {
     expect(screen.queryByRole('button', { name: 'Add comment' })).toBeNull();
   });
 
+  it('opens the supplied account action without starting a thread', async () => {
+    const run = vi.fn();
+    render(
+      <CommentsPanel
+        {...props({
+          unavailableReason: 'Account required',
+          unavailableAction: { label: 'Sign in', run }
+        })}
+      />
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    expect(run).toHaveBeenCalledOnce();
+    expect(screen.queryByRole('button', { name: 'Add comment' })).toBeNull();
+  });
+
   it('places, writes and posts a new thread', async () => {
     const user = userEvent.setup();
     const onStartPlacing = vi.fn();

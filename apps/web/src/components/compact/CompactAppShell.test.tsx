@@ -897,6 +897,82 @@ describe('AppShell in the compact workspace', () => {
     expect(container.querySelector('.compact-sheet [data-page]')).toBeNull();
   });
 
+  it('keeps the model’s pick off Draw and brings it back with a 3D mode', async () => {
+    // The iPhone audit: "1 edge" stayed over Draw's empty screen, a new
+    // sheet and export. The pick itself is kept, not cleared.
+    const onClearSelection = vi.fn();
+    const build = chrome({ selectionLabel: '1 edge', onClearSelection });
+    const { container, rerender } = render(shell(build));
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Selection: 1 edge' })
+    );
+    expect(screen.getByRole('heading', { name: '1 edge' })).toBeVisible();
+
+    rerender(shell({ ...build, workspaceMode: 'drawing' }));
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('button', { name: 'Selection: 1 edge' })
+      ).toBeNull()
+    );
+    expect(screen.queryByRole('heading', { name: '1 edge' })).toBeNull();
+    expect(
+      screen.queryByRole('heading', { name: 'Nothing picked' })
+    ).toBeNull();
+    expect(container.querySelector('.compact-sheet [data-page]')).toBeNull();
+    expect(onClearSelection).not.toHaveBeenCalled();
+
+    rerender(shell(build));
+    expect(
+      await screen.findByRole('button', { name: 'Selection: 1 edge' })
+    ).toBeVisible();
+  });
+
+  it('puts More away when the header switches modes', async () => {
+    // The iPhone audit: the title changed but More stayed over the new
+    // mode's tools until dismissed.
+    const props = chrome();
+    const { rerender } = render(shell(props));
+    const more = await screen.findByRole('button', { name: 'More' });
+    fireEvent.click(more);
+    expect(await screen.findByRole('heading', { name: 'More' })).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'File' }));
+    expect(await screen.findByRole('heading', { name: 'File' })).toBeVisible();
+
+    const menu = await openModeMenu('Build');
+    fireEvent.click(modeItem(menu, 'Tweak'));
+    expect(props.onWorkspaceMode).toHaveBeenCalledWith('tweak');
+    rerender(shell({ ...props, workspaceMode: 'tweak' }));
+    await waitFor(() =>
+      expect(screen.queryByRole('heading', { name: 'File' })).toBeNull()
+    );
+    expect(screen.queryByRole('heading', { name: 'More' })).toBeNull();
+    expect(more).toHaveAttribute('aria-expanded', 'false');
+
+    // A panel More stood over stays up for the new mode.
+    const onOpen = vi.fn();
+    const withPanel = chrome({
+      workspaceMode: 'tweak',
+      panels: {
+        ...chrome().panels,
+        open: 'history',
+        content: <p>History body</p>,
+        onOpen
+      }
+    });
+    rerender(shell(withPanel));
+    expect(
+      await screen.findByRole('tabpanel', { name: 'History' })
+    ).toBeVisible();
+    fireEvent.click(more);
+    expect(await screen.findByRole('heading', { name: 'More' })).toBeVisible();
+    rerender(shell({ ...withPanel, workspaceMode: 'view' }));
+    await waitFor(() =>
+      expect(screen.queryByRole('heading', { name: 'More' })).toBeNull()
+    );
+    expect(screen.getByRole('tabpanel', { name: 'History' })).toBeVisible();
+    expect(onOpen).not.toHaveBeenCalledWith(null);
+  });
+
   it('opens the panel sheet from More, and shuts it with Back', async () => {
     const onOpen = vi.fn();
     const closed = chrome({

@@ -44,6 +44,7 @@ export interface CommentsPanelProps {
   error: string | null;
   /** Why comments cannot be used on this project, if they cannot. */
   unavailableReason: string | null;
+  unavailableAction?: { label: string; run(): void };
   currentUserId: string | null;
   role: ProjectAccessRole;
   activeId: string | null;
@@ -271,7 +272,18 @@ export function CommentsPanel(props: CommentsPanelProps) {
         </button>
       </header>
       {unavailableReason ? (
-        <p className="comments-note">{unavailableReason}</p>
+        <>
+          <p className="comments-note">{unavailableReason}</p>
+          {props.unavailableAction && (
+            <button
+              type="button"
+              className="comments-add primary"
+              onClick={props.unavailableAction.run}
+            >
+              {props.unavailableAction.label}
+            </button>
+          )}
+        </>
       ) : (
         <>
           {visitor ? (

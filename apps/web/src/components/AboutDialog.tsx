@@ -86,7 +86,7 @@ function highlights(host: AboutHost): readonly Highlight[] {
     {
       Icon: Sparkles,
       title: 'An AI assistant, only if you ask',
-      body: 'It asks before anything is sent, and its providers keep no data and don’t train on it. With your own key, your provider’s terms apply.'
+      body: 'Providers may retain your data or use it for training. Check Settings → AI Assistant for the policy that applies. With your own key, your provider’s terms apply.'
     }
   ];
 }

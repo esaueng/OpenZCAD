@@ -237,6 +237,38 @@ export interface PaletteObstacles {
 export const PALETTE_GAP = 8;
 
 /**
+ * The compact workspace's controls floating over the stage: the palette,
+ * its section bar, and the row of Undo, Fit and the chips. They stand over
+ * the canvas but outside the viewer, so the viewer's value chips (a new
+ * Box's Width, a face's offset) come out from under them as they do from
+ * a panel: under the palette, the Width could be neither read nor tapped
+ * (the iPhone audit, 18 Dec 2026).
+ */
+export const COMPACT_STAGE_OBSTACLES =
+  '.inspect-palette:not([hidden]), .inspect-section-bar:not([hidden]), .compact-stage-controls > *';
+
+/**
+ * Sent (bubbling) from the palette each time it is placed somewhere new: a
+ * turn of the phone moves it after the viewer has drawn the frame for the
+ * new size, so the viewer draws again to place its chips clear of it.
+ */
+export const INSPECT_PALETTE_PLACED_EVENT = 'openzcad:inspect-palette-placed';
+
+/**
+ * Those controls as measured, in viewport pixels, for the compact shell
+ * that holds `canvas`: none in the regular shell, and none under a full
+ * sheet, which leaves the stage inert.
+ */
+export function compactStageObstacleRects(canvas: Element): DOMRect[] {
+  const shell = canvas.closest('.app-shell[data-shell="compact"]');
+  if (!shell) return [];
+  return [...shell.querySelectorAll<HTMLElement>(COMPACT_STAGE_OBSTACLES)]
+    .filter((element) => !element.closest('[inert]'))
+    .map((element) => element.getBoundingClientRect())
+    .filter((rect) => rect.width > 0 && rect.height > 0);
+}
+
+/**
  * The room the palette can stand in: `room` (the stage layer, already inset
  * for the safe area) less the sheet, the floating row and a rail.
  *

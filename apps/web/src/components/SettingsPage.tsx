@@ -88,6 +88,7 @@ import { useCompactDocument } from '../lib/compactDocument';
 import { APP_SETTINGS_NUMBER_BOUNDS } from '../lib/appSettings';
 import { isDesktopApp } from '../lib/desktopBridge';
 import { isIosShell, nativeSessionAvailable } from '../lib/nativeShell';
+import { isApplePhone, isAppleTouchDevice } from '../lib/appleTouch';
 import { presentsPlans } from '../lib/storePolicy';
 import { privacyPolicyHref } from '../lib/privacyPolicy';
 import {
@@ -926,6 +927,13 @@ export function SettingsPage({
   // the iPhone and iPad app's Swift (ADR-026), never the web form.
   const desktopApp = isDesktopApp() || nativeSessionAvailable();
   const iosApp = isIosShell();
+  // Either native app keeps its records in the app on this device, not in
+  // a browser's tab (iPhone audit #8).
+  const nativeApp = desktopApp || iosApp;
+  // The touch-first phone page: no iPhone takes an Apple Pencil, so its
+  // switch is left out there. An iPad in the Phone layout keeps it.
+  const phone = isApplePhone();
+  const pencilAvailable = !phone && (!compact || isAppleTouchDevice());
   // A caller-specified section is a task flow (currently desktop auth), so it
   // must not be hidden by a search left over from ordinary Settings browsing.
   const [query, setQuery] = useState(
@@ -1267,9 +1275,17 @@ export function SettingsPage({
       signedIn,
       nativeApp: desktopApp,
       profileShown,
-      assistant: { credentialSource, provider }
+      assistant: { credentialSource, provider },
+      pencilAvailable
     }),
-    [credentialSource, desktopApp, profileShown, provider, signedIn]
+    [
+      credentialSource,
+      desktopApp,
+      pencilAvailable,
+      profileShown,
+      provider,
+      signedIn
+    ]
   );
   const visibleSections = useMemo(
     () =>
@@ -1372,6 +1388,10 @@ export function SettingsPage({
   const anyMatch =
     visibleSections.length > 0 &&
     (compactMode !== 'search' || compactResults.length > 0);
+  // A compact search lists its matching rows and their sections, and no
+  // section's page under them: the first match's whole page used to follow
+  // the list, its unrelated rows read as results (iPhone audit #9).
+  const sectionShown = anyMatch && compactMode !== 'search';
   const openCompactSection = (id: SectionId, settingTitle?: string) => {
     // A result inside a closed group opens it: by the row's own group, or,
     // for a section found by its words, where the search's words lead.
@@ -1457,6 +1477,130 @@ export function SettingsPage({
       ?.focus();
   }, [active, compactMode]);
 
+  // Controls' navigation rows, ordered per layout below.
+  const controlsScrollWheelRow = (
+    <SettingRow
+      title="Scroll wheel"
+      hint="Auto: a wheel zooms, two fingers pan, pinch zooms."
+    >
+      <Segmented
+        label="Scroll wheel"
+        value={settings.viewport.pointerNavigation}
+        options={SCROLL_OPTIONS}
+        onChange={(pointerNavigation) =>
+          patch({
+            viewport: { ...settings.viewport, pointerNavigation }
+          })
+        }
+      />
+    </SettingRow>
+  );
+  const controlsMiddleDragRow = (
+    <SettingRow title="Middle-button drag" hint="Pan matches desktop CAD.">
+      <Segmented
+        label="Middle-button drag"
+        value={settings.viewport.middleDrag}
+        options={MIDDLE_DRAG_OPTIONS}
+        onChange={(middleDrag) =>
+          patch({
+            viewport: { ...settings.viewport, middleDrag }
+          })
+        }
+      />
+    </SettingRow>
+  );
+  const controlsOrbitRow = (
+    <SettingRow
+      title="Orbit"
+      hint="Turntable keeps the model upright."
+      details={{
+        summary: 'More',
+        body: 'Free tumbles over the top and bottom. Turntable stops there.'
+      }}
+    >
+      <Segmented
+        label="Orbit"
+        value={settings.viewport.orbitMode}
+        options={ORBIT_MODE_OPTIONS}
+        onChange={(orbitMode) =>
+          patch({
+            viewport: { ...settings.viewport, orbitMode }
+          })
+        }
+      />
+    </SettingRow>
+  );
+  const controlsZoomToPointerRow = (
+    <SettingRow
+      title="Zoom toward the pointer"
+      hint="Off zooms toward the middle of the view."
+    >
+      <Toggle
+        checked={settings.viewport.zoomToCursor}
+        label="Zoom toward the pointer"
+        onChange={(zoomToCursor) =>
+          patch({
+            viewport: { ...settings.viewport, zoomToCursor }
+          })
+        }
+      />
+    </SettingRow>
+  );
+  const controlsTouchHistoryRow = (
+    <SettingRow
+      title="Undo with two fingers"
+      hint="Two-finger tap undoes, three-finger tap redoes."
+    >
+      <Toggle
+        checked={settings.viewport.touchHistoryGestures}
+        label="Undo with two fingers"
+        onChange={(touchHistoryGestures) =>
+          patch({
+            viewport: { ...settings.viewport, touchHistoryGestures }
+          })
+        }
+      />
+    </SettingRow>
+  );
+  const controlsPencilRow = (
+    <SettingRow
+      title="Only Apple Pencil draws"
+      hint="In sketches, fingers move the view and Pencil draws."
+      details={{
+        summary: 'More',
+        body: 'Starts once you first use a Pencil. Until then, fingers draw too.'
+      }}
+    >
+      <Toggle
+        checked={settings.viewport.pencilDrawsOnly}
+        label="Only Apple Pencil draws"
+        onChange={(pencilDrawsOnly) =>
+          patch({
+            viewport: { ...settings.viewport, pencilDrawsOnly }
+          })
+        }
+      />
+    </SettingRow>
+  );
+  // A device habit, like the layout: kept in this browser, never the
+  // account. The buttons never grow for words.
+  const controlsToolNamesRow = (
+    <SettingRow
+      title="Tool names"
+      hint="Phone and Tablet layouts. This device only."
+      details={{
+        summary: 'More',
+        body: 'On demand shows a name while you hover or hold an icon, and briefly after a tap. Always show keeps every name beside its icon.'
+      }}
+    >
+      <Segmented
+        label="Tool names"
+        value={toolNamesMode}
+        options={TOOL_NAMES_OPTIONS}
+        onChange={setToolNamesMode}
+      />
+    </SettingRow>
+  );
   return (
     <div
       ref={pageRef}
@@ -1671,7 +1815,7 @@ export function SettingsPage({
               No settings match “{query.trim()}”. Clear the search to see all.
             </p>
           )}
-          {active === 'general' && anyMatch && (
+          {active === 'general' && sectionShown && (
             <Section title="General">
               <Group>
                 <SettingRow title="Default units" hint="For new projects.">
@@ -1767,7 +1911,7 @@ export function SettingsPage({
             </Section>
           )}
 
-          {active === 'appearance' && anyMatch && (
+          {active === 'appearance' && sectionShown && (
             <Section title="Appearance">
               <Group>
                 <SettingRow title="Theme" hint="System follows your OS.">
@@ -1830,7 +1974,7 @@ export function SettingsPage({
             </Section>
           )}
 
-          {active === 'viewport' && anyMatch && (
+          {active === 'viewport' && sectionShown && (
             <Section title="Viewport">
               <Group>
                 <SettingRow title="Projection">
@@ -1950,122 +2094,35 @@ export function SettingsPage({
             </Section>
           )}
 
-          {active === 'controls' && anyMatch && (
+          {active === 'controls' && sectionShown && (
             <Section title="Controls">
-              <Group title="Navigation">
-                <SettingRow
-                  title="Scroll wheel"
-                  hint="Auto: a wheel zooms, two fingers pan, pinch zooms."
-                >
-                  <Segmented
-                    label="Scroll wheel"
-                    value={settings.viewport.pointerNavigation}
-                    options={SCROLL_OPTIONS}
-                    onChange={(pointerNavigation) =>
-                      patch({
-                        viewport: { ...settings.viewport, pointerNavigation }
-                      })
-                    }
-                  />
-                </SettingRow>
-                <SettingRow
-                  title="Middle-button drag"
-                  hint="Pan matches desktop CAD."
-                >
-                  <Segmented
-                    label="Middle-button drag"
-                    value={settings.viewport.middleDrag}
-                    options={MIDDLE_DRAG_OPTIONS}
-                    onChange={(middleDrag) =>
-                      patch({
-                        viewport: { ...settings.viewport, middleDrag }
-                      })
-                    }
-                  />
-                </SettingRow>
-                <SettingRow
-                  title="Orbit"
-                  hint="Turntable keeps the model upright."
-                  details={{
-                    summary: 'More',
-                    body: 'Free tumbles over the top and bottom. Turntable stops there.'
-                  }}
-                >
-                  <Segmented
-                    label="Orbit"
-                    value={settings.viewport.orbitMode}
-                    options={ORBIT_MODE_OPTIONS}
-                    onChange={(orbitMode) =>
-                      patch({
-                        viewport: { ...settings.viewport, orbitMode }
-                      })
-                    }
-                  />
-                </SettingRow>
-                <SettingRow
-                  title="Zoom toward the pointer"
-                  hint="Off zooms toward the middle of the view."
-                >
-                  <Toggle
-                    checked={settings.viewport.zoomToCursor}
-                    label="Zoom toward the pointer"
-                    onChange={(zoomToCursor) =>
-                      patch({
-                        viewport: { ...settings.viewport, zoomToCursor }
-                      })
-                    }
-                  />
-                </SettingRow>
-                <SettingRow
-                  title="Undo with two fingers"
-                  hint="Two-finger tap undoes, three-finger tap redoes."
-                >
-                  <Toggle
-                    checked={settings.viewport.touchHistoryGestures}
-                    label="Undo with two fingers"
-                    onChange={(touchHistoryGestures) =>
-                      patch({
-                        viewport: { ...settings.viewport, touchHistoryGestures }
-                      })
-                    }
-                  />
-                </SettingRow>
-                <SettingRow
-                  title="Only Apple Pencil draws"
-                  hint="In sketches, fingers move the view and Pencil draws."
-                  details={{
-                    summary: 'More',
-                    body: 'Starts once you first use a Pencil. Until then, fingers draw too.'
-                  }}
-                >
-                  <Toggle
-                    checked={settings.viewport.pencilDrawsOnly}
-                    label="Only Apple Pencil draws"
-                    onChange={(pencilDrawsOnly) =>
-                      patch({
-                        viewport: { ...settings.viewport, pencilDrawsOnly }
-                      })
-                    }
-                  />
-                </SettingRow>
-                {/* A device habit, like the layout: kept in this browser,
-                    never the account. The buttons never grow for words. */}
-                <SettingRow
-                  title="Tool names"
-                  hint="Phone and Tablet layouts. This device only."
-                  details={{
-                    summary: 'More',
-                    body: 'On demand shows a name while you hover or hold an icon, and briefly after a tap. Always show keeps every name beside its icon.'
-                  }}
-                >
-                  <Segmented
-                    label="Tool names"
-                    value={toolNamesMode}
-                    options={TOOL_NAMES_OPTIONS}
-                    onChange={setToolNamesMode}
-                  />
-                </SettingRow>
-              </Group>
+              {compact || phone ? (
+                // Touch first on a phone (iPhone audit #5): what a finger
+                // does leads, and the mouse and trackpad rows follow.
+                <>
+                  <Group title="Touch">
+                    {controlsOrbitRow}
+                    {controlsTouchHistoryRow}
+                    {pencilAvailable ? controlsPencilRow : null}
+                    {controlsToolNamesRow}
+                  </Group>
+                  <Group title="Mouse and trackpad">
+                    {controlsScrollWheelRow}
+                    {controlsMiddleDragRow}
+                    {controlsZoomToPointerRow}
+                  </Group>
+                </>
+              ) : (
+                <Group title="Navigation">
+                  {controlsScrollWheelRow}
+                  {controlsMiddleDragRow}
+                  {controlsOrbitRow}
+                  {controlsZoomToPointerRow}
+                  {controlsTouchHistoryRow}
+                  {controlsPencilRow}
+                  {controlsToolNamesRow}
+                </Group>
+              )}
               {/* Every remappable command with its live keys. A key can mean
                   one thing per context (C is Cylinder in the workspace and
                   Circle in a sketch); the editor's groups are those contexts.
@@ -2107,7 +2164,7 @@ export function SettingsPage({
             </Section>
           )}
 
-          {active === 'sketching' && anyMatch && (
+          {active === 'sketching' && sectionShown && (
             <Section title="Sketching">
               <Group title="Grid">
                 <SettingRow title="Show sketch grid">
@@ -2293,7 +2350,7 @@ export function SettingsPage({
             </Section>
           )}
 
-          {active === 'saving' && anyMatch && (
+          {active === 'saving' && sectionShown && (
             <Section title="Saving">
               <Group title="This device">
                 <SettingRow
@@ -2366,7 +2423,7 @@ export function SettingsPage({
             </Section>
           )}
 
-          {active === 'assistant' && cloudFunctionsEnabled && anyMatch && (
+          {active === 'assistant' && cloudFunctionsEnabled && sectionShown && (
             <Section title="AI Assistant">
               <AssistantConnectionSettings
                 assistant={settings.assistant}
@@ -2690,7 +2747,7 @@ export function SettingsPage({
             </Section>
           )}
 
-          {active === 'account' && anyMatch && (
+          {active === 'account' && sectionShown && (
             <Section title="Account">
               {cloudFunctionsEnabled && projectInvitationPending ? (
                 <Group>
@@ -3309,7 +3366,7 @@ export function SettingsPage({
           )}
 
           {active === 'encryption' &&
-            anyMatch &&
+            sectionShown &&
             encryptionAvailable === null &&
             (Boolean(session) || awaitingSession) && (
               <Section title="Encryption">
@@ -3319,7 +3376,7 @@ export function SettingsPage({
               </Section>
             )}
           {active === 'encryption' &&
-            anyMatch &&
+            sectionShown &&
             session &&
             encryptionAvailable && (
               <Section title="Encryption">
@@ -3344,7 +3401,7 @@ export function SettingsPage({
               </Section>
             )}
 
-          {active === 'privacy' && anyMatch && (
+          {active === 'privacy' && sectionShown && (
             <Section title="Privacy & data">
               <Group title="Analytics">
                 <AnalyticsConsent />
@@ -3377,7 +3434,13 @@ export function SettingsPage({
                 />
                 <SettingRow
                   title="Local project data"
-                  hint="Stays in this browser until you empty Trash."
+                  hint={
+                    // The app's own words for where its records live: Saving
+                    // and Activity log say the same (iPhone audit #8).
+                    nativeApp
+                      ? 'Stays on this device until you empty Trash.'
+                      : 'Stays in this browser until you empty Trash.'
+                  }
                   details={
                     session
                       ? {
@@ -3406,13 +3469,14 @@ export function SettingsPage({
             </Section>
           )}
 
-          {active === 'activity' && anyMatch && (
+          {active === 'activity' && sectionShown && (
             <ActivityLogSettings
               confirmDestructive={settings.general.confirmDestructiveActions}
+              nativeApp={nativeApp}
             />
           )}
 
-          {active === 'advanced' && anyMatch && (
+          {active === 'advanced' && sectionShown && (
             <Section title="Advanced">
               <Group title="Editing">
                 <SettingRow

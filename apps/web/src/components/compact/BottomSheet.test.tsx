@@ -181,6 +181,47 @@ describe('sheet state', () => {
     expect(arrivedUnder.detent).toBe('half');
   });
 
+  it('drops the named pages off the top only, as so many pops', () => {
+    // The iPhone audit: More stayed over a new mode's tools. Dropped, it
+    // goes back to the root's height; a page under it or over it stays.
+    const tray: SheetState = { detent: 'peek', stack: [] };
+    const drilled = reduce(
+      tray,
+      true,
+      { type: 'push', page: page('more') },
+      { type: 'push', page: page('file') }
+    );
+    expect(drilled.detent).toBe('half');
+    expect(
+      reduce(drilled, true, { type: 'drop', keys: ['more', 'file'] })
+    ).toEqual(tray);
+    expect(
+      reduce(drilled, false, { type: 'drop', keys: ['more', 'file'] })
+    ).toEqual({
+      detent: 'closed',
+      stack: []
+    });
+    const overPanel = reduce(
+      tray,
+      true,
+      { type: 'push', page: page('panel') },
+      { type: 'push', page: page('more') }
+    );
+    expect(
+      reduce(overPanel, true, { type: 'drop', keys: ['more'] }).stack
+    ).toEqual([page('panel')]);
+    const underPanel = reduce(
+      tray,
+      true,
+      { type: 'push', page: page('more') },
+      { type: 'push', page: page('panel') }
+    );
+    expect(reduce(underPanel, true, { type: 'drop', keys: ['more'] })).toBe(
+      underPanel
+    );
+    expect(reduce(tray, true, { type: 'drop', keys: ['more'] })).toBe(tray);
+  });
+
   it('comes up for new content and leaves with it', () => {
     const arrived = reduce(CLOSED_SHEET, true, {
       type: 'root',

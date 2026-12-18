@@ -7,6 +7,8 @@ import {
 } from '@openzcad/shared';
 import { earlierDatumPlanes } from '../lib/datumPlaneDisplay';
 import { PLANE_LABELS } from '../lib/model';
+import { isApplePhone } from '../lib/appleTouch';
+import { useInCompactShell } from './compact/compactSlots';
 
 /** The view name each principal plane is known by; the id follows it. */
 const PLANE_NAMES: Record<PlaneId, string> = {
@@ -49,6 +51,9 @@ export function SketchPlanePrompt({
   onEnterSketch,
   onCancel
 }: SketchPlanePromptProps) {
+  // A phone is touch first (iPhone audit #5): it taps rather than clicks,
+  // has no Esc key to name, and takes a labelled Cancel rather than a ×.
+  const touchFirst = useInCompactShell() || isApplePhone();
   // A datum reference holds no offset of its own, so a typed offset would be
   // dropped without a word: datum buttons wait until it is back to zero.
   const offset = Number(offsetText);
@@ -60,19 +65,32 @@ export function SketchPlanePrompt({
     <div className="sketch-plane-prompt" role="status">
       <div className="sketch-plane-head">
         <strong>Pick a sketch plane</strong>
-        <button
-          type="button"
-          className="sketch-plane-dismiss"
-          aria-label="Cancel sketch"
-          title="Cancel sketch (Esc)"
-          onClick={onCancel}
-        >
-          <kbd>Esc</kbd>
-          <span aria-hidden="true">×</span>
-        </button>
+        {touchFirst ? (
+          <button
+            type="button"
+            className="sketch-plane-dismiss is-labelled"
+            aria-label="Cancel sketch"
+            onClick={onCancel}
+          >
+            Cancel
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="sketch-plane-dismiss"
+            aria-label="Cancel sketch"
+            title="Cancel sketch (Esc)"
+            onClick={onCancel}
+          >
+            <kbd>Esc</kbd>
+            <span aria-hidden="true">×</span>
+          </button>
+        )}
       </div>
       <small className="sketch-plane-hint">
-        Click a plane or flat face, or choose one here.
+        {touchFirst
+          ? 'Tap a plane or flat face, or choose one here.'
+          : 'Click a plane or flat face, or choose one here.'}
       </small>
       <div className="sketch-plane-buttons">
         {(['XY', 'XZ', 'YZ'] as const).map((plane) => (

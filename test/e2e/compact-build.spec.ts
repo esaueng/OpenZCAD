@@ -602,6 +602,79 @@ test.describe('Build in the compact workspace', () => {
     );
   }
 
+  test(
+    "keeps a new Box's values clear of the floating controls through a turn",
+    { tag: '@ci-smoke' },
+    async ({ page }) => {
+      // The iPhone audit (18 Dec 2026): on a 440 × 956 phone the palette on
+      // the stage's right covered Box's Width chip; turned sideways it
+      // showed, and turned back it was covered again.
+      test.setTimeout(150_000);
+      const portrait = { width: 440, height: 956 };
+      await openCompact(page, portrait, null);
+      await launchFromAllTools(page, 'Create', 'Box');
+      // At rest as the audit found it: the preview checked, the sheet at
+      // peek, the palette upright at the stage's right.
+      const done = toolRow(page).getByRole('button', { name: 'Done' });
+      await expect(done).toBeEnabled({ timeout: 30_000 });
+      await expect(sheet(page)).toHaveAttribute('data-detent', 'peek');
+      await waitForSheetToSettle(page);
+      await expect(page.locator('.inspect-palette')).toHaveAttribute(
+        'data-orientation',
+        'vertical'
+      );
+      const covered = () =>
+        page.evaluate(() => {
+          const controls = [
+            ...document.querySelectorAll<HTMLElement>(
+              '.inspect-palette:not([hidden]), .compact-stage-controls > *'
+            )
+          ]
+            .map((element) => element.getBoundingClientRect())
+            .filter((box) => box.width > 0 && box.height > 0);
+          const chips = [
+            ...document.querySelectorAll<HTMLElement>('.handle-value-chip')
+          ].filter((chip) => {
+            const box = chip.getBoundingClientRect();
+            return (
+              !chip.hidden &&
+              box.width > 0 &&
+              box.height > 0 &&
+              getComputedStyle(chip).visibility !== 'hidden'
+            );
+          });
+          if (chips.length < 3) return [`${chips.length} chips drawn`];
+          return chips
+            .filter((chip) => {
+              const box = chip.getBoundingClientRect();
+              return controls.some(
+                (control) =>
+                  box.left < control.right &&
+                  control.left < box.right &&
+                  box.top < control.bottom &&
+                  control.top < box.bottom
+              );
+            })
+            .map((chip) => chip.textContent?.trim() ?? '');
+        });
+      await expect.poll(covered, { timeout: 20_000 }).toEqual([]);
+      await page.setViewportSize({
+        width: portrait.height,
+        height: portrait.width
+      });
+      await expect.poll(covered, { timeout: 20_000 }).toEqual([]);
+      await page.setViewportSize(portrait);
+      await expect.poll(covered, { timeout: 20_000 }).toEqual([]);
+      // Each value is still the one a tap reaches.
+      for (const name of ['Width', 'Depth', 'Height']) {
+        const chip = page
+          .locator('.handle-value-chip')
+          .filter({ hasText: name });
+        await expectReachable(chip.first());
+      }
+    }
+  );
+
   test('runs Fillet with the keypad as the sheet content', async ({ page }) => {
     test.setTimeout(180_000);
     await openCompact(page, SIZES[0], buildDocument('Compact fillet'));

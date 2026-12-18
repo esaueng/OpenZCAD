@@ -32,6 +32,14 @@ afterEach(() => {
 });
 
 describe('About OpenZCAD', () => {
+  it('directs users to the provider disclosure without promising zero retention', () => {
+    render(<AboutOverview />);
+    expect(
+      screen.getByText(/Providers may retain your data or use it for training/)
+    ).toHaveTextContent('Settings → AI Assistant');
+    expect(screen.queryByText(/keep no data/)).toBeNull();
+  });
+
   // 4 Dec 2026 review: the iPhone app's About said OpenZCAD "runs in your
   // browser" and "saves in this browser".
   it('says where this copy runs and keeps projects', () => {

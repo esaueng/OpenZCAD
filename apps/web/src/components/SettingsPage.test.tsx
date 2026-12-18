@@ -2011,6 +2011,48 @@ describe('settings desktop account section', () => {
         .__TAURI_INTERNALS__;
     }
   });
+  // iPhone audit #8: the native apps say where records live as Saving
+  // does, on this device, not in a browser or its tab.
+  it('says local data and the activity log stay on this device in a native app', () => {
+    Object.defineProperty(window, '__TAURI_INTERNALS__', {
+      configurable: true,
+      value: {}
+    });
+    try {
+      const { unmount } = renderSettings(null, { initialSection: 'privacy' });
+      expect(
+        screen.getByText('Stays on this device until you empty Trash.')
+      ).toBeVisible();
+      expect(screen.queryByText(/this browser/)).toBeNull();
+      unmount();
+      renderSettings(null, { initialSection: 'activity' });
+      expect(
+        screen.getByText(
+          'Kept on this device, never sent. Only recent errors outlast the session.'
+        )
+      ).toBeVisible();
+      expect(screen.queryByText(/this tab|this browser/)).toBeNull();
+    } finally {
+      delete (window as Window & { __TAURI_INTERNALS__?: unknown })
+        .__TAURI_INTERNALS__;
+    }
+  });
+
+  it('says local data and the activity log stay in this browser on the web', () => {
+    const { unmount } = renderSettings(null, { initialSection: 'privacy' });
+    expect(
+      screen.getByText('Stays in this browser until you empty Trash.')
+    ).toBeVisible();
+    unmount();
+    renderSettings(null, { initialSection: 'activity' });
+    expect(
+      screen.getByText(
+        'Kept in this browser, never sent. Only recent errors outlast the session.'
+      )
+    ).toBeVisible();
+    expect(screen.queryByText(/this tab/)).toBeNull();
+  });
+
   it('turns project sharing off from the account section', async () => {
     const user = userEvent.setup();
     const onChange = vi.fn();
