@@ -515,9 +515,10 @@ describe('Finish Sketch wiring (#2471)', () => {
     expect(
       app.match(/sketchEditRefusalsRef\.current\.set\(sketchId, /g)
     ).toHaveLength(2);
-    // Every sketch opening counts, even straight from another sketch.
+    // Every sketch opening counts, even straight from another sketch,
+    // and captures the history boundary before dispatching the event.
     expect(app).toMatch(
-      /if \(event\.type === 'enter-sketch'\) sketchEntryRef\.current \+= 1;/
+      /if \(event\.type === 'enter-sketch'\) \{\s*sketchEntryRef\.current \+= 1;\s*sketchHistoryBoundaryRef\.current = sketchHistoryBoundary\(\s*managerRef\.current\s*\);\s*\}\s*dispatchInteractionEvent\(event\);/
     );
   });
 });
