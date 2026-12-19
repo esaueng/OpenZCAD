@@ -54,6 +54,14 @@ enum WorkspaceIdiom: Equatable {
     /// width over that scale: the page reflows narrower and is drawn larger.
     /// (`WKWebView.pageZoom` drew it larger at its full width instead, off
     /// the screen's edge.) Run again, it replaces what it set.
+    ///
+    /// The scale is also pinned: the minimum and maximum equal it and user
+    /// scaling is off. The workspace is an app, not a document: the model
+    /// zooms inside its canvas, and a pinch or double tap on the header or a
+    /// toolbar, or focus in a field with type under 16 px, otherwise zoomed
+    /// the whole page and left it zoomed, the header and side controls cut
+    /// off at the screen's edges. WKWebView honours these limits because the
+    /// app leaves `ignoresViewportScaleLimits` off.
     static func viewportScript(zoom: CGFloat) -> String {
         #"""
         (() => {
@@ -61,9 +69,12 @@ enum WorkspaceIdiom: Equatable {
             if (!viewport) return;
             const zoom = \#(Double(zoom));
             const kept = viewport.content.split(',').map((part) => part.trim())
-                .filter((part) => part && !/^(width|initial-scale|viewport-fit)\s*=/i.test(part));
+                .filter((part) => part && !/^(width|initial-scale|minimum-scale|maximum-scale|user-scalable|viewport-fit)\s*=/i.test(part));
             viewport.content = [
                 zoom === 1 ? 'width=device-width, initial-scale=1' : `initial-scale=${zoom}`,
+                `minimum-scale=${zoom}`,
+                `maximum-scale=${zoom}`,
+                'user-scalable=no',
                 ...kept,
                 'viewport-fit=cover'
             ].join(', ');
