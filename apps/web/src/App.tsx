@@ -8,6 +8,7 @@ import {
 } from './lib/appleTouch';
 import { compactSplineStatus } from './lib/compactTray';
 import { documentRevision } from './lib/documentRevision';
+import { historyMoveSteps } from './lib/historyMoveSteps';
 import { registerOfflineShell } from './lib/offlineShell';
 import {
   canShowWelcome,
@@ -249,6 +250,8 @@ import {
 import { useRetryingImport } from './hooks/useRetryingImport';
 import { ExportDialogBoundary } from './components/ExportDialogBoundary';
 import {
+  ArrowDown,
+  ArrowUp,
   Bot,
   Box,
   DraftingCompass,
@@ -41284,6 +41287,52 @@ export function App() {
                 : [])
           ]
         : []),
+      // The compact History's rows have no grip: a step at a time from the
+      // menu is their keyboard's and screen reader's reorder. Which moves,
+      // and whether a rebuild holds them, are this render's: the menu is
+      // drawn again from the live document while it stands open.
+      ...(row?.move
+        ? (() => {
+            const move = row.move;
+            const steps = historyMoveSteps(features, feature.featureId);
+            const held = validatedBusy
+              ? {
+                  disabled: true,
+                  detail: 'Once the current rebuild finishes'
+                }
+              : {};
+            return [
+              ...(steps.up
+                ? [
+                    {
+                      item: {
+                        id: 'move-up',
+                        label: 'Move up',
+                        icon: <ArrowUp size={13} aria-hidden="true" />,
+                        section: true,
+                        ...held
+                      },
+                      run: () => move.step(-1)
+                    }
+                  ]
+                : []),
+              ...(steps.down
+                ? [
+                    {
+                      item: {
+                        id: 'move-down',
+                        label: 'Move down',
+                        icon: <ArrowDown size={13} aria-hidden="true" />,
+                        ...(steps.up ? {} : { section: true }),
+                        ...held
+                      },
+                      run: () => move.step(1)
+                    }
+                  ]
+                : [])
+            ];
+          })()
+        : []),
       ...(row
         ? (() => {
             const refusal =
@@ -45100,9 +45149,14 @@ export function App() {
     ) {
       return null;
     }
-    if (!session || !cloudFunctionsEnabled || !projectSharingPreferenceEnabled) {
+    if (
+      !session ||
+      !cloudFunctionsEnabled ||
+      !projectSharingPreferenceEnabled
+    ) {
       return {
-        label: !session && cloudFunctionsEnabled ? 'Sign in' : 'Account settings',
+        label:
+          !session && cloudFunctionsEnabled ? 'Sign in' : 'Account settings',
         run: () => openSettingsAt('account')
       };
     }

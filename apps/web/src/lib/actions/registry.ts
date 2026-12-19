@@ -133,6 +133,9 @@ export const COMPACT_ENTRIES: Readonly<
   // action sheets. Those menus also run Fit, the display toggles and a
   // body's visibility, whose home is View's tray below.
   'feature-rename': 'action-sheet',
+  // The same sheet moves a step one place up or down; the row's hold and
+  // drag moves it further.
+  'feature-reorder': 'action-sheet',
   'view-normal-to-face': 'action-sheet',
   // A sketch's or a datum's row: its section, from the same sheet.
   'view-section-on-plane': 'action-sheet',
@@ -409,6 +412,10 @@ const MENU_ITEMS: readonly (readonly [
     'history-rollback',
     'Roll back or resume history'
   ],
+  // A phone's row: its menu moves the step one place (its grip's arrow
+  // keys do this on the regular stage, and hold and drag on a phone).
+  ['history-row', 'move-up', 'feature-reorder', 'Move step up or down'],
+  ['history-row', 'move-down', 'feature-reorder'],
   ['history-row', 'duplicate', 'feature-duplicate', 'Duplicate step'],
   ['history-row', 'delete', 'feature-delete', 'Delete step']
 ];

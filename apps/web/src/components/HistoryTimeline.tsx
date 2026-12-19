@@ -428,6 +428,13 @@ export interface HistoryRowActions {
   resume(): void;
   rename?(): void;
   /**
+   * One step up or down the list, where the row has no grip of its own to
+   * drag or arrow (the compact History). The menu decides which moves to
+   * offer, and whether a rebuild holds them, from the live document
+   * (`historyMoveSteps`): an open menu outlives the row's render.
+   */
+  move?: { step(direction: -1 | 1): void };
+  /**
    * Present when the row is part of a multi-row History selection: its
    * menu's Delete removes every selected step, not this one alone.
    */

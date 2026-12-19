@@ -1,9 +1,14 @@
-import type { DerivedBodyRepresentation, ParameterNode } from '@openzcad/shared';
+import type { ComponentType } from 'react';
+import type {
+  DerivedBodyRepresentation,
+  ParameterNode
+} from '@openzcad/shared';
 import type { ModelPanelSource } from './modelPanelProps';
 import {
   AddParameterRow,
   ParameterRow,
-  parameterTable
+  parameterTable,
+  type ParameterRowFrameProps
 } from '../ParameterRows';
 import { PrintClearanceRow } from '../PrintClearanceRow';
 import { ConfigurationTable } from '../ConfigurationTable';
@@ -36,6 +41,8 @@ export type ParametersPanelProps = Pick<
      * search never narrows it.
      */
     bodies: DerivedBodyRepresentation[];
+    /** The compact sheet's touch frame for each row (`ParameterRow.frame`). */
+    rowFrame?: ComponentType<ParameterRowFrameProps>;
   };
 
 /** The Parameters header count. The panel always shows, empty or not. */
@@ -64,7 +71,8 @@ export function ParametersPanel({
   onSetPrintClearance,
   units = 'mm',
   bodies,
-  configurationTable
+  configurationTable,
+  rowFrame
 }: ParametersPanelProps) {
   const table = parameterTable(parameters);
   return (
@@ -101,6 +109,7 @@ export function ParametersPanel({
             bodies={bodies}
             onConfigureToggle={onConfigureToggle}
             table={table}
+            {...(rowFrame ? { frame: rowFrame } : {})}
           />
         ))}
         <AddParameterRow

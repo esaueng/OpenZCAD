@@ -690,7 +690,6 @@ describe('selected list rows', () => {
     'view-mode-rail-name',
     'view-mode-rail-label',
     'view-mode-rail-action',
-    'compact-row-grip',
     'compact-row-main',
     'compact-row-icon',
     'compact-row-name',
@@ -2508,7 +2507,9 @@ it('keeps state accents off the vertical edges of controls and notices', () => {
   const bars = sheets.flatMap(({ name, css }) =>
     rules(css)
       .filter(({ body }) =>
-        /(?:border-(?:left|right|inline-start|inline-end)(?:-color)?:[^;]*var\(--color-(?:accent|on-accent|selected|warning|success|error)|inset\s+-?[1-9]\d*px\s+0\s+0\s+var\(--color-)/.test(body)
+        /(?:border-(?:left|right|inline-start|inline-end)(?:-color)?:[^;]*var\(--color-(?:accent|on-accent|selected|warning|success|error)|inset\s+-?[1-9]\d*px\s+0\s+0\s+var\(--color-)/.test(
+          body
+        )
       )
       .map(({ selector }) => `${name}: ${selector}`)
   );
