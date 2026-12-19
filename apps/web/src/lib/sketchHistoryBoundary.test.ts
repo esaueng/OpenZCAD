@@ -8,6 +8,7 @@ import {
   type ProjectDocument
 } from '@openzcad/shared';
 import {
+  historyEntryToStep,
   historyStepCrossesSketch,
   sketchHistoryBoundary,
   sketchHistoryRefusal
@@ -69,6 +70,43 @@ describe('the sketch history boundary (audit #6)', () => {
     expect(historyStepCrossesSketch('redo', manager, boundary)).toBe(false);
     manager.undo();
     expect(historyStepCrossesSketch('redo', manager, boundary)).toBe(true);
+  });
+
+  it('lets a notice’s Undo take back the step it announced in the sketch', () => {
+    // A History row deleted from its menu while a sketch is open says
+    // "Deleted … · Undo"; that Undo used to meet "Nothing to undo in this
+    // sketch", and the step stayed deleted.
+    const manager = sheetAdded();
+    const boundary = sketchHistoryBoundary(manager);
+    manager.execute(commandFactories.setDisplayUnits({ units: 'inch' }));
+    const announced = historyEntryToStep('undo', manager);
+    expect(announced).not.toBeNull();
+    expect(historyStepCrossesSketch('undo', manager, boundary)).toBe(true);
+    expect(
+      historyStepCrossesSketch('undo', manager, boundary, { announced })
+    ).toBe(false);
+    manager.undo();
+    expect(manager.document.displayUnits).not.toBe('inch');
+    // What came before the sketch stays out of reach, whichever entry a
+    // notice names.
+    expect(
+      historyStepCrossesSketch('undo', manager, boundary, {
+        announced: historyEntryToStep('undo', manager)
+      })
+    ).toBe(true);
+  });
+
+  it('keeps the sketch’s rule once a later step stands before the announced one', () => {
+    // Review on #3324: the notice for one step stays up while another is
+    // taken; its Undo must not take back that other step instead.
+    const manager = sheetAdded();
+    const boundary = sketchHistoryBoundary(manager);
+    manager.execute(commandFactories.setDisplayUnits({ units: 'inch' }));
+    const announced = historyEntryToStep('undo', manager);
+    manager.execute(commandFactories.setDisplayUnits({ units: 'cm' }));
+    expect(
+      historyStepCrossesSketch('undo', manager, boundary, { announced })
+    ).toBe(true);
   });
 
   it('steps the sketch’s own work and stops where the sketch opened', () => {

@@ -561,10 +561,13 @@ test('the compact workspace reopens a set-aside refusal from History and its hea
   await page.keyboard.press('ControlOrMeta+Comma');
   const settings = page.getByRole('dialog', { name: 'Settings', exact: true });
   await settings.getByLabel('Find a setting').fill('Layout');
+  // A click, not a check: the choice takes effect at once, and a phone's
+  // search lists its results alone, so the radio leaves with the page.
   await settings
     .getByRole('radiogroup', { name: 'Layout' })
     .getByRole('radio', { name: 'Phone', exact: true })
-    .check();
+    .click();
+  await expect(page.locator('html')).toHaveAttribute('data-shell', 'compact');
   await settings
     .getByRole('button', { name: /^Close settings and go back/ })
     .first()

@@ -621,6 +621,7 @@ import {
   historyStepMessage
 } from './lib/commandOutcome';
 import {
+  historyEntryToStep,
   historyStepCrossesSketch,
   sketchHistoryBoundary,
   sketchHistoryRefusal,
@@ -6351,7 +6352,7 @@ export function App() {
     // rebuild it waited for; a newer status set meanwhile is not its repeat.
     announce(
       feedback.message,
-      { label: 'Undo', run: handleUndo },
+      { label: 'Undo', run: undoAnnounced() },
       notice.statusAt === undefined
         ? undefined
         : { repeatsStatusAt: notice.statusAt }
@@ -9386,13 +9387,19 @@ export function App() {
   // The Draw workspace undoes its own sheet edits only, and Assemble its own
   // assembly edits only.
   // Audit #6: a sketch steps its own entries only, so a step from before it
-  // opened reads as unavailable there, with the reason in its place.
-  const historyCrossesSketch = (step: 'undo' | 'redo') =>
+  // opened reads as unavailable there, with the reason in its place. A
+  // notice's own Undo (`announced`, the entry it reported) also takes back
+  // that step from inside the sketch while it is still the next to undo.
+  const historyCrossesSketch = (
+    step: 'undo' | 'redo',
+    announced: string | null = null
+  ) =>
     interactionRef.current.mode === 'sketch' &&
     historyStepCrossesSketch(
       step,
       managerRef.current,
-      sketchHistoryBoundaryRef.current
+      sketchHistoryBoundaryRef.current,
+      { announced }
     );
   const undoCrossesSketch = historyCrossesSketch('undo');
   const redoCrossesSketch = historyCrossesSketch('redo');
@@ -9441,13 +9448,16 @@ export function App() {
    * are: a toast's Undo can run a closure from before a workspace switch.
    * A tab yielding the project, or offered it back, keeps that notice.
    */
-  const refuseHistoryElsewhere = (step: 'undo' | 'redo') => {
+  const refuseHistoryElsewhere = (
+    step: 'undo' | 'redo',
+    announced: string | null = null
+  ) => {
     // The sketch boundary is read from refs too (audit #6): a gesture or a
     // toast's Undo can land after the sketch opened, before a render.
     const elsewhere =
       projectYieldingRef.current || projectOpenElsewhereRef.current
         ? null
-        : historyCrossesSketch(step)
+        : historyCrossesSketch(step, announced)
           ? sketchHistoryRefusal(step)
           : historyElsewhere(
               step,
@@ -22108,14 +22118,24 @@ export function App() {
     return true;
   }
 
-  function handleUndo() {
+  /**
+   * A notice's Undo, made as the notice reports its step: it names the entry
+   * to undo then, which a sketch's own boundary lets through while that
+   * entry is still the next to undo and was taken in the sketch.
+   */
+  function undoAnnounced(): () => void {
+    const announced = historyEntryToStep('undo', managerRef.current);
+    return () => handleUndo({ announced });
+  }
+
+  function handleUndo(options?: { readonly announced?: string | null }) {
     if (!managerRef.current) {
       return;
     }
     if (discardHeldRefusal('undo')) return;
     // A spent history shortcut must leave an armed hole alone.
     if (!managerRef.current.canUndo && captureHoleHistorySelection()) return;
-    if (refuseHistoryElsewhere('undo')) return;
+    if (refuseHistoryElsewhere('undo', options?.announced ?? null)) return;
     // Tweak mode locks modeling, not parameters: an undo entry that touched
     // parameter sets only is Tweak's own vocabulary and stays available, so
     // a typo made seconds ago is one keypress away. Anything else — a
@@ -39134,7 +39154,7 @@ export function App() {
         queueMicrotask(() =>
           announce(
             `Duplicated ${feature.name}.`,
-            { label: 'Undo', run: handleUndo },
+            { label: 'Undo', run: undoAnnounced() },
             { repeatsStatusAt: lastStatusAtRef.current }
           )
         );
@@ -39161,7 +39181,7 @@ export function App() {
       announce: (message: string) => announce(message),
       healed: (message: string) => {
         clearSelection();
-        announce(message, { label: 'Undo', run: handleUndo });
+        announce(message, { label: 'Undo', run: undoAnnounced() });
       },
       offerDetailCascade: (
         name: string,
@@ -39272,7 +39292,7 @@ export function App() {
       clearSelection();
       announce(
         deleteFeatureToastMessage(name, dependentCount),
-        { label: 'Undo', run: handleUndo },
+        { label: 'Undo', run: undoAnnounced() },
         { repeatsStatusAt: lastStatusAtRef.current }
       );
     };
@@ -39393,7 +39413,7 @@ export function App() {
       clearSelection();
       announce(
         message,
-        { label: 'Undo', run: handleUndo },
+        { label: 'Undo', run: undoAnnounced() },
         { repeatsStatusAt: lastStatusAtRef.current }
       );
     };
@@ -39808,7 +39828,7 @@ export function App() {
           queueMicrotask(() =>
             announce(
               feedback.message,
-              { label: 'Undo', run: handleUndo },
+              { label: 'Undo', run: undoAnnounced() },
               { repeatsStatusAt: lastStatusAtRef.current }
             )
           );
@@ -39882,7 +39902,7 @@ export function App() {
         queueMicrotask(() =>
           announce(
             message,
-            { label: 'Undo', run: handleUndo },
+            { label: 'Undo', run: undoAnnounced() },
             { repeatsStatusAt: lastStatusAtRef.current }
           )
         )
@@ -40016,7 +40036,7 @@ export function App() {
     if (requestTransaction(pending.label, pending.commands, pending.derived)) {
       announce(
         `${pending.message} ${pending.failures.length} ${pending.failures.length === 1 ? 'feature needs' : 'features need'} repair.`,
-        { label: 'Undo', run: handleUndo },
+        { label: 'Undo', run: undoAnnounced() },
         { repeatsStatusAt: lastStatusAtRef.current }
       );
     }
@@ -45430,7 +45450,9 @@ export function App() {
               onAnnounce: (message, options) =>
                 announce(
                   message,
-                  options?.undo ? { label: 'Undo', run: handleUndo } : undefined
+                  options?.undo
+                    ? { label: 'Undo', run: undoAnnounced() }
+                    : undefined
                 ),
               bodyBounds: bodyMeshBounds,
               reducedMotion: appSettings.appearance.reducedMotion,
@@ -47467,7 +47489,7 @@ export function App() {
                   announce(
                     message,
                     options?.undo
-                      ? { label: 'Undo', run: handleUndo }
+                      ? { label: 'Undo', run: undoAnnounced() }
                       : undefined
                   )
                 }
@@ -47979,7 +48001,7 @@ export function App() {
                 onCommand={(command) => requestCommand(command)}
                 onStatus={(message, options) => setStatus(message, options)}
                 onAnnounceUndoable={(message) =>
-                  announce(message, { label: 'Undo', run: handleUndo })
+                  announce(message, { label: 'Undo', run: undoAnnounced() })
                 }
                 pointerNavigation={appSettings.viewport.pointerNavigation}
                 onAssistantSource={handleDrawingAssistantSource}
