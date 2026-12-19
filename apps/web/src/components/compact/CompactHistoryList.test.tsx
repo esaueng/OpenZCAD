@@ -341,15 +341,14 @@ describe('CompactHistoryList', () => {
       );
       return props.onFeatureContextMenu.mock.lastCall![2]!.move!;
     };
-    const first = menuOf('Step number 1 with a long name');
-    expect(first.up).toBeUndefined();
-    expect(first.busy).toBe(false);
-    first.down!();
+    menuOf('Step number 1 with a long name').step(1);
     expect(props.onReorderFeature).toHaveBeenLastCalledWith('feature-1', 1);
-    const second = menuOf('Step number 2 with a long name');
-    second.up!();
+    menuOf('Step number 2 with a long name').step(-1);
     expect(props.onReorderFeature).toHaveBeenLastCalledWith('feature-2', 0);
-    expect(menuOf('Step number 3 with a long name').down).toBeUndefined();
+    props.onReorderFeature.mockClear();
+    menuOf('Step number 1 with a long name').step(-1);
+    menuOf('Step number 3 with a long name').step(1);
+    expect(props.onReorderFeature).not.toHaveBeenCalled();
     // No grip: the row's menu and its hold are its reorder.
     expect(screen.queryByRole('button', { name: /^Reorder / })).toBeNull();
   });
@@ -369,20 +368,10 @@ describe('CompactHistoryList', () => {
         features={[feature(3), feature(1), feature(2)]}
       />
     );
-    move.up!();
+    move.step(-1);
     expect(props.onReorderFeature).not.toHaveBeenCalled();
-    move.down?.();
-    expect(props.onReorderFeature).not.toHaveBeenCalled();
-  });
-
-  it('says the order is held while a rebuild runs', () => {
-    const { props } = list({ reorderBusy: true });
-    fireEvent.click(
-      screen.getByRole('button', {
-        name: 'More actions for Step number 2 with a long name'
-      })
-    );
-    expect(props.onFeatureContextMenu.mock.lastCall![2]!.move!.busy).toBe(true);
+    move.step(1);
+    expect(props.onReorderFeature).toHaveBeenCalledWith('feature-3', 1);
   });
 
   describe('a finger held on a row', () => {
@@ -435,6 +424,43 @@ describe('CompactHistoryList', () => {
       // Past the third row's middle: the first step goes last.
       expect(props.onReorderFeature).toHaveBeenCalledWith('feature-1', 2);
       window.removeEventListener('openzcad:dismiss-action-sheet', dismissed);
+    });
+
+    it('lifts on the browser’s own long press too, as Android makes one', () => {
+      const { container, props } = list();
+      layOut(container);
+      const face = row(container, 0).querySelector('.compact-row-face')!;
+      fireEvent.pointerDown(face, {
+        ...finger,
+        button: 0,
+        clientX: 100,
+        clientY: 26
+      });
+      // The native menu event, before our own hold's timer.
+      fireEvent.contextMenu(face, { clientX: 100, clientY: 26 });
+      expect(props.onFeatureContextMenu).toHaveBeenCalledTimes(1);
+      fireEvent.pointerMove(face, { ...finger, clientX: 100, clientY: 90 });
+      fireEvent.pointerMove(face, { ...finger, clientX: 100, clientY: 140 });
+      fireEvent.pointerUp(face, { ...finger, clientX: 100, clientY: 140 });
+      expect(props.onReorderFeature).toHaveBeenCalledWith('feature-1', 2);
+    });
+
+    it('does not lift a row under a mouse’s context menu', () => {
+      const { container, props } = list();
+      layOut(container);
+      const face = row(container, 0).querySelector('.compact-row-face')!;
+      const mouse = { pointerId: 9, pointerType: 'mouse', isPrimary: true };
+      fireEvent.pointerDown(face, {
+        ...mouse,
+        button: 0,
+        clientX: 100,
+        clientY: 26
+      });
+      fireEvent.contextMenu(face, { clientX: 100, clientY: 26 });
+      fireEvent.pointerMove(face, { ...mouse, clientX: 100, clientY: 140 });
+      fireEvent.pointerUp(face, { ...mouse, clientX: 100, clientY: 140 });
+      expect(row(container, 0)).not.toHaveClass('is-dragging');
+      expect(props.onReorderFeature).not.toHaveBeenCalled();
     });
 
     it('keeps the menu, and the order, when it lifts where it held', () => {

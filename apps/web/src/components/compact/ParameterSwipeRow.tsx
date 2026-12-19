@@ -173,6 +173,9 @@ export function ParameterSwipeRow({
         list.taps.ran(event);
         runClosed();
       },
+      // Moved past the slop, the press is a drag, even back where it began.
+      onPointerMove: (event: ReactPointerEvent<HTMLButtonElement>) =>
+        list?.taps.move(event),
       onPointerCancel: (event: ReactPointerEvent<HTMLButtonElement>) =>
         list?.taps.cancel(event),
       onClick: runClosed

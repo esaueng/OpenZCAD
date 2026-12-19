@@ -112,6 +112,8 @@ interface Gesture {
   y: number;
   base: number;
   swiping: boolean;
+  /** A finger's press: a context menu during it is a hold, native or not. */
+  touch: boolean;
   /**
    * Held still long enough to open the row's menu (a touch long press):
    * the midpoints of every row then, to drop against if it moves on.
@@ -240,11 +242,7 @@ export function CompactHistoryList({
           : null,
     rollBack: () => onRollbackAfterFeature(feature.featureId, feature.name),
     resume: onResumeHistory,
-    move: {
-      ...(index > 0 ? { up: () => moveStep(feature.featureId, -1) } : {}),
-      ...(index < last ? { down: () => moveStep(feature.featureId, 1) } : {}),
-      busy: reorderBusy
-    },
+    move: { step: (direction) => moveStep(feature.featureId, direction) },
     ...(onRenameFeature
       ? { rename: () => setRenamingId(feature.featureId) }
       : {})
@@ -545,6 +543,7 @@ function CompactHistoryRow({
       y: event.clientY,
       base: restOffset(open, counts),
       swiping: false,
+      touch: event.pointerType === 'touch',
       held: null,
       dragging: false
     };
@@ -618,6 +617,9 @@ function CompactHistoryRow({
         taps.ran(event);
         run();
       },
+      // Moved past the slop, the press is a drag, even back where it began.
+      onPointerMove: (event: ReactPointerEvent<HTMLButtonElement>) =>
+        taps.move(event),
       onPointerCancel: (event: ReactPointerEvent<HTMLButtonElement>) =>
         taps.cancel(event),
       onClick: run
@@ -637,9 +639,15 @@ function CompactHistoryRow({
       onContextMenu={(event) => {
         event.preventDefault();
         closeOpen();
-        // A finger's hold opens the menu; moved on, it lifts the row.
+        // A finger's hold opens the menu; moved on, it lifts the row. The
+        // hold is ours on iOS (touchLongPress) and the browser's own on
+        // Android, whose native menu cancels ours.
         const press = gesture.current;
-        if (press && !press.swiping && isTouchLongPress(event.nativeEvent)) {
+        if (
+          press &&
+          !press.swiping &&
+          (press.touch || isTouchLongPress(event.nativeEvent))
+        ) {
           press.held = midpoints();
         }
         onMenu(event);

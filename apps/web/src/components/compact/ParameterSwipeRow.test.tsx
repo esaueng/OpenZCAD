@@ -154,6 +154,30 @@ describe('ParameterSwipeRow', () => {
     expect(actionsOf(container, 1)).toHaveAttribute('aria-hidden', 'true');
   });
 
+  it('runs a revealed action on a finger’s tap, not on a drag that comes back', () => {
+    const { container, props } = renderList();
+    swipe(face(container, 1), -160);
+    const remove = within(actionsOf(container, 1)).getByRole('button', {
+      name: 'Delete parameter h'
+    });
+    const finger = { pointerId: 5, pointerType: 'touch', isPrimary: true };
+    const at = { clientX: 340, clientY: 30 };
+    fireEvent.pointerDown(remove, { ...finger, button: 0, ...at });
+    fireEvent.pointerMove(remove, { ...finger, clientX: 300, clientY: 30 });
+    fireEvent.pointerMove(remove, { ...finger, ...at });
+    fireEvent.pointerUp(remove, { ...finger, ...at });
+    expect(props.onDeleteParameter).not.toHaveBeenCalled();
+    // A tap is still a tap.
+    fireEvent.pointerDown(remove, {
+      ...finger,
+      pointerId: 6,
+      button: 0,
+      ...at
+    });
+    fireEvent.pointerUp(remove, { ...finger, pointerId: 6, ...at });
+    expect(props.onDeleteParameter).toHaveBeenCalledWith('h');
+  });
+
   it('closes an open row on a press elsewhere, without also acting', () => {
     const { container } = renderList();
     swipe(face(container, 1), -160);
