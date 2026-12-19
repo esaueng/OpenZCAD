@@ -71,6 +71,25 @@ describe('the sketch history boundary (audit #6)', () => {
     expect(historyStepCrossesSketch('redo', manager, boundary)).toBe(true);
   });
 
+  it('lets a notice’s Undo take back the step it announced in the sketch', () => {
+    // A History row deleted from its menu while a sketch is open says
+    // "Deleted … · Undo"; that Undo used to meet "Nothing to undo in this
+    // sketch", and the step stayed deleted.
+    const manager = sheetAdded();
+    const boundary = sketchHistoryBoundary(manager);
+    manager.execute(commandFactories.setDisplayUnits({ units: 'inch' }));
+    expect(historyStepCrossesSketch('undo', manager, boundary)).toBe(true);
+    expect(
+      historyStepCrossesSketch('undo', manager, boundary, { announced: true })
+    ).toBe(false);
+    manager.undo();
+    expect(manager.document.displayUnits).not.toBe('inch');
+    // What came before the sketch stays out of reach, announced or not.
+    expect(
+      historyStepCrossesSketch('undo', manager, boundary, { announced: true })
+    ).toBe(true);
+  });
+
   it('steps the sketch’s own work and stops where the sketch opened', () => {
     const manager = sheetAdded();
     const boundary = sketchHistoryBoundary(manager);

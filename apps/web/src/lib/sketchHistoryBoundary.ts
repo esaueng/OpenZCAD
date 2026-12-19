@@ -39,11 +39,17 @@ export function sketchHistoryBoundary(
  * Whether the step Undo or Redo would take belongs to history from before
  * the sketch opened. Nothing to step is not a crossing: the spent command
  * says that itself.
+ *
+ * `announced` is a notice's own Undo, offered for the step it just
+ * reported: a step taken while the sketch is open (a History row deleted
+ * from its menu, say) is undone there, as the notice says it will be.
+ * History from before the sketch opened stays out of reach either way.
  */
 export function historyStepCrossesSketch(
   step: 'undo' | 'redo',
   source: SketchHistorySource | null | undefined,
-  boundary: SketchHistoryBoundary | null
+  boundary: SketchHistoryBoundary | null,
+  { announced = false }: { readonly announced?: boolean } = {}
 ): boolean {
   if (!source || !boundary) return false;
   const history = actorHistory(source);
@@ -52,6 +58,7 @@ export function historyStepCrossesSketch(
     history.entries[step === 'undo' ? history.cursor - 1 : history.cursor];
   if (!entry) return false;
   if (boundary.entryIds.has(entry.id)) return true;
+  if (announced) return false;
   // Project controls remain available in a sketch. A later units change,
   // for example, still belongs to the project. Never skip over it. A
   // transaction can include a parameter alongside its sketch edit.
