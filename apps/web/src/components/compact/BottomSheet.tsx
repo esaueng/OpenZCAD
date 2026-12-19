@@ -1062,7 +1062,10 @@ export function BottomSheet({
               type="button"
               className="compact-icon-button compact-sheet-close"
               aria-label="Close sheet"
-              onClick={() => dispatch({ type: 'close' })}
+              // A top-level page's Close stands in for the Back it lost:
+              // the root comes back at the height it stood at, a form
+              // at half stays at half (review of #3322).
+              onClick={() => dispatch({ type: topLevel ? 'pop' : 'close' })}
             >
               {/* Over the workspace's own content the button only lowers
                   the sheet to its row: a chevron says so, where an X stood

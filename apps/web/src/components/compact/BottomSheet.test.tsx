@@ -523,6 +523,25 @@ describe('BottomSheet', () => {
     expect(sheet().dataset.detent).not.toBe('closed');
   });
 
+  it("closes a top-level page back to the root's own height", () => {
+    render(
+      <Harness
+        hasRoot
+        initial={[
+          { type: 'set-detent', detent: 'half' },
+          { type: 'push', page: page('panels') }
+        ]}
+      >
+        <p>Inspector</p>
+      </Harness>
+    );
+    expect(screen.getByRole('heading', { name: 'Panels' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Close sheet' }));
+    expect(screen.queryByRole('heading', { name: 'Panels' })).toBeNull();
+    // Where Back left it: the inspector at half, not lowered to peek.
+    expect(sheet().dataset.detent).toBe('half');
+  });
+
   it('takes Escape for an open page wherever focus is', () => {
     const onWindowKey = vi.fn();
     window.addEventListener('keydown', onWindowKey);
