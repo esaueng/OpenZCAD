@@ -10,6 +10,7 @@ import {
   useRevisionCheckpoints
 } from '../modelPanels/RevisionsPanel';
 import { CompactHistoryList } from './CompactHistoryList';
+import { ParameterSwipeList, ParameterSwipeRow } from './ParameterSwipeRow';
 
 export interface CompactPanelBodyProps extends ModelPanelSource {
   id: PanelId;
@@ -40,12 +41,13 @@ export default function CompactPanelBody(props: CompactPanelBodyProps) {
       );
     case 'parameters':
       return (
-        <div className="compact-panel-list is-parameters">
+        <ParameterSwipeList>
           <ParametersPanel
             {...props}
             bodies={modelBodies(props).filter((body) => !body.consumed)}
+            rowFrame={ParameterSwipeRow}
           />
-        </div>
+        </ParameterSwipeList>
       );
     case 'revisions':
       return <CompactRevisions {...props} />;

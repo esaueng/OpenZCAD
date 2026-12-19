@@ -3914,20 +3914,41 @@
   font-size: 16px;
 }
 
-/* Parameters: the name over its field, its value and type, with the
-   Tweak toggle and Delete beside the name. A touch screen has no hover, so
-   Delete and the Tweak toggle always show; each control takes a finger.
-   The regular row's five tracks squeezed the name to a letter a line at
-   360px. */
+/* Parameters: one line each (ParameterSwipeRow), the name and its
+   identifier, then the field and the type. Show in Tweak and Delete lie
+   under a swipe left and in the row's menu (a hold, or a tap on the
+   name) rather than as two icons on every row. A computed value that
+   differs from the expression sits under the field, only when it does.
+   The rows were two lines, name over field, with an eye and a trash can
+   beside each name (owner design review, second slice). */
+.compact-panel-list .param-list {
+  gap: 0;
+}
+
+/* Hairlines between the rows, as a list of settings draws them. */
+.compact-panel-list .param-list > * + * {
+  border-top: 1px solid var(--color-border);
+}
+
+.compact-panel-list .param-swipe {
+  border-radius: 0;
+}
+
+.compact-panel-list .param-swipe-face {
+  min-height: 56px;
+}
+
 .compact-panel-list .param-row {
-  grid-template-columns:
-    minmax(0, 1fr) minmax(0, max-content) var(--compact-target)
-    var(--compact-target);
+  flex: 1 1 auto;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr) auto auto;
   grid-template-areas:
-    'name name expose delete'
-    'field value value value';
-  gap: var(--sp-1);
-  padding-block: var(--sp-1);
+    'name field type'
+    'name computed .';
+  column-gap: var(--sp-2);
+  row-gap: 0;
+  align-items: center;
+  padding: var(--sp-1) var(--sp-1) var(--sp-1) var(--sp-3);
 }
 
 .compact-panel-list .param-row > :first-child {
@@ -3938,31 +3959,49 @@
   grid-area: field;
 }
 
+/* The value cell's parts take places of their own in the row. */
 .compact-panel-list .param-row > .param-value {
-  grid-area: value;
-  display: inline-flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: var(--sp-1);
-  font-size: 15px;
+  display: contents;
+}
+
+.compact-panel-list .param-value-text {
+  grid-area: computed;
+  justify-self: end;
+  padding-inline-end: var(--sp-2);
+  color: var(--color-text-muted);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
-.compact-panel-list .param-row > .param-expose {
-  grid-area: expose;
+.compact-panel-list .param-value.error .param-value-text {
+  color: var(--color-error-text);
 }
 
-.compact-panel-list .param-row > .row-delete {
-  grid-area: delete;
+.compact-panel-list .param-value-text:empty {
+  display: none;
+}
+
+.compact-panel-list .param-row .param-quantity-chip {
+  grid-area: type;
 }
 
 .compact-panel-list .param-name,
 .compact-panel-list .param-readable-name {
-  font-size: 15px;
+  font-size: 17px;
 }
 
+.compact-panel-list .param-readable-name code {
+  font-size: 13px;
+}
+
+/* The name is the row's menu: it reads as the row's title, not a link. */
 .compact-panel-list .param-name-button {
   min-height: var(--compact-target);
+  justify-content: flex-start;
+  color: var(--color-text);
+  text-align: left;
 }
 
 .compact-panel-list :is(.param-row, .param-add) input,
@@ -3972,11 +4011,20 @@
   font-size: 16px;
 }
 
+/* As wide as what it holds, between a short number's and half the row:
+   the name keeps the rest. */
 .compact-panel-list .param-row .param-expression {
-  field-sizing: fixed;
-  width: 100%;
-  min-width: 0;
-  max-width: none;
+  field-sizing: content;
+  width: 96px;
+  min-width: 72px;
+  max-width: min(55vw, 240px);
+  text-align: right;
+}
+
+@supports (field-sizing: content) {
+  .compact-panel-list .param-row .param-expression {
+    width: auto;
+  }
 }
 
 .compact-panel-list .param-toggle {
@@ -3990,15 +4038,13 @@
   min-width: calc(var(--compact-target) + 2px);
 }
 
-.compact-panel-list :is(.param-expose, .row-delete) {
-  width: var(--compact-target);
-  height: var(--compact-target);
-  opacity: 1;
+/* Show in Tweak under the swipe: on is the accent, as anything on is. */
+.compact-row-action.is-tweak {
+  background: var(--color-text-muted);
 }
 
-.compact-panel-list :is(.param-expose, .row-delete) svg {
-  width: 18px;
-  height: 18px;
+.compact-row-action.is-tweak.is-on {
+  background: var(--color-accent);
 }
 
 /* The add row and print clearance: their fields share the width, and
