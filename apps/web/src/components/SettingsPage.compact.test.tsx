@@ -176,9 +176,10 @@ describe('compact Settings', () => {
       target: { value: 'Theme' }
     });
     fireEvent.click(
-      within(
-        screen.getByRole('list', { name: 'Matching settings' })
-      ).getByRole('button', { name: /^Theme/ })
+      within(screen.getByRole('list', { name: 'Matching settings' })).getByRole(
+        'button',
+        { name: /^Theme/ }
+      )
     );
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(
       'Appearance'
@@ -213,10 +214,11 @@ describe('compact Settings', () => {
     const results = within(
       screen.getByRole('list', { name: 'Matching settings' })
     );
-    // The section's content shows under the results, as a search does on
-    // the regular page.
-    expect(screen.getByRole('radiogroup', { name: 'Theme' })).toBeVisible();
+    // The results alone: no section's page follows them (iPhone audit #9).
+    expect(screen.queryByRole('radiogroup', { name: 'Theme' })).toBeNull();
+    expect(document.querySelector('.settings-section')).toBeNull();
     fireEvent.click(results.getByRole('button', { name: /^Theme/ }));
+    expect(screen.getByRole('radiogroup', { name: 'Theme' })).toBeVisible();
     expect(page()).toHaveClass('is-compact-section');
     expect(screen.getByLabelText('Find a setting')).toHaveValue('');
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(
@@ -616,6 +618,174 @@ describe('compact Settings', () => {
       if (selector!.includes(':empty')) continue;
       expect(body).not.toMatch(/display:\s*none|visibility:\s*hidden/);
     }
+  });
+
+  // iPhone audit #9: "Grid" lists the grid rows by name, under their
+  // sections, and neither Controls (a grid key in its reference) nor any
+  // section's page below them.
+  it('lists only the settings a search names, without a section page', () => {
+    renderCompact();
+    fireEvent.change(screen.getByLabelText('Find a setting'), {
+      target: { value: 'Grid' }
+    });
+    const results = within(
+      screen.getByRole('list', { name: 'Matching settings' })
+    );
+    expect(
+      results
+        .getAllByRole('button')
+        .map(
+          (button) =>
+            button.querySelector('.settings-compact-result-title')?.textContent
+        )
+    ).toEqual([
+      'Show construction grid',
+      'Show sketch grid',
+      'Snap to sketch grid'
+    ]);
+    expect(results.queryByRole('button', { name: /^Controls/ })).toBeNull();
+    expect(document.querySelector('.settings-section')).toBeNull();
+    expect(screen.queryByRole('radiogroup', { name: 'Projection' })).toBeNull();
+    // A section's own name still finds it.
+    fireEvent.change(screen.getByLabelText('Find a setting'), {
+      target: { value: 'Controls' }
+    });
+    expect(
+      within(screen.getByRole('list', { name: 'Matching settings' })).getByRole(
+        'button',
+        { name: /^Controls/ }
+      )
+    ).toBeInTheDocument();
+  });
+
+  describe('Controls on a touch-first phone (iPhone audit #5)', () => {
+    const IPHONE =
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148';
+    const IPAD =
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15';
+    const asDevice = (userAgent: string, maxTouchPoints: number) => {
+      vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(userAgent);
+      Object.defineProperty(navigator, 'maxTouchPoints', {
+        configurable: true,
+        get: () => maxTouchPoints
+      });
+    };
+    afterEach(() => {
+      vi.restoreAllMocks();
+      delete (navigator as { maxTouchPoints?: number }).maxTouchPoints;
+    });
+    const groupTitles = () =>
+      [...document.querySelectorAll('.settings-section h3')].map(
+        (heading) => heading.textContent
+      );
+    const rowTitles = () =>
+      [...document.querySelectorAll('.setting-row')].map(
+        (row) => row.querySelector('strong, h4, .setting-title')?.textContent
+      );
+
+    it('leads with touch and leaves the Pencil switch out on an iPhone', () => {
+      asDevice(IPHONE, 5);
+      renderCompact();
+      fireEvent.click(screen.getByRole('button', { name: 'Controls' }));
+      expect(groupTitles().slice(0, 2)).toEqual([
+        'Touch',
+        'Mouse and trackpad'
+      ]);
+      expect(
+        screen.queryByRole('checkbox', { name: 'Only Apple Pencil draws' })
+      ).toBeNull();
+      const text = document.querySelector('.settings-content')!.textContent;
+      expect(text.indexOf('Undo with two fingers')).toBeLessThan(
+        text.indexOf('Scroll wheel')
+      );
+      expect(text.indexOf('Tool names')).toBeLessThan(
+        text.indexOf('Middle-button drag')
+      );
+      expect(rowTitles()).not.toContain('Only Apple Pencil draws');
+      // Nor does a search lead to it.
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Back to all settings' })
+      );
+      fireEvent.change(screen.getByLabelText('Find a setting'), {
+        target: { value: 'Pencil' }
+      });
+      expect(
+        screen.queryByRole('list', { name: 'Matching settings' })
+      ).toBeNull();
+    });
+
+    it('keeps the Pencil switch for an iPad in the Phone layout', () => {
+      asDevice(IPAD, 5);
+      renderCompact();
+      fireEvent.click(screen.getByRole('button', { name: 'Controls' }));
+      expect(groupTitles()[0]).toBe('Touch');
+      expect(
+        screen.getByRole('checkbox', { name: 'Only Apple Pencil draws' })
+      ).toBeInTheDocument();
+    });
+
+    it('keeps touch controls and omits Pencil in Full layout on iPhone', () => {
+      asDevice(IPHONE, 5);
+      renderCompact({ compact: false, initialSection: 'controls' });
+      expect(groupTitles()[0]).toBe('Touch');
+      expect(
+        screen.queryByRole('checkbox', { name: 'Only Apple Pencil draws' })
+      ).toBeNull();
+    });
+
+    it('keeps the desktop page in its navigation order with the switch', () => {
+      asDevice('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', 0);
+      renderCompact({ compact: false, initialSection: 'controls' });
+      expect(groupTitles()[0]).toBe('Navigation');
+      expect(groupTitles()).not.toContain('Touch');
+      expect(
+        screen.getByRole('checkbox', { name: 'Only Apple Pencil draws' })
+      ).toBeInTheDocument();
+      const text = document.querySelector('.settings-content')!.textContent;
+      expect(text.indexOf('Scroll wheel')).toBeLessThan(
+        text.indexOf('Undo with two fingers')
+      );
+    });
+  });
+
+  // iPhone audit #10 and #11, which happy-dom cannot lay out: the rules
+  // that make every compact page bounce and its menus hold their text.
+  it('keeps every compact page scrollable and its menus tall enough', () => {
+    const css = readFileSync(
+      resolve(__dirname, '../styles/components/compact-surfaces.css'),
+      'utf8'
+    ).replace(/\/\*[\s\S]*?\*\//g, '');
+    const body = (selector: string) => {
+      const at = css.indexOf(`${selector} {`);
+      expect(at, selector).toBeGreaterThanOrEqual(0);
+      return css.slice(css.indexOf('{', at) + 1, css.indexOf('}', at));
+    };
+    const scrollers = body(
+      ".settings-page[data-shell='compact'] :is(.settings-nav, .settings-content)"
+    );
+    expect(scrollers).toMatch(/overflow-y:\s*auto/);
+    expect(scrollers).toMatch(/overscroll-behavior-y:\s*contain/);
+    // The content is always a pixel taller than its scroller, so a short
+    // list or page still pulls down and springs back.
+    expect(
+      body(".settings-page[data-shell='compact'] .settings-nav nav")
+    ).toMatch(/min-height:\s*calc\(100% \+ 1px\)/);
+    const last = body(
+      ".settings-page[data-shell='compact'] .settings-content > :last-child"
+    );
+    expect(last).toMatch(/min-height:\s*calc\(100% \+ 1px\)/);
+    expect(last).toMatch(/align-content:\s*start/);
+    // A row lights only for a press, not under a finger starting a scroll.
+    expect(
+      body(
+        ".settings-page[data-shell='compact']\n  .settings-nav\n  nav\n  button:not(.active):active"
+      )
+    ).toMatch(/transition-delay:\s*\d+ms/);
+    const select = body(
+      ".settings-page[data-shell='compact'] .setting-control select"
+    );
+    expect(select).toMatch(/height:\s*auto/);
+    expect(select).toMatch(/line-height:\s*1\.3/);
   });
 
   it('leaves the regular page as it was without the compact prop', () => {

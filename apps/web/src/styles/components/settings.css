@@ -539,6 +539,16 @@
   min-width: 180px;
 }
 
+/* A touch screen raises every field's text to 16px (touch.css), more than
+   a 30px menu holds: it grows with its text instead, so a long value such
+   as AP242's keeps its descenders (iPhone audit #11). */
+@media (pointer: coarse) {
+  .setting-control select {
+    height: auto;
+    line-height: 1.3;
+  }
+}
+
 /* Every row draws its own bottom rule; the card's border already closes the
    last one, so a second line there doubled it. */
 .settings-card > :last-child {

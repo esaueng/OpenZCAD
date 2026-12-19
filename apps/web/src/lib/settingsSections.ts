@@ -124,6 +124,12 @@ export interface SettingRowContext {
    */
   profileShown: boolean;
   assistant: Pick<AppSettings['assistant'], 'credentialSource' | 'provider'>;
+  /**
+   * Whether this device can draw with an Apple Pencil (Controls' "Only
+   * Apple Pencil draws"). A phone cannot, so the touch-first phone page
+   * leaves the row out. Left out, a device that can.
+   */
+  pencilAvailable?: boolean;
 }
 
 type AssistantRowChoice = SettingRowContext['assistant'];
@@ -257,6 +263,11 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
       'Roll',
       'Reverse'
     ],
+    // No iPhone takes an Apple Pencil: the phone page draws no row for it.
+    shownWhen: {
+      'Only Apple Pencil draws': ({ pencilAvailable }) =>
+        pencilAvailable !== false
+    },
     searchTerms: [
       'shortcuts',
       'keyboard',
@@ -760,10 +771,13 @@ export interface CompactSettingMatch {
 
 /**
  * Compact search results: each setting the section draws whose name holds
- * the query, under its section; a section that matched only by its own
- * words stands alone. A row the section does not draw now (Membership
- * signed out, API endpoint for OpenAI) matches nothing, not even its
- * section.
+ * the query, under its section. A section found by its own name stands
+ * alone. One found only by its other words (its detail, keywords and the
+ * key reference folded under it) stands alone only while no setting's name
+ * matches anywhere: "Grid" lists the grid rows, not Controls for the grid
+ * key in its reference (iPhone audit #9). A row the section does not draw
+ * now (Membership signed out, API endpoint for OpenAI) matches nothing,
+ * not even its section.
  */
 export function compactSettingMatches(
   sections: readonly SettingsSectionMeta[],
@@ -772,17 +786,21 @@ export function compactSettingMatches(
 ): CompactSettingMatch[] {
   const wanted = query.trim().toLowerCase();
   if (!wanted) return [];
-  return sections.flatMap((section): CompactSettingMatch[] => {
-    const titles = shownSettingTitles(section, context).filter((title) =>
-      title.toLowerCase().includes(wanted)
-    );
-    if (titles.length > 0) {
-      return titles.map((title) => ({ section, title }));
-    }
-    const own = `${section.label} ${section.detail} ${allSearchTerms(
-      section,
-      context
-    ).join(' ')}`.toLowerCase();
-    return own.includes(wanted) ? [{ section, title: null }] : [];
+  const found = sections.map((section) => {
+    const rows = shownSettingTitles(section, context)
+      .filter((title) => title.toLowerCase().includes(wanted))
+      .map((title): CompactSettingMatch => ({ section, title }));
+    const byName = section.label.toLowerCase().includes(wanted);
+    const byWords =
+      !byName &&
+      `${section.detail} ${allSearchTerms(section, context).join(' ')}`
+        .toLowerCase()
+        .includes(wanted);
+    return { section, rows, byName, byWords };
+  });
+  const anyRow = found.some(({ rows }) => rows.length > 0);
+  return found.flatMap(({ section, rows, byName, byWords }) => {
+    if (rows.length > 0) return rows;
+    return byName || (byWords && !anyRow) ? [{ section, title: null }] : [];
   });
 }

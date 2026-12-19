@@ -4743,13 +4743,28 @@ export function StartScreen({
                 {sharedSegment ? (
                   // Shared before "all your projects are in Archive": this
                   // tab is about sharing, whatever else is on the shelves.
-                  <>
+                  !signedIn && !syncTotals ? (
+                    <>
+                      <strong>
+                        {cloudUnavailable
+                          ? 'Cloud unavailable'
+                          : 'Sign in to see shared projects'}
+                      </strong>
+                      {cloud.action && (
+                        <div className="start-empty-actions">
+                          <button
+                            type="button"
+                            className="primary"
+                            onClick={cloud.action.run}
+                          >
+                            {cloud.action.text}
+                          </button>
+                        </div>
+                      )}
+                    </>
+                  ) : (
                     <strong>Nothing shared yet</strong>
-                    {/* The phone's title says it all (4 Dec 2026 review). */}
-                    {compact ? null : (
-                      <span>Shared projects show up here.</span>
-                    )}
-                  </>
+                  )
                 ) : shelf === 'active' && partsElsewhere ? (
                   <>
                     <strong>No projects on this shelf</strong>

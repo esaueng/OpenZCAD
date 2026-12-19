@@ -209,6 +209,17 @@ type CompactPage =
 const INSPECT_DISPLAY_PAGE = 'inspect-display';
 const INSPECT_SECTION_PAGE = 'inspect-section';
 
+/**
+ * The pages that are menus over the current mode rather than its own
+ * work, which a mode switch takes away.
+ */
+const MODE_TRANSIENT_PAGES: readonly CompactPage[] = [
+  'more',
+  'file',
+  'project',
+  'all-tools'
+];
+
 function isInspectPage(key: string | undefined): boolean {
   return key === INSPECT_DISPLAY_PAGE || key === INSPECT_SECTION_PAGE;
 }
@@ -257,7 +268,7 @@ export default function CompactWorkspace({
   onCloseSearch,
   project = null,
   fileCommands,
-  selectionLabel,
+  selectionLabel: modelSelectionLabel,
   onClearSelection,
   onMakeCopy,
   onOpenOwnProject,
@@ -289,6 +300,13 @@ export default function CompactWorkspace({
     setChromeElement(element);
   }, []);
   const [toolNamesMode] = useToolNamesMode();
+  // Draw works on sheets, not the model: the model's pick (an edge, a
+  // face) is no business of its pages, so its chip and page stand down
+  // there, and the pick, kept, comes back with the 3D mode (the iPhone
+  // audit: "1 edge" stayed over Draw's empty screen, a new sheet and
+  // export).
+  const selectionLabel =
+    workspaceMode === 'drawing' ? null : modelSelectionLabel;
   const projectNameHintId = useId();
   const headerRef = useRef<HTMLElement | null>(null);
   const tabsRef = useRef<HTMLElement | null>(null);
@@ -865,6 +883,11 @@ export default function CompactWorkspace({
     if (stateRef.current.stack.some((page) => isInspectPage(page.key))) {
       dispatch({ type: 'close' });
     }
+    // More (and what it opened in place: File, Project) and All tools are
+    // menus over the mode left behind: switched from the header, they stood
+    // over the new mode's tools until dismissed (the iPhone audit). They
+    // go; a panel they stood over stays.
+    dispatch({ type: 'drop', keys: MODE_TRANSIENT_PAGES });
     const slot = traySlotRef.current;
     if (!slot) return;
     slot.classList.remove('is-entering');

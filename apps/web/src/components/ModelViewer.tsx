@@ -372,6 +372,10 @@ import {
   type OffsetFaceIdentity
 } from '../lib/offsetChip';
 import { chipLeader, separateChips } from '../lib/commandChipLayout';
+import {
+  compactStageObstacleRects,
+  INSPECT_PALETTE_PLACED_EVENT
+} from '../lib/inspectPalette';
 import { faceLift } from '../lib/faceDepthBehind';
 import { faceTotalSpan } from '../lib/opposingPlaneSpan';
 import { roundShownLength, setLiveDiameter } from '../lib/liveLabels';
@@ -5093,6 +5097,21 @@ export function ModelViewer({
         });
       }
     };
+    // The compact palette is placed after a turn has drawn the frame for
+    // the new size: drawn again, the chips come out from under it.
+    const shellElement = host.closest('.app-shell');
+    const onPalettePlaced = () => {
+      if (
+        (offsetChipRef.current && !offsetChipRef.current.hidden) ||
+        commandRigsRef.current.size > 0
+      ) {
+        requestRender();
+      }
+    };
+    shellElement?.addEventListener(
+      INSPECT_PALETTE_PLACED_EVENT,
+      onPalettePlaced
+    );
     const areaObserver = new MutationObserver(watchPanelLayer);
     if (viewerArea) areaObserver.observe(viewerArea, { childList: true });
     watchPanelLayer();
@@ -6673,7 +6692,8 @@ export function ModelViewer({
       ]
         .filter((element) => !element.matches(RIGHT_LANE_MODEL_PANELS))
         .map((element) => element.getBoundingClientRect())
-        .filter((rect) => rect.width > 0 && rect.height > 0);
+        .filter((rect) => rect.width > 0 && rect.height > 0)
+        .concat(compactStageObstacleRects(renderer.domElement));
       const topbarBottom =
         otherPanels.length > 0
           ? (renderer.domElement.ownerDocument
@@ -10332,7 +10352,8 @@ export function ModelViewer({
             rect.left < stageRect.left + stageRect.width / 2
         )
         .map(({ rect }) => rect)
-        .filter((rect) => rect.width > 0 && rect.height > 0);
+        .filter((rect) => rect.width > 0 && rect.height > 0)
+        .concat(compactStageObstacleRects(renderer.domElement));
       const pills = [chip, radiusLabelChip]
         .filter((element) => !element.hidden)
         .map((element) => element.getBoundingClientRect());
@@ -16607,6 +16628,10 @@ export function ModelViewer({
       retireCommandDragRef.current = null;
       pickPointUnderChipRef.current = null;
       areaObserver.disconnect();
+      shellElement?.removeEventListener(
+        INSPECT_PALETTE_PLACED_EVENT,
+        onPalettePlaced
+      );
       stopWatchingTheme();
       document.fonts?.removeEventListener?.('loadingdone', onCubeFontsLoaded);
       // The SVG paints the cube again for as long as it outlives this canvas.
@@ -17438,8 +17463,7 @@ export function ModelViewer({
         object.add(focusOverlay);
       }
       if (selectedFace) {
-        const filmFaces =
-          selectedWall.length > 1 ? selectedWall : selectedFace;
+        const filmFaces = selectedWall.length > 1 ? selectedWall : selectedFace;
         const geometry = createFaceHighlightGeometry(object, filmFaces);
         const hiddenGeometry = createFaceHighlightGeometry(object, filmFaces);
         if (!geometry || !hiddenGeometry) {

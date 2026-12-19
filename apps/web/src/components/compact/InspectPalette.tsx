@@ -23,6 +23,7 @@ import { createPortal } from 'react-dom';
 import type { SectionPlaneId } from '@openzcad/viewport';
 import { useInspectPalettePlacement } from '../../hooks/useInspectPalette';
 import {
+  INSPECT_PALETTE_PLACED_EVENT,
   PALETTE_GAP,
   paletteRoom,
   placePalette,
@@ -151,6 +152,7 @@ export function InspectPalette({
   const barRef = useRef<HTMLDivElement | null>(null);
   const sectionButtonRef = useRef<HTMLButtonElement | null>(null);
   const roomRect = useRef<PaletteRect | null>(null);
+  const lastPlaced = useRef('');
 
   /** Places the palette (and the bar beside it) for the stage as it is now. */
   const layout = useCallback(() => {
@@ -243,6 +245,22 @@ export function InspectPalette({
     }
     if (palette.getAttribute(TOOL_NAMES_SIDE_ATTRIBUTE) !== names) {
       palette.setAttribute(TOOL_NAMES_SIDE_ATTRIBUTE, names);
+    }
+    // Somewhere new (a turn, the sheet's spring, a drag): the viewer's
+    // value chips are placed clear of the palette, so they move with it.
+    const placed = [palette, bar && !bar.hidden ? bar : null]
+      .map((element) => {
+        const rect = element?.getBoundingClientRect();
+        return rect
+          ? `${rect.left},${rect.top},${rect.width},${rect.height}`
+          : '';
+      })
+      .join(';');
+    if (placed !== lastPlaced.current) {
+      lastPlaced.current = placed;
+      palette.dispatchEvent(
+        new Event(INSPECT_PALETTE_PLACED_EVENT, { bubbles: true })
+      );
     }
   }, []);
 

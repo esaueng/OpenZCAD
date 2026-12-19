@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  compactStageObstacleRects,
   DEFAULT_INSPECT_PALETTE,
   INSPECT_PALETTE_STORAGE_KEY,
   PALETTE_GAP,
@@ -254,5 +255,63 @@ describe('where the section bar stands', () => {
     const bar = placeSectionBar(palette, 160, { width: 360, height: 96 }, room);
     expect(bar.side).toBe('below');
     expect(bar.top).toBe(266 + PALETTE_GAP);
+  });
+});
+
+describe('the compact stage’s obstacles for value chips', () => {
+  afterEach(() => {
+    document.body.replaceChildren();
+  });
+
+  /** Gives `element` a drawn box in viewport pixels. */
+  function boxed(element: Element, left: number, top: number, size = 44) {
+    vi.spyOn(element, 'getBoundingClientRect').mockReturnValue(
+      new DOMRect(left, top, size, size * 4)
+    );
+    return element;
+  }
+
+  it('measures the palette and the floating row, nothing hidden or inert', () => {
+    // The iPhone audit: the palette covered a new Box's Width chip, which
+    // the viewer's own panel queries (inside the viewer) never found.
+    document.body.innerHTML = `
+      <div class="app-shell" data-shell="compact">
+        <div class="viewer-host"><canvas></canvas></div>
+        <div class="compact-chrome">
+          <div class="compact-stage-layer">
+            <div class="compact-stage-controls">
+              <div class="compact-history"></div>
+              <div class="compact-stage-tray"></div>
+            </div>
+            <div class="inspect-palette"></div>
+            <div class="inspect-section-bar" hidden></div>
+          </div>
+        </div>
+      </div>`;
+    const canvas = document.querySelector('canvas')!;
+    boxed(document.querySelector('.inspect-palette')!, 380, 600);
+    boxed(document.querySelector('.compact-history')!, 8, 760);
+    boxed(document.querySelector('.inspect-section-bar')!, 100, 100);
+    const rects = compactStageObstacleRects(canvas);
+    expect(rects.map((rect) => [rect.left, rect.top])).toEqual([
+      [8, 760],
+      [380, 600]
+    ]);
+
+    // Under a full sheet the stage is inert: nothing on it to dodge.
+    document.querySelector('.compact-stage-layer')!.setAttribute('inert', '');
+    expect(compactStageObstacleRects(canvas)).toEqual([]);
+  });
+
+  it('finds none in the regular shell', () => {
+    document.body.innerHTML = `
+      <div class="app-shell">
+        <div class="viewer-host"><canvas></canvas></div>
+        <div class="inspect-palette"></div>
+      </div>`;
+    boxed(document.querySelector('.inspect-palette')!, 380, 600);
+    expect(
+      compactStageObstacleRects(document.querySelector('canvas')!)
+    ).toEqual([]);
   });
 });

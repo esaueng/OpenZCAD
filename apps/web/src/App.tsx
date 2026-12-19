@@ -617,6 +617,12 @@ import {
   historyStepElsewhere,
   historyStepMessage
 } from './lib/commandOutcome';
+import {
+  historyStepCrossesSketch,
+  sketchHistoryBoundary,
+  sketchHistoryRefusal,
+  type SketchHistoryBoundary
+} from './lib/sketchHistoryBoundary';
 import { tintPreviewResultBodies } from './lib/previewBodyTint';
 import {
   blendInputPredecessor,
@@ -5832,6 +5838,9 @@ export function App() {
   // #2471: each sketch opened, even straight from another one or the same
   // one again, so a pending Finish closes only the opening it was asked for.
   const sketchEntryRef = useRef(0);
+  // Audit #6: the history the open sketch started on. Undo and Redo inside
+  // a sketch step its own work only, never what came before it.
+  const sketchHistoryBoundaryRef = useRef<SketchHistoryBoundary | null>(null);
   // The opening a Finish already closed: a second Finish resuming before
   // React renders the exit must not publish a second status over it.
   const sketchFinishClaimRef = useRef<number | null>(null);
@@ -5851,7 +5860,12 @@ export function App() {
   }, []);
   const dispatchInteraction = useCallback(
     (event: Parameters<typeof interactionReducer>[1]) => {
-      if (event.type === 'enter-sketch') sketchEntryRef.current += 1;
+      if (event.type === 'enter-sketch') {
+        sketchEntryRef.current += 1;
+        sketchHistoryBoundaryRef.current = sketchHistoryBoundary(
+          managerRef.current
+        );
+      }
       dispatchInteractionEvent(event);
     },
     []
@@ -9368,16 +9382,31 @@ export function App() {
   // histories) reads as unavailable, matching handleUndo and handleRedo.
   // The Draw workspace undoes its own sheet edits only, and Assemble its own
   // assembly edits only.
-  const undoAvailable = drawingMode
-    ? (managerRef.current?.undoIsDrawingOnly ?? false)
-    : assembleMode
-      ? (managerRef.current?.undoIsAssemblyOnly ?? false)
-      : (managerRef.current?.canUndoIn(tweakMode) ?? false);
-  const redoAvailable = drawingMode
-    ? (managerRef.current?.redoIsDrawingOnly ?? false)
-    : assembleMode
-      ? (managerRef.current?.redoIsAssemblyOnly ?? false)
-      : (managerRef.current?.canRedoIn(tweakMode) ?? false);
+  // Audit #6: a sketch steps its own entries only, so a step from before it
+  // opened reads as unavailable there, with the reason in its place.
+  const historyCrossesSketch = (step: 'undo' | 'redo') =>
+    interactionRef.current.mode === 'sketch' &&
+    historyStepCrossesSketch(
+      step,
+      managerRef.current,
+      sketchHistoryBoundaryRef.current
+    );
+  const undoCrossesSketch = historyCrossesSketch('undo');
+  const redoCrossesSketch = historyCrossesSketch('redo');
+  const undoAvailable =
+    !undoCrossesSketch &&
+    (drawingMode
+      ? (managerRef.current?.undoIsDrawingOnly ?? false)
+      : assembleMode
+        ? (managerRef.current?.undoIsAssemblyOnly ?? false)
+        : (managerRef.current?.canUndoIn(tweakMode) ?? false));
+  const redoAvailable =
+    !redoCrossesSketch &&
+    (drawingMode
+      ? (managerRef.current?.redoIsDrawingOnly ?? false)
+      : assembleMode
+        ? (managerRef.current?.redoIsAssemblyOnly ?? false)
+        : (managerRef.current?.canRedoIn(tweakMode) ?? false));
   // Undo is spent, but only because older steps were dropped to keep the
   // history within its limits: the toolbar and palette say so rather than
   // "Nothing to undo". Dropping a step is not news while modeling — it only
@@ -9394,25 +9423,33 @@ export function App() {
           (owner) => workspaceModeLockRef.current(owner) !== null
         )
       : null;
-  const undoElsewhere = undoAvailable
-    ? null
-    : historyElsewhere('undo', resolvedWorkspaceMode);
-  const redoElsewhere = redoAvailable
-    ? null
-    : historyElsewhere('redo', resolvedWorkspaceMode);
+  const undoElsewhere = undoCrossesSketch
+    ? sketchHistoryRefusal('undo')
+    : undoAvailable
+      ? null
+      : historyElsewhere('undo', resolvedWorkspaceMode);
+  const redoElsewhere = redoCrossesSketch
+    ? sketchHistoryRefusal('redo')
+    : redoAvailable
+      ? null
+      : historyElsewhere('redo', resolvedWorkspaceMode);
   /**
    * Ctrl+Z's refusal for such a step. Read from refs, as the edit guards
    * are: a toast's Undo can run a closure from before a workspace switch.
    * A tab yielding the project, or offered it back, keeps that notice.
    */
   const refuseHistoryElsewhere = (step: 'undo' | 'redo') => {
+    // The sketch boundary is read from refs too (audit #6): a gesture or a
+    // toast's Undo can land after the sketch opened, before a render.
     const elsewhere =
       projectYieldingRef.current || projectOpenElsewhereRef.current
         ? null
-        : historyElsewhere(
-            step,
-            workspaceModeRef.current ?? resolvedWorkspaceMode
-          );
+        : historyCrossesSketch(step)
+          ? sketchHistoryRefusal(step)
+          : historyElsewhere(
+              step,
+              workspaceModeRef.current ?? resolvedWorkspaceMode
+            );
     if (elsewhere) setStatus(`${elsewhere}.`, { refusal: true });
     return elsewhere !== null;
   };
@@ -15012,11 +15049,15 @@ export function App() {
       return;
     }
     setSelectedProfiles([]);
+    // Back in the same sketch with nothing committed since: its history
+    // starts where it did, so Undo still reaches what was drawn before.
+    const boundary = sketchHistoryBoundaryRef.current;
     dispatchInteraction({
       type: 'enter-sketch',
       plane: back.plane,
       sketchId: back.sketchId
     });
+    sketchHistoryBoundaryRef.current = boundary;
     setStatus('Extrude canceled · back in the sketch.');
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runs on the mode change alone
   }, [interaction.mode]);
@@ -45049,6 +45090,29 @@ export function App() {
   // L08 review comments: a floating panel in the regular workspace, the
   // panel sheet's Comments segment in the compact one (U12 slice 5).
   const commentsOffered = Boolean(doc) && projectCommentsOffered(shareSession);
+  const commentsAccountAction = (() => {
+    if (
+      !commentsOpen ||
+      !compactShell ||
+      !commentsUnavailableReason ||
+      shareSession ||
+      isEncryptedProject(doc.projectId)
+    ) {
+      return null;
+    }
+    if (!session || !cloudFunctionsEnabled || !projectSharingPreferenceEnabled) {
+      return {
+        label: !session && cloudFunctionsEnabled ? 'Sign in' : 'Account settings',
+        run: () => openSettingsAt('account')
+      };
+    }
+    // The sharing dialog explains what will be saved before upload.
+    if (!accountProjectListReached) return null;
+    return {
+      label: 'Open sharing options',
+      run: () => setSharingOpen(true)
+    };
+  })();
   const commentsPanel =
     commentsOpen && commentsOffered ? (
       <CommentsPanel
@@ -45059,6 +45123,9 @@ export function App() {
         }
         error={commentsError}
         unavailableReason={commentsUnavailableReason}
+        {...(commentsAccountAction && {
+          unavailableAction: commentsAccountAction
+        })}
         currentUserId={session?.userId ?? null}
         role={commentRole}
         activeId={activeCommentId}
