@@ -216,15 +216,19 @@ export function CompactHistoryList({
   };
 
   // The menu may stand open over an undo that moves the step: Move up and
-  // Move down read where it is when chosen, not where it was.
+  // Move down read where it is when chosen, not where it was, and hand the
+  // move to the workspace as it is then, which plans it against the live
+  // document rather than the one the menu opened over.
   const featuresRef = useRef(features);
   featuresRef.current = features;
+  const onReorderRef = useRef(onReorderFeature);
+  onReorderRef.current = onReorderFeature;
   const moveStep = (featureId: FeatureId, step: -1 | 1) => {
     const current = featuresRef.current;
     const at = current.findIndex((entry) => entry.featureId === featureId);
     const target = at + step;
     if (at < 0 || target < 0 || target >= current.length) return;
-    onReorderFeature(featureId, target);
+    onReorderRef.current(featureId, target);
   };
 
   const rollbackIndex = findRollbackMarkerIndex(features);

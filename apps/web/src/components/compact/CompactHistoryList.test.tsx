@@ -374,6 +374,29 @@ describe('CompactHistoryList', () => {
     expect(props.onReorderFeature).toHaveBeenCalledWith('feature-3', 1);
   });
 
+  it('hands a move from an open menu to the workspace as it is now', () => {
+    const { props, rerender } = list();
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: 'More actions for Step number 2 with a long name'
+      })
+    );
+    const move = props.onFeatureContextMenu.mock.lastCall![2]!.move!;
+    // An undo under the open menu: the workspace's reorder now plans
+    // against the document after it.
+    const live = vi.fn();
+    rerender(
+      <CompactHistoryList
+        {...props}
+        features={[feature(2), feature(1), feature(3)]}
+        onReorderFeature={live}
+      />
+    );
+    move.step(1);
+    expect(live).toHaveBeenCalledWith('feature-2', 1);
+    expect(props.onReorderFeature).not.toHaveBeenCalled();
+  });
+
   describe('a finger held on a row', () => {
     let timers: (() => void)[] = [];
     let uninstall: () => void = () => undefined;
