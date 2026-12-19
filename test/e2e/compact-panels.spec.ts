@@ -107,10 +107,15 @@ async function finger(page: Page) {
   return { send, detach: () => cdp.detach() };
 }
 
-/** Swipes the row's face across by `dx` pixels. */
-async function swipe(page: Page, row: Locator, dx: number) {
+/** Swipes the row's face across by `dx` pixels, from `from` on it. */
+async function swipe(
+  page: Page,
+  row: Locator,
+  dx: number,
+  from = '.compact-row-main'
+) {
   await row.scrollIntoViewIfNeeded();
-  const box = (await row.locator('.compact-row-main').boundingBox())!;
+  const box = (await row.locator(from).boundingBox())!;
   const x = box.x + box.width / 2;
   const y = box.y + box.height / 2;
   const touch = await finger(page);
@@ -584,6 +589,27 @@ test.describe('the compact workspace panels', () => {
       await expect(actions).toHaveCount(0);
       alsoReached('body-visibility');
 
+      // The menu moves a step one place: the second up, then back down.
+      actions = await holdRow(page, second);
+      await expect(
+        actions.getByRole('menuitem', { name: 'Move down' })
+      ).toBeVisible();
+      await actions.getByRole('menuitem', { name: 'Move up' }).tap();
+      await expect(actions).toHaveCount(0);
+      await expect(rows.nth(0).locator('.compact-row-name')).toHaveText(
+        secondName
+      );
+      actions = await holdRow(page, rows.nth(0));
+      await expect(
+        actions.getByRole('menuitem', { name: 'Move up' })
+      ).toHaveCount(0);
+      await actions.getByRole('menuitem', { name: 'Move down' }).tap();
+      await expect(actions).toHaveCount(0);
+      await expect(rows.nth(0).locator('.compact-row-name')).toHaveText(
+        'Base plate'
+      );
+      reached('feature-reorder');
+
       // Swipe left: Delete.
       const last = rows.nth(2);
       const lastName = (await last
@@ -750,7 +776,9 @@ test.describe('the compact workspace panels', () => {
         .fill(expression);
       await panel.getByRole('button', { name: 'Add parameter' }).tap();
       await expect(
-        panel.getByRole('button', { name: `Rename parameter ${name}` })
+        panel.getByRole('button', {
+          name: `More actions for parameter ${name}`
+        })
       ).toBeVisible();
     }
     // Away from the rows, so nothing there is hovered: the panel's own
@@ -766,7 +794,7 @@ test.describe('the compact workspace panels', () => {
     const cut = await panel.evaluate((root) =>
       [
         ...root.querySelectorAll<HTMLElement>(
-          '.param-row :is(.param-name-button, .param-readable-name > *, .param-expression, .param-value)'
+          '.param-row :is(.param-name-button, .param-readable-name > *, .param-expression, .param-value-text:not(:empty))'
         )
       ]
         .filter(
@@ -780,13 +808,36 @@ test.describe('the compact workspace panels', () => {
         )
     );
     expect(cut).toEqual([]);
-    // Delete shows without a hover, and a tap deletes.
-    const remove = panel.getByRole('button', { name: 'Delete parameter h' });
-    await expect(remove).toHaveCSS('opacity', '1');
+    // One line a parameter: the name, its field and its type side by side.
+    const row = panel.locator('.param-swipe').filter({
+      has: page.getByRole('button', { name: 'More actions for parameter h' })
+    });
+    const [nameBox, fieldBox] = await Promise.all([
+      row.locator('.param-name-button').boundingBox(),
+      row.locator('.param-expression').boundingBox()
+    ]);
+    const fieldMiddle = fieldBox!.y + fieldBox!.height / 2;
+    expect(fieldMiddle).toBeGreaterThan(nameBox!.y);
+    expect(fieldMiddle).toBeLessThan(nameBox!.y + nameBox!.height);
+    // Its actions are not icons on it: the name opens its menu.
+    await row.locator('.param-name-button').tap();
+    const menu = page.locator(
+      '.compact-action-sheet-scrim:not(.closing) .compact-action-sheet'
+    );
+    await expect(menu).toHaveAccessibleName('h');
+    await menu.getByRole('menuitem', { name: 'Hide from Tweak' }).tap();
+    await expect(menu).toHaveCount(0);
+    // Swiped left, the row uncovers Tweak (now off) and Delete; a tap
+    // deletes.
+    await swipe(page, row, -170, '.param-name-button');
+    await expect(
+      row.getByRole('button', { name: 'Show h in Tweak mode' })
+    ).toHaveAttribute('aria-pressed', 'false');
+    const remove = row.getByRole('button', { name: 'Delete parameter h' });
     await expectReachable(remove);
     await remove.tap();
     await expect(
-      panel.getByRole('button', { name: 'Rename parameter h' })
+      panel.getByRole('button', { name: 'More actions for parameter h' })
     ).toHaveCount(0);
 
     // The panel bar stands aside while a sheet field takes text, and the

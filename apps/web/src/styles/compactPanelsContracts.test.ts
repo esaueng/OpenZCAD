@@ -167,6 +167,18 @@ describe('compact polish', () => {
     ).toEqual([]);
   });
 
+  it('keeps a held row and the sheet it opens from selecting text, fields editable', () => {
+    const held = rules(css, '.compact-row-face, .compact-action-sheet').join(
+      ''
+    );
+    expect(held).toMatch(/-webkit-touch-callout:\s*none/);
+    expect(held).toMatch(/-webkit-user-select:\s*none/);
+    expect(held).toMatch(/(^|[^-])user-select:\s*none/);
+    expect(
+      rules(css, '.compact-row-face :is(input, textarea)').join('')
+    ).toMatch(/-webkit-user-select:\s*text/);
+  });
+
   it('draws a step’s value in the row’s type with even digits', () => {
     expect(rules(css, '.compact-row-value').join('')).toMatch(
       /font-variant-numeric:\s*tabular-nums/
