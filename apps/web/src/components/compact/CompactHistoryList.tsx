@@ -4,7 +4,6 @@ import {
   CircleDashed,
   CirclePlay,
   FileCode2,
-  GripVertical,
   History,
   MoreHorizontal,
   Trash2
@@ -13,7 +12,6 @@ import {
   useEffect,
   useRef,
   useState,
-  type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent
 } from 'react';
 import {
@@ -23,6 +21,7 @@ import {
   type FeatureNode
 } from '@openzcad/shared';
 import { useDisplayUnits } from '../../lib/displayUnits';
+import { isTouchLongPress } from '../../lib/touchLongPress';
 import {
   blockedByLabel,
   featureNeedsRepair,
@@ -47,6 +46,7 @@ import {
   swipeRest,
   type SwipeSide
 } from './rowGestures';
+import { dismissActionSheet } from './CompactActionSheet';
 import { SheetHeadAction } from './sheetHeadAction';
 import { SwipeActionTaps } from './swipeActionTap';
 import {
@@ -103,18 +103,22 @@ const STATUS_WORDS: Record<Exclude<RowStatus, null>, string> = {
   failed: 'needs repair'
 };
 
+/** A finger's travel, after a hold, that lifts the row to drag it. */
+const LIFT_SLOP_PX = 10;
+
 interface Gesture {
   pointerId: number;
   x: number;
   y: number;
   base: number;
   swiping: boolean;
-}
-
-interface GripDrag {
-  pointerId: number;
-  y: number;
-  midpoints: number[];
+  /**
+   * Held still long enough to open the row's menu (a touch long press):
+   * the midpoints of every row then, to drop against if it moves on.
+   */
+  held: number[] | null;
+  /** Moved on after the hold: the row is being dragged to a new place. */
+  dragging: boolean;
 }
 
 /**
@@ -123,7 +127,9 @@ interface GripDrag {
  * value. A tap opens the step's edit, a swipe left offers Suppress and
  * Delete, a swipe right Roll back to here, and a long press the row's whole
  * menu, which is also behind each row's More button: every swipe action is
- * reachable without swiping. The grip reorders, by drag or arrow keys.
+ * reachable without swiping. Held and then moved, the row lifts and drags
+ * to a new place, as an iOS list does; the menu's Move up and Move down do
+ * the same a step at a time, for a keyboard and a screen reader.
  */
 export function CompactHistoryList({
   features,
@@ -207,6 +213,18 @@ export function CompactHistoryList({
     revealRow(id);
   };
 
+  // The menu may stand open over an undo that moves the step: Move up and
+  // Move down read where it is when chosen, not where it was.
+  const featuresRef = useRef(features);
+  featuresRef.current = features;
+  const moveStep = (featureId: FeatureId, step: -1 | 1) => {
+    const current = featuresRef.current;
+    const at = current.findIndex((entry) => entry.featureId === featureId);
+    const target = at + step;
+    if (at < 0 || target < 0 || target >= current.length) return;
+    onReorderFeature(featureId, target);
+  };
+
   const rollbackIndex = findRollbackMarkerIndex(features);
   const last = features.length - 1;
 
@@ -222,6 +240,11 @@ export function CompactHistoryList({
           : null,
     rollBack: () => onRollbackAfterFeature(feature.featureId, feature.name),
     resume: onResumeHistory,
+    move: {
+      ...(index > 0 ? { up: () => moveStep(feature.featureId, -1) } : {}),
+      ...(index < last ? { down: () => moveStep(feature.featureId, 1) } : {}),
+      busy: reorderBusy
+    },
     ...(onRenameFeature
       ? { rename: () => setRenamingId(feature.featureId) }
       : {})
@@ -364,7 +387,6 @@ export function CompactHistoryList({
               open={open?.id === feature.id ? open.side : null}
               renaming={renamingId === feature.featureId}
               reorderBusy={reorderBusy}
-              lastIndex={last}
               dragDy={drag?.id === feature.id ? drag.dy : null}
               midpoints={midpoints}
               canDelete={Boolean(onDeleteFeatures)}
@@ -441,7 +463,6 @@ interface CompactHistoryRowProps {
   anyOpen: boolean;
   renaming: boolean;
   reorderBusy: boolean;
-  lastIndex: number;
   dragDy: number | null;
   midpoints(): number[];
   canDelete: boolean;
@@ -474,7 +495,6 @@ function CompactHistoryRow({
   anyOpen,
   renaming,
   reorderBusy,
-  lastIndex,
   dragDy,
   midpoints,
   canDelete,
@@ -492,8 +512,21 @@ function CompactHistoryRow({
   onRenameDone
 }: CompactHistoryRowProps) {
   const gesture = useRef<Gesture | null>(null);
-  const grip = useRef<GripDrag | null>(null);
+  const faceRef = useRef<HTMLDivElement | null>(null);
   const [offset, setOffset] = useState<number | null>(null);
+  // A lifted row holds the list still under the finger. The browser takes
+  // a touch's scroll on its first move unless a listener that may cancel
+  // it was there when the touch began, so the face carries one from the
+  // start; it cancels nothing until a hold (useTileReorder does the same).
+  useEffect(() => {
+    const face = faceRef.current;
+    if (!face) return;
+    const holdStill = (event: TouchEvent) => {
+      if (event.cancelable && gesture.current?.held) event.preventDefault();
+    };
+    face.addEventListener('touchmove', holdStill, { passive: false });
+    return () => face.removeEventListener('touchmove', holdStill);
+  }, []);
   const suppressed = status === 'suppressed';
   // Rolling back after the last step does nothing: that side has no action.
   const startCount = actions.endOfHistory === 'last' ? 0 : 1;
@@ -506,13 +539,14 @@ function CompactHistoryRow({
 
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0 || renaming) return;
-    if ((event.target as Element).closest('.compact-row-grip')) return;
     gesture.current = {
       pointerId: event.pointerId,
       x: event.clientX,
       y: event.clientY,
       base: restOffset(open, counts),
-      swiping: false
+      swiping: false,
+      held: null,
+      dragging: false
     };
   };
   const onPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -520,6 +554,22 @@ function CompactHistoryRow({
     if (!press || press.pointerId !== event.pointerId) return;
     const dx = event.clientX - press.x;
     const dy = event.clientY - press.y;
+    if (press.held) {
+      if (!press.dragging) {
+        if (Math.hypot(dx, dy) <= LIFT_SLOP_PX) return;
+        // Moved on from the hold: the menu it opened gives way to the drag.
+        dismissActionSheet();
+        if (reorderBusy) {
+          gesture.current = null;
+          return;
+        }
+        press.dragging = true;
+        taps.swallowRowClick();
+        capture(event);
+      }
+      onDrag(dy);
+      return;
+    }
     if (!press.swiping) {
       if (!isSwipe(dx, dy)) return;
       press.swiping = true;
@@ -533,6 +583,13 @@ function CompactHistoryRow({
     const press = gesture.current;
     if (!press || press.pointerId !== event.pointerId) return;
     gesture.current = null;
+    if (press.dragging && press.held) {
+      onDrag(null);
+      if (event.type === 'pointercancel') return;
+      const target = reorderTarget(press.held, index, event.clientY - press.y);
+      if (target !== index) onReorder(target);
+      return;
+    }
     if (!press.swiping) return;
     const rest =
       event.type === 'pointercancel'
@@ -540,44 +597,6 @@ function CompactHistoryRow({
         : swipeRest(swipeOffset(press.base, event.clientX - press.x, counts));
     setOffset(null);
     onOpen(rest);
-  };
-
-  const onGripDown = (event: ReactPointerEvent<HTMLButtonElement>) => {
-    if (event.button !== 0 || reorderBusy) return;
-    grip.current = {
-      pointerId: event.pointerId,
-      y: event.clientY,
-      midpoints: midpoints()
-    };
-    capture(event);
-  };
-  const onGripMove = (event: ReactPointerEvent<HTMLButtonElement>) => {
-    const press = grip.current;
-    if (!press || press.pointerId !== event.pointerId) return;
-    onDrag(event.clientY - press.y);
-  };
-  const onGripUp = (event: ReactPointerEvent<HTMLButtonElement>) => {
-    const press = grip.current;
-    if (!press || press.pointerId !== event.pointerId) return;
-    grip.current = null;
-    onDrag(null);
-    if (event.type === 'pointercancel') return;
-    const target = reorderTarget(
-      press.midpoints,
-      index,
-      event.clientY - press.y
-    );
-    if (target !== index) onReorder(target);
-  };
-  const onGripKey = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
-    const step =
-      event.key === 'ArrowUp' ? -1 : event.key === 'ArrowDown' ? 1 : 0;
-    if (step === 0) return;
-    event.preventDefault();
-    event.stopPropagation();
-    const target = index + step;
-    if (reorderBusy || target < 0 || target > lastIndex) return;
-    onReorder(target);
   };
 
   const revealed = (side: SwipeSide) => open === side || (offset ?? 0) !== 0;
@@ -618,6 +637,11 @@ function CompactHistoryRow({
       onContextMenu={(event) => {
         event.preventDefault();
         closeOpen();
+        // A finger's hold opens the menu; moved on, it lifts the row.
+        const press = gesture.current;
+        if (press && !press.swiping && isTouchLongPress(event.nativeEvent)) {
+          press.held = midpoints();
+        }
         onMenu(event);
       }}
     >
@@ -674,6 +698,7 @@ function CompactHistoryRow({
         ) : null}
       </div>
       <div
+        ref={faceRef}
         className={`compact-row-face${offset !== null ? ' is-swiping' : ''}`}
         style={
           shown !== 0 ? { transform: `translateX(${shown}px)` } : undefined
@@ -683,24 +708,6 @@ function CompactHistoryRow({
         onPointerUp={onPointerEnd}
         onPointerCancel={onPointerEnd}
       >
-        <button
-          type="button"
-          className="compact-row-grip"
-          aria-label={`Reorder ${feature.name}. Use the arrow keys to move it.`}
-          aria-disabled={reorderBusy || undefined}
-          title={
-            reorderBusy
-              ? 'Reorder once the current rebuild finishes'
-              : 'Drag to reorder'
-          }
-          onPointerDown={onGripDown}
-          onPointerMove={onGripMove}
-          onPointerUp={onGripUp}
-          onPointerCancel={onGripUp}
-          onKeyDown={onGripKey}
-        >
-          <GripVertical size={18} aria-hidden="true" />
-        </button>
         {renaming ? (
           <RenameField
             name={feature.name}

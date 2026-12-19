@@ -3197,7 +3197,6 @@
 }
 
 .compact-warning-badge:focus-visible,
-.compact-row-grip:focus-visible,
 .compact-row-main:focus-visible,
 .compact-row-action:focus-visible,
 .compact-verb:focus-visible,
@@ -3597,26 +3596,6 @@
   background: var(--color-accent);
 }
 
-.compact-row-grip {
-  flex: 0 0 auto;
-  width: var(--compact-target);
-  height: var(--compact-target);
-  display: inline-grid;
-  place-items: center;
-  padding: 0;
-  border: 0;
-  border-radius: 999px;
-  background: transparent;
-  color: var(--color-text-dim);
-  cursor: grab;
-  touch-action: none;
-}
-
-.compact-row-grip[aria-disabled='true'] {
-  cursor: not-allowed;
-  opacity: var(--opacity-disabled);
-}
-
 .compact-row-main {
   flex: 1 1 auto;
   min-width: 0;
@@ -3624,7 +3603,9 @@
   display: flex;
   align-items: center;
   gap: var(--sp-2);
-  padding: var(--sp-1) var(--sp-1);
+  /* The row starts at its icon now that a held row is what drags it: the
+     inset is the sheet's own, not a grip's width. */
+  padding: var(--sp-1) var(--sp-1) var(--sp-1) var(--sp-3);
   border: 0;
   background: transparent;
   color: var(--color-text);

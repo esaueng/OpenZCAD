@@ -249,6 +249,8 @@ import {
 import { useRetryingImport } from './hooks/useRetryingImport';
 import { ExportDialogBoundary } from './components/ExportDialogBoundary';
 import {
+  ArrowDown,
+  ArrowUp,
   Bot,
   Box,
   DraftingCompass,
@@ -41284,6 +41286,50 @@ export function App() {
                 : [])
           ]
         : []),
+      // The compact History's rows have no grip: a step at a time from the
+      // menu is their keyboard's and screen reader's reorder.
+      ...(row?.move
+        ? [
+            ...(row.move.up
+              ? [
+                  {
+                    item: {
+                      id: 'move-up',
+                      label: 'Move up',
+                      icon: <ArrowUp size={13} aria-hidden="true" />,
+                      section: true,
+                      ...(row.move.busy
+                        ? {
+                            disabled: true,
+                            detail: 'Once the current rebuild finishes'
+                          }
+                        : {})
+                    },
+                    run: row.move.up
+                  }
+                ]
+              : []),
+            ...(row.move.down
+              ? [
+                  {
+                    item: {
+                      id: 'move-down',
+                      label: 'Move down',
+                      icon: <ArrowDown size={13} aria-hidden="true" />,
+                      ...(row.move.up ? {} : { section: true }),
+                      ...(row.move.busy
+                        ? {
+                            disabled: true,
+                            detail: 'Once the current rebuild finishes'
+                          }
+                        : {})
+                    },
+                    run: row.move.down
+                  }
+                ]
+              : [])
+          ]
+        : []),
       ...(row
         ? (() => {
             const refusal =
@@ -45100,9 +45146,14 @@ export function App() {
     ) {
       return null;
     }
-    if (!session || !cloudFunctionsEnabled || !projectSharingPreferenceEnabled) {
+    if (
+      !session ||
+      !cloudFunctionsEnabled ||
+      !projectSharingPreferenceEnabled
+    ) {
       return {
-        label: !session && cloudFunctionsEnabled ? 'Sign in' : 'Account settings',
+        label:
+          !session && cloudFunctionsEnabled ? 'Sign in' : 'Account settings',
         run: () => openSettingsAt('account')
       };
     }
