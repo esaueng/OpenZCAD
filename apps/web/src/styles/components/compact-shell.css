@@ -3591,6 +3591,23 @@
   transition: none;
 }
 
+/* A held row opens its menu, and in History lifts to drag: the hold is
+   the row's, not WebKit's selection of its name or its callout, which
+   took the hold in the iOS app and cancelled the drag. The action sheet
+   opens under the finger still held, so it keeps its words unselected
+   too. A field in a row stays editable. */
+.compact-row-face,
+.compact-action-sheet {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.compact-row-face :is(input, textarea) {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
 .compact-row.is-selected .compact-row-face {
   color: var(--color-on-accent);
   background: var(--color-accent);
