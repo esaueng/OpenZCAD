@@ -3385,6 +3385,96 @@
   display: none;
 }
 
+/* Comments at the sheet's sizes (the iPhone polish review): the text at
+   body size, who and when over it, every action a finger's target, and
+   threads parted by hairlines rather than boxes. */
+.compact-panel-body > .comments-panel {
+  gap: var(--sp-3);
+  font-size: 17px;
+}
+
+.compact-panel-body .comments-add {
+  justify-self: stretch;
+  justify-content: center;
+  min-height: var(--compact-target);
+  font-size: 17px;
+  border-radius: var(--radius-lg);
+}
+
+.compact-panel-body .comment-threads {
+  gap: 0;
+}
+
+.compact-panel-body .comment-thread {
+  padding: var(--sp-2);
+  border-radius: var(--radius-lg);
+}
+
+.compact-panel-body .comment-thread + .comment-thread {
+  box-shadow: 0 -1px 0 var(--color-border);
+}
+
+.compact-panel-body .comment-thread.is-active,
+.compact-panel-body .comment-thread.is-active + .comment-thread {
+  box-shadow: none;
+}
+
+.compact-panel-body .comment-thread-head {
+  min-height: var(--compact-target);
+}
+
+.compact-panel-body .comment-number {
+  min-width: 24px;
+  height: 24px;
+  font-size: 13px;
+  border-radius: 12px 12px 12px 3px;
+}
+
+.compact-panel-body .comment-thread-body {
+  padding-inline-start: calc(24px + var(--sp-2));
+}
+
+.compact-panel-body .comment-author {
+  font-size: 15px;
+}
+
+.compact-panel-body :is(.comment-time, .comment-meta) {
+  font-size: 13px;
+}
+
+.compact-panel-body :is(.comment-action, .comments-resolved-toggle) {
+  min-height: var(--compact-target);
+  font-size: 15px;
+}
+
+.compact-panel-body .comment-action {
+  padding: 0 var(--sp-2);
+}
+
+.compact-panel-body .comment-action.is-icon {
+  min-width: var(--compact-target);
+  /* Its target reaches into the reply's padding, not between its name
+     and its text. */
+  margin-block: -12px;
+  padding: 0;
+}
+
+.compact-panel-body .comment-thread-actions {
+  margin-inline-start: calc(-1 * var(--sp-2));
+}
+
+.compact-panel-body .comment-composer textarea {
+  min-height: var(--compact-target);
+  padding: 10px var(--sp-3);
+  /* The no-zoom size (touchContracts). */
+  font-size: 16px;
+  border-radius: var(--radius-lg);
+}
+
+.compact-panel-body .comment-composer button {
+  min-height: var(--compact-target);
+}
+
 /* A line a phone's dialog can do without (4 Dec 2026 review): the mesh
    export's note that its check is optional, which its button already
    shows. The image export's render scope stays: it is the only line that
