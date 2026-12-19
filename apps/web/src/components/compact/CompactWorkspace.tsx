@@ -38,7 +38,7 @@ import type { WorkspaceSaveState } from '../../lib/cloudProjectAutosave';
 import { OWN_ENTER_ATTRIBUTE } from '../../lib/exactEntryShortcut';
 import type { PaletteCommand } from '../CommandBar';
 import { AllToolsSheet } from './AllToolsSheet';
-import { BottomSheet, useSheet } from './BottomSheet';
+import { BottomSheet, useSheet, type SheetPageView } from './BottomSheet';
 import {
   ANALYSIS_LABELS,
   analysisRuntime,
@@ -1064,9 +1064,7 @@ export default function CompactWorkspace({
 
   // Each page is drawn from the workspace's state as it is now, so a row
   // disabled while the model was updating comes back when it finishes.
-  const renderPage = (
-    key: string
-  ): { title: string; content: ReactNode } | null => {
+  const renderPage = (key: string): SheetPageView | null => {
     if (key.startsWith(TRAY_PAGE)) {
       const trayKey = key.slice(TRAY_PAGE.length);
       return {
@@ -1283,6 +1281,7 @@ export default function CompactWorkspace({
       case PANEL_SHEET_PAGE:
         return {
           title: panels.open ? COMPACT_PANEL_TITLES[panels.open] : 'Panels',
+          topLevel: true,
           content: (
             <>
               {commentsInTray && panels.open === 'comments' ? (

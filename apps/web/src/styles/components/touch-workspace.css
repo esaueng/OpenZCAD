@@ -651,10 +651,12 @@
   height: auto;
 }
 
-/* Folded, the grip is the palette: one solid button. */
+/* Folded, the grip is the palette: one button, in the same quiet glass
+   as the stage's other floating controls. Solid accent read as the
+   page's primary action, over a button that only unfolds the tools (the
+   iPhone polish review); accent stays for what is on. */
 .inspect-palette.is-collapsed .inspect-palette-grip {
-  background: var(--color-accent);
-  color: var(--color-on-accent);
+  color: var(--color-text);
 }
 
 /* The cut stays on while folded: a dot on the folded button says so. */
@@ -665,8 +667,8 @@
   width: 9px;
   height: 9px;
   border-radius: 999px;
-  background: var(--color-on-accent);
-  box-shadow: 0 0 0 2px var(--color-accent);
+  background: var(--color-accent);
+  box-shadow: 0 0 0 2px var(--color-surface);
 }
 
 .inspect-palette-button[aria-disabled='true'] {

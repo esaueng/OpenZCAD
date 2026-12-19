@@ -133,6 +133,18 @@ function typingInActive(): boolean {
   );
 }
 
+/** A pushed page as drawn this render (`renderPage`). */
+export interface SheetPageView {
+  title: string;
+  content: ReactNode;
+  /**
+   * Opened on its own (a panel from the bottom bar), not drilled into from
+   * the sheet: alone over the root it leads with its title and has Close
+   * only, as an iOS sheet does. Over another page it keeps Back.
+   */
+  topLevel?: boolean;
+}
+
 /** What opened a page, to give focus back to when the page goes. */
 interface PageOpener {
   element: HTMLElement | null;
@@ -165,7 +177,7 @@ interface BottomSheetProps {
    * A pushed page's title and content, drawn from current state on every
    * render; null draws it empty.
    */
-  renderPage(key: string): { title: string; content: ReactNode } | null;
+  renderPage(key: string): SheetPageView | null;
   /** A cross-fade in place of the spring between heights. */
   reducedMotion?: boolean;
   /**
@@ -311,6 +323,10 @@ export function BottomSheet({
   const { detent, stack } = state;
   const page = stack.length > 0 ? stack[stack.length - 1]! : null;
   const drawn = page ? renderPage(page.key) : null;
+  // A top-level page alone over the root has one way out, Close: Back
+  // went to the same tray at nearly the same height (the iPhone polish
+  // review). Over another page it keeps Back to that page.
+  const topLevel = drawn?.topLevel === true && stack.length === 1;
   // The open page's slot beside Close (SheetHeadAction).
   const [headActionHost, setHeadActionHost] = useState<HTMLElement | null>(
     null
@@ -992,7 +1008,7 @@ export function BottomSheet({
         {/* The sheet's own controls and pages keep their Enter; the
           workspace's content under them keeps the workspace's keys. */}
         <div
-          className="compact-sheet-head"
+          className={`compact-sheet-head${topLevel ? ' is-top-level' : ''}`}
           {...{ [OWN_ENTER_ATTRIBUTE]: '' }}
           // The leading edge beside the title swipes back as the page's does.
           onPointerDown={page ? onPagePointerDown : undefined}
@@ -1000,7 +1016,7 @@ export function BottomSheet({
           onPointerUp={page ? onPagePointerUp : undefined}
           onPointerCancel={page ? onPagePointerCancel : undefined}
         >
-          {page ? (
+          {page && !topLevel ? (
             <button
               type="button"
               className="compact-icon-button"
@@ -1010,7 +1026,7 @@ export function BottomSheet({
             >
               <ChevronLeft size={22} aria-hidden="true" />
             </button>
-          ) : asRow ? null : (
+          ) : asRow || topLevel ? null : (
             <span className="compact-sheet-head-spacer" aria-hidden="true" />
           )}
           <div
@@ -1044,7 +1060,7 @@ export function BottomSheet({
           {asRow ? null : (
             <button
               type="button"
-              className="compact-icon-button"
+              className="compact-icon-button compact-sheet-close"
               aria-label="Close sheet"
               onClick={() => dispatch({ type: 'close' })}
             >
@@ -1053,9 +1069,9 @@ export function BottomSheet({
                   over a running tool's Cancel, the same X meaning
                   something else (the iPhone review). */}
               {hasRoot && page === null ? (
-                <ChevronDown size={20} aria-hidden="true" />
+                <ChevronDown size={18} aria-hidden="true" />
               ) : (
-                <X size={20} aria-hidden="true" />
+                <X size={18} aria-hidden="true" />
               )}
             </button>
           )}

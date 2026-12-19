@@ -381,8 +381,10 @@
   justify-content: space-around;
   padding: 0 max(var(--sp-1), env(safe-area-inset-right))
     env(safe-area-inset-bottom) max(var(--sp-1), env(safe-area-inset-left));
+  /* The same surface as the sheet above it, with no rule between: the
+     tool row and the panel bar read as one bar (the iPhone polish
+     review). */
   background: var(--color-surface);
-  border-top: var(--border-thin);
   z-index: calc(var(--z-panel-float) + 2);
   transition: opacity 200ms ease-out;
 }
@@ -774,6 +776,55 @@
   font-size: 15px;
   font-weight: var(--fw-semibold);
   color: var(--color-text);
+}
+
+/* A top-level page (a panel from the bottom bar) alone over the root:
+   its title leads at the size of an iOS sheet's, Close (and a page's one
+   tool) at the trailing edge, and the grip stays centred above both. It
+   has no Back: Back went to the same tray as Close (the iPhone polish
+   review). */
+.compact-sheet-head.is-top-level,
+.compact-sheet-head.is-top-level:has(
+    > .compact-sheet-head-actions:not(:empty)
+  ) {
+  position: relative;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  padding: 12px var(--sp-1) 0 var(--sp-3);
+}
+
+.compact-sheet-head.is-top-level > .compact-sheet-grabber,
+.compact-sheet-head.is-top-level:has(> .compact-sheet-head-actions:not(:empty))
+  > .compact-sheet-grabber {
+  grid-column: 1;
+  align-items: flex-start;
+}
+
+.compact-sheet-head.is-top-level .compact-sheet-grip {
+  position: absolute;
+  top: 6px;
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+.compact-sheet-head.is-top-level .compact-sheet-title {
+  font-size: 20px;
+}
+
+/* Close is a quiet 30px disc inside its 44px target, as an iOS sheet
+   draws it: the same mark on every sheet, apart from the page's own
+   tools beside it. */
+.compact-sheet-close {
+  padding: 7px;
+  background: var(--color-surface-hover);
+  background-clip: content-box;
+  color: var(--color-text-muted);
+}
+
+@media (hover: hover) {
+  .compact-sheet-close:hover {
+    background: var(--color-border-strong);
+    background-clip: content-box;
+  }
 }
 
 .compact-sheet-body {
@@ -3319,6 +3370,12 @@
   position: static;
   width: auto;
   max-height: none;
+  /* The sheet is its surface: a card inside it was a second edge around
+     the same few lines (the iPhone polish review). */
+  padding: 0 var(--sp-1);
+  background: transparent;
+  border: 0;
+  border-radius: 0;
   box-shadow: none;
 }
 
@@ -3526,6 +3583,10 @@
   white-space: nowrap;
   color: var(--color-text-muted);
   font-size: 15px;
+  /* A step's value in the row's own type, its digits even width: code
+     type inside a sans row read as a second voice (the iPhone polish
+     review). */
+  font-variant-numeric: tabular-nums;
 }
 
 .compact-row-alert {
@@ -3568,7 +3629,7 @@
 }
 
 .compact-row-more {
-  color: var(--color-text-muted);
+  color: var(--color-text-dim);
 }
 
 .compact-row-rename {
@@ -3879,7 +3940,7 @@
    actions shown without a hover. */
 .compact-panel-list .revision-reason {
   min-height: var(--compact-target);
-  font-size: 15px;
+  font-size: 17px;
 }
 
 /* Level with the first finger-sized action, as revisions.css's 24px is.
@@ -3909,6 +3970,24 @@
 .compact-panel-list .revision-actions {
   gap: 0;
   opacity: 1;
+}
+
+/* A closed row is its name and time: Preview, Restore and Branch on every
+   row were a wall of buttons over a list read far more often than acted
+   on (the iPhone polish review). A tap opens the row (I82), and the
+   opened row shows them in words with its details. */
+.compact-panel-list .revision-row:not(.is-open) .revision-actions {
+  display: none;
+}
+
+/* With nothing beside it, the time sits close under the name. */
+.compact-panel-list .revision-row:not(.is-open) .revision-time {
+  line-height: var(--lh-normal);
+  font-size: 13px;
+}
+
+.compact-panel-list .revision-row:not(.is-open) {
+  padding-bottom: var(--sp-1);
 }
 
 .compact-panel-list .revision-detail-actions {

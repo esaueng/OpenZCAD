@@ -733,9 +733,7 @@ function CompactHistoryRow({
                 </span>
               ) : null}
             </span>
-            {value ? (
-              <span className="compact-row-value mono">{value}</span>
-            ) : null}
+            {value ? <span className="compact-row-value">{value}</span> : null}
             {status === 'live-only' ? (
               <span
                 className="compact-row-tag"
