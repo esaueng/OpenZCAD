@@ -381,8 +381,10 @@
   justify-content: space-around;
   padding: 0 max(var(--sp-1), env(safe-area-inset-right))
     env(safe-area-inset-bottom) max(var(--sp-1), env(safe-area-inset-left));
+  /* The same surface as the sheet above it, with no rule between: the
+     tool row and the panel bar read as one bar (the iPhone polish
+     review). */
   background: var(--color-surface);
-  border-top: var(--border-thin);
   z-index: calc(var(--z-panel-float) + 2);
   transition: opacity 200ms ease-out;
 }
@@ -774,6 +776,55 @@
   font-size: 15px;
   font-weight: var(--fw-semibold);
   color: var(--color-text);
+}
+
+/* A top-level page (a panel from the bottom bar) alone over the root:
+   its title leads at the size of an iOS sheet's, Close (and a page's one
+   tool) at the trailing edge, and the grip stays centred above both. It
+   has no Back: Back went to the same tray as Close (the iPhone polish
+   review). */
+.compact-sheet-head.is-top-level,
+.compact-sheet-head.is-top-level:has(
+    > .compact-sheet-head-actions:not(:empty)
+  ) {
+  position: relative;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  padding: 12px var(--sp-1) 0 var(--sp-3);
+}
+
+.compact-sheet-head.is-top-level > .compact-sheet-grabber,
+.compact-sheet-head.is-top-level:has(> .compact-sheet-head-actions:not(:empty))
+  > .compact-sheet-grabber {
+  grid-column: 1;
+  align-items: flex-start;
+}
+
+.compact-sheet-head.is-top-level .compact-sheet-grip {
+  position: absolute;
+  top: 6px;
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+.compact-sheet-head.is-top-level .compact-sheet-title {
+  font-size: 20px;
+}
+
+/* Close is a quiet 30px disc inside its 44px target, as an iOS sheet
+   draws it: the same mark on every sheet, apart from the page's own
+   tools beside it. */
+.compact-sheet-close {
+  padding: 7px;
+  background: var(--color-surface-hover);
+  background-clip: content-box;
+  color: var(--color-text-muted);
+}
+
+@media (hover: hover) {
+  .compact-sheet-close:hover {
+    background: var(--color-border-strong);
+    background-clip: content-box;
+  }
 }
 
 .compact-sheet-body {
@@ -3319,6 +3370,12 @@
   position: static;
   width: auto;
   max-height: none;
+  /* The sheet is its surface: a card inside it was a second edge around
+     the same few lines (the iPhone polish review). */
+  padding: 0 var(--sp-1);
+  background: transparent;
+  border: 0;
+  border-radius: 0;
   box-shadow: none;
 }
 
@@ -3326,6 +3383,104 @@
    would repeat both (4 Dec 2026 review). */
 .compact-panel-body > .comments-panel > .comments-panel-head {
   display: none;
+}
+
+/* Comments at the sheet's sizes (the iPhone polish review): the text at
+   body size, who and when over it, every action a finger's target, and
+   threads parted by hairlines rather than boxes. */
+.compact-panel-body > .comments-panel {
+  gap: var(--sp-3);
+  font-size: 17px;
+}
+
+.compact-panel-body .comments-add {
+  justify-self: stretch;
+  justify-content: center;
+  min-height: var(--compact-target);
+  font-size: 17px;
+  border-radius: var(--radius-lg);
+}
+
+.compact-panel-body .comment-threads {
+  gap: 0;
+}
+
+.compact-panel-body .comment-thread {
+  padding: var(--sp-2);
+  border-radius: var(--radius-lg);
+}
+
+.compact-panel-body .comment-thread + .comment-thread {
+  box-shadow: 0 -1px 0 var(--color-border);
+}
+
+.compact-panel-body .comment-thread.is-active,
+.compact-panel-body .comment-thread.is-active + .comment-thread {
+  box-shadow: none;
+}
+
+.compact-panel-body .comment-thread-head {
+  min-height: var(--compact-target);
+}
+
+.compact-panel-body .comment-number {
+  min-width: 24px;
+  height: 24px;
+  font-size: 13px;
+  border-radius: 12px 12px 12px 3px;
+}
+
+.compact-panel-body .comment-thread-body {
+  padding-inline-start: calc(24px + var(--sp-2));
+}
+
+.compact-panel-body .comment-author {
+  font-size: 15px;
+}
+
+.compact-panel-body :is(.comment-time, .comment-meta) {
+  font-size: 13px;
+}
+
+.compact-panel-body :is(.comment-action, .comments-resolved-toggle) {
+  min-height: var(--compact-target);
+  font-size: 15px;
+}
+
+.compact-panel-body .comment-action {
+  padding: 0 var(--sp-2);
+}
+
+.compact-panel-body .comment-action.is-icon {
+  min-width: var(--compact-target);
+  /* Its target reaches into the reply's padding, not between its name
+     and its text. */
+  margin-block: -12px;
+  padding: 0;
+}
+
+.compact-panel-body .comment-thread-actions {
+  margin-inline-start: calc(-1 * var(--sp-2));
+}
+
+.compact-panel-body .comment-composer textarea {
+  min-height: var(--compact-target);
+  padding: 10px var(--sp-3);
+  /* The no-zoom size (touchContracts). */
+  font-size: 16px;
+  border-radius: var(--radius-lg);
+}
+
+.compact-panel-body .comment-composer button {
+  min-height: var(--compact-target);
+}
+
+/* A visitor's name, signed on a shared link: a finger's field at the
+   no-zoom size, as the composer's is (review of #3322). */
+.compact-panel-body .comments-visitor-name input {
+  min-height: var(--compact-target);
+  font-size: 16px;
+  border-radius: var(--radius-md);
 }
 
 /* A line a phone's dialog can do without (4 Dec 2026 review): the mesh
@@ -3526,6 +3681,10 @@
   white-space: nowrap;
   color: var(--color-text-muted);
   font-size: 15px;
+  /* A step's value in the row's own type, its digits even width: code
+     type inside a sans row read as a second voice (the iPhone polish
+     review). */
+  font-variant-numeric: tabular-nums;
 }
 
 .compact-row-alert {
@@ -3568,7 +3727,7 @@
 }
 
 .compact-row-more {
-  color: var(--color-text-muted);
+  color: var(--color-text-dim);
 }
 
 .compact-row-rename {
@@ -3879,7 +4038,7 @@
    actions shown without a hover. */
 .compact-panel-list .revision-reason {
   min-height: var(--compact-target);
-  font-size: 15px;
+  font-size: 17px;
 }
 
 /* Level with the first finger-sized action, as revisions.css's 24px is.
@@ -3909,6 +4068,24 @@
 .compact-panel-list .revision-actions {
   gap: 0;
   opacity: 1;
+}
+
+/* A closed row is its name and time: Preview, Restore and Branch on every
+   row were a wall of buttons over a list read far more often than acted
+   on (the iPhone polish review). A tap opens the row (I82), and the
+   opened row shows them in words with its details. */
+.compact-panel-list .revision-row:not(.is-open) .revision-actions {
+  display: none;
+}
+
+/* With nothing beside it, the time sits close under the name. */
+.compact-panel-list .revision-row:not(.is-open) .revision-time {
+  line-height: var(--lh-normal);
+  font-size: 13px;
+}
+
+.compact-panel-list .revision-row:not(.is-open) {
+  padding-bottom: var(--sp-1);
 }
 
 .compact-panel-list .revision-detail-actions {

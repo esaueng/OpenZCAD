@@ -22,7 +22,9 @@ const renderPage = (key: string) => {
   const title = key.charAt(0).toUpperCase() + key.slice(1);
   return {
     title,
-    content: <button type="button">{`${title} item`}</button>
+    content: <button type="button">{`${title} item`}</button>,
+    // A panel from the bottom bar opens on its own.
+    topLevel: key === 'panels'
   };
 };
 
@@ -489,6 +491,55 @@ describe('BottomSheet', () => {
     const event = fireEvent.keyDown(item, { key: 'Escape' });
     expect(event).toBe(false);
     expect(screen.queryByRole('heading', { name: 'More' })).toBeNull();
+  });
+
+  it('gives a top-level page alone over the root Close only, and Back over it', () => {
+    const head = () => document.querySelector('.compact-sheet-head')!;
+    const back = () => screen.queryByRole('button', { name: 'Back' });
+    render(
+      <Harness hasRoot initial={[{ type: 'push', page: page('panels') }]}>
+        <p>Tray</p>
+      </Harness>
+    );
+    expect(screen.getByRole('heading', { name: 'Panels' })).toBeInTheDocument();
+    // One way out: Back went to the same tray as Close.
+    expect(back()).toBeNull();
+    expect(head()).toHaveClass('is-top-level');
+    expect(
+      screen.getByRole('button', { name: 'Close sheet' })
+    ).toBeInTheDocument();
+    // A page drilled into over it goes back to it.
+    fireEvent.click(screen.getByRole('button', { name: 'Open more' }));
+    expect(screen.getByRole('heading', { name: 'More' })).toBeInTheDocument();
+    expect(head()).not.toHaveClass('is-top-level');
+    fireEvent.click(back()!);
+    expect(screen.getByRole('heading', { name: 'Panels' })).toBeInTheDocument();
+    expect(back()).toBeNull();
+    // Escape still steps back from it to the tray.
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Panels item' }), {
+      key: 'Escape'
+    });
+    expect(screen.queryByRole('heading', { name: 'Panels' })).toBeNull();
+    expect(sheet().dataset.detent).not.toBe('closed');
+  });
+
+  it("closes a top-level page back to the root's own height", () => {
+    render(
+      <Harness
+        hasRoot
+        initial={[
+          { type: 'set-detent', detent: 'half' },
+          { type: 'push', page: page('panels') }
+        ]}
+      >
+        <p>Inspector</p>
+      </Harness>
+    );
+    expect(screen.getByRole('heading', { name: 'Panels' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Close sheet' }));
+    expect(screen.queryByRole('heading', { name: 'Panels' })).toBeNull();
+    // Where Back left it: the inspector at half, not lowered to peek.
+    expect(sheet().dataset.detent).toBe('half');
   });
 
   it('takes Escape for an open page wherever focus is', () => {

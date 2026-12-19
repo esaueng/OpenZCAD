@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import {
   Check,
+  ChevronRight,
   MapPin,
   MessageSquare,
   RotateCcw,
@@ -12,6 +13,7 @@ import {
   type ProjectAccessRole,
   type ProjectComment
 } from '@openzcad/shared';
+import { useMediaQuery } from '../hooks/useMediaQuery';
 
 /** A thread and its replies, numbered as its pin is. */
 export interface CommentThread {
@@ -75,17 +77,58 @@ function when(createdAt: string): string {
   });
 }
 
+/**
+ * A comment's time as a list shows it: the time of day today, Yesterday,
+ * the weekday within the week, the date this year, the full date before.
+ * The full date and time stay in the element's title (`when`).
+ */
+export function shortWhen(createdAt: string, now = new Date()): string {
+  const date = new Date(createdAt);
+  const day = (value: Date) =>
+    new Date(value.getFullYear(), value.getMonth(), value.getDate()).getTime();
+  const days = Math.round((day(now) - day(date)) / 86_400_000);
+  if (days <= 0)
+    return date.toLocaleTimeString(undefined, { timeStyle: 'short' });
+  if (days === 1) return 'Yesterday';
+  if (days < 7) return date.toLocaleDateString(undefined, { weekday: 'long' });
+  return date.toLocaleDateString(
+    undefined,
+    date.getFullYear() === now.getFullYear()
+      ? { month: 'short', day: 'numeric' }
+      : { dateStyle: 'medium' }
+  );
+}
+
+/** Who wrote it and when, over the text: "You" for the reader's own. */
+function Byline({ name, createdAt }: { name: string; createdAt: string }) {
+  return (
+    <span className="comment-byline">
+      <span className="comment-author">{name}</span>
+      <time
+        className="comment-time"
+        dateTime={createdAt}
+        title={when(createdAt)}
+      >
+        {shortWhen(createdAt)}
+      </time>
+    </span>
+  );
+}
+
 /** A text box with Post and Cancel; clears itself after a post lands. */
 function Composer({
   label,
   submitLabel,
   onSubmit,
-  onCancel
+  onCancel,
+  inline = false
 }: {
   label: string;
   submitLabel: string;
   onSubmit(text: string): Promise<boolean>;
   onCancel?(): void;
+  /** One row, its button beside the field: a reply under a thread. */
+  inline?: boolean;
 }) {
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
@@ -98,12 +141,16 @@ function Composer({
     if (posted) setText('');
   }
   return (
-    <form className="comment-composer" onSubmit={(event) => void submit(event)}>
+    <form
+      className={`comment-composer${inline ? ' is-inline' : ''}`}
+      onSubmit={(event) => void submit(event)}
+    >
       <textarea
         aria-label={label}
         value={text}
         maxLength={MAX_PROJECT_COMMENT_TEXT}
-        rows={2}
+        rows={inline ? 1 : 2}
+        placeholder={inline ? `${submitLabel}…` : undefined}
         onChange={(event) => setText(event.target.value)}
         onKeyDown={(event) => {
           if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
@@ -158,6 +205,9 @@ export function CommentsPanel(props: CommentsPanelProps) {
     !visitor && (role !== 'viewer' || own(comment));
   const canDelete = (comment: ProjectComment) =>
     !visitor && (role === 'owner' || own(comment));
+  const author = (comment: ProjectComment) =>
+    own(comment) ? 'You' : comment.authorName;
+  const touch = useMediaQuery('(pointer: coarse)');
 
   const renderThread = ({ number, comment, replies }: CommentThread) => {
     const active = activeId === comment.commentId;
@@ -175,16 +225,54 @@ export function CommentsPanel(props: CommentsPanelProps) {
           <span className="comment-number" aria-hidden="true">
             {number}
           </span>
-          <span className="comment-thread-text">{comment.text}</span>
+          <span className="comment-thread-main">
+            <Byline name={author(comment)} createdAt={comment.createdAt} />
+            <span className="comment-thread-text">{comment.text}</span>
+            {comment.resolvedAt ? (
+              <span className="comment-meta">
+                Resolved by {comment.resolvedByName ?? 'a member'}
+              </span>
+            ) : null}
+            {!active && replies.length ? (
+              <span className="comment-meta">
+                {replies.length === 1 ? '1 reply' : `${replies.length} replies`}
+              </span>
+            ) : null}
+          </span>
         </button>
-        <p className="comment-meta">
-          {comment.authorName} · {when(comment.createdAt)}
-          {comment.resolvedAt
-            ? ` · Resolved by ${comment.resolvedByName ?? 'a member'}`
-            : ''}
-        </p>
         {active ? (
           <div className="comment-thread-body">
+            {canResolve(comment) || canDelete(comment) ? (
+              <span className="comment-thread-actions">
+                {canResolve(comment) ? (
+                  <button
+                    type="button"
+                    className="comment-action"
+                    onClick={() =>
+                      props.onResolve(comment.commentId, !comment.resolvedAt)
+                    }
+                  >
+                    {comment.resolvedAt ? (
+                      <RotateCcw size={14} aria-hidden="true" />
+                    ) : (
+                      <Check size={14} aria-hidden="true" />
+                    )}
+                    {comment.resolvedAt ? 'Reopen' : 'Resolve'}
+                  </button>
+                ) : null}
+                {canDelete(comment) ? (
+                  <button
+                    type="button"
+                    className="comment-action is-destructive"
+                    aria-label={`Delete comment ${number}`}
+                    onClick={() => props.onDelete(comment.commentId)}
+                  >
+                    <Trash2 size={14} aria-hidden="true" />
+                    Delete
+                  </button>
+                ) : null}
+              </span>
+            ) : null}
             {replies.length ? (
               <ul
                 className="comment-replies"
@@ -192,60 +280,35 @@ export function CommentsPanel(props: CommentsPanelProps) {
               >
                 {replies.map((reply) => (
                   <li key={reply.commentId} className="comment-reply">
-                    <p className="comment-reply-text">{reply.text}</p>
-                    <p className="comment-meta">
-                      {reply.authorName} · {when(reply.createdAt)}
+                    <span className="comment-reply-head">
+                      <Byline
+                        name={author(reply)}
+                        createdAt={reply.createdAt}
+                      />
                       {canDelete(reply) ? (
                         <button
                           type="button"
-                          className="comment-action"
+                          className="comment-action is-icon"
                           aria-label={`Delete reply by ${reply.authorName}`}
                           onClick={() => props.onDelete(reply.commentId)}
                         >
-                          <Trash2 size={12} aria-hidden="true" />
+                          <Trash2 size={14} aria-hidden="true" />
                         </button>
                       ) : null}
-                    </p>
+                    </span>
+                    <p className="comment-reply-text">{reply.text}</p>
                   </li>
                 ))}
               </ul>
             ) : null}
             {!comment.resolvedAt && signed ? (
               <Composer
+                inline
                 label={`Reply to comment ${number}`}
                 submitLabel="Reply"
                 onSubmit={(text) => props.onReply(comment.commentId, text)}
               />
             ) : null}
-            <span className="comment-thread-actions">
-              {canResolve(comment) ? (
-                <button
-                  type="button"
-                  className="comment-action"
-                  onClick={() =>
-                    props.onResolve(comment.commentId, !comment.resolvedAt)
-                  }
-                >
-                  {comment.resolvedAt ? (
-                    <RotateCcw size={12} aria-hidden="true" />
-                  ) : (
-                    <Check size={12} aria-hidden="true" />
-                  )}
-                  {comment.resolvedAt ? 'Reopen' : 'Resolve'}
-                </button>
-              ) : null}
-              {canDelete(comment) ? (
-                <button
-                  type="button"
-                  className="comment-action"
-                  aria-label={`Delete comment ${number}`}
-                  onClick={() => props.onDelete(comment.commentId)}
-                >
-                  <Trash2 size={12} aria-hidden="true" />
-                  Delete
-                </button>
-              ) : null}
-            </span>
           </div>
         ) : null}
       </li>
@@ -309,7 +372,7 @@ export function CommentsPanel(props: CommentsPanelProps) {
             />
           ) : placing ? (
             <p className="comments-note" role="status">
-              Click the model to pin your comment.{' '}
+              {touch ? 'Tap' : 'Click'} the model to pin your comment.{' '}
               <button
                 type="button"
                 className="comment-action"
@@ -348,11 +411,12 @@ export function CommentsPanel(props: CommentsPanelProps) {
                 <>
                   <button
                     type="button"
-                    className="comment-action"
+                    className="comments-resolved-toggle"
                     aria-expanded={showResolved}
                     onClick={() => setShowResolved((shown) => !shown)}
                   >
-                    {showResolved ? 'Hide' : 'Show'} {resolved.length} resolved
+                    <ChevronRight size={16} aria-hidden="true" />
+                    Resolved ({resolved.length})
                   </button>
                   {showResolved ? (
                     <ul

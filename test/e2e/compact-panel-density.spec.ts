@@ -156,23 +156,29 @@ for (const size of [PORTRAIT, LANDSCAPE]) {
       expect(toggleBox.bottom - toggleBox.top).toBe(rowBox.bottom - rowBox.top);
 
       // N9: Revisions' actions in secondary type with 18px glyphs, the time
-      // not in mono, and "This device" said once, not on every row.
+      // not in mono, and "This device" said once, not on every row. A
+      // closed row is its name over its time as a caption; its actions show
+      // once a tap opens it (the iPhone polish review).
       await openPanel(page, 'Revisions');
       await settled(page);
       expect(await smallTargets(page, '.compact-panel-body')).toEqual([]);
-      const action = body.locator('.revision-action').first();
-      await expect(action).toHaveCSS('font-size', '15px');
-      for (const [width] of await sizes(
-        page,
-        '.compact-panel-body .revision-action svg'
-      )) {
-        expect(width).toBe(18);
-      }
+      await expect(body.locator('.revision-action').first()).toBeHidden();
       const time = body.locator('.revision-time').first();
-      await expect(time).toHaveCSS('font-size', '15px');
+      await expect(time).toHaveCSS('font-size', '13px');
       expect(
         await time.evaluate((element) => getComputedStyle(element).fontFamily)
       ).not.toMatch(/mono/i);
+      await body.locator('.revision-reason').first().tap();
+      const action = body.locator('.revision-row.is-open .revision-action');
+      await expect(action.first()).toBeVisible();
+      await expect(action.first()).toHaveCSS('font-size', '15px');
+      expect(await smallTargets(page, '.compact-panel-body')).toEqual([]);
+      for (const [width] of await sizes(
+        page,
+        '.compact-panel-body .revision-row.is-open .revision-action svg'
+      )) {
+        expect(width).toBe(18);
+      }
       await expect(body.locator('.revision-sync')).toHaveCount(0);
       await expect(body.getByText('All stored on this device')).toHaveCount(1);
 
