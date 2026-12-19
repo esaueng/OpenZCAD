@@ -589,6 +589,27 @@ test.describe('the compact workspace panels', () => {
       await expect(actions).toHaveCount(0);
       alsoReached('body-visibility');
 
+      // The menu moves a step one place: the second up, then back down.
+      actions = await holdRow(page, second);
+      await expect(
+        actions.getByRole('menuitem', { name: 'Move down' })
+      ).toBeVisible();
+      await actions.getByRole('menuitem', { name: 'Move up' }).tap();
+      await expect(actions).toHaveCount(0);
+      await expect(rows.nth(0).locator('.compact-row-name')).toHaveText(
+        secondName
+      );
+      actions = await holdRow(page, rows.nth(0));
+      await expect(
+        actions.getByRole('menuitem', { name: 'Move up' })
+      ).toHaveCount(0);
+      await actions.getByRole('menuitem', { name: 'Move down' }).tap();
+      await expect(actions).toHaveCount(0);
+      await expect(rows.nth(0).locator('.compact-row-name')).toHaveText(
+        'Base plate'
+      );
+      reached('feature-reorder');
+
       // Swipe left: Delete.
       const last = rows.nth(2);
       const lastName = (await last
