@@ -3475,6 +3475,14 @@
   min-height: var(--compact-target);
 }
 
+/* A visitor's name, signed on a shared link: a finger's field at the
+   no-zoom size, as the composer's is (review of #3322). */
+.compact-panel-body .comments-visitor-name input {
+  min-height: var(--compact-target);
+  font-size: 16px;
+  border-radius: var(--radius-md);
+}
+
 /* A line a phone's dialog can do without (4 Dec 2026 review): the mesh
    export's note that its check is optional, which its button already
    shows. The image export's render scope stays: it is the only line that

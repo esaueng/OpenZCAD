@@ -188,6 +188,17 @@ describe('compact polish', () => {
     expect(folded).not.toMatch(/background:/);
   });
 
+  it('draws every Comments field at the no-zoom size on the phone', () => {
+    for (const selector of [
+      '.compact-panel-body .comment-composer textarea',
+      '.compact-panel-body .comments-visitor-name input'
+    ]) {
+      const field = rules(css, selector).join('');
+      expect(field, selector).toMatch(/font-size:\s*16px/);
+      expect(field, selector).toMatch(/min-height:\s*var\(--compact-target\)/);
+    }
+  });
+
   it('leads a top-level sheet with its title, the grip centred above', () => {
     expect(
       rules(css, '.compact-sheet-head.is-top-level .compact-sheet-grip').join(
