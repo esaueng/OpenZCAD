@@ -40,16 +40,18 @@ export function sketchHistoryBoundary(
  * the sketch opened. Nothing to step is not a crossing: the spent command
  * says that itself.
  *
- * `announced` is a notice's own Undo, offered for the step it just
- * reported: a step taken while the sketch is open (a History row deleted
- * from its menu, say) is undone there, as the notice says it will be.
- * History from before the sketch opened stays out of reach either way.
+ * `announced` is the entry a notice's own Undo was offered for, taken when
+ * it reported the step (`historyEntryToStep`): while that entry is still
+ * the next to undo and was taken in the sketch (a History row deleted from
+ * its menu, say), it is undone there, as the notice says it will be. A
+ * later step in between, or history from before the sketch opened, keeps
+ * the sketch's own rule.
  */
 export function historyStepCrossesSketch(
   step: 'undo' | 'redo',
   source: SketchHistorySource | null | undefined,
   boundary: SketchHistoryBoundary | null,
-  { announced = false }: { readonly announced?: boolean } = {}
+  { announced = null }: { readonly announced?: string | null } = {}
 ): boolean {
   if (!source || !boundary) return false;
   const history = actorHistory(source);
@@ -58,13 +60,26 @@ export function historyStepCrossesSketch(
     history.entries[step === 'undo' ? history.cursor - 1 : history.cursor];
   if (!entry) return false;
   if (boundary.entryIds.has(entry.id)) return true;
-  if (announced) return false;
+  if (announced !== null && entry.id === announced) return false;
   // Project controls remain available in a sketch. A later units change,
   // for example, still belongs to the project. Never skip over it. A
   // transaction can include a parameter alongside its sketch edit.
   return !entry.commandKinds?.some(
     (kind) =>
       kind.startsWith('sketch.') || kind.startsWith('reference-dimension.')
+  );
+}
+
+/** The id of the entry Undo or Redo would step next, if any. */
+export function historyEntryToStep(
+  step: 'undo' | 'redo',
+  source: SketchHistorySource | null | undefined
+): string | null {
+  const history = source ? actorHistory(source) : undefined;
+  if (!history) return null;
+  return (
+    history.entries[step === 'undo' ? history.cursor - 1 : history.cursor]
+      ?.id ?? null
   );
 }
 

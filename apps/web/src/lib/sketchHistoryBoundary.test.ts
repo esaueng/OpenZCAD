@@ -8,6 +8,7 @@ import {
   type ProjectDocument
 } from '@openzcad/shared';
 import {
+  historyEntryToStep,
   historyStepCrossesSketch,
   sketchHistoryBoundary,
   sketchHistoryRefusal
@@ -78,15 +79,33 @@ describe('the sketch history boundary (audit #6)', () => {
     const manager = sheetAdded();
     const boundary = sketchHistoryBoundary(manager);
     manager.execute(commandFactories.setDisplayUnits({ units: 'inch' }));
+    const announced = historyEntryToStep('undo', manager);
+    expect(announced).not.toBeNull();
     expect(historyStepCrossesSketch('undo', manager, boundary)).toBe(true);
     expect(
-      historyStepCrossesSketch('undo', manager, boundary, { announced: true })
+      historyStepCrossesSketch('undo', manager, boundary, { announced })
     ).toBe(false);
     manager.undo();
     expect(manager.document.displayUnits).not.toBe('inch');
-    // What came before the sketch stays out of reach, announced or not.
+    // What came before the sketch stays out of reach, whichever entry a
+    // notice names.
     expect(
-      historyStepCrossesSketch('undo', manager, boundary, { announced: true })
+      historyStepCrossesSketch('undo', manager, boundary, {
+        announced: historyEntryToStep('undo', manager)
+      })
+    ).toBe(true);
+  });
+
+  it('keeps the sketch’s rule once a later step stands before the announced one', () => {
+    // Review on #3324: the notice for one step stays up while another is
+    // taken; its Undo must not take back that other step instead.
+    const manager = sheetAdded();
+    const boundary = sketchHistoryBoundary(manager);
+    manager.execute(commandFactories.setDisplayUnits({ units: 'inch' }));
+    const announced = historyEntryToStep('undo', manager);
+    manager.execute(commandFactories.setDisplayUnits({ units: 'cm' }));
+    expect(
+      historyStepCrossesSketch('undo', manager, boundary, { announced })
     ).toBe(true);
   });
 
