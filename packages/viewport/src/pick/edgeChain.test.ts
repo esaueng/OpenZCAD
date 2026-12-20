@@ -9,7 +9,10 @@ import {
   closedCircleLoopFrom,
   closedCircleLoopSelections,
   edgeRunFrom,
-  edgeRunSelections
+  edgeRunSelections,
+  splitCurveFrom,
+  wholeEdgeFrom,
+  wholeEdgeSelections
 } from './edgeChain';
 
 /** An edge from a polyline given as [x, y, z] points. */
@@ -594,3 +597,143 @@ describe('a circle split into arcs', () => {
     ]);
   });
 });
+
+describe('a curve split where it crosses a seam', () => {
+  /** An open edge through `points`, running between two kernel vertices. */
+  function piece(
+    topologyId: string,
+    points: number[][],
+    vertexIds: [number, number],
+    displayRole: 'feature' | 'seam' = 'feature'
+  ): EdgeTopology {
+    return { ...edge(topologyId, points), vertexIds, displayRole };
+  }
+
+  /**
+   * The front half of a branch pipe's saddle, cut in two at the main pipe's
+   * seam (vertex 2), with that seam running off along the main pipe.
+   */
+  function saddle(): EdgeTopology[] {
+    return [
+      saddlePiece('left', 180, 270, [1, 2]),
+      saddlePiece('right', 270, 360, [2, 3]),
+      piece(
+        'seam',
+        [
+          [-40, -8, 6],
+          [0, -8, 6],
+          [40, -8, 6]
+        ],
+        [4, 2],
+        'seam'
+      )
+    ];
+  }
+
+  it('takes both halves of the line on a single click', () => {
+    expect(splitCurveFrom(saddle(), 'left')).toEqual(['left', 'right']);
+    expect(splitCurveFrom(saddle(), 'right')).toEqual(['left', 'right']);
+    expect(wholeEdgeFrom(saddle(), 'right')).toEqual(['left', 'right']);
+  });
+
+  it('stops where a visible edge meets the vertex', () => {
+    // The reported tee before its split seam was hidden: the line along the
+    // main pipe is drawn, so the vertex is a real junction of three edges
+    // and the click keeps to the one under the pointer.
+    const edges = saddle().map((entry) =>
+      entry.topologyId === 'seam'
+        ? { ...entry, displayRole: 'feature' as const }
+        : entry
+    );
+    expect(splitCurveFrom(edges, 'left')).toEqual(['left']);
+  });
+
+  it('keeps a corner even where only two edges meet', () => {
+    const edges = [
+      piece(
+        'a',
+        [
+          [0, 0, 0],
+          [5, 0, 0],
+          [10, 0, 0]
+        ],
+        [1, 2]
+      ),
+      // 20 degrees off straight: inside the double-click cone, but a corner.
+      piece(
+        'b',
+        [
+          [10, 0, 0],
+          [10 + 10 * Math.cos(Math.PI / 9), 10 * Math.sin(Math.PI / 9), 0]
+        ],
+        [2, 3]
+      )
+    ];
+    expect(splitCurveFrom(edges, 'a')).toEqual(['a']);
+    expect(edgeRunFrom(edges, 'a')).toEqual(['a', 'b']);
+  });
+
+  it('closes a curve cut into several pieces without walking round twice', () => {
+    // A whole saddle in four pieces, as the kernel cuts a fused tee's.
+    const quarter = (
+      id: string,
+      from: number,
+      to: number,
+      vertexIds: [number, number]
+    ) => saddlePiece(id, from, to, vertexIds);
+    const edges = [
+      quarter('q1', 0, 90, [1, 2]),
+      quarter('q2', 90, 180, [2, 3]),
+      quarter('q3', 180, 270, [3, 4]),
+      quarter('q4', 270, 360, [4, 1])
+    ];
+    const pieces = splitCurveFrom(edges, 'q2');
+    expect([...pieces].sort()).toEqual(['q1', 'q2', 'q3', 'q4']);
+    expect(new Set(pieces).size).toBe(4);
+  });
+
+  it('joins nothing for edges that publish no vertices', () => {
+    const edges = saddle().map(({ vertexIds: _vertexIds, ...rest }) => rest);
+    expect(splitCurveFrom(edges, 'left')).toEqual(['left']);
+  });
+
+  it('answers a hidden seam with nothing and an unknown id with nothing', () => {
+    expect(splitCurveFrom(saddle(), 'seam')).toEqual([]);
+    expect(splitCurveFrom(saddle(), 'missing')).toEqual([]);
+  });
+
+  it('publishes every identity of every piece', () => {
+    const edges = saddle().map((entry, index) => ({ ...entry, hash: 20 + index }));
+    expect(
+      wholeEdgeSelections(edges, 'left', toBodyId('body-1')).map(
+        ({ topologyId, hash, kind }) => ({ topologyId, hash, kind })
+      )
+    ).toEqual([
+      { topologyId: 'left', hash: 20, kind: 'edge' },
+      { topologyId: 'right', hash: 21, kind: 'edge' }
+    ]);
+  });
+});
+
+/**
+ * A stretch of the curve where an 8 mm branch pipe standing on the Z axis
+ * meets a 10 mm main pipe lying along X: x = 8 cos t, y = 8 sin t,
+ * z = sqrt(100 - y^2), finely sampled between two angles in degrees. Not
+ * planar, so no stretch of it is a circle.
+ */
+function saddlePiece(
+  topologyId: string,
+  startDeg: number,
+  endDeg: number,
+  vertexIds: [number, number]
+): EdgeTopology {
+  const points: number[][] = [];
+  const segments = 24;
+  for (let step = 0; step <= segments; step += 1) {
+    const angle =
+      ((startDeg + ((endDeg - startDeg) * step) / segments) * Math.PI) / 180;
+    const y = 8 * Math.sin(angle);
+    points.push([8 * Math.cos(angle), y, Math.sqrt(100 - y * y)]);
+  }
+  return { ...edge(topologyId, points), vertexIds };
+}

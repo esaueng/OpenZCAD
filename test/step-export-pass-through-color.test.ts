@@ -197,10 +197,37 @@ describe(
         expect(bodies.colors).toEqual(['#75a8c9']);
         expect(stepColours(bodies.text)).toEqual(['#75a8c9']);
 
-        // Unpinned, the active row's running offset has no colour of its own.
+        // Unpinned, the active row's running offset inherits the same colour.
         const unpinned = await adapter.exportStepBodies(base);
-        expect(unpinned.colors).toEqual([null]);
-        expect(stepColours(unpinned.text)).toEqual([DEFAULT_BODY_COLOR]);
+        expect(unpinned.colors).toEqual(['#75a8c9']);
+        expect(stepColours(unpinned.text)).toEqual(['#75a8c9']);
+      } finally {
+        adapter.dispose();
+      }
+    });
+  }
+);
+
+describe(
+  'a running step keeps the colour chosen for its input',
+  { timeout: 60_000 },
+  () => {
+    it('draws and exports the offset result in the fitting’s chosen colour', async () => {
+      const adapter = await createExactKernelAdapter();
+      try {
+        // Colour picked on the fitting (marked chosen), then a later step
+        // that replaces it: the result must not fall back to the default.
+        const { document: base, fitting, offset } = fittingWithOffset();
+        const document = setBodyMetadata(base, fitting, {
+          [BODY_COLOR_METADATA_KEY]: '#fb923c',
+          [BODY_COLOR_CHOSEN_METADATA_KEY]: true
+        });
+        const derived = await adapter.syncDocument(document);
+        expect(derived.exportableBodyIds).toEqual([offset]);
+        expect(derived.bodyRepresentations[offset]!.color).toBe('#fb923c');
+        const exported = await adapter.exportStepBodies(document);
+        expect(exported.colors).toEqual(['#fb923c']);
+        expect(stepColours(exported.text)).toEqual(['#fb923c']);
       } finally {
         adapter.dispose();
       }

@@ -969,6 +969,9 @@ export function assemblyRowDrawnParts(
   );
   const shownIn = new Map<string, Map<string, BodyId | null> | null>();
   const builtRows = new Map<string, ProjectDocument>();
+  // #3196: parts a built row hides on purpose, by row: the row built their
+  // body, so no failure there (of a body made from it, say) is theirs.
+  const hiddenIn = new Map<string, Set<string>>();
   const shown = (rowId: string) => {
     if (!shownIn.has(rowId)) {
       const built = rowDocument(rowId);
@@ -981,8 +984,13 @@ export function assemblyRowDrawnParts(
           (bodyId) => isLive(built, bodyId)
         );
         const hidden = getParameterHiddenBodyIds(built);
+        const hiddenParts = new Set<string>();
         for (const [componentId, bodyId] of bodies)
-          if (bodyId && hidden.has(bodyId)) bodies.set(componentId, null);
+          if (bodyId && hidden.has(bodyId)) {
+            bodies.set(componentId, null);
+            hiddenParts.add(componentId);
+          }
+        hiddenIn.set(rowId, hiddenParts);
         shownIn.set(rowId, bodies);
       }
     }
@@ -994,7 +1002,9 @@ export function assemblyRowDrawnParts(
     const rowBodyId = bodies?.get(c.id) ?? null;
     const built = builtRows.get(row.id);
     const failure =
-      built && rowBodyId === null ? (rowFailure?.(built, c) ?? null) : null;
+      built && rowBodyId === null && !hiddenIn.get(row.id)?.has(c.id)
+        ? (rowFailure?.(built, c) ?? null)
+        : null;
     return {
       componentId: c.id,
       componentName: c.name,
@@ -1094,6 +1104,16 @@ export interface AssemblyRowDraw {
    * which writes the live body once, refuses them.
    */
   shared: Map<string, AssemblyRowDrawnPart>;
+  /**
+   * AS09 (#3045): the parts that draw nothing and stand for no body the
+   * model shows, by part id: their row shows no body for them, and the
+   * model builds none. Assemble's solve leaves them out, as it leaves out
+   * any part without a shown body, and so does an export's
+   * (`exportAssemblyPlacements`). A part whose live body the model shows
+   * keeps its place in Assemble's solve, its mesh only hidden, so it is not
+   * here.
+   */
+  leftOut: Set<string>;
 }
 
 /**
@@ -1112,6 +1132,7 @@ export function assemblyRowDraw(
   const removed = new Set<BodyId>();
   const failed = new Map<BodyId, AssemblyRowDrawnPart>();
   const shared = new Map<string, AssemblyRowDrawnPart>();
+  const leftOut = new Set<string>();
   // Re-inserted, so the map stays in the deciding parts' display order.
   const draw = (bodyId: BodyId, part: AssemblyRowDrawnPart) => {
     fromRow.delete(bodyId);
@@ -1129,13 +1150,12 @@ export function assemblyRowDraw(
   for (const part of parts) {
     if (part.sharesLiveBodyWith) shared.set(part.componentId, part);
     else if (part.pending) draw(part.liveBodyId ?? part.componentBodyId, part);
+    else if (part.rowBodyId !== null)
+      draw(part.liveBodyId ?? part.rowBodyId, part);
     else if (part.liveBodyId !== null) {
-      if (part.rowBodyId !== null) draw(part.liveBodyId, part);
-      else {
-        fromRow.delete(part.liveBodyId);
-        remove(part.liveBodyId, part);
-      }
-    } else if (part.rowBodyId !== null) draw(part.rowBodyId, part);
+      fromRow.delete(part.liveBodyId);
+      remove(part.liveBodyId, part);
+    } else leftOut.add(part.componentId);
   }
   // A part that draws nothing at all: the body it was made from is not the
   // model's to write either, should a caller have scoped it unbuilt.
@@ -1147,7 +1167,7 @@ export function assemblyRowDraw(
       !fromRow.has(part.componentBodyId)
     )
       remove(part.componentBodyId, part);
-  return { fromRow, removed, failed, shared };
+  return { fromRow, removed, failed, shared, leftOut };
 }
 
 /**

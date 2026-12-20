@@ -3,10 +3,13 @@ import { CommandManager, commandFactories } from '@openzcad/command-system';
 import {
   addPrimitiveFeature,
   assertStorableDocument,
+  booleanBodies,
   createProjectDocument,
   holeBody,
   holeCallout,
   normalizeDocument,
+  threadBody,
+  transformBody,
   type HoleInput
 } from '@openzcad/document-core';
 import { createExactKernelAdapter } from '@openzcad/kernel-adapter/exact';
@@ -24,11 +27,15 @@ import {
   type ProjectDocument
 } from '@openzcad/shared';
 import {
+  annotationThreadSystem,
+  brokenAnnotationAdvice,
   composeSheetAnnotations,
   drawingNumberFormat,
   generalToleranceTable,
+  holeCalloutLookup,
   resolveDrawingAnnotation,
-  resolveSheetAnnotations
+  resolveSheetAnnotations,
+  threadClassOptions
 } from '../apps/web/src/lib/drawing/annotations';
 import { composeSheetPage } from '../apps/web/src/lib/drawing/sheetPage';
 import {
@@ -44,6 +51,16 @@ import {
   fitDeviations,
   formatArcMinutes
 } from '../apps/web/src/lib/drawing/isoTolerances';
+import { auditDrawingDimensions } from '../apps/web/src/lib/drawing/dimensionAudit';
+import { planAutoDimensions } from '../apps/web/src/lib/drawing/autoDimension';
+import { drawnViews } from './helpers/drawing-auto-dimension-harness';
+import {
+  createCadDocumentDigest,
+  parseCadPatchProposal
+} from '@openzcad/ai-contracts';
+import { drawingProposalProblems } from '../apps/web/src/lib/drawing/assistantContext';
+import { preflightDrawingPatch } from '../apps/web/src/lib/drawing/assistantPreflight';
+import { drawingAssistantSource } from '../apps/web/src/lib/drawing/assistantSource';
 
 /**
  * D07 slice B (schema v105): ISO 286 fit classes and ISO 965 / UN thread
@@ -382,6 +399,539 @@ describe('D07 fits and general tolerances (schema v105)', () => {
     const reamed = await read(drill({}), { fit: 'H7' });
     expect(reamed.ok && reamed.resolved.label).toBe('Ø5 H7 +0.012/0');
   }, 180_000);
+
+  it('checks a classed tapped bore as covering what the unclassed one does (#2169)', async () => {
+    // The issue's 54 × 36 × 8 plate, a cosmetic tapped hole through it.
+    const document = addPrimitiveFeature(
+      createProjectDocument('Plate', toUserId('test')),
+      {
+        name: 'Plate',
+        primitiveKind: 'box',
+        dimensions: { width: 54, height: 36, depth: 8 }
+      }
+    );
+    const derived = await adapter.syncDocument(document);
+    const body = derived.bodyRepresentations[last(document)]!;
+    const face = body.topology!.faces.find(
+      (candidate) =>
+        candidate.geometry?.surfaceType === 'plane' &&
+        (candidate.geometry.normal?.z ?? 0) > 0.999 &&
+        Math.abs(
+          (candidate.geometry.centroid ?? candidate.geometry.center).z -
+            body.bbox.max.z
+        ) < 1e-6
+    )!;
+    const tapped = async (standard: HoleInput['standard'], size: number) => {
+      const holed = holeBody(document, {
+        name: 'Hole',
+        targetBodyId: last(document),
+        faceHash: face.hash,
+        ...(face.reference ? { faceReference: face.reference } : {}),
+        style: 'simple',
+        diameter: size,
+        depthMode: 'through',
+        position: { u: 0, v: 0 },
+        positionAnchor: 'centroid',
+        standard,
+        tapped: { cosmetic: true }
+      }).document;
+      const bodies = (await adapter.syncDocument(holed)).bodyRepresentations;
+      const bodyId = last(holed);
+      const rim = bodies[bodyId]!.topology!.edges.find(
+        (edge) =>
+          edge.curve?.circle &&
+          Math.abs(edge.curve.circle.radius - size / 2) < 1e-6 &&
+          Math.abs(edge.curve.circle.center.z - 8) < 1e-6
+      )!;
+      const edge = {
+        bodyId,
+        hash: rim.hash,
+        ...(rim.reference ? { reference: rim.reference } : {})
+      };
+      const holes = (featureId: FeatureId) => holeCallout(holed, featureId);
+      const audit = (extra: Record<string, unknown>) => {
+        const sheet = sheetOf(bodyId, [diameter(edge, extra)]);
+        return {
+          label: resolveSheetAnnotations(sheet, bodies, 'mm', holes).get(
+            id('d')
+          ),
+          audit: auditDrawingDimensions(sheet, bodies, 'mm', undefined, holes),
+          plan: planAutoDimensions(
+            sheet,
+            drawnViews(sheet, bodies),
+            bodies,
+            'mm',
+            undefined,
+            holes
+          ).annotations.filter((annotation) => annotation.kind === 'diameter')
+        };
+      };
+      return audit;
+    };
+    const coverage = (
+      read: ReturnType<Awaited<ReturnType<typeof tapped>>>
+    ) => ({
+      stated: read.audit.stated,
+      required: read.audit.required,
+      missing: read.audit.missing.map((entry) => entry.message),
+      unchecked: read.audit.unchecked
+    });
+
+    // 1/4-20 UNC tap drill: Ø0.201 in (5.11 mm), as in the issue.
+    const inch = await tapped(
+      { system: 'ansi', size: '1/4', kind: 'tap-drill' },
+      0.201 * 25.4
+    );
+    const none = inch({});
+    expect(none.label?.ok && none.label.resolved.label).toBe('1/4-20 UNC THRU');
+    expect(none.audit.stated).toBe(1);
+    expect(none.audit.unchecked).toEqual([]);
+    expect(none.audit.missing.map((entry) => entry.message).join()).not.toMatch(
+      /Ø5\.11 diameter/
+    );
+    expect(none.plan).toEqual([]);
+    const classed = inch({ threadClass: '2B' });
+    expect(classed.label?.ok && classed.label.resolved.label).toBe(
+      '1/4-20 UNC-2B THRU'
+    );
+    expect(coverage(classed)).toEqual(coverage(none));
+    // Auto-dimension sees the bore stated too: no second callout for it.
+    expect(classed.plan).toEqual([]);
+
+    // A metric class covers its bore alike.
+    const metric = await tapped(
+      { system: 'iso', size: 'M6', kind: 'tap-drill' },
+      5
+    );
+    const plain = metric({});
+    const six = metric({ threadClass: '6H' });
+    expect(six.label?.ok && six.label.resolved.label).toBe('M6×1-6H THRU');
+    expect(plain.audit.stated).toBe(1);
+    expect(coverage(six)).toEqual(coverage(plain));
+
+    // A class of the other system still measures nothing, as today.
+    const mismatched = metric({ threadClass: '2B' });
+    expect(mismatched.label?.ok).toBe(false);
+    expect(mismatched.audit.stated).toBe(0);
+    expect(mismatched.audit.unchecked).toEqual([
+      {
+        annotationId: id('d'),
+        message: 'It does not measure anything in the current model.'
+      }
+    ]);
+  }, 180_000);
+
+  it('has the assistant read a tapped bore’s callout as Dimension Check does (#3201)', async () => {
+    // The issue's plate, a cosmetic 1/4-20 UNC tapped hole through it.
+    const document = addPrimitiveFeature(
+      createProjectDocument('Plate', toUserId('test')),
+      {
+        name: 'Plate',
+        primitiveKind: 'box',
+        dimensions: { width: 54, height: 36, depth: 8 }
+      }
+    );
+    const derived = await adapter.syncDocument(document);
+    const body = derived.bodyRepresentations[last(document)]!;
+    const face = body.topology!.faces.find(
+      (candidate) =>
+        candidate.geometry?.surfaceType === 'plane' &&
+        (candidate.geometry.normal?.z ?? 0) > 0.999 &&
+        Math.abs(
+          (candidate.geometry.centroid ?? candidate.geometry.center).z -
+            body.bbox.max.z
+        ) < 1e-6
+    )!;
+    const size = 0.201 * 25.4;
+    const holed = holeBody(document, {
+      name: 'Hole',
+      targetBodyId: last(document),
+      faceHash: face.hash,
+      ...(face.reference ? { faceReference: face.reference } : {}),
+      style: 'simple',
+      diameter: size,
+      depthMode: 'through',
+      position: { u: 0, v: 0 },
+      positionAnchor: 'centroid',
+      standard: { system: 'ansi', size: '1/4', kind: 'tap-drill' },
+      tapped: { cosmetic: true }
+    }).document;
+    const bodies = (await adapter.syncDocument(holed)).bodyRepresentations;
+    const bodyId = last(holed);
+    const rim = bodies[bodyId]!.topology!.edges.find(
+      (edge) =>
+        edge.curve?.circle &&
+        Math.abs(edge.curve.circle.radius - size / 2) < 1e-6 &&
+        Math.abs(edge.curve.circle.center.z - 8) < 1e-6
+    )!;
+    const edge = {
+      bodyId,
+      hash: rim.hash,
+      ...(rim.reference ? { reference: rim.reference } : {})
+    };
+    const holes = (featureId: FeatureId) => holeCallout(holed, featureId);
+    const empty = sheetOf(bodyId, []);
+    const views = drawnViews(empty, bodies);
+
+    for (const [extra, label] of [
+      [{}, '1/4-20 UNC THRU'],
+      [{ threadClass: '2B' }, '1/4-20 UNC-2B THRU']
+    ] as const) {
+      const sheet = sheetOf(bodyId, [diameter(edge, extra)]);
+      // What the sheet's Dimension Check finds.
+      const check = auditDrawingDimensions(
+        sheet,
+        bodies,
+        'mm',
+        undefined,
+        holes
+      );
+      expect(check.stated).toBe(1);
+      expect(check.missing.map((entry) => entry.message).join()).not.toMatch(
+        /Ø5\.11 diameter/
+      );
+      const source = drawingAssistantSource({
+        sheet,
+        views,
+        bodies,
+        units: 'mm',
+        ready: true,
+        holeCallouts: holes
+      });
+
+      // The digest labels the callout as the sheet does, and its check
+      // agrees with Dimension Check.
+      const digest = source.digest();
+      expect(digest.annotations).toEqual([
+        expect.objectContaining({ label, broken: null })
+      ]);
+      expect(digest.audit).toEqual({
+        missing: check.missing.map(({ message }) => ({ message })),
+        redundant: check.redundant.map(({ annotationId, message }) => ({
+          annotationId,
+          message
+        })),
+        unmeasurable: check.unmeasurable.map(({ message }) => ({ message })),
+        stated: check.stated,
+        required: check.required
+      });
+
+      // The proposal check passes the callout as a new annotation.
+      expect(
+        drawingProposalProblems({
+          before: empty,
+          after: sheet,
+          bodies,
+          units: 'mm',
+          holes
+        })
+      ).toEqual([]);
+
+      // The assistant's auto-dimension adds no second callout for the bore,
+      // and its preflight passes what it does add.
+      expect(
+        source.autoDimension!().annotations.filter(
+          (annotation) => annotation.kind === 'diameter'
+        )
+      ).toEqual([]);
+      const manager = new CommandManager(holed);
+      manager.execute(commandFactories.addDrawingSheet({ sheet }));
+      const { sheet: after } = preflightDrawingPatch(
+        manager.document,
+        parseCadPatchProposal({
+          proposalId: 'auto',
+          summary: 'Dimension the sheet',
+          assumptions: [],
+          preserveGeometry: false,
+          operations: [
+            {
+              kind: 'auto_dimension_drawing',
+              sheetId,
+              viewIds: null,
+              dimensionKinds: null
+            }
+          ]
+        }),
+        source
+      );
+      expect(
+        (after.annotations ?? []).filter(
+          (annotation) => annotation.kind === 'diameter'
+        )
+      ).toHaveLength(1);
+
+      // A plain Ø the assistant proposes beside the callout repeats it.
+      const [bore] = digest.annotations[0]!.edgeRefs;
+      expect(() =>
+        preflightDrawingPatch(
+          manager.document,
+          parseCadPatchProposal(
+            {
+              proposalId: 'again',
+              summary: 'Dimension the hole',
+              assumptions: [],
+              preserveGeometry: false,
+              operations: [
+                {
+                  kind: 'add_drawing_annotations',
+                  sheetId,
+                  annotations: [
+                    {
+                      annotationKind: 'diameter',
+                      viewId: topId,
+                      direction: null,
+                      from: null,
+                      to: null,
+                      edgeRefs: [bore],
+                      text: null,
+                      placementMm: { x: -20, y: 20 },
+                      decimals: null
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              ...createCadDocumentDigest(manager.document, {
+                featureIds: [],
+                bodyIds: [],
+                topologies: []
+              }),
+              drawing: digest
+            }
+          ),
+          source
+        )
+      ).toThrow(/repeats a value/);
+    }
+  }, 180_000);
+
+  it('offers only the tapped thread’s system’s classes, and says so when one is not (#2168)', async () => {
+    const document = addPrimitiveFeature(
+      createProjectDocument('Plate', toUserId('test')),
+      {
+        name: 'Plate',
+        primitiveKind: 'box',
+        dimensions: { width: 54, height: 36, depth: 8 }
+      }
+    );
+    const derived = await adapter.syncDocument(document);
+    const body = derived.bodyRepresentations[last(document)]!;
+    const face = body.topology!.faces.find(
+      (candidate) =>
+        candidate.geometry?.surfaceType === 'plane' &&
+        (candidate.geometry.normal?.z ?? 0) > 0.999 &&
+        Math.abs(
+          (candidate.geometry.centroid ?? candidate.geometry.center).z -
+            body.bbox.max.z
+        ) < 1e-6
+    )!;
+    const tapped = async (standard: HoleInput['standard'], size: number) => {
+      const holed = holeBody(document, {
+        name: 'Hole',
+        targetBodyId: last(document),
+        faceHash: face.hash,
+        ...(face.reference ? { faceReference: face.reference } : {}),
+        style: 'simple',
+        diameter: size,
+        depthMode: 'through',
+        position: { u: 0, v: 0 },
+        positionAnchor: 'centroid',
+        standard,
+        tapped: { cosmetic: true }
+      }).document;
+      const bodies = (await adapter.syncDocument(holed)).bodyRepresentations;
+      const bodyId = last(holed);
+      const rim = bodies[bodyId]!.topology!.edges.find(
+        (edge) =>
+          edge.curve?.circle &&
+          Math.abs(edge.curve.circle.radius - size / 2) < 1e-6 &&
+          Math.abs(edge.curve.circle.center.z - 8) < 1e-6
+      )!;
+      const edge = {
+        bodyId,
+        hash: rim.hash,
+        ...(rim.reference ? { reference: rim.reference } : {})
+      };
+      return (extra: Record<string, unknown>) => {
+        const annotation = diameter(edge, extra);
+        const resolution = resolveDrawingAnnotation(
+          annotation,
+          topView(bodyId),
+          bodies,
+          'mm',
+          (featureId: FeatureId) => holeCallout(holed, featureId)
+        );
+        const system = annotationThreadSystem(annotation, resolution);
+        return {
+          resolution,
+          system,
+          options: threadClassOptions(system),
+          advice: resolution.ok
+            ? null
+            : brokenAnnotationAdvice(annotation, resolution)
+        };
+      };
+    };
+    const metric = await tapped(
+      { system: 'iso', size: 'M6', kind: 'tap-drill' },
+      5
+    );
+    const inch = await tapped(
+      { system: 'ansi', size: '1/4', kind: 'tap-drill' },
+      0.201 * 25.4
+    );
+    const iso965 = ['4H', '5H', '6H', '7H', '8H', '4G', '5G', '6G', '7G', '8G'];
+
+    // The menu offers the thread's own system's classes, classed or not.
+    // A toleranced diameter prints no callout but is still on the thread,
+    // whose class would replace its tolerance (#2168 review).
+    for (const extra of [
+      {},
+      { threadClass: '6H' },
+      { tolerance: { kind: 'symmetric', value: 0.1 } }
+    ]) {
+      const read = metric(extra);
+      expect(read.resolution.ok).toBe(true);
+      expect(read.system).toBe('metric');
+      expect(read.options).toEqual(iso965);
+    }
+    for (const extra of [
+      {},
+      { threadClass: '2B' },
+      { tolerance: { kind: 'symmetric', value: 0.1 } }
+    ]) {
+      const read = inch(extra);
+      expect(read.resolution.ok).toBe(true);
+      expect(read.system).toBe('inch');
+      expect(read.options).toEqual(['1B', '2B', '3B']);
+    }
+
+    // A class of the other system already stored (an older file) keeps the
+    // system the thread is in, and says to choose its class, not re-pick.
+    const stored = metric({ threadClass: '2B' });
+    expect(!stored.resolution.ok && stored.resolution.reason).toBe(
+      'thread-class-mismatch'
+    );
+    expect(stored.system).toBe('metric');
+    expect(stored.options).toEqual(iso965);
+    expect(stored.advice).toBe(
+      'Class 2B does not apply to a metric thread; choose an ISO 965 class (4H–8H, 4G–8G) in Thread class.'
+    );
+    const reverse = inch({ threadClass: '6H' });
+    expect(reverse.system).toBe('inch');
+    expect(reverse.advice).toBe(
+      'Class 6H does not apply to an inch (UN) thread; choose a UN class (1B–3B) in Thread class.'
+    );
+
+    // A bore with no thread read offers every class, as before.
+    expect(threadClassOptions(null)).toHaveLength(13);
+  }, 180_000);
+
+  it('offers no class on a standalone modeled Thread’s mouth, which a class broke (#2213)', async () => {
+    // The issue's sleeve: a coaxial subtract cut, then a separate modeled
+    // BSPT Thread (left hand, two starts) on its Ø10.7 bore, its fitting
+    // end at the top. No Hole.
+    let document = addPrimitiveFeature(
+      createProjectDocument('Sleeve', toUserId('test')),
+      {
+        name: 'Sleeve',
+        primitiveKind: 'box',
+        dimensions: { width: 26, height: 26, depth: 12 }
+      }
+    );
+    const sleeve = document.bodyOrder[0]!;
+    document = addPrimitiveFeature(document, {
+      name: 'Bore',
+      primitiveKind: 'cylinder',
+      dimensions: { radius: 10.7 / 2, height: 16 }
+    });
+    document = transformBody(document, {
+      name: 'Place bore',
+      targetBodyId: document.bodyOrder.at(-1)!,
+      translation: { x: 13, y: 13, z: -2 }
+    }).document;
+    const cut = booleanBodies(document, {
+      name: 'Cut',
+      operation: 'subtract',
+      targetBodyIds: [sleeve, document.bodyOrder.at(-1)!]
+    });
+    const cutBody = (await adapter.syncDocument(cut.document))
+      .bodyRepresentations[cut.bodyId]!;
+    const wall = cutBody.topology!.faces.find(
+      (face) => face.geometry?.surfaceType === 'cylinder'
+    )!;
+    const threaded = threadBody(cut.document, {
+      name: 'Thread',
+      targetBodyId: cut.bodyId,
+      faceHash: wall.hash,
+      ...(wall.reference ? { faceReference: wall.reference } : {}),
+      profile: 'bspt',
+      anchor: 'end',
+      hand: 'left',
+      starts: 2
+    });
+    const derived = await adapter.syncDocument(threaded.document);
+    expect(
+      derived.featureWarnings!.filter(
+        (warning) => warning.kind === 'build-failed'
+      )
+    ).toEqual([]);
+    const bodies = derived.bodyRepresentations;
+    const bodyId = threaded.bodyId;
+    // The mouth: the widest circle on the top face.
+    const mouth = bodies[bodyId]!.topology!.edges.filter(
+      (edge) =>
+        edge.curve?.circle && Math.abs(edge.curve.circle.center.z - 12) < 1e-6
+    ).sort((a, b) => b.curve!.circle!.radius - a.curve!.circle!.radius)[0]!;
+    // The tapered thread's wide fitting end: wider than the bore.
+    expect(mouth.curve!.circle!.radius).toBeGreaterThan(6.5);
+    const holes = holeCalloutLookup(threaded.document);
+    const read = (extra: Record<string, unknown>) => {
+      const annotation = diameter(
+        {
+          bodyId,
+          hash: mouth.hash,
+          ...(mouth.reference ? { reference: mouth.reference } : {})
+        },
+        extra
+      );
+      const resolution = resolveDrawingAnnotation(
+        annotation,
+        topView(bodyId),
+        bodies,
+        'mm',
+        holes
+      );
+      const system = annotationThreadSystem(annotation, resolution);
+      return {
+        resolution,
+        system,
+        options: threadClassOptions(system),
+        advice: resolution.ok
+          ? null
+          : brokenAnnotationAdvice(annotation, resolution)
+      };
+    };
+    // The plain diameter resolves, and its menu offers no class to break it.
+    const plain = read({});
+    expect(plain.resolution.ok).toBe(true);
+    expect(plain.system).toBe('none');
+    expect(plain.options).toEqual([]);
+    // A tolerance does not change that.
+    const toleranced = read({ tolerance: { kind: 'symmetric', value: 0.1 } });
+    expect(toleranced.system).toBe('none');
+    // A class stored before this fix still breaks it, and says to clear it.
+    const classed = read({ threadClass: '2B' });
+    expect(!classed.resolution.ok && classed.resolution.reason).toBe(
+      'not-threaded'
+    );
+    expect(classed.system).toBe('none');
+    expect(classed.options).toEqual([]);
+    expect(classed.advice).toBe('Set Thread class to None, or delete it.');
+    // A fit states the diameter before its bore is read: not known here.
+    expect(read({ fit: 'H7' }).system).toBeNull();
+  }, 240_000);
 
   it('prints the ISO 2768-1 tables and a stated block', () => {
     const iso = generalToleranceTable(

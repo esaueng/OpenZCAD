@@ -207,8 +207,49 @@ function textMove(
   return move;
 }
 
-export function growingHolderPlan(
-  recipe: GrowingHolderRecipe
+/** Attempts at a whole-unit width before a mask keeps its first layout. */
+const MAX_CUT_LANDING_ATTEMPTS = 64;
+
+/**
+ * Move a mask's lower face along `axis` so its upper face lands EXACTLY on
+ * the cut it stops at. A mask is emitted as a box of `max - min` placed at
+ * `min`, and the kernel puts its upper face at `min + (max - min)` in
+ * floating point: for a cut of 8.9 below an overshoot of -4.55 that is
+ * 8.899999999999999. The bridge that continues the carved end starts at the
+ * cut itself, so the two met across a sub-tolerance sliver the kernel's
+ * multi-operand fuse leaves standing as an internal wall, and every rebuild
+ * of the holder paid for the pairwise contact repair to close it (perf audit
+ * 52c94735, finding 4). The lower face is overshoot outside the source
+ * envelope, so moving it out to a whole-unit width changes no carved
+ * material; a layout that already lands exactly is kept as it is, and one
+ * that finds no exact width keeps its first layout, which is still correct.
+ */
+function landOnCut(box: Box3, axis: OpeningAxis): void {
+  const cut = box.max[axis];
+  const lands = (min: number) => {
+    const width = tidy(cut - min);
+    return min + width === cut;
+  };
+  if (lands(box.min[axis])) return;
+  const first = Math.ceil(cut - box.min[axis]);
+  for (let attempt = 0; attempt < MAX_CUT_LANDING_ATTEMPTS; attempt += 1) {
+    const width = first + attempt;
+    const min = cut - width;
+    if (tidy(cut - min) === width && lands(min)) {
+      box.min[axis] = min;
+      return;
+    }
+  }
+}
+
+/**
+ * The plan of a recipe. `legacyMasks` reproduces the mask layout compilers
+ * emitted before {@link landOnCut}, so a holder compiled then still verifies
+ * as intact; nothing new is compiled with it.
+ */
+function planOfRecipe(
+  recipe: GrowingHolderRecipe,
+  legacyMasks: boolean
 ): GrowingHolderPlan {
   const width = `require_min(${recipe.parameter}, ${literal(recipe.minimumOpening)})`;
   const source = literal(recipe.sourceOpening);
@@ -223,6 +264,8 @@ export function growingHolderPlan(
   });
   const negative = { min: grown('min'), max: grown('max') };
   negative.max[recipe.axis] = recipe.cuts[0];
+  if (!legacyMasks) landOnCut(negative, recipe.axis);
+  // The positive mask is placed AT its cut, so its lower face is exact.
   const positive = { min: grown('min'), max: grown('max') };
   positive.min[recipe.axis] = recipe.cuts[1];
   const negativeShift = `(${source} - (${width})) / 2`;
@@ -270,8 +313,10 @@ export function growingHolderPlan(
   const armLength = `${literal(h.cuts[1] - h.cuts[0])} + (${heightValue}) - ${literal(h.sourceHeight)}`;
   const split = (mask: Box3, part: 'lower' | 'upper'): Box3 => {
     const box = { min: { ...mask.min }, max: { ...mask.max } };
-    if (part === 'lower') box.max[h.axis] = h.cuts[0];
-    else box.min[h.axis] = h.cuts[1];
+    if (part === 'lower') {
+      box.max[h.axis] = h.cuts[0];
+      if (!legacyMasks) landOnCut(box, h.axis);
+    } else box.min[h.axis] = h.cuts[1];
     return box;
   };
   const upperMove = (side: 'negative' | 'positive') => {
@@ -324,6 +369,12 @@ export function growingHolderPlan(
       'positiveUpper'
     ]
   };
+}
+
+export function growingHolderPlan(
+  recipe: GrowingHolderRecipe
+): GrowingHolderPlan {
+  return planOfRecipe(recipe, false);
 }
 
 const isNumber = (value: unknown): value is number =>
@@ -899,19 +950,26 @@ export function growingHolderHistories(
       union.metadata?.[GROWING_HOLDER_RECIPE_METADATA_KEY]
     );
     if (!recipe || !live(union) || !union.bodyId) continue;
-    const plan = growingHolderPlan(recipe);
+    const compiled = growingHolderPlan(recipe);
     const data = union.data;
     if (
       data.featureKind !== 'boolean' ||
       data.operation !== 'union' ||
       data.activeWhen !== undefined ||
-      data.targetBodyIds.length !== plan.unionOrder.length
+      data.targetBodyIds.length !== compiled.unionOrder.length
     )
       continue;
     const bodies: Record<string, BodyId> = {};
-    plan.unionOrder.forEach((key, index) => {
+    compiled.unionOrder.forEach((key, index) => {
       bodies[key] = data.targetBodyIds[index]!;
     });
+    // A holder compiled before its masks landed exactly on their cuts
+    // (`landOnCut`) keeps the earlier layout. The first piece decides which
+    // layout the holder has, and every other piece must then match it.
+    const firstPiece = compiled.pieces[0]!;
+    const plan = carvedPiece(bodies[firstPiece.key]!, firstPiece.mask)
+      ? compiled
+      : planOfRecipe(recipe, true);
     const source = byBody.get(recipe.targetBodyId);
     if (!live(source) || source.data.featureKind !== 'imported-step') continue;
     const originalMoves = sourceMoves(recipe.targetBodyId);

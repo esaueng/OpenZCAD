@@ -144,12 +144,36 @@ export interface RefusalClassification {
   limit?: number;
   /** A value the adapter built in the refused one's place, when it did. */
   builds?: number;
+  /**
+   * Where a refused face move's face came from, when the surface showing it
+   * knows (`refusalSource.ts`): only that decides whether History holds a
+   * size to change instead.
+   */
+  source?: RefusalFaceSource;
 }
+
+/**
+ * `imported`: an imported STEP or mesh file made the face, and its import
+ * stores the shape, not the dimensions that drew it. `feature`: a feature
+ * in History made it.
+ */
+export type RefusalFaceSource = 'imported' | 'feature';
+
+/** The way out of a refused resize for a face a feature in History made. */
+const CHANGE_IN_HISTORY =
+  'Change the size on the original shape in History instead.';
+/**
+ * The way out for a face an imported file made: its import has no size to
+ * change, so the History route above does not exist (issue #3309).
+ */
+export const CHANGE_IN_SOURCE_FILE =
+  'This shape was imported, so History has no size to change. Change it in the program that made the file and import it again.';
 
 const FREEFORM_NEIGHBOR =
   "This face meets a fillet or freeform surface, which resizing and moving faces can't follow yet.";
-const CURVED_NEIGHBOR =
-  "This face meets a curved surface that resizing and moving faces can't follow yet. Change the size on the original shape in History instead.";
+const CURVED_NEIGHBOR_CAUSE =
+  "This face meets a curved surface that resizing and moving faces can't follow yet.";
+const CURVED_NEIGHBOR = `${CURVED_NEIGHBOR_CAUSE} ${CHANGE_IN_HISTORY}`;
 /**
  * A local face move the kernel refused because it could not carry, or cut
  * away and cut again, a fillet or chamfer beside the face. The app has
@@ -159,8 +183,132 @@ const CURVED_NEIGHBOR =
  */
 export const BLENDS_NOT_CARRIED =
   "The fillets or chamfers beside this face can't follow this move yet. Try a smaller change, or remove them, move the face, and add them back.";
-const PARTIAL_WALL =
-  "This hole's wall doesn't end in full circles, which resizing can't follow yet. Change the size on the original shape in History instead.";
+/**
+ * The kernel's measured travel limit for a face move that carries a fillet
+ * along a curved wall: "resize blend: exact reconstruction refused: blend
+ * face 707 (radius 2) has no position tangent to both moved face 708 and
+ * cylindrical wall face 725 (radius 22.5) past it: the blend leaves the wall
+ * at a move of 17.5, and 18 was asked". Past that travel no round of the
+ * fillet's radius touches both faces, at any rebuild: the fillet itself has
+ * no place, so this is a limit on the move, not a blend the kernel cannot
+ * carry yet ({@link BLENDS_NOT_CARRIED}). Unanchored: the same clause can
+ * sit inside the combined report of the kernel's three carry routes.
+ * Groups: the fillet's radius, the wall's surface word, the travel the
+ * blend leaves the wall at, and the move asked.
+ */
+const BLEND_LEAVES_WALL =
+  /resize blend: exact reconstruction refused: blend face \d+ \(radius (\d+(?:\.\d+)?(?:e[+-]?\d+)?)\) has no position tangent to both moved face \d+ and (?:([a-z]+) )?wall face \d+(?: \([^)]*\))? past it: the blend leaves the wall at a move of (-?\d+(?:\.\d+)?(?:e[+-]?\d+)?), and (-?\d+(?:\.\d+)?(?:e[+-]?\d+)?) was asked/i;
+
+/** What the fillet's travel limit names, read from the kernel's words. */
+export interface BlendWallTravelLimit {
+  /**
+   * How far the face can move, in the document's stored unit, signed like
+   * the move asked (the kernel may state the travel unsigned).
+   */
+  limit: number;
+  /** The fillet's radius, as the kernel quoted it. */
+  radius: string;
+  /** "round wall" for a cylinder or cone, otherwise "wall". */
+  wall: string;
+}
+
+/**
+ * The fillet travel limit in a refused face move's text, or null when the
+ * text names none. Binary noise is rounded away (`17.500000000000004`)
+ * without moving the limit.
+ */
+export function blendWallTravelLimit(
+  text: string
+): BlendWallTravelLimit | null {
+  const match = BLEND_LEAVES_WALL.exec(text);
+  if (!match) return null;
+  const travel = Number(match[3]);
+  const asked = Number(match[4]);
+  if (!Number.isFinite(travel) || !Number.isFinite(asked)) return null;
+  const sign = asked < 0 || (asked === 0 && travel < 0) ? -1 : 1;
+  const limit = (sign * Math.round(Math.abs(travel) * 1e9)) / 1e9;
+  if (limit === 0) return null;
+  const surface = match[2]?.toLowerCase();
+  return {
+    limit,
+    radius: match[1]!,
+    wall:
+      surface === 'cylindrical' || surface === 'conical' ? 'round wall' : 'wall'
+  };
+}
+
+/**
+ * The sentence for {@link blendWallTravelLimit}. It keeps the face-offset
+ * limit's own words ("past N. Try a smaller offset."), so the workspace
+ * gives the limit its unit and the drag's sign (`offsetLimitInUnits`) and a
+ * Total entry restates it as a Total (`offsetRefusalInTotal`); the radius
+ * is bare too (`blendSizesWithUnit`, `offsetLimitInUnits`). Changing the fillet can
+ * change the limit. The original radius may no longer fit after the move.
+ */
+export function blendLeavesWallSentence(found: BlendWallTravelLimit): string {
+  return `The fillet of radius ${found.radius} beside this face would run off the ${found.wall} it meets past ${found.limit}. Try a smaller offset. For more travel, edit or remove the fillet in History.`;
+}
+
+/**
+ * Whether a refusal's text names the fillet travel limit
+ * ({@link blendWallTravelLimit}).
+ */
+export function namesBlendWallTravelLimit(text: string): boolean {
+  return BLEND_LEAVES_WALL.test(text);
+}
+
+const PARTIAL_WALL_CAUSE =
+  "This hole's wall doesn't end in full circles, which resizing can't follow yet.";
+const PARTIAL_WALL = `${PARTIAL_WALL_CAUSE} ${CHANGE_IN_HISTORY}`;
+/**
+ * Remus `wall_boundary_curve`: a wall that ends along a curve that is not
+ * a line or a circle. Another round wall meeting it does that: the saddle
+ * where a pipe tee's branch joins its run.
+ */
+const WALL_BOUNDARY_CURVE_CAUSE =
+  "This wall meets another curved face along a curve, such as where a tee's branch joins its run. Resizing can't follow that curve yet.";
+/**
+ * Remus `wall_support_surface`: a part of a wall that ends on curved faces
+ * rather than flat ones. A STEP file that stores one wall as two half faces
+ * gives each half its other half to end on.
+ */
+const WALL_SUPPORT_SURFACE_CAUSE =
+  "This part of the wall ends on curved faces instead of flat ones, which resizing can't follow yet. A wall stored as two half faces ends this way.";
+
+/**
+ * A refused resize's cause with the way out that exists for its face: the
+ * size in History for a face a feature made, the file it came from for an
+ * imported one. A face whose source the surface does not know keeps the
+ * History route, as every refusal said before the source was read.
+ */
+function resizeRefusal(cause: string, source?: RefusalFaceSource): string {
+  return `${cause} ${source === 'imported' ? CHANGE_IN_SOURCE_FILE : CHANGE_IN_HISTORY}`;
+}
+
+/** The kernel's own sentence for each resize cause it also types. */
+const PARTIAL_WALL_TEXT = /partial-cylinder resize currently requires/i;
+const WALL_BOUNDARY_CURVE_TEXT =
+  /partial-wall boundaries must be lines and circles/i;
+const WALL_SUPPORT_SURFACE_TEXT = /partial-wall supports must be planar/i;
+
+/**
+ * The resize cause a refusal's untyped kernel text names, when it is one of
+ * the causes whose way out depends on the face's source: a saved warning
+ * carries the kernel's words and no record (`refusalSource.ts` reads the
+ * rest). Undefined for any other text.
+ */
+export function untypedResizeCause(
+  text: string
+):
+  | 'partial_reversed_wall'
+  | 'wall_boundary_curve'
+  | 'wall_support_surface'
+  | undefined {
+  if (PARTIAL_WALL_TEXT.test(text)) return 'partial_reversed_wall';
+  if (WALL_BOUNDARY_CURVE_TEXT.test(text)) return 'wall_boundary_curve';
+  if (WALL_SUPPORT_SURFACE_TEXT.test(text)) return 'wall_support_surface';
+  return undefined;
+}
 /**
  * A refused diameter, split by the kernel's cause. `wall_meets_face` — and a
  * kernel that predates the cause (esaueng/remus#1747) — is a size limit, so a
@@ -329,25 +477,29 @@ export const SPLIT_CURVED_SECTION =
  * established: the kernel names the body's cavity shells, or a refused
  * boolean builds once the cavity is ignored.
  *
- * Split, Draft, Shell and the edge blends refuse every such body before they
- * look at the plane, angle or faces, so the sentences they used to get
- * ("try a smaller angle or fewer faces", "does not support this combination
- * of shapes") sent people to change inputs that play no part. Each sentence
- * names the cavity. Split and Draft also name the order that builds, which
- * the regression suite runs on the issues' fixtures
- * (`test/sealed-cavity-operations.test.ts`). The boolean sentence offers no
- * move: where the cavity is the operation's own cut there is none to offer.
+ * Since Remus 1c7415d (esaueng/remus#2287) booleans, Split and Draft carry a
+ * sealed cavity. What still refuses is narrower, and each sentence names it
+ * rather than an input that plays no part:
+ *
+ * - Draft carries a cavity only where each tapered face is proven to clear
+ *   it, and otherwise refuses: the taper may cut into or open the void. A
+ *   smaller angle is the move that keeps the face clear.
+ * - Shell and the edge blends still rebuild only the outer shell and refuse
+ *   any body with a cavity.
+ * - A boolean the kernel cannot carry the cavity through (a pocket whose
+ *   floor cuts a torus-shaped void, an island united inside the void)
+ *   offers no move: the cavity is part of the body asked for. Since Remus
+ *   c1aa1cd (esaueng/remus#2319) a hole beside a torus-shaped void builds.
+ *
+ * `test/sealed-cavity-operations.test.ts` runs these on the issues' fixtures.
  */
-export const SPLIT_SEALED_CAVITY =
-  "This body has a sealed internal cavity, and Split can't cut a body with an enclosed void yet. Split the body first, then cut the cavity.";
 export const DRAFT_SEALED_CAVITY =
-  "This body has a sealed internal cavity, and Draft can't work on a body with an enclosed void yet. Apply the draft first, then cut the cavity.";
+  "The drafted face may reach this body's sealed internal cavity, and Draft can't cut into or open an enclosed void yet. A smaller angle keeps the face clear of it.";
 export const SEALED_CAVITY_UNSUPPORTED =
   "This body has a sealed internal cavity, which this operation can't work on yet.";
 export const BOOLEAN_SEALED_CAVITY =
   "A body in this operation has a sealed internal cavity, and the exact kernel can't carry it through yet. The same operation builds without the cavity.";
 const SEALED_CAVITY_SENTENCES: Readonly<Record<string, string>> = {
-  split_refused: SPLIT_SEALED_CAVITY,
   draft_refused: DRAFT_SEALED_CAVITY,
   exact_only_unattainable: BOOLEAN_SEALED_CAVITY
 };
@@ -500,12 +652,16 @@ function typedSentence(typed: RefusalClassification): string | null {
         case 'sphere':
         case 'torus':
         case 'cone':
-          return CURVED_NEIGHBOR;
+          return resizeRefusal(CURVED_NEIGHBOR_CAUSE, typed.source);
         default:
           return null;
       }
     case 'partial_reversed_wall':
-      return PARTIAL_WALL;
+      return resizeRefusal(PARTIAL_WALL_CAUSE, typed.source);
+    case 'wall_boundary_curve':
+      return resizeRefusal(WALL_BOUNDARY_CURVE_CAUSE, typed.source);
+    case 'wall_support_surface':
+      return resizeRefusal(WALL_SUPPORT_SURFACE_CAUSE, typed.source);
     default:
       return null;
   }
@@ -561,6 +717,13 @@ function sentenceOf(translation: Translation, text: string): string {
   const match = translation.pattern.exec(text);
   return match ? translation.sentence(match) : GENERIC;
 }
+
+/**
+ * The kernel's refusal of a loft connection or guide point that misses a
+ * section corner. Its section index counts from zero (#2329).
+ */
+export const LOFT_CONNECTION_MISS =
+  /loft connection point .* is not a vertex of section (\d+)/i;
 
 const TRANSLATIONS: readonly Translation[] = [
   {
@@ -684,8 +847,21 @@ const TRANSLATIONS: readonly Translation[] = [
     // ending on a sphere — is a partial cylinder, and the kernel resizes a
     // partial wall only on the outside of a boss with planar sides. Editing
     // the tool's source size rebuilds the cut and works.
-    pattern: /partial-cylinder resize currently requires/i,
+    pattern: PARTIAL_WALL_TEXT,
     sentence: PARTIAL_WALL
+  },
+  {
+    // The untyped forms of `wall_boundary_curve` and `wall_support_surface`
+    // (`typedSentence`). Without the record the face's source is unknown, so
+    // these name the cause and no way out: an imported wall has no size in
+    // History, and a wall a feature made may. A saved warning the document
+    // can attribute gets its record back first (`withStoredRefusalSource`).
+    pattern: WALL_BOUNDARY_CURVE_TEXT,
+    sentence: WALL_BOUNDARY_CURVE_CAUSE
+  },
+  {
+    pattern: WALL_SUPPORT_SURFACE_TEXT,
+    sentence: WALL_SUPPORT_SURFACE_CAUSE
   },
   {
     // A local face move sweeps the face and lets only its edge neighbours
@@ -695,19 +871,18 @@ const TRANSLATIONS: readonly Translation[] = [
     sentence: FACE_SWEEP_BLOCKED
   },
   {
-    // The kernel's own words for a body with a sealed internal cavity
-    // ("draft: unsupported configuration: solid has 1 cavity shell(s); draft
-    // only operates on the outer shell"), for the paths that reach here
-    // untyped. Ahead of the operation fallbacks, which advise a smaller
-    // angle or a thinner wall: neither can help a body refused for its void.
-    pattern: /solid has \d+ cavity shell\(s\); split only operates/i,
-    sentence: SPLIT_SEALED_CAVITY
-  },
-  {
-    pattern: /solid has \d+ cavity shell\(s\); draft only operates/i,
+    // The kernel's own words for a Draft whose tapered face is not proven
+    // to clear a sealed cavity ("draft: unsupported configuration: the solid
+    // has a cavity shell that the tapered face 200 is not proven to clear;
+    // …"), for the paths that reach here untyped. Ahead of the operation
+    // fallbacks, which would not name the cavity.
+    pattern: /cavity shell that the tapered face \d+ is not proven to clear/i,
     sentence: DRAFT_SEALED_CAVITY
   },
   {
+    // Shell, the edge blends and defeature refuse any body with a cavity:
+    // "shell: unsupported configuration: solid has 1 cavity shell(s); this
+    // engine rebuilds only the outer shell". A thinner wall cannot help.
     pattern: /solid has \d+ cavity shell\(s\)/i,
     sentence: SEALED_CAVITY_UNSUPPORTED
   },
@@ -892,7 +1067,7 @@ const TRANSLATIONS: readonly Translation[] = [
   },
   // M04 (v133) loft connections and guides.
   {
-    pattern: /loft connection point .* is not a vertex of section (\d+)/i,
+    pattern: LOFT_CONNECTION_MISS,
     sentence: (match) =>
       `The loft guide or connection does not meet section ${Number(match[1]) + 1} at a corner. A connection must be a vertex of every section.`
   },
@@ -962,6 +1137,16 @@ const TRANSLATIONS: readonly Translation[] = [
       'Twist and end scale cannot carry a profile with an island inside a hole yet.'
   },
   {
+    // A measured limit, not a blend the kernel cannot carry: past this
+    // travel the fillet beside the face has no place. Ahead of the
+    // remove/rebuild row, which would call it unsupported.
+    pattern: BLEND_LEAVES_WALL,
+    sentence: (match) => {
+      const found = blendWallTravelLimit(match[0]);
+      return found ? blendLeavesWallSentence(found) : BLENDS_NOT_CARRIED;
+    }
+  },
+  {
     // A face move carries the blends beside the face, and the kernel tries
     // three ways in turn: cut the band away and cut it again, translate it
     // as a prism, move the whole blend group. It reports all three when all
@@ -991,7 +1176,7 @@ const TRANSLATIONS: readonly Translation[] = [
     // stated signed like the move, as the adapter's typed refusal states it
     // (the workspace adds the unit: `offsetLimitInUnits`).
     pattern:
-      /move-face would change topology.*?would (?:collapse|reverse): a move of (-?)[\d.]+(?:e-?\d+)? against a fixed-to-moving extent of (\d+(?:\.\d+)?(?:e-?\d+)?)/i,
+      /(?:move-face|operation) would change topology.*?would (?:collapse|reverse): a move of (-?)[\d.]+(?:e-?\d+)? against a fixed-to-moving extent of (\d+(?:\.\d+)?(?:e-?\d+)?)/i,
     sentence: (match) => {
       const extent = Math.round(Number(match[2]) * 100) / 100;
       return `A neighbouring face would shrink to nothing past ${

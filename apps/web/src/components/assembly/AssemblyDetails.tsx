@@ -1,4 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties
+} from 'react';
 import {
   Link2,
   Pause,
@@ -57,6 +63,9 @@ import {
   nextPositionName,
   setAnimatePrefs,
   sliderRange,
+  sliderTrack,
+  sliderTrackPosition,
+  sliderTrackValue,
   sweepUnavailableReason,
   unitSymbol,
   unsolvedReasonText,
@@ -146,7 +155,13 @@ function NumberField({
     setDraft(String(shown));
   };
   return (
-    <span className="assembly-number">
+    // As wide as the value it shows, sign and every decimal (#2312).
+    <span
+      className="assembly-number assembly-number-fit"
+      style={
+        { '--assembly-number-chars': String(shown).length } as CSSProperties
+      }
+    >
       <input
         type="text"
         inputMode="decimal"
@@ -322,20 +337,41 @@ export function JointDetails({
     // a study open, from the study's pose), not from where the sweep
     // showed them (#2957).
     const sweepEnded = playback?.kind === 'joint' || duringSweep;
-    // The edit stops playback only once it is accepted: a typed value a
-    // closed loop refuses leaves a running sweep and its pose alone (#2876).
-    const endPlayback = playback !== null || duringSweep;
     // With a study open the value is keyed at the playhead, so the joint's
     // other motions start from the pose the study shows there (its loops
     // closed, as the timeline shows it), not from the displayed values: a
     // key a limit holds short (#2958) is no edit, and writing it back would
     // key it.
-    const held = study
-      ? (loopStudyPose(
+    const studyPose = study
+      ? loopStudyPose(
           model.set,
           study,
           Math.min(getAssemblyRuntime().studyTimeS, study.durationS)
-        ).overrides.get(joint.id) ?? joint.values)
+        )
+      : null;
+    // A slider step taken while a study plays pauses it where it shows, as
+    // typing does (#2835), and builds on the study's pose there, so the
+    // step is keyed at the time it was taken and every other part stays
+    // where the study shows it. Ending playback as an edit would start
+    // from rest, and the timeline would show the study's pose over the
+    // step before its key-up commits it (#2985). A gesture is never
+    // refused outright (AS09), so pausing first changes nothing a refusal
+    // should have left alone.
+    const pausesStudy =
+      mode === 'gesture' &&
+      studyPose !== null &&
+      getAssemblyRuntime().playback?.kind === 'study';
+    if (pausesStudy)
+      assemblyRuntime.pauseStudyForEdit(
+        studyPose.overrides,
+        studyPose.drivers,
+        studyPose.notice
+      );
+    // The edit stops playback only once it is accepted: a typed value a
+    // closed loop refuses leaves a running sweep and its pose alone (#2876).
+    const endPlayback = !pausesStudy && (playback !== null || duringSweep);
+    const held = studyPose
+      ? (studyPose.overrides.get(joint.id) ?? joint.values)
       : sweepEnded
         ? joint.values
         : values;
@@ -346,6 +382,16 @@ export function JointDetails({
     });
   };
   const commit = () => assemblyRuntime.commitOverrides();
+  // A slider saves only a value it changed. Taking and leaving focus (a
+  // Tab's key-up, a blur) or a press that moves nothing is no edit: the
+  // edit layer may then hold an Animate sweep's frame, or a `once` sweep's
+  // last one, which is never saved as the joint's rest pose (#2992).
+  const sliderChanged = useRef(false);
+  const commitSlider = () => {
+    if (!sliderChanged.current) return;
+    sliderChanged.current = false;
+    commit();
+  };
 
   const setLimits = (limits: (AssemblyDofLimit | null)[]) =>
     execute(
@@ -431,9 +477,9 @@ export function JointDetails({
         <p className="assembly-recording" role="note">
           <span className="motion-recording-dot" aria-hidden="true" />
           <span>
-            Recording into {study.name}: a value set here is keyed at{' '}
+            Recording into {study.name}: values key at{' '}
             {formatStudyTime(Math.min(studyTimeS, study.durationS))} s. Close
-            the animation to change where the joint rests.
+            the animation to edit the rest pose.
           </span>
         </p>
       ) : null}
@@ -441,6 +487,9 @@ export function JointDetails({
       {units.map((unit, dof) => {
         const value = values[dof] ?? 0;
         const range = sliderRange(unit, joint.limits[dof], value, lengthUnit);
+        const step = unit === 'deg' ? 0.5 : lengthScale.step;
+        // Whole steps to either end, so Home and End reach the limits (#2180).
+        const track = sliderTrack(range, step);
         const label = dofLabel(joint.kind, dof);
         const limit = joint.limits[dof] ?? null;
         const withLimit = (next: AssemblyDofLimit | null) =>
@@ -455,17 +504,25 @@ export function JointDetails({
                 type="range"
                 className="assembly-slider"
                 aria-label={`${label} slider`}
-                min={range.min}
-                max={range.max}
-                step={unit === 'deg' ? 0.5 : lengthScale.step}
-                value={value}
+                min={track.min}
+                max={track.max}
+                step={track.step}
+                value={sliderTrackPosition(value, range, track)}
                 disabled={unsolved !== null || lockedDof(dof)}
-                onChange={(event) =>
-                  preview(dof, Number(event.currentTarget.value))
-                }
-                onPointerUp={commit}
-                onKeyUp={commit}
-                onBlur={commit}
+                onChange={(event) => {
+                  sliderChanged.current = true;
+                  preview(
+                    dof,
+                    sliderTrackValue(
+                      Number(event.currentTarget.value),
+                      range,
+                      track
+                    )
+                  );
+                }}
+                onPointerUp={commitSlider}
+                onKeyUp={commitSlider}
+                onBlur={commitSlider}
               />
               <NumberField
                 value={value}
@@ -724,17 +781,29 @@ export function ComponentDetails({
   model,
   component,
   unavailable,
+  checking,
   rowPart,
+  staleNote,
   onInstanceAdded,
   onRename
 }: AssemblyDetailsProps & {
   component: AssemblyComponent;
+  /**
+   * #2185: why its source has no geometry (deleted, or failed to rebuild
+   * and naming the feature to repair), from `staleSourceFlag`.
+   */
+  staleNote?: string;
   onInstanceAdded(componentId: string): void;
   /**
    * F06 (#2463): the part's own configuration row failed to build, so the
    * view leaves it out rather than draw the active row in its place.
    */
   unavailable?: AssemblyUnavailablePart;
+  /**
+   * #3196: the part's own configuration row is still being built, or can't
+   * be for now: what its row's badge says, so the details say it too.
+   */
+  checking?: string;
   /**
    * #2390: the part's own configuration row as it shows it, when the part
    * names another row: its body is named from that row's build, as the
@@ -812,12 +881,11 @@ export function ComponentDetails({
       aria-label={`${component.name} details`}
     >
       <p className="assembly-details-kind">{roleText}</p>
-      {bodyName === null ? (
+      {/* #3196: in the order the part's row flags it, so the two agree. */}
+      {staleNote ? (
         <p className="assembly-banner" role="status">
           <TriangleAlert size={14} aria-hidden="true" />
-          <span>
-            {component.name} has a stale source. Its body no longer resolves.
-          </span>
+          <span>{staleNote}</span>
         </p>
       ) : unavailable ? (
         <p className="assembly-banner" role="status">
@@ -825,6 +893,17 @@ export function ComponentDetails({
           <span>
             Not shown: configuration “{unavailable.rowName}” can't be built.{' '}
             {unavailableDetail(document, unavailable)}
+          </span>
+        </p>
+      ) : checking ? (
+        <p className="assembly-muted" role="status">
+          {checking}
+        </p>
+      ) : bodyName === null ? (
+        <p className="assembly-banner" role="status">
+          <TriangleAlert size={14} aria-hidden="true" />
+          <span>
+            {component.name} has a stale source. Its body no longer resolves.
           </span>
         </p>
       ) : (

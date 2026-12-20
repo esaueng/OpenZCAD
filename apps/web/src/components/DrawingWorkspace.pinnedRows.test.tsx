@@ -62,6 +62,9 @@ import type { ProjectionBodyInput } from '../lib/drawing/projectView';
 import type { RequestDrawRow } from '../lib/drawing/rowBuild';
 import type { DrawRowResult } from '@openzcad/kernel-adapter/exact';
 import { isWorkerOutage, workerOutage } from '../lib/backgroundWork';
+import { assemblyComponentRows } from '../lib/assembly/componentRowDraw';
+import type { SheetBomRows } from '../lib/drawing/annotations';
+import { geometryContentKey } from '../worker/exactRebuildCache';
 import type * as DesktopBridge from '../lib/desktopBridge';
 
 /**
@@ -482,7 +485,8 @@ function workspace(
     workerSpawns,
     geometryPending = false,
     requestTessellation,
-    rowOptions
+    rowOptions,
+    assemblyRows
   }: {
     /** False for none; a function to answer a row's bodies another way. */
     requestBodies?: boolean | RowBodiesRequest;
@@ -504,6 +508,8 @@ function workspace(
     /** The model is being built (a worker restart, say). */
     geometryPending?: boolean;
     requestTessellation?: Props['requestTessellation'];
+    /** #2805: the pinned parts' rows, as App builds them for parts lists. */
+    assemblyRows?: SheetBomRows;
   } = {}
 ) {
   return (
@@ -530,6 +536,7 @@ function workspace(
               )
             }
           : {})}
+      {...(assemblyRows ? { assemblyRows } : {})}
       editDisabledReason={null}
       onCommand={onCommand}
       onStatus={onStatus}
@@ -652,11 +659,11 @@ describe('DrawingWorkspace: views pinned to a configuration row', () => {
     // F06 (#2463): with no row build, Narrow's view is not drawn at all
     // and says why: nothing applies, solves or builds a row on its own.
     // Labelled short on the sheet; the reason is the view's tooltip.
-    await within(canvas).findByText('Front — Not built');
+    await within(canvas).findByText('Front · Narrow — Not built');
     expect(
       within(canvas)
         .getByText(
-          'Front — This view shows another configuration, which cannot be built here.'
+          'Front · Narrow — This view shows another configuration, which cannot be built here.'
         )
         .tagName.toLowerCase()
     ).toBe('title');
@@ -694,6 +701,14 @@ describe('DrawingWorkspace: views pinned to a configuration row', () => {
     expect(
       within(canvas).getByRole('button', { name: 'Horizontal dimension 70' })
     ).toBeTruthy();
+    // #2112: and each is named by the row it shows, though the model is
+    // now on Narrow: the unpinned view still shows Wide's drawing.
+    const list = screen.getByRole('listbox', { name: 'Views on this sheet' });
+    expect(
+      within(list)
+        .getAllByRole('option')
+        .map((option) => option.textContent)
+    ).toEqual(['Front · Wide', 'Front · Narrow']);
     expect(
       within(canvas).getByRole('button', { name: 'Horizontal dimension 40' })
     ).toBeTruthy();
@@ -711,6 +726,26 @@ describe('DrawingWorkspace: views pinned to a configuration row', () => {
     );
     expect(spans).toContain(70);
     expect(spans).toContain(40);
+  });
+
+  it('names the pinned view that runs off the paper (#2112)', async () => {
+    const sheet = twoFronts();
+    const offPaper: DrawingSheet = {
+      ...sheet,
+      views: sheet.views.map((view) =>
+        view.configurationId === NARROW
+          ? { ...view, centerMm: { x: 415, y: 150 } }
+          : view
+      )
+    };
+    render(
+      workspace({ ...configured(WIDE), drawings: { sheets: [offPaper] } })
+    );
+    await drawn();
+    // Of the two Front views, the banner says which one to move.
+    expect(
+      await screen.findByText(/^The Front · Narrow view runs off the paper\./)
+    ).toBeTruthy();
   });
 
   /** `twoFronts()` as Sheet 2, after a Sheet 1 of one Front pinned to Wide. */
@@ -1263,10 +1298,10 @@ describe('DrawingWorkspace: pinned rows read, key, fail and keep their own row',
     });
     // The Narrow view says why it is not, in the configuration table's
     // words (#2463): the one row build could not apply its values.
-    await within(canvas).findByText('Front — Not built');
+    await within(canvas).findByText('Front · Narrow — Not built');
     expect(
       within(canvas)
-        .getByText(/^Front — Failed — Narrow: its values can't be applied — /)
+        .getByText(/^Front · Narrow — Failed — Narrow: its values can't be applied — /)
         .tagName.toLowerCase()
     ).toBe('title');
     // Nor is a sheet whose export that holds back called up to date.
@@ -2456,7 +2491,7 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
     const canvas = await drawn();
     expect(dimension(canvas, 40)).toBeTruthy();
     await userEvent.click(
-      within(canvas).getAllByRole('button', { name: 'Front view' })[1]!
+      within(canvas).getByRole('button', { name: 'Front · Narrow view' })
     );
     const readout = await screen.findByRole('group', {
       name: 'Mass properties · Narrow'
@@ -2478,7 +2513,7 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
     );
     const canvas = await drawn();
     await userEvent.click(
-      within(canvas).getAllByRole('button', { name: 'Front view' })[1]!
+      within(canvas).getByRole('button', { name: 'Front · Narrow view' })
     );
     const readout = await screen.findByRole('group', {
       name: 'Mass properties · Narrow'
@@ -2673,7 +2708,7 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
       placementMm: { x: 300, y: 40 }
     };
     const keptHeld =
-      'This sheet shows its drawing from before the model changed, and it draws a part the assembly pins to a configuration. Update the sheet to check that part, then export.';
+      'This sheet is out of date and draws a part pinned to a configuration. Update it, then export.';
 
     const held = async (reason: string) => {
       for (const name of ['Export SVG', 'Export DXF']) {
@@ -3032,6 +3067,164 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
       await held(
         'Front: Plate part shows Third in the assembly; this view draws Wide. The view’s Configuration can be set by hand.'
       );
+    });
+
+    /**
+     * #2856: what App hands Draw for a sheet that lists parts: the pinned
+     * parts' rows as Assemble builds them, here `rowId` built by `build`.
+     */
+    const partRows = (
+      document: ProjectDocument,
+      rowId: string,
+      build: Build,
+      { standIn = false }: { standIn?: boolean } = {}
+    ): SheetBomRows => {
+      const row = activateConfiguration(document, { rowId });
+      const contentKey = geometryContentKey(document);
+      const rows = assemblyComponentRows(document, {
+        builds: new Map([
+          [
+            rowId,
+            {
+              document: {
+                ...row,
+                derived: {
+                  ...row.derived,
+                  bodyRepresentations: build(row)
+                }
+              },
+              contentKey,
+              standIn,
+              waiting: false,
+              retry: '',
+              epoch: 0,
+              workerDowns: 0
+            }
+          ]
+        ]),
+        contentKey
+      });
+      return { parts: rows.bom, checking: rows.checking };
+    };
+    const offerNarrow = () =>
+      screen.queryAllByRole('button', { name: 'Draw this view in Narrow' });
+
+    it('offers no row whose build does not show a body the view draws: the plate Narrow replaces (#2856, issue example)', async () => {
+      // As `withLug`, but Narrow replaces the plate with a finishing
+      // feature's body: the view's plate is drawn as Wide has it, named and
+      // held, and the lug from Narrow.
+      const finished = 'body_finished' as BodyId;
+      const build: Build = (row) =>
+        getParameterScope(row).scope.width === 40
+          ? { [finished]: plate(40), [lugId]: lug() }
+          : withLug(row);
+      const document = withParts(
+        { ...sized.document, bodyOrder: [bodyId, lugId] },
+        component('c_plate', 'Plate part', bodyId, NARROW),
+        component('c_lug', 'Indicator lug part', lugId, NARROW)
+      );
+      const sheet = partFenced(front([bodyId, lugId]), document, [
+        [bodyId, NARROW],
+        [lugId, NARROW]
+      ]);
+      const rows = partRows(document, NARROW, build);
+      // Narrow is built and settled: the lug's row reading carries it.
+      expect(rows.parts.get('c_lug')?.settledContentKey).toBeDefined();
+      render(sizedWorkspace(document, sheet, { build, assemblyRows: rows }));
+      await drawn(1);
+      await held(mismatch);
+      expect(offerNarrow()).toEqual([]);
+      // Nor on the view's own panel.
+      await userEvent.click(
+        within(await drawn(1)).getByRole('button', { name: 'Front view' })
+      );
+      expect(
+        screen
+          .getAllByRole('note')
+          .some((note) => note.textContent === mismatch)
+      ).toBe(true);
+      expect(offerNarrow()).toEqual([]);
+    });
+
+    it('offers the row a pinned part shows once it is known to build every body the view draws, and taking it clears the notice and exports (#2856)', async () => {
+      // The view draws Third; the plate shows Narrow. Narrow builds it.
+      const base = front();
+      const sheet = fenced(
+        {
+          ...base,
+          views: [{ ...base.views[0]!, configurationId: THIRD }]
+        },
+        assembled
+      );
+      const third =
+        'Front: Plate part shows Narrow in the assembly; this view draws Third. The view’s Configuration can be set by hand.';
+      const onCommand = vi.fn<Props['onCommand']>(() => true);
+      // Unknown: no parts-list build of Narrow, or only a stand-in of it.
+      const view = render(sizedWorkspace(assembled, sheet, { onCommand }));
+      const canvas = await drawn(1);
+      await held(third);
+      expect(offerNarrow()).toEqual([]);
+      const standIn = partRows(assembled, NARROW, sizedBodies, {
+        standIn: true
+      });
+      expect(standIn.parts.get('c_plate')?.settledContentKey).toBeUndefined();
+      view.rerender(
+        sizedWorkspace(assembled, sheet, { onCommand, assemblyRows: standIn })
+      );
+      await held(third);
+      expect(offerNarrow()).toEqual([]);
+      // Built from another state of the model (before an edit): unknown.
+      const edited = setConfigurationCell(assembled, {
+        rowId: NARROW,
+        column: sized.column,
+        value: '45'
+      });
+      view.rerender(
+        sizedWorkspace(assembled, sheet, {
+          onCommand,
+          assemblyRows: partRows(edited, NARROW, sizedBodies)
+        })
+      );
+      await held(third);
+      expect(offerNarrow()).toEqual([]);
+      // Settled: offered in the banner and on the view's panel.
+      const options = {
+        onCommand,
+        assemblyRows: partRows(assembled, NARROW, sizedBodies)
+      };
+      view.rerender(sizedWorkspace(assembled, sheet, options));
+      await held(third);
+      await waitFor(() => expect(offerNarrow()).toHaveLength(1));
+      await userEvent.click(
+        within(canvas).getByRole('button', { name: 'Front · Third view' })
+      );
+      expect(offerNarrow()).toHaveLength(2);
+      await userEvent.click(offerNarrow()[0]!);
+      // Saved once Narrow has built: the view's row, and the sheet's fence.
+      await waitFor(() => expect(onCommand).toHaveBeenCalledTimes(1));
+      const [edit, rebind] = onCommand.mock.calls
+        .at(-1)![0]
+        .commands!.map((entry) => entry.payload) as [
+        { viewId: DrawingViewId; configurationId: string },
+        { source: DrawingSheet['source'] }
+      ];
+      expect(edit).toMatchObject({
+        viewId: sheet.views[0]!.viewId,
+        configurationId: NARROW
+      });
+      const moved: DrawingSheet = {
+        ...sheet,
+        source: rebind.source,
+        views: [{ ...sheet.views[0]!, configurationId: NARROW }]
+      };
+      view.rerender(sizedWorkspace(assembled, moved, options));
+      await waitFor(() =>
+        expect(screen.queryByText(/in the assembly/)).toBeNull()
+      );
+      expect(offerNarrow()).toEqual([]);
+      expect(screen.queryByText('Model changed')).toBeNull();
+      // Drawn and exported at Narrow's width.
+      expect(visibleSpan(await exported('SVG'))).toBe(40);
     });
 
     it('draws a part again from its row once a build that waited without it lands with it, never exporting what was drawn meanwhile (review)', async () => {
@@ -4152,7 +4345,7 @@ describe('DrawingWorkspace: pinned rows read one answer per row', () => {
       )
     ).toHaveLength(0);
     await userEvent.click(
-      within(canvas).getAllByRole('button', { name: 'Front view' })[1]!
+      within(canvas).getByRole('button', { name: 'Front · Narrow view' })
     );
     const readout = await screen.findByRole('group', {
       name: 'Mass properties · Narrow'
@@ -4187,16 +4380,16 @@ describe('DrawingWorkspace: pinned rows read one answer per row', () => {
     const canvas = screen.getByRole('application', { name: 'Sheet Sheet 1' });
     const reason =
       "Failed — Narrow: sketch Profile can't be solved — over-constrained.";
-    await within(canvas).findByText('Front — Not built');
+    await within(canvas).findByText('Front · Narrow — Not built');
     expect(
-      within(canvas).getByText(`Front — ${reason}`).tagName.toLowerCase()
+      within(canvas).getByText(`Front · Narrow — ${reason}`).tagName.toLowerCase()
     ).toBe('title');
     expect(canvas.querySelectorAll('.drawing-view.is-not-built')).toHaveLength(
       1
     );
     expect(screen.getByRole('button', { name: 'Export SVG' })).toBeDisabled();
     await userEvent.click(
-      within(canvas).getAllByRole('button', { name: 'Front view' })[1]!
+      within(canvas).getByRole('button', { name: 'Front · Narrow view' })
     );
     const readout = await screen.findByRole('group', {
       name: 'Mass properties · Narrow'
@@ -4222,7 +4415,7 @@ describe('DrawingWorkspace: pinned rows read one answer per row', () => {
       </Profiler>
     );
     const canvas = screen.getByRole('application', { name: 'Sheet Sheet 1' });
-    await within(canvas).findByText('Front — Geometry worker restarted.');
+    await within(canvas).findByText('Front · Narrow — Geometry worker restarted.');
     expect(within(canvas).queryByText(/Not built/)).toBeNull();
     const settledRenders = renders;
     await act(async () => {
@@ -4252,7 +4445,7 @@ describe('DrawingWorkspace: pinned rows read one answer per row', () => {
       workspace(document, { requestDrawRow, workerSpawns: 0 })
     );
     const canvas = screen.getByRole('application', { name: 'Sheet Sheet 1' });
-    await within(canvas).findByText('Front — Geometry worker restarted.');
+    await within(canvas).findByText('Front · Narrow — Geometry worker restarted.');
     // The worker comes back on its own: a respawn, and no edit.
     down = false;
     view.rerender(workspace(document, { requestDrawRow, workerSpawns: 1 }));
@@ -4279,9 +4472,9 @@ describe('DrawingWorkspace: pinned rows read one answer per row', () => {
       workspace(document, { requestDrawRow, workerSpawns: 0 })
     );
     const canvas = screen.getByRole('application', { name: 'Sheet Sheet 1' });
-    await within(canvas).findByText('Front — Geometry worker restarted.');
+    await within(canvas).findByText('Front · Narrow — Geometry worker restarted.');
     await userEvent.click(
-      within(canvas).getAllByRole('button', { name: 'Front view' })[1]!
+      within(canvas).getByRole('button', { name: 'Front · Narrow view' })
     );
     const readout = await screen.findByRole('group', {
       name: 'Mass properties · Narrow'
@@ -4533,7 +4726,7 @@ describe('DrawingWorkspace: pinned rows read one answer per row', () => {
       name: 'Horizontal dimension 40'
     });
     const reason =
-      'A configuration this sheet draws is still waiting for a font or an imported file. Export once it has built.';
+      'A configuration on this sheet waits for a font or imported file. Export once it has built.';
     for (const format of ['PDF', 'SVG', 'DXF'])
       await waitFor(() => {
         const button = screen.getByRole('button', {
@@ -4578,13 +4771,13 @@ describe('DrawingWorkspace: pinned rows read one answer per row', () => {
     await within(canvas).findByRole('button', {
       name: 'Horizontal dimension 40'
     });
-    await within(canvas).findByText('Front — Not built');
+    await within(canvas).findByText('Front · Narrow — Not built');
     expect(canvas.querySelectorAll('.drawing-view.is-not-built')).toHaveLength(
       1
     );
     expect(
       within(canvas)
-        .getByText('Front — Not built')
+        .getByText('Front · Narrow — Not built')
         .closest('.drawing-view')!
         .querySelector('title')
     ).toHaveTextContent(/is not built in this configuration\.$/);
@@ -4664,7 +4857,7 @@ describe('DrawingWorkspace: pinned rows read one answer per row', () => {
       workspace(document, { requestDrawRow, resources: '0' })
     );
     const canvas = screen.getByRole('application', { name: 'Sheet Sheet 1' });
-    await within(canvas).findByText('Front — Not built');
+    await within(canvas).findByText('Front · Narrow — Not built');
     landed = true;
     view.rerender(workspace(document, { requestDrawRow, resources: '1' }));
     await within(await drawn()).findByRole('button', {

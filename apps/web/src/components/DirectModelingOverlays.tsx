@@ -106,7 +106,7 @@ export function MoveInstruction({
               ? `${snap.move} ${unitText}`
               : `${snap.move} ${unitText} · ${snap.rotate}°`
             : 'whole steps'}{' '}
-          — zoom in for finer steps, hold Shift for free movement.
+          (finer when zoomed in) · Shift: free move
         </small>
       </span>
     </div>

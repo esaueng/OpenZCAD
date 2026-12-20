@@ -681,6 +681,44 @@ describe('M02 patterns on sketch points: exact build', () => {
     ]);
   });
 
+  it('names every counterbore entry rim, the original hole’s too (#2164)', async () => {
+    const { document: holed, holeId } = await drilled('counterbore');
+    const { document, sketchId, ids } = pointsSketch(holed, PLATE.z, [
+      [10, 20],
+      [40, 10],
+      [90, 20]
+    ]);
+    const patterned = onPoints(document, sketchId, ids, {
+      targetBodyId: last(holed),
+      sourceFeatureIds: [holeId]
+    });
+    const derived = await adapter.syncDocument(patterned);
+    expect(derived.warnings).toEqual([]);
+    // Each Ø10 rim on the top face, between the stock and a counterbore
+    // wall the pattern copied (or copied from): a diameter there must
+    // follow the counterbore through a resize, not hold its hash alone.
+    const rims = derived.bodyRepresentations[
+      last(patterned)
+    ]!.topology!.edges.filter(
+      (edge) =>
+        edge.curve?.circle &&
+        Math.abs(edge.curve.circle.radius - 5) < 1e-6 &&
+        Math.abs(edge.curve.circle.center.z - PLATE.z) < 1e-6
+    );
+    expect(
+      rims
+        .map(({ curve, reference }) => [
+          Math.round(curve!.circle!.center.x),
+          reference?.lineageName.includes('counterbore') ?? false
+        ])
+        .sort(([a], [b]) => Number(a) - Number(b))
+    ).toEqual([
+      [10, true],
+      [40, true],
+      [90, true]
+    ]);
+  });
+
   it('repeats a hole at each point, from the point it stands on', async () => {
     const { document: holed, holeId } = await drilled();
     const { document, sketchId, ids } = pointsSketch(holed, PLATE.z, [
@@ -753,6 +791,29 @@ describe('M02 patterns on sketch points: exact build', () => {
       [10, 20],
       [80, 15]
     ]);
+  }, 120_000);
+
+  // #2124: a copy refuses by its chip's name ("Copy at Point 2"), its point
+  // id kept for the skip list and the face names only.
+  it('refuses a copy that misses the body by its chip name, not its id', async () => {
+    const { document: holed, holeId } = await drilled();
+    const { document, sketchId, ids } = pointsSketch(holed, PLATE.z, [
+      [10, 20],
+      [40, 10],
+      [145, 26]
+    ]);
+    const patterned = onPoints(document, sketchId, ids, {
+      targetBodyId: last(holed),
+      sourceFeatureIds: [holeId],
+      skippedInstances: [ids[1]!]
+    });
+    const text = (await adapter.syncDocument(patterned)).featureWarnings
+      ?.map((warning) => warning.message)
+      .join('\n');
+    expect(text).toMatch(
+      /Copy at Point 2 of Hole misses .*; skip it or change the pattern\./
+    );
+    expect(text).not.toContain(ids[2]!);
   }, 120_000);
 
   it('places whole-body copies, fusing the ones that overlap', async () => {

@@ -25,7 +25,7 @@ export const OFFSET_FACE_COLLAPSES_NEIGHBOR = 'offset_face_collapses_neighbor';
  * moved further than its own length.
  */
 const NEIGHBOR_COLLAPSE =
-  /move-face would change topology.*?would (collapse|reverse): a move of (-?\d+(?:\.\d+)?(?:e-?\d+)?) against a fixed-to-moving extent of (\d+(?:\.\d+)?(?:e-?\d+)?)/i;
+  /(?:move-face|operation) would change topology.*?would (collapse|reverse): a move of (-?\d+(?:\.\d+)?(?:e-?\d+)?) against a fixed-to-moving extent of (\d+(?:\.\d+)?(?:e-?\d+)?)/i;
 
 /** A refused face offset that names how far the face can go. */
 export class OffsetFaceRefusal extends KernelRefusal {
@@ -115,7 +115,7 @@ export function offsetBlendMoveRefusalOf(
     );
   }
   if (
-    /^resize blend: exact reconstruction refused:.*exact prismatic blend translation failed \(offset: move-face would change topology.*moving blend reaches fixed rim face/.test(
+    /^resize blend: exact reconstruction refused:.*exact prismatic blend translation failed \(offset: (?:move-face|operation) would change topology.*moving blend reaches fixed rim face/.test(
       error.message
     )
   ) {

@@ -56,6 +56,7 @@ import {
 } from '../../lib/assistantStream';
 import { lazyWithStaleChunkNotice } from '../../lib/staleChunk';
 import { PREMIUM_PLAN } from '../../lib/planAllowances';
+import { presentsPlans } from '../../lib/storePolicy';
 import {
   allQuestionsAnswered,
   assistantReducer,
@@ -2129,7 +2130,9 @@ export function AssistantPanel({
         {configured && credits && credits.remaining === 0 && (
           <p className="assistant-notice assistant-credits-out" role="status">
             {creditsExhaustedMessage(credits)}
-            {credits.plan === 'free' && (
+            {/* Not in the iPhone and iPad app: Premium is sold only on the
+                web, so the app makes no offer of it (lib/storePolicy). */}
+            {credits.plan === 'free' && presentsPlans() && (
               <>
                 {' '}
                 Premium includes {PREMIUM_CREDITS_LABEL}.{' '}

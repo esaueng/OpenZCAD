@@ -1,0 +1,954 @@
+/* Phone and Tablet use the same commands and sheet. Keep the most likely
+   next action visually distinct from the panel navigation underneath it. */
+.compact-quick-search {
+  display: none;
+}
+
+@media (min-width: 375px) {
+  .compact-quick-search {
+    display: inline-grid;
+  }
+}
+
+.compact-history {
+  gap: 0;
+  background: var(--color-surface);
+  border-radius: 999px;
+  box-shadow: var(--surface-rim), var(--shadow-2);
+}
+
+.compact-history .compact-float-button {
+  background: transparent;
+  box-shadow: none;
+}
+
+.compact-tray-button.compact-tray-all {
+  background: var(--color-surface-2);
+  color: var(--color-accent);
+}
+
+.compact-library-top .compact-library-new:not(:disabled) {
+  background: var(--color-accent-dim);
+  color: var(--color-accent);
+}
+
+.compact-tab.active {
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+  box-shadow: inset 0 0 0 var(--sp-1) var(--color-surface);
+}
+
+.compact-sheet-grabber:active .compact-sheet-grip {
+  background: var(--color-accent);
+}
+
+.compact-tray-verbs > .compact-tray-button:has(.compact-tray-caption) {
+  flex-grow: 1;
+}
+
+.compact-tray-verbs
+  > .compact-tray-button:has(.compact-tray-caption):not(
+    .is-confirm,
+    .active,
+    [aria-pressed='true']
+  ) {
+  background: transparent;
+}
+
+.compact-tab,
+.compact-icon-button,
+.compact-float-button,
+.compact-mode-button,
+.tablet-modes button {
+  transition:
+    background-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out);
+}
+
+:is(
+    .compact-tab,
+    .compact-icon-button,
+    .compact-float-button,
+    .compact-mode-button,
+    .tablet-modes button
+  ):enabled:active {
+  background-color: var(--color-surface-hover);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-reduced-motion='true']) .compact-tab > svg {
+    transition: transform var(--dur-base) var(--ease-out);
+  }
+
+  :root:not([data-reduced-motion='true']) .compact-tab:active > svg {
+    transform: scale(0.88);
+  }
+}
+
+/* The empty stage has no desktop rails. Centre the three starters in the
+   usable space, leave the origin free, and keep the grid out of the text. */
+.app-shell[data-shell='compact'] .workspace .viewer-area .stage-empty {
+  left: var(--sp-2);
+  right: var(--sp-2);
+  gap: var(--sp-2);
+}
+
+.app-shell[data-shell='compact'] .stage-empty-actions {
+  flex-flow: row nowrap;
+  gap: var(--sp-1);
+  padding: var(--sp-1);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  box-shadow: var(--surface-rim), var(--shadow-2);
+}
+
+.app-shell[data-shell='compact'] .stage-empty-action {
+  justify-content: center;
+  gap: var(--sp-1);
+  min-height: var(--compact-target);
+  padding-inline: var(--sp-2);
+  background: var(--color-surface-2);
+  border: none;
+  box-shadow: none;
+}
+
+.app-shell[data-shell='compact'] .stage-empty-action:active {
+  background: var(--color-accent-dim);
+}
+
+.app-shell[data-shell='compact'] .stage-empty-action > svg {
+  display: block;
+  width: 18px;
+  height: 18px;
+}
+
+.app-shell[data-shell='compact']
+  .stage-empty
+  :is(.stage-empty-key, .stage-empty-wide) {
+  display: none;
+}
+
+.compact-fit {
+  margin-left: auto;
+}
+
+/* The tablet keeps its viewport and sheet mounted through rotation and
+   Split View. Only this arrangement depends on space (CompactAppShell). */
+.app-shell[data-tablet] {
+  --compact-header-h: 64px;
+  --compact-tabs-h: 0px;
+  --compact-cube-clear: 120px;
+  --tablet-rail: 88px;
+  --tablet-panel: min(396px, 40vw);
+  --tablet-tray: 456px;
+  --tablet-gap: var(--sp-3);
+}
+
+/* Only painted controls consume taps. The gaps between the groups and
+   above and below the panel switch are working parts of the viewport. */
+.compact-project-group {
+  display: contents;
+}
+
+.app-shell[data-floating-header] > .workspace {
+  grid-column: 1;
+  grid-row: 1 / 3;
+  /* The notice host still starts below the header. The canvas now starts
+     at the screen edge, so its status stack needs the header offset too. */
+  --compact-notice-top: calc(
+    var(--compact-header-h) + env(safe-area-inset-top) + var(--sp-2)
+  );
+}
+
+/* The tablet's panel switch floats beside the model, so the bottom row
+   holds nothing but the home indicator's inset, and an iPad drew it as a
+   bare band under the grid (the simulator review). The grid runs on to
+   the bottom edge; the stage layer keeps the floating controls above the
+   indicator. */
+.app-shell[data-tablet][data-floating-header] > .workspace {
+  grid-row: 1 / 4;
+}
+
+.app-shell[data-tablet] .compact-header {
+  padding-inline: max(var(--tablet-gap), env(safe-area-inset-left))
+    max(var(--tablet-gap), env(safe-area-inset-right));
+  gap: var(--sp-2);
+}
+
+.app-shell[data-floating-header] .compact-header {
+  grid-column: 1;
+  background: transparent;
+  border: none;
+  pointer-events: none;
+}
+
+.app-shell[data-floating-header] .compact-header > * {
+  pointer-events: auto;
+  box-shadow: var(--surface-rim), var(--shadow-2);
+}
+
+.app-shell[data-floating-header] .compact-alerts,
+.app-shell[data-floating-header] .compact-header > .compact-icon-button,
+.app-shell[data-floating-header] .compact-project-group,
+.tablet-modes {
+  background: var(--color-surface);
+  border-radius: 999px;
+}
+
+.app-shell[data-floating-header] .compact-project-group,
+.tablet-modes {
+  display: flex;
+  align-items: center;
+  padding: var(--sp-1);
+}
+
+.app-shell[data-floating-header]:not([data-tablet]) .compact-project-group {
+  flex: 1;
+  min-width: 0;
+  max-width: max-content;
+  margin-right: auto;
+  padding: 0 var(--sp-2) 0 0;
+}
+.app-shell[data-floating-header] .compact-mode-switch {
+  background: var(--color-surface);
+  border-radius: 999px;
+}
+
+.app-shell[data-tablet][data-floating-header] .compact-project-group {
+  min-width: 116px;
+  max-width: 30%;
+  margin-right: auto;
+  padding-right: var(--sp-3);
+}
+
+.app-shell[data-floating-header] .compact-project-name {
+  font-size: 15px;
+}
+
+.tablet-modes {
+  flex: none;
+  margin-right: auto;
+}
+
+.tablet-modes button {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  min-height: var(--compact-target);
+  min-width: var(--compact-target);
+  gap: 6px;
+  padding: 0 var(--sp-3);
+  font-size: 15px;
+  font-weight: var(--fw-semibold);
+  color: var(--color-text-muted);
+  background: transparent;
+  border: none;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.tablet-modes button[aria-pressed='true'] {
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+}
+
+.tablet-modes button:disabled {
+  opacity: var(--opacity-disabled);
+  cursor: not-allowed;
+}
+
+@media (max-width: 999px) {
+  .tablet-modes button {
+    padding-inline: var(--sp-2);
+    font-size: 13px;
+  }
+
+  .tablet-modes button > svg {
+    display: none;
+  }
+}
+
+@media (max-width: 699px) {
+  .app-shell[data-tablet] {
+    --tablet-tray: 360px;
+  }
+}
+.app-shell[data-floating-header] .workspace.column-layout .viewer-rail-stack,
+.app-shell[data-floating-header]
+  .workspace.column-layout
+  :is(.workspace-toast, .activity-lane) {
+  top: var(--compact-notice-top);
+}
+
+.app-shell[data-tablet] .compact-tabs:not(.is-empty) {
+  position: absolute;
+  grid-row: 2;
+  top: var(--tablet-gap);
+  bottom: calc(var(--tablet-foot, 0px) + 84px);
+  margin-block: auto;
+  height: fit-content;
+  max-height: calc(100% - var(--tablet-foot, 0px) - 96px);
+  overflow-y: auto;
+  justify-content: flex-start;
+  left: var(--sp-2);
+  width: calc(var(--tablet-rail) - var(--sp-2) * 2);
+  flex-direction: column;
+  gap: var(--sp-1);
+  padding: var(--sp-1);
+  border: none;
+  border-radius: var(--radius-xl);
+  box-shadow: var(--surface-rim), var(--shadow-2);
+}
+
+.app-shell[data-tablet] .compact-tab {
+  flex: none;
+  min-height: 60px;
+  gap: var(--sp-1);
+}
+
+.app-shell[data-tablet] .compact-tab.active {
+  box-shadow: none;
+}
+
+.app-shell[data-tablet]:has(.compact-tabs:not(.is-empty))
+  .compact-sheet[data-detent='full'] {
+  left: var(--tablet-rail);
+}
+
+.app-shell[data-tablet] .compact-segments {
+  border-radius: var(--radius-lg);
+}
+
+.app-shell[data-tablet] .compact-segments > .compact-segment {
+  flex: 1 1 0;
+  flex-direction: column;
+  gap: var(--sp-1);
+  min-height: 56px;
+  padding: 0;
+  border-radius: var(--radius-md);
+}
+
+.app-shell[data-tablet] .compact-segment .compact-segment-label {
+  max-width: 100%;
+  font-size: 11px;
+}
+
+.app-shell[data-tablet] .compact-stage-controls > .compact-tray {
+  pointer-events: auto;
+  min-width: 0;
+  flex: 1 1 200px;
+  max-width: var(--tablet-tray);
+  padding: 0 var(--sp-2);
+  border-radius: var(--radius-xl);
+  background: var(--color-surface);
+  box-shadow: var(--surface-rim), var(--shadow-2);
+}
+
+.app-shell[data-tablet]
+  .compact-stage-controls:has(> .compact-tray)
+  .compact-fit {
+  margin-left: 0;
+}
+
+.app-shell[data-tablet] .compact-stage-controls > .compact-history {
+  flex: none;
+}
+
+.app-shell[data-tablet] .compact-sheet {
+  --compact-side-sheet: 1;
+  /* A return to the centred tray changes its anchor as well as its size.
+     Interpolating height would briefly cover the entire model. */
+  transition: none;
+  bottom: var(--tablet-gap);
+  max-height: calc(100% - var(--tablet-gap) * 2);
+  border-radius: var(--radius-xl);
+}
+
+.app-shell[data-tablet] .compact-sheet[data-detent='peek'] {
+  width: min(var(--tablet-tray), 100% - 2 * var(--tablet-gap));
+  margin-inline: auto;
+}
+
+/* A single bottom row at rest, and while a command's row stands in for
+   the tray: the centred row leaves Undo its corner, and lifting it over the
+   row (Fillet, Chamfer) moved it out from under the thumb that had just
+   used it (the simulator review). Selection and stage-tray controls still
+   get their own line so they can grow without covering the tray. */
+.app-shell[data-tablet]:has(
+    .compact-sheet[data-detent='peek'].is-row
+      :is(
+        .compact-tray-slot:not([hidden]) .compact-tray-verbs,
+        .compact-tray-slot:not([hidden]) .compact-tray.is-mode.is-icon-only,
+        .compact-command-row .in-place-command.is-tray
+      )
+  )
+  .compact-stage-controls:not(
+    :has(
+      .compact-selection-chip,
+      .compact-analysis-chip,
+      .compact-stage-tray:not(:empty)
+    )
+  ) {
+  bottom: calc(var(--tablet-gap) + 10px);
+}
+
+/* Give the sheet its own column. WebGL's own ResizeObserver centres the
+   scene in the remaining canvas without moving the camera or replacing it. */
+.app-shell[data-tablet]:has(.compact-sheet[data-detent='half']) {
+  --tablet-reserve: var(--tablet-panel);
+}
+
+.app-shell[data-tablet]:has(.compact-sheet[data-detent='half']) > .workspace {
+  margin-right: var(--tablet-reserve);
+  --compact-sheet-h: 0px;
+}
+
+.app-shell[data-tablet] .compact-sheet[data-detent='half'] {
+  left: auto;
+  right: var(--tablet-gap);
+  width: calc(var(--tablet-panel) - var(--tablet-gap));
+  height: 100%;
+}
+
+.app-shell[data-tablet] .compact-sheet[data-detent='full'] {
+  inset-inline: var(--tablet-gap);
+}
+
+.app-shell[data-tablet] .compact-stage-controls {
+  right: calc(var(--tablet-reserve, 0px) + var(--tablet-gap));
+  bottom: calc(var(--compact-sheet-h, 0px) + 2 * var(--tablet-gap));
+}
+
+.app-shell[data-tablet]:has(.compact-sheet[data-detent='half'])
+  .compact-stage-controls {
+  bottom: calc(var(--tablet-foot, 0px) + var(--tablet-gap));
+}
+
+/* A long, narrow stage makes the part tiny. Use the longer axis for the
+   inspector and leave the full width to both the model and the rows. */
+@media (orientation: portrait), (max-width: 899px) {
+  .app-shell[data-tablet] .compact-sheet {
+    --compact-side-sheet: 0;
+  }
+
+  .app-shell[data-tablet]:has(.compact-sheet[data-detent='half']) {
+    --tablet-reserve: 0px;
+    --tablet-foot: 40dvh;
+  }
+
+  .app-shell[data-tablet]:has(.compact-sheet[data-detent='half']) > .workspace {
+    /* Down to the docked sheet's top, which stands above the inset. */
+    margin-bottom: calc(var(--tablet-foot) + env(safe-area-inset-bottom));
+  }
+
+  .app-shell[data-tablet] .compact-sheet[data-detent='half'] {
+    left: var(--tablet-gap);
+    width: auto;
+    height: calc(var(--tablet-foot) - var(--tablet-gap));
+  }
+
+  .app-shell[data-tablet]
+    .compact-segments:not(:has(:nth-child(6)))
+    > .compact-segment {
+    flex-direction: row;
+    min-height: var(--compact-target);
+  }
+
+  .app-shell[data-tablet]
+    .compact-segments:not(:has(:nth-child(6)))
+    .compact-segment-label {
+    font-size: clamp(11px, 1.75vw, 13px);
+  }
+}
+
+.app-shell[data-tablet] .compact-notice-host {
+  right: var(--tablet-reserve, 0px);
+}
+
+.app-shell[data-tablet] .workspace.column-layout .viewport-scale-indicator {
+  bottom: calc(var(--compact-sheet-h, 0px) + 76px);
+  left: var(--tablet-rail);
+}
+
+.app-shell[data-tablet] .compact-tray-caption {
+  font-size: 13px;
+  line-height: 15px;
+}
+
+.app-shell[data-tablet] .compact-tray-all {
+  padding-inline: var(--sp-4);
+}
+
+/* The orbit recognizer has already distinguished motion from a tap.
+   Keep targets in place, restore immediately on release or cancellation. */
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-reduced-motion='true'])
+    .app-shell[data-shell='compact']:not([data-tablet]):has(
+      canvas[data-touch-orbit]
+    )
+    :is(
+      .compact-header,
+      .compact-stage-controls,
+      .inspect-palette,
+      .inspect-section-bar,
+      .viewer-rail-stack,
+      .compact-tabs:not(.is-empty)
+    ) {
+    opacity: 0.28;
+    transition: opacity var(--dur-fast) var(--ease-out) 140ms;
+  }
+}
+
+/* Larger shelves make room for more projects and keep demo names near
+   their actions. Split View returns to the phone's two-column grid. */
+@media (min-width: 768px) {
+  .compact-library-head {
+    grid-template-columns: 1fr minmax(260px, 36%);
+    align-items: center;
+    gap: var(--sp-4);
+    padding-top: calc(env(safe-area-inset-top) + var(--sp-3));
+  }
+
+  .start-screen[data-shell='compact'] .start-tile-grid:not(.is-list) {
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    gap: var(--sp-3);
+  }
+
+  .start-screen[data-shell='compact'] .demo-list {
+    grid-template-columns: repeat(auto-fit, minmax(330px, 1fr));
+    background: transparent;
+    border: none;
+    gap: var(--sp-2);
+  }
+
+  .start-screen[data-shell='compact'] .demo-list .demo-item {
+    background: var(--color-surface);
+    border: var(--border-thin);
+    border-radius: var(--radius-lg);
+  }
+
+  .start-screen[data-shell='compact'] .demo-card {
+    min-height: 80px;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-reduced-motion='true'])
+    .app-shell[data-tablet]
+    .compact-sheet[data-detent='half']:not(.is-reduced-motion) {
+    animation: tablet-panel-in var(--dur-base) var(--ease-out);
+  }
+}
+
+@keyframes tablet-panel-in {
+  from {
+    opacity: 0;
+    transform: translateX(14px);
+  }
+}
+
+/* ── The inspection palette (U12, U13) ───────────────────────────
+   A small floating pill of icons on the stage in every 3D mode: the
+   dotted grip, Display, Measure, Section and the fold chevron. Placed in
+   pixels by InspectPalette (left and top); the probe below is the room it
+   may stand in, inset for the safe area. Its names are text beside it
+   (ToolNames), so its buttons never grow for words. */
+.inspect-palette-room {
+  position: absolute;
+  top: var(--sp-2);
+  bottom: var(--sp-2);
+  left: max(var(--sp-2), env(safe-area-inset-left));
+  right: max(var(--sp-2), env(safe-area-inset-right));
+  pointer-events: none;
+  visibility: hidden;
+}
+
+.inspect-palette {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: var(--sp-1);
+  border-radius: 999px;
+  background: var(--color-surface);
+  color: var(--color-text);
+  box-shadow: var(--surface-rim), var(--shadow-2);
+  pointer-events: auto;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.inspect-palette[hidden] {
+  display: none;
+}
+
+.inspect-palette.is-moving {
+  box-shadow:
+    0 0 0 2px var(--color-accent),
+    var(--shadow-2);
+}
+
+.inspect-palette :is(button, .inspect-palette-grip) {
+  -webkit-touch-callout: none;
+}
+
+.inspect-palette-grip,
+.inspect-palette-button {
+  position: relative;
+  box-sizing: border-box;
+  width: var(--compact-target);
+  height: var(--compact-target);
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--color-text);
+  cursor: pointer;
+}
+
+/* The grip carries the dots: a shorter target than the tools would be
+   under 44px, so it stays as tall and tells drag from tap by distance. */
+.inspect-palette-grip {
+  color: var(--color-accent);
+  cursor: grab;
+  touch-action: none;
+}
+
+.inspect-palette.is-moving .inspect-palette-grip {
+  cursor: grabbing;
+}
+
+/* A hairline between the grip and the tools. */
+.inspect-palette:not(.is-collapsed) .inspect-palette-grip::after {
+  content: '';
+  position: absolute;
+  left: 25%;
+  right: 25%;
+  bottom: -1px;
+  height: 1px;
+  background: var(--color-border);
+}
+
+/* Along a short stage (a small phone held sideways): a row, the hairline
+   standing after the grip. */
+.inspect-palette[data-orientation='horizontal'] {
+  flex-direction: row;
+}
+
+.inspect-palette[data-orientation='horizontal']:not(.is-collapsed)
+  .inspect-palette-grip::after {
+  left: auto;
+  right: -1px;
+  top: 25%;
+  bottom: 25%;
+  width: 1px;
+  height: auto;
+}
+
+/* Folded, the grip is the palette: one button, in the same quiet glass
+   as the stage's other floating controls. Solid accent read as the
+   page's primary action, over a button that only unfolds the tools (the
+   iPhone polish review); accent stays for what is on. */
+.inspect-palette.is-collapsed .inspect-palette-grip {
+  color: var(--color-text);
+}
+
+/* The cut stays on while folded: a dot on the folded button says so. */
+.inspect-palette-badge {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  background: var(--color-accent);
+  box-shadow: 0 0 0 2px var(--color-surface);
+}
+
+.inspect-palette-button[aria-disabled='true'] {
+  color: var(--color-text-dim);
+}
+
+@media (hover: hover) {
+  .inspect-palette-button:hover:not(
+      [aria-pressed='true'],
+      [aria-disabled='true']
+    ) {
+    background: var(--color-surface-hover);
+  }
+}
+
+.inspect-palette-button:enabled:active:not([aria-pressed='true']) {
+  background: var(--color-surface-hover);
+}
+
+.inspect-palette-button[aria-expanded='true']:not([aria-pressed='true']) {
+  background: var(--color-accent-dim);
+  color: var(--color-accent);
+}
+
+/* The cut's own controls, beside the palette and moving with it. */
+.inspect-section-bar {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-1);
+  max-width: calc(100% - 2 * var(--sp-2));
+  box-sizing: border-box;
+  padding: var(--sp-1) var(--sp-1) var(--sp-1) var(--sp-2);
+  border-radius: var(--radius-xl);
+  background: var(--color-surface);
+  color: var(--color-text);
+  box-shadow: var(--surface-rim), var(--shadow-2);
+  pointer-events: auto;
+}
+
+.inspect-section-plane {
+  min-width: 64px;
+  min-height: var(--compact-target);
+  padding: 0 var(--sp-2);
+  border: var(--border-thin);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-2);
+  color: var(--color-text);
+  font: inherit;
+  font-size: 15px;
+}
+
+.inspect-section-slider {
+  flex: 1 1 112px;
+  min-width: 96px;
+  max-width: 220px;
+  height: var(--compact-target);
+  margin: 0;
+  accent-color: var(--color-accent);
+  touch-action: none;
+}
+
+.inspect-section-value {
+  min-width: 56px;
+  font-size: 13px;
+  white-space: nowrap;
+  color: var(--color-text-muted);
+}
+
+.inspect-section-note {
+  font-size: 13px;
+  color: var(--color-text-muted);
+}
+
+.inspect-section-button {
+  width: var(--compact-target);
+  height: var(--compact-target);
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--color-text);
+  cursor: pointer;
+}
+
+.inspect-section-button:active {
+  background: var(--color-surface-hover);
+}
+
+.inspect-section-button.is-warning {
+  color: var(--color-warning);
+}
+
+/* ── Tool names: text beside icon-only controls ────────────────
+   No box: the page's own background as a soft halo keeps the words
+   readable over the model, the grid and either theme, with nothing read
+   back from the canvas. They fade and slide 3px in, never over the
+   finger's control. */
+.tool-names-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: var(--z-tooltip);
+}
+
+.tool-name {
+  position: fixed;
+  left: 0;
+  top: 0;
+  max-width: 40vw;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 1px 2px;
+  font-size: 13px;
+  font-weight: var(--fw-medium);
+  line-height: 1.3;
+  color: var(--color-text);
+  text-shadow:
+    0 0 2px var(--color-bg),
+    0 0 4px var(--color-bg),
+    0 0 6px var(--color-bg),
+    0 0 8px var(--color-bg);
+  pointer-events: none;
+}
+
+.tool-name.is-always {
+  font-size: 11px;
+  color: var(--color-text-muted);
+}
+
+.tool-name.is-always.is-pointed {
+  color: var(--color-text);
+}
+
+.tool-name[data-side='right'] {
+  --tool-name-dx: -3px;
+}
+
+.tool-name[data-side='left'] {
+  --tool-name-dx: 3px;
+}
+
+.tool-name[data-side='above'] {
+  --tool-name-dy: 3px;
+}
+
+.tool-name[data-side='below'] {
+  --tool-name-dy: -3px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-reduced-motion='true']) .tool-name.is-on-demand {
+    animation: tool-name-in 150ms var(--ease-out) both;
+  }
+}
+
+@keyframes tool-name-in {
+  from {
+    opacity: 0;
+    transform: translate(var(--tool-name-dx, 0), var(--tool-name-dy, 0));
+  }
+}
+
+@media (forced-colors: active) {
+  .tool-name {
+    color: CanvasText;
+    background: Canvas;
+    text-shadow: none;
+  }
+}
+
+/* Named controls are looked at by holding them: no callout or selection
+   takes the hold. */
+[data-tool-names] [data-tool-name] {
+  -webkit-touch-callout: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* ── The iPad's icon-only rail and trays (U13) ─────────────────
+   Fixed-size icons; their names stand beside the rail and above the
+   tray, on demand or always (Settings › Controls › Tool names). */
+.app-shell[data-tablet] {
+  --tablet-rail: 72px;
+}
+
+.app-shell[data-tablet] .compact-tabs:not(.is-empty) {
+  align-items: center;
+}
+
+.app-shell[data-tablet] .compact-tab {
+  flex: none;
+  width: 48px;
+  height: 48px;
+  min-height: 48px;
+  padding: 0;
+  border-radius: var(--radius-lg);
+}
+
+.compact-tray.is-icon-only .compact-tray-row {
+  justify-content: center;
+}
+
+.compact-tray.is-icon-only .compact-tray-verbs {
+  flex: 0 1 auto;
+  gap: var(--sp-1);
+}
+
+.compact-tray.is-icon-only .compact-tray-button {
+  flex: none;
+  width: 48px;
+  min-width: 48px;
+  height: 48px;
+  padding: 0;
+}
+
+.app-shell[data-tablet] .compact-tray.is-icon-only .compact-tray-all {
+  padding-inline: 0;
+}
+
+/* Build has five targets. Other modes vary from two to six, including
+   Comments. Keep the command and tool pages at their normal width. */
+.app-shell[data-tablet]
+  .compact-sheet[data-detent='peek']:has(
+    .compact-tray-slot:not([hidden]) .compact-tray.is-icon-only:not(.is-mode)
+  ) {
+  max-width: 288px;
+}
+
+.app-shell[data-tablet]
+  .compact-sheet[data-detent='peek']:has(
+    .compact-tray-slot:not([hidden]) .compact-tray.is-icon-only.is-mode
+  ) {
+  width: max-content;
+  max-width: calc(100% - 2 * var(--tablet-gap));
+}
+
+.app-shell[data-tablet] .compact-stage-controls > .compact-tray.is-icon-only {
+  max-width: 288px;
+}
+
+/* Share the slider's column with its readout on a phone. The range still
+   receives touches over the full height, including through the readout. */
+.inspect-section-bar.is-compact:has(.inspect-section-slider):not(
+    :has(.is-warning)
+  ) {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr) repeat(3, var(--compact-target));
+  width: 100%;
+}
+
+.inspect-section-bar.is-compact .inspect-section-plane {
+  width: 64px;
+  padding-inline: 2px;
+}
+
+.inspect-section-bar.is-compact
+  :is(.inspect-section-slider, .inspect-section-value) {
+  grid-column: 2;
+  grid-row: 1;
+  min-width: 0;
+  width: 100%;
+}
+
+.inspect-section-bar.is-compact .inspect-section-slider {
+  padding-bottom: 14px;
+  box-sizing: border-box;
+}
+
+.inspect-section-bar.is-compact .inspect-section-value {
+  align-self: end;
+  text-align: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 11px;
+  pointer-events: none;
+}

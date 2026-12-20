@@ -61,6 +61,11 @@ export interface FileImportHost {
   newFeatureName(featureName: string): string;
   refuseImportOnCard(fileName: string, message: string): void;
   readonly validatedFeature: ReturnType<typeof useValidatedFeatureCommit>;
+  /**
+   * A first STEP import into the empty open project has begun: start the
+   * worker its validation will run in now (`StepImportRunDeps.prewarmValidation`).
+   */
+  prewarmFirstStepImport?(signal: AbortSignal): (() => void) | undefined;
   importMarks(): Parameters<typeof holdMeshImport>[2];
   archiveArtifact(input: ArchiveArtifactInput): Promise<string>;
   editDisabledReason(): string | null;
@@ -72,7 +77,8 @@ export interface FileImportHost {
   ): boolean;
   startImportAbort(): AbortController;
   finishImportAbort(abort: AbortController): void;
-  createImportProgressSink(): ImportProgressSink;
+  /** A new import card, for `projectId`'s project (default: the open one). */
+  createImportProgressSink(projectId?: string): ImportProgressSink;
   setPendingShaprImport: Dispatch<SetStateAction<PendingShaprImport | null>>;
   /** A Shapr3D apply whose modules would not load: the card says so. */
   shaprApplyCouldNotStart(error: unknown): void;

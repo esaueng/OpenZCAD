@@ -76,6 +76,7 @@ export class LocalProjectAutosave {
   private revision = 0;
   private revisionKey = {};
   private savedRevision = 0;
+  private writtenRevision = 0;
   private scheduled: ProjectDocument | null = null;
   private inFlight: Promise<void> | null = null;
   /** Refused snapshots kept durably elsewhere ({@link keptElsewhere}). */
@@ -85,6 +86,12 @@ export class LocalProjectAutosave {
 
   get dirty(): boolean {
     return this.revision !== this.savedRevision;
+  }
+
+  /** A clean queue can also mean skipped or kept under a recovery copy's id.
+   * Only an actual write authorizes caching this revision under its own id. */
+  get writtenDocument(): ProjectDocument | null {
+    return this.writtenRevision === this.revision ? this.scheduled : null;
   }
 
   /** Returns true for a canonical change, which must bypass the derived debounce. */
@@ -150,6 +157,7 @@ export class LocalProjectAutosave {
             const canonicalWrite = revision !== this.savedRevision;
             const wasDirty = this.dirty;
             this.savedRevision = revision;
+            if (saved) this.writtenRevision = revision;
             if (this.dirty !== wasDirty) this.options.onDirtyChange(this.dirty);
             // Cache refreshes are durable too, but they do not acknowledge a
             // new edit or change the workspace's storage status.

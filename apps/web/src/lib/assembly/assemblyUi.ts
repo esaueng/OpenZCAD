@@ -125,6 +125,121 @@ export function formatAssemblyValue(
     : `${text} ${unitSymbol(unit, lengthUnit)}`;
 }
 
+/**
+ * A position along a sweep's motion as its results show it: a study's
+ * seconds to two decimals, a joint's value as {@link formatAssemblyValue}
+ * rounds it. A margin beside a shown position is measured from this.
+ */
+export function roundSweepPosition(
+  value: number,
+  unit: AssemblyDofUnit | 's',
+  lengthUnit: UnitSystem = 'mm'
+): number {
+  const decimals =
+    unit === 's'
+      ? 2
+      : unit === 'deg'
+        ? 1
+        : assemblyLengthScale(lengthUnit).decimals;
+  const scale = 10 ** decimals;
+  return Math.round(value * scale) / scale;
+}
+
+/**
+ * The most decimals `toFixed` takes, so a tiny span never throws: below
+ * 1e-100 a bound rounds up to 1e-100, and a spacing to nearest (zero
+ * below 5e-101).
+ */
+const SWEEP_SPAN_MAX_DECIMALS = 100;
+
+/**
+ * `value · 10^decimals` rounded up (toward +∞), exactly, for a finite
+ * `value` read as the decimal JavaScript writes for it (0.01 is 0.01, not
+ * the binary fraction a hair above it).
+ */
+function ceilScaled(value: number, decimals: number): bigint {
+  const written = String(value);
+  const negative = written.startsWith('-');
+  const [coefficient = '0', exponent = '0'] = written
+    .replace(/^-/, '')
+    .split('e');
+  const [whole = '0', fraction = ''] = coefficient.split('.');
+  const digits = BigInt(whole + fraction);
+  const shift = Number(exponent) - fraction.length + decimals;
+  if (shift >= 0) {
+    const scaled = digits * 10n ** BigInt(shift);
+    return negative ? -scaled : scaled;
+  }
+  const divisor = 10n ** BigInt(-shift);
+  const quotient = digits / divisor;
+  // Up: a positive remainder adds a step; a negative one is dropped.
+  if (negative) return -quotient;
+  return digits % divisor > 0n ? quotient + 1n : quotient;
+}
+
+/** `steps · 10^-decimals` written out with exactly `decimals` decimals. */
+function scaledText(steps: bigint, decimals: number): string {
+  const sign = steps < 0n ? '-' : '';
+  const digits = (steps < 0n ? -steps : steps)
+    .toString()
+    .padStart(decimals + 1, '0');
+  return decimals > 0
+    ? `${sign}${digits.slice(0, -decimals)}.${digits.slice(-decimals)}`
+    : `${sign}${digits}`;
+}
+
+/**
+ * A sweep's spacing or error bound along its motion, in the motion's unit
+ * (a study's seconds, a joint's degrees or length): at least the unit's
+ * usual decimals (two for seconds), and more where it takes them to show
+ * the first nonzero digit, so a positive span never reads as "0 s"
+ * (#2314). An error bound (`round: 'up'`) rounds up, never claiming more
+ * precision than was found: 1/384 s reads "0.003 s". It is rounded up
+ * exactly from the number as written, so no floating-point error takes it
+ * below: 0.01 stays 0.01, and 7.000000000000001e-24 goes up to 8e-24.
+ */
+export function formatSweepSpan(
+  value: number,
+  unit: AssemblyDofUnit | 's',
+  lengthUnit: UnitSystem = 'mm',
+  round: 'nearest' | 'up' = 'nearest'
+): string {
+  const base =
+    unit === 's'
+      ? 2
+      : unit === 'deg'
+        ? 1
+        : assemblyLengthScale(lengthUnit).decimals;
+  const decimals =
+    value > 0 && Number.isFinite(value)
+      ? Math.min(
+          SWEEP_SPAN_MAX_DECIMALS,
+          Math.max(base, -Math.floor(Math.log10(value)))
+        )
+      : base;
+  let text: string;
+  if (round === 'up' && Number.isFinite(value)) {
+    text = scaledText(ceilScaled(value, decimals), decimals);
+  } else {
+    const scale = 10 ** decimals;
+    const rounded = Math.round(value * scale) / scale;
+    text = (Object.is(rounded, -0) ? 0 : rounded).toFixed(decimals);
+  }
+  if (unit !== 's')
+    return `${text}${unit === 'deg' ? '°' : ` ${unitSymbol(unit, lengthUnit)}`}`;
+  // Seconds drop trailing zeros ("0.5 s", "2e-100 s"), in the number's own
+  // short form while that keeps every digit (15 significant at most). Text
+  // toFixed already wrote in exponent form (1e21 and up) is kept as it is.
+  if (text.includes('e')) return `${text} s`;
+  const significant = text
+    .replace(/^-/, '')
+    .replace('.', '')
+    .replace(/^0+|0+$/g, '').length;
+  return significant <= 15
+    ? `${Number(text)} s`
+    : `${text.includes('.') ? text.replace(/\.?0+$/, '') : text} s`;
+}
+
 /** A joint's current values on one line; a rigid joint has none to show. */
 export function jointValueSummary(
   kind: AssemblyJointKind,
@@ -243,6 +358,89 @@ export function sliderRange(
     min: Math.min(-reach, value - reach),
     max: Math.max(reach, value + reach)
   };
+}
+
+/** A slider's range input: its own ends and the step it moves in. */
+export interface SliderTrack extends AssemblyDofLimit {
+  step: number | 'any';
+}
+
+/**
+ * The range input for a slider travelling `range` in `step`s: its ends
+ * widened to whole steps from zero. A browser keeps a range input on the
+ * step grid its `min` starts, so a span that is no whole number of steps
+ * (a gear pair's −32.398…43 mm) left End a fraction of a step short of the
+ * maximum (#2180). On this grid both ends are a step, and
+ * {@link sliderTrackValue} maps each back to the exact limit. A span that
+ * fits in one step has no step between its ends to show a value at, so it
+ * runs between the exact limits without a grid.
+ */
+export function sliderTrack(
+  range: AssemblyDofLimit,
+  step: number
+): SliderTrack {
+  // Whole steps from zero to a limit, rounded outward.
+  const stepsTo = (value: number, outward: (steps: number) => number) => {
+    const steps = value / step;
+    const whole = Math.round(steps);
+    // A limit already on the grid (2, 0.3) stays put, not a step out.
+    return Math.abs(steps - whole) < 1e-9 ? whole : outward(steps);
+  };
+  const min = stepsTo(range.min, Math.floor);
+  const max = stepsTo(range.max, Math.ceil);
+  if (max - min < 2) return { ...range, step: 'any' };
+  return { min: onStep(min * step), max: onStep(max * step), step };
+}
+
+/**
+ * A step's position without float noise (0.30000000000000004 is 0.3), to
+ * the 15 digits a double keeps (100000000.9999 m on a 0.1 mm grid).
+ */
+function onStep(value: number): number {
+  return Number(value.toPrecision(15)) || 0;
+}
+
+/**
+ * A value the slider landed on: an end of its track is the exact limit,
+ * even one the browser reports a rounding short of it (End on a slide to
+ * 0.07000000000000002 mm lands on 0.07).
+ */
+export function sliderTrackValue(
+  landed: number,
+  range: AssemblyDofLimit,
+  track: SliderTrack
+): number {
+  const noise = Math.max(
+    (track.max - track.min) * 1e-9,
+    Math.max(Math.abs(track.min), Math.abs(track.max)) * 1e-14
+  );
+  // Never as far as half a step: the step beside an end is not the end
+  // (199999.9999 m on a 0…200000 m slide).
+  const near = track.step === 'any' ? noise : Math.min(noise, track.step / 2);
+  if (landed >= track.max - near) return range.max;
+  if (landed <= track.min + near) return range.min;
+  return Math.min(range.max, Math.max(range.min, landed));
+}
+
+/**
+ * Where the slider's thumb shows a value. A browser rounds the thumb to the
+ * nearest step: a limit between steps would show a step short (123.2° at
+ * 123°), and a value within half a step of an end would show at that end,
+ * where End (or Home) moves nothing. So a value at a limit sits at that end
+ * of the track, and any other at least a step inside it.
+ */
+export function sliderTrackPosition(
+  value: number,
+  range: AssemblyDofLimit,
+  track: SliderTrack
+): number {
+  if (value >= range.max) return track.max;
+  if (value <= range.min) return track.min;
+  if (track.step === 'any') return value;
+  return Math.min(
+    onStep(track.max - track.step),
+    Math.max(onStep(track.min + track.step), value)
+  );
 }
 
 /** A stored name: trimmed and within the schema's length. */

@@ -286,8 +286,13 @@ export class CloudProjectAutosave {
     );
   }
 
+  /**
+   * Whether this device holds an edit the account has not acknowledged: one
+   * still debounced, or one taken for a write to the open project that has
+   * not settled yet, in flight or queued behind another.
+   */
   get hasPendingChanges(): boolean {
-    return this.#pending !== null;
+    return this.#pending !== null || this.#hasOutstandingWrites();
   }
 
   /** The account version this device is currently writing against. */
@@ -309,6 +314,13 @@ export class CloudProjectAutosave {
     if (!this.#halted) return false;
     this.#emit(this.#halted, this.#haltCause);
     return true;
+  }
+
+  /** A completed save can still be under a halt. A migration with no
+   * remaining work stays quiet, as it does when first announced. */
+  reannounceHaltAfterSave(): boolean {
+    if (this.#migrationHalt && !this.hasPendingChanges) return false;
+    return this.reannounceHalt();
   }
 
   /**
@@ -474,7 +486,7 @@ export class CloudProjectAutosave {
     this.#haltCause = undefined;
     this.#automaticRetries = 0;
     if (!this.#pending) {
-      this.#emit('synced');
+      this.#emit(this.#hasOutstandingWrites() ? 'syncing' : 'synced');
     } else if (!this.#enabled) {
       this.#emit('paused');
     } else if (!this.#connectivity.isOnline()) {
@@ -803,10 +815,16 @@ export class CloudProjectAutosave {
     // Eligibility can change while this snapshot waits behind another request.
     // Keep the newest edit for resume or an explicit checkpoint; an old queued
     // snapshot must never displace a later one.
-    if (this.#halted || !this.#enabled || !this.#connectivity.isOnline()) {
+    if (this.#halted) {
       this.#queued.delete(next);
       this.#requeue(next);
-      this.#emit(this.#halted ?? (!this.#enabled ? 'paused' : 'offline'));
+      this.#emit(this.#halted, this.#haltCause);
+      return { state: 'halted' };
+    }
+    if (!this.#enabled || !this.#connectivity.isOnline()) {
+      this.#queued.delete(next);
+      this.#requeue(next);
+      this.#emit(!this.#enabled ? 'paused' : 'offline');
       return { state: 'halted' };
     }
     const expectedVersion = this.#project!.version;
@@ -841,6 +859,27 @@ export class CloudProjectAutosave {
 
   #handleFailure(next: PendingSave, error: unknown): SaveResult {
     const status = error instanceof ApiError ? error.status : null;
+
+    // A halt raised while this request was in flight governs its late
+    // failure. A transient error must not report the halted project as
+    // offline (and arm retries), and a refusal a smaller edit or an abandoned
+    // migration would lift must not replace a halt that needs an explicit
+    // resolution. Only the account's own verdicts that need one too — a
+    // divergence, an unreadable account copy — and an expired session take
+    // over.
+    if (
+      this.#halted &&
+      status !== 401 &&
+      !(
+        status === 409 && (error as ApiError).code !== PROJECT_MIGRATING_CODE
+      ) &&
+      !isProjectDocumentUnavailableError(error)
+    ) {
+      this.#requeue(next);
+      this.#emit(this.#halted, this.#haltCause);
+      return { state: 'halted' };
+    }
+
     this.#sizeRefusal = null;
     this.#contentRefusal = null;
 
@@ -990,6 +1029,19 @@ export class CloudProjectAutosave {
   #afterSave(result: SaveResult): void {
     if (result.state === 'saved') {
       this.#automaticRetries = 0;
+      // A halt raised while this write was in flight (a repair poll, a
+      // reconciler conflict, a move to encrypted storage) still governs: the
+      // acknowledgement moves the fence, not the halt. Reporting "synced"
+      // here replaced the halt's state and the action it offers, and nothing
+      // announced it again on reconnect. A move to encrypted storage that
+      // holds nothing back is not announced, as `haltForMigration` decides.
+      if (this.reannounceHaltAfterSave()) return;
+      // A newer snapshot already queued (a flush while this write was in
+      // flight) is still on its way: the account does not hold the latest
+      // edit yet, and that write reports when it settles.
+      if (!this.#pending && this.#hasOutstandingWrites()) {
+        return;
+      }
       if (!this.#pending) {
         this.#pendingSince = null;
         this.#emit('synced');
@@ -1037,7 +1089,16 @@ export class CloudProjectAutosave {
     }
     this.#clearTimer();
     if (!online) {
-      if (this.#pending) {
+      // Only an edit that would otherwise be written is held by the
+      // connection. A halt, a pause or a project the account does not have
+      // keeps its own state: reporting it as offline would hide it, and
+      // nothing reported back on reconnect, so it stayed hidden.
+      if (
+        this.#pending &&
+        this.#project?.projectId === this.#pending.projectId &&
+        !this.#halted &&
+        this.#enabled
+      ) {
         this.#emit('offline');
       }
       return;
@@ -1047,6 +1108,26 @@ export class CloudProjectAutosave {
       this.#emit('syncing');
       this.#armTimer(0);
     }
+  }
+
+  /**
+   * Writes for the open project taken off `#pending` and not settled yet.
+   * Snapshots from an earlier project epoch settle as stale, and ones a
+   * checkpoint already carried are dropped, so neither is outstanding.
+   */
+  #hasOutstandingWrites(): boolean {
+    const project = this.#project;
+    if (!project) return false;
+    for (const waiting of this.#queued) {
+      if (
+        waiting.projectEpoch === project.epoch &&
+        waiting.projectId === project.projectId &&
+        !this.#checkpointed.has(waiting)
+      ) {
+        return true;
+      }
+    }
+    return false;
   }
 
   #isActive(epoch: number, projectId: string): boolean {

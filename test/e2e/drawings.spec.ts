@@ -378,12 +378,13 @@ test('refuses a parameter-only undo or redo in the Draw workspace', async ({
   await page.getByRole('button', { name: 'Add parameter' }).click();
   await expect(page.locator('.param-row')).toContainText('w');
 
-  // The newest history entry only sets a parameter; Draw edits sheets only.
+  // The newest history entry only sets a parameter; Draw edits sheets only,
+  // so Undo names the step and where to undo it (#3229).
   await mode(page, 'Draw').click();
   await expect(page.getByRole('region', { name: 'Drawings' })).toBeVisible();
   await page.keyboard.press('ControlOrMeta+z');
   await expect(page.getByRole('contentinfo')).toContainText(
-    'Cannot undo: Draw mode edits drawing sheets only'
+    "Undo the model's Set parameter w in Tweak first"
   );
   await mode(page, 'Build').click();
   await expect(page.locator('.param-row')).toContainText('w');
@@ -477,7 +478,11 @@ test('starts a sheet from the bodies on screen, not the export scope', async ({
   await expect(second.locator('.drawing-view.is-placeholder')).toHaveCount(0);
 
   // A cold reopen has no retained sheet selection or geometry yet. Once
-  // rebuilt it chooses the unique sheet of the still-shown Upper body.
+  // rebuilt it chooses the unique sheet of the still-shown Upper body. Forget
+  // the sheet this device remembers (#2104), which would choose it instead.
+  await page.addInitScript(() =>
+    window.localStorage.removeItem('openzcad-drawing-active-sheet:v1')
+  );
   await page.reload();
   await expect(
     second.locator('.drawing-view:not(.is-placeholder)')

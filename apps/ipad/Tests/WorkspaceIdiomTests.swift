@@ -54,13 +54,62 @@ final class WorkspaceIdiomTests: XCTestCase {
                 "return document.querySelector('meta[name=viewport]').content;",
                 arguments: [:], in: nil, contentWorld: .page) as? String
         }
-        // Zoomed: a scale and no width, so the page reflows narrower.
+        // Zoomed: a scale and no width, so the page reflows narrower. The
+        // scale is pinned either way, replacing the page's own limits.
         let zoomed = try await viewport(after: 1.31)
-        XCTAssertEqual(zoomed, "initial-scale=1.31, user-scalable=yes, viewport-fit=cover")
+        XCTAssertEqual(zoomed, "initial-scale=1.31, minimum-scale=1.31, maximum-scale=1.31, user-scalable=no, viewport-fit=cover")
         let again = try await viewport(after: 1.31)
         XCTAssertEqual(again, zoomed)
         let restored = try await viewport(after: 1)
-        XCTAssertEqual(restored, "width=device-width, initial-scale=1, user-scalable=yes, viewport-fit=cover")
+        XCTAssertEqual(restored, "width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover")
+    }
+
+    /// A pinch, a double tap or a focused small-type field zoomed the whole
+    /// workspace page on iPhone and left its header cut off. With the
+    /// viewport script applied, WebKit gives its scroll view one zoom scale.
+    @MainActor
+    func testViewportScriptStopsThePageFromZooming() async throws {
+        let configuration = WKWebViewConfiguration()
+        configuration.userContentController.addUserScript(WKUserScript(
+            source: WorkspaceIdiom.viewportScript(zoom: 1),
+            injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
+        let web = WKWebView(frame: window.bounds, configuration: configuration)
+        window.addSubview(web)
+        window.isHidden = false
+        defer { window.isHidden = true }
+        XCTAssertFalse(configuration.ignoresViewportScaleLimits)
+        let navigation = LoadProbe()
+        web.navigationDelegate = navigation
+        navigation.loaded = expectation(description: "page loaded")
+        // The workspace's own viewport, which leaves scaling to the person.
+        web.loadHTMLString(
+            #"<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1.0"></head><body><input style="font-size:12px"></body></html>"#,
+            baseURL: nil)
+        await fulfillment(of: [navigation.loaded!], timeout: 10)
+        func pinned(at zoom: CGFloat) async throws {
+            let deadline = Date().addingTimeInterval(5)
+            while abs(web.scrollView.maximumZoomScale - zoom) > 0.001
+                    || abs(web.scrollView.minimumZoomScale - zoom) > 0.001, Date() < deadline {
+                try await Task.sleep(nanoseconds: 50_000_000)
+            }
+            XCTAssertEqual(web.scrollView.minimumZoomScale, zoom, accuracy: 0.001)
+            XCTAssertEqual(web.scrollView.maximumZoomScale, zoom, accuracy: 0.001)
+            XCTAssertEqual(web.scrollView.zoomScale, zoom, accuracy: 0.001)
+        }
+        func layoutWidth() async throws -> Int? {
+            try await web.callAsyncJavaScript(
+                "return document.documentElement.clientWidth;", arguments: [:], in: nil, contentWorld: .page) as? Int
+        }
+        try await pinned(at: 1)
+        let full = try await layoutWidth()
+        XCTAssertEqual(full, 402)
+        // A larger text size still narrows the page by its zoom, pinned there.
+        _ = try await web.callAsyncJavaScript(
+            WorkspaceIdiom.viewportScript(zoom: 1.25), arguments: [:], in: nil, contentWorld: .page)
+        try await pinned(at: 1.25)
+        let narrowed = try await layoutWidth()
+        XCTAssertEqual(narrowed.map { abs($0 - 322) <= 1 }, true, "\(String(describing: narrowed))")
     }
 
     func testWorkspaceFollowsTheHostDevice() {

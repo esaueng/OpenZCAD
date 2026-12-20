@@ -142,8 +142,11 @@ function gearKernel(kernel: RemusKernel): GearKernel {
 const GEAR_REFUSALS: Readonly<Record<string, string>> = {
   'gear:pointed-tip':
     'The teeth come to a point before the tip circle. Use more teeth, a smaller profile shift or less backlash.',
+  // Backlash thins the teeth, which widens the root land, and no gear
+  // editor has a root fillet or dedendum (#2184). A smaller pressure angle
+  // can close a shifted gear's root land further.
   'gear:root-land-closed':
-    'Neighbouring teeth meet at the root. Reduce the root fillet, the dedendum or the backlash.',
+    'Neighbouring teeth meet at the root. Use more backlash.',
   'gear:flank-too-short':
     'The root fillet reaches the tip, leaving no flank. Reduce the root fillet or the dedendum.',
   'gear:tip-below-base-circle':
@@ -166,6 +169,32 @@ const GEAR_REFUSALS: Readonly<Record<string, string>> = {
   'gear:invalid-parameter': 'A gear parameter is out of range.'
 };
 
+const LESS_BACKLASH_OR_ANGLE = 'Use less backlash or a smaller pressure angle.';
+const POINTED_THREAD = 'The thread comes to a point before its tip.';
+const POINTED_WHEEL = 'The teeth come to a point before the tip circle.';
+const CLOSED_THREAD = 'Neighbouring thread turns meet at the root.';
+
+/**
+ * The copy for a refusal on a form whose editor has other controls, keyed
+ * `code form` (#2177, #2184). Each names only controls that form's editor
+ * shows, and only changes seen to clear the refusal on the kernel. A worm's
+ * remedies each lower its lead angle or leave it, so none runs into the 45°
+ * lead limit. An enveloping worm's thread section keeps its shape whatever
+ * its starts or diameter factor. Other forms take {@link GEAR_REFUSALS}.
+ */
+const GEAR_FORM_REFUSALS: Readonly<Record<string, string>> = {
+  'gear:pointed-tip rack': `The teeth come to a point below the tip line. ${LESS_BACKLASH_OR_ANGLE}`,
+  'gear:pointed-tip bevel': `The teeth come to a point before the face cone. ${LESS_BACKLASH_OR_ANGLE}`,
+  'gear:pointed-tip worm': `${POINTED_THREAD} Use less backlash, a smaller pressure angle, fewer starts or a larger diameter factor.`,
+  'gear:pointed-tip enveloping-worm': `${POINTED_THREAD} ${LESS_BACKLASH_OR_ANGLE}`,
+  'gear:pointed-tip worm-wheel': `${POINTED_WHEEL} Use more teeth, less backlash or a smaller pressure angle.`,
+  'gear:pointed-tip enveloping-wheel': `${POINTED_WHEEL} Use more teeth or less backlash.`,
+  'gear:root-land-closed rack':
+    'Neighbouring teeth meet at the root line. Use more backlash or a smaller pressure angle.',
+  'gear:root-land-closed worm': `${CLOSED_THREAD} Use a smaller pressure angle, fewer starts or more backlash.`,
+  'gear:root-land-closed enveloping-worm': `${CLOSED_THREAD} Use a smaller pressure angle or more backlash.`
+};
+
 interface GearOkDetails {
   readonly geometry?: { readonly module?: number };
   readonly warnings?: readonly {
@@ -179,10 +208,14 @@ interface GearOkDetails {
   }[];
 }
 
-/** The success envelope's solid and details, or the refusal as a throw. */
+/**
+ * The success envelope's solid and details, or the refusal as a throw, its
+ * copy written for the gear's `form` (the feature's `gearType`).
+ */
 function unwrap(
   envelope: SolidOperationDetailedResult,
-  label: string
+  label: string,
+  form?: string
 ): { solid: number; details: GearOkDetails } {
   if (envelope.status === 'ok') {
     return {
@@ -194,7 +227,9 @@ function unwrap(
     typeof envelope.details?.message === 'string'
       ? envelope.details.message
       : envelope.code;
-  const reason = GEAR_REFUSALS[envelope.code] ?? kernelMessage;
+  const reason =
+    (form && GEAR_FORM_REFUSALS[`${envelope.code} ${form}`]) ||
+    (GEAR_REFUSALS[envelope.code] ?? kernelMessage);
   throw new KernelRefusal({
     family: 'gear',
     category: envelope.category,
@@ -480,7 +515,8 @@ function buildBevelGearBody(
   };
   const { solid, details } = unwrap(
     bevelGearKernel(kernel).makeBevelGearDetailed(JSON.stringify(spec)),
-    'Bevel gear'
+    'Bevel gear',
+    'bevel'
   );
   validateGeneratedSolid(kernel, solid, 'Bevel gear');
   raiseGearWarnings(ctx, feature, details);
@@ -556,7 +592,8 @@ function buildWormGearBody(
     worm
       ? generator.makeWormDetailed(JSON.stringify(spec))
       : generator.makeWormWheelDetailed(JSON.stringify(spec)),
-    label
+    label,
+    data.gearType
   );
   validateGeneratedSolid(kernel, solid, label);
   raiseGearWarnings(ctx, feature, details);
@@ -621,7 +658,8 @@ function buildEnvelopingWormBody(
     envelopingWormKernel(kernel).makeEnvelopingWormDetailed(
       JSON.stringify(spec)
     ),
-    label
+    label,
+    data.gearType
   );
   validateGeneratedSolid(kernel, solid, label);
   raiseGearWarnings(ctx, feature, details);
@@ -693,7 +731,8 @@ function buildEnvelopingWheelBody(
     envelopingWheelKernel(kernel).makeEnvelopingWormWheelDetailed(
       JSON.stringify(spec)
     ),
-    label
+    label,
+    data.gearType
   );
   validateGeneratedSolid(kernel, solid, label);
   raiseGearWarnings(ctx, feature, details);
@@ -742,7 +781,8 @@ function buildNewGearBody(
   };
   const { solid, details } = unwrap(
     gearKernel(kernel).makeGearDetailed(JSON.stringify(spec)),
-    'Gear'
+    'Gear',
+    data.gearType
   );
   validateGeneratedSolid(kernel, solid, 'Gear');
   raiseGearWarnings(ctx, feature, details);
@@ -846,7 +886,8 @@ function buildGearTeethOnBody(
       face,
       JSON.stringify(spec)
     ),
-    'Gear'
+    'Gear',
+    data.gearType
   );
   const tolerance = spanTolerance(geometry.axialLength);
   const partial =

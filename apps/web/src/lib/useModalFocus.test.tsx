@@ -61,7 +61,78 @@ function TabbedModal() {
   );
 }
 
+function DisclosureModal() {
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  useModalFocus(dialogRef, { autoFocus: true });
+  return (
+    <div ref={dialogRef} role="dialog" aria-label="Disclosure" tabIndex={-1}>
+      <p>Treat as not encrypted?</p>
+      <details>
+        <summary>Details</summary>
+        <a href="#why">Why</a>
+      </details>
+      <input type="checkbox" aria-label="I understand" />
+      <button type="button">Keep it encrypted</button>
+    </div>
+  );
+}
+
 describe('useModalFocus', () => {
+  // Review of the text-declutter change: a dialog's "Details" toggle was
+  // left out of the trap, so the wrap skipped it and the keyboard could
+  // never open it.
+  it('keeps a Details toggle in the Tab cycle without focusing it first', async () => {
+    const user = userEvent.setup();
+    render(<DisclosureModal />);
+    const link = screen.getByRole('link', { name: 'Why', hidden: true });
+    const checkbox = screen.getByRole('checkbox', { name: 'I understand' });
+    const summary = screen.getByText('Details');
+    // First focus skips the toggle, as before.
+    await waitFor(() => expect(checkbox).toHaveFocus());
+    await user.tab();
+    expect(
+      screen.getByRole('button', { name: 'Keep it encrypted' })
+    ).toHaveFocus();
+    // Tab off the last control wraps to the toggle, not past it, and the
+    // closed disclosure's link is no stop.
+    await user.tab();
+    expect(summary).toHaveFocus();
+    await user.tab({ shift: true });
+    expect(
+      screen.getByRole('button', { name: 'Keep it encrypted' })
+    ).toHaveFocus();
+    expect(link).not.toHaveFocus();
+  });
+
+  it('wraps back to a trailing Details toggle, never into its closed body or past an untabbable one', async () => {
+    function TrailingDisclosure() {
+      const dialogRef = useRef<HTMLDivElement | null>(null);
+      useModalFocus(dialogRef, { autoFocus: true });
+      return (
+        <div ref={dialogRef} role="dialog" aria-label="Trailing" tabIndex={-1}>
+          <button type="button">Only action</button>
+          <details>
+            <summary>Details</summary>
+            <a href="#why">Why</a>
+          </details>
+          <details>
+            <summary tabIndex={-1}>Not a stop</summary>
+          </details>
+        </div>
+      );
+    }
+    const user = userEvent.setup();
+    render(<TrailingDisclosure />);
+    const action = screen.getByRole('button', { name: 'Only action' });
+    await waitFor(() => expect(action).toHaveFocus());
+    // Shift+Tab wraps to the last real stop: the open-able toggle, not the
+    // link inside its closed body or the summary taken out of Tab order.
+    await user.tab({ shift: true });
+    expect(screen.getByText('Details')).toHaveFocus();
+    await user.tab();
+    expect(action).toHaveFocus();
+  });
+
   // PR 1916 review: the share dialog keeps its inactive tab mounted but
   // hidden, and the trap aimed its wrap at a control in it.
   it('wraps Tab past controls inside a hidden panel', async () => {

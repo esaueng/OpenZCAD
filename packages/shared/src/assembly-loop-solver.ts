@@ -141,6 +141,16 @@ const LIMIT_CONTACT = 1e-9;
  * driver) towards its bound is pushed into it; slower is taken as still.
  */
 const LIMIT_PUSH = 1e-6;
+/**
+ * Shortest driver change (scaled units) the trial step that tests a push
+ * into a limit is halved to, when the refused attempt it repeats lands off
+ * the branch: the finite-difference step. The singularity band already
+ * stops a four-bar within about this much driver travel of its fold, so a
+ * shorter trial cannot tell a limit just short of the fold from the fold.
+ * From the largest step (10°, or 0.25 block lengths) that is at most 18
+ * halvings.
+ */
+const LIMIT_TRIAL_FLOOR = DIFF_STEP;
 /** How far (scaled units) the row probe moves every coordinate. */
 const LOOP_ROW_PROBE = 0.01;
 const DEG = Math.PI / 180;
@@ -1277,7 +1287,6 @@ function correct(
   if (withinPlanarTolerance(ctx, r))
     return { x, converged: true, bound: null, contacts: [] };
   let bound: AssemblyLoopBound | null = null;
-  const contacts: AssemblyLoopBound[] = [];
   for (const index of ctx.passive) {
     const [lo, hi] = bounds(ctx, index);
     const c = ctx.model.coordinates[index] as Coordinate;
@@ -1285,6 +1294,17 @@ function correct(
     // The member whose limit it is (a coupled mate's, maybe).
     if (!bound && (xi <= lo || xi >= hi))
       bound = xi <= lo ? c.minBound : c.maxBound;
+  }
+  return { x, converged: false, bound, contacts: contactsAt(ctx, x) };
+}
+
+/** Every passive coordinate of `x` within `LIMIT_CONTACT` of a bound. */
+function contactsAt(ctx: Context, x: readonly number[]): AssemblyLoopBound[] {
+  const contacts: AssemblyLoopBound[] = [];
+  for (const index of ctx.passive) {
+    const [lo, hi] = bounds(ctx, index);
+    const c = ctx.model.coordinates[index] as Coordinate;
+    const xi = x[index] as number;
     const near =
       xi - lo <= LIMIT_CONTACT
         ? c.minBound
@@ -1293,7 +1313,7 @@ function correct(
           : null;
     if (near) contacts.push(near);
   }
-  return { x, converged: false, bound, contacts };
+  return contacts;
 }
 
 interface PoseQuality {
@@ -1694,6 +1714,8 @@ interface Walk {
   /** The last refused attempt's `contacts`, and its driver change. */
   contacts: AssemblyLoopBound[];
   contactDelta: number;
+  /** Driver change (scaled, signed) of the last refused attempt, else 0. */
+  refusedDelta: number;
   /** Ended because it took all its steps, not on refused attempts. */
   outOfSteps: boolean;
   step: number;
@@ -2190,6 +2212,7 @@ function solveBlock(input: {
     let boundDelta = 0;
     let contacts: AssemblyLoopBound[] = [];
     let contactDelta = 0;
+    let refusedDelta = 0;
     let taken = 0;
     let rejected = 0;
     while (taken < maxSteps && rejected < maxRejected) {
@@ -2225,6 +2248,7 @@ function solveBlock(input: {
         contacts = corrected.contacts;
         contactDelta = delta;
       }
+      refusedDelta = delta;
       rejected += 1;
       step = Math.abs(delta) / 2;
     }
@@ -2236,6 +2260,7 @@ function solveBlock(input: {
       boundDelta,
       contacts,
       contactDelta,
+      refusedDelta,
       outOfSteps: taken >= maxSteps,
       step
     };
@@ -2317,8 +2342,7 @@ function solveBlock(input: {
     // apart: repeated from the stop with this limit freed, it closes on
     // the branch past the limit, by more than the closure tolerance can
     // absorb with the coordinate held on it.
-    const delta =
-      direction * Math.min(Math.abs(attempt), Math.abs(target - xd));
+    let delta = direction * Math.min(Math.abs(attempt), Math.abs(target - xd));
     if (!(Math.abs(delta) > 0)) return false;
     const freed: Context = {
       ...ctx,
@@ -2333,8 +2357,17 @@ function solveBlock(input: {
         )
       }
     };
-    const trial = correct(freed, base, predict(pose, tangent, delta));
-    if (!trial.converged || !onBranch(freed, pose, trial.x)) return false;
+    // An attempt that crossed a fold lands off the branch even with the
+    // limit freed, though the limit binds before the fold (#3041). Halving
+    // it, as the walk would with budget left, finds the branch short of the
+    // fold; a stop at the fold itself finds no branch ahead and names none.
+    let trial = correct(freed, base, predict(pose, tangent, delta));
+    while (!(trial.converged && onBranch(freed, pose, trial.x))) {
+      delta /= 2;
+      if (Math.abs(delta) < LIMIT_TRIAL_FLOOR || xd + delta === xd)
+        return false;
+      trial = correct(freed, base, predict(pose, tangent, delta));
+    }
     const past = (trial.x[index] as number) - (edge === 'max' ? hi : lo);
     if (!(outward * past > LIMIT_CONTACT)) return false;
     const held = [...trial.x];
@@ -2343,18 +2376,25 @@ function solveBlock(input: {
   };
   /**
    * The limit a walk's stop is pushed into: the bound a refused attempt
-   * was held at, else one it stalled just inside (a trial step must then
-   * show the push, never the first-order test alone). Null when none is.
+   * was held at, else one it stalled just inside, else one the stop itself
+   * rests on (a trial step must then show the push, never the first-order
+   * test alone). The last covers an attempt that crossed a fold and never
+   * came near the limit it set out against (#3041). Null when none is.
    */
   const pushedBound = (w: Walk): AssemblyLoopBound | null => {
     if (w.lastBound && pushesInto(w, w.lastBound, w.boundDelta))
       return w.lastBound;
-    for (const near of w.contacts)
-      if (
-        !(w.lastBound && sameBound(near, w.lastBound)) &&
-        pushesInto(w, near, w.contactDelta, false)
-      )
-        return near;
+    const tried = w.lastBound ? [w.lastBound] : [];
+    for (const near of w.contacts) {
+      if (tried.some((b) => sameBound(near, b))) continue;
+      if (pushesInto(w, near, w.contactDelta, false)) return near;
+      tried.push(near);
+    }
+    for (const resting of contactsAt(ctx, w.accepted.x)) {
+      if (tried.some((b) => sameBound(resting, b))) continue;
+      if (pushesInto(w, resting, w.refusedDelta, false)) return resting;
+      tried.push(resting);
+    }
     return null;
   };
   // A passive coordinate resting on its limit at the stop, with the motion

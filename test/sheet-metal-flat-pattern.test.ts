@@ -759,7 +759,8 @@ describe('review fixes (PR #1560)', { timeout: 240_000 }, () => {
         }
       ],
       changedBy: [],
-      scaledBy: []
+      scaledBy: [],
+      advisories: []
     };
     expect(flatPatternBendNote(pattern.bends[0]!)).toBe('UP 90° R0.0004');
     expect(flatPatternDxf(pattern, 'm')).toContain('UP 90\\U+00B0 R0.0004');
@@ -1514,3 +1515,52 @@ describe(
     });
   }
 );
+
+describe('flat-pattern advisories (#2121)', { timeout: 240_000 }, () => {
+  // The issue's part: a 160 × 100 blank, a bend line at X = 40, 2 mm sheet,
+  // 90° up at R3, K 0.44, centre line. The zone runs to X ≈ 43.0473.
+  const holed = (centreX: number) =>
+    sheet(
+      [rectangle(0, 0, 160, 100), circle(centreX, 22, 3)],
+      [line(40, 0, 40, 100)],
+      ([lineId], sketchId) => [bend('b1', sketchId, lineId!)],
+      [{ x: 5, y: 5 }],
+      { bendRadius: 3 }
+    );
+
+  it("carries the build's near-bend advisory for a hole 3.9527 from the zone", async () => {
+    const part = holed(50);
+    const derived = await adapter.syncDocument(part.document);
+    const built = (derived.featureWarnings ?? [])
+      .filter(
+        (warning) =>
+          warning.featureId === part.featureId && warning.kind === 'advisory'
+      )
+      .map((warning) => warning.message);
+    const pattern = await adapter.sheetMetalFlatPattern(
+      part.document,
+      part.featureId
+    );
+    expect(pattern.advisories).toHaveLength(1);
+    expect(pattern.advisories[0]).toMatch(
+      /^A hole or rounded cut-out is closer than 4 \(2 × thickness\) to the zone of /
+    );
+    // The same words the build raises on the feature (which names the
+    // feature first; the dialog's title already does), not a second copy.
+    expect(built).toEqual(
+      pattern.advisories.map((advisory) => `Feature "Bracket": ${advisory}`)
+    );
+    // Still a pattern to cut: the hole is in the outline.
+    expect(pattern.loops.filter((loop) => !loop.outer)).toHaveLength(1);
+  });
+
+  it('carries none for a hole 4 mm or more clear of the zone', async () => {
+    // Hole edge at X = 48: 4.9527 from the zone.
+    const part = holed(51);
+    const pattern = await adapter.sheetMetalFlatPattern(
+      part.document,
+      part.featureId
+    );
+    expect(pattern.advisories).toEqual([]);
+  });
+});

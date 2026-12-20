@@ -91,7 +91,7 @@ describe('Assembly interference section (AS04)', () => {
     const check = vi.fn<CheckInterference>(async () => overlapping);
     const { section, onStatus } = renderPanel(check);
     expect(within(section()).getByRole('status')).toHaveTextContent(
-      'Checks every pair of parts at the rest position'
+      'Checks every pair of parts at rest.'
     );
     await act(async () => {
       fireEvent.click(within(section()).getByRole('button', { name: 'Check' }));
@@ -453,7 +453,7 @@ describe('Interference through motion (AS04)', () => {
       name: 'Blade A and Blade B: 85.6° to 184.4°'
     });
     expect(section()).toHaveTextContent(
-      'Sampled: 45 positions, every 10.0°, with each start and end found to within 0.6° where the positions beside it could be checked exactly. An overlap shorter than one step can fall between positions.'
+      'Sampled: 37 positions, every 10.0°, plus 8 more between them where a result changes, with each start and end found to within 0.7° where the positions beside it could be checked exactly. An overlap shorter than one step can fall between positions.'
     );
     fireEvent.click(row);
     expect(section()).toHaveTextContent('Largest overlap at 184.4°');
@@ -523,6 +523,10 @@ describe('Interference through motion (AS04)', () => {
     );
     expect(section()).toHaveTextContent(
       '1 moving pair clear at every position checked'
+    );
+    // Nothing turned, so nothing was added between the even positions.
+    expect(section()).toHaveTextContent(
+      'Sampled: 37 positions, every 10.0°, with each start and end'
     );
   });
 
@@ -682,6 +686,35 @@ describe('Interference through motion (AS04)', () => {
     expect(
       section().querySelector('.assembly-interference-motion [aria-live]')
     ).toHaveTextContent(groundedReason);
+  });
+
+  it("names each of a ball joint's turns that share one range (#2316)", () => {
+    const fixture = scissorsManager({ joint: true, ball: true });
+    render(
+      <AssemblyPanel
+        document={fixture.live()}
+        execute={recordingExecute(fixture.manager).execute}
+        onStatus={vi.fn()}
+        checkInterference={async () => ({ pairs: [], missing: [] })}
+        checkInterferenceSweep={sweep}
+      />
+    );
+    const picker = within(
+      screen.getByRole('region', { name: 'Interference' })
+    ).getByRole('combobox', { name: 'Motion to check' });
+    const names = within(picker)
+      .getAllByRole('option')
+      .map((option) => option.textContent);
+    expect(names).toEqual([
+      'Pivot · Turn Z (0.0° to 360.0°)',
+      'Pivot · Turn Y (0.0° to 360.0°)',
+      'Pivot · Turn X (0.0° to 360.0°)'
+    ]);
+    // Each is told apart by its accessible name, and picking one shows it.
+    for (const name of names)
+      expect(within(picker).getByRole('option', { name })).toBeEnabled();
+    fireEvent.change(picker, { target: { value: 'joint:joint_pin:1' } });
+    expect(picker).toHaveDisplayValue('Pivot · Turn Y (0.0° to 360.0°)');
   });
 
   it('does not post a sweep of one motion once another is chosen', async () => {
@@ -863,6 +896,246 @@ describe('Interference through motion (AS04)', () => {
     );
     expect(section()).toHaveTextContent(
       'The motion holds these parts in one position, away from where they rest. It was checked once, and the result stands for the whole motion.'
+    );
+    // #3057: one position was checked, and the caption says so instead of
+    // describing a grid of sampled positions.
+    expect(section()).toHaveTextContent(
+      'Checked once: the motion holds the parts in one position for its whole length, so that result stands for every position. No positions along the motion were sampled.'
+    );
+    expect(section()).not.toHaveTextContent('Sampled:');
+  });
+
+  /** Sweeps a 1 s study holding the pivot at 90°, every pair answered so. */
+  async function sweepHeld(verdict: BodyClashVerdict) {
+    const fixture = scissorsManager({ joint: true });
+    fixture.manager.execute(
+      commandFactories.setAssemblyStudy({
+        study: {
+          id: 'st_hold',
+          name: 'Hold',
+          durationS: 1,
+          playback: 'once',
+          tracks: [
+            {
+              jointId: 'joint_pin',
+              dof: 0,
+              keys: [
+                { t: 0, value: 90, easing: 'linear' },
+                { t: 1, value: 90, easing: 'linear' }
+              ]
+            }
+          ]
+        }
+      })
+    );
+    const onStatus = vi.fn();
+    const check = vi.fn<AssemblySweepCheck>(
+      async (_document, _parts, positions) => ({
+        positions: positions.map((position) => ({
+          at: position.at,
+          pairs: position.pairs.map(([a, b]) => ({
+            a,
+            b,
+            verdict
+          }))
+        })),
+        missing: []
+      })
+    );
+    render(
+      <AssemblyPanel
+        document={fixture.live()}
+        execute={recordingExecute(fixture.manager).execute}
+        onStatus={onStatus}
+        checkInterference={async () => ({ pairs: [], missing: [] })}
+        checkInterferenceSweep={check}
+      />
+    );
+    const section = () => screen.getByRole('region', { name: 'Interference' });
+    fireEvent.change(
+      within(section()).getByRole('combobox', { name: 'Motion to check' }),
+      { target: { value: 'study:st_hold' } }
+    );
+    await act(async () => {
+      fireEvent.click(within(section()).getByRole('button', { name: 'Sweep' }));
+    });
+    return { check, onStatus, section };
+  }
+
+  it('says a clear held-only study was checked once, not at 25 positions (#3057)', async () => {
+    const { check, onStatus, section } = await sweepHeld({
+      kind: 'clear',
+      touching: false,
+      distance: null,
+      closest: null,
+      atLeast: null
+    });
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(check.mock.calls[0]![2]).toHaveLength(1);
+    expect(section()).toHaveTextContent(
+      'No overlap where the motion holds the parts, checked once.'
+    );
+    expect(onStatus).toHaveBeenCalledWith(
+      'Interference through motion: no overlap where Hold (1 s study) holds the parts, checked once.'
+    );
+    expect(section()).not.toHaveTextContent('positions checked');
+    expect(section()).not.toHaveTextContent('Sampled:');
+  });
+
+  it('says a held pair undecided in its one pose is unknown where held (#3057)', async () => {
+    const { section } = await sweepHeld({
+      kind: 'unknown',
+      reason: 'kernel',
+      message: 'the kernel could not decide'
+    });
+    expect(section()).toHaveTextContent(
+      '1 pair could not be checked exactly where the motion holds it'
+    );
+    expect(
+      within(section()).getByRole('button', {
+        name: 'Blade A and Blade B: Unknown where held'
+      })
+    ).toBeInTheDocument();
+    expect(section()).not.toHaveTextContent('Unknown at 25 positions');
+  });
+
+  /**
+   * Sweeps a `durationS`-second study that swings the pivot from 0° to 90°,
+   * with the blades overlapping from 30% to 70% of the way through, or as
+   * `verdictAt` says.
+   */
+  async function sweepStudy(
+    durationS: number,
+    verdictAt?: (at: number) => BodyClashVerdict
+  ) {
+    const fixture = scissorsManager({ joint: true });
+    fixture.manager.execute(
+      commandFactories.setAssemblyStudy({
+        study: {
+          id: 'st_pass',
+          name: 'Pass',
+          durationS,
+          playback: 'once',
+          tracks: [
+            {
+              jointId: 'joint_pin',
+              dof: 0,
+              keys: [
+                { t: 0, value: 0, easing: 'linear' },
+                { t: durationS, value: 90, easing: 'linear' }
+              ]
+            }
+          ]
+        }
+      })
+    );
+    const check = vi.fn<AssemblySweepCheck>(
+      async (_document, _parts, positions) => ({
+        positions: positions.map((position) => ({
+          at: position.at,
+          pairs: position.pairs.map(([a, b]) => ({
+            a,
+            b,
+            verdict: verdictAt
+              ? verdictAt(position.at)
+              : position.at > 0.3 * durationS && position.at < 0.7 * durationS
+                ? {
+                    kind: 'interference' as const,
+                    volume: 3,
+                    proof: 'intersect' as const,
+                    point: null,
+                    bounds: null,
+                    complete: true
+                  }
+                : {
+                    kind: 'clear' as const,
+                    touching: false,
+                    distance: null,
+                    closest: null,
+                    atLeast: null
+                  }
+          }))
+        })),
+        missing: []
+      })
+    );
+    render(
+      <AssemblyPanel
+        document={fixture.live()}
+        execute={recordingExecute(fixture.manager).execute}
+        onStatus={vi.fn()}
+        checkInterference={async () => ({ pairs: [], missing: [] })}
+        checkInterferenceSweep={check}
+      />
+    );
+    const section = () => screen.getByRole('region', { name: 'Interference' });
+    fireEvent.change(
+      within(section()).getByRole('combobox', { name: 'Motion to check' }),
+      { target: { value: 'study:st_pass' } }
+    );
+    await act(async () => {
+      fireEvent.click(within(section()).getByRole('button', { name: 'Sweep' }));
+    });
+    return { check, section };
+  }
+
+  it('counts the even positions apart from those that refine an overlap (#2313)', async () => {
+    const { check, section } = await sweepStudy(2);
+    // 25 even positions 1/12 s apart, then four rounds halving each turn.
+    expect(check.mock.calls[0]![2]).toHaveLength(25);
+    expect(check).toHaveBeenCalledTimes(5);
+    expect(section()).toHaveTextContent(
+      'Sampled: 25 positions, every 0.08 s, plus 8 more between them where a result changes, with each start and end'
+    );
+    expect(section()).not.toHaveTextContent('33 positions, every');
+  });
+
+  it("shows a short study's boundary tolerance as a positive upper bound (#2314)", async () => {
+    const { section } = await sweepStudy(1);
+    // 24 steps over 1 s, halved four times: 1/384 s, about 2.6 ms.
+    expect(section()).toHaveTextContent(
+      'Sampled: 25 positions, every 0.04 s, plus 8 more between them where a result changes, with each start and end found to within 0.003 s where the positions beside it could be checked exactly.'
+    );
+    expect(section()).not.toHaveTextContent('within 0 s');
+  });
+
+  it('measures a margin beside an undecided position from the start as shown (#2314)', async () => {
+    // Clear to 0.2925 s, undecided to 0.296 s, then overlapping to 0.7 s:
+    // the last position decided clear is 7/24 s (0.2917 s), and the first
+    // found overlapping 0.2969 s, shown as 0.3 s.
+    const { section } = await sweepStudy(1, (at) =>
+      at < 0.2925 || at >= 0.7
+        ? {
+            kind: 'clear',
+            touching: false,
+            distance: null,
+            closest: null,
+            atLeast: null
+          }
+        : at < 0.296
+          ? {
+              kind: 'unknown',
+              reason: 'exact_only_unattainable',
+              message: 'the bodies could not be intersected exactly.'
+            }
+          : {
+              kind: 'interference',
+              volume: 3,
+              proof: 'intersect',
+              point: null,
+              bounds: null,
+              complete: true
+            }
+    );
+    fireEvent.click(
+      within(section()).getByRole('button', {
+        name: /^Blade A and Blade B: 0\.3 s to 0\.7 s/
+      })
+    );
+    // 0.3 s − 0.009 s = 0.291 s reaches back past 0.2917 s; measured from
+    // the unrounded 0.2969 s instead, 0.006 s stopped at 0.294 s.
+    expect(section()).toHaveTextContent(
+      'it may start up to 0.009 s before 0.3 s and end up to 0.0006 s after 0.7 s.'
     );
   });
 

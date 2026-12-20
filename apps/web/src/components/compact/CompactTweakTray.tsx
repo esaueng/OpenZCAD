@@ -18,6 +18,7 @@ import {
   TrayPage,
   TrayRow,
   useTrayPagesLeaveWithTray,
+  useTrayWork,
   type TrayItem
 } from './CompactTray';
 import { useMeasurePage, type CompactMeasure } from './CompactViewTray';
@@ -139,6 +140,11 @@ export function CompactParameterRow({
 }) {
   const name = parameterDisplayName(parameter.name, parameter.description);
   const [keypadOpen, setKeypadOpen] = useState(false);
+  // The keypad's draft goes with its page, or under another page (the
+  // row unmounts): what would take or cover the page says so instead.
+  useTrayWork(
+    keypadOpen ? { reason: 'Apply or cancel the value first.' } : null
+  );
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const submission = useRef(0);

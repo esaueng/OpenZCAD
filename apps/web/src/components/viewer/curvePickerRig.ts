@@ -14,12 +14,21 @@ import type { Vector3 } from '@openzcad/shared';
 export interface CurvePickerCandidate {
   id: string;
   points: readonly Vector3[];
+  /** A sketch point's mark: small, so a chip over it may pass it the click. */
+  point?: boolean;
 }
 
 export interface CurvePickerRig {
   group: THREE.Group;
-  /** The candidate under `ray`, within `thresholdWorld` of it, or null. */
-  pick(ray: THREE.Ray, thresholdWorld: number): string | null;
+  /**
+   * The candidate under `ray`, within `thresholdWorld` of it, or null;
+   * with `pointsOnly`, only a sketch point's mark.
+   */
+  pick(
+    ray: THREE.Ray,
+    thresholdWorld: number,
+    pointsOnly?: boolean
+  ): string | null;
   /** Returns whether that changed anything, so a hover frame can skip a draw. */
   setHover(id: string | null): boolean;
   setSelected(ids: readonly string[]): void;
@@ -52,7 +61,12 @@ export function buildCurvePickerRig(
       line.userData.pickCurve = candidate.id;
       line.renderOrder = VIEWPORT_RENDER_ORDER.SKETCH_CURVE;
       group.add(line);
-      return { id: candidate.id, line, material };
+      return {
+        id: candidate.id,
+        line,
+        material,
+        point: candidate.point === true
+      };
     });
 
   let hovered: string | null = null;
@@ -71,12 +85,14 @@ export function buildCurvePickerRig(
 
   return {
     group,
-    pick(ray, thresholdWorld) {
+    pick(ray, thresholdWorld, pointsOnly = false) {
       group.updateMatrixWorld(true);
       raycaster.ray.copy(ray);
       raycaster.params.Line = { threshold: thresholdWorld };
       const hit = raycaster.intersectObjects(
-        parts.map((part) => part.line),
+        parts
+          .filter((part) => !pointsOnly || part.point)
+          .map((part) => part.line),
         false
       )[0];
       return (hit?.object.userData.pickCurve as string | undefined) ?? null;

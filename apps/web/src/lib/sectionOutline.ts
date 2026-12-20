@@ -300,7 +300,18 @@ export function sectionOutlineFor(
  */
 export interface SectionOutlineStatus {
   kind: SectionOutlineState['kind'] | 'approximate' | 'checking';
+  /** Everything there is to say, in one sentence. */
   detail: string;
+  /**
+   * The line the panel shows: the measurement alone. Left out, it is
+   * `detail`.
+   */
+  headline?: string;
+  /**
+   * The rest of `detail`, a sentence each, which the panel keeps one tap
+   * away under the headline.
+   */
+  notes?: readonly string[];
 }
 
 /**
@@ -541,6 +552,22 @@ function sectionAreaText(
     : `${quantity} of material`;
 }
 
+/** The cut area alone, for the panel's one line. */
+function sectionAreaHeadline(
+  outline: Extract<SectionOutlineState, { kind: 'exact' }>,
+  units: string
+): string {
+  const quantity = `${formatMeasuredQuantity(outline.area)} ${units}²`;
+  const solids = outline.regions.length;
+  return solids > 1
+    ? `${quantity} over ${solids} solids`
+    : `${quantity} of material`;
+}
+
+function sentence(text: string): string {
+  return `${text.charAt(0).toUpperCase()}${text.slice(1)}${/[.…]$/.test(text) ? '' : '.'}`;
+}
+
 export function describeSectionOutline(
   outline: SectionOutlineState,
   units: string
@@ -560,12 +587,22 @@ export function describeSectionOutline(
       );
     }
     const area = sectionAreaText(outline, units);
+    const headline = sectionAreaHeadline(outline, units);
+    // The panel's notes: the same facts as `detail`, each its own line.
+    const panelNotes = [
+      ...(outline.regions.length > 1
+        ? ['Overlapping regions count more than once.']
+        : []),
+      ...notes.map(sentence)
+    ];
     if (outline.boundary === 'checking') {
       // Not exact until the check says so: quoted as "about", like an
       // approximate one, and never labelled exact meanwhile.
       return {
         kind: 'checking',
-        detail: `${[`About ${area}`, ...notes].join(', ')}. Checking the curved edges…`
+        detail: `${[`About ${area}`, ...notes].join(', ')}. Checking the curved edges…`,
+        headline: `About ${headline} · checking curved edges…`,
+        notes: panelNotes
       };
     }
     if (outline.boundary !== 'exact') {
@@ -574,12 +611,16 @@ export function describeSectionOutline(
       // none can be certified, and one that understates is worse than none.
       return {
         kind: 'approximate',
-        detail: `${[`About ${area}`, ...notes].join(', ')}. Curved edges are cut as straight segments.`
+        detail: `${[`About ${area}`, ...notes].join(', ')}. Curved edges are cut as straight segments.`,
+        headline: `About ${headline}`,
+        notes: ['Curved edges are cut as straight segments.', ...panelNotes]
       };
     }
     return {
       kind: 'exact',
-      detail: [area, ...notes].join(', ')
+      detail: [area, ...notes].join(', '),
+      headline,
+      notes: panelNotes
     };
   }
   if (outline.kind === 'refused') {
@@ -695,6 +736,78 @@ export async function resolveSectionBoundary(
     );
   } catch {
     return sectionOutlineWithBoundary(outline, null);
+  }
+}
+
+/** What an exact section request reads and sets in the workspace. */
+export interface ExactSectionHost {
+  geometry: Pick<GeometryWorkerApi, 'sectionOutline' | 'sectionBoundary'>;
+  setSectionOutline(next: SectionOutlineState): void;
+  /** The workspace's section token, read as it is after each await. */
+  readonly sectionTokenRef: { readonly current: number };
+  /** The request still waiting in the worker, if any. */
+  readonly sectionRequestAbortRef: { current: AbortController | null };
+  /** The token of the request a restored cut made, if one is pending. */
+  readonly restoredSectionRequestTokenRef: { readonly current: number | null };
+  /** The project whose kept cut is waiting to be restored. */
+  readonly pendingSectionRestoreRef: { current: string | null };
+}
+
+/**
+ * The workspace's exact-section request, once this module has loaded: the
+ * outline, then its curved edges, each set only while `token` is still the
+ * workspace's and `request` has not been aborted.
+ *
+ * This lived inline in `App.tsx` after its `import()` of this module; it
+ * runs here, loaded at that same point, so the entry chunk stays under its
+ * size budget (scripts/report-bundle-sizes.mjs). The workspace still takes
+ * the token and swaps the abort controller before the `import()`.
+ */
+export async function settleExactSection(
+  host: ExactSectionHost,
+  view: ViewportGeometry,
+  section: SectionViewSettings,
+  token: number,
+  request: AbortController
+): Promise<void> {
+  if (request.signal.aborted) return;
+  if (!sectionSourceOf(view).document) {
+    // Nothing on screen has an exact section to ask for — a stand-in is
+    // drawn over the model. The clipped preview stays and says so, rather
+    // than announcing a section that is not being computed.
+    return;
+  }
+  host.setSectionOutline({ kind: 'computing' });
+  const current = () =>
+    token === host.sectionTokenRef.current && !request.signal.aborted;
+  try {
+    const next = await resolveSectionOutline(
+      host.geometry,
+      view,
+      section,
+      request.signal
+    );
+    if (!current()) return;
+    if (
+      host.restoredSectionRequestTokenRef.current === token &&
+      host.pendingSectionRestoreRef.current === view.document?.projectId
+    ) {
+      host.pendingSectionRestoreRef.current = null;
+    }
+    host.setSectionOutline(next);
+    // The outline is on screen; its curved edges are checked after it,
+    // under the same token and signal, and it reads "Checking" until then.
+    const settled = await resolveSectionBoundary(
+      host.geometry,
+      view,
+      next,
+      request.signal
+    );
+    if (settled !== next && current()) host.setSectionOutline(settled);
+  } finally {
+    if (host.sectionRequestAbortRef.current === request) {
+      host.sectionRequestAbortRef.current = null;
+    }
   }
 }
 

@@ -204,9 +204,7 @@ test(
     const panel = page.getByRole('complementary', { name: 'Assembly' });
     const interference = panel.getByRole('region', { name: 'Interference' });
     const status = interference.getByRole('status');
-    await expect(status).toHaveText(
-      'Checks every pair of parts at the rest position, with the exact kernel.'
-    );
+    await expect(status).toHaveText('Checks every pair of parts at rest.');
 
     // Exact check of all three pairs in the geometry worker.
     await interference.getByRole('button', { name: 'Check' }).click();

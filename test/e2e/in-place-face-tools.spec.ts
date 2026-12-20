@@ -14,6 +14,7 @@ import {
   revealModelPanel,
   enterCommandValue,
   finishInPlaceCommand,
+  setInPlaceOptionValues,
   waitForStillViewport
 } from './openzcad-fixtures';
 
@@ -23,14 +24,20 @@ import {
  * the bar's Options menu. Each spec ends by reading what the export stored.
  */
 
-async function openBox(page: Page, name: string): Promise<Locator> {
+type PrimitiveInput = Parameters<typeof addPrimitiveFeature>[1];
+
+async function openBox(
+  page: Page,
+  name: string,
+  primitive: PrimitiveInput = {
+    name: 'Block',
+    primitiveKind: 'box',
+    dimensions: { width: 40, height: 30, depth: 20 }
+  }
+): Promise<Locator> {
   const document: ProjectDocument = addPrimitiveFeature(
     createProjectDocument(name, toUserId('user_e2e')),
-    {
-      name: 'Block',
-      primitiveKind: 'box',
-      dimensions: { width: 40, height: 30, depth: 20 }
-    }
+    primitive
   );
   await page.route('**/api/projects/*/artifacts', (route) =>
     route.fulfill({ json: { artifacts: [] } })
@@ -154,8 +161,9 @@ test('Hole in place: a counterbore follows the bore until its chips size it', as
   // waiting for a drag or orbit to draw another frame.
   await expect
     .poll(() =>
-      page.locator('[data-testid^="command-handle-"]:visible').evaluateAll(
-        (chips) => {
+      page
+        .locator('[data-testid^="command-handle-"]:visible')
+        .evaluateAll((chips) => {
           const boxes = chips.map((chip) => chip.getBoundingClientRect());
           if (boxes.some((box) => box.width === 0 || box.height === 0))
             return 'unmeasured';
@@ -169,8 +177,7 @@ test('Hole in place: a counterbore follows the bore until its chips size it', as
               )
                 return 'overlap';
           return 'apart';
-        }
-      )
+        })
     )
     .toBe('apart');
   await enterCommandValue(page, 'diameter', '4');
@@ -319,6 +326,48 @@ test('Thicken in place: one face, signed thickness from the keypad', async ({
   await finishInPlaceCommand(page, 'Thicken');
   const [thicken] = await featureData(page, 'thicken');
   expect(thicken).toMatchObject({ thickness: 3 });
+});
+
+test('Thicken in place: a conical wall takes a signed thickness from Options (#2199)', async ({
+  page
+}) => {
+  test.setTimeout(120_000);
+  await stubApi(page, { panelLayout: MODEL_ONLY });
+  // The issue's frustum: R12 at the bottom, R6 at the top, 30 tall.
+  const canvas = await openBox(page, 'In-place conical thicken', {
+    name: 'Frustum',
+    primitiveKind: 'cone',
+    dimensions: { bottomRadius: 12, topRadius: 6, height: 30 }
+  });
+  await startTool(page, /^Thicken/, 'Thicken');
+  const bar = page.getByRole('group', { name: 'Thicken command' });
+  await page.getByRole('button', { name: 'Front view', exact: true }).click();
+  await waitForStillViewport(page);
+  // The wall halfway up (radius 9 there), turned toward the viewer.
+  const angle = -0.6;
+  const [wall] = await canvas.evaluate(
+    (element, list) =>
+      new Promise<{ x: number; y: number }[]>((resolve) => {
+        element.dispatchEvent(
+          new CustomEvent('openzcad:e2e-project-points', {
+            detail: {
+              points: list,
+              resolve: (state: { points: { x: number; y: number }[] }) =>
+                resolve(state.points)
+            }
+          })
+        );
+      }),
+    [[9 * Math.cos(angle), 9 * Math.sin(angle), 15]]
+  );
+  await page.mouse.move(wall!.x, wall!.y);
+  await page.mouse.click(wall!.x, wall!.y);
+  // No normal to drag along on a cone: the thickness is typed instead.
+  await expect(bar).toContainText('Set the thickness in Options');
+  await setInPlaceOptionValues(page, 'Thicken', { Thickness: '-1.5' });
+  await finishInPlaceCommand(page, 'Thicken');
+  const [thicken] = await featureData(page, 'thicken');
+  expect(thicken).toMatchObject({ thickness: -1.5 });
 });
 
 test('Solid offset in place: any face names the body', async ({ page }) => {

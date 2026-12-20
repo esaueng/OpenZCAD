@@ -21,8 +21,8 @@ import {
   SPLIT_CURVED_SECTION,
   SPLIT_PLANE_ON_FACE,
   SPLIT_PLANE_TOUCHES,
-  SPLIT_SEALED_CAVITY,
   TARGET_BODY_UNAVAILABLE,
+  blendWallTravelLimit,
   editOperandMissingNotice,
   editTargetMissingSentence,
   plainRefusal,
@@ -565,6 +565,74 @@ describe('exact-only typed refusals', () => {
     });
   });
 
+  describe('a face move that would carry a fillet off the wall it meets', () => {
+    // Captured from Remus: a face moved 18 past a radius 2 fillet that rounds
+    // it into a 22.5 bore wall, which the fillet leaves at a move of 17.5.
+    const captured =
+      'resize blend: exact reconstruction refused: blend face 707 (radius 2) has no position tangent to both moved face 708 and cylindrical wall face 725 (radius 22.5) past it: the blend leaves the wall at a move of 17.5, and 18 was asked';
+    const sentence =
+      'The fillet of radius 2 beside this face would run off the round wall it meets past 17.5. Try a smaller offset. For more travel, edit or remove the fillet in History.';
+
+    it('names the travel limit and the fillet, not a blend it cannot carry', () => {
+      expect(plainRefusal(captured, { category: 'internal' })).toEqual({
+        message: sentence,
+        detail: captured,
+        category: 'internal'
+      });
+      expect(plainRefusal(captured).message).not.toBe(BLENDS_NOT_CARRIED);
+    });
+
+    it('shows none of the kernel ids', () => {
+      const { message } = plainRefusal(captured);
+      expect(message).not.toMatch(/\b(?:face|blend face) \d+|707|708|725/);
+    });
+
+    it('reads the limit signed like the move', () => {
+      expect(blendWallTravelLimit(captured)).toEqual({
+        limit: 17.5,
+        radius: '2',
+        wall: 'round wall'
+      });
+      // Pushed inward: an unsigned travel is given the asked move's sign.
+      const inward = captured.replace('and 18 was asked', 'and -18 was asked');
+      expect(blendWallTravelLimit(inward)?.limit).toBe(-17.5);
+      expect(plainRefusal(inward).message).toContain('past -17.5.');
+      // A signed travel stays signed.
+      expect(
+        blendWallTravelLimit(
+          inward.replace('a move of 17.5', 'a move of -17.5')
+        )?.limit
+      ).toBe(-17.5);
+      // Binary noise does not move the limit.
+      expect(
+        blendWallTravelLimit(
+          captured.replace('a move of 17.5', 'a move of 17.500000000000004')
+        )?.limit
+      ).toBe(17.5);
+    });
+
+    it('names a wall that is not round plainly', () => {
+      const planar = captured.replace('cylindrical wall', 'planar wall');
+      expect(plainRefusal(planar).message).toContain(
+        'would run off the wall it meets past 17.5.'
+      );
+    });
+
+    it('wins over the unsupported reading inside the combined report', () => {
+      const combined = `resize blend: exact reconstruction refused: remove/rebuild failed (${captured}); exact prismatic blend translation failed (resize blend: exact reconstruction refused: boundary edge 40 reaches non-invariant unmoved face 9)`;
+      expect(plainRefusal(combined).message).toBe(sentence);
+      expect(blendWallTravelLimit(combined)?.limit).toBe(17.5);
+    });
+
+    it('leaves a blend the kernel cannot carry unsupported', () => {
+      expect(
+        blendWallTravelLimit(
+          'resize blend: exact reconstruction refused: remove/rebuild failed (resize blend: unsupported configuration: blend end face 12 is a nurbs surface)'
+        )
+      ).toBeNull();
+    });
+  });
+
   describe('a face move that would collapse a neighbouring face', () => {
     // Captured from Remus on the pin: the Front face of a 27 × 24 × 16 block
     // whose right-hand vertical edges are rounded r8.8 (see
@@ -602,6 +670,19 @@ describe('exact-only typed refusals', () => {
         ).message
       ).toBe(
         'A neighbouring face would shrink to nothing past 6.4. Try a smaller offset.'
+      );
+    });
+
+    it('reads the kernel\'s general "operation" wording too', () => {
+      // Remus #2348 leads this refusal with "operation" instead of
+      // "move-face".
+      const reworded = captured.replace(
+        'move-face would change topology',
+        'operation would change topology'
+      );
+      expect(reworded).not.toBe(captured);
+      expect(plainRefusal(reworded).message).toBe(
+        'A neighbouring face would shrink to nothing past -6.4. Try a smaller offset.'
       );
     });
 
@@ -1271,18 +1352,18 @@ describe('plainRefusalSentence with a name that reads like the refusal', () => {
  * Issues #2383–#2386: a body with a sealed internal cavity. The kernel text
  * is the pinned Remus's; the typed records are the ones the adapter writes
  * (`test/sealed-cavity-operations.test.ts` reads them off the real kernel).
+ * Since Remus 1c7415d Split carries a cavity and Draft refuses only a taper
+ * it cannot prove clear of one.
  */
 describe('a refusal for a sealed internal cavity', () => {
   const KERNEL_NOTATION =
     /Remus|Some\(|Id\(|\b[a-z]+_[a-z_]+\b|\b(?:face|edge|vertex|wire|corner|shell) \d|cavity shell|outer shell/;
-  const SPLIT =
-    'split: unsupported configuration: solid has 1 cavity shell(s); split only operates on the outer shell';
   const DRAFT =
-    'Remus draft refused: draft: unsupported configuration: solid has 2 cavity shell(s); draft only operates on the outer shell';
+    'Remus draft refused: draft: unsupported configuration: the solid has a cavity shell that the tapered face 200 is not proven to clear; a draft that would cut into or expose a cavity is not implemented';
   const SHELL =
     'Remus shell refused: shell: unsupported configuration: solid has 1 cavity shell(s); this engine rebuilds only the outer shell';
   const BOOLEAN =
-    'Intersect refused: "Housing" and "Clip" could not be intersected exactly because a body has a sealed internal cavity: the same intersect builds once the cavity is ignored. The exact modeling engine cannot carry this sealed cavity through the operation yet.\nKernel refusal exact_only_unattainable (quality_refused): exact-only policy: the exact boolean pipeline could not produce this result and the approximate fallback was declined';
+    'Subtract refused: "Housing" and "Hole" could not be cut exactly because a body has a sealed internal cavity: the same subtract builds once the cavity is ignored. The exact modeling engine cannot carry this sealed cavity through the operation yet.\nKernel refusal exact_only_unattainable (quality_refused): exact-only policy: the exact boolean pipeline could not produce this result and the approximate fallback was declined';
   const modeling = (code: string) => ({
     category: 'unsupported',
     code,
@@ -1290,7 +1371,6 @@ describe('a refusal for a sealed internal cavity', () => {
   });
 
   it.each([
-    [SPLIT, modeling('split_refused'), SPLIT_SEALED_CAVITY],
     [DRAFT, modeling('draft_refused'), DRAFT_SEALED_CAVITY],
     [SHELL, modeling('shell_refused'), SEALED_CAVITY_UNSUPPORTED]
   ])('names the cavity for %j', (raw, typed, sentence) => {
@@ -1306,14 +1386,9 @@ describe('a refusal for a sealed internal cavity', () => {
   });
 
   it('reads the same sentences from the kernel text alone, on an untyped path', () => {
-    // A preview refuses without a record; the operation fallback used to
-    // answer a Draft with "Try a smaller angle or fewer faces" (#2386) and
-    // the category answered a Split with "does not support this combination
-    // of shapes" (#2384).
-    expect(plainRefusal(SPLIT).message).toBe(SPLIT_SEALED_CAVITY);
-    expect(plainRefusal(SPLIT, 'unsupported').message).toBe(
-      SPLIT_SEALED_CAVITY
-    );
+    // A preview refuses without a record; the operation fallback would
+    // answer a Draft with "Try a smaller angle or fewer faces" (#2386)
+    // without naming the cavity the taper reaches.
     expect(plainRefusal(DRAFT).message).toBe(DRAFT_SEALED_CAVITY);
     expect(plainRefusal(DRAFT, 'unsupported').message).toBe(
       DRAFT_SEALED_CAVITY
@@ -1323,9 +1398,22 @@ describe('a refusal for a sealed internal cavity', () => {
     );
   });
 
-  it('advises nothing about the angle, the faces or the plane', () => {
-    expect(DRAFT_SEALED_CAVITY).not.toMatch(/angle|fewer faces/i);
-    expect(SPLIT_SEALED_CAVITY).not.toMatch(/plane|combination of shapes/i);
+  it('gives a typed Split refusal for a cavity the general cavity sentence', () => {
+    // The pinned kernel splits through or beside a cavity, so no Split
+    // sentence is kept for one; a record that still says so reads plainly.
+    expect(
+      plainRefusal(
+        'split: unsupported configuration: solid has 1 cavity shell(s); split only operates on the outer shell',
+        modeling('split_refused')
+      ).message
+    ).toBe(SEALED_CAVITY_UNSUPPORTED);
+  });
+
+  it('offers the move that helps, and no other', () => {
+    // The taper is what reaches the void, so a smaller angle is the move;
+    // fewer faces is not. A boolean blocked by its cavity has none.
+    expect(DRAFT_SEALED_CAVITY).toMatch(/smaller angle/);
+    expect(DRAFT_SEALED_CAVITY).not.toMatch(/fewer faces/i);
     expect(BOOLEAN_SEALED_CAVITY).not.toMatch(/reposition/i);
   });
 

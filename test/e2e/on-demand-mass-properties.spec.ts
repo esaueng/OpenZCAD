@@ -83,11 +83,11 @@ test('queries mass only on disclosure and refreshes it after edit, undo and expo
   });
   await expect(mass).toHaveCount(1);
   expect((await observed()).requests).toBe(0);
-  await mass.locator('summary').click();
+  await mass.locator(':scope > summary').click();
   await expect.poll(async () => (await observed()).centers.length).toBe(1);
   const originalCenter = (await observed()).centers[0]!;
   await expect(mass).toContainText('principal inertia');
-  await mass.locator('summary').click();
+  await mass.locator(':scope > summary').click();
 
   const width = inspector.getByRole('textbox', { name: 'Width (X)' });
   await width.fill('20');
@@ -96,18 +96,18 @@ test('queries mass only on disclosure and refreshes it after edit, undo and expo
   await selectBox();
   await expect(width).toHaveValue('20');
   expect((await observed()).requests).toBe(1);
-  await mass.locator('summary').click();
+  await mass.locator(':scope > summary').click();
   await expect.poll(async () => (await observed()).centers.at(-1)).toBe(10);
-  await mass.locator('summary').click();
+  await mass.locator(':scope > summary').click();
 
   await page.getByRole('button', { name: 'Undo', exact: true }).click();
   await selectBox();
   await expect(width).not.toHaveValue('20');
-  await mass.locator('summary').click();
+  await mass.locator(':scope > summary').click();
   await expect
     .poll(async () => (await observed()).centers.at(-1))
     .toBe(originalCenter);
-  await mass.locator('summary').click();
+  await mass.locator(':scope > summary').click();
 
   const menu = page.locator('details.file-menu');
   await menu.locator('summary').click();
@@ -117,7 +117,7 @@ test('queries mass only on disclosure and refreshes it after edit, undo and expo
   if ((await menu.getAttribute('open')) !== null)
     await menu.locator('summary').click();
   const count = (await observed()).centers.length;
-  await mass.locator('summary').click();
+  await mass.locator(':scope > summary').click();
   await expect
     .poll(async () => (await observed()).centers.length)
     .toBeGreaterThan(count);

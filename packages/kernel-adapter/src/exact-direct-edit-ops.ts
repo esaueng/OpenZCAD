@@ -72,6 +72,8 @@ import {
   faceWitnessOf,
   registerSolidWitnesses
 } from './exact-witnesses';
+import { referenceRecaptureHooks } from './reference-recapture-slot';
+import { legacyBossMatches } from './legacy-boss-contact';
 import { surfaceTypeOf } from './exact-sync-memo';
 import {
   DIRECT_EDIT_TOLERANCE,
@@ -186,12 +188,20 @@ function previewSourceGeometry(kernel: RemusKernel, face: number) {
   ).geometry;
 }
 
+type DirectEditFacePick = Pick<
+  DxfFaceSelector,
+  'faceHash' | 'faceReference'
+> & {
+  kind?: string;
+  concavity?: 'boss' | 'hole';
+};
+
 /**
  * Reference-first per ADR-013, exactly like fillet/chamfer edges: a stored
  * face hash embeds radius-dependent measurements (a cap's perimeter, a
  * wall's radius), so only the lineage identity survives an upstream
  * parametric edit. Operations saved without a v5 reference keep the hash
- * resolver and its diagnostics byte-for-byte; a v5 lineage failure is
+ * resolver, including its historical aliases; a v5 lineage failure is
  * terminal while lineage is available. Without lineage, fallback still
  * requires a unique complete witness; a hash alone cannot vouch for a v5 pick.
  */
@@ -199,7 +209,7 @@ export function resolveDirectEditFace(
   kernel: RemusKernel,
   target: ExactShape,
   solid: number,
-  operation: Pick<DxfFaceSelector, 'faceHash' | 'faceReference'>
+  operation: DirectEditFacePick
 ): { face: number; viaLineage: boolean } {
   return resolveDirectEditFaceInSolids(
     kernel,
@@ -212,17 +222,34 @@ export function resolveDirectEditFace(
 function resolveDirectEditFaceInSolids(
   kernel: RemusKernel,
   solids: readonly number[],
-  operation: Pick<DxfFaceSelector, 'faceHash' | 'faceReference'>,
+  operation: DirectEditFacePick,
   lineage: RemusLineageState | undefined
 ): { face: number; viaLineage: boolean } {
   const reference = operation.faceReference;
   if (!reference) {
     // Include the legacy fingerprint aliases, and require uniqueness across
     // the entire body rather than taking the first solid with a match.
-    const matches = solids.flatMap(
+    let matches = solids.flatMap(
       (solid) =>
         faceHandlesByFingerprint(kernel, solid).get(operation.faceHash) ?? []
     );
+    // Hash-only histories predating the smooth boss corner. The resize
+    // still checks the recorded radius and both ends of the cylinder axis.
+    if (
+      matches.length === 0 &&
+      operation.kind === 'resize-cylindrical-face' &&
+      operation.concavity === 'boss'
+    ) {
+      matches = solids.flatMap((solid) =>
+        legacyBossMatches(kernel, solid, operation.faceHash)
+      );
+      if (matches.length === 1) {
+        referenceRecaptureHooks()?.noteFaceAlias?.(
+          operation.faceHash,
+          faceWitnessOf(kernel, matches[0]!)
+        );
+      }
+    }
     if (matches.length === 0) {
       throw unresolvedReferenceError(
         'face',
@@ -411,8 +438,8 @@ export function resolveFaceByFingerprint(
  * - a shoulder, facing into the wall's span (a counterbore's or a blind
  *   stepped bore's shoulder, with material just past the end), or
  * - the ceiling of a coaxial pocket: facing away from the wall, and bounded
- *   by a full circle of a coaxial cylinder wider than the wall that runs on,
- *   as a full circle again, past its plane. A full circle bounding the plane
+ *   by a full circle of a coaxial cylinder wider than the wall that runs on
+ *   past its plane, to a far rim of any shape. A full circle bounding the plane
  *   face around the rim is that face's outer loop, so the cylinder is a
  *   pocket's concave wall; a raised pad's convex arc is not one.
  * An end is also held when every face across its rim is either such a
@@ -517,29 +544,71 @@ function throughHoleHeldEnds(
       ? measured.normal
       : null;
   };
-  // A coaxial cylinder of `radius` whose far rim lies past the plane at `at`.
+  // A pocket's concave wall: a cylinder of `radius` across the ceiling's full
+  // circle at `ceiling`, lying wholly past it and running on past it. The
+  // full circle lies on it, so it is coaxial. Its far rim may be any curve:
+  // a pocket can exit through a slanted face, where that rim is an ellipse,
+  // not a circle (#2800). Its reach is read at 65 points along each edge's
+  // exact curve, which find an elliptical arc's deepest point between its
+  // ends to within about 0.1% of its depth; neither the arc's vertices nor
+  // the kernel's domain (read from them) show it. Every such point lies on
+  // the wall, so a wall found to run on does. Its outward normal must point
+  // toward the axis: a raised pad's convex wall is not a pocket's, even
+  // where it stays past the bore's end. A value the kernel cannot read
+  // throws, and is refused.
   const pocketWall = (
     candidate: number,
     radius: number,
-    at: number,
+    ceiling: number,
     outward: number
   ) => {
     const measured = measureFaceGeometry(kernel, candidate);
     if (
       measured?.surfaceType !== 'cylinder' ||
-      measured.radius === undefined ||
-      Math.abs(measured.radius - radius) > tolerance
-    ) {
+      !(Math.abs(measured.radius! - radius) <= tolerance)
+    )
+      return false;
+    const vector = (values: ArrayLike<number>) =>
+      finiteVec3(Array.from(values))!;
+    // The offset of a point from `axisStart`.
+    const offset = (values: ArrayLike<number>) =>
+      subtract(vector(values), geometry.axisStart);
+    try {
+      let deepest = 0;
+      for (const edge of kernel.getFaceEdges(candidate)) {
+        const [from, to] = kernel.getEdgeParamSpan(edge);
+        // 1/64 is exact, so the last step lands on the end.
+        for (let step = 0; step <= 1; step += 1 / 64) {
+          const reach =
+            (dot(
+              offset(
+                kernel.evaluateEdgeCurve(edge, from! + (to! - from!) * step)
+              ),
+              axis
+            ) -
+              ceiling) *
+            outward;
+          if (reach < -tolerance) return false;
+          deepest = Math.max(deepest, reach);
+        }
+      }
+      // A cylinder's normal is square to its own axis, so against a point's
+      // offset from that axis it reads the radial direction exactly, at any
+      // point of the surface and however the wall is tilted.
+      const [u, , v] = kernel.getSurfaceDomain(candidate);
+      return (
+        deepest > DIRECT_EDIT_TOLERANCE &&
+        dot(
+          vector(kernel.evaluateSurfaceNormal(candidate, u!, v!)),
+          subtract(
+            vector(kernel.evaluateSurface(candidate, u!, v!)),
+            measured.axisStart!
+          )
+        ) < 0
+      );
+    } catch {
       return false;
     }
-    return Array.from(kernel.getFaceEdges(candidate)).some((edge) => {
-      const circle = circleOf(edge);
-      return (
-        circle !== null &&
-        Math.abs(circle.radius - radius) <= tolerance &&
-        (circle.at - at) * outward > DIRECT_EDIT_TOLERANCE
-      );
-    });
   };
   // A coaxial cone or torus across the rim at `at` that runs from the rim
   // inward and past the end, never wider than the wall nor back along it.
@@ -805,7 +874,7 @@ function throughHoleHeldEnds(
           Math.abs(circle.at - at) <= tolerance &&
           circle.radius > geometry.radius + tolerance &&
           across(edge, plane).some((wall) =>
-            pocketWall(wall, circle.radius, at, outward)
+            pocketWall(wall, circle.radius, circle.at, outward)
           )
         )
           found.push(circle.radius);
@@ -2478,13 +2547,15 @@ const OFFSET_SET_DIRECTION_ORDER_TOLERANCE = 1e-9;
 
 /**
  * The refusal for a face set two of whose faces point opposite ways, such as
- * a top and the bottom under it: one signed offset would thicken one and thin
- * the other. The workspace refuses such a set up front in these words
+ * a top and the bottom under it. It names the guard and nothing more: every
+ * face of a set moves along its own outward normal, so one positive offset
+ * would move a top and a bottom both outward, not thin either (#2320). The
+ * workspace refuses such a set up front in these words
  * (`OFFSET_SET_OPPOSITE_NORMALS`, pinned to this by
  * `test/offset-faces-workspace.test.ts`).
  */
 export const OFFSET_FACES_OPPOSITE_NORMALS =
-  'The selected faces face opposite ways, so one offset would thicken one and thin the other. Offset them separately.';
+  'Offset Faces cannot edit faces that point in opposite directions together. Offset them separately.';
 
 /** Face N (1-based, N ≥ 2) of an offset set no longer resolves as picked. */
 function offsetSetFaceDrifted(index: number, cause?: unknown): Error {
@@ -3506,7 +3577,7 @@ export function applyDirectEdit(
     const analytic = tryExactAnalyticCylinderCapOffset(
       kernel,
       solid,
-      face,
+      geometry,
       offset
     );
     // A drag preview moves the same face of the same restored source every

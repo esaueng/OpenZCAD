@@ -6,6 +6,7 @@ import {
 import {
   commandFactories,
   composeCommands,
+  faceOffsetFoldTarget,
   type AnyCommand
 } from '@openzcad/command-system';
 import {
@@ -17,6 +18,7 @@ import type {
   BodyId,
   FaceTopology,
   FeatureNode,
+  FeatureWarning,
   ParamValue,
   ProjectDocument
 } from '@openzcad/shared';
@@ -110,6 +112,13 @@ export interface FaceOffsetPlanInput {
   ambiguousRim?: 'chamfer' | 'draft';
   /** Explicitly chosen local face extrusion. */
   localOnly?: boolean;
+  /**
+   * The session's typed warnings for `document.derived`, which a committed
+   * document no longer carries (`OffsetBeforeBlendsInput.featureWarnings`).
+   * Without them a repeat push/pull appends: only they can say the newest
+   * Offset face built (`faceOffsetFoldTarget`).
+   */
+  featureWarnings?: readonly FeatureWarning[];
 }
 
 const DIRECT_EDIT_NAME = 'Offset face';
@@ -515,24 +524,33 @@ export function planFaceOffset(
               ...(reuse ? { reuse } : {}),
               ...(input.ambiguousRim
                 ? { ambiguousRim: input.ambiguousRim }
+                : {}),
+              ...(input.featureWarnings
+                ? { featureWarnings: input.featureWarnings }
                 : {})
             })
         }),
-    command: commandFactories.directEditBody({
-      name: DIRECT_EDIT_NAME,
-      targetBodyId: bodyId,
-      operation: {
-        kind: 'offset-face',
-        ...(input.ambiguousRim ? { ambiguousRim: input.ambiguousRim } : {}),
-        faceHash,
-        ...(face.reference ? { faceReference: face.reference } : {}),
-        sourceSurfaceType: 'plane',
-        sourceArea: geometry.area,
-        sourceCenter: geometry.center,
-        sourceNormal: geometry.normal,
-        offset: storedOffset
-      }
-    })
+    // A repeat drag of the face the newest Offset face moved folds into
+    // that feature, only when this session saw it build on `document`; the
+    // document the command lands on decides whether it still applies.
+    command: commandFactories.offsetFace(
+      {
+        name: DIRECT_EDIT_NAME,
+        targetBodyId: bodyId,
+        operation: {
+          kind: 'offset-face',
+          ...(input.ambiguousRim ? { ambiguousRim: input.ambiguousRim } : {}),
+          faceHash,
+          ...(face.reference ? { faceReference: face.reference } : {}),
+          sourceSurfaceType: 'plane',
+          sourceArea: geometry.area,
+          sourceCenter: geometry.center,
+          sourceNormal: geometry.normal,
+          offset: storedOffset
+        }
+      },
+      faceOffsetFoldTarget(document, input.featureWarnings)
+    )
   };
 }
 

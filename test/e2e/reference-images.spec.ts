@@ -2,6 +2,17 @@ import { revealModelPanel, pressTool } from './openzcad-fixtures';
 import { deflateSync } from 'node:zlib';
 import type { Locator, Page } from '@playwright/test';
 import {
+  addDatumPlane,
+  addReferenceImage,
+  createProjectDocument
+} from '@openzcad/document-core';
+import {
+  toUserId,
+  type ArtifactId,
+  type ProjectDocument,
+  type ReferenceImageId
+} from '@openzcad/shared';
+import {
   clickGhostPlane,
   clickWorldPoint,
   createPrimitiveInPlace,
@@ -22,10 +33,8 @@ import {
  * bytes. Its pixels live in the source blob store, by hash.
  */
 
-/** A 200 × 100 RGB PNG: dark left half, light right half. */
-function testPng(): Buffer {
-  const width = 200;
-  const height = 100;
+/** An RGB PNG, 200 × 100 unless sized: dark left half, light right half. */
+function testPng(width = 200, height = 100): Buffer {
   const rows: number[] = [];
   for (let y = 0; y < height; y += 1) {
     rows.push(0);
@@ -227,7 +236,7 @@ async function forgetSourceBlobs(page: Page) {
   );
 }
 
-async function insertImage(page: Page) {
+async function insertImage(page: Page, picture = testPng()) {
   const chooser = page.waitForEvent('filechooser');
   await pressTool(page, /^Image — /);
   await (
@@ -235,7 +244,7 @@ async function insertImage(page: Page) {
   ).setFiles({
     name: 'Bracket plan.png',
     mimeType: 'image/png',
-    buffer: testPng()
+    buffer: picture
   });
 }
 
@@ -586,3 +595,321 @@ test(
     await expect.poll(async () => (await drawnImages(canvas)).length).toBe(1);
   }
 );
+
+/**
+ * A project with a tilted three-point datum ("Tilt plane", normal
+ * (0, −√½, √½)) and an offset datum 3 off it ("Sheet plane"), with a
+ * picture on the datum `imageOn` names, opened from the account as created.
+ */
+async function openImageOnDatum(
+  page: Page,
+  name: string,
+  imageOn: 'tilt' | 'sheet'
+) {
+  await stubApi(page);
+  let document: ProjectDocument = createProjectDocument(
+    name,
+    toUserId('user_e2e')
+  );
+  const tilt = addDatumPlane(document, {
+    name: 'Tilt plane',
+    definition: {
+      kind: 'three-point',
+      points: [
+        { type: 'point', point: { x: 0, y: 0, z: 0 } },
+        { type: 'point', point: { x: 10, y: 0, z: 0 } },
+        { type: 'point', point: { x: 0, y: 10, z: 10 } }
+      ]
+    }
+  });
+  document = tilt.document;
+  const sheet = addDatumPlane(document, {
+    name: 'Sheet plane',
+    definition: {
+      kind: 'offset',
+      source: { type: 'datum', datumFeatureId: tilt.featureId },
+      offset: 3
+    }
+  });
+  document = addReferenceImage(sheet.document, {
+    image: {
+      imageId: 'rimg_marked' as ReferenceImageId,
+      name: 'Marked plan',
+      contentType: 'image/png',
+      source: {
+        marker: 'openzcad-source-ref',
+        version: 1,
+        hashAlgorithm: 'sha256',
+        checksumSha256: 'c'.repeat(64),
+        logicalBytes: 10
+      },
+      artifactId: 'artifact_marked' as ArtifactId,
+      pixelWidth: 200,
+      pixelHeight: 100,
+      plane: {
+        type: 'datum',
+        datumFeatureId: imageOn === 'tilt' ? tilt.featureId : sheet.featureId
+      },
+      center: { u: 5, v: 2 },
+      rotationDeg: 0,
+      width: 40,
+      opacity: 0.8
+    }
+  });
+  await page.route('**/api/projects', (route) =>
+    route.request().method() === 'POST'
+      ? route.fulfill({
+          status: 201,
+          json: {
+            project: {
+              projectId: document.projectId,
+              name: document.name,
+              revisionCount: 1,
+              updatedAt: new Date().toISOString()
+            },
+            document
+          }
+        })
+      : route.fulfill({ json: { projects: [] } })
+  );
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto('/');
+  await page.getByLabel('Project name').fill(name);
+  await page.getByRole('button', { name: 'New project' }).click();
+  return { tiltId: tilt.featureId, sheetId: sheet.featureId };
+}
+
+interface DrawnDatum {
+  featureId: string;
+  origin: { x: number; y: number; z: number };
+}
+
+async function drawnDatums(canvas: Locator): Promise<DrawnDatum[]> {
+  const raw = await canvas.getAttribute('data-e2e-datum-planes');
+  return raw ? (JSON.parse(raw) as DrawnDatum[]) : [];
+}
+
+test(
+  'an image on an oblique offset datum rides with its Offset preview, back on Cancel and kept on Apply',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    // #2342: the plane ghost moved with the card's draft Offset while the
+    // picture on it stayed on the built frame until Apply.
+    test.setTimeout(120_000);
+    const { sheetId } = await openImageOnDatum(page, 'Datum preview', 'sheet');
+    const canvas = page.locator('.viewer-host canvas');
+    const sheetOrigin = async () =>
+      (await drawnDatums(canvas)).find((plane) => plane.featureId === sheetId)
+        ?.origin;
+    await expect
+      .poll(async () => (await drawnImages(canvas)).length, {
+        timeout: 30_000
+      })
+      .toBe(1);
+    const [built] = await drawnImages(canvas);
+    const root = Math.SQRT1_2;
+    expect(rounded(built!.normal)).toEqual(
+      rounded({ x: 0, y: -root, z: root })
+    );
+    const planeBuilt = (await sheetOrigin())!;
+    // 7 further along the tilted normal: Offset 3 → 10.
+    const moved = (point: { x: number; y: number; z: number }) =>
+      rounded({
+        x: point.x,
+        y: point.y - 7 * root,
+        z: point.z + 7 * root
+      });
+    const imageCenter = async () =>
+      rounded((await drawnImages(canvas))[0]!.center);
+
+    await page.locator('.feature-row-main', { hasText: 'Sheet plane' }).click();
+    const offset = page.getByLabel('Offset', { exact: true });
+    await offset.fill('10');
+    // The plane ghost and the picture move together, before Apply.
+    await expect
+      .poll(async () => rounded((await sheetOrigin())!))
+      .toEqual(moved(planeBuilt));
+    await expect.poll(imageCenter).toEqual(moved(built!.center));
+
+    // Cancel puts both back on the built frame.
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect.poll(imageCenter).toEqual(rounded(built!.center));
+    await expect
+      .poll(async () => rounded((await sheetOrigin())!))
+      .toEqual(rounded(planeBuilt));
+
+    // Apply lands the picture where the preview showed it.
+    await page.locator('.feature-row-main', { hasText: 'Sheet plane' }).click();
+    await offset.fill('10');
+    await expect.poll(imageCenter).toEqual(moved(built!.center));
+    await page.getByRole('button', { name: 'Apply', exact: true }).click();
+    // Apply preflights a rebuild before it commits and closes the card; until
+    // then the draft alone would satisfy the checks below.
+    await expect(offset).toHaveCount(0, { timeout: 60_000 });
+    await expect
+      .poll(async () => rounded((await sheetOrigin())!), { timeout: 30_000 })
+      .toEqual(moved(planeBuilt));
+    await expect.poll(imageCenter).toEqual(moved(built!.center));
+    await page.keyboard.press('Escape');
+    await expect.poll(imageCenter).toEqual(moved(built!.center));
+  }
+);
+
+test(
+  'an image on a suppressed datum keeps that datum named in its card and flagged in Objects',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    // #2343: the card's Plane selector showed Top (XY) for it, and the
+    // Objects row offered only Hide image.
+    test.setTimeout(120_000);
+    await openImageOnDatum(page, 'Suppressed datum', 'tilt');
+    const canvas = page.locator('.viewer-host canvas');
+    await expect
+      .poll(async () => (await drawnImages(canvas)).length, {
+        timeout: 30_000
+      })
+      .toBe(1);
+    const [built] = await drawnImages(canvas);
+
+    const tiltRow = page.locator('.feature-row', { hasText: 'Tilt plane' });
+    await tiltRow.hover();
+    await tiltRow
+      .getByRole('button', { name: 'Suppress Tilt plane', exact: true })
+      .click();
+    await page
+      .getByRole('alertdialog', { name: 'Suppress “Tilt plane”?' })
+      .getByRole('button', { name: /^Suppress (them|it) too$/ })
+      .click();
+    await expect(tiltRow).toHaveClass(/\bsuppressed\b/, { timeout: 60_000 });
+    await expect.poll(async () => drawnImages(canvas)).toEqual([]);
+
+    await revealModelPanel(page, 'Objects');
+    const objects = page.getByRole('list', { name: 'Objects' });
+    const imageRow = objects.getByRole('button', { name: /^Marked plan/ });
+    await expect(imageRow).toContainText('plane suppressed');
+    await expect(
+      objects.getByRole('button', { name: 'Hide image Marked plan' })
+    ).toBeVisible();
+    await imageRow.click();
+    const inspector = page.getByRole('region', { name: 'Feature inspector' });
+    const plane = inspector.getByRole('combobox', { name: 'Plane' });
+    await expect(plane.locator('option:checked')).toHaveText(
+      'Tilt plane (suppressed)'
+    );
+    await expect(inspector).toContainText(
+      'Tilt plane is suppressed, so the image isn’t drawn until it is unsuppressed.'
+    );
+    await inspector.getByRole('button', { name: 'Cancel' }).click();
+
+    // Undoing the suppression puts the picture back on its own datum.
+    await page.getByLabel('Undo', { exact: true }).click();
+    await expect
+      .poll(async () => drawnImages(canvas), { timeout: 30_000 })
+      .toEqual([
+        expect.objectContaining({
+          center: built!.center,
+          normal: built!.normal
+        })
+      ]);
+    await expect(imageRow).not.toContainText('plane suppressed');
+  }
+);
+
+/**
+ * Whether the focused control is on screen and takes a click at its middle:
+ * inside the inspector's scroller and not under anything drawn over it.
+ */
+function focusedIsHittable(page: Page) {
+  return page.evaluate(() => {
+    const focused = document.activeElement as HTMLElement | null;
+    const scroller = focused?.closest('.panel-body');
+    if (!focused || !scroller) return 'no focused control in the inspector';
+    const box = focused.getBoundingClientRect();
+    const port = scroller.getBoundingClientRect();
+    if (box.top < port.top || box.bottom > port.bottom) {
+      return `${focused.textContent} outside its scroller`;
+    }
+    const hit = document.elementFromPoint(
+      box.left + box.width / 2,
+      box.top + box.height / 2
+    );
+    return hit && focused.contains(hit)
+      ? 'hittable'
+      : `${focused.textContent} covered by ${hit?.textContent ?? 'nothing'}`;
+  });
+}
+
+// #2340: a tall picture's Scale image, reached by Tab from Known distance,
+// was focused but covered: its row stuck under the card's sticky Done
+// footer, or the scroll left it at the fold behind that footer.
+for (const size of [
+  { width: 820, height: 1180 },
+  { width: 1280, height: 800 }
+]) {
+  test(
+    `Tab from Known distance reaches a Scale image in sight at ${size.width}×${size.height}`,
+    size.width === 820 ? { tag: '@ci-smoke' } : {},
+    async ({ page }) => {
+      test.setTimeout(120_000);
+      await stubApi(page);
+      await page.setViewportSize(size);
+      await page.goto('/');
+      await page.getByLabel('Project name').fill('Tall picture');
+      await page.getByRole('button', { name: 'New project' }).click();
+      await insertImage(page, testPng(240, 480));
+      await clickGhostPlane(page, 'XY');
+      await finishInPlaceCommand(page, 'Image');
+      await revealModelPanel(page, 'Objects');
+      await page
+        .getByRole('list', { name: 'Objects' })
+        .getByRole('button', { name: /^Bracket plan/ })
+        .click();
+      const inspector = page.getByRole('region', {
+        name: 'Feature inspector'
+      });
+      await inspector
+        .getByRole('button', { name: 'Scale from two points…' })
+        .click();
+      const picture = inspector.getByRole('img', {
+        name: /click two points/
+      });
+      await picture.click({ position: { x: 60, y: 10 } });
+      await picture.click({ position: { x: 60, y: 110 } });
+      const distance = inspector.getByLabel(/^Known distance/);
+      await distance.fill('50');
+      const scaleImage = inspector.getByRole('button', {
+        name: 'Scale image'
+      });
+      await expect(scaleImage).toBeEnabled();
+      const scroller = inspector.locator('.panel-body');
+
+      // From the top of the card, and with Known distance just above the
+      // footer, as a scroll to the nearest edge leaves it.
+      for (const start of ['top', 'fold'] as const) {
+        await scroller.evaluate((body, at) => {
+          body.scrollTop = 0;
+          if (at === 'fold') {
+            const field = body
+              .querySelector('.reference-image-calibration input')!
+              .getBoundingClientRect();
+            const footer = body
+              .querySelector('.form-footer')!
+              .getBoundingClientRect();
+            body.scrollTop += field.bottom - (footer.top - 4);
+          }
+        }, start);
+        await distance.evaluate((field: HTMLElement) =>
+          field.focus({ preventScroll: true })
+        );
+        await page.keyboard.press('Tab');
+        await expect(scaleImage).toBeFocused();
+        expect(await focusedIsHittable(page), start).toBe('hittable');
+      }
+
+      // Space on it applies the scale, back to the image's card.
+      await page.keyboard.press('Space');
+      await expect(scaleImage).toHaveCount(0);
+      await expect(inspector.getByLabel(/^Width/)).not.toHaveValue('100');
+    }
+  );
+}

@@ -10,7 +10,7 @@ import type { Vec3 } from '@openzcad/geometry';
 import type { FaceAreaProvenance, FaceGeometry } from '@openzcad/shared';
 import { MEASUREMENT_DEFLECTION, faceWitnessOf } from './exact-witnesses';
 import { faceVertexCentroid, isBlendFace } from './exact-brep';
-import { surfaceTypeOf } from './exact-sync-memo';
+import { cylinderAreaOf, surfaceTypeOf } from './exact-sync-memo';
 import {
   planarFaceCentroid,
   planarFaceOuterCentroid
@@ -240,7 +240,10 @@ function measureFaceGeometryOnce(
   const areaProvenance = measureAreaProvenance(kernel, face, surfaceType);
   const geometry: FaceGeometry = {
     surfaceType,
-    area: kernel.faceArea(face, MEASUREMENT_DEFLECTION),
+    area:
+      surfaceType === 'cylinder'
+        ? cylinderAreaOf(kernel, face)
+        : kernel.faceArea(face, MEASUREMENT_DEFLECTION),
     ...(areaProvenance ? { areaProvenance } : {}),
     center: centroid ?? { x: 0, y: 0, z: 0 }
   };

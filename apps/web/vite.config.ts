@@ -530,6 +530,18 @@ export default defineConfig(async ({ command, isPreview, mode }) => {
             import.meta.url
           )
         ),
+        '@openzcad/kernel-adapter/kernel-binary-prefetch': fileURLToPath(
+          new URL(
+            '../../packages/kernel-adapter/src/kernel-binary-prefetch.ts',
+            import.meta.url
+          )
+        ),
+        '@openzcad/kernel-adapter/mesh-file-import': fileURLToPath(
+          new URL(
+            '../../packages/kernel-adapter/src/mesh-file-import.ts',
+            import.meta.url
+          )
+        ),
         // The extrude operation classifier is pure arithmetic, but reaching it
         // through the adapter's index barrel put the whole exact kernel — and
         // its multi-megabyte wasm — into the launcher's entry chunk
@@ -739,6 +751,12 @@ export default defineConfig(async ({ command, isPreview, mode }) => {
               id.includes('/apps/web/src/lib/editTrace.ts') ||
               id.includes('/apps/web/src/lib/topologyResolution.ts') ||
               id.includes('/apps/web/src/lib/topologyLabels.ts') ||
+              // Edge-pick remapping for in-place blends (#2275) reads only
+              // published topology; keeping it here keeps the entry small.
+              id.includes('/apps/web/src/lib/inPlace/blendEdgeRemap.ts') ||
+              // A blend's edge pick, named and placed from published
+              // topology (#2273); pure, so it keeps the entry small too.
+              id.includes('/apps/web/src/lib/inPlace/edgePick.ts') ||
               // Room transport validation is shared by the eager socket hook
               // and named saves. Keep it in this already preloaded chunk.
               id.includes('/apps/web/src/lib/collaborationProtocol.ts') ||

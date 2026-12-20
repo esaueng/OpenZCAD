@@ -290,7 +290,7 @@ describe('start screen shelf groups', () => {
     // 5 Nov 2026: the groups were unlabelled, so a short Pinned row read as
     // a gap in the grid.
     const label = rule(css, '.start-group-label');
-    expect(label).toMatch(/font-family:\s*var\(--font-mono\)/);
+    expect(label).toMatch(/font-family:\s*var\(--font-ui\)/);
     // Case and tracking through the eyebrow tokens: sentence case since
     // U13 slice 1, like every eyebrow.
     expect(label).toMatch(/text-transform:\s*var\(--tt-eyebrow\)/);

@@ -15,6 +15,7 @@ import {
 } from '../lib/api';
 import { useModalFocus } from '../lib/useModalFocus';
 import { Group, Notice, SettingRow } from './settingsControls';
+import { MoreText } from './MoreText';
 import {
   pinProblemText,
   useEncryptedPins,
@@ -89,7 +90,9 @@ function copyOf(target: PinResetTarget) {
   if (target.kind === 'device') {
     return {
       title: 'Stop treating every project as encrypted?',
-      body: 'This device couldn’t save its list of encrypted projects, so it treats every project as encrypted. Resetting keeps every project already on the list. A project missing from it follows your account: it is added back as soon as your account lists it as encrypted. Allow site storage and free up space first, or this happens again.',
+      body: 'This device couldn’t save its list of encrypted projects, so it treats every project as encrypted.',
+      details:
+        'Resetting keeps every project already on the list. A project missing from it follows your account: it is added back as soon as your account lists it as encrypted. Allow site storage and free up space first, or this happens again.',
       understood:
         'I understand a project missing from this device’s list follows what my account says.',
       action: 'Reset the list',
@@ -99,10 +102,17 @@ function copyOf(target: PinResetTarget) {
   const name = target.name ?? 'this project';
   return {
     title: 'Treat as not encrypted on this device?',
-    body:
-      target.reason === 'unresolved'
-        ? `This device didn’t see its switch of ${name} to end-to-end encryption finish, so it keeps the project encrypted and read-only. Resetting makes this device follow your account: if your account lists the project as encrypted, it stays encrypted here; if not, your changes are saved readable by the server. Retrying the encryption is safer while it is offered.`
-        : `This device keeps ${name} encrypted, but your account lists it as not encrypted. Only reset this if you stopped encrypting it on another device. This device then follows your account, and your changes are saved readable by the server.`,
+    ...(target.reason === 'unresolved'
+      ? {
+          body: `The switch of ${name} to end-to-end encryption didn’t finish on this device. If your account lists it as not encrypted, resetting means your changes are saved readable by the server. Retrying the encryption is safer while it is offered.`,
+          details:
+            'Until then this device keeps the project encrypted and read-only. Resetting makes this device follow your account: if your account lists the project as encrypted, it stays encrypted here.'
+        }
+      : {
+          body: `Only reset this if you stopped encrypting ${name} on another device. After a reset, your changes are saved readable by the server.`,
+          details:
+            'This device keeps the project encrypted, but your account lists it as not encrypted. After a reset this device follows your account.'
+        }),
     understood:
       'I understand this project’s changes may be saved without end-to-end encryption.',
     action: 'Treat as not encrypted',
@@ -137,6 +147,7 @@ export function PinResetConfirm({
     >
       {titleId ? null : <strong>{copy.title}</strong>}
       <p>{copy.body}</p>
+      <MoreText summary="Details">{copy.details}</MoreText>
       <label>
         <input
           type="checkbox"

@@ -44,6 +44,7 @@ function renderTopBar(
     exportUnavailableReason?: string | null;
     exactExport?: ExactExportControls | null;
     exactExportDisabledReason?: string | null;
+    cadImportDisabledReason?: string | null;
     onExactExportShown?: () => () => void;
     /**
      * Props the TopBar's parent derives from its own state, as App derives
@@ -61,7 +62,6 @@ function renderTopBar(
     tweakModeDisabledReason?: string;
     drawingModeDisabledReason?: string;
     assembleModeDisabledReason?: string;
-    warningCount?: number;
     reloadPrompt?: 'update' | 'interrupted' | null;
     conflictDeferred?: boolean;
     localOnlySourceCount?: number;
@@ -80,7 +80,6 @@ function renderTopBar(
     onExportIges: vi.fn(),
     onRenameProject: vi.fn(),
     onReviewEditFailure: vi.fn(),
-    onShowWarnings: vi.fn(),
     onWorkspaceMode: vi.fn(),
     onWorkspaceModeIntent: vi.fn(),
     onReviewConflict: vi.fn()
@@ -104,13 +103,15 @@ function renderTopBar(
         {...('exactExportDisabledReason' in options
           ? { exactExportDisabledReason: options.exactExportDisabledReason }
           : {})}
+        {...('cadImportDisabledReason' in options
+          ? { cadImportDisabledReason: options.cadImportDisabledReason }
+          : {})}
         saveState={options.saveState ?? 'local'}
         geometryPending={options.geometryPending}
         geometryFailed={options.geometryFailed}
         editPending={options.editPending}
         editRefusal={options.editRefusal}
         editRefusalReopens={options.editRefusalReopens}
-        warningCount={options.warningCount}
         reloadPrompt={options.reloadPrompt ?? null}
         saveToAccount={options.saveToAccount ?? false}
         knownDeviceOnly={options.knownDeviceOnly ?? false}
@@ -190,28 +191,14 @@ describe('TopBar workspace mode help', () => {
     expect(onWorkspaceMode).not.toHaveBeenCalled();
   });
 
-  it("counts the model's warnings beside the save status and opens Diagnostics", () => {
-    // With none there is no chip: the bar never spends the name's room on
-    // a zero.
+  it("leaves the model's warnings to the Diagnostics rail button", () => {
+    // The top bar once repeated the rail's warning count beside the save
+    // status; the owner asked for it in one place only (2026-12).
     renderTopBar();
     expect(
-      screen.queryByRole('button', { name: /show Diagnostics/ })
+      screen.queryByRole('button', { name: /warnings?|Diagnostics/ })
     ).toBeNull();
-    cleanup();
-
-    const { onShowWarnings } = renderTopBar({ warningCount: 1 });
-    const one = screen.getByRole('button', {
-      name: '1 warning: show Diagnostics'
-    });
-    expect(one).toHaveTextContent('1');
-    fireEvent.click(one);
-    expect(onShowWarnings).toHaveBeenCalledTimes(1);
-    cleanup();
-
-    renderTopBar({ warningCount: 240 });
-    expect(
-      screen.getByRole('button', { name: '240 warnings: show Diagnostics' })
-    ).toHaveTextContent('99+');
+    expect(document.querySelector('.topbar-warnings')).toBeNull();
   });
 
   it('explains a mode on hover and hides the help when the pointer leaves', async () => {
@@ -248,14 +235,47 @@ describe('TopBar save chip', () => {
     'shows an uncommitted edit being checked instead of %s',
     (saveState) => {
       renderTopBar({ saveState, editPending: true });
-      const chip = screen.getByRole('status', { name: 'Checking' });
-      expect(chip).toHaveTextContent('Checking');
+      const chip = screen.getByRole('status', { name: 'Saving' });
+      expect(chip).toHaveTextContent('Saving');
+      expect(chip).toHaveAttribute('data-phase', 'checking');
       expect(chip.querySelector('.spin')).not.toBeNull();
       expect(tooltipFor(chip)).toHaveTextContent(
         'Checking the edit before saving.'
       );
     }
   );
+
+  // Beta recording, 2026-12-12: one edit read Checking, Saving, Syncing,
+  // Saved in two seconds, and the chip kept room for "Checking" after
+  // "Saved". The busy steps now share one label and one reservation.
+  it.each([
+    [{ saveState: 'synced' as const, editPending: true }, 'checking'],
+    [{ saveState: 'saving' as const }, 'saving'],
+    [{ saveState: 'syncing' as const }, 'syncing']
+  ])('reads Saving for every step of an edit (%o)', (props, phase) => {
+    renderTopBar({ ...props, signedIn: true });
+    const chip = screen.getByRole('status', { name: 'Saving' });
+    expect(chip).toHaveAttribute('data-phase', phase);
+    expect(chip.querySelector('.spin')).not.toBeNull();
+  });
+
+  it('reserves no wider label than Saving beside Saved', () => {
+    renderTopBar({ saveState: 'synced', signedIn: true });
+    const chip = screen.getByRole('status', { name: 'Saved' });
+    expect(chip.querySelector('.stable-label')).toHaveAttribute(
+      'data-reserve',
+      'Saving'
+    );
+  });
+
+  it('keeps Local only’s width while a signed-out edit saves', () => {
+    renderTopBar({ saveState: 'saving' });
+    const chip = screen.getByRole('status', { name: 'Saving' });
+    expect(chip.querySelector('.stable-label')).toHaveAttribute(
+      'data-reserve',
+      'Local only'
+    );
+  });
 
   it('keeps a save failure actionable while an edit is being checked', () => {
     renderTopBar({ saveState: 'repair', editPending: true });
@@ -338,8 +358,9 @@ describe('TopBar save chip', () => {
       editPending: true,
       editRefusal: 'The previous proposal was refused.'
     });
-    expect(screen.getByRole('status', { name: 'Checking' })).toHaveTextContent(
-      'Checking'
+    expect(screen.getByRole('status', { name: 'Saving' })).toHaveAttribute(
+      'data-phase',
+      'checking'
     );
     expect(
       screen.queryByRole('button', { name: 'Edit not applied' })
@@ -774,6 +795,41 @@ describe('TopBar File menu', () => {
     const part = new File(['solid'], 'part.stl');
     fireEvent.change(input, { target: { files: [part] } });
     expect(onImportFiles).toHaveBeenCalledWith([part]);
+  });
+
+  // #2233: Draw opened the picker, then refused the file once chosen.
+  it('says why Import CAD files is off before its picker opens', () => {
+    const reason =
+      'Draw mode edits drawing sheets only — switch to Build to model';
+    const { onImportFiles } = renderTopBar({ cadImportDisabledReason: reason });
+    fileMenu().open = true;
+    const item = screen.getByRole('button', { name: 'Import CAD files…' });
+    // Off but focusable, as STEP is, so the keyboard reaches its reason.
+    expect(item).toHaveAttribute('aria-disabled', 'true');
+    expect(item.tabIndex).toBe(0);
+    expect(item).toHaveAttribute('title', reason);
+    expect(item).toHaveAccessibleDescription(reason);
+    const pick = vi.spyOn(
+      screen.getByLabelText<HTMLInputElement>('Import STEP or a mesh file…'),
+      'click'
+    );
+    fireEvent.click(item);
+    expect(pick).not.toHaveBeenCalled();
+    expect(onImportFiles).not.toHaveBeenCalled();
+  });
+
+  it('opens the import picker where the import is allowed', () => {
+    renderTopBar({ cadImportDisabledReason: null });
+    fileMenu().open = true;
+    const item = screen.getByRole('button', { name: 'Import CAD files…' });
+    expect(item).not.toHaveAttribute('aria-disabled');
+    expect(item).not.toHaveAttribute('aria-describedby');
+    const pick = vi.spyOn(
+      screen.getByLabelText<HTMLInputElement>('Import STEP or a mesh file…'),
+      'click'
+    );
+    fireEvent.click(item);
+    expect(pick).toHaveBeenCalledOnce();
   });
 
   it('keeps the import format list out of the import name', () => {

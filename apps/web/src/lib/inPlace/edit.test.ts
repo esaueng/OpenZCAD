@@ -1,11 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
   addPrimitiveFeature,
+  addSketchFeature,
   booleanBodies,
   createProjectDocument,
+  findSketch,
   holeBody,
   listFeaturesInOrder,
-  transformBody
+  ribBody,
+  transformBody,
+  updateFeature
 } from '@openzcad/document-core';
 import {
   FEATURE_ROLLBACK_SUPPRESSED_METADATA_KEY,
@@ -16,6 +20,9 @@ import {
 import type { FeatureUpdateInput } from '@openzcad/document-core';
 import type {
   BodyId,
+  EdgeTopology,
+  EdgeTopologyReferenceV5,
+  EntityId,
   FaceTopologyReferenceV5,
   FeatureData,
   FeatureId,
@@ -31,6 +38,7 @@ import {
   inPlaceEditMovedBodies,
   inPlaceEditFacePick,
   inPlaceEditObjects,
+  inPlaceEditDrawnHiddenBodyIds,
   inPlaceEditOwnRefusal,
   inPlaceEditOperandRefusal,
   inPlaceEditRestDocument,
@@ -46,13 +54,17 @@ import {
 } from './edit';
 import {
   IN_PLACE_TOOL_SPECS,
+  filletEdgeRuns,
   type FacePick,
   type InPlaceContext,
   type ResolvedInPlaceRequest,
   type InPlaceSlots,
+  panelValueText,
   resolveNewAxis
 } from './tools';
-import { inPlacePanelState } from './panel';
+import { inPlacePanelSections, inPlacePanelState } from './panel';
+import { edgePickOf, refreshedEdgePicks } from './edgePick';
+import { refreshEdgeFormReferencesForCommit } from '../topologyResolution';
 
 const BODY = 'body_a' as BodyId;
 const SKETCH = 'sketch_1' as SketchId;
@@ -1557,6 +1569,9 @@ describe('an untouched edit writes the feature back as stored', () => {
       { sketchId: SKETCH_P, entityId: 'l_a' }
     ]);
     expect(armed.seed.options).toMatchObject({ skip: '2', orient: 'tangent' });
+    // Start is read from the path once it reads, not opened on Near end
+    // over a saved reversal (#2127).
+    expect(armed.seed.options).not.toHaveProperty('start');
     expect(armed.seed.values).toMatchObject({ count: 3, spacing: 25 });
     const spec = IN_PLACE_TOOL_SPECS[armed.tool];
     const basis = {
@@ -1848,6 +1863,34 @@ describe('an untouched edit writes the feature back as stored', () => {
       { tool: 'loft' }
     >;
     expect(moved.endPoint).toEqual({ x: 9, y: 'off', z: 40 });
+  });
+
+  it('loft: a near-plane apex reopens as stored, not as the coplanar value (#2327)', () => {
+    const data: FeatureData = {
+      featureKind: 'loft',
+      sections: [
+        { sketchId: SKETCH, profile: { regionFingerprint: 7 } as never },
+        { sketchId: SKETCH, profile: { regionFingerprint: 7 } as never }
+      ],
+      mode: 'ruled',
+      endPoint: { x: 13, y: -40.000002, z: -7 }
+    };
+    const node = feature(data, 'body_l' as BodyId);
+    const armed = inPlaceEditSeed(node, EDIT_CTX)!;
+    expect(armed.seed.values.apexY).toBe(-40.000002);
+    const apexY = IN_PLACE_TOOL_SPECS.loft.values.find(
+      (value) => value.id === 'apexY'
+    )!;
+    // The field reads the stored value, and that text entered again is the
+    // same value: reopening and pressing Enter changes nothing.
+    const text = panelValueText(apexY, armed.seed.values.apexY!);
+    expect(text).toBe('-40.000002');
+    expect(Number(text)).toBe(data.endPoint!.y);
+    const untouchedRequest = untouched(node) as Extract<
+      ResolvedInPlaceRequest,
+      { tool: 'loft' }
+    >;
+    expect(untouchedRequest.endPoint).toEqual({ x: 13, y: -40.000002, z: -7 });
   });
 
   it('grid pattern: an absent second direction stays absent while it follows', () => {
@@ -2408,6 +2451,311 @@ describe('an untouched edit writes the feature back as stored', () => {
     ).toEqual([21]);
   });
 
+  it.each([
+    {
+      // An upstream resize has made the 10 mm edge 16 mm long, drawn from
+      // (16, 0, 0) back to the origin: 62.5 % from witness end 0 is x = 10.
+      label: 'grown and drawn back',
+      start: 16,
+      end: 0,
+      run: false,
+      at: 10
+    },
+    {
+      // Shrunk past half its stored length, still drawn as stored: its far
+      // end now sits nearer the stored witness end 0 (review).
+      label: 'shrunk past half',
+      start: 0,
+      end: 4,
+      run: true,
+      at: 2.5
+    }
+  ])(
+    'fillet: a reopened station stands on an edge $label where a fresh pick puts it (#2286)',
+    ({ start, end, run, at }) => {
+      const named = (from: number[], to: number[]) => ({
+        kind: 'edge',
+        currentHash: 21,
+        stored: true,
+        witness: {
+          curveType: 'LINE',
+          length: 1,
+          closed: false,
+          endpoints: [from.map((v) => v * 1e6), to.map((v) => v * 1e6)],
+          midpoint: [0, 0, 0]
+        }
+      });
+      const current = named([0, 0, 0], [Math.max(start, end), 0, 0]);
+      const resized: InPlaceEditContext = {
+        ...EDIT_CTX,
+        edge: (bodyId, hash) =>
+          hash === 21
+            ? {
+                bodyId,
+                hash,
+                topologyId: 'e21',
+                reference: current as never,
+                middle: { x: (start + end) / 2, y: 0, z: 0 },
+                outward: { x: 0, y: -1, z: 0 },
+                start: { x: start, y: 0, z: 0 },
+                end: { x: end, y: 0, z: 0 }
+              }
+            : null
+      };
+      // Stored on a 10 mm edge from the origin.
+      const data: FeatureData = {
+        featureKind: 'fillet',
+        targetBodyId: BODY,
+        edgeHashes: [21],
+        edgeReferences: [named([0, 0, 0], [10, 0, 0])] as never[],
+        radius: 1,
+        endRadius: 3,
+        radiusLaw: 'scurve',
+        radiusStations: [{ at: 0.625, radius: 4 }],
+        edgeRuns: [run]
+      };
+      const node = feature(data, 'body_f' as BodyId);
+      const armed = inPlaceEditSeed(node, resized)!;
+      const spec = IN_PLACE_TOOL_SPECS.fillet;
+      const ctx: InPlaceContext = {
+        sketchViews: [],
+        datumAxes: undefined,
+        datumLabel: () => 'Axis',
+        evaluate: EDIT_CTX.evaluate
+      };
+      const station = (edges: InPlaceSlots['edges']) =>
+        spec
+          .handles(
+            { ...EMPTY_SLOTS_FOR_EDIT, edges },
+            armed.seed.values,
+            ctx,
+            armed.seed.options
+          )
+          .find((handle) => handle.valueId === 'midRadius')?.params;
+      // The edit still writes the stored name back, and the edge's run.
+      expect(armed.seed.slots.edges[0]?.reference).toEqual(
+        data.edgeReferences![0]
+      );
+      expect(untouched(node, {}, resized)).toMatchObject({ edgeRuns: [run] });
+      // 62.5 % of the edge as it is now from witness end 0, as the build
+      // measures it, not of the 10 mm edge it was stored on.
+      expect(station(armed.seed.slots.edges)).toMatchObject({
+        origin: { x: at, y: 0, z: 0 },
+        direction: { x: -0, y: 1, z: -0 }
+      });
+      // The same edge picked afresh, carrying the body's current name.
+      const fresh = resized.edge(BODY, 21)!;
+      expect(station([fresh])).toEqual(station(armed.seed.slots.edges));
+    }
+  );
+
+  it('fillet: an edge an upstream edit turned keeps its stored run across the pick refresh (#2286 review)', () => {
+    const named = (from: number[], to: number[]) => ({
+      kind: 'edge',
+      currentHash: 21,
+      stored: true,
+      witness: {
+        curveType: 'LINE',
+        length: 1,
+        closed: false,
+        endpoints: [from.map((v) => v * 1e6), to.map((v) => v * 1e6)],
+        midpoint: [0, 0, 0]
+      }
+    });
+    // Stored drawn x = 0 → 10, witness end 0 to end 1; an upstream edit has
+    // redrawn the same named edge from x = 16 back to x = 12.
+    const turned = {
+      topologyId: 'e21',
+      hash: 21,
+      curve: { type: 'LINE' },
+      points: [16, 0, 0, 12, 0, 0],
+      reference: named([12, 0, 0], [16, 0, 0])
+    } as unknown as EdgeTopology;
+    const live = (bodyId: string) =>
+      edgePickOf(
+        bodyId as BodyId,
+        { topology: { edges: [turned], faces: [] } } as never,
+        undefined,
+        21,
+        () => null
+      )!;
+    const context: InPlaceEditContext = {
+      ...EDIT_CTX,
+      edge: (bodyId, hash) => (hash === 21 ? live(bodyId) : null)
+    };
+    const data: FeatureData = {
+      featureKind: 'fillet',
+      targetBodyId: BODY,
+      edgeHashes: [21],
+      edgeReferences: [named([0, 0, 0], [10, 0, 0])] as never[],
+      radius: 1,
+      endRadius: 3,
+      radiusLaw: 'scurve',
+      radiusStations: [{ at: 0.625, radius: 4 }],
+      edgeRuns: [true]
+    };
+    const node = feature(data, 'body_f' as BodyId);
+    const armed = inPlaceEditSeed(node, context)!;
+    // The refresh after a rebuild places the pick on the edge as drawn now.
+    const { edges } = refreshedEdgePicks(
+      armed.seed.slots.edges,
+      { [BODY]: { topology: { edges: [turned] } } } as never,
+      (bodyId) => live(bodyId)
+    );
+    expect(edges[0]).toMatchObject({
+      start: { x: 16, y: 0, z: 0 },
+      end: { x: 12, y: 0, z: 0 }
+    });
+    // Seeded and refreshed, the edge keeps the run it was stored with, so
+    // Done writes it back and the build refuses the turned edge by name
+    // rather than reading the station from the other end (37.5 %).
+    expect(filletEdgeRuns(armed.seed.slots.edges)).toEqual([true]);
+    expect(filletEdgeRuns(edges)).toEqual([true]);
+    expect(untouched(node, {}, context)).toMatchObject({ edgeRuns: [true] });
+    // Picked again, the edge reads the way it is drawn now.
+    expect(filletEdgeRuns([live(BODY)])).toEqual([false]);
+  });
+
+  it.each([
+    {
+      // Turned 180 degrees about x: the same named edge now ends at
+      // (1, -10, 0), drawn against the stored witness.
+      label: 'turned',
+      to: [1, -10, 0],
+      builds: false,
+      station: { x: 0.375, y: -3.75, z: 0 }
+    },
+    {
+      // Stretched along its own line, drawn the way it was stored.
+      label: 'stretched',
+      to: [2, 20, 0],
+      builds: true,
+      station: { x: 1.25, y: 12.5, z: 0 }
+    }
+  ])(
+    'fillet: an edge rebuilt $label under a new hash goes back with the name its run was set against (#2286 review)',
+    ({ to, builds, station }) => {
+      const named = (hash: number, end: number[]) => ({
+        kind: 'edge',
+        currentHash: hash,
+        producingFeatureId: 'feat_box',
+        lineageName: 'box.edge.7',
+        witness: {
+          curveType: 'LINE',
+          length: 1,
+          closed: false,
+          endpoints: [[0, 0, 0], end.map((v) => v * 1e6)],
+          midpoint: [0, 0, 0]
+        }
+      });
+      // Stored drawn (0, 0, 0) to (1, 10, 0), witness end 0 to end 1.
+      const stored = named(21, [1, 10, 0]);
+      const rebuilt = {
+        topologyId: 'e31',
+        hash: 31,
+        curve: { type: 'LINE' },
+        points: [0, 0, 0, ...to],
+        reference: named(31, to)
+      } as unknown as EdgeTopology;
+      const body = { topology: { edges: [rebuilt], faces: [] } };
+      const live = (bodyId: string) =>
+        edgePickOf(bodyId as BodyId, body as never, undefined, 31, () => ({
+          min: { x: 0, y: -20, z: -1 },
+          max: { x: 2, y: 20, z: 1 }
+        }))!;
+      const context: InPlaceEditContext = {
+        ...EDIT_CTX,
+        edge: (bodyId) => live(bodyId)
+      };
+      const data: FeatureData = {
+        featureKind: 'fillet',
+        targetBodyId: BODY,
+        edgeHashes: [21],
+        edgeReferences: [stored] as never[],
+        radius: 1,
+        endRadius: 3,
+        radiusLaw: 'scurve',
+        radiusStations: [{ at: 0.625, radius: 4 }],
+        edgeRuns: [true]
+      };
+      const armed = inPlaceEditSeed(
+        feature(data, 'body_f' as BodyId),
+        context
+      )!;
+      // The refresh after a rebuild moves the pick to the edge's new hash.
+      const { edges } = refreshedEdgePicks(
+        armed.seed.slots.edges,
+        { [BODY]: body } as never,
+        (bodyId) => live(bodyId)
+      );
+      expect(edges[0]?.hash).toBe(31);
+      const spec = IN_PLACE_TOOL_SPECS.fillet;
+      const slots = { ...EMPTY_SLOTS_FOR_EDIT, edges };
+      const ctx: InPlaceContext = {
+        sketchViews: [],
+        datumAxes: undefined,
+        datumLabel: () => 'Axis',
+        evaluate: EDIT_CTX.evaluate
+      };
+      const request = spec.request(
+        slots,
+        armed.seed.values,
+        armed.seed.options,
+        ctx,
+        armed.seed.values
+      ) as {
+        edgeHashes: number[];
+        edgeRuns?: boolean[];
+        edgeReferences?: EdgeTopologyReferenceV5[];
+      };
+      // Done stores the edge back by its stored hash, so the commit keeps
+      // the stored name beside the stored run rather than writing the
+      // body's current name for the new hash.
+      expect(request.edgeHashes).toEqual([21]);
+      expect(request.edgeRuns).toEqual([true]);
+      // A request without the runs (another Radius at), or without names (an
+      // unnamed edge picked beside it), has no stored name to keep: each
+      // edge goes by its hash now, as the build finds it (review).
+      const hashes = (
+        options: Record<string, string>,
+        picked: InPlaceSlots['edges']
+      ) =>
+        (
+          spec.request(
+            { ...slots, edges: picked },
+            armed.seed.values,
+            options,
+            ctx,
+            armed.seed.values
+          ) as { edgeHashes: number[] }
+        ).edgeHashes;
+      expect(hashes({ law: 'scurve', radiusAt: 'ends' }, edges)).toEqual([31]);
+      expect(
+        hashes({ law: 'constant' }, [
+          ...edges,
+          { bodyId: BODY, hash: 45, topologyId: 'e45' }
+        ])
+      ).toEqual([31, 45]);
+      expect(
+        refreshEdgeFormReferencesForCommit(
+          body as never,
+          request.edgeHashes,
+          request.edgeReferences
+        )
+      ).toEqual([stored]);
+      // The build reads the drawn direction against that name: a turned
+      // edge disagrees with its stored run and is refused by name.
+      expect(
+        filletEdgeRuns([{ ...live(BODY), reference: stored as never }])
+      ).toEqual([builds]);
+      expect(
+        spec
+          .handles(slots, armed.seed.values, ctx, armed.seed.options)
+          .find((handle) => handle.valueId === 'midRadius')?.params
+      ).toMatchObject({ origin: station });
+    }
+  );
+
   it('fillet: an untouched sparse per-vertex fillet writes the same radii back (review)', () => {
     const named = (hash: number, from: number[], to: number[]) => ({
       kind: 'edge',
@@ -2442,6 +2790,109 @@ describe('an untouched edit writes the feature back as stored', () => {
       { edge: 0, end: 1, radius: 4 }
     ]);
   });
+
+  it.each([
+    {
+      label: 'a cylinder rim',
+      curveType: 'CIRCLE',
+      hint: 'Use Constant on this circle: Linear and Eased need straight edges.',
+      ready: false,
+      handles: ['radius']
+    },
+    {
+      label: 'a straight edge',
+      curveType: 'LINE',
+      hint: undefined,
+      ready: true,
+      handles: ['radius', 'endRadius']
+    }
+  ])(
+    'fillet: a hash-only variable fillet reopened on $label is gated by the live curve (#3171)',
+    ({ curveType, hint, ready, handles }) => {
+      // The body names the edge now; the fillet was stored hash-only.
+      const witness =
+        curveType === 'CIRCLE'
+          ? {
+              curveType,
+              length: 1,
+              closed: true,
+              center: [0, 0, 0],
+              axis: null
+            }
+          : {
+              curveType,
+              length: 1,
+              closed: false,
+              endpoints: [
+                [0, 0, 0],
+                [10e6, 0, 0]
+              ],
+              midpoint: [5e6, 0, 0]
+            };
+      const edge = {
+        topologyId: 'e21',
+        hash: 21,
+        curve: { type: curveType },
+        points: [0, 0, 0, 5, 0, 0, 10, 0, 0],
+        reference: {
+          kind: 'edge',
+          currentHash: 21,
+          producingFeatureId: 'feat_cyl',
+          lineageName: 'cylinder.edge.top',
+          witness
+        }
+      } as unknown as EdgeTopology;
+      const body = { topology: { edges: [edge], faces: [] } };
+      const live = (bodyId: string) =>
+        edgePickOf(bodyId as BodyId, body as never, undefined, 21, () => null);
+      const context: InPlaceEditContext = {
+        ...EDIT_CTX,
+        edge: (bodyId, hash) => (hash === 21 ? live(bodyId) : null)
+      };
+      const data: FeatureData = {
+        featureKind: 'fillet',
+        targetBodyId: BODY,
+        edgeHashes: [21],
+        radius: 1,
+        endRadius: 3,
+        radiusLaw: 'linear'
+      };
+      const node = feature(data, 'body_f' as BodyId);
+      const armed = inPlaceEditSeed(node, context)!;
+      // The refresh after the rebuild finds the edge where it was and keeps
+      // the seed.
+      const { edges, moved } = refreshedEdgePicks(
+        armed.seed.slots.edges,
+        { [BODY]: body } as never,
+        (bodyId) => live(bodyId)
+      );
+      expect(moved).toBe(false);
+      // Stored back hash-only, as it was stored.
+      expect(edges[0]).not.toHaveProperty('reference');
+      const spec = IN_PLACE_TOOL_SPECS.fillet;
+      const slots = { ...EMPTY_SLOTS_FOR_EDIT, edges };
+      const ctx: InPlaceContext = {
+        sketchViews: [],
+        datumAxes: undefined,
+        datumLabel: () => 'Axis',
+        evaluate: EDIT_CTX.evaluate
+      };
+      expect(armed.seed.options.law).toBe('linear');
+      expect(spec.ready(slots, armed.seed.options)).toBe(ready);
+      if (hint) expect(spec.hint(slots, armed.seed.options)).toBe(hint);
+      else
+        expect(spec.hint(slots, armed.seed.options) ?? '').not.toMatch(
+          /straight/
+        );
+      expect(
+        spec
+          .handles(slots, armed.seed.values, ctx, armed.seed.options)
+          .map((handle) => handle.valueId)
+      ).toEqual(handles);
+      // An untouched edit still writes the stored set back, hash-only.
+      expect(untouched(node, {}, context)).not.toHaveProperty('edgeReferences');
+    }
+  );
 
   it('fillet: an edge that no longer resolves is left for a new pick', () => {
     const data: FeatureData = {
@@ -3489,7 +3940,8 @@ describe('an untouched edit writes the feature back as stored', () => {
     const reference = {
       kind: 'face',
       producingFeatureId: 'feat_box',
-      lineageName: 'top'
+      lineageName: 'top',
+      currentHash: 99
     } as unknown as FaceTopologyReferenceV5;
     const asked: unknown[] = [];
     const ctx: InPlaceEditContext = {
@@ -3513,6 +3965,68 @@ describe('an untouched edit writes the feature back as stored', () => {
     expect(armed.seed.notice).toBeNull();
   });
 
+  it('pairs each saved face with the reference saved at its hash, as replay does (#3245)', () => {
+    // A set naming one face of two: the reference goes with its own hash,
+    // wherever it stands, and the unnamed face is looked up by its hash.
+    const reference = {
+      kind: 'face',
+      producingFeatureId: 'feat_box',
+      lineageName: 'top',
+      currentHash: 99
+    } as unknown as FaceTopologyReferenceV5;
+    const asked: unknown[] = [];
+    const ctx: InPlaceEditContext = {
+      ...EDIT_CTX,
+      face: (bodyId, hash, ref) => {
+        asked.push([hash, ref]);
+        return { ...TOP, bodyId, hash };
+      }
+    };
+    for (const data of [
+      {
+        featureKind: 'shell',
+        targetBodyId: BODY,
+        openingFaceHashes: [7, 99],
+        openingFaceReferences: [reference],
+        thickness: 1
+      },
+      {
+        featureKind: 'draft',
+        targetBodyId: BODY,
+        faceHashes: [7, 99],
+        faceReferences: [reference],
+        pullDirection: { x: 0, y: 0, z: 1 },
+        neutralPoint: { x: 0, y: 0, z: 0 },
+        angleDeg: 3
+      }
+    ] satisfies FeatureData[]) {
+      asked.length = 0;
+      const armed = inPlaceEditSeed(feature(data), ctx)!;
+      expect(asked).toEqual([
+        [7, undefined],
+        [99, reference]
+      ]);
+      expect(armed.seed.slots.faces).toHaveLength(2);
+    }
+    // Two references at one hash: replay keeps the last, and so does the
+    // seed.
+    const other = { ...reference, lineageName: 'bottom' };
+    asked.length = 0;
+    inPlaceEditSeed(
+      feature({
+        featureKind: 'draft',
+        targetBodyId: BODY,
+        faceHashes: [99],
+        faceReferences: [reference, other],
+        pullDirection: { x: 0, y: 0, z: 1 },
+        neutralPoint: { x: 0, y: 0, z: 0 },
+        angleDeg: 3
+      }),
+      ctx
+    );
+    expect(asked).toEqual([[99, other]]);
+  });
+
   it('names what no longer resolves, and leaves that slot to pick again', () => {
     const data: FeatureData = {
       featureKind: 'shell',
@@ -3526,6 +4040,156 @@ describe('an untouched edit writes the feature back as stored', () => {
     expect(armed.seed.raws.thickness).toBe('wall');
     expect(armed.seed.values.thickness).toBe(2.5);
     expect(armed.seed.touched).toEqual(['thickness']);
+  });
+});
+
+describe('a saved conical Wrap reopens with Depth, Turn and Along (#2195)', () => {
+  // A 30 mm frustum on Z, R12 at the bottom and R6 at the top: its apex at
+  // Z60, its half-angle (radial plane to generator) atan(60 / 12).
+  const apex = { x: 0, y: 0, z: 60 };
+  const halfAngle = Math.atan(5);
+  const wall = (center: FacePick['center']): FacePick => ({
+    bodyId: BODY,
+    hash: 11,
+    topologyId: 'f11',
+    surfaceType: 'cone',
+    reference: { currentHash: 11 } as never,
+    // A stored face resolves with no click, and a curved face publishes no
+    // centroid: only its vertex mean, off the surface.
+    ...(center ? { center } : {}),
+    cone: { apex, axis: { x: 0, y: 0, z: 1 }, halfAngle }
+  });
+  const saved = feature({
+    featureKind: 'wrap',
+    targetBodyId: BODY,
+    faceReference: { currentHash: 11 } as never,
+    sketchId: 'sketch_w' as SketchId,
+    profiles: [7, 8, 9].map((regionFingerprint) => ({
+      regionFingerprint
+    })) as never,
+    depth: 1.2,
+    rotationDeg: 30,
+    axialOffset: 1.5,
+    mode: 'emboss'
+  });
+  const spec = IN_PLACE_TOOL_SPECS.wrap;
+  const reopen = (center: FacePick['center']) => {
+    const armed = inPlaceEditSeed(saved, {
+      ...EDIT_CTX,
+      face: (bodyId, hash) => (hash === 11 ? { ...wall(center), bodyId } : null)
+    })!;
+    const slots: InPlaceSlots = {
+      profiles: armed.seed.slots.profiles,
+      axis: null,
+      path: [],
+      guide: [],
+      faces: armed.seed.slots.faces,
+      bodies: [],
+      plane: null,
+      edges: [],
+      refs: [],
+      image: null
+    };
+    const ctx: InPlaceContext = {
+      sketchViews: [],
+      datumAxes: undefined,
+      datumLabel: () => 'Axis',
+      saved: saved.data
+    };
+    return {
+      armed,
+      handles: spec.handles(slots, armed.seed.values, ctx, armed.seed.options),
+      slots,
+      ctx
+    };
+  };
+  const onCone = (point: { x: number; y: number; z: number }) =>
+    Math.hypot(point.x, point.y) - (apex.z - point.z) / Math.tan(halfAngle);
+
+  it('restores its values and stands its handles on the cone', () => {
+    for (const center of [
+      { x: 0.4, y: 3, z: 14 },
+      // A vertex mean on the axis still finds a side of the cone.
+      { x: 0, y: 0, z: 15 }
+    ]) {
+      const { armed, handles } = reopen(center);
+      expect(armed.tool).toBe('wrap');
+      expect(armed.seed.values).toMatchObject({
+        depth: 1.2,
+        rotation: 30,
+        offset: 1.5
+      });
+      expect(handles.map((handle) => handle.valueId)).toEqual([
+        'depth',
+        'rotation',
+        'offset'
+      ]);
+      for (const handle of handles) {
+        for (const entry of Object.values(handle.params) as unknown[]) {
+          const numbers =
+            typeof entry === 'object' && entry !== null
+              ? Object.values(entry as Record<string, unknown>)
+              : [entry];
+          for (const component of numbers)
+            expect(Number.isFinite(component)).toBe(true);
+        }
+      }
+      const depth = handles[0]!.params as {
+        origin: { x: number; y: number; z: number };
+        direction: { x: number; y: number; z: number };
+      };
+      expect(onCone(depth.origin)).toBeCloseTo(0, 9);
+      // Emboss stands out of the wall: away from the axis, and up as the
+      // cone narrows.
+      expect(
+        depth.direction.x * depth.origin.x + depth.direction.y * depth.origin.y
+      ).toBeGreaterThan(0);
+      expect(depth.direction.z).toBeGreaterThan(0);
+    }
+  });
+
+  it('offers each value in Options, with or without its handle', () => {
+    const { armed, handles } = reopen({ x: 0.4, y: 3, z: 14 });
+    const state = inPlacePanelState(
+      spec,
+      armed.seed.options,
+      armed.seed.values
+    );
+    const rows = (handled: ReadonlySet<string>) =>
+      inPlacePanelSections(spec, state, handled).flatMap((section) =>
+        section.rows.flatMap((row) =>
+          row.kind === 'value' ? [row.id] : row.kind === 'option' ? [] : row.ids
+        )
+      );
+    expect(rows(new Set(handles.map((handle) => handle.valueId)))).toEqual([
+      'depth',
+      'rotation',
+      'offset'
+    ]);
+    // Keyboard entry never waits on a handle.
+    expect(rows(new Set())).toEqual(['depth', 'rotation', 'offset']);
+  });
+
+  it('writes back each changed value', () => {
+    const live: InPlaceEditContext = {
+      ...EDIT_CTX,
+      face: (bodyId, hash) =>
+        hash === 11 ? { ...wall({ x: 0.4, y: 3, z: 14 }), bodyId } : null
+    };
+    expect(untouched(saved, {}, live)).toMatchObject({
+      tool: 'wrap',
+      depth: 1.2,
+      rotationDeg: 30,
+      axialOffset: 1.5,
+      mode: 'emboss'
+    });
+    expect(
+      untouched(saved, { depth: 2, rotation: 45, offset: -1 }, live)
+    ).toMatchObject({
+      depth: 2,
+      rotationDeg: 45,
+      axialOffset: -1
+    });
   });
 });
 
@@ -3604,6 +4268,30 @@ describe('inPlaceEditMovedBodies', () => {
     expect(inPlaceEditMovedBodies(still.document, hole).has(still.bodyId)).toBe(
       false
     );
+    // An Align to a coordinate system moves the body by its datums even
+    // with zero offsets (review of #3115: the edge remap took it as still).
+    const stillNode = Object.values(still.document.nodes).find(
+      (node) => node.kind === 'feature' && node.name === 'Still copy'
+    )!;
+    const aligned = {
+      ...still.document,
+      nodes: {
+        ...still.document.nodes,
+        [stillNode.id]: {
+          ...stillNode,
+          data: {
+            ...(stillNode as { data: FeatureData }).data,
+            csysAlign: {
+              to: {
+                type: 'datum-csys',
+                datumFeatureId: 'feat_frame' as FeatureId
+              }
+            }
+          }
+        }
+      }
+    } as ProjectDocument;
+    expect(inPlaceEditMovedBodies(aligned, hole).has(still.bodyId)).toBe(true);
   });
 });
 
@@ -4281,5 +4969,170 @@ describe('editing a point offset from an earlier datum point (#2346)', () => {
       tool: 'datum-point',
       definition: stored.definition
     });
+  });
+});
+
+describe('editing a stored rib (#2336)', () => {
+  const ribData = (flip?: true): FeatureData => ({
+    featureKind: 'rib',
+    targetBodyId: BODY,
+    profile: {
+      sketchId: SKETCH,
+      entityIds: ['line_1' as EntityId]
+    },
+    thickness: 2,
+    thicknessSide: 'symmetric',
+    direction: 'parallel',
+    ...(flip ? { flip } : {})
+  });
+  type RibRequest = Extract<ResolvedInPlaceRequest, { tool: 'rib' }>;
+  const request = (changes: Partial<RibRequest> = {}): RibRequest => ({
+    tool: 'rib',
+    targetBodyId: BODY,
+    profile: { sketchId: SKETCH, entityIds: ['line_1'] },
+    thickness: 2,
+    thicknessSide: 'symmetric',
+    direction: 'parallel',
+    ...changes
+  });
+  const seed = (data: FeatureData) => ({
+    featureId: 'feat_1' as FeatureId,
+    name: 'Rib',
+    data
+  });
+
+  /** A box with a rib on it, saved with or without the flip flag. */
+  function savedRib(flip?: true) {
+    let document = createProjectDocument('Rib edit', toUserId('user_rib'));
+    document = addPrimitiveFeature(document, {
+      name: 'Base',
+      primitiveKind: 'box',
+      dimensions: { width: 40, height: 5, depth: 20 }
+    });
+    const bodyId = document.bodyOrder.at(-1)!;
+    const sketch = addSketchFeature(document, {
+      name: 'Rib profile',
+      plane: 'XY',
+      offset: 10,
+      objects: [{ objectKind: 'line', x1: 5, y1: 30, x2: 30, y2: 5 }]
+    });
+    const rib = ribBody(sketch.document, {
+      name: 'Rib',
+      targetBodyId: bodyId,
+      profile: {
+        sketchId: sketch.sketchId,
+        entityIds: findSketch(sketch.document, sketch.sketchId)!.objectIds
+      },
+      thickness: 2,
+      thicknessSide: 'symmetric',
+      direction: 'parallel',
+      ...(flip ? { flip } : {})
+    });
+    const node = listFeaturesInOrder(rib.document).at(-1)!;
+    return { document: rib.document, node };
+  }
+
+  it('sends no clear for a rib saved without a flip', () => {
+    const update = inPlaceFeatureUpdate(
+      seed(ribData()),
+      request({ thickness: 4 })
+    );
+    expect(update).not.toHaveProperty('clearData');
+    expect(update?.data).not.toHaveProperty('flip');
+  });
+
+  it('clears a stored flip when Closing is chosen again', () => {
+    expect(
+      inPlaceFeatureUpdate(seed(ribData(true)), request())?.clearData
+    ).toEqual(['flip']);
+    const kept = inPlaceFeatureUpdate(
+      seed(ribData(true)),
+      request({ flip: true })
+    );
+    expect(kept).not.toHaveProperty('clearData');
+    expect(kept?.data).toMatchObject({ flip: true });
+  });
+
+  it('commits a thickness or side edit to a saved Closing rib', () => {
+    const { document, node } = savedRib();
+    const data = node.data as Extract<FeatureData, { featureKind: 'rib' }>;
+    for (const changes of [
+      { thickness: 4 },
+      { thicknessSide: 'first' as const }
+    ]) {
+      const update = inPlaceFeatureUpdate(
+        { featureId: node.featureId, name: node.name, data },
+        request({
+          targetBodyId: data.targetBodyId,
+          profile: data.profile,
+          ...changes
+        })
+      )!;
+      const edited = listFeaturesInOrder(updateFeature(document, update)).at(
+        -1
+      )!.data;
+      expect(edited).toMatchObject(changes);
+      expect(edited).not.toHaveProperty('flip');
+    }
+  });
+
+  it('commits Closing again on a flipped rib', () => {
+    const { document, node } = savedRib(true);
+    const data = node.data as Extract<FeatureData, { featureKind: 'rib' }>;
+    const update = inPlaceFeatureUpdate(
+      { featureId: node.featureId, name: node.name, data },
+      request({ targetBodyId: data.targetBodyId, profile: data.profile })
+    )!;
+    const edited = updateFeature(document, update);
+    expect(listFeaturesInOrder(edited).at(-1)!.data).not.toHaveProperty('flip');
+  });
+});
+
+describe('an open edit draws the bodies it rebuilds (#3024)', () => {
+  const sweep = feature(
+    {
+      featureKind: 'sweep',
+      profile: {
+        sketchId: SKETCH,
+        profile: { all: true as const, sourceEntityIds: ['a'] }
+      },
+      path: { sketchId: SKETCH, entityIds: ['p2', 'p1'] as never[] },
+      mode: 'standard'
+    },
+    BODY
+  );
+
+  it('draws a hidden body while its own feature is being edited', () => {
+    // A sampled sweep saved before #2841 is chained by an untouched Done:
+    // its body must be on screen while the edit is open, hidden or not.
+    const hidden = new Set<string>([BODY, 'body_other']);
+    expect([...inPlaceEditDrawnHiddenBodyIds(hidden, sweep)]).toEqual([
+      'body_other'
+    ]);
+    // The hidden set itself is not touched: the body is hidden again once
+    // the edit ends.
+    expect([...hidden]).toEqual([BODY, 'body_other']);
+  });
+
+  it('draws both halves of a hidden split', () => {
+    const split = feature(
+      {
+        featureKind: 'split',
+        targetBodyId: BODY,
+        plane: { origin: { x: 5, y: 0, z: 0 }, normal: { x: 1, y: 0, z: 0 } },
+        secondBodyId: 'body_back' as BodyId
+      },
+      BODY
+    );
+    const hidden = new Set<string>([BODY, 'body_back', 'body_other']);
+    expect([...inPlaceEditDrawnHiddenBodyIds(hidden, split)]).toEqual([
+      'body_other'
+    ]);
+  });
+
+  it('keeps the hidden set as it is with no edit, or none of its bodies hidden', () => {
+    const hidden = new Set<string>(['body_other']);
+    expect(inPlaceEditDrawnHiddenBodyIds(hidden, null)).toBe(hidden);
+    expect(inPlaceEditDrawnHiddenBodyIds(hidden, sweep)).toBe(hidden);
   });
 });

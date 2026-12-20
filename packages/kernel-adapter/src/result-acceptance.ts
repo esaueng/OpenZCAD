@@ -28,6 +28,8 @@ import { KernelRefusal, type KernelRefusalCategory } from './kernel-refusal';
 import type { RemusKernel } from './remus-runtime';
 import { measureFaceGeometry } from './exact-measure';
 import {
+  cylinderAreaOf,
+  resizeVolumeOf,
   edgeToFaceMapOf,
   surfaceTypeOf,
   type EdgeToFaceMap
@@ -1986,6 +1988,7 @@ export function coaxialCylinderFacesAt(
   radiusTolerance: number
 ): number[] {
   return Array.from(kernel.getSolidFaces(solid)).filter((handle) => {
+    if (surfaceTypeOf(kernel, handle) !== 'cylinder') return false;
     const measured = measureFaceGeometry(kernel, handle);
     if (
       measured?.surfaceType !== 'cylinder' ||
@@ -2115,14 +2118,14 @@ export function assertWallResizeAccepted(
         `after: ${describe(after)}.`
     });
   }
-  const area = kernel.faceArea(input.sourceWall, MEASUREMENT_DEFLECTION);
+  const area = cylinderAreaOf(kernel, input.sourceWall);
   const expected =
     (area * Math.abs(input.newRadius ** 2 - input.sourceRadius ** 2)) /
     (2 * input.sourceRadius);
   if (!(expected > 0) || !Number.isFinite(expected)) return;
   const change = Math.abs(
-    kernel.volume(input.output, MEASUREMENT_DEFLECTION) -
-      kernel.volume(input.sourceSolid, MEASUREMENT_DEFLECTION)
+    resizeVolumeOf(kernel, input.output) -
+      resizeVolumeOf(kernel, input.sourceSolid)
   );
   if (
     change < expected / RESIZE_VOLUME_RATIO ||

@@ -9,6 +9,13 @@ import type { ExactBuildResult, ExactShape } from './exact-types';
 import { inheritMeshOrigin } from './exact-shape-utils';
 
 /**
+ * The warning a suppressed feature records instead of running (the build
+ * loop's only trace of it, together with its `suppressed` attribution).
+ * Defined in shared, where the app reads it without the exact chunk.
+ */
+export { suppressedFeatureMessage } from '@openzcad/shared';
+
+/**
  * The body this feature, as the document stands, would pass through to its
  * dependents: only while it is manually suppressed and not paused by a
  * rollback (see {@link passSuppressedFeatureThrough}), and only for a kind

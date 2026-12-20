@@ -9,6 +9,14 @@ interface NavigatorLike {
   maxTouchPoints?: number;
 }
 
+// Layout overrides do not change the device's input hardware.
+export function isApplePhone(): boolean {
+  return (
+    typeof navigator !== 'undefined' &&
+    /\b(iPhone|iPod)\b/.test(navigator.userAgent)
+  );
+}
+
 /**
  * Every browser on iPad and iPhone is WebKit. iPadOS reports a Mac user agent
  * by default, so a Mac with touch points is an iPad (no Mac has a touch

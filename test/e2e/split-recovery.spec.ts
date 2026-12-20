@@ -174,6 +174,19 @@ async function coupon(page: Page, name: string) {
       [0, 90, 45360],
       [100, 120, 10080]
     ]);
+  await fitBothBoxes(page);
+}
+
+/**
+ * Fit, so the first box's end face is clicked through a view of both. The
+ * second box's typed position frames only that box (#1375); from that close
+ * frame the face at x = 90 can lie behind it, and the click picks one of
+ * its edges. Its bounds reached the origin until #3006, which kept the first
+ * box in that frame by accident.
+ */
+async function fitBothBoxes(page: Page) {
+  await page.getByRole('button', { name: 'Fit view (F)' }).click();
+  await waitForStillViewport(page);
 }
 
 /** Split armed on the coupon, its end face x = 90 clicked as the plane. */
@@ -435,6 +448,7 @@ test('a refused Split shows nothing of the kept halves while another refused bod
   ];
   await expect.poll(() => drawnSpans(page)).toEqual(unsplit);
   await revealModelPanel(page, 'Objects');
+  await fitBothBoxes(page);
   await pressTool(page, /^Split — /);
   await pickObjectsBody(page, 'Box 1');
   const bar = page.getByRole('group', { name: 'Split command' });

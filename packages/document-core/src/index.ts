@@ -43,6 +43,7 @@ export { rewriteNodeExpressions } from './parameter-expressions';
 import { localizeImportedSourceArtifacts } from './imported-source-artifacts';
 export { localizeImportedSourceArtifacts } from './imported-source-artifacts';
 import { mergeJsonRecords } from './collaboration-merge';
+import { passThroughChosenBodyColor } from './body-consumption';
 export { hasJsonPrefix, sameJson } from './collaboration-merge';
 export {
   assertSafeDocumentIdentifiers,
@@ -94,7 +95,10 @@ import {
   assertHoleContentSchema,
   assertSketchObjectContentSchema,
   assertThreadContentSchema,
+  assertThreadSchema,
   assertGearContentSchema,
+  assertGearTeethSpanSchema,
+  assertRevolveProfileSchema,
   assertMinimumProjectSchema,
   assertImportedMeshContentSchema,
   MESH_PAYLOAD_UNITS_SCHEMA_VERSION
@@ -176,7 +180,6 @@ import {
   BODY_COLOR_CHOSEN_METADATA_KEY,
   BODY_COLOR_METADATA_KEY,
   BODY_OPACITY_METADATA_KEY,
-  chosenBodyColor,
   MAX_CHECKPOINT_AUTHOR_DEVICE_LENGTH,
   MAX_CHECKPOINT_AUTHOR_NAME_LENGTH,
   MAX_CHECKPOINT_NAME_LENGTH,
@@ -3756,6 +3759,7 @@ export function revolveSketch(
   input: RevolveInput
 ): { document: ProjectDocument; bodyId: BodyId } {
   assertProfileOperationContentSchema('revolve', input, document.schemaVersion);
+  assertRevolveProfileSchema('revolve', input, document.schemaVersion);
   validateProfileOperation(document, input);
   assertFeatureProfileProvenance(input, document);
   const next = cloneDocument(document);
@@ -5413,13 +5417,15 @@ function transformCopyBody(
     }
   };
   const source = findBodyNode(document, input.targetBodyId);
-  const sourceFeature = source?.featureId
-    ? findFeature(document, source.featureId)
-    : undefined;
-  const sourceColor = chosenBodyColor(
-    source?.metadata,
-    sourceFeature?.featureKind
-  );
+  // As the source is drawn: a colour chosen on an earlier body it replaced
+  // (a fillet after a pick) carries to the copy too.
+  const sourceColor = source
+    ? passThroughChosenBodyColor(
+        source,
+        (id) => findFeature(document, id),
+        (id) => findBodyNode(document, id)
+      )
+    : null;
   const sourceOpacity = source?.metadata?.[BODY_OPACITY_METADATA_KEY];
   const copyNode = (
     id: EntityId,
@@ -5787,6 +5793,11 @@ export function gearBody(
   const { name, ids, bodyName, ...parameters } = input;
   // M14: a gear, or a later gear kind, only in a schema that holds it.
   assertGearContentSchema(parameters, document.schemaVersion, true);
+  assertGearTeethSpanSchema(
+    parameters,
+    document.schemaVersion,
+    parameters.targetBodyId !== undefined
+  );
   return addBodyResultFeature(
     document,
     name,
@@ -5808,7 +5819,8 @@ export function threadBody(
   const { name, ids, ...parameters } = input;
   // Schema v57 runouts and pipe threads are refused on a document that
   // declares an older schema, as v56 couplings are: written there, the
-  // document would no longer open.
+  // document would no longer open. So is the thread itself below v53.
+  assertThreadSchema(document.schemaVersion);
   assertThreadContentSchema(parameters, document.schemaVersion);
   return addBodyResultFeature(
     document,
@@ -7645,10 +7657,20 @@ const FEATURE_DATA_CLEARABLE_KEYS: Partial<
     'spacingMode3'
   ],
   transform: ['axisRotation', 'referenceAlign'],
+  // #2336: a rib without `flip` closes on the side or way that meets the
+  // body, so clearing it restores that default.
+  rib: ['flip'],
   // M01: clearing a hole's sketch points (schema v64) drills it at its one
   // stored position again; clearing its standard (schema v65) drills its
-  // stored diameter.
-  hole: ['points', 'standard', 'tapped'],
+  // stored diameter. A face picked again without a lineage name drops the
+  // old face's reference (#3245, #3264), as on a Shell, Draft or Thicken.
+  hole: ['points', 'standard', 'tapped', 'faceReference'],
+  // #3245, #3264: replay binds a face set's references by `currentHash`, so
+  // an edit's set replaces them, and a set with none clears them: a stale
+  // one would hold a hash only a newly clicked face now carries.
+  shell: ['openingFaceReferences'],
+  draft: ['faceReferences'],
+  thicken: ['faceReference'],
   // M17: a screw's head goes off a part that is no longer a screw, a length
   // off a part that has none (or, in a hole, is matched again), the
   // x-direction back to the default, the hole when the part is placed on a
@@ -7918,6 +7940,11 @@ export function updateFeature(
       document.schemaVersion
     );
     assertFeatureProfileProvenance(input.data, document);
+    assertRevolveProfileSchema(
+      feature.featureKind,
+      input.data,
+      document.schemaVersion
+    );
     if (feature.featureKind === 'thread') {
       assertThreadContentSchema(input.data, document.schemaVersion);
     }
@@ -7926,6 +7953,15 @@ export function updateFeature(
     }
     if (feature.featureKind === 'gear') {
       assertGearContentSchema(input.data, document.schemaVersion);
+      // The patch as logged, which a load judges: its own fields too.
+      assertGearTeethSpanSchema(
+        input.data,
+        document.schemaVersion,
+        feature.data.featureKind === 'gear' &&
+          (feature.data.targetBodyId !== undefined ||
+            (input.data as { targetBodyId?: unknown }).targetBodyId !==
+              undefined)
+      );
     }
     if (feature.featureKind === 'hole') {
       assertHoleContentSchema(input.data, document.schemaVersion);
@@ -8010,6 +8046,15 @@ export function updateFeature(
       }
       delete data[key];
     }
+  }
+  if (feature.data.featureKind === 'gear' && input.data) {
+    // M14 (v55): judged on the merged data, so a patch giving a gear a
+    // target body cannot leave a face width it held beside it.
+    assertGearTeethSpanSchema(
+      feature.data,
+      document.schemaVersion,
+      feature.data.targetBodyId !== undefined
+    );
   }
   if (feature.data.featureKind === 'imported-mesh') {
     // I03 (v153): judged on the merged data, so a patch cannot put payload
@@ -8586,6 +8631,53 @@ export function moveFeature(
   return next;
 }
 
+/**
+ * Why `deleteFeature` refuses to delete feature `featureId`, or null when it
+ * would not: a datum stays while anything still reads it, with no implicit
+ * cascade or detachment (a dependent keeps reading the id). Callers ask
+ * before offering a delete, so nothing confirms one that cannot run (#2338).
+ */
+export function featureDeleteRefusal(
+  document: ProjectDocument,
+  featureId: FeatureId
+): string | null {
+  const feature = findFeature(document, featureId);
+  if (!feature) return null;
+  if (feature.data.featureKind === 'datum-plane') {
+    const dependents = datumPlaneDependents(document, feature.featureId);
+    if (dependents.length > 0) {
+      return `Cannot delete datum plane "${feature.name}": ${dependents.join(', ')} ${
+        dependents.length === 1 ? 'uses' : 'use'
+      } it. Delete those or move them to another plane first.`;
+    }
+  }
+  if (feature.data.featureKind === 'datum-axis') {
+    const dependents = datumAxisDependents(document, feature.featureId);
+    if (dependents.length > 0) {
+      return `Cannot delete datum axis "${feature.name}": ${dependents.join(', ')} ${
+        dependents.length === 1 ? 'turns' : 'turn'
+      } about it. Delete those or move them to another axis first.`;
+    }
+  }
+  if (feature.data.featureKind === 'datum-point') {
+    const dependents = datumPointDependents(document, feature.featureId);
+    if (dependents.length > 0) {
+      return `Cannot delete datum point "${feature.name}": ${dependents.join(', ')} ${
+        dependents.length === 1 ? 'is' : 'are'
+      } built on it. Delete those or rebuild them on another point first.`;
+    }
+  }
+  if (feature.data.featureKind === 'datum-csys') {
+    const dependents = datumCsysDependents(document, feature.featureId);
+    if (dependents.length > 0) {
+      return `Cannot delete coordinate system "${feature.name}": ${dependents.join(', ')} ${
+        dependents.length === 1 ? 'uses' : 'use'
+      } it. Delete those or move them to another coordinate system first.`;
+    }
+  }
+  return null;
+}
+
 export function deleteFeature(
   document: ProjectDocument,
   input: FeatureDeleteInput
@@ -8595,47 +8687,8 @@ export function deleteFeature(
   if (!feature) {
     throw new Error(`Feature ${input.featureId} not found.`);
   }
-  if (feature.data.featureKind === 'datum-plane') {
-    // No implicit cascade or detachment: a dependent keeps reading this id.
-    const dependents = datumPlaneDependents(next, feature.featureId);
-    if (dependents.length > 0) {
-      throw new Error(
-        `Cannot delete datum plane "${feature.name}": ${dependents.join(', ')} ${
-          dependents.length === 1 ? 'uses' : 'use'
-        } it. Delete those or move them to another plane first.`
-      );
-    }
-  }
-  if (feature.data.featureKind === 'datum-axis') {
-    const dependents = datumAxisDependents(next, feature.featureId);
-    if (dependents.length > 0) {
-      throw new Error(
-        `Cannot delete datum axis "${feature.name}": ${dependents.join(', ')} ${
-          dependents.length === 1 ? 'turns' : 'turn'
-        } about it. Delete those or move them to another axis first.`
-      );
-    }
-  }
-  if (feature.data.featureKind === 'datum-point') {
-    const dependents = datumPointDependents(next, feature.featureId);
-    if (dependents.length > 0) {
-      throw new Error(
-        `Cannot delete datum point "${feature.name}": ${dependents.join(', ')} ${
-          dependents.length === 1 ? 'is' : 'are'
-        } built on it. Delete those or rebuild them on another point first.`
-      );
-    }
-  }
-  if (feature.data.featureKind === 'datum-csys') {
-    const dependents = datumCsysDependents(next, feature.featureId);
-    if (dependents.length > 0) {
-      throw new Error(
-        `Cannot delete coordinate system "${feature.name}": ${dependents.join(', ')} ${
-          dependents.length === 1 ? 'uses' : 'use'
-        } it. Delete those or move them to another coordinate system first.`
-      );
-    }
-  }
+  const refusal = featureDeleteRefusal(next, feature.featureId);
+  if (refusal) throw new Error(refusal);
 
   const removedNodeIds = new Set<string>([feature.id]);
 

@@ -214,18 +214,76 @@ test('F29: a body created off screen is framed, one already in view is not', asy
 
   // Position composes the primitive and its Place move into one commit.
   // The new body must be framed at its placed position, not at the origin.
+  // Its typed position frames the preview, and only the body being created
+  // (#1375), so the boxes 400 back at the origin may leave the view: the
+  // check is on the placed box, 400…410 × 0…10 × 0…10. Its bounds used to
+  // reach the origin (#3006), which framed the others with it by accident.
+  expect(
+    await cornersOnCanvas(page, [400, 0, 0], [410, 10, 10]),
+    'the placed box should start off screen'
+  ).toBe(false);
   await addBox(page, { width: '10', depth: '10', height: '10' }, { x: '400' });
   await expect(page.locator('.viewer-host canvas')).toHaveAttribute(
     'data-e2e-rendered-bodies',
     '4'
   );
   await expect
-    .poll(() => bodiesInView(page), {
+    .poll(() => cornersOnCanvas(page, [400, 0, 0], [410, 10, 10]), {
       message: 'the placed box should be brought into view',
       timeout: 15_000
     })
     .toBe(true);
 });
+
+/**
+ * Whether the eight corners of the world box `min`…`max` land on the
+ * canvas through the live camera, between its near and far planes: the
+ * frustum test `boxFullyInView` makes of the bodies.
+ */
+function cornersOnCanvas(
+  page: Page,
+  min: [number, number, number],
+  max: [number, number, number]
+) {
+  const corners = Array.from(
+    { length: 8 },
+    (_, index) =>
+      [
+        index & 1 ? max[0] : min[0],
+        index & 2 ? max[1] : min[1],
+        index & 4 ? max[2] : min[2]
+      ] as [number, number, number]
+  );
+  return page.locator('.viewer-host canvas').evaluate(
+    (element, points) =>
+      new Promise<boolean>((resolve) => {
+        const rect = element.getBoundingClientRect();
+        element.dispatchEvent(
+          new CustomEvent('openzcad:e2e-project-points', {
+            detail: {
+              points,
+              resolve: (state: {
+                points: { x: number; y: number; z: number }[];
+              }) =>
+                resolve(
+                  state.points.length === points.length &&
+                    state.points.every(
+                      ({ x, y, z }) =>
+                        x >= rect.left &&
+                        x <= rect.right &&
+                        y >= rect.top &&
+                        y <= rect.bottom &&
+                        z >= -1 &&
+                        z <= 1
+                    )
+                )
+            }
+          })
+        );
+      }),
+    corners
+  );
+}
 
 test('F30: an opened fillet lists its edges by name, lights them, and drops one', async ({
   page

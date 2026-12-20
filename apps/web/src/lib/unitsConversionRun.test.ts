@@ -212,18 +212,70 @@ describe('kept measurements across an in-place conversion (#2361)', () => {
       'The kept measurement “Farthest” could not be re-attached and shows Unresolved; measure it again.'
     );
     expect(keepCheckedMeasurements).toHaveBeenCalledOnce();
-    const [projectId, unit, version, apply] =
-      keepCheckedMeasurements.mock.calls[0]!;
+    const [projectId, apply] = keepCheckedMeasurements.mock.calls[0]!;
     expect(projectId).toBe(source.projectId);
-    expect(unit).toBe('inch');
-    // Installed for the converted document, at its version.
-    expect(version).toBe(manager.document.version);
-    const kept = apply([attachedBefore, lostBefore], version, []);
-    expect(kept[0]).toEqual({
-      ...row('Cap to top', 'inch', 'current'),
-      sourceRevision: version
+    // Applied on the workbench's refreshes (measurement-conversion-check
+    // covers what it installs); a unit neither side of the conversion is
+    // left alone.
+    const list = [attachedBefore, lostBefore];
+    expect(apply(list, 'cm', manager.document.version, [])).toBe(list);
+    tab.giveUp();
+  });
+
+  it('refuses a kept list that gained a row after the check (#2999)', async () => {
+    withLockManager();
+    const source = boxDocument();
+    await saveLocalProject(source);
+    const manager = new CommandManager(source, USER);
+    const tab = await workspaceStorageClaim(source.projectId);
+    const checked = row('Cap to top', 'mm', 'current');
+    const prepared: PreparedConversion = {
+      ...preparedFor(source),
+      measurements: {
+        projectId: source.projectId,
+        from: 'mm',
+        to: 'inch',
+        rows: [
+          { before: checked, after: row('Cap to top', 'inch', 'current') }
+        ],
+        lost: []
+      },
+      measurementsRead: [checked]
+    };
+    // A newer cloud record of the list arrived after the check read it.
+    let kept: readonly Measurement[] = [
+      checked,
+      row('Farthest', 'mm', 'current')
+    ];
+    const keepCheckedMeasurements =
+      vi.fn<UnitsConversionHost['keepCheckedMeasurements']>();
+    const run = host(manager, {
+      ownership: tab.read,
+      keptMeasurements: () => kept,
+      keepCheckedMeasurements
     });
-    expect(kept[1]).toBe(lostBefore);
+    run.sources.set(prepared, source);
+
+    const refused = await convertStoredUnitsInPlace(run, prepared);
+    expect(refused).toEqual({
+      ok: false,
+      refusals: [
+        expect.objectContaining({
+          code: 'stale',
+          message:
+            'The kept measurements changed after the conversion was checked. Check it again.'
+        })
+      ]
+    });
+    expect(manager.document.units).toBe('mm');
+    expect(keepCheckedMeasurements).not.toHaveBeenCalled();
+
+    // Only re-measured since (a status, a reading): still the rows checked.
+    kept = [{ ...checked, status: 'stale' }];
+    const outcome = await convertStoredUnitsInPlace(run, prepared);
+    expect(outcome.ok).toBe(true);
+    expect(manager.document.units).toBe('inch');
+    expect(keepCheckedMeasurements).toHaveBeenCalledOnce();
     tab.giveUp();
   });
 
@@ -293,6 +345,8 @@ describe('kept measurements across an in-place conversion (#2361)', () => {
       expect(preparation.ok && preparation.measurementsUnchecked).toBe(
         undefined
       );
+      // Bound to the rows it read, for the commit to compare (#2999).
+      expect(preparation.ok && preparation.measurementsRead).toBe(rows);
       expect(listeners.size).toBe(0);
     } finally {
       vi.doUnmock('./unitsConversionWorkerClient');
@@ -315,10 +369,13 @@ describe('kept measurements across an in-place conversion (#2361)', () => {
       });
       const preparation = await prepareStoredUnitsConversion(run, 'inch');
       expect(preparation.ok && preparation.measurementsUnchecked).toBe(true);
-      // No rows at all is nothing to check, not an unchecked list.
+      expect(preparation.ok && preparation.measurementsRead).toBe(undefined);
+      // No rows at all is nothing to check, not an unchecked list; a row
+      // that arrives before the commit is not one the check read.
       const empty = host(new CommandManager(source, USER));
       const none = await prepareStoredUnitsConversion(empty, 'inch');
       expect(none.ok && none.measurementsUnchecked).toBe(undefined);
+      expect(none.ok && none.measurementsRead).toEqual([]);
     } finally {
       vi.doUnmock('./unitsConversionWorkerClient');
     }

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { CommandManager } from '@openzcad/command-system';
 import {
+  addDatumCsys,
   addDatumPlane,
   addSplitFeature,
   addPrimitiveFeature,
@@ -94,6 +95,29 @@ describe('Plane card state (R01-C)', () => {
       datumSourceOptions(document, second).map((o) => o.label)
     ).not.toContain('Plane 2');
     expect(earlierDatumPlanes(document, first)).toEqual([]);
+  });
+
+  it('offers the planes of earlier coordinate systems (#2341)', () => {
+    const { document, first } = twoDatums();
+    const system = addDatumCsys(document, {
+      name: 'Frame',
+      definition: { kind: 'plane', source: XY }
+    });
+    const options = datumSourceOptions(system.document, null);
+    expect(options.slice(5).map((o) => o.label)).toEqual([
+      'XY plane of "Frame"',
+      'YZ plane of "Frame"',
+      'ZX plane of "Frame"'
+    ]);
+    expect(options[5]!.source).toEqual({
+      type: 'datum-csys',
+      datumFeatureId: system.featureId,
+      plane: 'XY'
+    });
+    // A datum earlier than the system cannot read it.
+    expect(
+      datumSourceOptions(system.document, first).map((o) => o.label)
+    ).toEqual(['Top (XY)', 'Front (XZ)', 'Right (YZ)']);
   });
 
   it('round-trips an offset definition through the card unchanged', () => {

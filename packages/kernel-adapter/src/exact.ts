@@ -210,6 +210,7 @@ import type {
 } from './exact-section';
 
 import type * as ExactSectionModule from './exact-section';
+import type * as ExportLoopCheckModule from './export-loop-check';
 
 type SectionModule = typeof ExactSectionModule;
 let sectionModule: Promise<SectionModule> | null = null;
@@ -221,6 +222,19 @@ function loadSectionModule(): Promise<SectionModule> {
     throw error;
   });
   return sectionModule;
+}
+
+/**
+ * AS09 (#2898): the writer's open-loop check (`exportOpenLoopRefusal`), in
+ * its own chunk with the loop solver. Loaded before an export build of an
+ * assembly with joints (`withOwnedExportBuild`), so that the synchronous
+ * writers can ask it; null until then.
+ */
+let exportLoopCheck:
+  (typeof ExportLoopCheckModule)['exportOpenLoopRefusal'] | null = null;
+async function loadExportLoopCheck(): Promise<void> {
+  exportLoopCheck ??= (await import('./export-loop-check'))
+    .exportOpenLoopRefusal;
 }
 export type {
   ExactSectionLoop,
@@ -270,9 +284,9 @@ import {
   BODY_OPACITY_METADATA_KEY,
   MAX_MESH_SOLID_CONVERSION_TRIANGLES,
   millimetresPerUnit,
-  bodyDisplayColor,
   DEFAULT_BODY_COLOR,
   importedSourceReferenceOf,
+  isFeatureRollbackSuppressed,
   isFeatureSuppressed,
   isReadOnlyRecognizedImportedFeature,
   nowIso,
@@ -383,7 +397,10 @@ import {
   type StrictUnionVerdicts
 } from './exact-build-loop';
 import { EdgeSelectionMemory } from './exact-edge-selection-transport';
-import { suppressedPassThroughBody } from './exact-suppression';
+import {
+  suppressedFeatureMessage,
+  suppressedPassThroughBody
+} from './exact-suppression';
 import { ImportedStepCache } from './exact-imported-step-cache';
 import { ImportedMeshCache } from './exact-imported-mesh-cache';
 import {
@@ -546,6 +563,7 @@ import {
   measurementWitness,
   measurementProvenanceKey,
   sameMeasurementProvenance,
+  activeHistoryEnd,
   tailCheckpointIndices,
   withTerminalResultCheckpoint,
   type HistoryArenaRetentionLimits,
@@ -554,6 +572,7 @@ import {
   type PreviewDisplay,
   type PreviewDisplayCacheEntry,
   type CheckpointMemoryStats,
+  type HistoryReplayReason,
   type RebuildCacheEvent
 } from './exact-history-cache';
 import { textObjectsAwaitingFonts } from './feature-profile-dependencies';
@@ -663,7 +682,7 @@ import {
   booleanEvolutionProbeNeeded,
   isBooleanEvolutionProbeEligible
 } from './exact-boolean-evolution';
-export type { RebuildCacheEvent };
+export type { HistoryReplayReason, RebuildCacheEvent };
 export {
   booleanEvolutionProbeNeeded,
   booleanLineageDemandKey,
@@ -1116,7 +1135,9 @@ export interface ExactKernelAdapter {
    * the complete build of `document` the last sync published; otherwise null.
    */
   captureHistorySession?(
-    document: ProjectDocument
+    document: ProjectDocument,
+    /** Yield to foreground input before taking the kernel. False abandons capture. */
+    beforeSnapshot?: () => Promise<boolean>
   ): Promise<PersistedHistorySession | null>;
   /**
    * Whether the history kernel awaits {@link warmHistory}: a restored
@@ -2066,16 +2087,33 @@ function failedPinHidden(
  * whose material any body in it may carry (`pinnedPartDependents`: a union's
  * second operand, either half of a split), so a row that fails is known to
  * the export before it writes a body holding the part.
+ *
+ * AS09 (#3045): with `solves` (the adapter has a row solve), an export
+ * placing a part of an assembly with joints builds every pinned row, in
+ * scope or not, as a whole-model export does: its solve leaves out the
+ * parts Assemble's leaves out (`exportOpenLoopRefusal`), read from the
+ * builds themselves, never from the document's stored geometry, which can
+ * lag behind a switch of configuration.
  */
 function exportRowIdsFor(
   document: ProjectDocument,
-  bodyIds: readonly BodyId[] | undefined
+  bodyIds: readonly BodyId[] | undefined,
+  solves: boolean
 ): string[] {
-  const rowIds = new Set(assemblyExportRowIds(document, bodyIds));
   const set = document.assembly;
   const table = document.configurations;
-  if (!bodyIds || !set || !table) return [...rowIds];
   const scope = new Set(bodyIds);
+  const every =
+    !bodyIds ||
+    (solves &&
+      !!set?.joints.length &&
+      [
+        ...assemblyComponentBodies(document, (id) => scope.has(id)).values()
+      ].some(Boolean));
+  const rowIds = new Set(
+    assemblyExportRowIds(document, every ? undefined : bodyIds)
+  );
+  if (every || !set || !table) return [...rowIds];
   for (const component of set.components) {
     const rowId = component.configurationId;
     if (
@@ -2726,8 +2764,9 @@ function chosenColorResolver(
 
 /**
  * The colour a body is drawn and exported in: its own chosen colour, or for
- * the result of a suppressed step its input's (#2206,
- * `passThroughChosenBodyColor`), or the neutral default. The viewport and
+ * the result of a step that replaces its input (a fillet, a cut; running or
+ * suppressed, #2206) its input's (`passThroughChosenBodyColor`), or the
+ * neutral default. The viewport and
  * every STEP writer read this one rule, so an export is coloured as shown.
  */
 function shownBodyColor(
@@ -2764,7 +2803,7 @@ function exportAssemblyPlacements(
    * part Assemble drew it for in that row (`rowWrittenParts`), never by
    * whichever part the model resolves to that body.
    */
-  rowSolids: ReadonlyMap<BodyId, RowWrittenBody> = NO_ROW_SOLIDS
+  rowSolids: RowSolids = NO_ROW_SOLIDS
 ): Map<BodyId, number[]> {
   const placements = new Map<BodyId, number[]>();
   const set = document.assembly;
@@ -2779,12 +2818,21 @@ function exportAssemblyPlacements(
   const stale = staleAssemblyComponents(shown);
   // A pinned row can supply geometry that the active model does not build.
   for (const { componentId } of rowSolids.values()) stale.delete(componentId);
-  for (const component of set.components)
-    if (
-      component.configurationId &&
-      component.configurationId !== document.configurations?.activeRowId
+  // AS09 (#2898, #3045): with joints, the check settles which pinned parts
+  // the solve keeps (`exportOpenLoopRefusal`), and a loop open in that
+  // solve would be written open: the export is refused, whole, whenever it
+  // writes a part, whatever Assemble shows.
+  if (
+    set.joints.length > 0 &&
+    [...shown.values(), ...rowSolids.keys()].some(
+      (bodyId) => !!bodyId && written.has(bodyId)
     )
-      stale.delete(component.id);
+  ) {
+    if (!exportLoopCheck)
+      throw new Error('The assembly loop check is not loaded.');
+    const refusal = exportLoopCheck(document, written, shown, rowSolids, stale);
+    if (refusal) throw new Error(refusal);
+  }
   const solution = solveAssembly(set, undefined, undefined, stale);
   const place = (bodyId: BodyId, componentId: string) => {
     const pose = solution.poses.get(componentId);
@@ -2853,7 +2901,7 @@ function bakedExportPlacements(
   bodies: readonly { bodyId: BodyId }[],
   scale: number,
   build: ExactBuildResult,
-  rowSolids: ReadonlyMap<BodyId, RowWrittenBody> = NO_ROW_SOLIDS
+  rowSolids: RowSolids = NO_ROW_SOLIDS
 ): Map<BodyId, number[]> {
   const placements = exportAssemblyPlacements(
     document,
@@ -2956,9 +3004,22 @@ interface RowWrittenBody {
   chosenColor: string | null;
 }
 
+/**
+ * Bodies written from their part's row, by the model's live body id, and
+ * (AS09, #3045) what the placing solve needs of the pinned rows: their
+ * draw (`AssemblyRowDraw`, its `leftOut` parts) and the rows built, so
+ * that it leaves out the parts Assemble's solve leaves out
+ * (`exportOpenLoopRefusal`).
+ * Carried on the map so that every writer it reaches has them; a copy
+ * without them keeps those parts, as when their rows are not built.
+ */
+type RowSolids = ReadonlyMap<BodyId, RowWrittenBody> & {
+  pinned?: { draw: AssemblyRowDraw; rows: AssemblyExportRows };
+};
+
 interface RowWrittenParts {
   /** By the model's live body id each is written under. */
-  solids: Map<BodyId, RowWrittenBody>;
+  solids: Map<BodyId, RowWrittenBody> & RowSolids;
   /** Each id a written part answers to, to the live id it is written as. */
   writtenAs: Map<BodyId, BodyId>;
   /** Mesh-reference parts drawn from a row, by every id they answer to. */
@@ -2975,7 +3036,9 @@ function rowWrittenParts(
   scope: readonly BodyId[] | undefined,
   meshesNamed: boolean
 ): RowWrittenParts {
-  const solids = new Map<BodyId, RowWrittenBody>();
+  const solids = Object.assign(new Map<BodyId, RowWrittenBody>(), {
+    pinned: { draw, rows }
+  });
   const writtenAs = new Map<BodyId, BodyId>();
   const meshes = new Map<BodyId, AssemblyRowDrawnPart>();
   const unwritable: AssemblyRowDrawnPart[] = [];
@@ -3062,7 +3125,7 @@ function rowWrittenParts(
 interface ExportBodies {
   bodyIds: BodyId[];
   /** By the model body id each is written under (`rowWrittenParts`). */
-  rowSolids: ReadonlyMap<BodyId, RowWrittenBody>;
+  rowSolids: RowSolids;
   /** #2463: the parts written using the active configuration. */
   substitutions: readonly RowSubstitution[];
 }
@@ -3358,7 +3421,7 @@ interface ExactExportSelection {
    * F06 (#2464): the bodies of `bodyIds` a part draws from its own row,
    * written from that row's solids (`rowWrittenParts`).
    */
-  rowSolids?: ReadonlyMap<BodyId, RowWrittenBody>;
+  rowSolids?: RowSolids;
 }
 
 /**
@@ -3915,7 +3978,7 @@ function exportAssembly(
   bodies: readonly { bodyId: BodyId; solids: number[] }[],
   scale = 1,
   build?: ExactBuildResult,
-  rowSolids: ReadonlyMap<BodyId, RowWrittenBody> = NO_ROW_SOLIDS
+  rowSolids: RowSolids = NO_ROW_SOLIDS
 ): StepExportAssembly | null {
   const placements = exportAssemblyPlacements(
     document,
@@ -3968,7 +4031,7 @@ export interface StepExportReport {
   /**
    * One sentence per written body with a shell in separate parts that share
    * no edge (an outer shell in two lumps or with a stray facet from a mesh
-   * file, or separate cavities filed as one inner shell), naming the body;
+   * file, or separate cavities listed as one inner shell), naming the body;
    * empty when none. A body whose outer shell holds a sealed cavity is
    * refused instead (`misfiled-cavity-export.ts`).
    */
@@ -4198,8 +4261,8 @@ function stepPmiEntries(
 }
 
 /**
- * Refuse an exact file that would hold a sealed cavity the kernel filed in a
- * body's outer shell (`misfiled-cavity-export.ts`), naming each such body as
+ * Refuse an exact file that would hold a sealed cavity filed in a body's
+ * outer shell (`misfiled-cavity-export.ts`), naming each such body as
  * the document does, and return the warnings for the other bodies with a
  * shell in separate parts. Run on the solids as they are about to be
  * written.
@@ -5477,6 +5540,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     readMemo: SyncReadMemo;
     recycleReason?: RebuildCacheEvent['recycleReason'];
     cacheResetReason?: 'checkpoint-ownership' | 'checkpoint-restore';
+    /** Why nothing was restored; see {@link HistoryReplayReason}. */
+    replayReason?: HistoryReplayReason;
     /** A feature this sync rebuilt waited on a font or source; see below. */
     transient: boolean;
     /**
@@ -5569,20 +5634,26 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       );
       this.invalidateHistoryCache();
     }
+    // The schedule ends at the rollback marker (see `activeHistoryEnd`):
+    // features paused after it run no kernel work, and a feature added
+    // meanwhile is committed there, so its drag frames, its release check
+    // and its commit all restore the feature before it.
+    const activeEnd = activeHistoryEnd(features);
+    const activeTerminal = activeEnd >= 0 ? features[activeEnd] : undefined;
     // An offset's checked source must survive Apply too. Replacing its sparse
     // checkpoint with the result makes the next preview replay unchanged
     // blends display-only, then replay them checked again on release.
     const terminalOffset =
-      terminal?.data.featureKind === 'direct-edit' &&
+      activeTerminal?.data.featureKind === 'direct-edit' &&
       [
         'offset-face',
         'offset-faces',
         'resize-blend',
         'resize-cylindrical-face'
-      ].includes(terminal.data.operation.kind);
+      ].includes(activeTerminal.data.operation.kind);
     const sourceCheckpointIndices = tailCheckpointIndices(
       historyCheckpointIndices(features.length, this.maxHistoryCheckpoints),
-      features.length - (terminalOffset ? 2 : 1),
+      activeEnd + 1 - (terminalOffset ? 2 : 1),
       this.maxHistoryCheckpoints
     );
     // The tail the byte budget protects: the source, never the result.
@@ -5590,11 +5661,18 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     // A checked build of the edit also keeps its result, so neither the
     // next drag's first frame nor the follow-up sync replays it. A display
     // build's result is never restored by a checked one, so it is skipped.
+    // A drag frame of an edit appended after a paused tail displays only
+    // that edit: the edit at the marker is built checked, and kept, or the
+    // frame would drop it as a stale tail and the release check replay it.
+    const keepsResult =
+      activeEnd < features.length - 1
+        ? !displayOnlyBlends || deferredDirectEditFeatureId !== undefined
+        : !displayOnlyBlends && !deferredDirectEditFeatureId;
     const checkpointIndices =
-      terminalOffset && !displayOnlyBlends && !deferredDirectEditFeatureId
+      terminalOffset && keepsResult
         ? withTerminalResultCheckpoint(
             sourceCheckpointIndices,
-            features.length - 1,
+            activeEnd,
             this.maxHistoryCheckpoints
           )
         : sourceCheckpointIndices;
@@ -5610,7 +5688,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     // is appended, instead of ending the scan at the older of the two.
     // It is only ever kept, never taken: an earlier edit that replays it
     // must not spend the byte budget on a checkpoint no schedule asked for.
-    const parent = features.length - 2;
+    const parent = activeEnd - 1;
     const keptParent =
       checkpointIndices.length > 0 &&
       parent >= 0 &&
@@ -5747,6 +5825,12 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     let reusedAxialFeatures = 0;
     let cacheResetReason:
       'checkpoint-ownership' | 'checkpoint-restore' | undefined;
+    // Diagnostics only: why this build restored nothing, if it does not.
+    let replayReason: HistoryReplayReason | undefined = recycled
+      ? 'recycle'
+      : kernel
+        ? undefined
+        : 'fresh-kernel';
     this.primitiveBuildCache.prune(features);
 
     // Counts alone cannot prove ownership. Retain the exact association of
@@ -5823,28 +5907,77 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           );
         throwIfBuildCancelled(cancellation);
         restored = restoreKernelSnapshot(offered);
+        // A history rolled back in History takes new features at its
+        // marker. Its paused tail ran no kernel work, so the restored arena
+        // is also the marker's state: a second checkpoint of it, with the
+        // build state read back to the marker, lets the first edit after a
+        // reopen restore the marker instead of replaying the whole history.
+        // Only where this schedule keeps a checkpoint at the marker, so the
+        // restore below still reaches the session's own entry.
+        const paused = features.slice(activeEnd + 1);
+        let markerSnapshot: ExactBuildResult | null = null;
+        if (
+          activeEnd >= 0 &&
+          checkpointIndexSet.has(activeEnd) &&
+          restoreMatching.endsWithPausedTail(
+            offered.build,
+            paused,
+            suppressedFeatureMessage
+          )
+        ) {
+          // The marker's state: the build without the tail's entries.
+          markerSnapshot = cloneBuildState(offered.build);
+          markerSnapshot.warnings.length -= paused.length;
+          markerSnapshot.featureWarnings.length -= paused.length;
+        }
+        const markerId = markerSnapshot ? restored.checkpoint() : undefined;
         const checkpointId = restored.checkpoint();
         if (
           !isCheckpointHandle(checkpointId) ||
-          restored.checkpointCount() !== 1
+          (markerId !== undefined &&
+            (!isCheckpointHandle(markerId) || markerId === checkpointId)) ||
+          restored.checkpointCount() !== (markerSnapshot ? 2 : 1)
         )
           throw new HistoryCacheIntegrityError(
             'Session checkpoint allocation disagrees.'
           );
         this.invalidateHistoryCache();
-        const entry: HistoryCheckpointEntry = {
-          featureIndex: features.length - 1,
-          digests: [...offered.digests],
-          checkpointId,
-          snapshot: offered.build,
+        const entryAt = (
+          featureIndex: number,
+          from: number,
+          id: number,
+          snapshot: ExactBuildResult,
+          lineageProbeKey: string
+        ): HistoryCheckpointEntry => ({
+          featureIndex,
+          digests: offered.digests.slice(from, featureIndex + 1),
+          checkpointId: id,
+          snapshot,
           ...(offered.carryNeutral ? { carryNeutral: true } : {}),
-          lineageProbeKey: offered.lineageProbeKey,
-          lineageMetadataBytes: new TextEncoder().encode(
-            offered.lineageProbeKey
-          ).byteLength
-        };
+          lineageProbeKey,
+          lineageMetadataBytes: new TextEncoder().encode(lineageProbeKey)
+            .byteLength
+        });
+        const marker =
+          markerSnapshot && markerId !== undefined
+            ? entryAt(
+                activeEnd,
+                0,
+                markerId,
+                markerSnapshot,
+                probeKeys[activeEnd]!
+              )
+            : undefined;
+        const entry = entryAt(
+          features.length - 1,
+          marker ? activeEnd + 1 : 0,
+          checkpointId,
+          offered.build,
+          offered.lineageProbeKey
+        );
         this.historyKernel = restored;
-        this.historyCheckpoints = [entry];
+        this.historyCheckpoints = marker ? [marker, entry] : [entry];
+        if (marker) this.historyCheckpointOwners.set(markerId!, marker);
         this.historyCheckpointOwners.set(checkpointId, entry);
         this.historyScopeKey = scopeKey;
         this.historyProjectId = document.projectId;
@@ -6132,6 +6265,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
             )
             .some((feature) => !supportsIdleLineageView(feature, document)));
       if (forceFreshLineageReplay) {
+        replayReason = 'lineage-mode';
         prefix = -1;
         prefixUsesIdleView = false;
         staleTail = false;
@@ -6147,6 +6281,9 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           digests,
           restoredFeatures
         );
+      // Independent features kept in the arena are not a restored prefix,
+      // and no prefix is what leaves the branch below to replay everything.
+      if (prefix < 0) replayReason ??= 'no-matching-prefix';
       if (prefix >= 0 || reusePrimitiveTail) {
         try {
           const restoredEntry =
@@ -6283,6 +6420,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         kernel = null;
       }
     } else {
+      replayReason ??= cachingEnabled ? 'scope-changed' : 'caching-disabled';
       this.invalidateHistoryCache();
       kernel = null;
     }
@@ -6311,10 +6449,16 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     let featureDone:
       ((outcome?: RebuildProgress['outcome']) => void) | undefined;
     let executedFeatures = 0;
+    // Suppressed steps record a warning and run no kernel work, so they
+    // retire nothing and are not charged to the replay budget. Charged, a
+    // rolled-back history's paused tail spent it in a few drags and the
+    // recycled kernel replayed the whole history on the next sync.
+    let skippedFeatures = 0;
     // The feature the next build step runs: each step builds one.
     let nextBuildIndex = startIndex;
     const onFeatureStart = (index: number) => {
       executedFeatures += 1;
+      if (isFeatureSuppressed(features[index]!)) skippedFeatures += 1;
       // Nothing before the first waiting feature waits, and a restored
       // prefix is not run at all, so neither is asked.
       if (
@@ -6375,6 +6519,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         !isFeatureSuppressed(nextFeature)
       ) {
         const bodyRepresentations: DerivedState['bodyRepresentations'] = {};
+        const projectionColor = chosenColorResolver(document);
         let remainingBytes = 32 * 1024 * 1024;
         for (const body of listNodesByKind(document, 'body')) {
           const shape = result.shapes.get(body.bodyId);
@@ -6397,9 +6542,9 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
               bodyId: body.bodyId,
               name: body.name,
               source: 'boolean',
-              // A disposable projection: with no feature kind only a chosen
-              // colour shows, and the full build that follows decides.
-              color: bodyDisplayColor(body.metadata),
+              // A disposable projection, drawn in the colour the full build
+              // will show (an inherited one included), so it does not flash.
+              color: projectionColor(body.bodyId) ?? DEFAULT_BODY_COLOR,
               consumed: result.consumed.has(body.bodyId),
               exportableStep: false,
               faceCount: 0,
@@ -6604,7 +6749,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
             withDisplayOnlyBlends(
               activeKernel,
               displayOnlyAt(nextBuildIndex),
-              () => withSyncReadMemo(readMemo, work)
+              () => withSyncReadMemo(readMemo, work, axialExtent.tracking)
             ),
           checkpoint: () =>
             yieldControl
@@ -6689,7 +6834,10 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         (startIndex > 0 || reusePrimitiveTail)
       ) {
         this.historyReplayWork +=
-          executedFeatures - reusedPrimitives - reusedPreparedFeatures;
+          executedFeatures -
+          skippedFeatures -
+          reusedPrimitives -
+          reusedPreparedFeatures;
       }
     }
     // What a persisted session of this state needs. Nothing this device's
@@ -6737,6 +6885,10 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       reusedPreparedFeatures,
       reusedAxialFeatures,
       ...(cacheResetReason ? { cacheResetReason } : {}),
+      // A reset table names the reset rather than the replay it forced.
+      ...(startIndex === 0 && (cacheResetReason ?? replayReason)
+        ? { replayReason: cacheResetReason ?? replayReason }
+        : {}),
       ...(recycled ? { recycleReason: recycled } : {}),
       strictVerdicts,
       readMemo,
@@ -7614,9 +7766,24 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
    * pinned kernel can snapshot it; otherwise null. Idle work: it reads the
    * kernel and copies the build, and changes nothing.
    */
-  captureHistorySession(
-    document: ProjectDocument
+  async captureHistorySession(
+    document: ProjectDocument,
+    beforeSnapshot?: () => Promise<boolean>
   ): Promise<PersistedHistorySession | null> {
+    // Never hold the history queue across a lazy fetch or a worker turn.
+    // If another job got there first, leave its state alone. A failed load
+    // is a miss and the next capture can ask again.
+    const jobs = this.historyJobs;
+    const generation = this.historyGeneration;
+    let tables: typeof RestoreMatching;
+    try {
+      tables = await import('./exact-session-restore');
+      if (beforeSnapshot && !(await beforeSnapshot())) return null;
+    } catch {
+      return null;
+    }
+    if (jobs !== this.historyJobs || generation !== this.historyGeneration)
+      return null;
     return this.runHistoryJob(async () => {
       const live = this.liveSessionFor(document);
       const kernel = this.historyKernel;
@@ -7637,13 +7804,6 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       )
         return null;
       try {
-        // The tables a restore matches against load with its code; a
-        // failed load only means this state is not persisted. Nothing here
-        // keeps the failed import: each capture asks again. An engine that
-        // caches a failed module fetch for the life of the worker refuses
-        // every later capture too, until the worker is recreated (a reload
-        // or a respawn); a reopen then replays, as it would without one.
-        const tables = await import('./exact-session-restore');
         const kernelBytes = snapshotKernel(kernel);
         const build = cloneBuildState(live.build);
         return {
@@ -7949,6 +8109,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         readMemo,
         recycleReason,
         cacheResetReason,
+        replayReason,
         transient,
         seededSession
       } = await this.buildWithHistoryCache(
@@ -7988,7 +8149,14 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       // was a drag mesh, the commit draws the moved body with the same drag
       // tessellation (the kernel's per-face meshes of it are warm) and a
       // later complete sync refines it; see `exact-display-refinement.ts`.
-      const draftCandidate = draftDisplayCandidate(document);
+      // A release checked at the marker has a paused suffix. Ignore only
+      // that suffix, including when a preview still follows the marker.
+      const orderedFeatures = listFeaturesInOrder(document);
+      let last = orderedFeatures.length - 1;
+      while (last >= 0 && isFeatureRollbackSuppressed(orderedFeatures[last]!))
+        last--;
+      const terminalDimension = orderedFeatures[last];
+      const draftCandidate = draftDisplayCandidate(document, terminalDimension);
       let draftBodyId: BodyId | undefined;
       if (geometryOnly) {
         this.draftDisplaySource =
@@ -8014,7 +8182,6 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           draftBodyId = draftCandidate.bodyId;
       }
       const bodies = listNodesByKind(document, 'body');
-      const terminalDimension = listFeaturesInOrder(document).at(-1);
       const features = new Map(
         listNodesByKind(document, 'feature').map((feature) => [
           feature.featureId,
@@ -9161,6 +9328,12 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         ...(reusedPreparedFeatures > 0 ? { reusedPreparedFeatures } : {}),
         ...(reusedAxialFeatures > 0 ? { reusedAxialFeatures } : {}),
         ...(recycleReason ? { recycleReason } : {}),
+        // Only for a full rebuild: independent reuse kept features.
+        ...(replayReason &&
+        restored === 0 &&
+        reusedPrimitives + reusedPreparedFeatures === 0
+          ? { replayReason }
+          : {}),
         replayed,
         restored,
         remeasured,
@@ -9343,6 +9516,9 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     // does: the replay is transactional (no checkpoint of a partial build
     // is kept), and nothing below has run, so there is no scratch to retire.
     const cancellation = this.historySignal(run.cancellation);
+    // AS09 (#2898): the writers check the assembly's loops synchronously.
+    if ((document.assembly?.joints.length ?? 0) > 0)
+      await loadExportLoopCheck();
     const { sources, pinned } = await this.prefetchImportSources(
       document,
       cancellation
@@ -9620,7 +9796,11 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     /** Keep each row build's report, for a failure reader. */
     withReport = false
   ): Promise<AssemblyExportRows | null> {
-    const rowIds = exportRowIdsFor(document, bodyIds);
+    const rowIds = exportRowIdsFor(
+      document,
+      bodyIds,
+      !!this.options.solveConfigurationRowSketches
+    );
     if (rowIds.length === 0) return null;
     const built = new Map<string, BuiltExportRow>();
     const failed = new Map<string, FailedExportRow>();
@@ -12223,7 +12403,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       // file the export refuses refuses the check, as does a substitution
       // a format cannot record (`exportMesh`, `exportStl`).
       const listed: BodyId[] = [];
-      const rowSolids = new Map<BodyId, RowWrittenBody>();
+      const rowSolids: Map<BodyId, RowWrittenBody> & RowSolids = new Map();
       // #2858: the bodies of the file each body is written in.
       const fileOf = new Map<BodyId, BodyId[]>();
       try {
@@ -12249,6 +12429,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           }
           for (const [bodyId, solid] of selection.rowSolids)
             rowSolids.set(bodyId, solid);
+          // The same for every file: the rows are the export's.
+          rowSolids.pinned = selection.rowSolids.pinned;
         }
       } catch (error) {
         refused(error);
@@ -12325,6 +12507,9 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       }));
       const isStl = (format: MeshExportFormat | undefined) =>
         format === 'stl-binary' || format === 'stl-ascii';
+      // #2991: what each file keeps, so a file its sanitizer would leave
+      // empty refuses the check as it refuses the export.
+      const tally = written.writtenFileTally(tolerances.formats);
       const bodies: BodyMeshQuality[] = bodyIds.map((bodyId) => {
         const solids = posed.get(bodyId) ?? [];
         const forms = formsOf(bodyId);
@@ -12355,7 +12540,6 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         const rebuilds =
           angular !== null &&
           forms.some((form) => form.tessellation === 'rebuilt');
-        const direct = forms.some((form) => form.tessellation !== 'rebuilt');
         for (const measured of solids) {
           // The writers' own rebuild: what it refuses, the export refuses.
           let rebuild: number[] | null = null;
@@ -12372,43 +12556,6 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
               refused(error);
             }
           }
-          // Checked in the same space the export tessellates (scaled into
-          // the export unit and posed before the quantization the file
-          // stores), so the verdict describes the file being written: each
-          // mesh a selected format writes, the worst kept.
-          const qualities: ReturnType<typeof readMeshQuality>[] = [];
-          if (direct)
-            qualities.push(
-              readMeshQuality(
-                kernel.meshQuality(measured, unitDeflection, angular)
-              )
-            );
-          if (rebuild) {
-            const rebuilt = rebuild.map((solid) =>
-              readMeshQuality(kernel.meshQuality(solid, unitDeflection))
-            );
-            qualities.push({
-              boundaryEdges: rebuilt.reduce(
-                (sum, each) => sum + each.boundaryEdges,
-                0
-              ),
-              nonManifoldEdges: rebuilt.reduce(
-                (sum, each) => sum + each.nonManifoldEdges,
-                0
-              ),
-              isWatertight:
-                rebuilt.length > 0 && rebuilt.every((each) => each.isWatertight)
-            });
-          }
-          boundaryEdges += Math.max(
-            0,
-            ...qualities.map((quality) => quality.boundaryEdges)
-          );
-          nonManifoldEdges += Math.max(
-            0,
-            ...qualities.map((quality) => quality.nonManifoldEdges)
-          );
-          watertight &&= qualities.every((quality) => quality.isWatertight);
           // The same tessellation, grouped by face, measured against the
           // exact faces: what the tolerance promises, checked rather than
           // assumed.
@@ -12443,7 +12590,9 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
             // it stores, worst kept: what the files promise. The triangles
             // are counted as the first format's file keeps them (its
             // writer's and sanitizer's filters), not the kernel's welded
-            // count, which drops a different set.
+            // count, which drops a different set. #2991: so are its edges,
+            // in the same space the export tessellates (scaled into the
+            // export unit and posed before the file's quantization).
             const deviation = written.measureWrittenSolid(
               kernel,
               measured,
@@ -12452,9 +12601,13 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
               {
                 deflection: unitDeflection,
                 angular,
-                ...(rebuilt ? { rebuilt } : {})
+                ...(rebuilt ? { rebuilt, rebuild: rebuild! } : {})
               }
             );
+            tally.add(fileOf.get(bodyId), forms, deviation);
+            boundaryEdges += deviation.boundaryEdges;
+            nonManifoldEdges += deviation.nonManifoldEdges;
+            watertight &&= deviation.watertight;
             triangleCount += deviation.triangleCount;
             maxDeviation = Math.max(
               maxDeviation,
@@ -12487,6 +12640,11 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           totalTriangles
         };
       });
+      try {
+        tally.check();
+      } catch (error) {
+        refused(error);
+      }
       // #2367: closed bodies can still share material, which no per-body
       // watertightness sees. The exact clash query (AS04's) on every pair
       // whose boxes meet, posed where the files place them; touching and
@@ -12966,9 +13124,9 @@ export async function createExactKernelAdapter(
  * display mesh, so it is always meshed at full quality.
  */
 function draftDisplayCandidate(
-  document: ProjectDocument
+  document: ProjectDocument,
+  terminal: FeatureNode | undefined
 ): { source: string; bodyId: BodyId } | null {
-  const terminal = listFeaturesInOrder(document).at(-1);
   const data = terminal?.data;
   if (
     !terminal ||
@@ -12995,7 +13153,9 @@ function draftDisplayCandidate(
   )
     return null;
   return {
-    source: document.featureOrder.slice(0, -1).join(','),
+    source: document.featureOrder
+      .filter((id) => id !== terminal.featureId)
+      .join(','),
     bodyId: data.targetBodyId
   };
 }

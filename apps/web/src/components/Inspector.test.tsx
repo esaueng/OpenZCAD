@@ -206,6 +206,24 @@ describe('direct pick details', () => {
       screen.getByText('Millimeters (the file stated none)')
     ).toBeVisible();
   });
+  it('gives a thin body its full extents beside the three-decimal size (#2251)', () => {
+    render(
+      <BodyStats
+        body={{
+          ...body,
+          bbox: {
+            min: { x: -13, y: -0.002268928, z: 0 },
+            max: { x: 13, y: 0.002268928, z: 8 }
+          }
+        }}
+        units="mm"
+      />
+    );
+    expect(screen.getByText(/26 × 0\.005 × 8/)).toHaveAttribute(
+      'title',
+      '26 × 0.004537856 × 8 mm'
+    );
+  });
   it('identifies committed measurements when a form has unapplied values', () => {
     render(<BodyStats body={body} units="mm" lastApplied />);
     expect(screen.getByText('Measurements (last applied)')).toBeVisible();
@@ -967,10 +985,14 @@ describe('mass properties tensor, axes and density', () => {
     expect(within(inspector).getByText('2 · (0, 1, 0)')).toBeVisible();
     expect(within(inspector).getByText('3 · (0, 0, 1)')).toBeVisible();
     // Provenance states the method without claiming a verdict it has no
-    // evidence for.
-    expect(
-      within(inspector).getByText(/face geometry, not the mesh/)
-    ).toBeVisible();
+    // evidence for, one tap away under Details.
+    const provenance = within(inspector).getByText(
+      /face geometry, not the mesh/
+    );
+    const fold = provenance.closest('details')!;
+    expect(fold.open).toBe(false);
+    fireEvent.click(fold.querySelector('summary')!);
+    expect(provenance).toBeVisible();
     expect(within(inspector).queryByText(/Exact/)).not.toBeInTheDocument();
   });
 

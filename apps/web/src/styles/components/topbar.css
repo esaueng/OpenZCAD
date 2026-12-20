@@ -559,7 +559,7 @@
   gap: 5px;
   padding: 2px 8px 4px;
   color: var(--color-text-subtle);
-  font-family: var(--font-mono);
+  font-family: var(--font-ui);
   font-size: var(--fs-mini);
   letter-spacing: var(--ls-eyebrow);
   text-transform: var(--tt-eyebrow);
@@ -630,13 +630,14 @@
 }
 
 /* Why export is holding a body back: it stands in for a feature that failed
-   to rebuild. Body text with an amber rule, so the reason stays readable in
+   to rebuild. Body text on a warm tint, so the reason stays readable in
    both themes rather than relying on amber text for contrast. */
 .topbar-menu-note {
   display: block;
   margin: 0 4px 4px;
   padding: 3px 8px;
-  border-left: 2px solid var(--color-warning);
+  background: var(--warning-wash);
+  border-radius: var(--radius-sm);
   color: var(--color-text);
   font-size: var(--fs-mini);
   line-height: 1.35;
@@ -983,7 +984,7 @@ button.save-state:focus-visible,
 
   /* The reserved width (ROUTINE_SAVE_LABELS) is text only; the glyph and
      its gap ride beside the visible text, so the reservation counts them
-     too, or "Checking" still widened the chip past "Saved". */
+     too, or "Saving" still widened the chip past "Saved". */
   .save-state > .stable-label::after {
     padding-inline-start: 19px;
   }
@@ -1112,32 +1113,6 @@ button.save-state:focus-visible,
 .topbar-identity > .save-state {
   flex: none;
   margin-inline: -5px;
-}
-
-/* The warning count follows the status: a glyph and a number in the
-   warning ink, never wider than that, so it costs the name 30px only while
-   there is something to say. */
-.topbar-identity > .topbar-warnings {
-  flex: none;
-  height: 28px;
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  margin-inline: -3px -5px;
-  padding: 0 5px;
-  color: var(--color-warning);
-  background: transparent;
-  border: 1px solid transparent;
-  border-radius: var(--radius-sm);
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  font-weight: var(--fw-medium);
-  white-space: nowrap;
-}
-
-.topbar-identity > .topbar-warnings:hover,
-.topbar-identity > .topbar-warnings:focus-visible {
-  background: var(--color-surface-hover);
 }
 
 /* An optional reload: a small text chip after the status, never a notice

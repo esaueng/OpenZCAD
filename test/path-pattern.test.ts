@@ -15,6 +15,7 @@ import {
   chainPathCurves,
   pathPatternCurves,
   pathPatternFitProblem,
+  pathPatternFitWarning,
   pathStationAt,
   pathTurnDeg,
   type PathChain,
@@ -288,6 +289,225 @@ describe('M02 patterns along a path: stations', () => {
     expect(pathPatternFitProblem(ring, 5, (20 * Math.PI) / 4)).toMatch(
       /all the way round/
     );
+  });
+
+  describe('the fit warning on a closed path (#2140)', () => {
+    // The issue's stadium: 40 straights, R20 ends, 80 + 40π all the way round.
+    const stadium = chain([
+      {
+        kind: 'line',
+        id: 'b',
+        start: { x: 80, y: 55 },
+        end: { x: 120, y: 55 }
+      },
+      {
+        kind: 'arc',
+        id: 'r',
+        center: { x: 120, y: 75 },
+        radius: 20,
+        startAngle: -HALF_PI,
+        sweep: Math.PI
+      },
+      {
+        kind: 'line',
+        id: 't',
+        start: { x: 120, y: 95 },
+        end: { x: 80, y: 95 }
+      },
+      {
+        kind: 'arc',
+        id: 'l',
+        center: { x: 80, y: 75 },
+        radius: 20,
+        startAngle: HALF_PI,
+        sweep: Math.PI
+      }
+    ]);
+    const ring = chain([
+      {
+        kind: 'arc',
+        id: 'c',
+        center: { x: 0, y: 0 },
+        radius: 10,
+        startAngle: 0,
+        sweep: 2 * Math.PI
+      }
+    ]);
+    const perimeter = 80 + 40 * Math.PI;
+
+    it('names the copy that lands on the original at the seam', () => {
+      expect(stadium.closed).toBe(true);
+      expect(stadium.length).toBeCloseTo(perimeter, 12);
+      const spacing = 25.707963267948966; // (80 + 40π) / 8, as typed
+      // Still refused, by the same fit the exact build applies.
+      expect(pathPatternFitProblem(stadium, 9, spacing)).not.toBeNull();
+      expect(pathPatternFitWarning(stadium, 9, spacing)).toBe(
+        'Copy 9 would land on the original where the path starts: 9 copies 25.708 apart go exactly once round the 205.664 path, and Count includes the original. Use 8 copies, or a spacing of 1/9 of the path for 9.'
+      );
+      expect(pathPatternFitWarning(stadium, 8, spacing)).toBeNull();
+    });
+
+    it.each([2, 3, 4, 5, 6, 7, 8, 9, 12, 24, 36])(
+      'count %i at its share of the loop fits; one more lands on the seam',
+      (n) => {
+        for (const path of [stadium, ring]) {
+          const spacing = path.length / n;
+          expect(pathPatternFitWarning(path, n, spacing)).toBeNull();
+          expect(pathPatternFitWarning(path, n + 1, spacing)).toMatch(
+            new RegExp(
+              `^Copy ${n + 1} would land on the original where the path starts: .* Count includes the original\\. Use ${n} copies, or a spacing of `
+            )
+          );
+        }
+      }
+    );
+
+    it('offers only the ways out the fit takes, in no unit', () => {
+      // Each suggestion, read back, fits: n copies at the spacing typed,
+      // or n + 1 at the share of the loop it names.
+      for (const path of [stadium, ring]) {
+        for (const count of [3, 5, 9, 40, 100]) {
+          const spacing = path.length / (count - 1);
+          const warning = pathPatternFitWarning(path, count, spacing)!;
+          expect(warning).toContain(
+            `Use ${count - 1} copies, or a spacing of 1/${count} of the path for ${count}.`
+          );
+          expect(pathPatternFitProblem(path, count - 1, spacing)).toBeNull();
+          expect(
+            pathPatternFitProblem(path, count, path.length / count)
+          ).toBeNull();
+        }
+      }
+      // A loop so small that the fit's 1e-9 slack swallows a hundredth of
+      // it: neither way out fits, so neither is offered.
+      const speck = chain([
+        {
+          kind: 'arc',
+          id: 'c',
+          center: { x: 0, y: 0 },
+          radius: 8e-8 / (2 * Math.PI),
+          startAngle: 0,
+          sweep: 2 * Math.PI
+        }
+      ]);
+      const spacing = speck.length / 99;
+      expect(pathPatternFitProblem(speck, 99, spacing)).not.toBeNull();
+      expect(
+        pathPatternFitProblem(speck, 100, speck.length / 100)
+      ).not.toBeNull();
+      expect(pathPatternFitWarning(speck, 100, spacing)).toMatch(
+        /^Copy 100 would land on the original .* Count includes the original\. Lower the count or the spacing\.$/
+      );
+    });
+
+    it('suggests only a spacing when two copies would meet', () => {
+      expect(pathPatternFitWarning(ring, 2, ring.length)).toMatch(
+        /Count includes the original\. Use a spacing of 1\/2 of the path for 2\.$/
+      );
+    });
+
+    it('shows a path too short by a hair to enough places to tell apart', () => {
+      const spacing = perimeter / 8 + 1e-6;
+      const warning = pathPatternFitWarning(stadium, 9, spacing);
+      const amounts = warning?.match(
+        /^9 copies 25\.708 apart need ([\d.]+) of path, and the path is ([\d.]+) long all the way round\. Lower the count or the spacing\.$/
+      );
+      expect(amounts).not.toBeNull();
+      const [need, have] = [Number(amounts![1]), Number(amounts![2])];
+      expect(amounts![1]).not.toBe(amounts![2]);
+      expect(need).toBeGreaterThan(have);
+      expect(have).toBeCloseTo(perimeter, 5);
+      // An open path too short by a hair reads the same way.
+      const open = chain([
+        { kind: 'line', id: 'a', start: { x: 0, y: 0 }, end: { x: 40, y: 0 } }
+      ]);
+      expect(pathPatternFitWarning(open, 5, 10.000001)).toBe(
+        '5 copies 10 apart need 40.000004 of path, and the path is 40 long. Lower the count or the spacing.'
+      );
+      // A plain shortfall keeps the plain three places.
+      expect(pathPatternFitWarning(open, 6, 10)).toBe(
+        pathPatternFitProblem(open, 6, 10)
+      );
+    });
+
+    // #3208: in a display unit other than the stored one, each length is
+    // scaled from its exact value and named, not from the stored-unit text.
+    it('writes each length in the display unit from its exact value', () => {
+      // A 3.2 mm loop in a metre document shown in millimetres: rounded to
+      // three places in metres, 0.0004 apart would read as 0.
+      const small = chain([
+        {
+          kind: 'arc',
+          id: 'c',
+          center: { x: 0, y: 0 },
+          radius: 0.0032 / (2 * Math.PI),
+          startAngle: 0,
+          sweep: 2 * Math.PI
+        }
+      ]);
+      const mm = { scale: 1000, unit: 'mm' };
+      expect(pathPatternFitWarning(small, 9, 0.0004, mm)).toBe(
+        'Copy 9 would land on the original where the path starts: 9 copies 0.4 mm apart go exactly once round the 3.2 mm path, and Count includes the original. Use 8 copies, or a spacing of 1/9 of the path for 9.'
+      );
+      const inch = { scale: 1 / 25.4, unit: 'in' };
+      expect(pathPatternFitWarning(stadium, 9, perimeter / 8, inch)).toMatch(
+        /^Copy 9 would land on the original where the path starts: 9 copies 1\.012 in apart go exactly once round the 8\.097 in path, /
+      );
+      const open = chain([
+        { kind: 'line', id: 'a', start: { x: 0, y: 0 }, end: { x: 40, y: 0 } }
+      ]);
+      expect(pathPatternFitWarning(open, 6, 10, inch)).toBe(
+        '6 copies 0.394 in apart need 1.969 in of path, and the path is 1.575 in long. Lower the count or the spacing.'
+      );
+      // A hair too short still reads as two lengths in the shown unit.
+      const amounts = pathPatternFitWarning(open, 5, 10.000001, inch)?.match(
+        /need ([\d.]+) in of path, and the path is ([\d.]+) in long/
+      );
+      expect(Number(amounts?.[1])).toBeGreaterThan(Number(amounts?.[2]));
+      expect(pathPatternFitWarning(open, 5, 10, inch)).toBeNull();
+      // Shown in a larger unit, a length under a thousandth keeps its
+      // figure in exponent notation, as the workspace writes it.
+      const metres = { scale: 0.001, unit: 'm' };
+      expect(pathPatternFitWarning(small, 9, 0.4 / 1000, mm)).toMatch(
+        /9 copies 0\.4 mm apart /
+      );
+      const loop = chain([
+        {
+          kind: 'arc',
+          id: 'c',
+          center: { x: 0, y: 0 },
+          radius: 3.2 / (2 * Math.PI),
+          startAngle: 0,
+          sweep: 2 * Math.PI
+        }
+      ]);
+      expect(pathPatternFitWarning(loop, 9, 0.4, metres)).toMatch(
+        /^Copy 9 would land on the original where the path starts: 9 copies 4\.000e-4 m apart go exactly once round the 0\.003 m path, /
+      );
+      const short = chain([
+        { kind: 'line', id: 'a', start: { x: 0, y: 0 }, end: { x: 0.8, y: 0 } }
+      ]);
+      expect(pathPatternFitWarning(short, 3, 0.5, metres)).toBe(
+        '3 copies 5.000e-4 m apart need 0.001 m of path, and the path is 8.000e-4 m long. Lower the count or the spacing.'
+      );
+      // Either side of a notation threshold, a reach and a length a hair
+      // apart are told apart by value, not by how they are written.
+      const apart = (path: PathChain, spacing: number, unit: typeof mm) => {
+        const [, need, have] =
+          /need (\S+) \w+ of path, and the path is (\S+) \w+ long/.exec(
+            pathPatternFitWarning(path, 2, spacing, unit) ?? ''
+          ) ?? [];
+        return Number(need) > Number(have);
+      };
+      const line = (to: number) =>
+        chain([
+          { kind: 'line', id: 'a', start: { x: 0, y: 0 }, end: { x: to, y: 0 } }
+        ]);
+      expect(apart(line(0.99999), 1.00002, metres)).toBe(true);
+      expect(
+        apart(line(9999.9999999), 10000.00002, { scale: 1000, unit: 'mm' })
+      ).toBe(true);
+    });
   });
 });
 

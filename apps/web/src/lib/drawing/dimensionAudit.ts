@@ -22,15 +22,18 @@ import {
   sheetMarkLookup,
   readCounterbore,
   readCountersink,
+  resolveDrawingAnnotation,
   defaultDimensionDecimals,
   formatDrawingNumber,
   type AnnotationBodies,
-  type AnnotationModelReading
+  type AnnotationModelReading,
+  type HoleCalloutLookup
 } from './annotations';
 import { edgeRefFor } from './annotationPicking';
 import {
   chamferCorner,
   chamferEnds,
+  coneAngleToAxis,
   readChamfer,
   type ChamferReading
 } from './surfaceSharps';
@@ -270,6 +273,12 @@ interface BodyContext {
   /** Faces of the import's recognized features. */
   recognized: ReadonlySet<number>;
   bbox?: BoundingBox;
+  /**
+   * The body's mesh, where it has one: a countersink is read from it as
+   * its callout reads it, so a hole ends where material first crosses its
+   * bore (#3049).
+   */
+  mesh?: { vertices: Float32Array; indices: Uint32Array };
 }
 
 /** Like chamfers: one size and angle, stated once with a count. */
@@ -279,6 +288,12 @@ export interface ChamferGroup {
   faces: FaceTopology[];
   /** The cones' axes, to tell whether a view sees them side-on. */
   axes: Vector3[];
+  /**
+   * Where countersinks took cones of this size and angle apart (#3165):
+   * how many there were together, which a counted dimension saved before
+   * then states.
+   */
+  together?: number;
 }
 
 /** Holes of one size spaced equally round a turned axis. */
@@ -300,6 +315,26 @@ export interface SizeGroup {
 
 function format(value: number, units: UnitSystem): string {
   return formatDrawingNumber(value, defaultDimensionDecimals('linear', units));
+}
+
+/**
+ * A taper on a stated basis: its half-angle to the axis, and its change in
+ * diameter against length: "1.79° taper to the axis (1:16 on diameter)" for
+ * BSPT. A taper whose diameter changes faster than its length reads the
+ * other way round ("480:1"), so rounding never states a ratio of 0.
+ */
+function taperLabel(halfAngle: number | undefined, units: UnitSystem): string {
+  if (halfAngle === undefined) return 'a taper';
+  const toAxis = coneAngleToAxis(halfAngle);
+  const angle = `${format((toAxis * 180) / Math.PI, units)}° taper to the axis`;
+  // Diameter gained per unit of length.
+  const diametral = 2 * Math.tan(toAxis);
+  if (!(diametral > 0) || !Number.isFinite(diametral)) return angle;
+  const ratio =
+    diametral <= 1
+      ? `1:${format(1 / diametral, units)}`
+      : `${format(diametral, units)}:1`;
+  return `${angle} (${ratio} on diameter)`;
 }
 
 /** Whether a circle is one of `group`'s: its radius, about one of its axes. */
@@ -599,7 +634,8 @@ function bodyRequirements(
     } else if (type.includes('cone') && geometry.apex && geometry.axis) {
       addAxisPositions(geometry.apex, geometry.axis, 'turned', positions);
       // A chamfer runs between virtual sharps with the faces either side;
-      // a cone that does not is a taper, which nothing states yet.
+      // a cone that does not, a frustum's wall from one end face to the
+      // other among them, is a taper, which nothing states yet.
       const chamfer = readChamfer(face, faces, edges);
       if (chamfer.ok && chamfer.kind === 'cone') {
         // Grouped once every cone is read: a step chamfer takes its size
@@ -607,7 +643,7 @@ function bodyRequirements(
         cones.push({ face, reading: chamfer });
       } else {
         note(
-          `${format(((geometry.halfAngle ?? 0) * 180) / Math.PI, units)}° taper: its size and position need a dimension this check does not read yet`
+          `${taperLabel(geometry.halfAngle, units)}: its size and position need a dimension this check does not read yet`
         );
       }
     } else {
@@ -905,17 +941,24 @@ function bodyRequirements(
 
   // Countersunk holes: a hole size whose every axis carries a cone of one
   // chamfer group opening onto it is one callout's, "2× Ø6 THRU, CSK Ø12 ×
-  // 90°", which states the cone instead of a chamfer dimension.
+  // 90°", which states the cone instead of a chamfer dimension. Its cones
+  // leave the group for one of their own: any others of that size and
+  // angle, another hole's countersink or an exterior chamfer, stay a
+  // chamfer group of fewer (#3165).
   const countersinks: CountersinkGroup[] = [];
+  const claimed = new Set<FaceTopology>();
   for (const hole of sizes) {
     if (hole.blend) continue;
-    for (const chamfer of chamfers) {
-      if (chamfer.faces.length !== hole.axes.length) continue;
+    for (const chamfer of [...chamfers]) {
+      if (chamfer.faces.length < hole.axes.length) continue;
       const instances: CountersinkGroup['instances'] = [];
       const used = new Set<FaceTopology>();
       for (const axis of hole.axes) {
         const along = axisOf(axis.direction);
-        const holeEdge = edges.find(
+        // Every rim of the size on this axis: a separate coaxial bore's
+        // rims are on it too, and the countersink opens onto none of them
+        // (#3049).
+        const holeEdges = edges.filter(
           (edge) =>
             edge.curve?.circle &&
             circleInGroup({ ...hole, axes: [axis] }, edge.curve.circle)
@@ -923,7 +966,8 @@ function bodyRequirements(
         // The cone's outer rim: its widest circle.
         let reading: ReturnType<typeof readCountersink> | null = null;
         for (const cone of chamfer.faces) {
-          if (used.has(cone) || !holeEdge) continue;
+          if (used.has(cone) || claimed.has(cone) || holeEdges.length === 0)
+            continue;
           const rim = edges
             .filter(
               (edge) =>
@@ -934,9 +978,21 @@ function bodyRequirements(
               (a, b) => b.curve!.circle!.radius - a.curve!.circle!.radius
             )[0];
           if (!rim) continue;
-          const found = readCountersink(holeEdge, rim, edges, faces);
-          if (found.ok && found.cone === cone) {
-            reading = found;
+          // Read as the callout reads it, with the body's mesh (#3049).
+          for (const holeEdge of holeEdges) {
+            const found = readCountersink(
+              holeEdge,
+              rim,
+              edges,
+              faces,
+              context.mesh
+            );
+            if (found.ok && found.cone === cone) {
+              reading = found;
+              break;
+            }
+          }
+          if (reading) {
             used.add(cone);
             break;
           }
@@ -949,8 +1005,14 @@ function bodyRequirements(
           through: reading.through
         });
       }
-      if (instances.length === hole.axes.length && instances.length > 0)
-        countersinks.push({ hole, chamfer, instances });
+      if (instances.length !== hole.axes.length || instances.length === 0)
+        continue;
+      for (const cone of used) claimed.add(cone);
+      countersinks.push({
+        hole,
+        chamfer: splitChamfer(chamfers, chamfer, used),
+        instances
+      });
     }
   }
 
@@ -1001,6 +1063,31 @@ function bodyRequirements(
       count > 1 ? `${count}× ${message}` : message
     )
   };
+}
+
+/**
+ * `faces` of `group` as a chamfer group of their own, placed before it in
+ * `chamfers`, with the rest left in `group`; `group` itself when they are
+ * all of it.
+ */
+function splitChamfer(
+  chamfers: ChamferGroup[],
+  group: ChamferGroup,
+  faces: ReadonlySet<FaceTopology>
+): ChamferGroup {
+  if (faces.size === group.faces.length) return group;
+  group.together ??= group.faces.length;
+  const own: ChamferGroup = { ...group, faces: [], axes: [] };
+  const rest: ChamferGroup = { ...group, faces: [], axes: [] };
+  group.faces.forEach((face, index) => {
+    const into = faces.has(face) ? own : rest;
+    into.faces.push(face);
+    into.axes.push(group.axes[index]!);
+  });
+  group.faces = rest.faces;
+  group.axes = rest.axes;
+  chamfers.splice(chamfers.indexOf(group), 0, own);
+  return own;
 }
 
 /** Union-find over one axis's positions. */
@@ -1288,13 +1375,16 @@ export function auditDrawingDimensions(
   bodies: AnnotationBodies,
   units: UnitSystem,
   /** F06: views whose configuration row's geometry is not in. */
-  uncheckedViews?: UncheckedViews
+  uncheckedViews?: UncheckedViews,
+  /** #2169: the sheet's hole callouts, as it resolves its bores with. */
+  holes?: HoleCalloutLookup
 ): DrawingAudit {
   const { audit, geometry } = readDimensionState(
     sheet,
     bodies,
     units,
-    uncheckedViews
+    uncheckedViews,
+    holes
   );
   if (!geometry.keyed) return audit;
   // Findings name the model body, whichever row's geometry they read.
@@ -1311,12 +1401,29 @@ export function auditDrawingDimensions(
   };
 }
 
+/**
+ * Dimension kinds the check has no model reading for: one that resolves
+ * measures the model, but nothing here counts it toward a requirement.
+ */
+const outsideAuditMessage: Partial<Record<string, string>> = {
+  'arc-angle':
+    'It measures the angle an arc sweeps, which this check does not read.',
+  'three-point-angle':
+    'It measures an angle between three points, which this check does not read.',
+  distance: 'It measures a distance this check does not read.'
+};
+
 export function readDimensionState(
   source: DrawingSheet,
   sourceBodies: AnnotationBodies,
   units: UnitSystem,
   /** F06: views whose configuration row's geometry is not in. */
-  uncheckedViews?: UncheckedViews
+  uncheckedViews?: UncheckedViews,
+  /**
+   * #2169: the sheet's hole callouts: a diameter with a thread class
+   * resolves only against its tapped hole's callout, as on the sheet.
+   */
+  holes?: HoleCalloutLookup
 ): DimensionState {
   const geometry = auditGeometry(source, sourceBodies);
   const { sheet, bodies } = geometry;
@@ -1352,7 +1459,8 @@ export function readDimensionState(
             (feature) => feature.participatingFaceHashes
           )
         ),
-        bbox: body.bbox
+        bbox: body.bbox,
+        ...(body.mesh ? { mesh: body.mesh } : {})
       })
     );
   }
@@ -1385,10 +1493,31 @@ export function readDimensionState(
       views.get(annotation.viewId),
       sourceBodies,
       units,
-      marks
+      marks,
+      holes
     );
     const reading = read && keyedReading(read, geometry, annotation.viewId);
     if (!reading) {
+      // A kind this check has no reading for (#2288) still measures the
+      // model when it resolves: said as outside the check, not as broken.
+      const outside = outsideAuditMessage[annotation.kind];
+      if (
+        outside !== undefined &&
+        resolveDrawingAnnotation(
+          annotation,
+          views.get(annotation.viewId),
+          sourceBodies,
+          units,
+          holes,
+          undefined,
+          marks
+        ).ok
+      ) {
+        // A reference dimension states no requirement to check.
+        if (!annotation.reference)
+          audit.unchecked.push({ annotationId: id, message: outside });
+        continue;
+      }
       audit.unchecked.push({
         annotationId: id,
         message: 'It does not measure anything in the current model.'
@@ -1401,9 +1530,10 @@ export function readDimensionState(
     // anything is still listed above, for repair.
     if (annotation.reference) continue;
     if (reading.kind === 'chamfer') {
-      const group = requirements
-        .get(reading.bodyId)
-        ?.chamfers.find((candidate) => candidate.faces.includes(reading.face));
+      const chamfers = requirements.get(reading.bodyId)?.chamfers ?? [];
+      const group = chamfers.find((candidate) =>
+        candidate.faces.includes(reading.face)
+      );
       if (!group) {
         audit.unchecked.push({
           annotationId: id,
@@ -1422,18 +1552,33 @@ export function readDimensionState(
         });
         continue;
       }
-      const earlier = chamferStatedBy.get(group);
-      if (earlier) {
+      // A counted dimension made before countersinks took their cones
+      // apart (#3165), "2× 2 × 45°" over two holes' cones, states them all
+      // when it counts as many as there were together: the groups split
+      // from one share its size and angle, which no two others do.
+      const count = annotation.kind === 'chamfer' ? (annotation.count ?? 1) : 1;
+      const states =
+        group.together !== undefined && count === group.together
+          ? chamfers.filter(
+              (candidate) =>
+                same(candidate.size, group.size) &&
+                same(candidate.angleDeg, group.angleDeg)
+            )
+          : [group];
+      const fresh = states.filter((stated) => !chamferStatedBy.has(stated));
+      if (fresh.length === 0) {
         audit.redundant.push({
           annotationId: id,
           reason: 'duplicate-size',
           message: `Another dimension already states this ${chamferLabel(group, units)}.`,
-          statedBy: [earlier]
+          statedBy: [chamferStatedBy.get(group)!]
         });
         continue;
       }
-      chamferStatedBy.set(group, id);
-      audit.stated += 1;
+      for (const stated of fresh) {
+        chamferStatedBy.set(stated, id);
+        audit.stated += 1;
+      }
       continue;
     }
     if (reading.kind === 'linear') {

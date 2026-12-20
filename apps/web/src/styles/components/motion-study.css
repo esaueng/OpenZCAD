@@ -391,12 +391,44 @@
   cursor: pointer;
 }
 
+/* The name, and under it why a coupled track plays nothing (#2297). */
+.motion-track-heading {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.motion-track-overridden {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--color-text-subtle);
+  font-size: var(--fs-mini);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Its keys are kept, not played: the value and curve step back. */
+.motion-track-label-overridden .motion-track-value {
+  text-decoration: line-through;
+}
+
+.motion-lane-overridden .motion-curve polyline {
+  stroke-dasharray: 4 3;
+  stroke-opacity: 0.4;
+}
+
 .motion-track-value {
   flex: none;
   color: var(--color-text-muted);
   font-family: var(--font-mono);
   font-size: var(--fs-mini);
   font-variant-numeric: tabular-nums;
+}
+
+/* A limit holds the joint short of its keys (#2155). */
+.motion-track-limit {
+  color: var(--color-warning);
 }
 
 .motion-track-remove {
@@ -532,14 +564,14 @@
 }
 
 .motion-track-menu {
-  position: absolute;
-  bottom: calc(100% + 2px);
-  left: 0;
+  /* Portalled out of the scrolling track grid, which clipped it (#2156);
+     placed beside Add track from script. */
+  position: fixed;
   z-index: var(--z-popover);
   display: flex;
   flex-direction: column;
   min-width: 200px;
-  max-height: 240px;
+  max-height: min(240px, calc(100dvh - 16px));
   overflow-y: auto;
   padding: 4px;
   border: var(--border-thin);

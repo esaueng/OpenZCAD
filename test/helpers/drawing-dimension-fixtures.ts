@@ -410,6 +410,96 @@ export const bracketOperations = () => {
 };
 
 /**
+ * #2214: a Cone primitive, a frustum whose one conical wall runs from end
+ * cap to end cap. 13 → 12 over 32 is 1:16 on diameter, arctan(1/32) ≈
+ * 1.79° to the axis; Remus publishes its complement, 88.21°.
+ */
+export const frustumOperations = (
+  bottomRadius: number,
+  topRadius: number,
+  height = 32
+) => [
+  {
+    kind: 'add_primitive',
+    name: 'Cone',
+    localId: '$cone',
+    primitiveKind: 'cone',
+    dimensions: {
+      width: null,
+      height,
+      depth: null,
+      radius: null,
+      bottomRadius,
+      topRadius,
+      majorRadius: null,
+      minorRadius: null
+    }
+  }
+];
+
+const profileLine = (x1: number, y1: number, x2: number, y2: number) => ({
+  objectKind: 'line',
+  x1,
+  y1,
+  x2,
+  y2
+});
+
+/** One revolved profile on XZ, a closed chain of lines through `points`. */
+function revolvedPolygon(points: [number, number][]) {
+  return [
+    {
+      kind: 'add_sketch',
+      name: 'Profile',
+      plane: 'XZ',
+      offset: 0,
+      objects: points.map(([x, z], index) => {
+        const [x2, z2] = points[(index + 1) % points.length]!;
+        return profileLine(x, z, x2, z2);
+      }),
+      localId: '$profile'
+    },
+    {
+      kind: 'add_revolve',
+      name: 'Turned',
+      localId: '$turned',
+      sketchId: '$profile',
+      axis: 'vertical',
+      angleDeg: null
+    }
+  ];
+}
+
+/**
+ * #2214: a stepped BSPT-like sleeve, Ø12 bore. Its 1:16 (on diameter)
+ * taper runs Ø20 → Ø21 from the end face at z = 0 to the shoulder at
+ * z = 16, then Ø28 to z = 30.
+ */
+export const taperSleeveOperations = () =>
+  revolvedPolygon([
+    [6, 0],
+    [10, 0],
+    [10.5, 16],
+    [14, 16],
+    [14, 30],
+    [6, 30]
+  ]);
+
+/**
+ * A Ø40 × 30 turned bar whose bottom edge is chamfered 2 radially by 4
+ * along the axis: 4 × 26.57° to the axis (arctan(2/4)), not 45°, so the
+ * angle's basis shows.
+ */
+export const bevelledBarOperations = () =>
+  revolvedPolygon([
+    [0, 0],
+    [18, 0],
+    [20, 4],
+    [20, 30],
+    [0, 30]
+  ]);
+
+/**
  * A 30 × 20 block on XZ whose top-right corner is a 45° slope, rounded R5
  * into the right face: the arc is tangent to x = 30 and to the slope, so
  * its centre (25, 10) follows from them and its radius.

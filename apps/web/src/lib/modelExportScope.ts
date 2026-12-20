@@ -23,7 +23,8 @@ export const NO_ROW_DRAW: AssemblyRowDraw = {
   fromRow: new Map(),
   removed: new Set(),
   failed: new Map(),
-  shared: new Map()
+  shared: new Map(),
+  leftOut: new Set()
 };
 
 /**

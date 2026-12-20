@@ -370,22 +370,22 @@ export function useMeasurementWorkbench({
   } | null>(null);
 
   /**
-   * A stored-unit conversion's check of the kept rows (#2361), waiting for
-   * the converted document's own bodies: installed on the first refresh
-   * against them, so they are held when an installed row next needs them
-   * (an undo re-attaches it back from them). Each installed reading is
-   * stamped with `version`, the converted document it was measured on, so
-   * a later revision reached first (a display-unit change, an edit) keeps
-   * the check and the refresh re-measures the row there. Dropped once the
-   * document is stored in another unit first (the conversion undone) or
-   * another project opens.
+   * The open project's last stored-unit conversion check of its kept rows
+   * (#2361). Applied on every refresh against the project's own bodies, in
+   * the converted unit (a row still naming what was checked takes its
+   * converted identity) and in the source unit (an undo or a restored
+   * safety checkpoint gives an installed row its checked identity back),
+   * each row measured on those bodies as it is installed. Kept for as long
+   * as the project stays open, not just its first refresh: a face edited
+   * away and back, or a checkpoint restored after a later edit, still finds
+   * it with no bodies of the other unit held (#2999). Replaced by a later
+   * conversion's check; dropped when another project opens.
    */
-  const pendingCheckRef = useRef<{
+  const conversionCheckRef = useRef<{
     projectId: string;
-    unit: UnitSystem;
-    version: number;
     apply: (
       rows: Measurement[],
+      unit: UnitSystem,
       revision: number,
       bodies: readonly DerivedBodyRepresentation[]
     ) => Measurement[];
@@ -393,15 +393,14 @@ export function useMeasurementWorkbench({
   const installCheckedMeasurements = useCallback(
     (
       projectId: string,
-      unit: UnitSystem,
-      version: number,
       apply: (
         rows: Measurement[],
+        unit: UnitSystem,
         revision: number,
         bodies: readonly DerivedBodyRepresentation[]
       ) => Measurement[]
     ) => {
-      pendingCheckRef.current = { projectId, unit, version, apply };
+      conversionCheckRef.current = { projectId, apply };
     },
     []
   );
@@ -428,16 +427,13 @@ export function useMeasurementWorkbench({
       };
     const { byUnit } = lastExactBodiesRef.current;
     byUnit.set(doc.units, bodies);
-    const pending = pendingCheckRef.current;
-    if (
-      pending &&
-      (pending.projectId !== doc.projectId || pending.unit !== doc.units)
-    )
-      pendingCheckRef.current = null;
-    else if (pending && measurementHydratedProjectId === doc.projectId) {
-      pendingCheckRef.current = null;
+    const check = conversionCheckRef.current;
+    if (check && check.projectId !== doc.projectId)
+      conversionCheckRef.current = null;
+    else if (check && measurementHydratedProjectId === doc.projectId) {
+      const { units, version } = doc;
       setMeasurements((current) =>
-        pending.apply(current, pending.version, bodies)
+        check.apply(current, units, version, bodies)
       );
     }
     if (!measurementApi) return;

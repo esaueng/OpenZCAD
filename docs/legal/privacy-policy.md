@@ -18,8 +18,8 @@ Michigan, United States (one sentence in section 1, the only place to edit).
 
 ## Placeholders
 
-None left. The effective date (November 18, 2026, for hosted OpenZCAD adoption
-statistics) is at the top of the page;
+None left. The effective date (December 17, 2026, for Stripe as the payment
+processor for paid plans) is at the top of the page;
 update it whenever the policy changes.
 `apps/web/src/lib/privacyPolicyPlaceholders.test.ts` ("FILL IN BEFORE MERGE")
 fails in `pnpm test:web` while any placeholder in square brackets and capitals
@@ -53,6 +53,11 @@ without a new commitment. Review these before merge:
 - Children: "under 13", the US COPPA threshold.
 - Changes: the current version is on the page with its effective date; no
   other notice is promised.
+- Payments (section 13): Stripe, chosen by the maintainer on 2026-12-17,
+  is named in the future tense because paid plans are not on sale yet.
+  The billing-records retention ("until you delete your profile") is a
+  requirement for the billing work in `docs/plans/welcome-and-plans.md`.
+  Rewrite the section in the present tense when checkout ships.
 - Legal requests: "We disclose data when the law requires it", with no promise
   to notify users.
 

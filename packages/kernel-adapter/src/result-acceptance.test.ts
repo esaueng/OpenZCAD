@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { RemusKernel, loadRemusTranslators } from './remus-runtime';
 import { kernelRefusalRecordOf } from './kernel-refusal';
 import {
@@ -15,7 +15,9 @@ import {
   ResultAcceptanceRefusal,
   type WallResizeAcceptance
 } from './result-acceptance';
+import { coaxialCylinderRadii } from './exact-cylinder-ops';
 import { measureFaceGeometry } from './exact-measure';
+import { SyncReadMemo, withSyncReadMemo } from './exact-sync-memo';
 
 /**
  * Regressions for the K10 `wrong` cells: silent wrong geometry the kernel
@@ -397,6 +399,83 @@ describe('cut acceptance without the point classifier (#1242)', () => {
 });
 
 describe('wall resize acceptance (K10 boss under a seam fillet)', () => {
+  it('checks the resized wall without measuring unrelated planar faces', () => {
+    const kernel = new RemusKernel();
+    try {
+      const { solid, wall } = bossOnBlock(kernel, { seamFillet: false });
+      const output = kernel.resizeCylindricalFace(solid, wall, 7);
+      const input = resizeInput(solid, wall, output, 7);
+      const area = vi.spyOn(kernel, 'faceArea');
+      expect(
+        coaxialCylinderRadii(
+          kernel,
+          output,
+          input.axisPoint,
+          input.axisDirection,
+          input.axisTolerance
+        )
+      ).toEqual([7]);
+      assertWallResizeAccepted(kernel, input);
+      expect(
+        area.mock.calls.map(([face]) => kernel.getSurfaceType(face))
+      ).not.toContain('plane');
+    } finally {
+      kernel.free();
+    }
+  });
+
+  it('shares the intermediate measurements but checks both resizes independently', () => {
+    const kernel = new RemusKernel();
+    try {
+      const { solid, wall } = bossOnBlock(kernel, { seamFillet: false });
+      const middle = kernel.resizeCylindricalFace(solid, wall, 7);
+      const middleWall = kernel
+        .getSolidFaces(middle)
+        .find((face) => kernel.getSurfaceType(face) === 'cylinder')!;
+      const output = kernel.resizeCylindricalFace(middle, middleWall, 5);
+      const area = vi.spyOn(kernel, 'faceArea');
+      const volume = vi.spyOn(kernel, 'volume');
+      const second = {
+        ...resizeInput(middle, middleWall, output, 5),
+        sourceRadius: 7
+      };
+      withSyncReadMemo(new SyncReadMemo(kernel), () => {
+        assertWallResizeAccepted(kernel, resizeInput(solid, wall, middle, 7));
+        expect(measureFaceGeometry(kernel, middleWall)?.radius).toBe(7);
+        assertWallResizeAccepted(kernel, second);
+        // Same handles, a different claimed sleeve. Never cache acceptance.
+        expect(
+          refusalOf(() =>
+            assertWallResizeAccepted(kernel, {
+              ...second,
+              sourceRadius: 5.01
+            })
+          ).acceptanceCode
+        ).toBe('resize_volume_mismatch');
+      });
+      expect(
+        area.mock.calls.filter(([face]) => face === middleWall)
+      ).toHaveLength(1);
+      expect(volume.mock.calls.map(([handle]) => handle)).toEqual([
+        middle,
+        solid,
+        output
+      ]);
+      withSyncReadMemo(new SyncReadMemo(kernel), () =>
+        assertWallResizeAccepted(kernel, second)
+      );
+      expect(volume.mock.calls.slice(-2).map(([handle]) => handle)).toEqual([
+        output,
+        middle
+      ]);
+      expect(
+        area.mock.calls.filter(([face]) => face === middleWall)
+      ).toHaveLength(2);
+    } finally {
+      kernel.free();
+    }
+  });
+
   it('refuses a resize that leaves the seam fillet behind', () => {
     const kernel = new RemusKernel();
     const { solid, wall } = bossOnBlock(kernel, { seamFillet: true });
