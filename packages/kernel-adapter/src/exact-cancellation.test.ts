@@ -46,15 +46,16 @@ function overlappingBoxes(kernel: RemusKernel): [number, number] {
 }
 
 /**
- * Two unit spheres offset by half a radius: the curved-curved contact the
- * exact pipeline declines. Both entry points must refuse it identically.
+ * Two unit spheres offset off-axis by (0.5, 0.3, 0.2): the curved-curved
+ * contact the exact pipeline declines (Remus 2026.3.25 builds the on-axis
+ * (0.5, 0, 0) pair). Both entry points must refuse it identically.
  */
 function offsetSpheres(kernel: RemusKernel): [number, number] {
   return [
     kernel.makeSphere(1.0, 24),
     kernel.copyAndTransformSolid(
       kernel.makeSphere(1.0, 24),
-      translation(0.5, 0, 0)
+      translation(0.5, 0.3, 0.2)
     )
   ];
 }

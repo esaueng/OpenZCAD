@@ -248,8 +248,12 @@ export const LADDER_MONOTONIC_PINS: readonly {
   }
 ];
 
-/** The re-blend stopped resizing the whole connected cluster at these steps. */
-export const BOX_CORNER_ONLY_STEPS = [4.4, 4.5, 4.6, 9];
+/**
+ * The re-blend stopped resizing the whole connected cluster at these steps.
+ * From Remus 2026.3.25 the twelve-edge Fillet builds up to r 5.99, so the
+ * 4.4 step (r 5.9) resizes the whole cluster again.
+ */
+export const BOX_CORNER_ONLY_STEPS = [4.5, 4.6, 9];
 
 /** The two ways of crossing the same rim give the same fitted cap join.
  * The measured excess over the independent source build is in mm³. */

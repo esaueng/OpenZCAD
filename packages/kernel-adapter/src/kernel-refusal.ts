@@ -108,8 +108,8 @@ export const SEALED_CAVITY_REASON = 'sealed_cavity';
  * The cause recorded when a refused Subtract would itself make a sealed
  * internal cavity: its tool lies wholly inside the target, so the body it
  * should build is the target with an enclosed void (issue #2333: an R5
- * sphere inside an R10 one; Remus c1aa1cd builds the issue's r 1.8 torus
- * inside an r 3 one). Distinct from {@link SEALED_CAVITY_REASON}, which
+ * sphere inside an R10 one, which Remus 2026.3.25 builds, as Remus c1aa1cd
+ * builds the issue's r 1.8 torus inside an r 3 one). Distinct from {@link SEALED_CAVITY_REASON}, which
  * says an operand already has one. Recorded only where the kernel itself
  * answers that the tool is contained and no sampled point of the tool's
  * boundary reaches the target's (`exact-boolean-cause.ts`).

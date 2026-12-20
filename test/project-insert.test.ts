@@ -124,7 +124,9 @@ describe('insert project', { timeout: 120_000 }, () => {
       const body = state.bodyRepresentations[added.bodyIds[0]!]!;
       // A failed resize can leave an exportable intermediate at Z=66.5 m.
       expect(body.bbox.max.z).toBeCloseTo(83.5, 6);
-      expect(body.volume).toBeCloseTo(237402.35618, 4);
+      // 237402.35618 through Remus 2026.3.22; 2026.3.25's volume quadrature
+      // reads it 0.0025 m³ (1e-8 relative) larger.
+      expect(body.volume).toBeCloseTo(237402.35872, 4);
     } finally {
       adapter.dispose();
     }
