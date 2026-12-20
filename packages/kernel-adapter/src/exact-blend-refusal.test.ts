@@ -219,7 +219,8 @@ describe('typed blend outcome', { timeout: 60_000 }, () => {
 });
 
 /**
- * The report string is byte-identical to what the bare calls threw, so the
+ * The report string is what the bare calls threw, byte for byte, up to the
+ * geometry note the typed refusal now appends, so the
  * two still-allowlisted readers (the refused-edge counts, the cliff ceiling)
  * keep working without touching an untyped call. Pinned by comparing the
  * two live on the pin rather than by quoting kernel prose here.
@@ -239,6 +240,15 @@ describe('blend refusal report compatibility', { timeout: 60_000 }, () => {
       }
       throw new Error('The legacy call was expected to refuse.');
     };
+    // From Remus 2026.3.25 the typed refusal's message appends a
+    // parenthetical that describes the edge and face it names, e.g. `(edge 0
+    // is a line from (0, 0, 0) to (30, 0, 0) ...)`, which the bare call does
+    // not. Up to there the report is still that throw byte for byte, which
+    // is all its readers parse.
+    const expectLegacy = (report: string, legacy: string) => {
+      expect(report.startsWith(legacy), report).toBe(true);
+      expect(report.slice(legacy.length)).toMatch(/^(| \(.+\))$/);
+    };
 
     const cliff = blendOutcome(
       kernel,
@@ -249,7 +259,8 @@ describe('blend refusal report compatibility', { timeout: 60_000 }, () => {
     );
     expect(cliff.status).toBe('refused');
     if (cliff.status === 'refused') {
-      expect(reportBlendRefusal(cliff.refusal)).toBe(
+      expectLegacy(
+        reportBlendRefusal(cliff.refusal),
         legacyThrow(() => kernel.fillet(box, Uint32Array.from([edge]), 30))
       );
     }
@@ -263,7 +274,8 @@ describe('blend refusal report compatibility', { timeout: 60_000 }, () => {
     );
     expect(vertex.status).toBe('refused');
     if (vertex.status === 'refused') {
-      expect(reportBlendRefusal(vertex.refusal)).toBe(
+      expectLegacy(
+        reportBlendRefusal(vertex.refusal),
         legacyThrow(() => kernel.fillet(box, Uint32Array.from(all), 30))
       );
     }

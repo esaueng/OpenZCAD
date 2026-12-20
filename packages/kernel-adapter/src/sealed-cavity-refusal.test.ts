@@ -635,10 +635,11 @@ describe('sealed internal cavities on the exact kernel', () => {
     });
 
     it('names no cavity for a pair that has none', () => {
+      // Off-axis: Remus 2026.3.25 builds the on-axis (0.5, 0, 0) pair.
       const a = kernel.makeSphere(1.0, 24);
       const b = kernel.copyAndTransformSolid(
         kernel.makeSphere(1.0, 24),
-        translation(0.5, 0, 0)
+        translation(0.5, 0.3, 0.2)
       );
       let thrown: unknown;
       try {
