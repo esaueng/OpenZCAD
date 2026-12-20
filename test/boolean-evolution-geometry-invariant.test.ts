@@ -11,7 +11,6 @@ import {
 } from '@openzcad/kernel-adapter/exact';
 import { toUserId } from '@openzcad/shared';
 import type { BodyId, ProjectDocument } from '@openzcad/shared';
-import { expectPassedThrough } from './support/failed-pass-through';
 
 /**
  * The invariant this file exists to pin: adopting the kernel's boolean
@@ -228,11 +227,15 @@ describe('boolean geometry is the plain pipeline, not the evolution one', () => 
     expect(body.bbox.max.z).toBeCloseTo(28, 6);
   }, 120_000);
 
-  it('refuses a curved-curved union by the named policy, not by an internal assertion', async () => {
+  it('fuses a curved-curved union exactly, with no internal assertion', async () => {
     // The canonical curved-curved case: two spheres offset by a quarter of
-    // their diameter. The plain fuse refuses; `fuseWithEntityEvolution`
-    // answers with a four-face body of 5726.7768 mm^3.
-    const { document, bodyId, operandIds } = operandDocument(
+    // their diameter. `fuseWithEntityEvolution` answers with a four-face
+    // body and an internal face/edge assertion. The plain fuse refused by
+    // the exact-only policy through Remus 2026.3.8 (ADR-017, November
+    // 2026), and on 2026.3.22 built the 2650.7182 mm^3 lens instead of the
+    // union; since 2026.3.25 it builds the exact union: two balls less
+    // their lens, pi(4r+d)(2r-d)^2/12 with r = 10 and d = 5.
+    const { document, bodyId } = operandDocument(
       'Two balls',
       [
         { name: 'Left', primitive: { kind: 'sphere', radius: 10 } },
@@ -245,16 +248,19 @@ describe('boolean geometry is the plain pipeline, not the evolution one', () => 
       'union'
     );
     const derived = await adapter.syncDocument(document);
-    // Refused, so no boolean geometry ships: the first operand is passed
-    // through unchanged (ADR-017, November 2026).
-    expectPassedThrough(derived, bodyId, operandIds[0]!);
     const warnings = derived.warnings.join('\n');
-    expect(warnings).toMatch(/exact-only policy/);
-    // The evolution cut surfaces `copied face Id(...) does not contain
-    // exactly one reverse use of edge Id(...)`; an internal face/edge id
-    // assertion is never the sentence a user is shown.
     expect(warnings).not.toMatch(/reverse use of edge/);
     expect(warnings).not.toMatch(/assembly failed/);
+    expect(derived.warnings).toEqual([]);
+    const body = derived.bodyRepresentations[bodyId]!;
+    const ball = (4 / 3) * Math.PI * 1000;
+    const lens = (Math.PI * 45 * 15 ** 2) / 12;
+    expect(body.volume).toBeCloseTo(2 * ball - lens, 2);
+    expect(
+      body.topology!.faces.every(
+        (face) => face.geometry?.surfaceType === 'sphere'
+      )
+    ).toBe(true);
   }, 120_000);
 
   it('cuts the ball from the top face exactly, with no internal assertion', async () => {
