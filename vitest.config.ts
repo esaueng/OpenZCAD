@@ -80,6 +80,18 @@ export default defineConfig({
           import.meta.url
         )
       ),
+      '@openzcad/kernel-adapter/kernel-binary-prefetch': fileURLToPath(
+        new URL(
+          './packages/kernel-adapter/src/kernel-binary-prefetch.ts',
+          import.meta.url
+        )
+      ),
+      '@openzcad/kernel-adapter/mesh-file-import': fileURLToPath(
+        new URL(
+          './packages/kernel-adapter/src/mesh-file-import.ts',
+          import.meta.url
+        )
+      ),
       '@openzcad/kernel-adapter/topology-lineage': fileURLToPath(
         new URL(
           './packages/kernel-adapter/src/topology-lineage.ts',

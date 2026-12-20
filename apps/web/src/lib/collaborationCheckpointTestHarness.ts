@@ -1,7 +1,7 @@
 import 'fake-indexeddb/auto';
 import { IDBFactory } from 'fake-indexeddb';
 import { act, renderHook } from '@testing-library/react';
-import { afterEach, beforeEach, expect, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, expect, vi } from 'vitest';
 import {
   addPrimitiveFeature,
   createProjectDocument
@@ -12,6 +12,14 @@ import {
   type ProjectDocument
 } from '@openzcad/shared';
 import { useCollaboration } from './useCollaboration';
+import { loadRoomSession } from './collaborationRoomLoader';
+
+// The room session loads with a project's first join (#2861). Load it once
+// up front, so each case's socket opens in the effect itself, as every join
+// after the first does; `collaborationRoomLoad.test.tsx` covers the load.
+beforeAll(async () => {
+  await loadRoomSession();
+});
 
 export class Socket extends EventTarget {
   static readonly OPEN = 1;

@@ -49,6 +49,7 @@ import type {
   ExactExportFailures,
   ExactExportPlan,
   ExactExportTarget,
+  HistoryReplayReason,
   PersistedHistorySession,
   RebuildProgress,
   SectionBoundaryReport,
@@ -60,6 +61,7 @@ import type {
   SketchSolveAnchor,
   SketchSolveOutcome
 } from '@openzcad/kernel-adapter/exact';
+import type { ValidationRebuild } from '../lib/validationRebuild';
 import {
   substitutableOf,
   type ActiveRowOverride,
@@ -74,7 +76,11 @@ import {
   cloneDerivedSharingBodyGeometry,
   derivedSizeOfSharingBodyGeometry
 } from './exactRebuildCache';
-import { GeometryWorkerQueue } from './geometryWorkerQueue';
+import {
+  GeometryWorkerQueue,
+  MessageBarrier,
+  type MessageBarrierMessage
+} from './geometryWorkerQueue';
 import {
   TopologyTransport,
   type TopologyJson,
@@ -110,6 +116,13 @@ import {
   stepTranslationFormatOf
 } from '../lib/stepTranslationStore';
 import { KernelSessionPersistence } from './kernelSessionPersistence';
+import { prefetchKernelBinary } from '@openzcad/kernel-adapter/kernel-binary-prefetch';
+import {
+  epochNow,
+  kernelFetchSpans,
+  WorkerReadinessTimeline,
+  type WorkerReadiness
+} from '../lib/workerReadiness';
 import {
   measureSketchEntityFreedom,
   type SketchEntityFreedomReport
@@ -253,6 +266,12 @@ export type GeometryWorkerRequest =
        * remembered camera. Unset shows only the complete model.
        */
       progressiveRestore?: boolean;
+      /**
+       * #3000, a broadcast only: the main thread's count of the broadcasts
+       * it has posted, echoed by `live-stalled` so a stall said of an
+       * earlier broadcast is never read as one of a later.
+       */
+      liveSequence?: number;
     }
   | {
       type: 'export';
@@ -543,6 +562,8 @@ export type GeometryWorkerRequest =
        */
       type: 'cancel';
       requestId?: string;
+      /** Returning to the library after saving an owned local project. */
+      saveSessionFor?: ProjectId;
     }
   | {
       /**
@@ -597,6 +618,33 @@ export type GeometryWorkerRequest =
       persistSession: boolean;
     };
 
+/**
+ * #3000: the live model will not be built (or its draft display refined)
+ * again without an edit or a reload: its rebuild failed with no retry, or
+ * its retries for a font or a source ran out while online, or its draft's
+ * refinement failed twice. Said once nothing the worker has scheduled (a
+ * timed retry, a font still loading, the connection's return) can run it
+ * again; a retry that does run says so with a new live state anyway.
+ */
+export interface LiveStalledMessage {
+  type: 'live-stalled';
+  projectId: ProjectId;
+  version: number;
+  /** The broadcast it is said of (`liveSequence` on its `sync`; 0: none). */
+  liveSequence: number;
+  /**
+   * Set when only that content's draft display is stalled: the main thread
+   * shows it under any version (a presentation edit keeps it).
+   */
+  contentKey?: string;
+  /**
+   * Human-readable: what failed and what to do. Empty takes a stall back:
+   * the worker runs the model again after all (the connection returned, or
+   * went, so its return will), or an idle run may still recover it.
+   */
+  reason: string;
+}
+
 export type GeometryWorkerPhase =
   'starting' | 'loading-remus' | 'rebuilding' | 'ready' | 'failed';
 
@@ -610,6 +658,8 @@ export interface GeometryWorkerState {
   stale: boolean;
   error?: string;
   progress?: RebuildProgress;
+  /** This worker's first live `ready` only: where its time went. */
+  readiness?: WorkerReadiness;
 }
 
 /**
@@ -624,6 +674,8 @@ export type GeometrySyncResult =
       version: number;
       requestId?: string;
       transient?: boolean;
+      /** A one-off check's history rebuild (see `ValidationRebuild`). */
+      rebuild?: ValidationRebuild;
       derived: ProjectDocument['derived'];
       prepared?: PreparedDisplay;
       /** Topology placeholders are decoded before this result is adopted. */
@@ -928,6 +980,11 @@ export type GeometrySheetMetalFlatPatternResult =
     };
 
 export type GeometryWorkerResult =
+  /**
+   * #2974: the worker asks to have this posted straight back, to know it
+   * has read every message sent before it (`MessageBarrier`).
+   */
+  | MessageBarrierMessage
   | {
       /**
        * A text face a geometry preview was built without has loaded. A
@@ -945,6 +1002,7 @@ export type GeometryWorkerResult =
        */
       type: 'sources-arrived';
     }
+  | LiveStalledMessage
   | {
       type: 'prepare-pattern-display';
       projectId: string;
@@ -1087,11 +1145,22 @@ async function rowMeshBodies(exact: ExactKernel, document: ProjectDocument) {
     scope
   };
 }
+/**
+ * The steps behind this worker's first live `ready` (see
+ * `lib/workerReadiness.ts`). Module evaluation reaches here once the static
+ * imports above have loaded and run, which is what `boot` covers.
+ */
+const readiness = new WorkerReadinessTimeline(epochNow, {
+  start: performance.timeOrigin,
+  end: epochNow()
+});
 let exactKernelStatus: 'idle' | 'loading' | 'ready' | 'failed' = 'idle';
 let exactKernelError: unknown;
 let exactKernelPromise: Promise<ExactKernel | null> | null = null;
 let booleanProbeNeeded: typeof booleanEvolutionProbeNeeded | undefined;
 let rebuildMetrics: Record<string, number> = {};
+/** Why the current job's history build replayed from the first feature. */
+let rebuildReplayReason: HistoryReplayReason | undefined;
 /** Persisted-session helpers from the loaded adapter module. */
 let sessionModule:
   | {
@@ -1215,6 +1284,11 @@ function loadExactKernel(): Promise<ExactKernel | null> {
     return exactKernelPromise;
   }
   exactKernelStatus = 'loading';
+  readiness.begin('kernel');
+  const kernelLoadStartedMs = performance.now();
+  // The core binary's fetch and compile run beside the module's chunks
+  // instead of after them; its loader adopts the result.
+  prefetchKernelBinary();
   const attempt = import('@openzcad/kernel-adapter/exact').then((module) => {
     booleanProbeNeeded =
       'booleanEvolutionProbeNeeded' in module
@@ -1250,6 +1324,7 @@ function loadExactKernel(): Promise<ExactKernel | null> {
       shareRetainedMeasurements: true,
       onRebuildCacheEvent: (event) => {
         if (event.sessionRestore) lastSessionRestore = event.sessionRestore;
+        rebuildReplayReason = event.replayReason;
         rebuildMetrics = {
           replayedFeatures: event.replayed,
           restoredFeatures: event.restored,
@@ -1297,6 +1372,8 @@ function loadExactKernel(): Promise<ExactKernel | null> {
     (adapter) => {
       clearTimeout(budgetTimer);
       exactKernelStatus = 'ready';
+      readiness.end('kernel');
+      noteKernelFetches(kernelLoadStartedMs);
       return adapter;
     },
     (error: unknown) => {
@@ -1314,6 +1391,29 @@ function loadExactKernel(): Promise<ExactKernel | null> {
     }
   );
   return exactKernelPromise;
+}
+
+/** The kernel load's own fetches, for the first readiness (`kernel*`). */
+function noteKernelFetches(sinceMs: number): void {
+  if (readiness.done || typeof performance.getEntriesByType !== 'function')
+    return;
+  try {
+    const { scripts, wasm } = kernelFetchSpans(
+      performance.getEntriesByType('resource') as PerformanceResourceTiming[],
+      sinceMs
+    );
+    const origin = performance.timeOrigin;
+    if (scripts)
+      readiness.record(
+        'kernelScripts',
+        origin + scripts.start,
+        origin + scripts.end
+      );
+    if (wasm)
+      readiness.record('kernelWasm', origin + wasm.start, origin + wasm.end);
+  } catch {
+    // Timing only.
+  }
 }
 
 /** Results the adapter says waited on a font face or source still to come. */
@@ -1363,6 +1463,7 @@ const kernelSessions = new KernelSessionPersistence({
     sessionModule?.estimateStructuredBytes(session) ?? Number.POSITIVE_INFINITY,
   maxBytes: MAX_KERNEL_SESSION_BYTES,
   workSerial: () => workRequestSerial,
+  readBarrier: () => messageBarrier.wait(),
   yieldControl: () => geometryYield(),
   now: () => performance.now(),
   setTimer: (callback, ms) => setTimeout(callback, ms),
@@ -1454,6 +1555,80 @@ function clearEnvironmentRetry(): void {
   environmentRetryTimer = undefined;
 }
 
+/**
+ * #3000: what the awaiting broadcast's last build said it waited on, said
+ * as the stall's reason once nothing will run it again.
+ */
+let awaitingReason = '';
+/**
+ * The broadcast job (its gate token) whose watch for late font faces has
+ * not settled: a face it lands re-runs an awaiting broadcast, so the
+ * broadcast is not stalled until it has.
+ */
+let liveFontWatch: number | null = null;
+/** Whether a stall of the awaiting broadcast was said and not taken back. */
+let liveStallSaid = false;
+
+/** #3000: a transient build's stall, once its retries ran out online. */
+const TRANSIENT_STALL_REASON =
+  'The model was built without a font or an imported file it needs, which could not be loaded. Reload the page to try again.';
+
+/** #3000: a failed broadcast's stall. */
+function liveFailureStallReason(message: string): string {
+  return `The model could not be rebuilt: ${sentence(message)} Edit the model or reload the page to try again.`;
+}
+
+function sentence(message: string): string {
+  const trimmed = message.trim();
+  return /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`;
+}
+
+/** #3000: says the live model stalled (see `LiveStalledMessage`). */
+function postLiveStalled(
+  document: ProjectDocument,
+  reason: string,
+  contentKey?: string
+): void {
+  self.postMessage({
+    type: 'live-stalled',
+    projectId: document.projectId,
+    version: document.version,
+    liveSequence:
+      (latestBroadcast?.type === 'sync' && latestBroadcast.liveSequence) || 0,
+    ...(contentKey !== undefined ? { contentKey } : {}),
+    reason
+  } satisfies GeometryWorkerResult);
+}
+
+/** #3000: the awaiting broadcast's stall no longer holds; said once. */
+function takeBackLiveStall(): void {
+  if (!liveStallSaid || latestBroadcast?.type !== 'sync') return;
+  liveStallSaid = false;
+  postLiveStalled(latestBroadcast.document, '');
+}
+
+/**
+ * #3000: the awaiting broadcast is stalled once no timed retry is left, no
+ * font face it watches can still land, no idle analysis run of it (which
+ * reads its sources again) is still to come, and the browser is online
+ * (offline, the connection's return re-runs it). A new broadcast clears the
+ * wait.
+ */
+function stallIfNothingRetries(): void {
+  const request = latestBroadcast;
+  if (
+    request?.type !== 'sync' ||
+    !broadcastAwaitsEnvironment ||
+    environmentRetryTimer !== undefined ||
+    liveFontWatch !== null ||
+    nextAnalysisCompletion() !== null ||
+    (typeof navigator !== 'undefined' && navigator.onLine === false)
+  )
+    return;
+  liveStallSaid = true;
+  postLiveStalled(request.document, awaitingReason);
+}
+
 function scheduleEnvironmentRetry(): void {
   const request = latestBroadcast;
   const delay = ENVIRONMENT_RETRY_DELAYS_MS[environmentRetry];
@@ -1469,6 +1644,7 @@ function scheduleEnvironmentRetry(): void {
 
 function rerunLatestBroadcast(): void {
   clearEnvironmentRetry();
+  takeBackLiveStall();
   broadcastAwaitsEnvironment = false;
   if (latestBroadcast)
     queue.enqueue({
@@ -1487,6 +1663,11 @@ function environmentRecovery(): void {
   if (awaitedSources.size > 0) sourcesArrived();
 }
 self.ononline = environmentRecovery;
+// #3000: offline, the connection's return re-runs an awaiting broadcast, so
+// a stall said of it no longer holds.
+self.onoffline = () => {
+  if (broadcastAwaitsEnvironment) takeBackLiveStall();
+};
 
 interface GeometryWorkerJob {
   refinementGeneration?: number;
@@ -1632,6 +1813,9 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
   }
   if (request.type === 'complete-analysis') {
     if (await completePendingAnalysis(request)) armDisplayRefinement();
+    // #3000: the last idle run of an awaiting broadcast may leave nothing
+    // that re-runs it.
+    stallIfNothingRetries();
     return;
   }
   if (request.type === 'refine-edit-preview') {
@@ -1677,6 +1861,7 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
   const workerStartedMs = performance.now();
   const queueMs = workerStartedMs - job.queuedAtMs;
   rebuildMetrics = {};
+  rebuildReplayReason = undefined;
   let resultCacheHit = true;
   let transient = false;
   let forceFull = request.type === 'sync' && request.forceFull === true;
@@ -1996,13 +2181,17 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
     // Watched from here, not from the result: a face that outlived the
     // budget may land while the rebuild is still running.
     if (!job.requestId) {
-      void documentFontsArrived(document).then(
-        (arrived) =>
-          arrived &&
-          broadcastGate.isCurrent(job.broadcastToken) &&
-          environmentRecovery(),
-        () => undefined
-      );
+      const token = job.broadcastToken;
+      liveFontWatch = token;
+      void documentFontsArrived(document)
+        .catch(() => false)
+        .then((arrived) => {
+          if (liveFontWatch === token) liveFontWatch = null;
+          if (!broadcastGate.isCurrent(token)) return;
+          if (arrived) environmentRecovery();
+          // #3000: the last thing that could re-run the broadcast.
+          else stallIfNothingRetries();
+        });
     }
 
     if (
@@ -2623,14 +2812,17 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
             }
             // A reopened project's stored session, when this worker's
             // history kernel does not hold the project yet.
-            const persistedSession =
+            const offersSession =
               request.type === 'sync' &&
               !request.requestId &&
               persistsLiveSession(document.projectId) &&
               !request.analysis &&
-              !request.proposeCarry
-                ? await kernelSessions.offer(exact, document, contentKey!)
-                : undefined;
+              !request.proposeCarry;
+            if (offersSession) readiness.begin('session');
+            const persistedSession = offersSession
+              ? await kernelSessions.offer(exact, document, contentKey!)
+              : undefined;
+            if (offersSession) readiness.end('session');
             // Shown body by body only when the app asked; its packets are
             // tagged so the app can still hold them (`restore`).
             const progressiveRestore =
@@ -2648,6 +2840,10 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
                   ? cancelledRequests.has(job.requestId)
                   : false) || !broadcastGate.isCurrent(job.broadcastToken)
             };
+            if (!request.requestId) {
+              readiness.begin('build');
+              readiness.begin('geometry');
+            }
             const result = await exact.syncDocument(
               document,
               geometryProgress((progress) => {
@@ -2692,6 +2888,7 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
                       onGeometryReady: (geometry: GeometryReadyState) => {
                         if (!broadcastGate.isCurrent(job.broadcastToken))
                           return;
+                        readiness.end('geometry');
                         const encodingStartedMs = performance.now();
                         const packet = projectionSender.encode(
                           document.projectId,
@@ -2730,6 +2927,7 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
                 ...(defersAnalysis(request) ? { deferAnalysis: true } : {})
               }
             );
+            if (!request.requestId) readiness.end('build');
             if (persistedSession)
               kernelSessions.noteOutcome(
                 document.projectId,
@@ -2760,6 +2958,21 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
     if (!broadcastGate.isCurrent(job.broadcastToken)) {
       return;
     }
+    // How a one-off check's rebuild went, for the release trace and the
+    // direct-edit log; a result served from the cache rebuilt nothing.
+    const rebuild: ValidationRebuild | undefined =
+      request.requestId &&
+      rebuildMetrics.restoredFeatures !== undefined &&
+      rebuildMetrics.replayedFeatures !== undefined
+        ? {
+            detail: {
+              restored: rebuildMetrics.restoredFeatures,
+              replayed: rebuildMetrics.replayedFeatures,
+              total: document.featureOrder.length
+            },
+            ...(rebuildReplayReason ? { message: rebuildReplayReason } : {})
+          }
+        : undefined;
     const result: GeometrySyncResult = {
       type: 'sync',
       ok: true,
@@ -2767,6 +2980,7 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
       version: document.version,
       ...(request.requestId ? { requestId: request.requestId } : {}),
       ...(transient ? { transient: true } : {}),
+      ...(rebuild ? { rebuild } : {}),
       derived
     };
     if (request.requestId) {
@@ -2827,15 +3041,31 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
       if (transient && environmentRecovered) rerunLatestBroadcast();
       else {
         broadcastAwaitsEnvironment = transient;
+        awaitingReason = TRANSIENT_STALL_REASON;
         if (transient) scheduleEnvironmentRetry();
       }
     }
-    post(stateFor('ready', request, { stale: transient }));
+    // The first complete live result hands over where its time went; a
+    // superseded job's post is dropped, so it must not take the spans.
+    const firstReadiness =
+      !request.requestId &&
+      !transient &&
+      !readiness.done &&
+      broadcastGate.isCurrent(job.broadcastToken)
+        ? readiness.take()
+        : undefined;
+    post({
+      ...stateFor('ready', request, { stale: transient }),
+      ...(firstReadiness ? { readiness: firstReadiness } : {})
+    });
     if (request.type === 'sync')
       noteDisplayRefinement(request, derived, job.broadcastToken);
     if (request.type === 'sync' && !request.requestId)
       notePendingAnalysis(request, derived, job.broadcastToken);
     else if (request.type === 'sync') holdAnalysisCompletion(document);
+    // #3000: after the idle analysis it leaves is noted, which may yet
+    // read what it waited on.
+    if (!request.requestId) stallIfNothingRetries();
     // The live model at rest: persist its kernel session once idle, and
     // warm a restored kernel with this document, if the live policy allows
     // (`persistsLiveSession`; it may also allow it later). A draft waits for its
@@ -3049,8 +3279,14 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
       if (environmentRecovered) rerunLatestBroadcast();
       else {
         broadcastAwaitsEnvironment = true;
+        awaitingReason = liveFailureStallReason(message);
         scheduleEnvironmentRetry();
+        stallIfNothingRetries();
       }
+    } else if (!job.requestId && request.type === 'sync') {
+      // #3000: nothing re-runs any other failed broadcast (a kernel chunk
+      // a deploy removed, a refusal): only an edit or a reload.
+      postLiveStalled(request.document, liveFailureStallReason(message));
     }
   } finally {
     if (runningBroadcast?.token === job.broadcastToken) runningBroadcast = null;
@@ -3071,7 +3307,14 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
       cancelledRequests.delete(job.requestId);
     }
     // A drag's frames say a gesture is under way: no idle work behind them.
-    if (request.type !== 'preview-geometry') armDisplayRefinement();
+    // #3000: except the idle analysis an awaiting broadcast's stall waits
+    // on, armed past the gesture's hold, so the stall is said or the model
+    // recovers once the drag goes quiet, even if it never says it ended.
+    if (
+      request.type !== 'preview-geometry' ||
+      (broadcastAwaitsEnvironment && nextAnalysisCompletion() !== null)
+    )
+      armDisplayRefinement();
   }
 }
 
@@ -3395,10 +3638,19 @@ async function refineCommittedDisplay(
     // once, which after a dropped history cache is a full rebuild, so a
     // draft never stays on screen for want of a second attempt.
     pending.failures += 1;
-    if (pending.failures > 1)
+    if (pending.failures > 1) {
       pendingDisplayRefinements = pendingDisplayRefinements.filter(
         (entry) => entry !== pending
       );
+      // #3000: the draft on screen is never refined now; said, so what
+      // waits for the full-quality model (Draw) stops waiting.
+      if (pending.live && broadcastGate.isCurrent(pending.broadcastToken))
+        postLiveStalled(
+          document,
+          `The model’s full-quality display could not be built: ${sentence(errorMessage(error))} Edit the model or reload the page to try again.`,
+          contentKey
+        );
+    }
     return true;
   }
 }
@@ -3547,7 +3799,11 @@ function noteAnalysisDemand(
     : demand.bodyIds.filter((bodyId) => !pending.demanded.includes(bodyId));
   if (prioritized.length === 0) return;
   pending.demanded = [...new Set([...prioritized, ...pending.demanded])];
-  if (retry) pending.failures = 0;
+  if (retry) {
+    pending.failures = 0;
+    // #3000: the idle run reopened may read what the broadcast waited on.
+    takeBackLiveStall();
+  }
   // A run under way stops at its next analysis job and the next one starts
   // with these bodies.
   analysisDemandSerial += 1;
@@ -3604,6 +3860,14 @@ async function completePendingAnalysis(
         : { ...input, version: pending.liveVersion };
     const transient = exact.hasTransientFailures(result);
     if (transient) transientResults.add(result);
+    // #3000: the idle run read what the broadcast's own build waited on:
+    // the broadcast runs again (its analysis with it), so the live model
+    // reads complete (a ready state, not only a projection) rather than
+    // waiting on a retry that may never come.
+    if (!transient && broadcastAwaitsEnvironment) {
+      rerunLatestBroadcast();
+      return true;
+    }
     lastExactSyncKey = pending.contentKey;
     lastExactSyncEpoch = exact.currentMassPropertiesEpoch();
     const stillPending = hasPendingAnalysis(result);
@@ -3674,7 +3938,12 @@ async function completePendingAnalysis(
   }
 }
 
-const queue = new GeometryWorkerQueue<GeometryWorkerJob>(execute);
+const messageBarrier = new MessageBarrier((message) =>
+  self.postMessage(message)
+);
+const queue = new GeometryWorkerQueue<GeometryWorkerJob>(execute, () =>
+  messageBarrier.wait()
+);
 let refinementGeneration = 0;
 let refinementTimer: ReturnType<typeof setTimeout> | undefined;
 let refinedPreviewKey: string | undefined;
@@ -3685,7 +3954,15 @@ function previewRefinementKey(document: ProjectDocument): string {
   return `${document.projectId}:${document.featureOrder.slice(0, -1).join(',')}`;
 }
 
-self.onmessage = (event: MessageEvent<GeometryWorkerRequest>) => {
+self.onmessage = (
+  event: MessageEvent<GeometryWorkerRequest | MessageBarrierMessage>
+) => {
+  // Not input: the main thread's echo of a read barrier (#2974).
+  if (event.data.type === 'message-barrier') {
+    messageBarrier.settle(event.data.id);
+    return;
+  }
+  readiness.end('waiting');
   // Not input: preparing the kernel must not cancel a queued warm-up.
   if (event.data.type === 'prepare-kernel') {
     void loadExactKernel();
@@ -3782,11 +4059,18 @@ self.onmessage = (event: MessageEvent<GeometryWorkerRequest>) => {
       // Nothing is live: no draft is left to refine, no analysis to run.
       noteLiveContent(null);
       pendingAnalysisCompletion = null;
-      // The project closed: nothing of it is captured or warmed any more,
-      // so deleting it right after cannot be undone by a late write.
+      // Normal close can finish a pending snapshot of the live result.
+      // A deletion still wins in the store's retirement transaction.
+      const closing = request.saveSessionFor;
+      if (
+        closing &&
+        persistsLiveSession(closing) &&
+        liveCapturable?.document.projectId === closing
+      )
+        kernelSessions.close(closing, liveCapturable.contentKey);
+      else kernelSessions.forget();
       liveSessionPolicy = null;
       liveCapturable = null;
-      kernelSessions.forget();
     }
     // Idle again unless a drag is under way, which holds refinement back
     // until it ends or goes quiet.
@@ -3839,6 +4123,7 @@ self.onmessage = (event: MessageEvent<GeometryWorkerRequest>) => {
   if (isBroadcast) {
     clearEnvironmentRetry();
     environmentRetry = 0;
+    liveStallSaid = false;
     broadcastAwaitsEnvironment = environmentRecovered = false;
     latestBroadcast = request;
   }

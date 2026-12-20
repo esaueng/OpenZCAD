@@ -23,6 +23,11 @@ export type UnitsConversionPreparationWithMeasurements =
       measurements?: KeptMeasurementConversionCheck;
       /** The open project's kept rows never loaded, so none were checked. */
       measurementsUnchecked?: true;
+      /**
+       * The kept rows the check read (#2999), set when it checked them:
+       * the commit refuses a list that names anything else by then.
+       */
+      measurementsRead?: readonly Measurement[];
     })
   | Extract<UnitsConversionPreparation, { ok: false }>;
 

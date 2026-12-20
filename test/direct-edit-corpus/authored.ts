@@ -429,8 +429,8 @@ function offsetFacesFixture(
 }
 
 /**
- * The plate's top and bottom: parallel, but facing opposite ways, so the
- * kernel refuses to offset them together by one signed distance.
+ * The plate's top and bottom: parallel, but facing opposite ways, so one
+ * Offset Faces edit refuses to take them together.
  */
 async function opposedCapsOfPlate(
   adapter: ExactKernelAdapter,

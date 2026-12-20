@@ -10,6 +10,7 @@ import {
   findSketch,
   getLatestSketchId,
   holeBody,
+  holeOfBoreFace,
   importStepBody,
   listFeaturesInOrder,
   mirrorBody,
@@ -502,6 +503,39 @@ describe('M01 hole tables: rows and sizes (review)', () => {
     expect(sizes(resolved)).toEqual(['Ø6 THRU', 'Ø12 THRU']);
   });
 
+  it('keeps one hole’s bore split at its seam, or along it, one row (#2824)', () => {
+    // Its ends first, then the piece that joins them, and a seam's twin.
+    const resolved = resolveDrawingAnnotation(
+      table(TOP),
+      topView,
+      bores([
+        { hole: 'feat_thru', x: 20, z0: 0, z1: 4 },
+        { hole: 'feat_thru', x: 20, z0: 8, z1: 10 },
+        { hole: 'feat_thru', x: 20, z0: 4, z1: 8 },
+        { hole: 'feat_thru', x: 20, z0: 4, z1: 0 }
+      ]),
+      'mm',
+      () => callout(6)
+    );
+    expect(sizes(resolved)).toEqual(['Ø6 THRU']);
+    // With no mesh to say what lies between pieces apart, a row each:
+    // never one left out unsaid (#2824 re-check).
+    expect(
+      sizes(
+        resolveDrawingAnnotation(
+          table(TOP),
+          topView,
+          bores([
+            { hole: 'feat_thru', x: 20, z0: 6, z1: 10 },
+            { hole: 'feat_thru', x: 20, z0: 0, z1: 4 }
+          ]),
+          'mm',
+          () => callout(6)
+        )
+      )
+    ).toEqual(['Ø6 THRU', 'Ø6 THRU']);
+  });
+
   it('tells sizes apart by the model, not by the printed digits', () => {
     const resolved = resolveDrawingAnnotation(
       table(TOP),
@@ -607,6 +641,375 @@ describe('M01 hole tables: what the view shows (re-check)', () => {
     );
     expect(sizes(resolved)).toEqual(['Ø8 THRU', 'Ø8 THRU']);
   });
+
+  it('keeps one hole’s bores with its body between them as two rows (#2824 review)', () => {
+    // One hole's named bores on one axis (a feature pattern's copies a
+    // whole-body pattern stacked): with a face of the body between them
+    // they are two bores; with only air between, one bore across a gap.
+    // A square of the body's elsewhere, so that it has a mesh to read.
+    const aside = { x0: 0, x1: 2, y0: 0, y1: 2, z: 5 };
+    const stacked = (
+      covers: Parameters<typeof body>[1],
+      upper = { z0: 6, z1: 10 }
+    ) =>
+      resolve(
+        {
+          body_stack: body(
+            [
+              { hole: 'feat_hole', x: 20, ...upper },
+              { hole: 'feat_hole', x: 20, z0: 0, z1: 4 }
+            ],
+            [aside, ...(covers ?? [])]
+          )
+        },
+        () => eight({ depth: 4 }),
+        true
+      );
+    const two = ['Ø8 × 4 DEEP', 'Ø8 × 4 DEEP'];
+    expect(sizes(stacked([{ x0: 10, x1: 30, y0: 10, y1: 30, z: 5 }]))).toEqual(
+      two
+    );
+    // A strip across its axis, or anywhere across it short of its wall,
+    // is still the body between them: read from every face, not sampled
+    // (re-check).
+    for (const [x0, x1] of [
+      [18.9, 19.1],
+      [23.1, 23.3],
+      [16.7, 16.8]
+    ] as const)
+      expect(sizes(stacked([{ x0, x1, y0: 0, y1: 40, z: 5 }]))).toEqual(two);
+    expect(
+      sizes(stacked([{ x0: 19.5, x1: 20.5, y0: 0, y1: 40, z: 5 }]))
+    ).toEqual(two);
+    expect(
+      sizes(stacked([{ x0: 22.5, x1: 23.5, y0: 0, y1: 40, z: 5 }]))
+    ).toEqual(two);
+    expect(sizes(stacked([]))).toEqual(['Ø8 × 4 DEEP']);
+    // A piece far shorter than the probe's step back is read from inside
+    // itself, not from the cover just before it (re-check).
+    expect(
+      sizes(
+        stacked([{ x0: 10, x1: 30, y0: 10, y1: 30, z: 6.0025 }], {
+          z0: 6,
+          z1: 6.001
+        })
+      )
+    ).toEqual(['Ø8 × 4 DEEP']);
+  });
+
+  /**
+   * One hole's Ø8 bore pieces about (20, 20) down Z, each a wall of
+   * triangles from `from` to `to` round the axis, between heights that may
+   * slope with x; faces of the body across it, each a height over x and y
+   * in 0.5 mm squares, or flat quads; which pieces the topology says meet
+   * at an edge; and one hash for every piece, as two patches may share.
+   */
+  function walled(
+    pieces: {
+      from: number;
+      to: number;
+      bottom: (x: number) => number;
+      top: (x: number) => number;
+      /** Heights between, where its columns' triangles also end. */
+      rings?: number[];
+    }[],
+    surfaces: ((x: number, y: number) => number)[],
+    meeting: [number, number][] = [],
+    quads: (readonly [number, number, number])[][] = [],
+    hash?: number
+  ) {
+    const vertices: number[] = [];
+    const indices: number[] = [];
+    const faces = pieces.map(({ from, to, bottom, top, rings = [] }, index) => {
+      const triangleStart = indices.length / 3;
+      const steps = Math.round(((to - from) / (2 * Math.PI)) * 32);
+      let low = Infinity;
+      let high = -Infinity;
+      for (let k = 0; k < steps; k += 1) {
+        const at = vertices.length / 3;
+        const levels = rings.length + 2;
+        for (const t of [k, k + 1]) {
+          const angle = from + ((to - from) * t) / steps;
+          const x = 20 + 4 * Math.cos(angle);
+          const y = 20 + 4 * Math.sin(angle);
+          for (const z of [bottom(x), ...rings, top(x)]) vertices.push(x, y, z);
+          low = Math.min(low, bottom(x));
+          high = Math.max(high, top(x));
+        }
+        for (let level = 0; level + 1 < levels; level += 1) {
+          const [a, b] = [at + level, at + level + 1];
+          const [c, d] = [a + levels, b + levels];
+          indices.push(a, c, d, a, d, b);
+        }
+      }
+      return {
+        hash: hash ?? index + 1,
+        triangleStart,
+        triangleCount: indices.length / 3 - triangleStart,
+        reference: {
+          producingFeatureId: 'feat_hole',
+          lineageName: 'hole.face.bore'
+        },
+        geometry: {
+          surfaceType: 'Cylinder',
+          radius: 4,
+          axisStart: { x: 20, y: 20, z: low },
+          axisEnd: { x: 20, y: 20, z: high }
+        }
+      };
+    });
+    for (const height of surfaces)
+      for (let i = 0; i < 20; i += 1)
+        for (let j = 0; j < 20; j += 1) {
+          const at = vertices.length / 3;
+          for (const [x, y] of [
+            [15 + i / 2, 15 + j / 2],
+            [15.5 + i / 2, 15 + j / 2],
+            [15.5 + i / 2, 15.5 + j / 2],
+            [15 + i / 2, 15.5 + j / 2]
+          ] as const)
+            vertices.push(x, y, height(x, y));
+          indices.push(at, at + 1, at + 2, at, at + 2, at + 3);
+        }
+    for (const quad of quads) {
+      const at = vertices.length / 3;
+      for (const corner of quad) vertices.push(...corner);
+      indices.push(at, at + 1, at + 2, at, at + 2, at + 3);
+    }
+    const body = {
+      bbox: { min: { x: 0, y: 0, z: 0 }, max: { x: 40, y: 40, z: 10 } },
+      mesh: {
+        kind: 'mesh',
+        vertices: new Float32Array(vertices),
+        indices: new Uint32Array(indices)
+      },
+      topology: {
+        faces,
+        edges: meeting.map(([a, b], index) => ({
+          hash: 100 + index,
+          adjacentFaceHashes: [hash ?? a + 1, hash ?? b + 1]
+        }))
+      }
+    };
+    return sizes(resolve({ body_walled: body }, () => eight(), true));
+  }
+  const round = { from: 0, to: 2 * Math.PI };
+  const flat = (z: number) => () => z;
+  const sloped = (z: number, slope: number) => (x: number) =>
+    z + slope * (x - 20);
+
+  it('keeps one hole’s bores a sloped web parts as two rows (#2824 review)', () => {
+    // A 1 mm web at 45° across the bore: the bores' sloped ends pass each
+    // other along the axis, so their spans overlap with the web between.
+    const two = ['Ø8 THRU', 'Ø8 THRU'];
+    const parted = (z: number, slope: number, thick: number) =>
+      walled(
+        [
+          { ...round, bottom: flat(0), top: sloped(z, slope) },
+          { ...round, bottom: sloped(z + thick, slope), top: flat(10) }
+        ],
+        [sloped(z, slope), sloped(z + thick, slope)]
+      );
+    expect(parted(4.5, 1, 1)).toEqual(two);
+    // Whatever the faces' hashes say: an edge naming both walls (the
+    // lower's floor sharing the upper wall's hash, re-check), or one hash
+    // for both.
+    const webbed = (meeting: [number, number][], hash?: number) =>
+      walled(
+        [
+          { ...round, bottom: flat(0), top: sloped(4.5, 1) },
+          { ...round, bottom: sloped(5.5, 1), top: flat(10) }
+        ],
+        [sloped(4.5, 1), sloped(5.5, 1)],
+        meeting,
+        [],
+        hash
+      );
+    expect(webbed([[0, 1]])).toEqual(two);
+    expect(webbed([[0, 1]], 7)).toEqual(two);
+    // A web tapered to nothing at one point of the rim, where the walls
+    // touch but share no edge (re-check).
+    const tapered = (x: number) => 4.5 + (x - 20) + (24 - x) / 8;
+    expect(
+      walled(
+        [
+          { ...round, bottom: flat(0), top: sloped(4.5, 1) },
+          { ...round, bottom: tapered, top: flat(10) }
+        ],
+        [sloped(4.5, 1), tapered]
+      )
+    ).toEqual(two);
+    // A curved web tapered to nothing at two opposite points of the rim,
+    // where the walls touch at points but share no edge (re-check): with
+    // the bores' spans overlapping, or meeting end to end.
+    const lens = (lower: (x: number) => number) => (x: number) =>
+      lower(x) + 1 - ((x - 20) / 4) ** 2;
+    for (const lower of [sloped(5, 0.125), flat(5)])
+      expect(
+        walled(
+          [
+            { ...round, bottom: flat(0), top: lower },
+            { ...round, bottom: lens(lower), top: flat(10) }
+          ],
+          [lower, lens(lower)]
+        )
+      ).toEqual(two);
+    // A shallow web whose faces pass the bores' overlap (re-check).
+    expect(parted(5, 0.13, 1)).toEqual(two);
+    // A curved web, no one facet of which has a wall wholly each side
+    // (re-check).
+    const bowl = (z: number) => (x: number) => z + 0.15 * (x - 20) ** 2;
+    expect(
+      walled(
+        [
+          { ...round, bottom: flat(0), top: bowl(5) },
+          { ...round, bottom: bowl(6), top: flat(10) }
+        ],
+        [bowl(5), bowl(6)]
+      )
+    ).toEqual(two);
+    // Only air between them (a sloped slot): one bore across it.
+    expect(
+      walled(
+        [
+          { ...round, bottom: flat(0), top: sloped(4.5, 1) },
+          { ...round, bottom: sloped(5.5, 1), top: flat(10) }
+        ],
+        []
+      )
+    ).toEqual(['Ø8 THRU']);
+  });
+
+  it('keeps one hole’s bore split at its seam over a sloped or stepped floor one row (#2824 re-check)', () => {
+    // Two halves of one blind bore meeting at their seams, down to a floor
+    // at 45° that crosses both halves' span: read from the mesh, with no
+    // edges to say they meet, or one hash for both halves.
+    const floor = sloped(4.3, 1);
+    const halves = [
+      { from: 0, to: Math.PI, bottom: floor, top: flat(10) },
+      { from: Math.PI, to: 2 * Math.PI, bottom: floor, top: flat(10) }
+    ];
+    expect(walled(halves, [floor])).toEqual(['Ø8 THRU']);
+    expect(walled(halves, [floor], [], [], 7)).toEqual(['Ø8 THRU']);
+    // Down to a floor stepped at the seam: 3 under one half, 6 under the
+    // other, a riser between.
+    expect(
+      walled(
+        [
+          { from: 0, to: Math.PI, bottom: flat(3), top: flat(10), rings: [6] },
+          { from: Math.PI, to: 2 * Math.PI, bottom: flat(6), top: flat(10) }
+        ],
+        [],
+        [],
+        [
+          [
+            [15, 20, 3],
+            [25, 20, 3],
+            [25, 25, 3],
+            [15, 25, 3]
+          ],
+          [
+            [15, 15, 6],
+            [25, 15, 6],
+            [25, 20, 6],
+            [15, 20, 6]
+          ],
+          [
+            [15, 20, 3],
+            [25, 20, 3],
+            [25, 20, 6],
+            [15, 20, 6]
+          ]
+        ]
+      )
+    ).toEqual(['Ø8 THRU']);
+    // Open at one side, its halves sharing one seam 0.006 mm long, the
+    // stepped floor and riser below and beside it (re-check).
+    expect(
+      walled(
+        [
+          {
+            from: 0,
+            to: Math.PI,
+            bottom: flat(3),
+            top: flat(6.006),
+            rings: [6]
+          },
+          {
+            from: Math.PI,
+            to: 1.9 * Math.PI,
+            bottom: flat(6),
+            top: flat(10),
+            rings: [6.006]
+          }
+        ],
+        [],
+        [],
+        [
+          [
+            [15, 20, 3],
+            [25, 20, 3],
+            [25, 25, 3],
+            [15, 25, 3]
+          ],
+          [
+            [15, 15, 6],
+            [25, 15, 6],
+            [25, 20, 6],
+            [15, 20, 6]
+          ],
+          [
+            [15, 20, 3],
+            [25, 20, 3],
+            [25, 20, 6],
+            [15, 20, 6]
+          ]
+        ]
+      )
+    ).toEqual(['Ø8 THRU']);
+  });
+
+  it('reads a perforated plate’s bores across a slot without reading every face per bore (#2824 review)', () => {
+    // 20 × 20 through bores, each split by a slot, on a body of over
+    // 100,000 triangles: once per bore over every triangle took tens of
+    // seconds.
+    const bores: Bore[] = [];
+    for (let i = 0; i < 20; i += 1)
+      for (let j = 0; j < 20; j += 1) {
+        const x = 20 + i * 20;
+        const y = 20 + j * 20;
+        bores.push({ hole: 'feat_hole', x, y, z0: 6, z1: 10 });
+        bores.push({ hole: 'feat_hole', x, y, z0: 0, z1: 4 });
+      }
+    const piece = body(bores);
+    const vertices: number[] = [];
+    const indices: number[] = [];
+    // The slot's floor and roof, in 2 mm squares, clear of every bore.
+    const nearest = (n: number) =>
+      20 + 20 * Math.max(0, Math.min(19, Math.round((n - 20) / 20)));
+    for (const z of [4, 6])
+      for (let i = 0; i < 200; i += 1)
+        for (let j = 0; j < 200; j += 1) {
+          const x0 = 10 + i * 2;
+          const y0 = 10 + j * 2;
+          if (
+            Math.hypot(x0 + 1 - nearest(x0 + 1), y0 + 1 - nearest(y0 + 1)) < 6
+          )
+            continue;
+          const at = vertices.length / 3;
+          vertices.push(x0, y0, z, x0 + 2, y0, z, x0 + 2, y0 + 2, z);
+          vertices.push(x0, y0 + 2, z);
+          indices.push(at, at + 1, at + 2, at, at + 2, at + 3);
+        }
+    piece.mesh.vertices = new Float32Array(vertices);
+    piece.mesh.indices = new Uint32Array(indices);
+    expect(indices.length / 3).toBeGreaterThan(100_000);
+    const started = performance.now();
+    const listed = sizes(resolve({ body_plate: piece }, () => eight(), true));
+    const took = performance.now() - started;
+    expect(Array.isArray(listed) ? listed.length : listed).toBe(400);
+    expect(took).toBeLessThan(10_000);
+  }, 60_000);
 
   it('hides a bore a thin cover just over it hides, far from the origin', () => {
     const covered = body(
@@ -978,6 +1381,530 @@ describe('M01 hole tables: every bore the view sees (#2092, #2170, #2081)', () =
     ).toBeNull();
   }, 180_000);
 
+  it('calls out a fresh diameter on a modeled tap’s drill rim as its thread (#2291)', async () => {
+    const { document: cosmetic, modeled } = await tappedPlate();
+    const document = modeledThread(cosmetic, modeled);
+    const derived = await adapter.syncDocument(document);
+    const bodyId = last(document);
+    const body = derived.bodyRepresentations[bodyId]!;
+    const top = view(TOP, bodyId);
+    /** The top rim of `radius` about the axis at plate (x, y). */
+    const rim = (x: number, y: number, radius: number) =>
+      body.topology!.edges.find(
+        (edge) =>
+          edge.curve?.circle &&
+          Math.abs(edge.curve.circle.radius - radius) < 1e-6 &&
+          Math.abs(edge.curve.circle.center.z - body.bbox.max.z) < 1e-6 &&
+          Math.hypot(
+            edge.curve.circle.center.x - (body.bbox.min.x + x),
+            edge.curve.circle.center.y - (body.bbox.min.y + y)
+          ) < 1e-6
+      );
+    const label = (
+      edge: ReturnType<typeof rim>,
+      holes: HoleCalloutLookup = calloutsOf(document, derived)
+    ) => {
+      expect(edge).toBeDefined();
+      const resolved = resolveDrawingAnnotation(
+        {
+          annotationId: 'dann_d' as DrawingAnnotationId,
+          kind: 'diameter',
+          viewId: TOP,
+          // A fresh pick: the modeled rim carries only its hash.
+          edge: {
+            bodyId,
+            hash: edge!.hash,
+            ...(edge!.reference ? { reference: edge!.reference } : {})
+          },
+          placementMm: { x: 10, y: 10 }
+        },
+        top,
+        derived.bodyRepresentations,
+        'mm',
+        holes
+      );
+      return resolved.ok ? resolved.resolved.label : resolved;
+    };
+    const drill = 5.1054 / 2;
+    // The modeled tap's drill rim, which names no hole, reads its thread as
+    // the cosmetic tap's rim does.
+    const modeledRim = rim(15, 22, drill);
+    expect(
+      body.topology!.faces.some(
+        (face) =>
+          modeledRim!.adjacentFaceHashes?.includes(face.hash) &&
+          face.reference &&
+          holeOfBoreFace(face.reference)
+      )
+    ).toBe(false);
+    expect(label(modeledRim)).toBe('1/4-20 UNC THRU');
+    expect(label(rim(38, 13, drill))).toBe('1/4-20 UNC THRU');
+    // The thread's major diameter is no tap drill: measured, as before.
+    expect(label(rim(15, 22, 6.35 / 2))).toBe('Ø6.35');
+    // The plain Ø4 hole is still its diameter.
+    expect(label(rim(31, 27, 2))).toBe('Ø4');
+    // Only a hole placed on the rim's axis lends it a thread: with the
+    // modeled tap's bore read elsewhere, the rim is its diameter alone.
+    const holes = calloutsOf(document, derived);
+    const elsewhere: HoleCalloutLookup = Object.assign(
+      (featureId: FeatureId) => holes(featureId),
+      {
+        holeIds: () => holes.holeIds!(),
+        holePlacement: (featureId: FeatureId, body: BodyId) => {
+          const placement = holes.holePlacement!(featureId, body);
+          return {
+            ...placement,
+            bores: placement.bores.map((bore) => ({
+              ...bore,
+              axis: bore.axis && {
+                ...bore.axis,
+                point: { ...bore.axis.point, x: bore.axis.point.x + 1 }
+              }
+            }))
+          };
+        }
+      }
+    );
+    expect(label(modeledRim, elsewhere)).toBe('Ø5.11');
+  }, 180_000);
+
+  /** A fresh diameter's label on `edge` of body `bodyId`, in `viewed`. */
+  function rimLabel(
+    document: ProjectDocument,
+    bodies: AnnotationBodies,
+    viewed: DrawingView,
+    bodyId: BodyId,
+    edge: { hash: number } | undefined
+  ) {
+    expect(edge).toBeDefined();
+    const resolved = resolveDrawingAnnotation(
+      {
+        annotationId: 'dann_d' as DrawingAnnotationId,
+        kind: 'diameter',
+        viewId: viewed.viewId,
+        edge: { bodyId, hash: edge!.hash },
+        placementMm: { x: 10, y: 10 }
+      },
+      viewed,
+      bodies,
+      'mm',
+      // Read from the document's own build, which `document` carries.
+      holeCalloutLookup(document)
+    );
+    return resolved.ok ? resolved.resolved.label : resolved;
+  }
+
+  it('lends a modeled tap’s thread to no coaxial bore past material (#2291 review)', async () => {
+    // A 1/4-20 tap modeled through a 12 plate, a second plate joined under
+    // it, and a plain bore of the tap drill's size 6 into the bottom: one
+    // axis, one diameter, 6 of material between them.
+    let document = plateOf(12);
+    document = await drill(document, 15, 22, {
+      standard: { system: 'ansi', size: '1/4', kind: 'tap-drill' },
+      tapped: {}
+    });
+    const plate = last(document);
+    document = addPrimitiveFeature(document, {
+      name: 'Under',
+      primitiveKind: 'box',
+      dimensions: { width: 60, height: 40, depth: 12 }
+    });
+    document = transformBody(document, {
+      name: 'Lower',
+      targetBodyId: last(document),
+      translation: { x: 0, y: 0, z: -12 }
+    }).document;
+    document = booleanBodies(document, {
+      name: 'Join',
+      operation: 'union',
+      targetBodyIds: [plate, last(document)]
+    }).document;
+    document = await drill(
+      document,
+      15,
+      22,
+      { diameter: 5.1054, depthMode: 'blind', depth: 6 },
+      'bottom'
+    );
+    const derived = await adapter.syncDocument(document);
+    document = { ...document, derived };
+    const bodyId = last(document);
+    const body = derived.bodyRepresentations[bodyId]!;
+    const rimAt = (z: number) =>
+      body.topology!.edges.find(
+        (edge) =>
+          edge.curve?.circle &&
+          Math.abs(edge.curve.circle.radius - 5.1054 / 2) < 1e-6 &&
+          Math.abs(edge.curve.circle.center.z - z) < 1e-6 &&
+          Math.hypot(
+            edge.curve.circle.center.x - 15,
+            edge.curve.circle.center.y - 22
+          ) < 1e-6
+      );
+    const top = view(TOP, bodyId);
+    const bottom: DrawingView = { ...top, orientation: 'bottom' };
+    // The tap's own rim reads its thread; the plain bore's its diameter.
+    expect(
+      rimLabel(document, derived.bodyRepresentations, top, bodyId, rimAt(12))
+    ).toBe('1/4-20 UNC THRU');
+    expect(
+      rimLabel(
+        document,
+        derived.bodyRepresentations,
+        bottom,
+        bodyId,
+        rimAt(-12)
+      )
+    ).toBe('Ø5.11');
+    // Nor where the plain bore's faces name no hole (a cut, an import):
+    // its cylinder meets none of the thread's roots.
+    const unnamed: AnnotationBodies = {
+      ...derived.bodyRepresentations,
+      [bodyId]: {
+        ...body,
+        topology: {
+          ...body.topology!,
+          faces: body.topology!.faces.map((face) =>
+            face.reference && holeOfBoreFace(face.reference)
+              ? { ...face, reference: undefined }
+              : face
+          )
+        }
+      }
+    };
+    expect(rimLabel(document, unnamed, bottom, bodyId, rimAt(-12))).toBe(
+      'Ø5.11'
+    );
+    expect(rimLabel(document, unnamed, top, bodyId, rimAt(12))).toBe(
+      '1/4-20 UNC THRU'
+    );
+  }, 180_000);
+
+  /** The circular edge of `radius` centred at (x, y, z) in `body`. */
+  const rimOf = (
+    body: AnnotationBodies[string],
+    x: number,
+    y: number,
+    z: number,
+    radius: number
+  ) =>
+    body!.topology!.edges.find(
+      (edge) =>
+        edge.curve?.circle &&
+        Math.abs(edge.curve.circle.radius - radius) < 1e-6 &&
+        Math.hypot(
+          edge.curve.circle.center.x - x,
+          edge.curve.circle.center.y - y,
+          edge.curve.circle.center.z - z
+        ) < 1e-6
+    );
+
+  /** `bodies` with body `bodyId`'s bores naming no hole (a cut, an import). */
+  const unnamedBores = (
+    bodies: AnnotationBodies,
+    bodyId: BodyId
+  ): AnnotationBodies => {
+    const body = bodies[bodyId]!;
+    return {
+      ...bodies,
+      [bodyId]: {
+        ...body,
+        topology: {
+          ...body.topology!,
+          faces: body.topology!.faces.map((face) =>
+            face.reference && holeOfBoreFace(face.reference)
+              ? { ...face, reference: undefined }
+              : face
+          )
+        }
+      }
+    };
+  };
+
+  it('calls out both drill rims of a modeled tap stopped short of its bore (#2291 re-check)', async () => {
+    // A 1/4-20 thread modeled 5 into a Ø5.1054 bore through a 12 plate: the
+    // drill beyond the thread is the same tapped hole's.
+    let document = plateOf(12);
+    document = await drill(document, 15, 22, {
+      standard: { system: 'ansi', size: '1/4', kind: 'tap-drill' },
+      tapped: { length: 5 }
+    });
+    const derived = await adapter.syncDocument(document);
+    document = { ...document, derived };
+    const bodyId = last(document);
+    const bodies = derived.bodyRepresentations;
+    const top = view(TOP, bodyId);
+    const bottom: DrawingView = { ...top, orientation: 'bottom' };
+    const drillRadius = 5.1054 / 2;
+    const callout = '1/4-20 UNC × 5 DEEP, Ø5.11 THRU';
+    for (const read of [
+      bodies,
+      unnamedBores(bodies, bodyId)
+    ] as AnnotationBodies[]) {
+      expect(
+        rimLabel(
+          document,
+          read,
+          top,
+          bodyId,
+          rimOf(read[bodyId], 15, 22, 12, drillRadius)
+        )
+      ).toBe(callout);
+      expect(
+        rimLabel(
+          document,
+          read,
+          bottom,
+          bodyId,
+          rimOf(read[bodyId], 15, 22, 0, drillRadius)
+        )
+      ).toBe(callout);
+    }
+  }, 180_000);
+
+  it('lends a modeled tap’s thread to no bore inside a coaxial boss of its major diameter (#2291 re-check)', async () => {
+    // A 1/4-20 tap modeled through a 12 plate, a plate joined under it and a
+    // Ø6.35 boss under that, a bore of the tap drill's size 3 into the boss:
+    // the boss's outside is the thread's major diameter on its axis, but no
+    // bore.
+    let document = plateOf(12);
+    document = await drill(document, 15, 22, {
+      standard: { system: 'ansi', size: '1/4', kind: 'tap-drill' },
+      tapped: {}
+    });
+    const plate = last(document);
+    document = addPrimitiveFeature(document, {
+      name: 'Under',
+      primitiveKind: 'box',
+      dimensions: { width: 60, height: 40, depth: 12 }
+    });
+    document = transformBody(document, {
+      name: 'Lower',
+      targetBodyId: last(document),
+      translation: { x: 0, y: 0, z: -12 }
+    }).document;
+    const under = last(document);
+    document = addPrimitiveFeature(document, {
+      name: 'Boss',
+      primitiveKind: 'cylinder',
+      dimensions: { radius: 6.35 / 2, height: 6 }
+    });
+    const boss = last(document);
+    const bbox = (await adapter.syncDocument(document)).bodyRepresentations[
+      boss
+    ]!.bbox;
+    document = transformBody(document, {
+      name: 'Place boss',
+      targetBodyId: boss,
+      translation: {
+        x: 15 - (bbox.min.x + bbox.max.x) / 2,
+        y: 22 - (bbox.min.y + bbox.max.y) / 2,
+        z: -12 - bbox.max.z
+      }
+    }).document;
+    document = booleanBodies(document, {
+      name: 'Join',
+      operation: 'union',
+      targetBodyIds: [plate, under, boss]
+    }).document;
+    document = await drill(
+      document,
+      15,
+      22,
+      { diameter: 5.1054, depthMode: 'blind', depth: 3 },
+      'bottom'
+    );
+    const derived = await adapter.syncDocument(document);
+    document = { ...document, derived };
+    const bodyId = last(document);
+    const bodies = derived.bodyRepresentations;
+    const top = view(TOP, bodyId);
+    const bottom: DrawingView = { ...top, orientation: 'bottom' };
+    const drillRadius = 5.1054 / 2;
+    // The boss is there: its outside, the thread's major diameter.
+    expect(rimOf(bodies[bodyId], 15, 22, -18, 6.35 / 2)).toBeDefined();
+    for (const read of [
+      bodies,
+      unnamedBores(bodies, bodyId)
+    ] as AnnotationBodies[]) {
+      expect(
+        rimLabel(
+          document,
+          read,
+          bottom,
+          bodyId,
+          rimOf(read[bodyId], 15, 22, -18, drillRadius)
+        )
+      ).toBe('Ø5.11');
+      expect(
+        rimLabel(
+          document,
+          read,
+          top,
+          bodyId,
+          rimOf(read[bodyId], 15, 22, 12, drillRadius)
+        )
+      ).toBe('1/4-20 UNC THRU');
+    }
+  }, 180_000);
+
+  /**
+   * A 12 plate with a 1/4-20 tap modeled through it (`length`: stopped
+   * short), and a 12 plate joined under it, both corners at the origin.
+   */
+  async function tapOverPlate(tapped: { length?: number } = {}) {
+    let document = plateOf(12);
+    document = await drill(document, 15, 22, {
+      standard: { system: 'ansi', size: '1/4', kind: 'tap-drill' },
+      tapped
+    });
+    const plate = last(document);
+    document = addPrimitiveFeature(document, {
+      name: 'Under',
+      primitiveKind: 'box',
+      dimensions: { width: 60, height: 40, depth: 12 }
+    });
+    document = transformBody(document, {
+      name: 'Lower',
+      targetBodyId: last(document),
+      translation: { x: 0, y: 0, z: -12 }
+    }).document;
+    return booleanBodies(document, {
+      name: 'Join',
+      operation: 'union',
+      targetBodyIds: [plate, last(document)]
+    }).document;
+  }
+
+  it('lends a modeled tap’s thread to no counterbored pilot whose recess is its major diameter (#2291 re-check)', async () => {
+    // Under the tap, 12 of material, then from the bottom a Ø6.35 recess 3
+    // deep and a Ø5.1054 pilot 3 past it: the recess is the thread's major
+    // diameter on its axis and meets the pilot at the shoulder, no root.
+    let document = await tapOverPlate();
+    document = await drill(
+      document,
+      15,
+      22,
+      {
+        style: 'counterbore',
+        diameter: 5.1054,
+        depthMode: 'blind',
+        depth: 6,
+        counterboreDiameter: 6.35,
+        counterboreDepth: 3
+      },
+      'bottom'
+    );
+    const derived = await adapter.syncDocument(document);
+    document = { ...document, derived };
+    const bodyId = last(document);
+    const bodies = derived.bodyRepresentations;
+    const bottom: DrawingView = {
+      ...view(TOP, bodyId),
+      orientation: 'bottom'
+    };
+    const drillRadius = 5.1054 / 2;
+    expect(rimOf(bodies[bodyId], 15, 22, -12, 6.35 / 2)).toBeDefined();
+    for (const read of [
+      bodies,
+      unnamedBores(bodies, bodyId)
+    ] as AnnotationBodies[])
+      expect(
+        rimLabel(
+          document,
+          read,
+          bottom,
+          bodyId,
+          rimOf(read[bodyId], 15, 22, -9, drillRadius)
+        )
+      ).toBe('Ø5.11');
+  }, 180_000);
+
+  it('chains no bore across a thin floor to a modeled tap far from the origin (#2291 re-check)', async () => {
+    // A tap modeled 5 into the top of a 12 plate, its plain drill out the
+    // bottom onto the plate joined under it, a Ø5.1054 pocket 11.95 up into
+    // that from below, 0.05 short of the drill: all moved 100 000 along X.
+    let document = await tapOverPlate({ length: 5 });
+    document = await drill(
+      document,
+      15,
+      22,
+      { diameter: 5.1054, depthMode: 'blind', depth: 11.95 },
+      'bottom'
+    );
+    const far = 100_000;
+    document = transformBody(document, {
+      name: 'Far',
+      targetBodyId: last(document),
+      translation: { x: far, y: 0, z: 0 }
+    }).document;
+    const derived = await adapter.syncDocument(document);
+    document = { ...document, derived };
+    const bodyId = last(document);
+    const bodies = derived.bodyRepresentations;
+    const top = view(TOP, bodyId);
+    const bottom: DrawingView = { ...top, orientation: 'bottom' };
+    const drillRadius = 5.1054 / 2;
+    for (const read of [
+      bodies,
+      unnamedBores(bodies, bodyId)
+    ] as AnnotationBodies[]) {
+      // The tap still reads its thread at its own rim.
+      expect(
+        rimLabel(
+          document,
+          read,
+          top,
+          bodyId,
+          rimOf(read[bodyId], far + 15, 22, 12, drillRadius)
+        )
+      ).toBe('1/4-20 UNC × 5 DEEP, Ø5.11 THRU');
+      expect(
+        rimLabel(
+          document,
+          read,
+          bottom,
+          bodyId,
+          rimOf(read[bodyId], far + 15, 22, -12, drillRadius)
+        )
+      ).toBe('Ø5.11');
+    }
+  }, 180_000);
+
+  it('lends a scaled modeled tap’s thread to no edge its scale makes the drill’s size (#2291 review)', async () => {
+    // Scaled down by drill / major, the modeled tap's major diameter is the
+    // stored tap drill's: still the thread's root, not a tap drill.
+    const { document: cosmetic, modeled } = await tappedPlate();
+    let document = modeledThread(cosmetic, modeled);
+    document = transformBody(document, {
+      name: 'Shrink',
+      targetBodyId: last(document),
+      translation: { x: 0, y: 0, z: 0 },
+      scale: 5.1054 / 6.35
+    }).document;
+    const derived = await adapter.syncDocument(document);
+    document = { ...document, derived };
+    const bodyId = last(document);
+    const body = derived.bodyRepresentations[bodyId]!;
+    const rims = body.topology!.edges.filter(
+      (edge) =>
+        edge.curve?.circle &&
+        Math.abs(edge.curve.circle.radius - 5.1054 / 2) < 1e-6 &&
+        Math.abs(edge.curve.circle.center.z - body.bbox.max.z) < 1e-6
+    );
+    expect(rims.length).toBeGreaterThan(0);
+    for (const rim of rims)
+      expect(
+        rimLabel(
+          document,
+          derived.bodyRepresentations,
+          view(TOP, bodyId),
+          bodyId,
+          rim
+        )
+      ).toBe('Ø5.11');
+  }, 180_000);
+
   it('reads an imported STEP’s holes from their geometry (#2081)', async () => {
     let source = addPrimitiveFeature(
       createProjectDocument('Housing', toUserId('user_m01')),
@@ -1198,6 +2125,33 @@ describe('M01 hole tables: every bore the view sees (#2092, #2170, #2081)', () =
     expect(drawn).toContain('Ø6 × 9 DEEP, CBORE Ø10 × 3 DEEP');
     expect(drawn).toContain('Ø6 × 7 DEEP, CSK Ø12 × 90°');
     expect(drawn.some((text) => text.endsWith('...'))).toBe(false);
+  }, 180_000);
+
+  it('reads an imported countersink’s included angle from its cone (#3162)', async () => {
+    // Remus's cone halfAngle is from the radial plane: on main an 82°
+    // countersink read 98°, a 120° one 60°.
+    let source = plateOf(12);
+    source = await drill(source, 15, 20, {
+      style: 'countersink',
+      diameter: 6,
+      depthMode: 'blind',
+      depth: 7,
+      countersinkDiameter: 12,
+      countersinkAngleDeg: 82
+    });
+    source = await drill(source, 45, 20, {
+      style: 'countersink',
+      diameter: 6,
+      depthMode: 'blind',
+      depth: 7,
+      countersinkDiameter: 12,
+      countersinkAngleDeg: 120
+    });
+    const { document, derived } = await roundTrip(source);
+    expect(sizes(resolveTop(document, derived.bodyRepresentations))).toEqual([
+      'Ø6 × 7 DEEP, CSK Ø12 × 82°',
+      'Ø6 × 7 DEEP, CSK Ø12 × 120°'
+    ]);
   }, 180_000);
   it('reads a through bore under an overhang of its own body as through (round 3)', async () => {
     // A bracket: a 12 lower flange, a 1 air gap, a 4 upper flange, joined
@@ -1992,6 +2946,99 @@ describe('M01 hole tables: every bore the view sees (#2092, #2170, #2081)', () =
         shared
       )
     ).toMatchObject({ ok: false, reason: 'holes-unread' });
+  }, 180_000);
+
+  it('lists both bores of one tap a turned copy stacks on its axis (#2824)', async () => {
+    // An 8 deep 1/4-20 tap threaded 5 into the top of a 12 plate at
+    // (15, 22); the plate copied turned half a turn about X round
+    // (0, 22, 0) and joined to it: one axis, two right-hand taps of one
+    // hole, one in from the top and one from the bottom, 8 of material
+    // between them.
+    let document = await drill(plateOf(12), 15, 22, {
+      standard: { system: 'ansi', size: '1/4', kind: 'tap-drill' },
+      depthMode: 'blind',
+      depth: 8,
+      tapped: { length: 5 }
+    });
+    const plate = last(document);
+    document = transformBody(document, {
+      name: 'Turned copy',
+      targetBodyId: plate,
+      translation: { x: 0, y: 0, z: 0 },
+      rotationDeg: { x: 180, y: 0, z: 0 },
+      pivot: { x: 0, y: 22, z: 0 },
+      copy: true
+    }).document;
+    document = booleanBodies(document, {
+      name: 'Join',
+      operation: 'union',
+      targetBodyIds: [plate, last(document)]
+    }).document;
+    const joined = last(document);
+    const derived = await adapter.syncDocument(document);
+    expect(derived.bodyRepresentations[joined]?.consumed).toBe(false);
+    const holes = calloutsOf(document, derived);
+    const read = (hiddenLines: boolean) =>
+      resolveDrawingAnnotation(
+        table(TOP),
+        { ...view(TOP, joined), hiddenLines },
+        derived.bodyRepresentations,
+        'mm',
+        holes
+      );
+    // With hidden lines both bores show: each its own row, at one place.
+    const seen = read(true);
+    expect(seen.ok).toBe(true);
+    if (!seen.ok || seen.resolved.kind !== 'hole-table') return;
+    expect(seen.resolved.rows).toEqual([
+      ['A1', '15', '22', '1/4-20 UNC × 5 DEEP, Ø5.11 × 8 DEEP'],
+      ['A2', '15', '22', '1/4-20 UNC × 5 DEEP, Ø5.11 × 8 DEEP']
+    ]);
+    expect(seen.resolved.unread).toBeUndefined();
+    // Without them only the top one's opening shows.
+    expect(sizes(read(false))).toEqual(['1/4-20 UNC × 5 DEEP, Ø5.11 × 8 DEEP']);
+  }, 180_000);
+
+  it('keeps one modeled tap through a joined plate one row (#2824)', async () => {
+    // The plate and its turned copy joined first, then one 1/4-20 tap
+    // threaded through all 24 of it: one bore, one row, seen either way.
+    let document = plateOf(12);
+    const plate = last(document);
+    document = transformBody(document, {
+      name: 'Turned copy',
+      targetBodyId: plate,
+      translation: { x: 0, y: 0, z: 0 },
+      rotationDeg: { x: 180, y: 0, z: 0 },
+      pivot: { x: 0, y: 22, z: 0 },
+      copy: true
+    }).document;
+    document = booleanBodies(document, {
+      name: 'Join',
+      operation: 'union',
+      targetBodyIds: [plate, last(document)]
+    }).document;
+    document = await drill(document, 15, 22, {
+      standard: { system: 'ansi', size: '1/4', kind: 'tap-drill' },
+      tapped: {}
+    });
+    const joined = last(document);
+    const derived = await adapter.syncDocument(document);
+    const holes = calloutsOf(document, derived);
+    for (const hiddenLines of [false, true]) {
+      const resolved = resolveDrawingAnnotation(
+        table(TOP),
+        { ...view(TOP, joined), hiddenLines },
+        derived.bodyRepresentations,
+        'mm',
+        holes
+      );
+      expect(resolved.ok).toBe(true);
+      if (!resolved.ok || resolved.resolved.kind !== 'hole-table') return;
+      expect(resolved.resolved.rows).toEqual([
+        ['A1', '15', '22', '1/4-20 UNC THRU']
+      ]);
+      expect(resolved.resolved.unread).toBeUndefined();
+    }
   }, 180_000);
 
   it('tells equal taps of a plate joined to its mirror apart by hand alone (#2496)', async () => {

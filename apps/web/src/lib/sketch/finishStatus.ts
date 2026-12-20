@@ -6,6 +6,10 @@
  * sketch closed without that edit, with the same reason History gives.
  */
 
+import type { SketchSolveStatus } from '../../components/SketchToolRail';
+import { errorMessage } from '../errors';
+import { FeatureBuildError } from '../featureValidation';
+
 /** The last edit of a sketch session that was refused (rolled back). */
 export interface SketchEditRefusalRecord {
   /** The sketch session it was refused in (`sketchSessionGenerationRef`). */
@@ -76,6 +80,48 @@ export function sketchFinishStatus(
   return { text: `${closed}: ${sentence}`, refusal: true };
 }
 
+/**
+ * The sketch badge a failed solve-then-commit edit leaves (#2160), or
+ * `undefined` to keep the one showing. A `FeatureBuildError` is a dependent
+ * feature refusing the rebuild after the solver succeeded: the edit was not
+ * saved, so the committed sketch and its constraint status stand, and the
+ * refusal names that feature (History files it as "Edit not saved"). A
+ * `SketchRebuildError` is the commit of a solved edit failing for another
+ * reason (#3193). Any other error is the solve's own failure.
+ */
+export function sketchEditFailureBadge(
+  error: unknown
+): SketchSolveStatus | undefined {
+  return error instanceof FeatureBuildError ||
+    error instanceof SketchRebuildError
+    ? undefined
+    : { label: 'Solve failed', tone: 'warn' };
+}
+
+/**
+ * The commit of a solved sketch edit failed for a reason other than a
+ * dependent feature's refusal: a geometry worker crash, a rejected rebuild
+ * (#3193). The solve succeeded and nothing was saved, so this is no
+ * constraint problem.
+ */
+export class SketchRebuildError extends Error {}
+
+/**
+ * Runs the commit of a solved sketch edit, so a failure there reads as the
+ * rebuild failure it is rather than a solve failure (#3193). A
+ * `FeatureBuildError` passes through unchanged (#2160).
+ */
+export function commitSolvedSketchEdit<T>(commit: Promise<T>): Promise<T> {
+  return commit.catch((error: unknown) => {
+    throw error instanceof FeatureBuildError
+      ? error
+      : new SketchRebuildError(
+          `The sketch solved, but the model could not rebuild, so the edit was not saved: ${errorMessage(error, 'unknown error.')}`,
+          { cause: error }
+        );
+  });
+}
+
 /** An armed relation or modify tool and the picks it has collected. */
 interface ArmedPicks {
   kind: string;
@@ -130,20 +176,4 @@ export function startedSketchWork(
     now.drawQueue !== atClick.drawQueue ||
     now.viewportPresses !== atClick.viewportPresses
   );
-}
-
-/**
- * The sketch opening an edit reaching its commit belongs to. A viewport
- * edit solves before it commits, and the user may leave the sketch and open
- * it again meanwhile, so the opening at commit time is not necessarily the
- * one the edit began in. While solves run, the edit is taken to belong to
- * the opening the busy spell began in, never a later one: at worst a
- * refusal then goes unreported and Finish says "finished", as before #2471,
- * never "not saved" for an opening that saved nothing (re-check of #2934).
- */
-export function sketchEditOpening(
-  current: number,
-  solvingSince: number | null
-): number {
-  return solvingSince === null ? current : Math.min(current, solvingSince);
 }

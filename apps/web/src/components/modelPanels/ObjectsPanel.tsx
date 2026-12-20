@@ -55,6 +55,10 @@ import { datumPlaneRows } from '../../lib/datumPlanes';
 import { useKeyboardRowEnter } from '../../lib/keyboardRowEnter';
 import { datumAxisRows } from '../../lib/datumAxes';
 import {
+  referenceImageDatumNote,
+  referenceImageDatumState
+} from '../../lib/referenceImageDisplay';
+import {
   projectionRoleLabel,
   sketchProjectionRows
 } from '../../lib/sketch/projection';
@@ -91,6 +95,7 @@ export type ObjectsPanelProps = ObjectsSource &
     | 'selectedSketchProfileId'
     | 'selectedBodyIds'
     | 'hiddenBodyIds'
+    | 'failedFeatureIds'
     | 'hiddenSketchIds'
     | 'hiddenDatumIds'
     | 'onHiddenDatumIdsChange'
@@ -344,6 +349,7 @@ export function ObjectsPanel({
   selectedSketchProfileId,
   selectedBodyIds,
   hiddenBodyIds,
+  failedFeatureIds,
   hiddenSketchIds,
   hiddenDatumIds,
   onHiddenDatumIdsChange,
@@ -489,6 +495,17 @@ export function ObjectsPanel({
     previewedVersion !== null && !previewedVersion.featureIds.has(featureId);
   const liveOnlyImage = (imageId: string) =>
     previewedVersion !== null && !previewedVersion.imageIds.has(imageId);
+  // #3001: folders and PMI annotations made since the version, too.
+  const liveOnlyFolder = (folderId: string) =>
+    previewedVersion !== null &&
+    !(previewedVersion.version.objectFolders?.folders ?? []).some(
+      (folder) => folder.id === folderId
+    );
+  const liveOnlyPmi = (pmiId: string) =>
+    previewedVersion !== null &&
+    !(previewedVersion.version.pmi?.annotations ?? []).some(
+      (annotation) => annotation.pmiId === pmiId
+    );
   const previewNote = previewedVersionPanelNote(
     previewedVersion,
     bodies.filter((body) => !body.consumed && liveOnlyBody(body.bodyId))
@@ -497,6 +514,11 @@ export function ObjectsPanel({
       allPlanes.filter((plane) => liveOnlyFeature(plane.featureId)).length +
       (document?.referenceImages?.images ?? []).filter((image) =>
         liveOnlyImage(image.imageId)
+      ).length +
+      folders.filter((folder) => liveOnlyFolder(folder.id)).length +
+      // PMI is listed only where its commands are wired.
+      (onPmiCommand ? (document?.pmi?.annotations ?? []) : []).filter(
+        (annotation) => liveOnlyPmi(annotation.pmiId)
       ).length,
     { one: 'object', many: 'objects' }
   );
@@ -603,7 +625,7 @@ export function ObjectsPanel({
     const row = (
       <div
         key={`folder-${folder.id}`}
-        className={`object-row object-folder-row${allSelected ? ' selected' : ''}${allHidden ? ' hidden-body' : ''}${dropTarget === folder.id ? ' drop-target' : ''}`}
+        className={`object-row object-folder-row${allSelected ? ' selected' : ''}${allHidden ? ' hidden-body' : ''}${dropTarget === folder.id ? ' drop-target' : ''}${liveOnlyFolder(folder.id) ? ' is-live-only' : ''}`}
         role="listitem"
         style={depthStyle(depth)}
         draggable={editable && renamingFolderId !== folder.id}
@@ -665,6 +687,7 @@ export function ObjectsPanel({
             <span className="feature-icon">{icon}</span>
             <span className="feature-name">{folder.name}</span>
             <span className="feature-flag">{bodyIds.length}</span>
+            {liveOnlyFolder(folder.id) ? LIVE_ONLY_FLAG : null}
           </button>
         )}
         {editable && renamingFolderId !== folder.id && (
@@ -1197,6 +1220,16 @@ export function ObjectsPanel({
         {images.map((image) => {
           const hidden = hiddenReferenceImageIds?.has(image.imageId) ?? false;
           const selected = selectedReferenceImageId === image.imageId;
+          // #2343: a picture its datum cannot carry says so, apart from the
+          // eye, which is only the user's own show or hide.
+          const datumState = document
+            ? referenceImageDatumState(document, image.plane)
+            : null;
+          const unavailable =
+            datumState &&
+            (datumState.state !== 'unresolved' || !geometryPending)
+              ? datumState
+              : null;
           return (
             <div
               key={image.imageId}
@@ -1207,7 +1240,7 @@ export function ObjectsPanel({
                 type="button"
                 className="body-row-main"
                 aria-pressed={selected}
-                aria-description="Reference image. Not part of the model or its exports."
+                aria-description={`Reference image. Not part of the model or its exports.${unavailable ? ` ${referenceImageDatumNote(unavailable)}` : ''}`}
                 title={`${image.name} — reference image · click to place, scale or fade it`}
                 onClick={() => onSelectReferenceImage?.(image.imageId)}
               >
@@ -1215,7 +1248,18 @@ export function ObjectsPanel({
                   <ImageIcon size={13} aria-hidden="true" />
                 </span>
                 <span className="feature-name">{image.name}</span>
-                {liveOnlyImage(image.imageId) ? LIVE_ONLY_FLAG : null}
+                {liveOnlyImage(image.imageId) ? (
+                  LIVE_ONLY_FLAG
+                ) : unavailable ? (
+                  <span
+                    className={`feature-flag${unavailable.state === 'deleted' || unavailable.state === 'unresolved' ? ' error' : ''}`}
+                    title={referenceImageDatumNote(unavailable)}
+                  >
+                    {unavailable.state === 'rolled-back'
+                      ? 'plane rolled back'
+                      : `plane ${unavailable.state}`}
+                  </span>
+                ) : null}
               </button>
               {onHiddenReferenceImageIdsChange ? (
                 <button
@@ -1255,6 +1299,8 @@ export function ObjectsPanel({
               document={document}
               editable={foldersEditable}
               representations={representations}
+              hiddenBodyIds={hiddenBodyIds}
+              failedFeatureIds={failedFeatureIds}
               bodyNames={
                 new Map(
                   Object.values(document?.nodes ?? {}).flatMap((node) =>
@@ -1263,6 +1309,9 @@ export function ObjectsPanel({
                 )
               }
               onCommand={onPmiCommand}
+              liveOnlyTag={(pmiId) =>
+                liveOnlyPmi(pmiId) ? LIVE_ONLY_FLAG : null
+              }
             />
           </Suspense>
         ) : null}

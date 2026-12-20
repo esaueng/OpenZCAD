@@ -22,6 +22,8 @@ import {
   sha256Hex
 } from './localProjectStore';
 import { importSourceChecksums } from './sourceBlobClaims';
+import { placeImage, type ImageSlot } from './inPlace/image';
+import type { InPlaceContext } from './inPlace/tools';
 import { addReferenceImage } from '@openzcad/document-core';
 
 /*
@@ -259,4 +261,89 @@ export async function loadReferenceImageBlob(
   return new Blob([bytes as Uint8Array<ArrayBuffer>], {
     type: first.contentType
   });
+}
+
+/** The workspace state an Image insert reads once its picture is chosen. */
+export interface ReferenceImageInsertHost {
+  /** Releases still running; the insert waits for them first. */
+  releases(): Promise<void>;
+  archive(input: ArchiveArtifactInput): Promise<string>;
+  /** The newest Image file choice's number. */
+  latest(): number;
+  /** Choices set aside for a newer one, released once none is in flight. */
+  readonly stale: { current: PreparedReferenceImage[] };
+  /** The open project's id now. */
+  projectId(): string | undefined;
+  readonly context: InPlaceContext;
+  /** The picture an in-place Image is placing, until Done or Cancel. */
+  readonly pending: { current: PreparedReferenceImage | null };
+  /** Lets a picture's stored bytes go, in order with every other release. */
+  release(prepared: PreparedReferenceImage): void;
+  /** Starts the in-place Image on `slot`, replacing whatever was open. */
+  begin(slot: ImageSlot): void;
+}
+
+/**
+ * Image → a chosen picture, read and placed in place (U09). Moved out of
+ * `App.tsx` behind this module's own load, which the insert always awaited
+ * first: the workspace keeps the edit guard, the "Placing …" status, the
+ * in-flight count and the failure message.
+ */
+export async function insertReferenceImage(
+  host: ReferenceImageInsertHost,
+  input: {
+    file: File;
+    document: ProjectDocument;
+    invocation: number;
+    seeded: ReferenceImagePlane | null;
+    plane: ReferenceImagePlane;
+  }
+): Promise<void> {
+  const { file, document: current, invocation, seeded, plane } = input;
+  // A release still running (an earlier picture let go) finishes first,
+  // so reading the same file again stores its bytes afresh rather than
+  // finding bytes about to be deleted.
+  await host.releases();
+  const prepared = await prepareReferenceImage({
+    file,
+    document: current,
+    plane,
+    archive: host.archive
+  });
+  const { image } = prepared;
+  if (invocation !== host.latest()) {
+    host.stale.current.push(prepared);
+    return;
+  }
+  if (host.projectId() === current.projectId) {
+    // U09: placed in place. Nothing is added until Done; Cancel lets
+    // the stored bytes go again.
+    const unplaced: ImageSlot = {
+      record: image,
+      plane: null,
+      center: { u: 0, v: 0 },
+      calibration: []
+    };
+    // A face selected first takes it, centred on the face as the card
+    // placed it; a click then moves it.
+    const slot = seeded
+      ? placeImage(unplaced, { plane: seeded }, 'place', host.context, {})
+      : unplaced;
+    // A picture still being placed gives way to this one, its stored
+    // bytes released in the background (nothing below waits on it, so
+    // the project checked above is still the one this starts in). The
+    // same file again reads those bytes, so it inherits the duty to
+    // release them on Cancel instead.
+    const previous = host.pending.current;
+    const sameFile =
+      previous?.image.source.checksumSha256 === image.source.checksumSha256;
+    host.pending.current =
+      previous && sameFile && previous.bytesCreated
+        ? { ...prepared, bytesCreated: true }
+        : prepared;
+    if (previous && !sameFile) host.release(previous);
+    host.begin(slot);
+  } else {
+    host.release(prepared);
+  }
 }

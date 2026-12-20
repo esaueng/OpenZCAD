@@ -7,6 +7,7 @@ import {
   CLOSED_SHEET,
   SHEET_PEEK_PX,
   nearestDetent,
+  flickDetent,
   sheetEscape,
   sheetReducer,
   type SheetAction,
@@ -21,7 +22,9 @@ const renderPage = (key: string) => {
   const title = key.charAt(0).toUpperCase() + key.slice(1);
   return {
     title,
-    content: <button type="button">{`${title} item`}</button>
+    content: <button type="button">{`${title} item`}</button>,
+    // A panel from the bottom bar opens on its own.
+    topLevel: key === 'panels'
   };
 };
 
@@ -180,6 +183,47 @@ describe('sheet state', () => {
     expect(arrivedUnder.detent).toBe('half');
   });
 
+  it('drops the named pages off the top only, as so many pops', () => {
+    // The iPhone audit: More stayed over a new mode's tools. Dropped, it
+    // goes back to the root's height; a page under it or over it stays.
+    const tray: SheetState = { detent: 'peek', stack: [] };
+    const drilled = reduce(
+      tray,
+      true,
+      { type: 'push', page: page('more') },
+      { type: 'push', page: page('file') }
+    );
+    expect(drilled.detent).toBe('half');
+    expect(
+      reduce(drilled, true, { type: 'drop', keys: ['more', 'file'] })
+    ).toEqual(tray);
+    expect(
+      reduce(drilled, false, { type: 'drop', keys: ['more', 'file'] })
+    ).toEqual({
+      detent: 'closed',
+      stack: []
+    });
+    const overPanel = reduce(
+      tray,
+      true,
+      { type: 'push', page: page('panel') },
+      { type: 'push', page: page('more') }
+    );
+    expect(
+      reduce(overPanel, true, { type: 'drop', keys: ['more'] }).stack
+    ).toEqual([page('panel')]);
+    const underPanel = reduce(
+      tray,
+      true,
+      { type: 'push', page: page('more') },
+      { type: 'push', page: page('panel') }
+    );
+    expect(reduce(underPanel, true, { type: 'drop', keys: ['more'] })).toBe(
+      underPanel
+    );
+    expect(reduce(tray, true, { type: 'drop', keys: ['more'] })).toBe(tray);
+  });
+
   it('comes up for new content and leaves with it', () => {
     const arrived = reduce(CLOSED_SHEET, true, {
       type: 'root',
@@ -217,6 +261,19 @@ describe('sheet state', () => {
     expect(sheetEscape({ detent: 'peek', stack: [] }, false)?.detent).toBe(
       'closed'
     );
+  });
+
+  it('lets a short flick reach one stop without overriding a drag or lifting a side panel past its top', () => {
+    expect(flickDetent('peek', 'peek', 65, 90, false)).toBe('half');
+    expect(flickDetent('half', 'half', 65, 90, false)).toBe('full');
+    expect(flickDetent('full', 'full', -65, 90, false)).toBe('half');
+    expect(flickDetent('half', 'half', -65, 90, true)).toBe('peek');
+    expect(flickDetent('half', 'half', 65, 90, true)).toBe('half');
+    expect(flickDetent('peek', 'peek', -65, 90, false)).toBe('peek');
+    expect(flickDetent('peek', 'peek', 15, 10, false)).toBe('peek');
+    expect(flickDetent('peek', 'peek', 65, 180, false)).toBe('peek');
+    expect(flickDetent('peek', 'peek', 200, 310, true)).toBe('peek');
+    expect(flickDetent('peek', 'half', 250, 100, false)).toBe('half');
   });
 
   it('snaps a drag to the nearest height', () => {
@@ -434,6 +491,55 @@ describe('BottomSheet', () => {
     const event = fireEvent.keyDown(item, { key: 'Escape' });
     expect(event).toBe(false);
     expect(screen.queryByRole('heading', { name: 'More' })).toBeNull();
+  });
+
+  it('gives a top-level page alone over the root Close only, and Back over it', () => {
+    const head = () => document.querySelector('.compact-sheet-head')!;
+    const back = () => screen.queryByRole('button', { name: 'Back' });
+    render(
+      <Harness hasRoot initial={[{ type: 'push', page: page('panels') }]}>
+        <p>Tray</p>
+      </Harness>
+    );
+    expect(screen.getByRole('heading', { name: 'Panels' })).toBeInTheDocument();
+    // One way out: Back went to the same tray as Close.
+    expect(back()).toBeNull();
+    expect(head()).toHaveClass('is-top-level');
+    expect(
+      screen.getByRole('button', { name: 'Close sheet' })
+    ).toBeInTheDocument();
+    // A page drilled into over it goes back to it.
+    fireEvent.click(screen.getByRole('button', { name: 'Open more' }));
+    expect(screen.getByRole('heading', { name: 'More' })).toBeInTheDocument();
+    expect(head()).not.toHaveClass('is-top-level');
+    fireEvent.click(back()!);
+    expect(screen.getByRole('heading', { name: 'Panels' })).toBeInTheDocument();
+    expect(back()).toBeNull();
+    // Escape still steps back from it to the tray.
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Panels item' }), {
+      key: 'Escape'
+    });
+    expect(screen.queryByRole('heading', { name: 'Panels' })).toBeNull();
+    expect(sheet().dataset.detent).not.toBe('closed');
+  });
+
+  it("closes a top-level page back to the root's own height", () => {
+    render(
+      <Harness
+        hasRoot
+        initial={[
+          { type: 'set-detent', detent: 'half' },
+          { type: 'push', page: page('panels') }
+        ]}
+      >
+        <p>Inspector</p>
+      </Harness>
+    );
+    expect(screen.getByRole('heading', { name: 'Panels' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Close sheet' }));
+    expect(screen.queryByRole('heading', { name: 'Panels' })).toBeNull();
+    // Where Back left it: the inspector at half, not lowered to peek.
+    expect(sheet().dataset.detent).toBe('half');
   });
 
   it('takes Escape for an open page wherever focus is', () => {
@@ -836,6 +942,44 @@ describe('BottomSheet at peek on its row', () => {
     expect(sheet()).not.toHaveClass('is-row');
   });
 
+  it('keeps the first finger in control and distinguishes a short flick from a mouse drag', () => {
+    render(
+      <Harness hasRoot initial={[{ type: 'set-detent', detent: 'peek' }]} />
+    );
+    vi.spyOn(sheet(), 'getBoundingClientRect').mockReturnValue(rect(64));
+    vi.spyOn(sheet().parentElement!, 'getBoundingClientRect').mockReturnValue(
+      rect(800)
+    );
+    const grip = screen.getByRole('slider', { name: 'Sheet height' });
+    for (const pointerType of ['mouse', 'touch']) {
+      const send = (
+        type: string,
+        pointerId: number,
+        clientY: number,
+        time: number
+      ) => {
+        const event = new PointerEvent(type, {
+          bubbles: true,
+          pointerType,
+          pointerId,
+          clientY,
+          button: 0
+        });
+        Object.defineProperty(event, 'timeStamp', { value: time });
+        fireEvent(grip, event);
+      };
+      send('pointerdown', 1, 700, 10);
+      send('pointermove', 1, 650, 70);
+      send('pointerdown', 2, 710, 74);
+      send('pointercancel', 2, 710, 75);
+      expect(sheet()).toHaveClass('is-dragging');
+      send('pointerup', 1, 640, 90);
+      expect(sheet().dataset.detent).toBe(
+        pointerType === 'touch' ? 'half' : 'peek'
+      );
+    }
+  });
+
   it('drags from its surface, and a tap there moves nothing', () => {
     render(
       <Harness hasRoot initial={[{ type: 'set-detent', detent: 'peek' }]}>
@@ -1166,6 +1310,157 @@ describe('BottomSheet at peek on its row', () => {
     expect(body().style.transform).toBe('translateX(132px)');
     fireEvent.pointerUp(back, { pointerId: 5, clientX: 140, clientY: 24 });
     expect(sheet().querySelector('.compact-sheet-body[data-page]')).toBeNull();
+  });
+
+  it('goes back on the lift of a finger’s tap on Back after a flick, once', () => {
+    // #3064: the tap that stops a flick (the grabber, or a row's swipe)
+    // makes pointer events but no click on Linux and ChromeOS. Back must
+    // still go back, and only one page.
+    render(
+      <Harness
+        hasRoot
+        initial={[
+          { type: 'push', page: page('more') },
+          { type: 'push', page: page('project') },
+          { type: 'push', page: page('file') }
+        ]}
+      >
+        <p>Root</p>
+      </Harness>
+    );
+    const box = HTMLElement.prototype.getBoundingClientRect;
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
+      function (this: HTMLElement) {
+        // Back a 44 px box at the sheet's leading edge, the sheet 400 wide.
+        if (this.getAttribute('aria-label') === 'Back') {
+          return new DOMRect(4, 4, 44, 44);
+        }
+        return this.classList.contains('compact-sheet')
+          ? new DOMRect(0, 0, 400, 400)
+          : box.call(this);
+      }
+    );
+    const shown = () =>
+      sheet().querySelector<HTMLElement>('.compact-sheet-body[data-page]')
+        ?.dataset.page;
+    const back = () => screen.getByRole('button', { name: 'Back' });
+    const finger = (pointerId: number, clientX = 20, clientY = 20) => ({
+      pointerId,
+      pointerType: 'touch',
+      isPrimary: true,
+      button: 0,
+      buttons: 1,
+      clientX,
+      clientY
+    });
+    try {
+      expect(shown()).toBe('file');
+      // The tap, no click: back one page on the lift. Its press makes no
+      // mousedown.
+      expect(fireEvent.pointerDown(back(), finger(1))).toBe(false);
+      fireEvent.pointerUp(back(), { ...finger(1), buttons: 0 });
+      expect(shown()).toBe('project');
+      // The click the browser may still make of that tap goes back no
+      // further.
+      fireEvent.click(back(), { clientX: 20, clientY: 20 });
+      expect(shown()).toBe('project');
+
+      // An edge swipe begun on Back, out and back to where it started:
+      // the swipe took the press, so its lift is no tap on Back.
+      fireEvent.pointerDown(back(), finger(2, 8));
+      fireEvent.pointerMove(back(), finger(2, 60));
+      expect(
+        sheet().querySelector('.compact-sheet-body[data-page]')
+      ).toHaveClass('is-swiping');
+      fireEvent.pointerMove(back(), finger(2, 9));
+      fireEvent.pointerUp(back(), { ...finger(2, 9), buttons: 0 });
+      expect(shown()).toBe('project');
+      // Begun on Back past the edge's reach, a drag out and back to where
+      // it started is no tap either (the review: it popped).
+      fireEvent.pointerDown(back(), finger(6, 40));
+      fireEvent.pointerMove(back(), finger(6, 100));
+      fireEvent.pointerMove(back(), finger(6, 40));
+      fireEvent.pointerUp(back(), { ...finger(6, 40), buttons: 0 });
+      expect(shown()).toBe('project');
+      // An edge swipe begun on it, far enough: back once, not twice.
+      fireEvent.pointerDown(back(), finger(3, 8));
+      fireEvent.pointerMove(back(), finger(3, 140));
+      fireEvent.pointerUp(back(), { ...finger(3, 140), buttons: 0 });
+      expect(shown()).toBe('more');
+      // A finger that slid off Back goes nowhere.
+      fireEvent.pointerDown(back(), finger(4, 20, 42));
+      fireEvent.pointerUp(back(), { ...finger(4, 20, 51), buttons: 0 });
+      expect(shown()).toBe('more');
+      // A mouse clicks, as the keyboard and a screen reader do.
+      fireEvent.pointerDown(back(), { ...finger(5), pointerType: 'mouse' });
+      fireEvent.pointerUp(back(), { ...finger(5), pointerType: 'mouse' });
+      expect(shown()).toBe('more');
+      fireEvent.click(back());
+      expect(shown()).toBeUndefined();
+    } finally {
+      vi.restoreAllMocks();
+      // A lift no click followed leaves its swallow armed: end it.
+      window.dispatchEvent(new Event('pointerdown'));
+    }
+  });
+
+  it('lets a field on the page commit as it blurs before a finger’s Back takes the page', () => {
+    // The CI review of #3064: a title typed on Draw's Properties, then Back
+    // tapped. Back on the lift made no mousedown, so the field never blurred
+    // and its title was lost with the page.
+    const commits: string[] = [];
+    function Fields() {
+      const { state, dispatch } = useSheet(true);
+      useEffect(() => {
+        dispatch({ type: 'push', page: page('properties') });
+      }, [dispatch]);
+      return (
+        <BottomSheet
+          label="Workspace sheet"
+          state={state}
+          dispatch={dispatch}
+          hasRoot
+          renderPage={() => ({
+            title: 'Properties',
+            content: (
+              <input
+                aria-label="Title"
+                defaultValue=""
+                onBlur={(event) => commits.push(event.currentTarget.value)}
+              />
+            )
+          })}
+        >
+          <p>Root</p>
+        </BottomSheet>
+      );
+    }
+    render(<Fields />);
+    const back = screen.getByRole('button', { name: 'Back' });
+    vi.spyOn(back, 'getBoundingClientRect').mockReturnValue(
+      new DOMRect(4, 4, 44, 44)
+    );
+    const field = screen.getByRole('textbox', { name: 'Title' });
+    act(() => field.focus());
+    fireEvent.change(field, { target: { value: 'Shears' } });
+    const finger = {
+      pointerId: 1,
+      pointerType: 'touch',
+      isPrimary: true,
+      button: 0,
+      buttons: 1,
+      clientX: 20,
+      clientY: 20
+    };
+    try {
+      fireEvent.pointerDown(back, finger);
+      fireEvent.pointerUp(back, { ...finger, buttons: 0 });
+      expect(commits).toEqual(['Shears']);
+      expect(screen.queryByRole('textbox', { name: 'Title' })).toBeNull();
+    } finally {
+      vi.restoreAllMocks();
+      window.dispatchEvent(new Event('pointerdown'));
+    }
   });
 
   it('leaves a row’s own swipe to it, and keeps the row under a page out of focus', () => {

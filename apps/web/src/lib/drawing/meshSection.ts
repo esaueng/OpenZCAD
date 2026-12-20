@@ -64,6 +64,12 @@ export interface ClippedBody {
  * keeps its curves (a 12 mm circle of 64 facets 2 m out, a 20 m arc 20 m
  * out). A curve whose sag is below that rounding is one the tessellation
  * itself cannot tell from straight.
+ *
+ * #3021: a long side crossing the plane at a shallow angle slides its
+ * crossing far, but along its triangle's own cut; where the triangle meets
+ * the plane well clear of grazing, the bound is instead how far rounding
+ * can move each segment across the cut (`offPlaneReach`), whichever is
+ * smaller. A 2 mm slab's 20 m arc 20 m out keeps its curve.
  */
 const CUT_BEND_ROUNDINGS = 4;
 
@@ -210,6 +216,11 @@ export function clipBodyToSection(
   const crossings: Vector2[] = [];
   /** #2877: per crossing, the most rounding any side gave it. */
   const crossingRounding: number[] = [];
+  /**
+   * #3021: per crossing, the farthest any crossing welded into it lies from
+   * where it is kept: a segment's end moved by its weld.
+   */
+  const crossingWeld: number[] = [];
   const crossingId = (p: P3, slack = rounding) => {
     const u = frame.x.x * p[0] + frame.x.y * p[1] + frame.x.z * p[2];
     const v = frame.up.x * p[0] + frame.up.y * p[1] + frame.up.z * p[2];
@@ -220,7 +231,15 @@ export function clipBodyToSection(
       crossingIds.set(k, id);
       crossings.push(new Vector2(u, v));
       crossingRounding.push(slack);
-    } else crossingRounding[id] = Math.max(crossingRounding[id]!, slack);
+      crossingWeld.push(0);
+    } else {
+      crossingRounding[id] = Math.max(crossingRounding[id]!, slack);
+      const kept = crossings[id]!;
+      crossingWeld[id] = Math.max(
+        crossingWeld[id]!,
+        Math.hypot(u - kept.x, v - kept.y)
+      );
+    }
     return id;
   };
   const segments: [number, number][] = [];
@@ -228,6 +247,46 @@ export function clipBodyToSection(
   const segmentFace = new Map<string, number>();
   const segmentKey = (a: number, b: number) =>
     a < b ? `${a},${b}` : `${b},${a}`;
+  /**
+   * #3021: per cut segment, how far across the cut, in the plane, its
+   * rounding can move it off the line the unrounded triangle cuts: each
+   * point of it lies within `√3·rounding` of that triangle's plane, and the
+   * plane meets the cut at an angle no smaller than the rounded triangle's
+   * less the tilt that rounding can give it (twice that over its narrowest
+   * width). A triangle cut at a shallow angle, or too narrow to know its
+   * tilt, is uncertain (Infinity): its crossings' own bound stands.
+   */
+  const segmentReach = new Map<string, number>();
+  const nLength = Math.hypot(n.x, n.y, n.z);
+  const offPlaneReach = (tri: P3[]): number => {
+    const [p, q, s] = tri as [P3, P3, P3];
+    const e1: P3 = [q[0] - p[0], q[1] - p[1], q[2] - p[2]];
+    const e2: P3 = [s[0] - p[0], s[1] - p[1], s[2] - p[2]];
+    const m: P3 = [
+      e1[1] * e2[2] - e1[2] * e2[1],
+      e1[2] * e2[0] - e1[0] * e2[2],
+      e1[0] * e2[1] - e1[1] * e2[0]
+    ];
+    const twiceArea = Math.hypot(...m);
+    const longest = Math.max(
+      Math.hypot(...e1),
+      Math.hypot(...e2),
+      Math.hypot(q[0] - s[0], q[1] - s[1], q[2] - s[2])
+    );
+    if (!(twiceArea > 0) || !(longest > 0) || !(nLength > 0)) return Infinity;
+    const slack = Math.sqrt(3) * rounding;
+    const narrowest = twiceArea / longest;
+    const sine =
+      Math.hypot(
+        m[1] * n.z - m[2] * n.y,
+        m[2] * n.x - m[0] * n.z,
+        m[0] * n.y - m[1] * n.x
+      ) /
+      (twiceArea * nLength);
+    const tilt = Math.asin(Math.min(1, (2 * slack) / narrowest));
+    const angle = Math.asin(Math.min(1, sine)) - tilt;
+    return angle > 0 ? slack / Math.sin(angle) : Infinity;
+  };
   const emit = (polygon: P3[]) => {
     for (let k = 1; k + 1 < polygon.length; k += 1) {
       for (const p of [polygon[0]!, polygon[k]!, polygon[k + 1]!]) {
@@ -290,7 +349,9 @@ export function clipBodyToSection(
           crossingId(cut[1]!, cutRounding[1])
         ];
         segments.push(ids);
-        segmentFace.set(segmentKey(ids[0], ids[1]), faceIndex);
+        const key = segmentKey(ids[0], ids[1]);
+        segmentFace.set(key, faceIndex);
+        segmentReach.set(key, offPlaneReach(tri));
       }
     }
     const count = indices.length / 3 - start;
@@ -334,9 +395,10 @@ export function clipBodyToSection(
     const bendsWithinFace = ids.some((id, k) => {
       const before = ids[(k + n - 1) % n]!;
       const after = ids[(k + 1) % n]!;
-      const face = segmentFace.get(segmentKey(before, id));
-      if (face === undefined || face !== segmentFace.get(segmentKey(id, after)))
-        return false;
+      const into = segmentKey(before, id);
+      const out = segmentKey(id, after);
+      const face = segmentFace.get(into);
+      if (face === undefined || face !== segmentFace.get(out)) return false;
       const a = crossings[before]!;
       const b = crossings[id]!;
       const c = crossings[after]!;
@@ -346,12 +408,23 @@ export function clipBodyToSection(
           ? Math.abs((c.x - a.x) * (b.y - a.y) - (c.y - a.y) * (b.x - a.x)) /
             chord
           : Math.hypot(b.x - a.x, b.y - a.y);
+      // #3021: were the two segments' unrounded cuts one line, rounding
+      // could move them apart by their two reaches at most, and welding by
+      // how far it moved their ends; a long shallow diagonal's crossings can
+      // slide far along it, but only along the cut.
       return (
         offset >
         CUT_BEND_ROUNDINGS *
-          (crossingRounding[before]! +
-            crossingRounding[id]! +
-            crossingRounding[after]!)
+          Math.min(
+            crossingRounding[before]! +
+              crossingRounding[id]! +
+              crossingRounding[after]!,
+            segmentReach.get(into)! +
+              segmentReach.get(out)! +
+              crossingWeld[before]! +
+              crossingWeld[id]! +
+              crossingWeld[after]!
+          )
       );
     });
     if (body.faces !== undefined && !bendsWithinFace)

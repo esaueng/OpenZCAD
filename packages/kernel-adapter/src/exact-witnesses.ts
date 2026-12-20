@@ -39,7 +39,11 @@ import {
   type FaceTopologyResolutionCandidate,
   type TopologyLineageIdentity
 } from './topology-lineage';
-import { surfaceTypeOf, syncReadMemoFor } from './exact-sync-memo';
+import {
+  nurbsSurfaceParityOf,
+  surfaceTypeOf,
+  syncReadMemoFor
+} from './exact-sync-memo';
 import { referenceRecaptureHooks } from './reference-recapture-slot';
 
 /** Chord tolerance for identity sampling; mirrors the display default. */
@@ -261,11 +265,20 @@ export function analyticParamsSignature(kernel: RemusKernel, face: number): stri
  * ADR-008/ADR-010 establish for edges).
  */
 export function faceFingerprint(kernel: RemusKernel, face: number): number {
-  const surfaceType = surfaceTypeOf(kernel, face);
   let perimeter = 0;
   for (const edge of kernel.getFaceEdges(face)) {
     perimeter += kernel.edgeLength(edge);
   }
+  return faceFingerprintAtPerimeter(kernel, face, perimeter);
+}
+
+/** Reuse the entire ADR-011 signature for a historical perimeter reading. */
+export function faceFingerprintAtPerimeter(
+  kernel: RemusKernel,
+  face: number,
+  perimeter: number
+): number {
+  const surfaceType = surfaceTypeOf(kernel, face);
   let analytic = '';
   let parameters: unknown;
   try {
@@ -386,9 +399,7 @@ export function remusFaceClosure(
     case 'bspline':
     case 'nurbs': {
       try {
-        const decoded: unknown = JSON.parse(
-          kernel.getNurbsSurfaceDataParity(face)
-        );
+        const decoded = nurbsSurfaceParityOf(kernel, face);
         if (!decoded || typeof decoded !== 'object' || Array.isArray(decoded)) {
           return { u: 'unknown', v: 'unknown' };
         }

@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { BodyRepresentation } from '@openzcad/shared';
-import { renderLabelSegments, setLiveDiameter } from './liveLabels';
+import {
+  formatBodySize,
+  renderLabelSegments,
+  setLiveDiameter
+} from './liveLabels';
 import {
   faceLabel,
   faceLabelSegments,
@@ -167,5 +171,32 @@ describe('live label values', () => {
     const element = render(faceLabelSegments(body, WALL));
     setLiveDiameter(element, 36);
     expect(element.textContent).toBe('Top face');
+  });
+});
+
+describe('formatBodySize (#2251)', () => {
+  it('keeps a positive extent below a hundredth instead of rounding it to 0', () => {
+    // The exact 13 × 0.002268928 mm ellipse extruded 8 mm.
+    expect(formatBodySize([26, 0.004537856, 8], 1, 'mm')).toBe(
+      '26 × 0.00454 × 8 mm'
+    );
+    expect(formatBodySize([10, 0.004, 10], 1, 'mm')).toBe('10 × 0.004 × 10 mm');
+  });
+
+  it('still reads a true zero extent as 0', () => {
+    expect(formatBodySize([26, 0, 8], 1, 'mm')).toBe('26 × 0 × 8 mm');
+  });
+
+  it('keeps hundredths for every extent that reaches one', () => {
+    expect(formatBodySize([26.004, 12.345, 0.005], 1, 'mm')).toBe(
+      '26 × 12.35 × 0.01 mm'
+    );
+    expect(formatBodySize([0.123, 100, 8], 1, 'mm')).toBe('0.12 × 100 × 8 mm');
+  });
+
+  it('converts into a display unit as the other read-outs do', () => {
+    expect(formatBodySize([25.4, 0.004537856, 50.8], 1 / 25.4, 'in')).toBe(
+      '1 × 0.000179 × 2 in'
+    );
   });
 });

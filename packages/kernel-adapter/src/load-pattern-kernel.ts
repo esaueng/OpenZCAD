@@ -1,4 +1,5 @@
 import {
+  earlyPatternKernelModule,
   patternKernelModule,
   rememberPatternKernelModule
 } from './pattern-kernel-module';
@@ -8,8 +9,12 @@ export default async function loadPatternKernel(
   imports: WebAssembly.Imports,
   url: string
 ): Promise<WebAssembly.Exports> {
-  const compiled = patternKernelModule();
+  // A compile begun ahead of the bindings, for this same binary, is used
+  // once it lands; a failed one leaves the fetch below to run as before.
+  const compiled =
+    patternKernelModule() ?? (await earlyPatternKernelModule(url));
   if (compiled) {
+    rememberPatternKernelModule(compiled);
     const instance = await WebAssembly.instantiate(compiled, imports);
     return instance.exports;
   }

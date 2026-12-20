@@ -450,6 +450,45 @@ describe('the export scope of a configured assembly (F06, #2412)', () => {
     expect(scopeOf(document, { wide }).draw.failed.size).toBe(0);
   });
 
+  // #3196: a row that built the part's body and hid it left it out on
+  // purpose; a failure there (of a body made from it, say) is not its own.
+  it('names no row failure for a part its own row hides', () => {
+    const { document: start, plate, lug, lugFeature } = configuredPlate();
+    const hiddenThere = built(
+      updateAssemblyComponent(
+        shownIn(suppress(start, 'wide', lugFeature, false), lug, {
+          narrow: true,
+          wide: false
+        }),
+        { componentId: 'c_lug', configurationId: 'wide' }
+      ),
+      [plate, lug]
+    );
+    const wide = rowBuilt(hiddenThere, 'wide', [plate, lug]);
+    const anyFailure = () => ({
+      featureId: lugFeature,
+      featureName: 'Mirror'
+    });
+    const parts = assemblyRowDrawnParts(
+      hiddenThere,
+      (rowId) => (rowId === 'wide' ? wide : undefined),
+      undefined,
+      anyFailure
+    );
+    const part = parts.find((entry) => entry.componentId === 'c_lug')!;
+    expect(part.rowBodyId).toBeNull();
+    expect(part.rowFailure).toBeUndefined();
+    // A row that built nothing for it still asks why.
+    const unbuilt = rowBuilt(hiddenThere, 'wide', [plate]);
+    const failedPart = assemblyRowDrawnParts(
+      hiddenThere,
+      (rowId) => (rowId === 'wide' ? unbuilt : undefined),
+      undefined,
+      anyFailure
+    ).find((entry) => entry.componentId === 'c_lug')!;
+    expect(failedPart.rowFailure).toEqual(anyFailure());
+  });
+
   it('never stops another row for the active row having nothing to export', () => {
     // Narrow suppresses every body; Wide builds the plate.
     const { document: start, plateFeature, lugFeature } = configuredPlate();

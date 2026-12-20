@@ -996,9 +996,8 @@ export function EncryptedShareLinks({
       {showRemoval ? (
         <div className="sharing-share-notice" role="status">
           <span className="sharing-tag">
-            Someone lost access to this project. They can still open later
-            snapshots through links made before. Reissue the links to give out
-            new ones and stop the old ones.
+            Someone lost access to this project, but older links still open new
+            snapshots. Reissue the links to stop the old ones.
           </span>
           <button
             type="button"
@@ -1031,9 +1030,8 @@ export function EncryptedShareLinks({
       {showRetired ? (
         <div className="sharing-share-notice" role="status">
           <span className="sharing-tag">
-            Your encryption identity changed, so your links were turned off.
-            Anyone still using an old link is not protected. Reissue the links
-            and send the new ones.
+            Your encryption identity changed, so your links were turned off and
+            old ones aren’t protected. Reissue them and send the new ones.
           </span>
           <button
             type="button"

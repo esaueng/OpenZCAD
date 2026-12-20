@@ -95,8 +95,8 @@ export type KernelRefusalFamily =
  * encloses a void (issues #2383–#2386).
  *
  * The category says no more than that the engine would not do it, and the
- * copy written for the category then advised a smaller angle, a different
- * plane or a repositioned overlap, none of which can help. Each family
+ * copy written for the category advised a different plane or a repositioned
+ * overlap, which cannot help where the void is what blocks it. Each family
  * records this only where it is established: a modeling operation where the
  * kernel names the cavity shells (`remus-operation-refusal.ts`), a boolean
  * where the same pair builds once the cavities are ignored and the body it
@@ -107,8 +107,9 @@ export const SEALED_CAVITY_REASON = 'sealed_cavity';
 /**
  * The cause recorded when a refused Subtract would itself make a sealed
  * internal cavity: its tool lies wholly inside the target, so the body it
- * should build is the target with an enclosed void (issue #2333, an r 1.8
- * torus inside an r 3 one). Distinct from {@link SEALED_CAVITY_REASON}, which
+ * should build is the target with an enclosed void (issue #2333: an R5
+ * sphere inside an R10 one; Remus c1aa1cd builds the issue's r 1.8 torus
+ * inside an r 3 one). Distinct from {@link SEALED_CAVITY_REASON}, which
  * says an operand already has one. Recorded only where the kernel itself
  * answers that the tool is contained and no sampled point of the tool's
  * boundary reaches the target's (`exact-boolean-cause.ts`).

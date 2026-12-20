@@ -7,6 +7,7 @@ import type {
 } from '../lib/e2ee/accountKeys';
 import type { RecoverableProject } from '../lib/e2ee/pageDeviceRemoval';
 import { Group, Notice, SettingRow } from './settingsControls';
+import { MoreText } from './MoreText';
 
 /**
  * How a project is named wherever its record is restored or its keys reset.
@@ -283,10 +284,13 @@ export function EncryptedProjectRecovery({
             Restoring saves the verification record of {restoring.name} (project
             ID{' '}
             <code className="encryption-restore-id">{restoring.projectId}</code>
-            ) to your account again, from the copy this device verified. The
-            project’s members, keys and history stay as they are, and this
-            device keeps checking the account against its own copy. Only restore
-            a project that is yours, and from the device you last used it on.
+            ) to your account again. Only restore a project that is yours, and
+            from the device you last used it on.
+            <MoreText summary="Details">
+              The record is restored from the copy this device verified. The
+              project’s members, keys and history stay as they are, and this
+              device keeps checking the account against its own copy.
+            </MoreText>
           </Notice>
           <SettingRow title="Confirm" hint={restorePhrase}>
             <input
@@ -319,10 +323,12 @@ export function EncryptedProjectRecovery({
       {target ? (
         <>
           <Notice tone="warning">
-            Resetting starts a new encryption group for {described(target)}.
-            Your devices rejoin it; older versions stay readable. If anyone else
-            had access, they would be cut off and their copy would split from
-            yours.
+            Resetting starts a new encryption group for {described(target)}. If
+            anyone else had access, they would be cut off.
+            <MoreText summary="Details">
+              Your devices rejoin it; older versions stay readable. Anyone cut
+              off keeps a copy that splits from yours.
+            </MoreText>
           </Notice>
           <SettingRow title="Confirm" hint={phrase}>
             <input

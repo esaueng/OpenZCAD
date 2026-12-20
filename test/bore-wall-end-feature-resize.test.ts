@@ -11,7 +11,8 @@ import {
 // cutter past the wall's end by its overtravel, and the full-depth fallback
 // (or, beside a cone, the only cut) widened the whole hole: the bead, the
 // cone, the round and the far wall were all cut away. The wall now stops
-// exactly at its rim and every other face is left as it was.
+// exactly at its rim and every other face is left as it was. A round on the
+// shoulder the wall stands on is instead rebuilt on the new rim (#2785).
 const STOCK = { radius: 13, height: 16 };
 const BORE = 10.9;
 const WIDER = 12.5;
@@ -50,21 +51,6 @@ function conicalStep(kernel: RemusKernel) {
     solid,
     kernel.copyAndTransformSolid(kernel.makeCone(7.5 / 2, BORE / 2, 1), at(4))
   );
-}
-
-/** #2785's part: Ø7.5 outlet, Ø10.9 recess to Z=4, R0.6 shoulder round. */
-function roundedShoulder(kernel: RemusKernel) {
-  let solid = kernel.cut(stock(kernel), cylinder(kernel, 7.5, -1, 17));
-  solid = kernel.cut(solid, cylinder(kernel, BORE, 4, 17));
-  const corner = Array.from(kernel.getSolidEdges(solid)).filter((edge) => {
-    const points = kernel.tessellateEdge(edge, 1e-3);
-    return (
-      Math.abs(kernel.edgeLength(edge) - Math.PI * BORE) < 1e-6 &&
-      Math.abs(points[2]! - 4) < 1e-9
-    );
-  });
-  expect(corner).toHaveLength(1);
-  return kernel.fillet(solid, Uint32Array.from(corner), 0.6);
 }
 
 /** Ø10.9 through bore with an R1 groove cut round it at Z=4. */
@@ -793,13 +779,9 @@ describe('widening a bore wall stops at a bead, cone or round at its end (#2794)
       [5, 16],
       'cone'
     ],
-    ['the wall above a conical step down', conicalStep, [5, 16], 'cone'],
-    [
-      'the recess wall above a rounded shoulder',
-      roundedShoulder,
-      [4.6, 16],
-      'torus'
-    ]
+    ['the wall above a conical step down', conicalStep, [5, 16], 'cone']
+    // The recess wall above a rounded shoulder (#2785) keeps its round on the
+    // new rim instead: test/stepped-bore-shoulder-fillet-resize.test.ts.
   ] as const)(
     'widens %s to Ø12.5 and leaves every other face',
     (_name, part, [from, to], across) => {

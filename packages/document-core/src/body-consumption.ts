@@ -120,18 +120,20 @@ export function featureReplacedInputBody(feature: FeatureNode): BodyId | null {
 
 /**
  * The colour a body asks to be drawn and exported in (`chosenBodyColor`), or
- * null for the neutral default. #2206: a manually suppressed step that
- * replaces its input passes that input through under its own result id
- * ({@link replacedInputBodyId}), so the result body shows the input's
- * geometry while its node carries only the stamp the step wrote when it was
- * added. Such a body with no colour of its own takes its input's, resolved
+ * null for the neutral default. A step that replaces its input body
+ * ({@link replacedInputBodyId}) — a fillet, hole, shell, cut, boolean —
+ * leaves its result under a new id whose node carries only the stamp the
+ * step wrote when it was added. That result is the same part to the person
+ * modelling it, so with no colour of its own it takes its input's, resolved
  * with the input's own feature kind (an unmarked pre-G2 colour included) and
- * through any further suppressed steps, exactly as the body would look had
- * the step never been added. A colour chosen on the result body itself
- * still wins: that is the body on screen, so it is where a pick lands.
+ * back through every earlier replacing step: colouring a body and then
+ * filleting it keeps the colour. The same walk covers #2206, where a
+ * manually suppressed step passes its input through under its own result
+ * id. A colour chosen on the result body itself still wins: that is the
+ * body on screen, so it is where a pick lands.
  *
  * A rollback pause passes nothing through and so inherits nothing. The
- * lookups are the caller's, so a loop over every body stays linear.
+ * lookups are the caller's, so each step of the walk is a map read.
  */
 export function passThroughChosenBodyColor(
   body: BodyNode,
@@ -145,13 +147,7 @@ export function passThroughChosenBodyColor(
     const feature = featureOf(current.featureId);
     const own = chosenBodyColor(current.metadata, feature?.featureKind);
     if (own !== null) return own;
-    if (
-      !feature ||
-      !isFeatureManuallySuppressed(feature) ||
-      isFeatureRollbackSuppressed(feature)
-    ) {
-      return null;
-    }
+    if (!feature || isFeatureRollbackSuppressed(feature)) return null;
     const source = featureReplacedInputBody(feature);
     current = source === null ? undefined : bodyOf(source);
   }
@@ -160,13 +156,13 @@ export function passThroughChosenBodyColor(
 
 /**
  * The body metadata that sets `bodyId`'s colour to `color`, marked as
- * chosen, or for null returns it to the default. #2206: the result body of
- * a step that replaces its input inherits that input's colour wherever the
- * step is suppressed ({@link passThroughChosenBodyColor}), in this document
- * or in any configuration row that suppresses it, so clearing its colour
- * would not show the default there. Such a body records the default as
- * its chosen colour instead, so "Reset to default" shows the default in
- * every row; any other body has both keys cleared, as before.
+ * chosen, or for null returns it to the default. The result body of a step
+ * that replaces its input inherits that input's colour
+ * ({@link passThroughChosenBodyColor}), running or suppressed, in this
+ * document and in every configuration row, so clearing its colour would not
+ * show the default. Such a body records the default as its chosen colour
+ * instead, so "Reset to default" shows the default in every row; any other
+ * body has both keys cleared, as before.
  */
 export function bodyColorMetadata(
   document: ProjectDocument,
@@ -671,6 +667,30 @@ export function historyForkMessage(
   fork: HistoryFork
 ): string {
   return `Builds on an earlier state of “${bodyLabel(document, fork.bodyId)}” that “${featureName(document, fork.consumerFeatureId)}” already replaced; this branches the history.`;
+}
+
+const forkMessages = new WeakMap<ProjectDocument, Map<FeatureId, string[]>>();
+
+/**
+ * {@link historyForkMessage} of every fork in the document, by the later
+ * feature it is reported on, in history order; computed once per document.
+ * What the exact build warns for each feature, and, because a later feature
+ * can rejoin two branches (see {@link historyForks}), part of the history
+ * cache's digest of the feature it warns for.
+ */
+export function historyForkMessages(
+  document: ProjectDocument
+): ReadonlyMap<FeatureId, readonly string[]> {
+  let messages = forkMessages.get(document);
+  if (!messages) {
+    forkMessages.set(document, (messages = new Map<FeatureId, string[]>()));
+    for (const fork of historyForks(document))
+      messages.set(fork.featureId, [
+        ...(messages.get(fork.featureId) ?? []),
+        historyForkMessage(document, fork)
+      ]);
+  }
+  return messages;
 }
 
 /** A fork an edit introduces, and how: see {@link introducedHistoryForks}. */

@@ -24,7 +24,9 @@ import {
   stubApi,
   bodyCardFromHistory,
   enterCommandValue,
-  finishInPlaceCommand
+  finishInPlaceCommand,
+  modelPanel,
+  revealModelPanel
 } from './openzcad-fixtures';
 
 function section(
@@ -440,4 +442,96 @@ test('a suppressed loft edits in place and stays suppressed', async ({
       { timeout: 30_000 }
     )
     .toEqual(['smooth', true]);
+});
+
+// #3024: a sampled sweep saved before #2841 (no `pathOrder`) is chained by
+// its next edit, an untouched Done included, and in the wrong pick order
+// that changes its solid. With its body hidden the preview was hidden too,
+// so the change landed unseen. The open edit now draws the body it rebuilds.
+test('a hidden legacy sweep is drawn while its untouched edit is open', async ({
+  page
+}) => {
+  test.setTimeout(120_000);
+  const profile = section(
+    createProjectDocument('Hidden legacy sweep', toUserId('user_e2e')),
+    'Sweep profile',
+    0,
+    2
+  );
+  // Z 0 → 7 → 20 (sketch y is world Z), picked last line first.
+  const path = addSketchFeature(profile.document, {
+    name: 'Sweep path',
+    plane: 'XZ',
+    offset: 0,
+    objects: [
+      { objectKind: 'line', x1: 0, y1: 0, x2: 0, y2: 7 },
+      { objectKind: 'line', x1: 0, y1: 7, x2: 0, y2: 20 }
+    ]
+  });
+  const [first, second] = findSketch(path.document, path.sketchId)!.objectIds;
+  const swept = sweepProfile(path.document, {
+    name: 'Authored feature',
+    bodyName: 'Legacy sweep',
+    profile: profile.reference,
+    path: { sketchId: path.sketchId, entityIds: [second!, first!] },
+    mode: 'standard'
+  });
+  const featureId = swept.document.featureOrder.at(-1)!;
+  expect(findFeature(swept.document, featureId)?.data).not.toHaveProperty(
+    'pathOrder'
+  );
+  await openFixture(page, swept.document);
+  const drawn = () =>
+    page.evaluate(() =>
+      Object.keys(
+        JSON.parse(
+          window.document.documentElement.dataset.e2eDrawnBodies ?? '{}'
+        ) as Record<string, unknown>
+      )
+    );
+  // What App hands the viewer, and what the viewer itself reports drawing.
+  const canvas = page.locator('.viewer-host canvas');
+  await expect.poll(drawn, { timeout: 30_000 }).toEqual(['Legacy sweep']);
+  await expect(canvas).toHaveAttribute('data-e2e-rendered-bodies', '1');
+  await revealModelPanel(page, 'Objects');
+  await modelPanel(page, 'Objects')
+    .getByRole('button', { name: 'Hide body Legacy sweep', exact: true })
+    .click();
+  await expect.poll(drawn).toEqual([]);
+  await expect(canvas).toHaveAttribute('data-e2e-rendered-bodies', '0');
+
+  await revealModelPanel(page, 'History');
+  await page
+    .locator('.feature-row-main', { hasText: 'Authored feature' })
+    .click();
+  const bar = page.getByRole('group', {
+    name: 'Edit Authored feature command'
+  });
+  await expect(bar).toBeVisible();
+  // What Done would commit is on screen before it can be pressed.
+  await expect(bar.getByRole('button', { name: /Done/ })).toBeEnabled({
+    timeout: 30_000
+  });
+  await expect.poll(drawn).toEqual(['Legacy sweep']);
+  await expect(canvas).toHaveAttribute('data-e2e-rendered-bodies', '1');
+  // The body is still listed hidden: only the drawing follows the edit.
+  await revealModelPanel(page, 'Objects');
+  await expect(
+    modelPanel(page, 'Objects').getByRole('button', {
+      name: 'Show body Legacy sweep',
+      exact: true
+    })
+  ).toBeVisible();
+
+  await finishInPlaceCommand(page, 'Edit Authored feature');
+  await expect(page.getByRole('contentinfo')).toContainText(
+    'Edited Authored feature.',
+    { timeout: 30_000 }
+  );
+  // The untouched Done chains the path (#2949), and the body is hidden again.
+  expect(findFeature(await backup(page), featureId)?.data).toMatchObject({
+    pathOrder: 'chained'
+  });
+  await expect.poll(drawn).toEqual([]);
+  await expect(canvas).toHaveAttribute('data-e2e-rendered-bodies', '0');
 });

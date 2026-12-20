@@ -238,6 +238,39 @@ async function expectMoreThan(page: Page, count: number) {
   return entityCount(page);
 }
 
+/** Two fingers tapped together on the stage: Undo, by default (L02). */
+async function twoFingerTap(page: Page) {
+  await waitForSheetToSettle(page);
+  const header = (await page.locator('.compact-header').boundingBox())!;
+  const canvas = (await page.locator('.viewer-host canvas').boundingBox())!;
+  const x = canvas.x + canvas.width / 2;
+  const y = header.y + header.height + 80;
+  for (const point of [
+    { x: x - 30, y },
+    { x: x + 30, y }
+  ]) {
+    const onCanvas = await page.evaluate(
+      ({ x, y }) =>
+        document.elementFromPoint(x, y)?.closest('.viewer-host') !== null,
+      point
+    );
+    expect(onCanvas, `(${point.x}, ${point.y}) is on the canvas`).toBe(true);
+  }
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Input.dispatchTouchEvent', {
+    type: 'touchStart',
+    touchPoints: [
+      { x: x - 30, y, id: 0 },
+      { x: x + 30, y, id: 1 }
+    ]
+  });
+  await cdp.send('Input.dispatchTouchEvent', {
+    type: 'touchEnd',
+    touchPoints: []
+  });
+  await cdp.detach();
+}
+
 /** The free degrees the header's solve dot reports, or null. */
 async function freedom(page: Page): Promise<number | null> {
   const label = await page
@@ -272,6 +305,9 @@ test.describe('the compact sketch', () => {
           page.getByRole('img', { name: /^Sketch state:/ })
         ).toBeVisible();
         await expect(sheet(page)).toHaveAttribute('data-detent', 'peek');
+        await expect(
+          page.getByRole('button', { name: 'Show inspection tools' })
+        ).toBeVisible();
         // No rail stands on the stage: the canvas keeps its width.
         expect(await canvasShare(page)).toBeGreaterThanOrEqual(0.9);
         await expectLargeTargets(page);
@@ -439,6 +475,9 @@ test.describe('the compact sketch', () => {
 
         // Finish, then Extrude the circle's region from Build's tray.
         await finish(page).tap();
+        await expect(
+          page.getByRole('button', { name: 'Move or fold inspection tools' })
+        ).toBeVisible();
         await expect(sketchTools(page)).toHaveCount(0);
         await expect(compactModePill(page)).toBeVisible();
         await expect(page.getByRole('group', { name: 'Panels' })).toBeVisible();
@@ -690,6 +729,68 @@ test.describe('the compact sketch', () => {
       await expect(finishSpline).toHaveCount(0);
     });
   }
+
+  test('keeps Undo and Redo inside the sketch, even an empty one (audit #6)', async ({
+    page
+  }) => {
+    test.setTimeout(180_000);
+    await openCompact(page, SIZES[0]);
+    const undo = page.getByRole('button', { name: 'Undo', exact: true });
+    const redo = page.getByRole('button', { name: 'Redo', exact: true });
+
+    // Earlier project work: a finished sketch, the last step in history.
+    await sketchOnTop(page);
+    await tapTool(page, 'Rectangle');
+    await tapPlane(page, [
+      [-10, -6],
+      [10, 6]
+    ]);
+    await tapTool(page, 'Select');
+    await expectMoreThan(page, 0);
+    await finish(page).tap();
+    await expect(sketchTools(page)).toHaveCount(0);
+    await expect(undo).toBeEnabled();
+    await expect(redo).toBeDisabled();
+
+    // A new sketch records nothing until something is drawn: Undo has
+    // nothing of its own, and reaches past the sketch by no route.
+    await sketchOnTop(page);
+    await expectEntities(page, 0);
+    await expect(undo).toBeDisabled();
+    await expect(redo).toBeDisabled();
+    await twoFingerTap(page);
+    await page.keyboard.press('ControlOrMeta+z');
+    await expect(status(page)).toContainText(
+      'Nothing to undo in this sketch · Finish it to undo earlier work.'
+    );
+    await expectEntities(page, 0);
+
+    // The sketch's own work steps as before, back to where it opened.
+    await tapTool(page, 'Line');
+    await tapPlane(page, [
+      [-20, 12],
+      [20, 12]
+    ]);
+    await tapTool(page, 'Select');
+    const drawn = await expectMoreThan(page, 0);
+    await expect(undo).toBeEnabled();
+    await undo.tap();
+    await expectEntities(page, 0);
+    await expect(undo).toBeDisabled();
+    await expect(redo).toBeEnabled();
+    await twoFingerTap(page);
+    await expectEntities(page, 0);
+    await redo.tap();
+    await expectEntities(page, drawn);
+    await undo.tap();
+    await expectEntities(page, 0);
+
+    // Finished, the earlier sketch is still the step Undo takes: nothing
+    // was undone from inside the empty one.
+    await finish(page).tap();
+    await expect(sketchTools(page)).toHaveCount(0);
+    await expect(undo).toBeEnabled();
+  });
 
   test('finishes a spline that ends where it began, open, on its last point again', async ({
     page

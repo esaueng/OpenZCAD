@@ -485,11 +485,12 @@ describe('measurements across a stored-unit conversion', () => {
   });
 
   /**
-   * #2361: the conversion's check installs the re-attached row on the first
-   * refresh against the converted document's own bodies, with no old-unit
+   * #2361: the conversion's check installs the re-attached row on the
+   * refreshes against the converted document's own bodies, with no old-unit
    * bodies held (a conversion before they were seen, a copy just opened).
+   * `measure: false` leaves the Measure library unloaded.
    */
-  async function checkedAcrossConversion() {
+  async function checkedAcrossConversion({ measure = true } = {}) {
     const doc = createProjectDocument('Converted', toUserId('user_measure'));
     const mm = plate(1, 21);
     const inch = plate(1 / 25.4, 921);
@@ -518,7 +519,7 @@ describe('measurements across a stored-unit conversion', () => {
     };
     const initialProps = input({
       doc: converted,
-      modelingLocked: true,
+      modelingLocked: measure,
       exactGeometryReady: false,
       representations: {},
       renderedRepresentations: {},
@@ -534,10 +535,8 @@ describe('measurements across a stored-unit conversion', () => {
     act(() =>
       result.current.installCheckedMeasurements(
         doc.projectId,
-        'inch',
-        converted.version,
-        (rows, revision, bodies) =>
-          applyKeptMeasurementCheck(rows, check, revision, bodies)
+        (rows, unit, revision, bodies) =>
+          applyKeptMeasurementCheck(rows, check, unit, revision, bodies)
       )
     );
     const ready = (props: Partial<MeasurementWorkbenchInput>) =>
@@ -607,7 +606,123 @@ describe('measurements across a stored-unit conversion', () => {
     expect(row!.targets[0]!.identityUnit).toBe('mm');
   });
 
-  it('drops the check when the conversion is undone before its bodies arrive (#2361)', async () => {
+  it('reinstalls the row once the checked face is back in the converted unit (#2999)', async () => {
+    const { converted, result, ready } = await checkedAcrossConversion();
+    // Suppressed before the first inch build, with no mm bodies ever held.
+    const bare = {
+      ...plate(1 / 25.4, 921),
+      topology: { faces: [], edges: [] }
+    };
+    const suppressed = { ...converted, version: converted.version + 1 };
+    ready({
+      doc: suppressed,
+      representations: { 'body-1': bare },
+      renderedRepresentations: { 'body-1': bare },
+      viewerBodies: [bare]
+    });
+    await waitFor(() =>
+      expect(result.current.measurements[0]).toMatchObject({
+        status: 'unresolved',
+        checkedRevision: suppressed.version
+      })
+    );
+    // Only the suppression undone: the Boolean's face is back.
+    const restored = { ...converted, version: converted.version + 2 };
+    ready({ doc: restored });
+    await waitFor(() =>
+      expect(result.current.measurements[0]).toMatchObject({
+        status: 'current',
+        sourceUnit: 'inch',
+        sourceRevision: restored.version
+      })
+    );
+    expect(result.current.measurements[0]!.targets[0]!.hash).toBe(921);
+  });
+
+  it('gives an installed row its checked identity back on the safety checkpoint (#2999)', async () => {
+    const { converted, result, ready } = await checkedAcrossConversion();
+    ready({});
+    await waitFor(() =>
+      expect(result.current.measurements[0]!.targets[0]!.hash).toBe(921)
+    );
+    // The Boolean suppressed in inches: the only inch bodies held lose it.
+    const bare = {
+      ...plate(1 / 25.4, 921),
+      topology: { faces: [], edges: [] }
+    };
+    ready({
+      doc: { ...converted, version: converted.version + 1 },
+      representations: { 'body-1': bare },
+      renderedRepresentations: { 'body-1': bare },
+      viewerBodies: [bare]
+    });
+    await waitFor(() =>
+      expect(result.current.measurements[0]?.status).toBe('unresolved')
+    );
+    // "Before unit conversion" restored: mm again, the face back.
+    const mm = plate(1, 21);
+    const checkpoint = {
+      ...converted,
+      units: 'mm' as const,
+      version: converted.version + 2
+    };
+    ready({
+      doc: checkpoint,
+      representations: { 'body-1': mm },
+      renderedRepresentations: { 'body-1': mm },
+      viewerBodies: [mm]
+    });
+    await waitFor(() =>
+      expect(result.current.measurements[0]).toMatchObject({
+        status: 'current',
+        sourceUnit: 'mm',
+        sourceRevision: checkpoint.version
+      })
+    );
+    const [row] = result.current.measurements;
+    expect(row!.targets[0]!.hash).toBe(21);
+    expect(row!.result.value).toBeCloseTo(24, 12);
+  });
+
+  it('installs the reading of the converted model on screen, with Measure unloaded (#2999)', async () => {
+    const { converted, result, ready } = await checkedAcrossConversion({
+      measure: false
+    });
+    // Edited before the first inch build in a way that keeps the face's
+    // fingerprint (its hash) but not its area.
+    const inch = plate(1 / 25.4, 921);
+    const [face] = inch.topology!.faces;
+    const edited: BodyRepresentation = {
+      ...inch,
+      topology: {
+        faces: [
+          { ...face!, geometry: { ...face!.geometry!, area: 16 / 25.4 ** 2 } }
+        ],
+        edges: []
+      }
+    };
+    const later = { ...converted, version: converted.version + 1 };
+    ready({
+      doc: later,
+      representations: { 'body-1': edited },
+      renderedRepresentations: { 'body-1': edited },
+      viewerBodies: [edited]
+    });
+    await waitFor(() =>
+      expect(result.current.measurements[0]).toMatchObject({
+        status: 'current',
+        sourceUnit: 'inch',
+        sourceRevision: later.version
+      })
+    );
+    expect(result.current.measurementApi).toBeNull();
+    expect(result.current.measurements[0]!.result.value).toBeCloseTo(
+      16 / 25.4 ** 2,
+      12
+    );
+  });
+
+  it('leaves a row still in mm alone when the conversion is undone before its bodies arrive (#2361)', async () => {
     const { converted, result, ready } = await checkedAcrossConversion();
     const mm = plate(1, 21);
     // Undone: stored in mm again, on the original bodies.

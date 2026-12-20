@@ -187,14 +187,17 @@ function refusalRemedy(
   cause?: BooleanRefusalCause
 ): string | null {
   switch (cause) {
-    // Moving the overlap cannot help a pair the cavity itself blocks (#2385
-    // refuses with the tool 2 mm clear of the cavity), so this states the
-    // limit and offers no move.
+    // The limit is opening the cavity where the operation asks for it (a
+    // pocket whose floor cuts a torus-shaped cavity refuses at that depth,
+    // while one clear of the cavity builds and keeps it). Moving the tool
+    // would build a different body, not the one requested, so this states
+    // the limit and offers no move.
     case SEALED_CAVITY_REASON:
       return 'The exact modeling engine cannot carry this sealed cavity through the operation yet.';
     // No move either: the cavity is the body that was asked for (#2333).
-    // The engine does build some enclosed voids (a torus inside a box), so
-    // the limit is stated for this one and not for cavities at large.
+    // The engine does build some enclosed voids (a torus inside a box or
+    // inside another torus), so the limit is stated for this one and not
+    // for cavities at large.
     case CREATES_SEALED_CAVITY_REASON:
       return 'The exact modeling engine cannot build this enclosed void yet.';
     // Offered as something that sometimes works, never promised. Measured
@@ -542,14 +545,16 @@ function sealedCavityDiagnosis(
 /**
  * A refusal with what its operands' sealed cavities establish about it.
  *
- * Measured on the pin (issues #2383 and #2385): the exact pipeline sorts a
- * result's closed shells into outer and cavity shells by a signed volume
- * that reads zero for a shell made of a cylinder wall and two round caps, so
- * a cylindrical cavity the operation leaves whole is filed as a second
- * outer piece and the result is rejected. An exact boolean that keeps such a
- * cavity, or cuts one into a body that already has a cavity, then refuses as
- * `exact_only_unattainable` wherever the tool sits, and the category's
- * sentence advised repositioning the overlap.
+ * The exact pipeline sorts a result's closed shells into outer and cavity
+ * shells by a signed volume. Before Remus 1c7415d that read zero for a shell
+ * of a cylinder wall and two round caps, so a boolean that kept such a
+ * cavity refused as `exact_only_unattainable` wherever the tool sat (issues
+ * #2383 and #2385), and the category's sentence advised repositioning the
+ * overlap. That pin reads those shells by their surface flux
+ * (esaueng/remus#2287), and Remus c1aa1cd (esaueng/remus#2319) reads a
+ * torus-shaped cavity's shell too, so a through hole beside one builds. A
+ * pocket whose floor cuts a torus-shaped cavity still refuses (the kernel
+ * cannot split that torus face), as does an island united inside a void.
  *
  * {@link sealedCavityDiagnosis} reruns the refused pair with the cavities
  * filled, on the failure path only. It is diagnosis, never a rescue: the

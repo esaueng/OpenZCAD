@@ -318,7 +318,7 @@ export function AssemblyInterferenceSection({
                           ? `${describeInterferenceSummary(summary).headline}${
                               elsewhere ? ` ${INTERFERENCE_OTHER_POSITION}` : ''
                             }`
-                          : 'Checks every pair of parts at the rest position, with the exact kernel.'}
+                          : 'Checks every pair of parts at rest.'}
         </p>
         <button
           type="button"

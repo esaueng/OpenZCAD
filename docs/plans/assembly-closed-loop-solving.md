@@ -393,7 +393,18 @@ The scissor lift led to these solver changes:
 - **Limit stops.** A passive coordinate resting on its limit at the stop,
   which the motion pushes further into it, names that limit
   (`loop:over-constrained`), even close to a fold. A limit the motion only
-  touches leaves the stop's own cause. A
+  touches leaves the stop's own cause. At an extremum of the coordinate
+  the first-order push is zero, as it is for a limit that never binds, so
+  the refused attempt is repeated from the stop with that limit freed
+  (#2812): it names the limit when it closes on the branch past it, by more
+  than the closure tolerance absorbs with the coordinate held on it. A
+  limit the corrector stalls just inside (within the contact distance) is
+  named only by that trial, never by proximity alone. A trial that lands
+  past a fold (a refused attempt that crossed one) is halved, down to the
+  finite-difference step, until it closes on the branch short of the fold
+  (#3041). A limit
+  the stop itself rests on is tried too, for an attempt that crossed a fold
+  without the corrector ever reaching the limit. A
   clamped pose closes to the 0.001 mm acceptance target rather than the
   polished one.
 
@@ -826,9 +837,33 @@ loop through the solve or refuses, naming the loop.
   main-thread check against a union of guessed part sets caught them, but
   also refused ordinary exports `main` makes: a linkage with one link
   suppressed, directly or by a configuration row, and the others moved.
-  The owner chose to check only what Assemble shows. Those cases write
-  what `main` writes, and a check inside the writer, against the set it
-  places, is #2898.
+  The owner chose to check only what Assemble shows on the main thread.
+  Since #2898 the writer checks too, against the set it places:
+  `exportAssemblyPlacements` asks `exportOpenLoopRefusal`
+  ([`export-loop-check.ts`](../../packages/kernel-adapter/src/export-loop-check.ts))
+  with exactly the parts its own solve leaves out, so the loops checked
+  are the ones its placements pose, and refuses with the same message
+  whenever the file writes a part. A part pinned to another row that the
+  model shows no body for, that a clean build of its row shows none for
+  either, and that no other part's row lends a body to, is left out of the
+  solve, as Assemble's solve leaves out a part with no shown body (`AssemblyRowDraw.leftOut`, #3045); an export
+  that places a part of an assembly with joints builds every pinned row
+  to know, in scope or not, reading what each shows from the builds, not
+  from the document's stored geometry (an adapter without a row solve
+  builds no more rows than before). A pinned part whose body the
+  model shows stays in the solve, as in Assemble's, which only hides its
+  mesh. Any other part pinned to another row that the file writes neither
+  from that row nor from the active build is kept by the solve but is not
+  in the file (its row failed, stood in, or may build it): a loop through
+  it is refused only where a closing joint between parts the file may
+  hold does not line up at the writer's poses. That covers a part the writer
+  rebuilds, a part dropped from the export's build, another row's export
+  and a part placed from its pinned row, with no window between a
+  captured document and the check. The check and the loop solver it runs
+  sit in their own chunk, loaded before an export build of an assembly
+  with joints, so the `exact` chunks gain only the call. The main-thread
+  gate still refuses what Assemble shows open (option A), so the
+  over-refusals it makes where the writer would place no loop remain.
 - **Interference at rest.** `assemblyInterferenceOperands` returns `open`
   when a driven loop is open at the stored values. The panel then shows
   why and disables Check.

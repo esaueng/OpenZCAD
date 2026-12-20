@@ -15,6 +15,8 @@ import {
   type DirectEditFixtureFace
 } from './directEditFixture';
 import { splitRefusal } from './featureValidation';
+import { KERNEL_BUILD } from './kernelBuild';
+import { downloadText } from './model';
 import { createProjectDiagnosticBundle } from './projectDiagnostics';
 
 /**
@@ -345,4 +347,41 @@ export function buildRefusalReproduction(
 /** The file a reproduction downloads as; the corpus needs stem === name. */
 export function reproductionFileName(fixture: DirectEditFixture): string {
   return `${fixture.name}.json`;
+}
+
+/**
+ * "Save reproduction", once this module has loaded: the held refusal as a
+ * fixture, downloaded, and the status saying what it kept. Nothing uploads.
+ * A failure goes to `failed`, as the module's own load failure does.
+ *
+ * This lived inline in `App.tsx` after its `import()` of this module; it
+ * runs here, loaded at that same point, so the entry chunk stays under its
+ * size budget (scripts/report-bundle-sizes.mjs). The workspace keeps the
+ * "no refused rebuild" refusal, which loads nothing.
+ */
+export function saveRefusalReproduction(
+  capture: Pick<RefusalReproductionInput, 'document' | 'warning'>,
+  setStatus: (message: string) => void,
+  failed: (error: unknown) => void
+): void {
+  try {
+    const fixture = buildRefusalReproduction({
+      document: capture.document,
+      warning: capture.warning,
+      kernel: KERNEL_BUILD
+    });
+    const fileName = reproductionFileName(fixture);
+    downloadText(
+      fileName,
+      `${JSON.stringify(fixture, null, 2)}\n`,
+      'application/json'
+    );
+    setStatus(
+      fixture.document
+        ? `Saved a sanitized reproduction to ${fileName}. Nothing was uploaded.`
+        : `Saved ${fileName} without the model: imported geometry is not sanitized. Nothing was uploaded.`
+    );
+  } catch (error) {
+    failed(error);
+  }
 }

@@ -72,6 +72,8 @@ import {
   faceWitnessOf,
   registerSolidWitnesses
 } from './exact-witnesses';
+import { referenceRecaptureHooks } from './reference-recapture-slot';
+import { legacyBossMatches } from './legacy-boss-contact';
 import { surfaceTypeOf } from './exact-sync-memo';
 import {
   DIRECT_EDIT_TOLERANCE,
@@ -186,12 +188,20 @@ function previewSourceGeometry(kernel: RemusKernel, face: number) {
   ).geometry;
 }
 
+type DirectEditFacePick = Pick<
+  DxfFaceSelector,
+  'faceHash' | 'faceReference'
+> & {
+  kind?: string;
+  concavity?: 'boss' | 'hole';
+};
+
 /**
  * Reference-first per ADR-013, exactly like fillet/chamfer edges: a stored
  * face hash embeds radius-dependent measurements (a cap's perimeter, a
  * wall's radius), so only the lineage identity survives an upstream
  * parametric edit. Operations saved without a v5 reference keep the hash
- * resolver and its diagnostics byte-for-byte; a v5 lineage failure is
+ * resolver, including its historical aliases; a v5 lineage failure is
  * terminal while lineage is available. Without lineage, fallback still
  * requires a unique complete witness; a hash alone cannot vouch for a v5 pick.
  */
@@ -199,7 +209,7 @@ export function resolveDirectEditFace(
   kernel: RemusKernel,
   target: ExactShape,
   solid: number,
-  operation: Pick<DxfFaceSelector, 'faceHash' | 'faceReference'>
+  operation: DirectEditFacePick
 ): { face: number; viaLineage: boolean } {
   return resolveDirectEditFaceInSolids(
     kernel,
@@ -212,17 +222,34 @@ export function resolveDirectEditFace(
 function resolveDirectEditFaceInSolids(
   kernel: RemusKernel,
   solids: readonly number[],
-  operation: Pick<DxfFaceSelector, 'faceHash' | 'faceReference'>,
+  operation: DirectEditFacePick,
   lineage: RemusLineageState | undefined
 ): { face: number; viaLineage: boolean } {
   const reference = operation.faceReference;
   if (!reference) {
     // Include the legacy fingerprint aliases, and require uniqueness across
     // the entire body rather than taking the first solid with a match.
-    const matches = solids.flatMap(
+    let matches = solids.flatMap(
       (solid) =>
         faceHandlesByFingerprint(kernel, solid).get(operation.faceHash) ?? []
     );
+    // Hash-only histories predating the smooth boss corner. The resize
+    // still checks the recorded radius and both ends of the cylinder axis.
+    if (
+      matches.length === 0 &&
+      operation.kind === 'resize-cylindrical-face' &&
+      operation.concavity === 'boss'
+    ) {
+      matches = solids.flatMap((solid) =>
+        legacyBossMatches(kernel, solid, operation.faceHash)
+      );
+      if (matches.length === 1) {
+        referenceRecaptureHooks()?.noteFaceAlias?.(
+          operation.faceHash,
+          faceWitnessOf(kernel, matches[0]!)
+        );
+      }
+    }
     if (matches.length === 0) {
       throw unresolvedReferenceError(
         'face',
@@ -411,8 +438,8 @@ export function resolveFaceByFingerprint(
  * - a shoulder, facing into the wall's span (a counterbore's or a blind
  *   stepped bore's shoulder, with material just past the end), or
  * - the ceiling of a coaxial pocket: facing away from the wall, and bounded
- *   by a full circle of a coaxial cylinder wider than the wall that runs on,
- *   as a full circle again, past its plane. A full circle bounding the plane
+ *   by a full circle of a coaxial cylinder wider than the wall that runs on
+ *   past its plane, to a far rim of any shape. A full circle bounding the plane
  *   face around the rim is that face's outer loop, so the cylinder is a
  *   pocket's concave wall; a raised pad's convex arc is not one.
  * An end is also held when every face across its rim is either such a
@@ -517,29 +544,71 @@ function throughHoleHeldEnds(
       ? measured.normal
       : null;
   };
-  // A coaxial cylinder of `radius` whose far rim lies past the plane at `at`.
+  // A pocket's concave wall: a cylinder of `radius` across the ceiling's full
+  // circle at `ceiling`, lying wholly past it and running on past it. The
+  // full circle lies on it, so it is coaxial. Its far rim may be any curve:
+  // a pocket can exit through a slanted face, where that rim is an ellipse,
+  // not a circle (#2800). Its reach is read at 65 points along each edge's
+  // exact curve, which find an elliptical arc's deepest point between its
+  // ends to within about 0.1% of its depth; neither the arc's vertices nor
+  // the kernel's domain (read from them) show it. Every such point lies on
+  // the wall, so a wall found to run on does. Its outward normal must point
+  // toward the axis: a raised pad's convex wall is not a pocket's, even
+  // where it stays past the bore's end. A value the kernel cannot read
+  // throws, and is refused.
   const pocketWall = (
     candidate: number,
     radius: number,
-    at: number,
+    ceiling: number,
     outward: number
   ) => {
     const measured = measureFaceGeometry(kernel, candidate);
     if (
       measured?.surfaceType !== 'cylinder' ||
-      measured.radius === undefined ||
-      Math.abs(measured.radius - radius) > tolerance
-    ) {
+      !(Math.abs(measured.radius! - radius) <= tolerance)
+    )
+      return false;
+    const vector = (values: ArrayLike<number>) =>
+      finiteVec3(Array.from(values))!;
+    // The offset of a point from `axisStart`.
+    const offset = (values: ArrayLike<number>) =>
+      subtract(vector(values), geometry.axisStart);
+    try {
+      let deepest = 0;
+      for (const edge of kernel.getFaceEdges(candidate)) {
+        const [from, to] = kernel.getEdgeParamSpan(edge);
+        // 1/64 is exact, so the last step lands on the end.
+        for (let step = 0; step <= 1; step += 1 / 64) {
+          const reach =
+            (dot(
+              offset(
+                kernel.evaluateEdgeCurve(edge, from! + (to! - from!) * step)
+              ),
+              axis
+            ) -
+              ceiling) *
+            outward;
+          if (reach < -tolerance) return false;
+          deepest = Math.max(deepest, reach);
+        }
+      }
+      // A cylinder's normal is square to its own axis, so against a point's
+      // offset from that axis it reads the radial direction exactly, at any
+      // point of the surface and however the wall is tilted.
+      const [u, , v] = kernel.getSurfaceDomain(candidate);
+      return (
+        deepest > DIRECT_EDIT_TOLERANCE &&
+        dot(
+          vector(kernel.evaluateSurfaceNormal(candidate, u!, v!)),
+          subtract(
+            vector(kernel.evaluateSurface(candidate, u!, v!)),
+            measured.axisStart!
+          )
+        ) < 0
+      );
+    } catch {
       return false;
     }
-    return Array.from(kernel.getFaceEdges(candidate)).some((edge) => {
-      const circle = circleOf(edge);
-      return (
-        circle !== null &&
-        Math.abs(circle.radius - radius) <= tolerance &&
-        (circle.at - at) * outward > DIRECT_EDIT_TOLERANCE
-      );
-    });
   };
   // A coaxial cone or torus across the rim at `at` that runs from the rim
   // inward and past the end, never wider than the wall nor back along it.
@@ -805,7 +874,7 @@ function throughHoleHeldEnds(
           Math.abs(circle.at - at) <= tolerance &&
           circle.radius > geometry.radius + tolerance &&
           across(edge, plane).some((wall) =>
-            pocketWall(wall, circle.radius, at, outward)
+            pocketWall(wall, circle.radius, circle.at, outward)
           )
         )
           found.push(circle.radius);
@@ -1221,20 +1290,69 @@ function coaxialEdgeCircle(
 }
 
 /**
- * A fillet rounding one mouth of a through-hole: a torus coaxial with the
- * bore, running from the bore's end circle out onto an end face.
+ * A fillet rounding one end of a through-hole: a torus coaxial with the
+ * bore, running from the bore's end circle out onto an end face (a mouth),
+ * or in onto the shoulder of a stepped bore (#2785).
  */
 interface ThroughHoleRimFillet {
-  /** Axial distance from `axisStart` of the end face the fillet runs onto. */
+  /** Axial distance from `axisStart` of the face the fillet runs onto. */
   faceAt: number;
   radius: number;
+  /**
+   * Set for a round that runs inward onto a shoulder: the radius of the
+   * shoulder's inner edge, which the round must stay outside of to have a
+   * shoulder to run onto.
+   */
+  shoulderInnerRadius?: number;
+}
+
+/** The radius of the circle where a rim fillet meets the face it runs onto. */
+function rimFilletFaceRadius(
+  fillet: ThroughHoleRimFillet,
+  boreRadius: number
+): number {
+  return fillet.shoulderInnerRadius === undefined
+    ? boreRadius + fillet.radius
+    : boreRadius - fillet.radius;
 }
 
 /**
- * The fillets on a through-hole's mouths. A torus touching the bore that
- * cannot be read as one makes the answer `null`, and the plain resize runs as
- * it always has. Chamfered mouths are not listed: a countersink keeps its
- * diameter when the bore under it changes.
+ * The inner radius of the planar shoulder a round runs onto along `edge`, or
+ * `null` unless that shoulder is a coaxial annulus whose inner boundary the
+ * kernel proves to be circles on the axis.
+ */
+function shoulderInnerRadius(
+  kernel: RemusKernel,
+  solid: number,
+  edge: number,
+  origin: Vec3,
+  axis: Vec3,
+  outer: { at: number; radius: number },
+  tolerance: number
+): number | null {
+  const shoulders = Array.from(kernel.getSolidFaces(solid)).filter(
+    (face) =>
+      surfaceTypeOf(kernel, face) === 'plane' &&
+      kernel.getFaceEdges(face).includes(edge)
+  );
+  if (shoulders.length !== 1) return null;
+  let inner: number | null = null;
+  for (const boundary of kernel.getFaceEdges(shoulders[0]!)) {
+    const circle = coaxialEdgeCircle(kernel, boundary, origin, axis, tolerance);
+    if (!circle || Math.abs(circle.at - outer.at) > tolerance) return null;
+    if (Math.abs(circle.radius - outer.radius) <= tolerance) continue;
+    if (circle.radius > outer.radius) return null;
+    inner = Math.max(inner ?? 0, circle.radius);
+  }
+  return inner;
+}
+
+/**
+ * The fillets on a through-hole's ends: mouths rounded onto an end face and
+ * shoulders rounded where a stepped bore narrows. A torus touching the bore
+ * that cannot be read as one makes the answer `null`, and the plain resize
+ * runs as it always has. Chamfered mouths are not listed: a countersink keeps
+ * its diameter when the bore under it changes.
  */
 function throughHoleRimFillets(
   kernel: RemusKernel,
@@ -1257,6 +1375,7 @@ function throughHoleRimFillets(
     }
     const circles = Array.from(kernel.getFaceEdges(neighbour))
       .map((edge) => ({
+        edge,
         bore: boreEdges.has(edge),
         circle: coaxialEdgeCircle(
           kernel,
@@ -1268,25 +1387,48 @@ function throughHoleRimFillets(
       }))
       .filter((entry) => entry.circle !== null);
     const inner = circles.find((entry) => entry.bore)?.circle;
-    const outer = circles.find((entry) => !entry.bore)?.circle;
-    if (!inner || !outer) return null;
+    const outerEntry = circles.find((entry) => !entry.bore);
+    const outer = outerEntry?.circle;
+    if (!inner || !outerEntry || !outer) return null;
     const boreEnd =
       Math.abs(inner.at) <= tolerance
         ? 0
         : Math.abs(inner.at - geometry.axialLength) <= tolerance
           ? geometry.axialLength
           : null;
-    const radius = outer.radius - geometry.radius;
+    // Outward onto an end face for a mouth; inward onto a shoulder (#2785).
+    const shoulder = outer.radius < geometry.radius;
+    const radius = Math.abs(outer.radius - geometry.radius);
     if (
       boreEnd === null ||
       Math.abs(inner.radius - geometry.radius) > tolerance ||
       radius <= tolerance ||
+      // Beyond the bore's end, never back along the wall.
+      (boreEnd === 0 ? outer.at >= 0 : outer.at <= geometry.axialLength) ||
       // A quarter round: as far down the bore as it reaches across the face.
       Math.abs(Math.abs(outer.at - boreEnd) - radius) > tolerance
     ) {
       return null;
     }
-    fillets.push({ faceAt: outer.at, radius });
+    if (!shoulder) {
+      fillets.push({ faceAt: outer.at, radius });
+      continue;
+    }
+    const innerRadius = shoulderInnerRadius(
+      kernel,
+      solid,
+      outerEntry.edge,
+      geometry.axisStart,
+      axis,
+      outer,
+      tolerance
+    );
+    if (innerRadius === null) return null;
+    fillets.push({
+      faceAt: outer.at,
+      radius,
+      shoulderInnerRadius: innerRadius
+    });
   }
   return fillets;
 }
@@ -1297,10 +1439,12 @@ function throughHoleRimFillets(
  *
  * The plain resize only rebuilds the bore wall, so a narrower bore left the
  * old fillet standing at the old diameter as a groove around it, and a fuse
- * that met the fillet could refuse outright ("does not fit this body"). The
- * fillets are removed first, which leaves a sharp hole that runs face to
- * face; that hole is resized the plain way, and its new rims are filleted
- * again at their original radii.
+ * that met the fillet could refuse outright ("does not fit this body"). A
+ * filleted shoulder of a stepped bore kept its old round with a flat ledge
+ * beside it (#2785). The fillets are removed first, which leaves a sharp
+ * hole that runs face to face or down to its shoulder; that hole is resized
+ * the plain way, which keeps the shoulder plane (#2135), and its new rims are
+ * filleted again at their original radii.
  */
 function resizeFilletedThroughHole(
   kernel: RemusKernel,
@@ -1313,6 +1457,25 @@ function resizeFilletedThroughHole(
   tolerance: number
 ): number {
   const axis = normalized(subtract(geometry.axisEnd, geometry.axisStart))!;
+  const doesNotFit = (fillet: ThroughHoleRimFillet) =>
+    new Error(
+      `The hole’s R${formatSize(fillet.radius)} ${
+        fillet.shoulderInnerRadius === undefined
+          ? 'rim fillet'
+          : 'shoulder round'
+      } does not fit a Ø${formatSize(radius * 2)} hole.`
+    );
+  for (const fillet of fillets) {
+    // A shoulder round needs the shoulder to reach past it. Narrower, the
+    // new rim would sit over the bore beyond the shoulder, or the round would
+    // turn over a convex corner the original never had.
+    if (
+      fillet.shoulderInnerRadius !== undefined &&
+      radius - fillet.radius < fillet.shoulderInnerRadius + tolerance
+    ) {
+      throw doesNotFit(fillet);
+    }
+  }
   // Remus removes one connected blend region per call, so the two mouths go
   // one at a time, each found again on the solid the last removal returned.
   let sharp = solid;
@@ -1331,8 +1494,9 @@ function resizeFilletedThroughHole(
           return (
             circle !== null &&
             Math.abs(circle.at - fillet.faceAt) <= tolerance &&
-            Math.abs(circle.radius - geometry.radius - fillet.radius) <=
-              tolerance
+            Math.abs(
+              circle.radius - rimFilletFaceRadius(fillet, geometry.radius)
+            ) <= tolerance
           );
         })
     );
@@ -1356,10 +1520,27 @@ function resizeFilletedThroughHole(
   }
   const bore = Array.from(kernel.getSolidFaces(sharp)).find((candidate) => {
     const measured = measureFaceGeometry(kernel, candidate);
+    if (
+      measured?.surfaceType !== 'cylinder' ||
+      measured.axisStart === undefined ||
+      measured.axisEnd === undefined
+    ) {
+      return false;
+    }
+    // The selected wall itself, not another wall of the same size on the
+    // axis (the far recess of a part bored to one diameter from each end):
+    // setting a round aside only lengthens the wall, so it still overlaps
+    // the span it had and still runs through its middle. (The middle, not
+    // an overlap beyond the tolerance: a wall left only a sliver long by a
+    // large-radius round can be shorter than the radius-scaled tolerance.)
+    const ends = [measured.axisStart, measured.axisEnd].map((point) =>
+      dot(subtract(point, geometry.axisStart), axis)
+    );
+    const middle = geometry.axialLength / 2;
     return (
-      measured?.surfaceType === 'cylinder' &&
       measured.radius !== undefined &&
-      measured.axisStart !== undefined &&
+      Math.min(...ends) <= middle &&
+      Math.max(...ends) >= middle &&
       Math.abs(measured.radius - geometry.radius) <= tolerance &&
       classifyThroughHoleFace(kernel, sharp, candidate, measured).status ===
         'through-hole' &&
@@ -1422,8 +1603,9 @@ function resizeFilletedThroughHole(
           )
         : null;
     if (rounded === null) {
-      throw new Error(
-        `The hole’s R${formatSize(size)} rim fillet does not fit a Ø${formatSize(radius * 2)} hole.`
+      throw doesNotFit(
+        sized.find((fillet) => fillet.shoulderInnerRadius === undefined) ??
+          sized[0]!
       );
     }
     output = rounded;
@@ -2365,13 +2547,15 @@ const OFFSET_SET_DIRECTION_ORDER_TOLERANCE = 1e-9;
 
 /**
  * The refusal for a face set two of whose faces point opposite ways, such as
- * a top and the bottom under it: one signed offset would thicken one and thin
- * the other. The workspace refuses such a set up front in these words
+ * a top and the bottom under it. It names the guard and nothing more: every
+ * face of a set moves along its own outward normal, so one positive offset
+ * would move a top and a bottom both outward, not thin either (#2320). The
+ * workspace refuses such a set up front in these words
  * (`OFFSET_SET_OPPOSITE_NORMALS`, pinned to this by
  * `test/offset-faces-workspace.test.ts`).
  */
 export const OFFSET_FACES_OPPOSITE_NORMALS =
-  'The selected faces face opposite ways, so one offset would thicken one and thin the other. Offset them separately.';
+  'Offset Faces cannot edit faces that point in opposite directions together. Offset them separately.';
 
 /** Face N (1-based, N ≥ 2) of an offset set no longer resolves as picked. */
 function offsetSetFaceDrifted(index: number, cause?: unknown): Error {
@@ -3393,7 +3577,7 @@ export function applyDirectEdit(
     const analytic = tryExactAnalyticCylinderCapOffset(
       kernel,
       solid,
-      face,
+      geometry,
       offset
     );
     // A drag preview moves the same face of the same restored source every

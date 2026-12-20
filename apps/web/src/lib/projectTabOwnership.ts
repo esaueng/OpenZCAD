@@ -307,6 +307,14 @@ export interface ProjectStorageOwnership {
    */
   owned: boolean;
   /**
+   * Which time this tab came to own the project: changes each time
+   * {@link owned} becomes true. The record outlives ownership (it is lost
+   * to a takeover, then regained), so a write confirmed under one
+   * acquisition is fenced by it, not by {@link owned} alone: another tab
+   * may have owned the project and saved newer work in between.
+   */
+  acquisition: number;
+  /**
    * Keeps the claim's lock held through one write (see
    * {@link ProjectOwnershipClaim.retain}): the returned function lets go.
    * Null when there is no held claim to keep.
@@ -321,7 +329,10 @@ export interface ProjectStorageOwnership {
  * synchronously, whether the claim confirmed is still this tab's.
  */
 export interface ProjectStorageWriteAccess {
-  /** Still the same claim, for the same project, still owned. */
+  /**
+   * Still the same claim, for the same project, owned under the same
+   * acquisition: false from a loss on, even once the project is regained.
+   */
   held(): boolean;
   /** Lets go of the lock hold; safe to call more than once. */
   release(): void;
@@ -345,16 +356,48 @@ export async function projectStorageWriteAccess(
   const claim = read();
   if (!claim || claim.projectId !== projectId) return null;
   await claim.settled;
+  // The acquisition this write is confirmed under. A loss and a regain
+  // while the write waits leave `owned` true again; this does not.
+  const acquisition = claim.acquisition;
   const held = () => {
     const current = read();
     return (
-      current === claim && current.projectId === projectId && current.owned
+      current === claim &&
+      current.projectId === projectId &&
+      current.owned &&
+      current.acquisition === acquisition
     );
   };
   if (!held()) return null;
   const letGo = claim.retain();
   if (!letGo) return null;
   return { held, release: letGo };
+}
+
+/**
+ * Pins `read` to the claim it answers now and the acquisition that claim
+ * is owned under, for a run of writes that must all land under one tenure
+ * (a freshness pull and the restorations that follow it). The pinned read
+ * answers null, refusing every write from then on, once that claim is let
+ * go, replaced or lost, even after this tab regains the project: the next
+ * owner may have saved over what the run read, and a write that waited
+ * through that tenure would land an older copy over its work. Null from
+ * the start when this tab does not own the project now.
+ */
+export function pinProjectStorageAcquisition(
+  read: () => ProjectStorageOwnership | null | undefined
+): () => ProjectStorageOwnership | null {
+  const claim = read();
+  if (!claim?.owned) return () => null;
+  const acquisition = claim.acquisition;
+  return () => {
+    const current = read();
+    return current === claim &&
+      current.owned &&
+      current.acquisition === acquisition
+      ? current
+      : null;
+  };
 }
 
 /**
@@ -465,8 +508,14 @@ export function trackProjectStorage(
   const ownership: ProjectStorageOwnership = {
     projectId,
     owned: false,
+    acquisition: 0,
     settled: Promise.resolve(),
     retain: () => (ownership.owned && claim ? claim.retain() : null)
+  };
+  /** Records a grant: a new acquisition, never the one a loss ended. */
+  const acquire = () => {
+    ownership.acquisition += 1;
+    ownership.owned = true;
   };
   const startClaim = (first: boolean, steal = false): Promise<void> => {
     const current = ++generation;
@@ -475,7 +524,7 @@ export function trackProjectStorage(
       projectId,
       () => {
         if (!live()) return;
-        ownership.owned = true;
+        acquire();
         handlers.onPromoted();
       },
       {
@@ -491,7 +540,8 @@ export function trackProjectStorage(
         return;
       }
       claim = result;
-      ownership.owned = result.owned;
+      if (result.owned) acquire();
+      else ownership.owned = false;
       if (first) handlers.onAnswered(result.owned);
       else if (result.owned) handlers.onPromoted();
     });

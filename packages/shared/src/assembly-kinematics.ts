@@ -593,8 +593,9 @@ export interface AssemblyDragSpec {
   unit: 'deg' | 'mm';
   /**
    * The world frame that stays still during the drag (the upstream end's
-   * frame). Turns are about its Z axis through its origin; slides are along
-   * its Z axis, or X/Y for planar slides.
+   * frame). Turns are about `axis` through its origin: its Z axis, or for a
+   * ball the chosen turn's current axis; slides are along its Z axis, or
+   * X/Y for planar slides.
    */
   axisFrame: AssemblyFrame;
   /** World axis the value is measured about or along. */
@@ -611,37 +612,53 @@ export interface AssemblyDragSpec {
 }
 
 /**
- * The world axis a ball joint's Turn Z moves the parent about when the
- * joint is reached from its child side. The motion is Rz·Ry·Rx, so with the
- * child frame C fixed the parent frame is C·Rx(−x)·Ry(−y)·Rz(−z), and a
- * change of Turn Z turns it about its own current Z: the child frame's Z
- * turned back by the joint's Y turn, then its X turn. With Y and X at zero
- * this is the child frame's Z, as for a revolute joint.
+ * The world axis a change of one of a ball joint's turns (`dof`: 0 Turn Z,
+ * 1 Turn Y, 2 Turn X) moves the joint about, with the other two held. The
+ * motion is M = Rz(z)·Ry(y)·Rx(x) and the child frame is C = P·M, so:
+ * Turn Z turns about P·ẑ, the parent frame's Z; Turn Y about P·Rz(z)·ŷ,
+ * the parent's Y carried round by Turn Z; Turn X about P·Rz(z)·Ry(y)·x̂,
+ * which is C·x̂, the child frame's X. Reached from the child side
+ * (P = C·Rx(−x)·Ry(−y)·Rz(−z), #2387) the same lines are C·Rx(−x)·Ry(−y)·ẑ,
+ * C·Rx(−x)·ŷ and C·x̂; only which end turns about them, and so the sense,
+ * differs. `fixed` is the frame that stays still: P when `forward`, else C.
+ * A frame's own turns compose right to left as turns about its world axes:
+ * P·Rz(z)·Ry(y)·x̂ is P's X turned about P's Y by y, then about P's Z by z.
  */
-function reversedBallTurnZAxis(
-  childFrame: AssemblyFrame,
-  turnYDeg: number,
-  turnXDeg: number
+function ballTurnAxis(
+  fixed: AssemblyFrame,
+  forward: boolean,
+  values: readonly number[],
+  dof: number
 ): Vector3 {
-  const underY = rotateVector(
-    axisAngleQuaternion(frameYAxis(childFrame), -turnYDeg * DEG),
-    childFrame.zAxis
-  );
-  return rotateVector(
-    axisAngleQuaternion(childFrame.xAxis, -turnXDeg * DEG),
-    underY
-  );
+  const about = (axis: Vector3, deg: number, v: Vector3) =>
+    rotateVector(axisAngleQuaternion(axis, deg * DEG), v);
+  const [z = 0, y = 0, x = 0] = values;
+  const xAxis = fixed.xAxis;
+  const yAxis = frameYAxis(fixed);
+  const zAxis = fixed.zAxis;
+  if (forward) {
+    if (dof === 0) return zAxis;
+    if (dof === 1) return about(zAxis, z, yAxis);
+    return about(zAxis, z, about(yAxis, y, xAxis));
+  }
+  if (dof === 2) return xAxis;
+  if (dof === 1) return about(xAxis, -x, yAxis);
+  return about(xAxis, -x, about(yAxis, -y, zAxis));
 }
 
 /**
  * The joint a drag on a component moves: the nearest joint with a free
  * motion between the component and its root. Null for grounded components,
  * free roots (they move with the Move tool) and rigid-only chains.
+ *
+ * The drag moves the joint's first motion, or for a ball the turn
+ * `dragDofs` chooses for it (#2379); any other choice is ignored.
  */
 export function dragSpecFor(
   set: AssemblySet,
   solution: AssemblySolution,
-  componentId: string
+  componentId: string,
+  dragDofs: ReadonlyMap<string, number> = new Map()
 ): AssemblyDragSpec | null {
   const joints = new Map(set.joints.map((j) => [j.id, j]));
   const seen = new Set<string>();
@@ -661,7 +678,9 @@ export function dragSpecFor(
         ? joint.parent.frame
         : joint.child.frame;
       const axisFrame = frameInWorld(upstreamPose, upstreamFrame);
-      const dof = 0;
+      const chosen = dragDofs.get(joint.id) ?? 0;
+      const dof =
+        joint.kind === 'ball' && (chosen === 1 || chosen === 2) ? chosen : 0;
       const unit = ASSEMBLY_JOINT_DOFS[joint.kind][dof] as 'deg' | 'mm';
       // A planar slide runs along the parent frame's X. Seen from the child
       // side that axis is the child frame's X turned back by the joint's turn.
@@ -676,8 +695,8 @@ export function dragSpecFor(
               ),
               axisFrame.xAxis
             )
-          : joint.kind === 'ball' && !link.forward
-            ? reversedBallTurnZAxis(axisFrame, values[1] ?? 0, values[2] ?? 0)
+          : joint.kind === 'ball'
+            ? ballTurnAxis(axisFrame, link.forward, values, dof)
             : axisFrame.zAxis;
       return {
         jointId: joint.id,
@@ -686,7 +705,7 @@ export function dragSpecFor(
         axisFrame,
         axis,
         direction: link.forward ? 1 : -1,
-        startValue: (solution.values.get(joint.id) ?? [])[dof] ?? 0,
+        startValue: values[dof] ?? 0,
         limit: coupledDofLimit(set, joint.id, dof)
       };
     }

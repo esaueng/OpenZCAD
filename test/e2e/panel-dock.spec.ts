@@ -1615,6 +1615,11 @@ test('Diagnostics counts warnings on its rail button and never opens by itself',
   await addBox(page);
   const diagnostics = railPanelButton(page, 'Diagnostics');
   await expect(diagnostics.locator('.rail-badge')).toHaveText('2');
+  // The rail is the count's only place on the desktop: the top bar no
+  // longer repeats it beside the save status (owner, 2026-12).
+  await expect(
+    page.locator('.topbar').getByRole('button', { name: /warning/ })
+  ).toHaveCount(0);
   // The count reads in the rail's own tooltip, not a native title.
   await diagnostics.hover();
   const tip = page.getByRole('tooltip');

@@ -36,9 +36,8 @@ import {
  * through a full turn. Each is a capless ring of toroidal faces whose volume
  * is Pappus's: the section's area times the circle its centroid travels.
  *
- * The pinned kernel builds these rings but its fast `volume` reads them as
- * nothing (and reads a holed section carried round any arc as its end caps
- * alone), which the positive-volume gate took for an empty solid.
+ * A closed tube has a separate inner shell. An open tube must keep
+ * both end caps even when its opening is small relative to its placement.
  */
 const user = toUserId('user_exact_sweep_closed');
 
@@ -125,7 +124,7 @@ const rel = (measured: number, exact: number) =>
   Math.abs(measured - exact) / exact;
 
 const count = (text: string, entity: string) =>
-  text.split(`${entity}(`).length - 1;
+  [...text.matchAll(new RegExp(`\\b${entity}\\(`, 'g'))].length;
 
 describe(
   'exact sweeps round a closed path (#2331, #2332)',
@@ -216,33 +215,45 @@ describe(
       expect(await adapter.exportIges(document, [bodyId])).toMatch(/186/);
     });
 
-    it('refuses an exact file of the hollow ring, whose bore wall is filed in the outer shell', async () => {
-      // The kernel returns the tube ring's outer and bore walls in one shell
-      // though they share no edge. Written shell by shell that is one
-      // CLOSED_SHELL in two parts, which ISO 10303-42 does not allow, so the
-      // exact writers refuse the body by name; the model itself is sound.
-      const { document, bodyId } = await built(
-        sweepAlong(hollowStart(), [arc(180, 360), arc(0, 180)])
-      );
-      expect(document.derived.warnings).toEqual([]);
-      const refusal = (format: string) =>
-        `${format} export refused: "Ring" has a sealed internal cavity that the exact modeling engine recorded as a loose part of the outer surface, which an exact ${format} file cannot describe. Export "Ring" as a mesh (STL or 3MF) instead, or remove the cavity before exporting.`;
-      await expect(adapter.exportStep(document, [bodyId])).rejects.toThrow(
-        refusal('STEP')
-      );
-      await expect(
-        adapter.exportStepReport(document, [bodyId], { protocol: 'ap242' })
-      ).rejects.toThrow(refusal('STEP'));
-      await expect(adapter.exportIges(document, [bodyId])).rejects.toThrow(
-        refusal('IGES')
-      );
-      // The same ring from a circle and from a full-turn arc is the same
-      // body, refused the same.
-      for (const path of [[circle], [arc(180, 540)]]) {
-        const other = await built(sweepAlong(hollowStart(), path));
-        await expect(
-          adapter.exportStep(other.document, [other.bodyId])
-        ).rejects.toThrow(refusal('STEP'));
+    it('exports a hollow ring with one void and restores its net volume', async () => {
+      for (const path of [
+        [arc(180, 360), arc(0, 180)],
+        [circle],
+        [arc(180, 540)]
+      ]) {
+        const { document, bodyId } = await built(
+          sweepAlong(hollowStart(), path)
+        );
+        expect(document.derived.warnings).toEqual([]);
+        const step = await adapter.exportStep(document, [bodyId]);
+        const ap242 = await adapter.exportStepReport(document, [bodyId], {
+          protocol: 'ap242'
+        });
+        expect(ap242.shellWarnings).toEqual([]);
+        for (const text of [step, ap242.text]) {
+          expect(count(text, 'BREP_WITH_VOIDS')).toBe(1);
+          expect(count(text, 'CLOSED_SHELL')).toBe(2);
+          expect(count(text, 'ORIENTED_CLOSED_SHELL')).toBe(1);
+          expect(count(text, 'PLANE')).toBe(0);
+        }
+        const imported = importStepBody(
+          createProjectDocument('Round trip', user),
+          {
+            name: 'Hollow ring',
+            artifactId: 'exact-sweep-ring-hollow',
+            sourceName: 'tube.step',
+            stepText: step
+          }
+        );
+        const rebuilt = await adapter.syncDocument(imported.document);
+        expect(rebuilt.warnings).toEqual([]);
+        const body = rebuilt.bodyRepresentations[imported.bodyId]!;
+        expect(body.importedStepDeclaredSolidCount).toBe(1);
+        expect(body.exportableStep).toBe(true);
+        expect(rel(body.volume, HOLLOW_RING)).toBeLessThan(1e-6);
+        const iges = await adapter.exportIgesReport(document, [bodyId]);
+        expect(iges.shellWarnings).toEqual([]);
+        expect(iges.text).toMatch(/\b186\b/);
       }
     });
 
@@ -451,12 +462,8 @@ describe(
       });
     }
 
-    // Review of #2455, rounds 3 and 4. The kernel joins path ends across a
-    // distance that grows with how far the path stands from the origin, so
-    // far enough out it reads an arc's two ends as one point and refuses the
-    // open arc for the corner it then finds there. That refusal is the
-    // sweep's answer, as it is on main: an open arc is built as drawn and is
-    // never read as the closed circle, because its gap may be meant.
+    // The kernel joins across a linear tolerance in document units.
+    // An intended opening must never silently become a closed ring.
     const CORNER_REFUSAL = (degrees: string) =>
       `The sweep path has a ${degrees}° corner next to an arc. A mitre is cut only between straight lines: set Corners to Round, or join the arc tangentially.`;
     const FOLD_REFUSAL =
@@ -486,24 +493,51 @@ describe(
       return plainRefusal(warning!.message).message;
     };
 
-    // The arc 0.00015 mm short of a full turn, where the kernel joins its
-    // ends: 200 m from the origin in millimetres and inches, and anywhere in
-    // a metre document, whose kernel joins ends 0.001 mm apart at the origin
-    // already. Main refuses each of these too; none is a ring.
+    function expectOpenArc(
+      document: Awaited<ReturnType<typeof built>>['document'],
+      bodyId: BodyId,
+      radius: number,
+      disc: number,
+      gap: number
+    ) {
+      expect(document.derived.warnings).toEqual([]);
+      expect(document.derived.featureWarnings ?? []).toEqual([]);
+      expect(surfaceCounts(document, bodyId).plane).toBe(2);
+      const length = radius * (2 * Math.PI - 2 * Math.asin(gap / (2 * radius)));
+      expect(
+        rel(
+          document.derived.bodyRepresentations[bodyId]!.volume,
+          Math.PI * disc ** 2 * length
+        )
+      ).toBeLessThan(1e-8);
+    }
+
+    // The gap exceeds the kernel join distance in mm and inches, even
+    // 200 m out. In metres the endpoints are within that distance.
     for (const [units, millimetres, offsetMm] of [
       ['mm', 1, 200_000],
       ['inch', 25.4, 200_000],
       ['m', 1000, 0],
       ['m', 1000, 200_000]
     ] as [UnitSystem, number, number][]) {
-      it(`refuses an arc 0.00015 mm short of a full turn ${offsetMm} mm from the origin in ${units}, where the kernel joins its ends`, async () => {
+      it(`never seals a 0.00015 mm gap ${offsetMm} mm from the origin in ${units}`, async () => {
         const offset = offsetMm / millimetres;
         const { document, bodyId } = await built(
           sweepAlong(farStart(units, offset, OUTER / millimetres), [
             shortArc(offset, PATH_RADIUS / millimetres, GAP_MM / millimetres)
           ])
         );
-        expect(refusalOf(document, bodyId)).toBe(CORNER_REFUSAL('0'));
+        if (units === 'm') {
+          expect(refusalOf(document, bodyId)).toBe(CORNER_REFUSAL('0'));
+        } else {
+          expectOpenArc(
+            document,
+            bodyId,
+            PATH_RADIUS / millimetres,
+            OUTER / millimetres,
+            GAP_MM / millimetres
+          );
+        }
       });
     }
 
@@ -523,7 +557,7 @@ describe(
       ['mm', 1],
       ['inch', 25.4]
     ] as [UnitSystem, number][]) {
-      for (const offsetMm of [0, 200_000]) {
+      for (const offsetMm of [0, 200_000, 100_000_000]) {
         it(`builds a C-clip open, with its two caps, ${offsetMm} mm from the origin in ${units}`, async () => {
           const offset = offsetMm / millimetres;
           const { document, bodyId } = await built(
@@ -549,28 +583,13 @@ describe(
           ).toBeLessThan(1e-9);
         });
       }
-
-      it(`never closes a C-clip into a ring 100 km from the origin in ${units}`, async () => {
-        // There the kernel joins ends 0.1 mm apart and refuses the arc, as
-        // it does on main. The clip is refused; its opening is not sealed.
-        const offset = 100_000_000 / millimetres;
-        const { document, bodyId } = await built(
-          sweepAlong(farStart(units, offset, OUTER / millimetres), [
-            shortArc(offset, CLIP_RADIUS / millimetres, CLIP_GAP / millimetres)
-          ])
-        );
-        expect(refusalOf(document, bodyId)).toBe(CORNER_REFUSAL('0.1'));
-      });
     }
 
-    it('shows the open arc’s own refusal for a profile too big for it, as main does', async () => {
-      // A disc of radius 25 reaches past the centre of a radius-20 path, so
-      // nothing sweeps it. Where the kernel keeps the arc's ends apart it
-      // says so: at the origin, and 200 m out when the arc stops 0.05 mm
-      // short.
+    it('refuses a profile reaching past the centre even on a nearly complete open arc', async () => {
       for (const [offset, gap] of [
         [0, GAP_MM],
-        [200_000, 0.05]
+        [200_000, 0.05],
+        [200_000, GAP_MM]
       ] as const) {
         const { document, bodyId } = await built(
           sweepAlong(farStart('mm', offset, 25), [
@@ -579,36 +598,18 @@ describe(
         );
         expect(refusalOf(document, bodyId), `${offset}`).toBe(FOLD_REFUSAL);
       }
-      // 200 m out with the ends 0.00015 mm apart the kernel joins them and
-      // refuses the path for that corner before it looks at the profile.
-      // That is the open build's refusal, the same as main's: no second
-      // sweep is tried, so none can stand in front of it or behind it.
-      const { document, bodyId } = await built(
-        sweepAlong(farStart('mm', 200_000, 25), [
-          shortArc(200_000, PATH_RADIUS, GAP_MM)
-        ])
-      );
-      expect(refusalOf(document, bodyId)).toBe(CORNER_REFUSAL('0'));
     });
 
-    it('leaves an arc drawn visibly short refused, never closed for it', async () => {
-      // 0.05 mm short at radius 20, 100 km out, where the kernel joins ends
-      // 0.1 mm apart: refused for the corner, as on main.
+    it('keeps both caps on an R20 arc with a 0.05 mm gap 100 km out', async () => {
       const offset = 100_000_000;
       const { document, bodyId } = await built(
         sweepAlong(farStart('mm', offset, OUTER), [
           shortArc(offset, PATH_RADIUS, 0.05)
         ])
       );
-      expect(refusalOf(document, bodyId)).toBe(CORNER_REFUSAL('0.1'));
+      expectOpenArc(document, bodyId, PATH_RADIUS, OUTER, 0.05);
     });
 
-    // Review of #2455, round 5. 100 km from the origin the kernel joins path
-    // ends 0.1 mm apart. An arc of radius 100 m that stops 0.05 mm short of
-    // a full turn is carried by one kernel edge whose ends it joins without
-    // a word: the sweep comes back as two toroidal faces and no caps, a
-    // closed ring for a path drawn open. Main refuses this sweep. The result
-    // is checked for its two end caps and the ring is refused by name.
     const JOINED_REFUSAL =
       'The exact modeling engine joined the ends of this open sweep path into a ring. Close the path, or leave a larger gap between its ends.';
     const RING_OFFSET_MM = 100_000_000;
@@ -618,7 +619,7 @@ describe(
       ['mm', 1],
       ['inch', 25.4]
     ] as [UnitSystem, number][]) {
-      it(`refuses the ring the kernel makes of an arc 0.05 mm short of a full turn 100 km out in ${units}`, async () => {
+      it(`keeps an R100 m arc with a 0.05 mm gap open 100 km out in ${units}`, async () => {
         const offset = RING_OFFSET_MM / millimetres;
         const radius = RING_RADIUS_MM / millimetres;
         const { document, bodyId } = await built(
@@ -634,21 +635,13 @@ describe(
             }
           ])
         );
-        expect(document.derived.bodyRepresentations[bodyId]).toBeUndefined();
-        const [warning] = document.derived.featureWarnings ?? [];
-        expect(warning!.kernelRefusal).toMatchObject({
-          category: 'unsupported',
-          code: 'sweep-path:open-ends-joined'
-        });
-        // What the History card shows, with the feature's name taken off.
-        expect(
-          plainRefusalSentence(
-            warning!.message,
-            warning!.kernelRefusal,
-            null,
-            'Ring'
-          )
-        ).toBe(JOINED_REFUSAL);
+        expectOpenArc(
+          document,
+          bodyId,
+          radius,
+          RING_DISC_MM / millimetres,
+          0.05 / millimetres
+        );
       });
 
       it(`still builds a ring round the same circle drawn closed 100 km out in ${units}`, async () => {
@@ -746,21 +739,51 @@ describe(
         }))
       ]
     ] satisfies [string, SketchObjectData, SketchObjectData[]][]) {
-      it(`refuses the ring the kernel makes 100 km out of ${name}`, async () => {
+      it(`never silently closes a 0.05 mm gap 100 km out on ${name}`, async () => {
         const { document, bodyId } = await built(
           sweepAlong(
             profileSketch(createProjectDocument('Far', user), profile),
             path
           )
         );
-        expect(document.derived.bodyRepresentations[bodyId]).toBeUndefined();
-        const [warning] = document.derived.featureWarnings ?? [];
-        expect(warning!.kernelRefusal).toMatchObject({
-          code: 'sweep-path:open-ends-joined'
-        });
-        expect(warning!.message).toContain(JOINED_REFUSAL);
+        if (profile.objectKind === 'circle') {
+          expectOpenArc(document, bodyId, RING_RADIUS_MM, RING_DISC_MM, 0.05);
+        } else {
+          // The 10 mm section overlaps the first leg. Refuse this open
+          // sweep rather than substituting the closed, mitred square.
+          expect(document.derived.bodyRepresentations[bodyId]).toBeUndefined();
+          const [warning] = document.derived.featureWarnings ?? [];
+          expect(warning!.kernelRefusal).toMatchObject({
+            code: 'exact_sweep_refused'
+          });
+          expect(warning!.message).toContain(
+            'the swept body could meet itself'
+          );
+        }
       });
     }
+
+    it('refuses a capless result when the drawing specifies a gap', async () => {
+      // In metres this gap is wider than the document tolerance but
+      // narrow enough for Remus to join the ends of a large arc.
+      const { document, bodyId } = await built(
+        sweepAlong(farStart('m', 0, 0.05), [shortArc(0, 100, 5e-7)])
+      );
+      expect(document.derived.bodyRepresentations[bodyId]).toBeUndefined();
+      const [warning] = document.derived.featureWarnings ?? [];
+      expect(warning!.kernelRefusal).toMatchObject({
+        category: 'unsupported',
+        code: 'sweep-path:open-ends-joined'
+      });
+      expect(
+        plainRefusalSentence(
+          warning!.message,
+          warning!.kernelRefusal,
+          null,
+          'Ring'
+        )
+      ).toBe(JOINED_REFUSAL);
+    });
 
     it('still builds the square ring 100 km out when its path is drawn closed', async () => {
       const { document, bodyId } = await built(

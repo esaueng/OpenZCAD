@@ -1,4 +1,5 @@
-import { MAX_PROJECT_NAME_LENGTH } from '@openzcad/shared';
+import { MAX_PROJECT_NAME_LENGTH, type AuthSession } from '@openzcad/shared';
+import type { ImportStorage } from '../components/ImportStorageDialog';
 import { countLabel } from './toasts';
 import { unsupportedImportMessage } from './plainFailure';
 
@@ -47,4 +48,83 @@ export function planStartScreenImport(files: File[]): StartScreenImportPlan {
 export function projectNameForFile(fileName: string): string {
   const stem = fileName.replace(/\.[^.]+$/, '').trim();
   return (stem || 'Imported part').slice(0, MAX_PROJECT_NAME_LENGTH).trim();
+}
+
+/** The workspace state a start-screen import reads and the actions it takes. */
+export interface StartScreenImportHost {
+  /** False once the Library the files were dropped on is gone. */
+  stillHosted(): boolean;
+  /** The session when the files were dropped. */
+  readonly session: AuthSession | null;
+  /** The session now. */
+  sessionNow(): AuthSession | null;
+  setStatus(text: string, options: { refusal: true }): void;
+  /** A warning toast. */
+  warn(message: string): void;
+  /** Restores a backup as File → Import project does. */
+  importBackup(file: File): Promise<void>;
+  /** Asks where the project goes; null when canceled. */
+  chooseImportStorage(projectName: string): Promise<ImportStorage | null>;
+  /** The files waiting for the project made for them. */
+  readonly pending: {
+    current: { files: File[]; projectId: string | null } | null;
+  };
+  /** Makes the project; false when none was made. */
+  createProject(
+    name: string,
+    onDevice: boolean,
+    onCreated: (projectId: string) => void
+  ): Promise<boolean>;
+}
+
+/**
+ * Files dropped on the start screen, or picked through its Import, once
+ * this module has loaded: moved out of `App.tsx`, which loaded it first.
+ */
+export async function importStartScreenFiles(
+  host: StartScreenImportHost,
+  files: File[]
+): Promise<void> {
+  // The Library may have been left, and even come back, while the
+  // planner loaded: the files were dropped on a Library that is gone.
+  if (!host.stillHosted()) return;
+  const plan = planStartScreenImport(files);
+  if (plan.kind === 'refuse') {
+    host.setStatus(plan.message, { refusal: true });
+    host.warn(plan.message);
+    return;
+  }
+  if (plan.kind === 'backup') {
+    await host.importBackup(plan.file);
+    return;
+  }
+  // Signed in, the project would be made in the account. Ask first, so a
+  // file can be inspected or drafted privately without signing out (#2099).
+  const session = host.session;
+  let onDevice = false;
+  if (session) {
+    const storage = await host.chooseImportStorage(plan.name);
+    if (storage === null) return;
+    if (host.sessionNow()?.userId !== session.userId) {
+      host.setStatus(
+        'The account changed before the import began. Import again.',
+        { refusal: true }
+      );
+      return;
+    }
+    onDevice = storage === 'device';
+  }
+  const pending: { files: File[]; projectId: string | null } = {
+    files: plan.files,
+    projectId: null
+  };
+  host.pending.current = pending;
+  // Bound to the project made for the files, never to whichever project
+  // happens to open first while the account is still creating it.
+  const created = await host.createProject(plan.name, onDevice, (projectId) => {
+    pending.projectId = projectId;
+  });
+  if (!created && host.pending.current === pending) {
+    host.pending.current = null;
+  }
 }

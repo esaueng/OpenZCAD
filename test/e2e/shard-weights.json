@@ -11,6 +11,7 @@
   "analysis-overlays.spec.ts": 20,
   "analysis-thickness.spec.ts": 20,
   "assembly-interference.spec.ts": 25,
+  "assembly-joint-fields.spec.ts": 20,
   "assembly.spec.ts": 60,
   "blend-preview-commit-reuse.spec.ts": 6,
   "body-visibility-parameter.spec.ts": 10,
@@ -144,6 +145,7 @@
   "settings-reload-cover.spec.ts": 9,
   "settings.spec.ts": 57,
   "share-shelf-navigation.spec.ts": 10,
+  "sheet-metal-bend-panel-fit.spec.ts": 17,
   "shoulder-cap-offset.spec.ts": 300,
   "sidebar-divider.spec.ts": 3,
   "sketch-composite-targets.spec.ts": 40,
@@ -214,5 +216,6 @@
   "live-agent-connect.spec.ts": 22,
   "live-agent-workspace.spec.ts": 50,
   "touch-tile-reorder.spec.ts": 15,
-  "compact-tray-labels.spec.ts": 22
+  "compact-tray-labels.spec.ts": 22,
+  "keypad-docked-command-bar.spec.ts": 20
 }

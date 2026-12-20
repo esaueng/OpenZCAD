@@ -80,7 +80,10 @@ export type AssemblyPlaybackState =
       studyId: string;
       /** Playback speed multiplier (0.5, 1, 2). */
       speed: number;
-      /** Study time at `startedAtMs`, seconds. */
+      /**
+       * Playback phase at `startedAtMs`, seconds: the study time on the way
+       * out, past the duration on Back and forth's return leg.
+       */
       fromS: number;
       startedAtMs: number;
     };
@@ -163,6 +166,18 @@ export interface AssemblyRuntimeState {
    * are cleared. The edit layer then holds the last closed pose.
    */
   loopNotice: AssemblyLoopDiagnostic | null;
+  /**
+   * Which motion a viewport drag drives, by joint, where the user chose one
+   * (a ball joint's Turn Z, Y or X, #2379). A view choice, never saved; a
+   * joint not listed drags its first motion.
+   */
+  dragDofs: ReadonlyMap<string, number>;
+  /**
+   * Changes each time an edit pauses a playing study (`pauseStudyForEdit`,
+   * #2985), and only then: the timeline leaves the pose that pause shows,
+   * with the edit over it, until the edit commits. 0 before any.
+   */
+  studyEditPause: number;
 }
 
 export interface AssemblyPreviewLayer {
@@ -217,7 +232,9 @@ const INITIAL: AssemblyRuntimeState = {
   explodeOverrides: new Map(),
   preview: null,
   previewId: null,
-  loopNotice: null
+  loopNotice: null,
+  dragDofs: new Map(),
+  studyEditPause: 0
 };
 
 let state: AssemblyRuntimeState = INITIAL;
@@ -248,6 +265,7 @@ export type AssemblyLoopDriver = (
 ) => LoopDriveOutcome | null;
 let loopDriver: AssemblyLoopDriver | null = null;
 let lastPreviewId = 0;
+let lastStudyEditPause = 0;
 
 function emit(next: AssemblyRuntimeState): void {
   if (next === state) return;
@@ -317,6 +335,22 @@ export function registerAssemblyLoopDriver(
 /** The open motion study timeline registers itself while it can edit. */
 export function registerStudyPoseSink(next: StudyPoseSink | null): void {
   studyPoseSink = next;
+}
+
+/**
+ * Whether a pose commit now is keyed into the open study at the playhead
+ * (its timeline is showing and can edit), rather than saved as the rest
+ * pose: what `commitOverrides` checks before it hands the pose over. A
+ * study can be selected with no timeline to key it (an interference
+ * sweep's Show at in the compact tray), and its pose then must not be
+ * built on, or a commit would save it as the rest pose (#3034).
+ */
+export function studyKeysPose(): boolean {
+  return (
+    studyPoseSink !== null &&
+    state.selectedStudyId !== null &&
+    state.placementOverrides.size === 0
+  );
 }
 
 export const assemblyRuntime = {
@@ -602,6 +636,25 @@ export const assemblyRuntime = {
     });
   },
   /**
+   * Changes a playing study's speed from where its clock stands now. The
+   * clock restarts at its current phase, not the shown study time: on
+   * Back and forth's return leg that time is also a point on the way out,
+   * and restarting there would turn the motion around (#2296).
+   */
+  setStudySpeed(speed: number, nowMs = performance.now()): void {
+    const playback = state.playback;
+    if (playback?.kind !== 'study') return;
+    const elapsedS = Math.max(0, (nowMs - playback.startedAtMs) / 1000);
+    patch({
+      playback: {
+        ...playback,
+        speed,
+        fromS: playback.fromS + elapsedS * playback.speed,
+        startedAtMs: nowMs
+      }
+    });
+  },
+  /**
    * Stops a motion study's clock where it is, keeping the pose it shows,
    * as a pause at that frame would (#2835). Anything else playing is left
    * to `stop`.
@@ -609,6 +662,31 @@ export const assemblyRuntime = {
   pauseStudy(): void {
     if (state.playback?.kind !== 'study') return;
     patch({ playback: null });
+  },
+  /**
+   * Pauses a playing study for an edit taken while it plays (a joint's
+   * slider step, #2985): the clock stops where it is, and the edit layer
+   * shows the study's pose there (`overrides`, its loops closed), which
+   * the edit then builds on rather than on whatever was last drawn. The
+   * timeline then keeps the edit shown until it commits, instead of
+   * showing the study's pose over it. Nothing happens unless a study
+   * plays.
+   */
+  pauseStudyForEdit(
+    overrides: ReadonlyMap<string, readonly number[]>,
+    drivers: readonly AssemblyCouplingEnd[] = [],
+    loopNotice: AssemblyLoopDiagnostic | null = null
+  ): void {
+    if (state.playback?.kind !== 'study') return;
+    lastStudyEditPause += 1;
+    patch({
+      playback: null,
+      editOverrides: overrides,
+      editDrivers: drivers,
+      moved: [],
+      loopNotice,
+      studyEditPause: lastStudyEditPause
+    });
   },
   /** Stops playback; the parts return to their saved values. */
   stop(): void {
@@ -762,6 +840,14 @@ export const assemblyRuntime = {
   },
   closeGearMesh(): void {
     if (state.gearMesh) patch({ gearMesh: null });
+  },
+  /** The motion a drag on the view moves through `jointId` (#2379). */
+  setDragDof(jointId: string, dof: number): void {
+    if ((state.dragDofs.get(jointId) ?? 0) === dof) return;
+    const dragDofs = new Map(state.dragDofs);
+    if (dof === 0) dragDofs.delete(jointId);
+    else dragDofs.set(jointId, dof);
+    patch({ dragDofs });
   },
   /**
    * AS03 view toggle. Exploding closes the joint tools (they pick frames on

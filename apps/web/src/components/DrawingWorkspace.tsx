@@ -2,6 +2,7 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -34,10 +35,7 @@ import {
 import { createPortal } from 'react-dom';
 import { MoreText } from './MoreText';
 import { ANNOTATION_TOOL_ICONS } from './drawingToolIcons';
-import {
-  CompactTrayContext,
-  useCompactTrayHost
-} from './compact/compactSlots';
+import { CompactTrayContext, useCompactTrayHost } from './compact/compactSlots';
 import type {
   CompactDrawRun,
   CompactDrawSheet,
@@ -48,10 +46,7 @@ import type {
   DrawingSectionBody,
   MassPropertiesRead
 } from '@openzcad/kernel-adapter/exact';
-import {
-  annotationToolStep,
-  viewToolStep
-} from '../lib/drawing/compactDraw';
+import { annotationToolStep, viewToolStep } from '../lib/drawing/compactDraw';
 import {
   commandFactories,
   composeCommands,
@@ -99,7 +94,6 @@ import {
   DRAWING_MATERIAL_CHARACTERISTICS,
   DRAWING_DATUM_MATERIAL_CHARACTERISTICS,
   MAX_DRAWING_DATUM_REFERENCES,
-  DRAWING_THREAD_CLASSES,
   DRAWING_ISO_GEOMETRIC_CLASSES,
   type DrawingThreadClass,
   type DrawingRadialDimension,
@@ -172,6 +166,10 @@ import {
 } from '../lib/drawing/sheetEdits';
 import { pruneProjectionCache } from '../lib/drawing/projectionCache';
 import {
+  loadActiveSheet,
+  rememberActiveSheet
+} from '../lib/drawing/activeSheetMemory';
+import {
   DrawingProjectionClient,
   type DrawingProjectionViewRequest
 } from '../lib/drawing/projectionClient';
@@ -202,6 +200,7 @@ import {
   titleBlockBox,
   viewPageBox,
   viewPlacementIssue,
+  overlappingViews,
   type SheetPage,
   type SheetStroke,
   type SheetText,
@@ -247,13 +246,18 @@ import {
   printedToleranceAmount,
   formatDrawingNumber,
   type DrawingNumberFormat,
-  markHiddenLeaders,
-  markBrokenHosts,
+  brokenAnnotationAdvice,
+  annotationThreadSystem,
+  threadClassOptions,
+  threadClassSystem,
+  type DiameterThread,
+  type ThreadSystem,
   sheetBom,
   type SheetBomRows,
   sheetPictures,
   balloonComponent,
   previewAnnotationLayer,
+  resolveDrawnSheetAnnotations,
   resolveSheetAnnotations,
   drawingDatumLetters,
   type DatumLetters,
@@ -273,12 +277,14 @@ import {
 import { sheetListsParts } from '../lib/drawing/sheetParts';
 import {
   allPinnedPartBodies,
+  partRowBuilds,
   partRowState,
   partRowSwapper,
   keptPartRowsHeld,
   viewPartRowMismatches,
   type PartRowState,
-  type SheetPartRowSwaps
+  type SheetPartRowSwaps,
+  type ViewPartRowMismatch
 } from '../lib/drawing/viewPartRows';
 import {
   sectionViewCut,
@@ -388,10 +394,12 @@ import {
   partSheetFingerprint,
   projectionViewPartRows,
   sheetNamedRows,
+  viewConfigurationNames,
   viewConfigurationRows,
   viewNamedRows,
   type ProjectionView
 } from '../lib/drawing/viewConfigurations';
+import { stalledFor, type LiveStall } from '../lib/liveStall';
 import {
   NO_ROW_BUILD,
   failedRowMessage,
@@ -423,6 +431,7 @@ import {
   sectionSnapPoints,
   sectionSnapTargets,
   sectionSourceAt,
+  sectionSourceRefusalAt,
   type SectionLine
 } from '../lib/drawing/sectionTool';
 import {
@@ -440,10 +449,8 @@ import {
   customViewAt,
   CUSTOM_VIEW_SOURCE_REFUSAL
 } from '../lib/drawing/detailTool';
-import {
-  drawingAssistantDigest,
-  type DrawingAssistantSource
-} from '../lib/drawing/assistantContext';
+import type { DrawingAssistantSource } from '../lib/drawing/assistantContext';
+import { drawingAssistantSource } from '../lib/drawing/assistantSource';
 import { drawingBodyReplacements } from '../lib/drawing/bodySuccessors';
 import { viewLabelBaselineMm } from '../lib/drawing/viewLabelPlacement';
 import {
@@ -497,6 +504,16 @@ export interface DrawingWorkspaceProps {
    * Sheet edits keep the ready geometry, so they never set this.
    */
   geometryPending: boolean;
+  /**
+   * #3000: what the geometry worker said will never finish by itself (its
+   * hook's `stall`), read of `document` and of the broadcasts posted
+   * (`geometryLiveSequence`, `stalledFor`) only while the model is pending.
+   * Export of every sheet, which waits for a pending model, stops on it at
+   * once, and a sheet's export says it in place of waiting. Absent or null:
+   * whatever is pending can still finish.
+   */
+  geometryStall?: LiveStall | null;
+  geometryLiveSequence?: number;
   /**
    * #2382: bodies standing in for a feature that failed to rebuild, by id
    * (`failedHistoryExportBodies`): each is the failed feature's unfinished
@@ -1224,6 +1241,18 @@ function retainedFor(projectId: string) {
       kept: new Map()
     };
   return retainedProjections;
+}
+
+/**
+ * The sheet to show on opening `projectId`: the one shown in this visit, else
+ * the one last shown on this device (#2104). An id no sheet has any more
+ * falls back to the project's opening sheet.
+ */
+function shownSheetFor(projectId: string): DrawingSheetId | null {
+  return (
+    retainedFor(projectId).selectedSheetId ??
+    (loadActiveSheet(projectId) as DrawingSheetId | null)
+  );
 }
 
 function projectionCacheFor(projectId: string): Map<string, ViewState> {
@@ -2259,7 +2288,6 @@ function rowHoleCallouts(row: ProjectDocument): HoleCalloutLookup | null {
   return lookup;
 }
 
-
 /**
  * #2382: what the builds of the configuration rows in `rows` (each cache
  * key with the bodies its views draw) hold a sheet back by: the bodies that
@@ -2334,7 +2362,7 @@ function rowsUnavailableMessage(
  * in cannot be told from the drawing, so it waits on an Update.
  */
 const KEPT_PINNED_PART_REASON =
-  'This sheet shows its drawing from before the model changed, and it draws a part the assembly pins to a configuration. Update the sheet to check that part, then export.';
+  'This sheet is out of date and draws a part pinned to a configuration. Update it, then export.';
 
 /**
  * #2463: why a sheet is not exported while a view is drawn from a row build
@@ -2345,10 +2373,10 @@ const KEPT_PINNED_PART_REASON =
  * configuration row is still being built: its line is not known yet.
  */
 const BOM_WAITING_REASON =
-  'A part this sheet lists shows a configuration that is still being built. Export once it has.';
+  'A listed part’s configuration is still building. Export once it has.';
 
 const WAITING_ROW_REASON =
-  'A configuration this sheet draws is still waiting for a font or an imported file. Export once it has built.';
+  'A configuration on this sheet waits for a font or imported file. Export once it has built.';
 
 /** D01 (v171): the New view choices beyond the named orientations. */
 const CUSTOM_FROM_CAMERA = 'custom-camera';
@@ -2382,6 +2410,18 @@ function statusMessage(status: SheetStatus): string | null {
     case 'missing':
       return `${status.bodyNames.join(', ')} no longer exists. Remove it from its views.`;
   }
+}
+
+/**
+ * #2112: a view's name with the configuration it draws, "Front · Wide",
+ * where the sheet's views draw several (`viewConfigurationNames`).
+ */
+function configuredViewLabel(
+  view: DrawingView,
+  names: ReadonlyMap<DrawingViewId, string>
+): string {
+  const name = names.get(view.viewId);
+  return name ? `${viewLabel(view)} · ${name}` : viewLabel(view);
 }
 
 /** "The Front view", "The Front and Top views", "The Front, Top and Left views". */
@@ -2489,7 +2529,6 @@ const DEFAULT_FRAME_AMOUNT: Readonly<Record<UnitSystem, number>> = {
   m: 0.0001,
   inch: 0.004
 };
-
 
 /** D02 (v92): how long before an unavailable sheet picture is asked again. */
 const PICTURE_RETRY_MS = 15_000;
@@ -3273,9 +3312,7 @@ function AnnotationProperties(props: {
       ) : resolution && !resolution.ok ? (
         <p className="drawing-annotation-status" role="alert">
           Broken: {resolution.message}{' '}
-          {selected.kind === 'image'
-            ? 'Choose another picture, or delete it.'
-            : 'Re-pick what it measures, or delete it.'}
+          {brokenAnnotationAdvice(selected, resolution)}
         </p>
       ) : resolution?.ok && isDrawingDimension(selected) ? (
         <p className="drawing-annotation-value">
@@ -3289,9 +3326,7 @@ function AnnotationProperties(props: {
         </p>
       ) : null}
       {isDrawingGeometryAnnotation(selected) ? (
-        <p className="drawing-hint">
-          Dimensions can measure to this mark.
-        </p>
+        <p className="drawing-hint">Dimensions can measure to this mark.</p>
       ) : selected.kind === 'bom-table' ? (
         <BomColumnFields
           selected={selected}
@@ -3426,6 +3461,7 @@ function AnnotationProperties(props: {
           selected={selected}
           editable={editable}
           units={props.numberFormat.units}
+          threadSystem={annotationThreadSystem(selected, resolution)}
           onUpdate={props.onUpdate}
         />
       )}
@@ -3530,7 +3566,8 @@ function ToleranceAnnotationFields(props: {
           </select>
         </label>
         <p className="drawing-hint">
-          Datum {selected.letter}. Frames naming it break if it is renamed or deleted.
+          Datum {selected.letter}. Frames naming it break if it is renamed or
+          deleted.
         </p>
       </>
     );
@@ -3752,6 +3789,7 @@ function ToleranceAnnotationFields(props: {
                   <label className="drawing-field">
                     <span>Modifier</span>
                     <select
+                      aria-label={`${DATUM_PRECEDENCE[index]} datum modifier`}
                       value={reference?.material ?? ''}
                       disabled={!editable || !reference}
                       onChange={(event) => {
@@ -3895,6 +3933,8 @@ function DimensionFormat(props: {
   editable: boolean;
   /** The units the sheet prints lengths in. */
   units: UnitSystem;
+  /** #2168: the measured tapped hole's thread system; #2213: or none. */
+  threadSystem: DiameterThread;
   onUpdate: (annotation: DrawingAnnotation, label?: string) => void;
 }) {
   const { selected, editable } = props;
@@ -4042,6 +4082,7 @@ function DimensionFormat(props: {
           <FitFields
             selected={selected}
             editable={editable}
+            threadSystem={props.threadSystem}
             onUpdate={props.onUpdate}
           />
         )}
@@ -4055,17 +4096,35 @@ function DimensionFormat(props: {
   );
 }
 
+const THREAD_CLASS_GROUPS: readonly {
+  system: ThreadSystem;
+  label: string;
+}[] = [
+  { system: 'metric', label: 'ISO 965 (metric)' },
+  { system: 'inch', label: 'UN (inch)' }
+];
+
 /**
  * D07 (v105): a diameter's ISO 286 fit class, which is its tolerance, and a
  * tapped hole's thread class on its callout. A fit replaces any tolerance
- * and the callout, so choosing one drops them.
+ * and the callout, so choosing one drops them. #2168: only the classes of
+ * the tapped hole's thread system are offered; a stored class of the other
+ * system shows, disabled, until another is chosen. #2213: a diameter on no
+ * tapped hole's bore is offered none, and is told why.
  */
-function FitFields(props: {
+export function FitFields(props: {
   selected: DrawingRadialDimension;
   editable: boolean;
+  threadSystem: DiameterThread;
   onUpdate: (annotation: DrawingAnnotation, label?: string) => void;
 }) {
   const { selected, editable } = props;
+  const classes = threadClassOptions(props.threadSystem);
+  const stored = selected.threadClass;
+  // #2213: a diameter on no tapped hole's bore takes no class; one stored
+  // there anyway (it breaks it) stays choosable away from, to None.
+  const unthreaded = props.threadSystem === 'none';
+  const unthreadedHint = useId();
   return (
     <>
       <label className="drawing-field">
@@ -4121,7 +4180,10 @@ function FitFields(props: {
         <span>Thread class</span>
         <select
           value={selected.threadClass ?? ''}
-          disabled={!editable || selected.fit !== undefined}
+          disabled={
+            !editable || selected.fit !== undefined || (unthreaded && !stored)
+          }
+          aria-describedby={unthreaded ? unthreadedHint : undefined}
           onChange={(event) => {
             const {
               threadClass: _previous,
@@ -4129,6 +4191,8 @@ function FitFields(props: {
               ...rest
             } = selected;
             const value = event.target.value as DrawingThreadClass | '';
+            // #2168: a class of the other system would break the callout.
+            if (value && !classes.includes(value)) return;
             props.onUpdate(
               value ? { ...rest, threadClass: value } : rest,
               'Class thread'
@@ -4136,26 +4200,33 @@ function FitFields(props: {
           }}
         >
           <option value="">None</option>
-          <optgroup label="ISO 965 (metric)">
-            {DRAWING_THREAD_CLASSES.filter((c) => !c.endsWith('B')).map(
-              (threadClass) => (
-                <option key={threadClass} value={threadClass}>
-                  {threadClass}
-                </option>
-              )
-            )}
-          </optgroup>
-          <optgroup label="UN (inch)">
-            {DRAWING_THREAD_CLASSES.filter((c) => c.endsWith('B')).map(
-              (threadClass) => (
-                <option key={threadClass} value={threadClass}>
-                  {threadClass}
-                </option>
-              )
-            )}
-          </optgroup>
+          {stored && !classes.includes(stored) && (
+            <option value={stored} disabled>
+              {`${stored} (${unthreaded ? 'not a tapped hole' : 'other thread system'})`}
+            </option>
+          )}
+          {THREAD_CLASS_GROUPS.map(({ system, label }) => {
+            const shown = classes.filter(
+              (threadClass) => threadClassSystem(threadClass) === system
+            );
+            return shown.length > 0 ? (
+              <optgroup key={system} label={label}>
+                {shown.map((threadClass) => (
+                  <option key={threadClass} value={threadClass}>
+                    {threadClass}
+                  </option>
+                ))}
+              </optgroup>
+            ) : null;
+          })}
         </select>
       </label>
+      {unthreaded && (
+        <p className="drawing-hint" id={unthreadedHint}>
+          Thread class applies only to the bore of a tapped hole. This diameter
+          measures none, so it takes no class.
+        </p>
+      )}
     </>
   );
 }
@@ -4390,6 +4461,7 @@ function ToleranceFields(props: {
   // v156: why the last typed amount was refused, until another is taken.
   const [refusal, setRefusal] = useState<string | null>(null);
   useEffect(() => setRefusal(null), [selected.annotationId]);
+  const refusalId = useId();
   const angular = (
     DRAWING_ANGLE_DIMENSION_KINDS as readonly DrawingDimension['kind'][]
   ).includes(selected.kind);
@@ -4431,11 +4503,14 @@ function ToleranceFields(props: {
         : { upper: other, lower: typed };
     const inPair = storedDrawingToleranceAmount(value / factor);
     if (inPair !== null)
-      return set({
-        kind: pair.kind,
-        ...join(inPair, edited === 'upper' ? pair.lower : pair.upper),
-        ...(pairUnits === undefined ? {} : { units: pairUnits })
-      });
+      return set(
+        {
+          kind: pair.kind,
+          ...join(inPair, edited === 'upper' ? pair.lower : pair.upper),
+          ...(pairUnits === undefined ? {} : { units: pairUnits })
+        },
+        edited
+      );
     const typed = storedDrawingToleranceAmount(value);
     if (typed === null) return setRefusal(roundingRefusal(value, typedUnit));
     const other = storedDrawingToleranceAmount(
@@ -4445,9 +4520,46 @@ function ToleranceFields(props: {
       return setRefusal(
         `${amountText(value)} ${typedUnit} would round in ${UNIT_NAMES[pairUnits ?? props.units].toLowerCase()}, the units this tolerance is in, and its other bound would round in ${UNIT_NAMES[props.units].toLowerCase()}.`
       );
-    set({ kind: pair.kind, ...join(typed, other), ...printed });
+    set({ kind: pair.kind, ...join(typed, other), ...printed }, edited);
   };
-  const set = (next: DrawingTolerance | null) => {
+  /**
+   * #2287: why a typed amount leaves a tolerance the document refuses,
+   * named against the field it was typed in, as the editor's other
+   * refusals (and an assembly limit's minimum and maximum) are, so the
+   * field never just reverts.
+   */
+  const invalidRefusal = (
+    next: DrawingTolerance,
+    edited: 'upper' | 'lower' | 'amount' | undefined
+  ): string => {
+    const signed = (amount: number, unit: string) =>
+      `${amount > 0 ? '+' : ''}${amountText(amount)}${unit === '°' ? '' : ' '}${unit}`;
+    // The bound as the field shows it and, when the pair is in other units,
+    // as it is stored, since the field's rounded reading is not the limit
+    // (7 mm shows as 0.275591 in, and 0.275590945 in is above it).
+    const bound = (amount: number) =>
+      factor === 1 || pairUnits === undefined
+        ? signed(shown(amount), typedUnit)
+        : `${signed(shown(amount), typedUnit)} (${signed(amount, unitLabel(pairUnits))})`;
+    if (
+      'upper' in next &&
+      next.upper <= next.lower &&
+      tolerance &&
+      'upper' in tolerance
+    ) {
+      if (edited === 'lower')
+        return `The lower deviation must be below the upper, ${bound(tolerance.upper)}.`;
+      if (edited === 'upper')
+        return `The upper deviation must be above the lower, ${bound(tolerance.lower)}.`;
+    }
+    if (next.kind === 'symmetric' && next.value <= 0)
+      return 'The ± amount must be greater than zero.';
+    return `The dimension ${drawingToleranceError(next)}.`;
+  };
+  const set = (
+    next: DrawingTolerance | null,
+    edited?: 'upper' | 'lower' | 'amount'
+  ) => {
     // v105: a toleranced diameter states its diameter, not a hole's
     // callout, so a thread class goes with the callout.
     const { tolerance: _previous, ...kept } = selected;
@@ -4455,7 +4567,8 @@ function ToleranceFields(props: {
       next && 'threadClass' in kept
         ? (({ threadClass: _thread, ...other }) => other)(kept)
         : kept;
-    if (next && drawingToleranceError(next)) return;
+    if (next && drawingToleranceError(next))
+      return setRefusal(invalidRefusal(next, edited));
     // v156: a new tolerance is at least the floor; what this one already
     // states keeps its meaning.
     const floor =
@@ -4539,6 +4652,7 @@ function ToleranceFields(props: {
           label="±"
           value={shown(tolerance.value)}
           disabled={!editable}
+          describedBy={refusal ? refusalId : undefined}
           onCommit={(value) => {
             const stored = storedTypedAmount(
               value,
@@ -4548,11 +4662,14 @@ function ToleranceFields(props: {
             );
             if (!stored) setRefusal(roundingRefusal(value, typedUnit));
             else
-              set({
-                kind: 'symmetric',
-                value: stored.amount,
-                ...(angular ? {} : { units: stored.units })
-              });
+              set(
+                {
+                  kind: 'symmetric',
+                  value: stored.amount,
+                  ...(angular ? {} : { units: stored.units })
+                },
+                'amount'
+              );
           }}
         />
       )}
@@ -4562,12 +4679,14 @@ function ToleranceFields(props: {
             label="Upper"
             value={shown(tolerance.upper)}
             disabled={!editable}
+            describedBy={refusal ? refusalId : undefined}
             onCommit={(upper) => setBound(tolerance, 'upper', upper)}
           />
           <AmountField
             label="Lower"
             value={shown(tolerance.lower)}
             disabled={!editable}
+            describedBy={refusal ? refusalId : undefined}
             onCommit={(lower) => setBound(tolerance, 'lower', lower)}
           />
         </div>
@@ -4584,7 +4703,7 @@ function ToleranceFields(props: {
           </p>
         )}
       {refusal && (
-        <p className="drawing-hint" role="alert">
+        <p className="drawing-hint" role="alert" id={refusalId}>
           {refusal}
         </p>
       )}
@@ -4595,12 +4714,15 @@ function ToleranceFields(props: {
 /**
  * A tolerance amount as typed: kept as text until committed, so "-0.05"
  * survives its intermediate "-" and "-0.0"; a value the tolerance refuses
- * (an upper below its lower, a non-positive ±) reverts.
+ * (an upper below its lower, a non-positive ±) reverts, and the editor
+ * says why in the message `describedBy` names (#2287).
  */
 function AmountField(props: {
   label: string;
   value: number;
   disabled: boolean;
+  /** The id of the editor's refusal, while one is shown. */
+  describedBy?: string;
   onCommit: (value: number) => void;
 }) {
   const [draft, setDraft] = useState(amountText(props.value));
@@ -4622,6 +4744,7 @@ function AmountField(props: {
         value={draft}
         disabled={props.disabled}
         aria-label={`Tolerance ${props.label === '±' ? 'amount' : props.label.toLowerCase()}`}
+        aria-describedby={props.describedBy}
         onChange={(event) => setDraft(event.target.value)}
         onBlur={commit}
         onKeyDown={(event) => {
@@ -5175,8 +5298,22 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   const geometryPending = props.geometryPending || hasDraftDisplay(bodies);
   const sheets = document.drawings?.sheets ?? NO_SHEETS;
   const [selectedSheetId, setSelectedSheetId] = useState<DrawingSheetId | null>(
-    () => retainedFor(document.projectId).selectedSheetId ?? null
+    () => shownSheetFor(document.projectId)
   );
+  // #2104: another project opened in this mount starts from its own sheet,
+  // not from an id of the last one that would fall back to its first sheet.
+  // One with no sheet of its own that still has the shown one (the same
+  // drawing saved to an account under a new id) keeps showing it.
+  const [selectionProjectId, setSelectionProjectId] = useState(
+    document.projectId
+  );
+  if (selectionProjectId !== document.projectId) {
+    setSelectionProjectId(document.projectId);
+    const own = shownSheetFor(document.projectId);
+    const has = (id: DrawingSheetId | null) =>
+      sheets.some((entry) => entry.sheetId === id);
+    if (has(own) || !has(selectedSheetId)) setSelectedSheetId(own);
+  }
   // Resolve first entry after geometry is ready too: a project restored in
   // Draw initially has no visible bodies until its rebuild completes.
   const initialSheet = useMemo(() => {
@@ -5249,6 +5386,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   useEffect(() => {
     if (geometryPending || !editingSheet) return;
     retainedFor(document.projectId).selectedSheetId = editingSheet.sheetId;
+    rememberActiveSheet(document.projectId, editingSheet.sheetId);
     if (selectedSheetId !== editingSheet.sheetId)
       setSelectedSheetId(editingSheet.sheetId);
   }, [document.projectId, geometryPending, selectedSheetId, editingSheet]);
@@ -5284,8 +5422,9 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     addSelection === CUSTOM_FROM_CAMERA || addSelection === CUSTOM_FROM_ANGLES
       ? addSelection
       : null;
-  const addOrientation: DrawingViewOrientation =
-    addCustom ? 'iso' : (addSelection as DrawingViewOrientation);
+  const addOrientation: DrawingViewOrientation = addCustom
+    ? 'iso'
+    : (addSelection as DrawingViewOrientation);
   const setAddOrientation = (orientation: AddViewChoice) =>
     setAddChoice({ key: addKey, orientation });
   // D01 (v171): the typed angles a new custom view is made from, as typed.
@@ -5755,7 +5894,9 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         // projections and tessellations are never another row's. Whether
         // the sheet is current reads the fence alone (`withoutActiveDraw`).
         const drawnActive = fingerprintOf([...activeIds]);
-        return drawnActive ? `${fence}${ACTIVE_DRAW_FENCE}${drawnActive}` : null;
+        return drawnActive
+          ? `${fence}${ACTIVE_DRAW_FENCE}${drawnActive}`
+          : null;
       }
       const ids = sheetBodyIds(entry).filter(
         (id) => activeIds.has(id) || (!!bodies[id] && !bodies[id].consumed)
@@ -6258,9 +6399,37 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         view.exploded ? explodedViewRefusal(view, explodedRefusals) : null
       )
       .find((reason) => reason !== null) ?? null;
+  /**
+   * #3030: the exploded refusal of the views as an Update saves them, each
+   * consumed body by its successor: what the Update is held to, so it is
+   * refused up front instead of saving a sheet that is refused at once.
+   */
+  const updateExplodedRefusal = useMemo(() => {
+    if (status?.kind !== 'replaced' || !sheet) return sharedExplodedRefusal;
+    const targets = new Map(
+      status.replacements.map(({ from, to }) => [from, to])
+    );
+    return (
+      sheet.views
+        .map((view) =>
+          view.exploded
+            ? explodedViewRefusal(
+                {
+                  // As the Update saves them: one id per body.
+                  bodyIds: [
+                    ...new Set(view.bodyIds.map((id) => targets.get(id) ?? id))
+                  ]
+                },
+                explodedRefusals
+              )
+            : null
+        )
+        .find((reason) => reason !== null) ?? null
+    );
+  }, [sheet, status, explodedRefusals, sharedExplodedRefusal]);
   /** Why the sheet's source holds `step` back, or null: it is sound. */
   const sourceRefusal = (step: boolean | 'pinning'): string | null =>
-    sharedExplodedRefusal ??
+    updateExplodedRefusal ??
     sheetSourceFailureMessage(sourceFailure, step) ??
     sheetRowErrorMessage(rowErrors, step) ??
     rowsUnavailableMessage(sourceFailures.unavailable);
@@ -6268,7 +6437,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   const exportSourceRefusal = (step: boolean): string | null => {
     const { drawn } = sourceFailureSets;
     return (
-      sharedExplodedRefusal ??
+      updateExplodedRefusal ??
       sheetSourceFailureMessage(drawn.failed, step) ??
       sheetRowErrorMessage(drawn.errors, step) ??
       rowsUnavailableMessage(drawn.unavailable)
@@ -6367,6 +6536,17 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
             (entry) => withoutActiveDraw(entry.fingerprint) === storedFence
           ) ?? null)
       : null;
+  // #2112: views told apart by the configuration each draws: as kept,
+  // while a stale sheet shows the drawing from before a row switch.
+  const keptConfigurations = keptDrawing?.configurations;
+  const configurationNames = useMemo(
+    () =>
+      sheet
+        ? viewConfigurationNames(sheet, document, keptConfigurations)
+        : new Map<DrawingViewId, string>(),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [sheet, document.configurations, keptConfigurations]
+  );
   /**
    * #2463: the views this sheet draws from a row that cannot be built (its
    * build failed, or it stood in for a failed feature), each as the
@@ -6412,9 +6592,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   // the drawing of another nor loses a view pinned to the new one.
   const keptKeySheet = useMemo(
     () =>
-      keptDrawing && sheet
-        ? keptProjectionSheet(sheet, keptDrawing)
-        : null,
+      keptDrawing && sheet ? keptProjectionSheet(sheet, keptDrawing) : null,
     [keptDrawing, sheet]
   );
   /** A view as the drawing on screen keys it (`keyView`, or as kept). */
@@ -6647,7 +6825,14 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         )
       };
     return shown;
-  }, [sheet, pdfBatch, liveDrag, liveAnnotationDrag, document, props.previewAnnotations]);
+  }, [
+    sheet,
+    pdfBatch,
+    liveDrag,
+    liveAnnotationDrag,
+    document,
+    props.previewAnnotations
+  ]);
   const drawnViews: ComposedView[] = useMemo(
     () =>
       shownSheet
@@ -6836,6 +7021,31 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     liveRowHoles,
     viewThreads
   ]);
+  /**
+   * #2856: which bodies each row's build is known to show, read from the
+   * builds Draw already has: the pinned parts' rows built for the parts
+   * list, once settled, and the active row's own build while it is built
+   * with no feature failing. Never built for the asking.
+   */
+  const assemblyRowParts = props.assemblyRows?.parts;
+  const knownRowBuilds = useMemo(
+    () =>
+      partRowBuilds(
+        document,
+        assemblyRowParts,
+        geometryPending || (failedFeatures?.length ?? 0) > 0
+          ? null
+          : (bodyId) => isLiveBody(bodyId) && !failedBodies?.has(bodyId)
+      ),
+    [
+      document,
+      assemblyRowParts,
+      geometryPending,
+      failedFeatures,
+      failedBodies,
+      isLiveBody
+    ]
+  );
   const partRowMismatches = useMemo(
     () =>
       sheet && !keptDrawing
@@ -6847,10 +7057,20 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
                   )
                 }
               : {}),
-            drawn: partRowStates
+            drawn: partRowStates,
+            builds: knownRowBuilds,
+            swaps: partSwaps.get(sheet.sheetId) ?? NO_PART_ROW_SWAPS
           })
         : [],
-    [sheet, document, substituting, keptDrawing, partRowStates]
+    [
+      sheet,
+      document,
+      substituting,
+      keptDrawing,
+      partRowStates,
+      knownRowBuilds,
+      partSwaps
+    ]
   );
   /**
    * #2840 (PR 3): a kept drawing is held while a guarded view of it draws a
@@ -7062,33 +7282,21 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   // Every annotation against the model the sheet draws: the current one, or
   // the kept one of a sheet not yet updated. Only a drawn sheet draws or
   // reports them. A leader whose edge its view no longer draws at all is
-  // broken too.
-  const resolutions = useMemo(
-    () =>
-      shownSheet
-        ? // v98: a frame whose leader is hidden leaves what hangs from it
-          // with nowhere to be drawn.
-          markBrokenHosts(
-            shownSheet,
-            markHiddenLeaders(
-              shownSheet,
-              resolveSheetAnnotations(
-                shownSheet,
-                drawBodies,
-                document.units,
-                holeCallouts,
-                bomTable,
-                pictures,
-                datumLetters
-              ),
-              drawnViews,
-              document.units,
-              drawBodies
-            )
-          )
-        : new Map<DrawingAnnotationId, AnnotationResolution>(),
+  // broken too, and (v98) a frame whose leader is hidden leaves what hangs
+  // from it with nowhere to be drawn (resolveDrawnSheetAnnotations).
+  const resolveDrawn = useCallback(
+    (target: DrawingSheet) =>
+      resolveDrawnSheetAnnotations(
+        target,
+        drawnViews,
+        drawBodies,
+        document.units,
+        holeCallouts,
+        bomTable,
+        pictures,
+        datumLetters
+      ),
     [
-      shownSheet,
       drawBodies,
       document.units,
       drawnViews,
@@ -7097,6 +7305,13 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       pictures,
       datumLetters
     ]
+  );
+  const resolutions = useMemo(
+    () =>
+      shownSheet
+        ? resolveDrawn(shownSheet)
+        : new Map<DrawingAnnotationId, AnnotationResolution>(),
+    [shownSheet, resolveDrawn]
   );
   /** Drawn and usable: matches the model, or keeps its earlier drawing. */
   const sheetReady = status?.kind === 'ready' || keptDrawing !== null;
@@ -7134,36 +7349,32 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       onAssistantSource(null);
       return;
     }
-    let digest: ReturnType<typeof drawingAssistantDigest> | null = null;
-    onAssistantSource({
-      sheetId: sheet.sheetId,
-      ready: assistantReady,
-      bodies: drawBodies,
-      units: document.units,
-      digest: () =>
-        (digest ??= drawingAssistantDigest({
-          sheet,
-          views: drawnViews,
-          bodies: drawBodies,
-          units: document.units,
-          ready: assistantReady
-        })),
-      // D06 slice E: the assistant's auto-dimension request runs the same
-      // generator as the button, on the sheet's own annotations.
-      ...(assistantReady
-        ? {
-            autoDimension: () =>
-              planAutoDimensions(sheet, drawnViews, drawBodies, document.units)
-          }
-        : {})
-    });
+    onAssistantSource(
+      drawingAssistantSource({
+        sheet,
+        views: drawnViews,
+        bodies: drawBodies,
+        units: document.units,
+        ready: assistantReady,
+        // #3201: its tapped bores read as the sheet reads them.
+        holeCallouts,
+        // #3172: broken as the sheet shows it. A preview or a drag shows
+        // another sheet, so the sheet's own are resolved then, on demand.
+        resolutions: () =>
+          shownSheet === sheet ? resolutions : resolveDrawn(sheet)
+      })
+    );
   }, [
     onAssistantSource,
     sheet,
+    shownSheet,
     drawnViews,
     drawBodies,
     document.units,
-    assistantReady
+    assistantReady,
+    holeCallouts,
+    resolutions,
+    resolveDrawn
   ]);
   useEffect(() => () => onAssistantSource?.(null), [onAssistantSource]);
   /** Drawn from an earlier model than the document's: Update redraws it. */
@@ -7251,7 +7462,8 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         shownSheet,
         drawBodies,
         document.units,
-        uncheckedViews
+        uncheckedViews,
+        holeCallouts
       );
     // #2889: a view not yet drawn from its pinned parts' rows is read for
     // nothing (listed unchecked above): no body of it, never the active
@@ -7276,7 +7488,8 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       },
       bodies,
       document.units,
-      uncheckedViews
+      uncheckedViews,
+      holeCallouts
     );
   }, [
     shownSheet,
@@ -7284,7 +7497,8 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     drawBodies,
     document.units,
     uncheckedViews,
-    pendingPartRows
+    pendingPartRows,
+    holeCallouts
   ]);
   // A tool picks from one sheet's drawn model: a sheet that stops being
   // ready (a collaborator's model edit, a rebuild), or another sheet taking
@@ -7462,7 +7676,9 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       shownSheet,
       drawnViews,
       drawBodies,
-      document.units
+      document.units,
+      undefined,
+      holeCallouts
     );
     setAutoPlan({ sheet, plan });
     if (plan.annotations.length === 0)
@@ -7714,6 +7930,14 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       setPinCheck(null);
       props.onStatus(verdict.refusal);
     }
+  };
+  /**
+   * #2856: draws a view in the row its pinned parts show, by setting its
+   * base view's Configuration, as the panel's Configuration does.
+   */
+  const drawInPartRow = ({ offer }: ViewPartRowMismatch) => {
+    const base = sheet?.views.find((view) => view.viewId === offer?.baseViewId);
+    if (base && offer) pinView(base, offer.rowId);
   };
   settlePin.current = () => {
     if (!pinCheck || !sheet) return;
@@ -8020,7 +8244,9 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     // #2382: never the drawing of a failed feature's input; a kept drawing
     // of the earlier, sound model still exports, as outdated.
     const failure =
-      keptDrawing === null ? exportSourceRefusal(status?.kind !== 'ready') : null;
+      keptDrawing === null
+        ? exportSourceRefusal(status?.kind !== 'ready')
+        : null;
     if (failure) {
       props.onStatus(failure);
       return;
@@ -8389,9 +8615,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
               bodies,
               view.bodyIds,
               view.orientation,
-              drawingViewHasOwnFrame(view)
-                ? drawingViewFrame(view)
-                : undefined
+              drawingViewHasOwnFrame(view) ? drawingViewFrame(view) : undefined
             );
       if (extent) extents.set(view.viewId, extent);
     }
@@ -8418,6 +8642,15 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     }
     return issues;
   }, [shownSheet, viewExtents, document.units]);
+  // #2105: views printed over each other, such as an enlarged detail across
+  // a neighbour that "Fit views to sheet" moved with it. Said, not blocking.
+  const overlaps = useMemo(
+    () =>
+      shownSheet
+        ? overlappingViews(shownSheet, viewExtents, document.units)
+        : [],
+    [shownSheet, viewExtents, document.units]
+  );
 
   /**
    * Why the sheet cannot export as laid out: a view, or an annotation laid
@@ -8433,7 +8666,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         const issue = placements.get(view.viewId);
         return issue === 'off-page' || issue === 'partly-off-page';
       })
-      .map((view) => viewLabel(view));
+      .map((view) => configuredViewLabel(view, configurationNames));
     const marks = annotationIds.flatMap((annotationId) => {
       const annotation = sheet.annotations?.find(
         (entry) => entry.annotationId === annotationId
@@ -9075,8 +9308,12 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     // still one there is still refused, on its release or at once.
     if (!auxiliaryTool.edge) {
       const at = paperPoint(event);
+      const hit = at && edgeAt(at.point, at.pxPerMm);
+      // A press on an edge the tool takes never pans, beside a view or
+      // over a detail or auxiliary view's box (#2222).
       if (
         at &&
+        (!hit || auxiliaryEdgeRefusal(hit)) &&
         !sectionSourceAt(shownSheet, drawnViews, at.point, document.units)
       )
         panInstead(event);
@@ -9320,7 +9557,9 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     return (
       (across(viewExtents.get(source.viewId)) *
         viewPaperPerModelUnit(source, shownSheet, document.units) +
-        across(own) * k) / 2 + 15
+        across(own) * k) /
+        2 +
+      15
     );
   };
   /** The section view the tool would place now, as a preview. */
@@ -9378,10 +9617,10 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     const at = paperPoint(event);
     if (!at) return;
     if (!sectionSourceAt(shownSheet, drawnViews, at.point, document.units)) {
+      // Refused at the press, naming the view, so no preview is drawn the
+      // sheet would refuse on placement (#2222); the tool stays armed.
       props.onStatus(
-        customViewAt(shownSheet, drawnViews, at.point, document.units)
-          ? CUSTOM_VIEW_SOURCE_REFUSAL
-          : 'Start the section line inside a front, top or side view.'
+        sectionSourceRefusalAt(shownSheet, drawnViews, at.point, document.units)
       );
       panInstead(event);
       return;
@@ -9570,6 +9809,9 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
 
   const selectSheet = (sheetId: DrawingSheetId) => {
     setSelectedSheetId(sheetId);
+    // Chosen by hand, so remembered even before the model has rebuilt.
+    retainedFor(document.projectId).selectedSheetId = sheetId;
+    rememberActiveSheet(document.projectId, sheetId);
     setSelectedViewId(null);
     setSelectedAnnotationId(null);
     setTool(null);
@@ -9704,10 +9946,14 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       (status?.kind === 'missing' ? message : null) ??
       KEPT_PINNED_PART_REASON)
     : (partRowMismatches[0]?.reason ?? null);
+  // #3000: the model this sheet waits for will not finish by itself.
+  const modelStalled = geometryPending
+    ? stalledFor(props.geometryStall, props.geometryLiveSequence ?? 0, document)
+    : null;
   const exportReason = failureBlocks
     ? exportFailureReason
     : !sheetReady
-      ? message
+      ? (modelStalled ?? message)
       : refusalReason
         ? refusalReason
         : partRowReason
@@ -9748,9 +9994,11 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     ? null
     : batchChanged
       ? 'The drawing changed during export. Export all sheets again.'
-      : exportReason && !exportPending
-        ? `${sheet?.name ?? 'Drawing sheet'}: ${exportReason}`
-        : null;
+      : modelStalled && !sheetReady
+        ? `${sheet?.name ?? 'Drawing sheet'}: ${modelStalled}`
+        : exportReason && !exportPending
+          ? `${sheet?.name ?? 'Drawing sheet'}: ${exportReason}`
+          : null;
   const batchPage =
     pdfBatch && !exportPending && exportReason === null && !composed?.ghost
       ? page
@@ -9883,9 +10131,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         {compactTray(null, null)}
         <div className="drawing-empty">
           <h2>Drawings</h2>
-          <p>
-            Front, top, side and isometric views, ready for PDF or SVG.
-          </p>
+          <p>Front, top, side and isometric views, ready for PDF or SVG.</p>
           {/* On the phone the tray's New sheet, in thumb reach, is the one
               way to start: a second button here asked the same twice. */}
           {compact ? null : (
@@ -9920,10 +10166,18 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         const issue = placements.get(view.viewId);
         return issue === 'past-border' || issue === 'over-title-block';
       })
-      .map((view) => viewLabel(view));
-    return names.length === 0
-      ? null
-      : `${listNames(names)} ${names.length === 1 ? 'crosses' : 'cross'} the sheet border or the title block.`;
+      .map((view) => configuredViewLabel(view, configurationNames));
+    const parts =
+      names.length === 0
+        ? []
+        : [
+            `${listNames(names)} ${names.length === 1 ? 'crosses' : 'cross'} the sheet border or the title block.`
+          ];
+    if (overlaps.length > 0)
+      parts.push(
+        `${overlaps.map(([a, b]) => `The ${configuredViewLabel(a, configurationNames)} and ${configuredViewLabel(b, configurationNames)} views overlap`).join('; ')}. Move them apart, or change a scale, before printing.`
+      );
+    return parts.length === 0 ? null : parts.join(' ');
   })();
   const zoom = sheetZoom ?? fitSheetZoom(paper);
   const zoomBy = (factor: number) =>
@@ -10101,7 +10355,9 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       draft,
       drawnViews,
       drawBodies,
-      document.units
+      document.units,
+      datumLetters,
+      resolutions
     );
   })();
 
@@ -10194,7 +10450,11 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       refusal: exportReason ?? '',
       parts: substitutable,
       confirm: () =>
-        setRowSubstitute({ sheetId: sheet.sheetId, document, parts: substitutable })
+        setRowSubstitute({
+          sheetId: sheet.sheetId,
+          document,
+          parts: substitutable
+        })
     });
   /** #2463: the substitution chosen for the next export, said. */
   const substitutingSaid = substituting
@@ -10427,7 +10687,8 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
                   </p>
                 ) : approximate ? (
                   <p className="drawing-hint" role="note">
-                    Approximate cut from the mesh. {approximate} Its cut edges can&apos;t be dimensioned.
+                    Approximate cut from the mesh. {approximate} Its cut edges
+                    can&apos;t be dimensioned.
                   </p>
                 ) : (
                   <p className="drawing-hint">
@@ -10562,10 +10823,12 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
                   <Camera size={13} aria-hidden="true" /> Match 3D view
                 </button>
                 <p className="drawing-hint">
-                  Azimuth turns from the front toward the right side;
-                  elevation looks down from above. Lengths are true only
-                  where they lie parallel to this view.
+                  Lengths are true only parallel to this view.
                 </p>
+                <MoreText summary="Details">
+                  Azimuth turns from the front toward the right side; elevation
+                  looks down from above.
+                </MoreText>
               </>
             );
           })()}
@@ -10593,9 +10856,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
           !selectedView.auxiliary &&
           (selectedView.parentViewId ? (
             selectedView.exploded && (
-              <p className="drawing-hint">
-                Drawn exploded with its base view.
-              </p>
+              <p className="drawing-hint">Drawn exploded with its base view.</p>
             )
           ) : (
             <>
@@ -10656,9 +10917,22 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
             (entry) => entry.view.viewId === selectedView.viewId
           );
           return mismatch ? (
-            <p className="drawing-hint drawing-row-mismatch" role="note">
-              {mismatch.reason}
-            </p>
+            <>
+              <p className="drawing-hint drawing-row-mismatch" role="note">
+                {mismatch.reason}
+              </p>
+              {mismatch.offer && (
+                <button
+                  type="button"
+                  className="secondary drawing-row-offer"
+                  disabled={!editable}
+                  title={editDisabledReason ?? undefined}
+                  onClick={() => drawInPartRow(mismatch)}
+                >
+                  {`Draw this view in ${mismatch.offer.rowName}`}
+                </button>
+              )}
+            </>
           ) : null;
         })()}
         {(() => {
@@ -10715,9 +10989,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
                       viewId: selectedView.viewId,
                       bodyIds: event.target.checked
                         ? [...selectedView.bodyIds, id]
-                        : selectedView.bodyIds.filter(
-                            (entry) => entry !== id
-                          )
+                        : selectedView.bodyIds.filter((entry) => entry !== id)
                     })
                   )
                 }
@@ -10798,8 +11070,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
             disabled={!editable}
             onChange={(event) => {
               const scale = scaleOptions.find(
-                (option) =>
-                  formatDrawingScale(option) === event.target.value
+                (option) => formatDrawingScale(option) === event.target.value
               );
               if (scale) updateSheet({ scale });
             }}
@@ -10847,9 +11118,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
             'Missing body'
         )}
       />
-      {sheetBodyIds(sheet).some(
-        (id) => !props.defaultBodyIds.includes(id)
-      ) && (
+      {sheetBodyIds(sheet).some((id) => !props.defaultBodyIds.includes(id)) && (
         <p className="drawing-hint">
           This sheet keeps its own bodies. Select a view to change them.
         </p>
@@ -10878,7 +11147,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
                 setSelectedAnnotationId(null);
               }}
             >
-              {viewLabel(view)}
+              {configuredViewLabel(view, configurationNames)}
               {issue ? ` (${PLACEMENT_LABELS[issue]})` : ''}
             </button>
           );
@@ -10968,10 +11237,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         type="button"
         className="secondary"
         disabled={!editable || sheet.views.length === 0}
-        title={
-          editDisabledReason ??
-          'Re-fit the views above the title block'
-        }
+        title={editDisabledReason ?? 'Re-fit the views above the title block'}
         onClick={() => fitViews()}
       >
         <Maximize size={13} aria-hidden="true" /> Fit views to sheet
@@ -11063,9 +11329,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         className="secondary"
         disabled={!canUseTool('general-tolerance')}
         title="Place a block stating ISO 2768 or per-decimal general tolerances (W)"
-        onClick={() =>
-          chooseTool(startAnnotationTool('general-tolerance'))
-        }
+        onClick={() => chooseTool(startAnnotationTool('general-tolerance'))}
       >
         <Diff size={13} aria-hidden="true" /> Add general tolerances
       </button>
@@ -11096,8 +11360,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
           onChange={(event) =>
             updateSheet(
               {
-                titleBlockLayout:
-                  event.target.value === 'shop' ? 'shop' : null
+                titleBlockLayout: event.target.value === 'shop' ? 'shop' : null
               },
               'Change title-block layout'
             )
@@ -11129,9 +11392,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
           }
           printed
           disabled={!editable}
-          onCommit={(value) =>
-            updateSheet({ titleBlock: { [key]: value } })
-          }
+          onCommit={(value) => updateSheet({ titleBlock: { [key]: value } })}
         />
       ))}
     </div>
@@ -11327,11 +11588,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
           <span className="visually-hidden">{message}</span>
         </span>
       ) : null}
-      <div
-        className="compact-draw-zoom"
-        role="toolbar"
-        aria-label="Sheet zoom"
-      >
+      <div className="compact-draw-zoom" role="toolbar" aria-label="Sheet zoom">
         <button
           type="button"
           className="compact-float-button"
@@ -11385,223 +11642,223 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       {compact && compactTray(compactSheet, compactRun)}
       <div className="drawing-stage">
         {!compact && (
-        <div className="drawing-stage-bar">
-          <DrawingSheetTabs
-            sheets={sheets}
-            activeId={sheet.sheetId}
-            onSelect={selectSheet}
-            onCreate={createSheet}
-            onRename={renameSheet}
-            onDuplicate={duplicateSheet}
-            onMove={moveSheet}
-            onDelete={deleteSheet}
-            editDisabledReason={editable ? null : editDisabledReason}
-            createDisabled={!editable || geometryPending}
-            createTitle={
-              editDisabledReason ??
-              (geometryPending
-                ? 'Waiting for the model to finish updating.'
-                : 'New sheet with the four standard views')
-            }
-          />
-          <div className="drawing-stage-actions">
-            <button
-              type="button"
-              className="secondary drawing-properties-toggle"
-              aria-expanded={propertiesOpen}
-              aria-controls="drawing-properties"
-              onClick={() => {
-                if (!propertiesOpen && (tool || sectionTool)) {
-                  chooseTool(null);
-                  props.onStatus(
-                    'Placement canceled. Drawing properties opened.',
-                    { immediate: true }
-                  );
-                } else {
-                  props.onStatus(
-                    propertiesOpen
-                      ? 'Drawing properties closed.'
-                      : 'Drawing properties opened.',
-                    { immediate: true }
-                  );
-                }
-                setPropertiesOpen((open) => !open);
-              }}
-            >
-              {propertiesOpen ? 'Hide properties' : 'Properties'}
-            </button>
-            {syncLabel && (
-              <span className="drawing-sync">
-                <span className="drawing-sync-dot" aria-hidden="true" />
-                {syncLabel}
-              </span>
-            )}
-            {status.kind === 'pending' && (
-              <span
-                className="drawing-sync is-pending"
-                role="status"
-                title={message ?? undefined}
+          <div className="drawing-stage-bar">
+            <DrawingSheetTabs
+              sheets={sheets}
+              activeId={sheet.sheetId}
+              onSelect={selectSheet}
+              onCreate={createSheet}
+              onRename={renameSheet}
+              onDuplicate={duplicateSheet}
+              onMove={moveSheet}
+              onDelete={deleteSheet}
+              editDisabledReason={editable ? null : editDisabledReason}
+              createDisabled={!editable || geometryPending}
+              createTitle={
+                editDisabledReason ??
+                (geometryPending
+                  ? 'Waiting for the model to finish updating.'
+                  : 'New sheet with the four standard views')
+              }
+            />
+            <div className="drawing-stage-actions">
+              <button
+                type="button"
+                className="secondary drawing-properties-toggle"
+                aria-expanded={propertiesOpen}
+                aria-controls="drawing-properties"
+                onClick={() => {
+                  if (!propertiesOpen && (tool || sectionTool)) {
+                    chooseTool(null);
+                    props.onStatus(
+                      'Placement canceled. Drawing properties opened.',
+                      { immediate: true }
+                    );
+                  } else {
+                    props.onStatus(
+                      propertiesOpen
+                        ? 'Drawing properties closed.'
+                        : 'Drawing properties opened.',
+                      { immediate: true }
+                    );
+                  }
+                  setPropertiesOpen((open) => !open);
+                }}
               >
-                <span className="drawing-sync-dot" aria-hidden="true" />
-                {progress
-                  ? `Rebuilding ${progress.name} (${progress.index} of ${progress.total})`
-                  : 'Model updating…'}
-                {progress && progress.total > 0 && (
-                  <span
-                    className="drawing-progress"
-                    role="progressbar"
-                    aria-label="Model rebuild"
-                    aria-valuemin={0}
-                    aria-valuemax={progress.total}
-                    aria-valuenow={progress.index}
-                  >
-                    <span
-                      className="drawing-progress-fill"
-                      style={{
-                        width: `${Math.min(100, (100 * progress.index) / progress.total)}%`
-                      }}
-                    />
-                  </span>
-                )}
-                {/* The whole sentence for assistive tech; the pill shows
-                    its gist. */}
-                <span className="visually-hidden">
-                  {progress
-                    ? `. ${ghost ? 'Showing the last drawing until the views redraw.' : 'The views redraw when it finishes.'}`
-                    : `. ${message}`}
+                {propertiesOpen ? 'Hide properties' : 'Properties'}
+              </button>
+              {syncLabel && (
+                <span className="drawing-sync">
+                  <span className="drawing-sync-dot" aria-hidden="true" />
+                  {syncLabel}
                 </span>
-              </span>
-            )}
-            {canUpdate && (
-              <span
-                className="drawing-sync is-outdated"
-                role="status"
-                title={message ?? undefined}
+              )}
+              {status.kind === 'pending' && (
+                <span
+                  className="drawing-sync is-pending"
+                  role="status"
+                  title={message ?? undefined}
+                >
+                  <span className="drawing-sync-dot" aria-hidden="true" />
+                  {progress
+                    ? `Rebuilding ${progress.name} (${progress.index} of ${progress.total})`
+                    : 'Model updating…'}
+                  {progress && progress.total > 0 && (
+                    <span
+                      className="drawing-progress"
+                      role="progressbar"
+                      aria-label="Model rebuild"
+                      aria-valuemin={0}
+                      aria-valuemax={progress.total}
+                      aria-valuenow={progress.index}
+                    >
+                      <span
+                        className="drawing-progress-fill"
+                        style={{
+                          width: `${Math.min(100, (100 * progress.index) / progress.total)}%`
+                        }}
+                      />
+                    </span>
+                  )}
+                  {/* The whole sentence for assistive tech; the pill shows
+                    its gist. */}
+                  <span className="visually-hidden">
+                    {progress
+                      ? `. ${ghost ? 'Showing the last drawing until the views redraw.' : 'The views redraw when it finishes.'}`
+                      : `. ${message}`}
+                  </span>
+                </span>
+              )}
+              {canUpdate && (
+                <span
+                  className="drawing-sync is-outdated"
+                  role="status"
+                  title={message ?? undefined}
+                >
+                  <span className="drawing-sync-dot" aria-hidden="true" />
+                  {status.kind === 'replaced'
+                    ? 'Bodies replaced'
+                    : 'Model changed'}
+                  <span className="visually-hidden">
+                    {`. ${message}${keptDrawing ? ' Until then it shows the drawing of the earlier model.' : ''}`}
+                  </span>
+                  <button
+                    type="button"
+                    className="drawing-sync-update"
+                    disabled={updateDisabledReason !== null}
+                    title={
+                      updateDisabledReason ??
+                      'Redraw this sheet from the current model'
+                    }
+                    onClick={onUpdateSheet}
+                  >
+                    <RefreshCw size={12} aria-hidden="true" /> Update
+                  </button>
+                </span>
+              )}
+              <div
+                className="drawing-zoom"
+                role="toolbar"
+                aria-label="Sheet zoom"
               >
-                <span className="drawing-sync-dot" aria-hidden="true" />
-                {status.kind === 'replaced'
-                  ? 'Bodies replaced'
-                  : 'Model changed'}
-                <span className="visually-hidden">
-                  {`. ${message}${keptDrawing ? ' Until then it shows the drawing of the earlier model.' : ''}`}
+                <button
+                  type="button"
+                  className="drawing-zoom-button"
+                  aria-label="Zoom out"
+                  title="Zoom out (scroll wheel or pinch on the sheet)"
+                  disabled={zoom.zoom <= 1}
+                  onClick={() => zoomBy(1 / SHEET_ZOOM_STEP)}
+                >
+                  <ZoomOut size={14} aria-hidden="true" />
+                </button>
+                {/* Plain text, not an <output>: that is a live "status", and the
+                  sheet's status lines must stay the only ones. */}
+                <span className="drawing-zoom-level" title="Zoom level">
+                  {Math.round(zoom.zoom * 100)}%
                 </span>
                 <button
                   type="button"
-                  className="drawing-sync-update"
-                  disabled={updateDisabledReason !== null}
-                  title={
-                    updateDisabledReason ??
-                    'Redraw this sheet from the current model'
-                  }
-                  onClick={onUpdateSheet}
+                  className="drawing-zoom-button"
+                  aria-label="Zoom in"
+                  title="Zoom in (scroll wheel or pinch on the sheet)"
+                  disabled={zoom.zoom >= MAX_SHEET_ZOOM}
+                  onClick={() => zoomBy(SHEET_ZOOM_STEP)}
                 >
-                  <RefreshCw size={12} aria-hidden="true" /> Update
+                  <ZoomIn size={14} aria-hidden="true" />
                 </button>
-              </span>
-            )}
-            <div
-              className="drawing-zoom"
-              role="toolbar"
-              aria-label="Sheet zoom"
-            >
-              <button
-                type="button"
-                className="drawing-zoom-button"
-                aria-label="Zoom out"
-                title="Zoom out (scroll wheel or pinch on the sheet)"
-                disabled={zoom.zoom <= 1}
-                onClick={() => zoomBy(1 / SHEET_ZOOM_STEP)}
-              >
-                <ZoomOut size={14} aria-hidden="true" />
-              </button>
-              {/* Plain text, not an <output>: that is a live "status", and the
-                  sheet's status lines must stay the only ones. */}
-              <span className="drawing-zoom-level" title="Zoom level">
-                {Math.round(zoom.zoom * 100)}%
-              </span>
-              <button
-                type="button"
-                className="drawing-zoom-button"
-                aria-label="Zoom in"
-                title="Zoom in (scroll wheel or pinch on the sheet)"
-                disabled={zoom.zoom >= MAX_SHEET_ZOOM}
-                onClick={() => zoomBy(SHEET_ZOOM_STEP)}
-              >
-                <ZoomIn size={14} aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                className="drawing-zoom-button"
-                aria-label="Fit sheet"
-                title="Show the whole sheet"
-                disabled={zoom.zoom <= 1}
-                onClick={() => setSheetZoom(fitSheetZoom(paper))}
-              >
-                <Maximize size={14} aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                className="drawing-zoom-button"
-                aria-label="Dark paper"
-                aria-pressed={darkPaper}
-                title={
-                  darkPaper
-                    ? 'Show the paper white. Exports are always white.'
-                    : 'Show the paper dark. Exports stay white.'
-                }
-                onClick={toggleDarkPaper}
-              >
-                {darkPaper ? (
-                  <Sun size={14} aria-hidden="true" />
-                ) : (
-                  <Moon size={14} aria-hidden="true" />
+                <button
+                  type="button"
+                  className="drawing-zoom-button"
+                  aria-label="Fit sheet"
+                  title="Show the whole sheet"
+                  disabled={zoom.zoom <= 1}
+                  onClick={() => setSheetZoom(fitSheetZoom(paper))}
+                >
+                  <Maximize size={14} aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  className="drawing-zoom-button"
+                  aria-label="Dark paper"
+                  aria-pressed={darkPaper}
+                  title={
+                    darkPaper
+                      ? 'Show the paper white. Exports are always white.'
+                      : 'Show the paper dark. Exports stay white.'
+                  }
+                  onClick={toggleDarkPaper}
+                >
+                  {darkPaper ? (
+                    <Sun size={14} aria-hidden="true" />
+                  ) : (
+                    <Moon size={14} aria-hidden="true" />
+                  )}
+                </button>
+              </div>
+              <div className="drawing-export">
+                <button
+                  type="button"
+                  className="primary"
+                  disabled={exportReason !== null}
+                  title={exportTitle('pdf')}
+                  onClick={() => void exportSheet('pdf')}
+                >
+                  <FileDown size={13} aria-hidden="true" /> Export PDF
+                </button>
+                {sheets.length > 1 && (
+                  <button
+                    type="button"
+                    className="secondary"
+                    disabled={substituting !== null}
+                    title="Export every sheet in tab order as one PDF"
+                    onClick={startPdfBatch}
+                  >
+                    Export all sheets PDF
+                  </button>
                 )}
-              </button>
-            </div>
-            <div className="drawing-export">
-              <button
-                type="button"
-                className="primary"
-                disabled={exportReason !== null}
-                title={exportTitle('pdf')}
-                onClick={() => void exportSheet('pdf')}
-              >
-                <FileDown size={13} aria-hidden="true" /> Export PDF
-              </button>
-              {sheets.length > 1 && (
                 <button
                   type="button"
                   className="secondary"
-                  disabled={substituting !== null}
-                  title="Export every sheet in tab order as one PDF"
-                  onClick={startPdfBatch}
+                  aria-label="Export SVG"
+                  disabled={exportReason !== null}
+                  title={exportTitle('svg')}
+                  onClick={() => void exportSheet('svg')}
                 >
-                  Export all sheets PDF
+                  SVG
                 </button>
-              )}
-              <button
-                type="button"
-                className="secondary"
-                aria-label="Export SVG"
-                disabled={exportReason !== null}
-                title={exportTitle('svg')}
-                onClick={() => void exportSheet('svg')}
-              >
-                SVG
-              </button>
-              <button
-                type="button"
-                className="secondary"
-                aria-label="Export DXF"
-                disabled={exportReason !== null}
-                title={exportTitle('dxf')}
-                onClick={() => void exportSheet('dxf')}
-              >
-                DXF
-              </button>
+                <button
+                  type="button"
+                  className="secondary"
+                  aria-label="Export DXF"
+                  disabled={exportReason !== null}
+                  title={exportTitle('dxf')}
+                  onClick={() => void exportSheet('dxf')}
+                >
+                  DXF
+                </button>
+              </div>
             </div>
           </div>
-        </div>
         )}
         {status.kind === 'missing' ? (
           <div className="drawing-banner is-missing" role="status">
@@ -11609,9 +11866,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
           </div>
         ) : substituting && !compact ? (
           <div className="drawing-banner is-substituting" role="status">
-            <span>
-              {exportReason ?? substitutingSaid}
-            </span>
+            <span>{exportReason ?? substitutingSaid}</span>
             <button
               type="button"
               className="secondary"
@@ -11623,6 +11878,20 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         ) : exportBlocked && !compact ? (
           <div className="drawing-banner is-blocked" role="status">
             <span>{exportReason}</span>
+            {exportReason === partRowReason && partRowMismatches[0]?.offer && (
+              <button
+                type="button"
+                className="secondary"
+                disabled={!editable}
+                title={
+                  editDisabledReason ??
+                  'Sets the view’s Configuration, as its panel does. Views made from it follow.'
+                }
+                onClick={() => drawInPartRow(partRowMismatches[0]!)}
+              >
+                {`Draw this view in ${partRowMismatches[0].offer.rowName}`}
+              </button>
+            )}
             {substitutable.length > 0 && (
               <button
                 type="button"
@@ -11788,7 +12057,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
               const box = viewPageBox(view, extent, shownSheet, document.units);
               const pad = 3;
               const ready = state?.state === 'ready';
-              const name = viewLabel(view);
+              const name = configuredViewLabel(view, configurationNames);
               const scale = differingViewScale(view, shownSheet);
               const label = scale ? `${name} (${scale})` : name;
               const notBuilt =
@@ -12183,106 +12452,108 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
               />
             )}
           </svg>
-          {compact ? compactCanvasControls : (
-          <>
-          <DrawingToolRail
-            tool={tool}
-            canUseTool={canUseTool}
-            disabledReason={toolDisabledReason}
-            onTool={(kind) =>
-              kind ? runToolAction(`drawing-${kind}`) : chooseTool(null)
-            }
-            section={{
-              active: sectionTool !== null,
-              usable: canSection,
-              disabledReason: sectionDisabledReason,
-              onToggle: () => runToolAction('drawing-section-view')
-            }}
-            detail={{
-              active: detailTool !== null,
-              usable: canDetail,
-              disabledReason: detailDisabledReason,
-              onToggle: () => runToolAction('drawing-detail-view')
-            }}
-            auxiliary={{
-              active: auxiliaryTool !== null,
-              usable: canAuxiliary,
-              disabledReason: auxiliaryDisabledReason,
-              onToggle: () => runToolAction('drawing-auxiliary-view')
-            }}
-          />
-          {auxiliaryTool && (
-            <div className="drawing-tool-hint" role="status">
-              <span>{auxiliaryHint}</span>
-              <button
-                type="button"
-                className="drawing-tool-hint-cancel"
-                onClick={() => chooseTool(null)}
-              >
-                Cancel
-              </button>
-            </div>
-          )}
-          {detailTool && (
-            <div className="drawing-tool-hint" role="status">
-              <span>{detailHint}</span>
-              <button
-                type="button"
-                className="drawing-tool-hint-cancel"
-                onClick={() => chooseTool(null)}
-              >
-                Cancel
-              </button>
-            </div>
-          )}
-          {sectionTool && (
-            <div className="drawing-tool-hint" role="status">
-              <span>{sectionHint}</span>
-              <button
-                type="button"
-                className="drawing-tool-hint-cancel"
-                onClick={() => chooseTool(null)}
-              >
-                Cancel
-              </button>
-            </div>
-          )}
-          {tool && (
-            <div className="drawing-tool-hint" role="status">
-              <span>{annotationToolHint(tool)}</span>
-              <button
-                type="button"
-                className="drawing-tool-hint-cancel"
-                onClick={() => chooseTool(null)}
-              >
-                Cancel <kbd>Esc</kbd>
-              </button>
-            </div>
-          )}
-          </>
+          {compact ? (
+            compactCanvasControls
+          ) : (
+            <>
+              <DrawingToolRail
+                tool={tool}
+                canUseTool={canUseTool}
+                disabledReason={toolDisabledReason}
+                onTool={(kind) =>
+                  kind ? runToolAction(`drawing-${kind}`) : chooseTool(null)
+                }
+                section={{
+                  active: sectionTool !== null,
+                  usable: canSection,
+                  disabledReason: sectionDisabledReason,
+                  onToggle: () => runToolAction('drawing-section-view')
+                }}
+                detail={{
+                  active: detailTool !== null,
+                  usable: canDetail,
+                  disabledReason: detailDisabledReason,
+                  onToggle: () => runToolAction('drawing-detail-view')
+                }}
+                auxiliary={{
+                  active: auxiliaryTool !== null,
+                  usable: canAuxiliary,
+                  disabledReason: auxiliaryDisabledReason,
+                  onToggle: () => runToolAction('drawing-auxiliary-view')
+                }}
+              />
+              {auxiliaryTool && (
+                <div className="drawing-tool-hint" role="status">
+                  <span>{auxiliaryHint}</span>
+                  <button
+                    type="button"
+                    className="drawing-tool-hint-cancel"
+                    onClick={() => chooseTool(null)}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              )}
+              {detailTool && (
+                <div className="drawing-tool-hint" role="status">
+                  <span>{detailHint}</span>
+                  <button
+                    type="button"
+                    className="drawing-tool-hint-cancel"
+                    onClick={() => chooseTool(null)}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              )}
+              {sectionTool && (
+                <div className="drawing-tool-hint" role="status">
+                  <span>{sectionHint}</span>
+                  <button
+                    type="button"
+                    className="drawing-tool-hint-cancel"
+                    onClick={() => chooseTool(null)}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              )}
+              {tool && (
+                <div className="drawing-tool-hint" role="status">
+                  <span>{annotationToolHint(tool)}</span>
+                  <button
+                    type="button"
+                    className="drawing-tool-hint-cancel"
+                    onClick={() => chooseTool(null)}
+                  >
+                    Cancel <kbd>Esc</kbd>
+                  </button>
+                </div>
+              )}
+            </>
           )}
         </div>
       </div>
       {!compact && (
-      <aside
-        id="drawing-properties"
-        className="drawing-panel"
-        aria-label="Drawing properties"
-      >
-        {annotationProperties ?? viewProperties ?? sheetProperties}
-        {viewsSection}
-        {annotationList}
-        {dimensionCheck}
-        {selection === null && (
-          <>
-            {sheetFormat}
-            {generalTolerances}
-            {holeTable}
-            {titleBlock}
-            {deleteSheetSection}
-          </>
-        )}
-      </aside>
+        <aside
+          id="drawing-properties"
+          className="drawing-panel"
+          aria-label="Drawing properties"
+        >
+          {annotationProperties ?? viewProperties ?? sheetProperties}
+          {viewsSection}
+          {annotationList}
+          {dimensionCheck}
+          {selection === null && (
+            <>
+              {sheetFormat}
+              {generalTolerances}
+              {holeTable}
+              {titleBlock}
+              {deleteSheetSection}
+            </>
+          )}
+        </aside>
       )}
     </section>
   );

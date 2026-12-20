@@ -6,7 +6,15 @@
  * codec runs against the real Worker and room in `test/e2ee-room.test.ts`.
  */
 import { act, renderHook } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi
+} from 'vitest';
 import {
   addPrimitiveFeature,
   createProjectDocument
@@ -25,8 +33,16 @@ import type {
   EncryptedRoomDecoding
 } from './e2ee/encryptedRoomCodec';
 import { useCollaboration } from './useCollaboration';
+import { loadRoomSession } from './collaborationRoomLoader';
 import { encryptionStateChanged } from './e2ee/encryptionStateEvents';
 import { installProjectWriteGate } from './projectWriteGate';
+
+// The room session loads with a project's first join (#2861). Load it once
+// up front, so each case's socket opens in the effect itself, as every join
+// after the first does; `collaborationRoomLoad.test.tsx` covers the load.
+beforeAll(async () => {
+  await loadRoomSession();
+});
 
 /** The gate as a reset in another tab leaves it: every write refused. */
 function refuseWrites() {

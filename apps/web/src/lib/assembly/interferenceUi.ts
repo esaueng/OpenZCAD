@@ -296,6 +296,13 @@ export const SWEEP_OUTDATED_STATUS =
 export const SWEEP_HELD_NOTE =
   'The motion holds these parts in one position, away from where they rest. It was checked once, and the result stands for the whole motion.';
 
+/**
+ * The sweep's caption when the motion moves no pair: it held them in one
+ * pose, checked once, and sampled no positions along the motion (#3057).
+ */
+export const SWEEP_HELD_CAPTION =
+  'Checked once: the motion holds the parts in one position for its whole length, so that result stands for every position. No positions along the motion were sampled.';
+
 /** Said under a pair the motion leaves at rest, decided by the static check. */
 export const SWEEP_REST_NOTE =
   'The motion leaves these parts where they rest. This result is from the check of the rest position above, and stands for the whole motion.';
@@ -337,27 +344,40 @@ export function describeSweepSummary(
     overlapping: number;
     unknown: number;
     unknownEverywhere: number;
-    onlyUnknown: { positions: number; checked: number } | null;
+    onlyUnknown: {
+      positions: number;
+      checked: number;
+      once?: 'held' | 'rest';
+    } | null;
     missing: number;
     unchecked: number;
   },
   /** Positions checked, refinements included. */
   checked: number,
   /** The motion, as the picker names it. */
-  motion: string
+  motion: string,
+  /**
+   * The motion moves no pair: it holds them in one pose, checked once
+   * (`AssemblySweepReport.heldOnly`), so no positions were sampled (#3057).
+   */
+  heldOnly = false
 ): InterferenceSummaryText {
   const undecided =
     counts.unknown === 0
       ? ''
-      : counts.onlyUnknown
-        ? counts.onlyUnknown.positions >= counts.onlyUnknown.checked
-          ? `1 pair could not be checked exactly at any of its ${plural(counts.onlyUnknown.checked, 'position')}`
-          : `1 pair could not be checked exactly at ${counts.onlyUnknown.positions} of its ${plural(counts.onlyUnknown.checked, 'position')}`
-        : `${counts.unknown} pairs could not be checked exactly at ${
-            counts.unknownEverywhere === counts.unknown
-              ? 'any position'
-              : 'some positions'
-          }`;
+      : counts.onlyUnknown?.once === 'held'
+        ? '1 pair could not be checked exactly where the motion holds it'
+        : counts.onlyUnknown?.once === 'rest'
+          ? '1 pair could not be checked exactly where the motion leaves it at rest'
+          : counts.onlyUnknown
+            ? counts.onlyUnknown.positions >= counts.onlyUnknown.checked
+              ? `1 pair could not be checked exactly at any of its ${plural(counts.onlyUnknown.checked, 'position')}`
+              : `1 pair could not be checked exactly at ${counts.onlyUnknown.positions} of its ${plural(counts.onlyUnknown.checked, 'position')}`
+            : `${counts.unknown} pairs could not be checked exactly at ${
+                counts.unknownEverywhere === counts.unknown
+                  ? 'any position'
+                  : 'some positions'
+              }`;
   const unchecked = [
     undecided,
     counts.missing > 0
@@ -376,6 +396,17 @@ export function describeSweepSummary(
     return {
       headline: `${overlapping(counts.overlapping)} along the motion${rest}.`,
       status: `Interference through motion: ${overlapping(counts.overlapping, true)} along ${motion}${rest}.`
+    };
+  }
+  if (heldOnly) {
+    if (unchecked)
+      return {
+        headline: `${capitalize(unchecked)}; no overlap found among the other pairs where the motion holds them, checked once.`,
+        status: `Interference through motion: ${unchecked}; no overlap found among the other pairs where ${motion} holds them, checked once.`
+      };
+    return {
+      headline: 'No overlap where the motion holds the parts, checked once.',
+      status: `Interference through motion: no overlap where ${motion} holds the parts, checked once.`
     };
   }
   if (unchecked)

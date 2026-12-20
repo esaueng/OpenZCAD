@@ -129,7 +129,7 @@ test(
       '1 pair overlaps along the motion.'
     );
     await expect(interference).toContainText(
-      'Sampled: 45 positions, every 2.2 mm'
+      'Sampled: 37 positions, every 2.2 mm, plus 8 more between them where a result changes'
     );
     await expect(interference).toContainText(
       'An overlap shorter than one step can fall between positions.'

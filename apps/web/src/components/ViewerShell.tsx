@@ -24,7 +24,10 @@ import { commentPinsOf } from '../lib/commentPins';
 import type { ProjectComment } from '@openzcad/shared';
 import { useAssemblyView } from '../lib/assembly/useAssemblyView';
 import type { AssemblyOwnRowParts } from '../lib/assembly/assemblyView';
-import type { ReferenceImageDisplay } from '../lib/referenceImageDisplay';
+import {
+  referenceImagesOnShiftedDatum,
+  type ReferenceImageDisplay
+} from '../lib/referenceImageDisplay';
 import type { AutoFrameRequest } from '../lib/autoFrame';
 import {
   useContext,
@@ -165,6 +168,7 @@ type ProjectThumbnailSyncState = readonly [
 ];
 
 interface ViewerShellProps {
+  deferShaderWarmup?: boolean;
   projectId: string;
   /**
    * What the viewport is drawing, as the one value the workspace built it
@@ -267,6 +271,9 @@ interface ViewerShellProps {
   canUndo: boolean;
   /** Undo is spent because older steps were dropped, not because none exist. */
   undoFloorTrimmed?: boolean;
+  /** #2114: the next step is another workspace's (see `ViewerToolbar`). */
+  undoElsewhere?: string | null;
+  redoElsewhere?: string | null;
   canRedo: boolean;
   onUndo(): void;
   onRedo(): void;
@@ -321,6 +328,7 @@ interface ViewerShellProps {
   onOffsetCancel: ModelViewerProps['onOffsetCancel'];
   offsetPreviewInvalid: boolean;
   offsetPreviewLimit?: ModelViewerProps['offsetPreviewLimit'];
+  offsetWallContact?: boolean;
   previewDeferred: boolean;
   onOpenOffsetKeypad(
     currentOffset: number,
@@ -555,6 +563,8 @@ interface ViewerShellProps {
   runSurfaceAnalysis?: RunSurfaceAnalysis;
 }
 
+const NO_HIDDEN_DATUMS: ReadonlySet<string> = new Set();
+
 /** M09's analysis panel, loaded with the first analysis switched on. */
 const AnalysisPanel = createLazyPanel<
   ComponentProps<typeof AnalysisPanelComponent>
@@ -565,6 +575,7 @@ const AnalysisPanel = createLazyPanel<
 );
 
 export function ViewerShell({
+  deferShaderWarmup = false,
   projectId,
   view,
   assemblyOwnRowParts,
@@ -611,6 +622,8 @@ export function ViewerShell({
   measureHighlights,
   canUndo,
   undoFloorTrimmed = false,
+  undoElsewhere = null,
+  redoElsewhere = null,
   canRedo,
   onUndo,
   onRedo,
@@ -641,6 +654,7 @@ export function ViewerShell({
   onOffsetCancel,
   offsetPreviewInvalid,
   offsetPreviewLimit = null,
+  offsetWallContact = false,
   previewDeferred,
   onOpenOffsetKeypad,
   onOffsetTotalOffered,
@@ -856,9 +870,13 @@ export function ViewerShell({
       unsubscribe?.();
     };
   }, []);
-  // D07: the model's PMI labels, drawn by an on-demand module.
-  const modelPmi = view.document?.pmi;
-  const pmiBodies = view.document?.derived.bodyRepresentations;
+  // D07: the model's PMI labels, drawn by an on-demand module. #2262: the
+  // document and the bodies on screen (hidden and consumed ones dropped)
+  // say which products an AP242 export of all bodies writes.
+  const pmiDocument = view.document;
+  const pmiShownBodies = view.bodies;
+  const modelPmi = pmiDocument?.pmi;
+  const pmiBodies = pmiDocument?.derived.bodyRepresentations;
   const [pmiLabels, setPmiLabels] = useState<readonly ViewerPmiLabel[]>([]);
   useEffect(() => {
     if (!modelPmi || !pmiBodies) {
@@ -872,13 +890,21 @@ export function ViewerShell({
     ]).then(([module, layouts]) => {
       if (!cancelled)
         setPmiLabels(
-          module.pmiViewportLabels(modelPmi, pmiBodies, selectedPmiId, layouts)
+          module.pmiViewportLabels(
+            modelPmi,
+            pmiBodies,
+            selectedPmiId,
+            layouts,
+            module.modelPmiProducts(pmiDocument, pmiBodies, (bodyId) =>
+              pmiShownBodies.some((body) => body.bodyId === bodyId)
+            )
+          )
         );
     });
     return () => {
       cancelled = true;
     };
-  }, [modelPmi, pmiBodies, selectedPmiId]);
+  }, [pmiDocument, pmiShownBodies, modelPmi, pmiBodies, selectedPmiId]);
   /**
    * The section as this drawing may show it. An exact section describes the
    * document's own geometry, and while a stand-in is up the viewport is not
@@ -928,6 +954,22 @@ export function ViewerShell({
     datumHandle && datumDrag?.featureId === datumHandle.featureId
       ? datumDrag.distance
       : 0;
+  // #2342: images on the edited datum ride with its preview. Found apart
+  // from the pin, which a hidden plane or an unavailable drag withholds,
+  // so a picture still moves where Apply will put it; with the pin armed it
+  // is the same datum and the same shift the plane ghost is drawn with.
+  const previewedDatum =
+    datumDocument && datumOffsetDraft !== null
+      ? datumOffsetHandle(datumDocument, selectedFeatureId, NO_HIDDEN_DATUMS)
+      : null;
+  const shownReferenceImages =
+    referenceImages && previewedDatum && datumOffsetDraft !== null
+      ? referenceImagesOnShiftedDatum(
+          referenceImages,
+          previewedDatum.featureId,
+          datumOffsetDraft * previewedDatum.sense + dragShift
+        )
+      : referenceImages;
   // Every datum gesture starts a fresh pin at zero: the gesture count is
   // part of the target, so a release (accepted, refused or back at zero)
   // rebuilds the rig and no gesture carries the last one's value.
@@ -1005,6 +1047,8 @@ export function ViewerShell({
       projection={projection}
       canUndo={canUndo}
       undoFloorTrimmed={undoFloorTrimmed}
+      undoElsewhere={undoElsewhere}
+      redoElsewhere={redoElsewhere}
       canRedo={canRedo}
       onUndo={onUndo}
       onRedo={onRedo}
@@ -1075,6 +1119,7 @@ export function ViewerShell({
         />
       ) : null}
       <ModelViewer
+        deferShaderWarmup={deferShaderWarmup}
         key={projectId}
         bodies={bodies}
         parameterVisualPreview={parameterVisualPreview}
@@ -1190,6 +1235,7 @@ export function ViewerShell({
         }}
         offsetPreviewInvalid={offsetPreviewInvalid}
         offsetPreviewLimit={offsetPreviewLimit}
+        offsetWallContact={offsetWallContact}
         previewDeferred={previewDeferred}
         onOpenOffsetKeypad={
           datumOffsetTarget && !offsetHandle
@@ -1295,7 +1341,9 @@ export function ViewerShell({
               )
             : { points: [], systems: [] }
         }
-        {...(referenceImages ? { referenceImages } : {})}
+        {...(shownReferenceImages
+          ? { referenceImages: shownReferenceImages }
+          : {})}
         {...(loadReferenceImage ? { loadReferenceImage } : {})}
         onPickPlane={onPickPlane}
         onPickDatum={onPickDatum}

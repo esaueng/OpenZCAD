@@ -414,3 +414,50 @@ describe('offsetPreviewRejection for a face pushed past a neighbour', () => {
     });
   });
 });
+
+describe('offsetPreviewRejection for a fillet carried off the wall it meets', () => {
+  // The kernel's measured travel, which the adapter passes through untyped:
+  // a face moved 18 past a radius 2 fillet into a 22.5 bore wall.
+  const kernelWords =
+    'resize blend: exact reconstruction refused: blend face 707 (radius 2) has no position tangent to both moved face 708 and cylindrical wall face 725 (radius 22.5) past it: the blend leaves the wall at a move of 17.5, and 18 was asked';
+  const refusal = (foldedOffset?: number) =>
+    offsetPreviewRejection({
+      label: 'Offset Face',
+      bodyId: toBodyId('body'),
+      ...(foldedOffset !== undefined
+        ? { amends: toFeatureId('offset'), foldedOffset }
+        : {}),
+      documentMoved: false,
+      derived: {
+        bodyRepresentations: {},
+        warnings: [`Feature "Offset Face": ${kernelWords}`],
+        featureWarnings: [
+          {
+            featureId: toFeatureId('offset'),
+            featureName: 'Offset Face',
+            message: `Feature "Offset Face": ${kernelWords}`,
+            kind: 'build-failed',
+            kernelRefusal: {
+              family: 'direct-edit',
+              operation: 'offset-face',
+              category: 'internal',
+              code: 'operation_failed'
+            }
+          }
+        ]
+      }
+    });
+
+  it('reads the travel limit from the kernel words and names the fillet', () => {
+    const rejection = refusal();
+    expect(rejection?.limit).toBe(17.5);
+    expect(rejection?.message).toBe(
+      'The fillet of radius 2 beside this face would run off the round wall it meets past 17.5. Try a smaller offset. For more travel, edit or remove the fillet in History.'
+    );
+    expect(rejection?.detail).toBe(kernelWords);
+  });
+
+  it('says a folded drag its own travel', () => {
+    expect(refusal(2)?.limit).toBe(15.5);
+  });
+});

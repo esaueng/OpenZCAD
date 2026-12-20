@@ -6,7 +6,9 @@
  * into the sentence the user would expect, leaving the label itself alone.
  */
 
-const PAST_TENSE: Record<string, string> = {
+import type { WorkspaceMode } from './panelState';
+
+export const PAST_TENSE: Readonly<Record<string, string>> = {
   add: 'Added',
   chamfer: 'Chamfered',
   configure: 'Configured',
@@ -25,6 +27,7 @@ const PAST_TENSE: Record<string, string> = {
   offset: 'Offset',
   remove: 'Removed',
   rename: 'Renamed',
+  reorder: 'Reordered',
   resume: 'Resumed',
   revolve: 'Revolved',
   roll: 'Rolled',
@@ -50,8 +53,15 @@ function pastTense(word: string): string | undefined {
 export function commandOutcomeMessage(label: string): string {
   const trimmed = label.trim();
   if (trimmed.length === 0) return trimmed;
-  if (/[.!?]$/.test(trimmed)) return trimmed;
   const [verb, ...rest] = trimmed.split(/\s+/);
+  if (/[.!?]$/.test(trimmed)) {
+    // A sentence ("Filleted 1 edge at 1 mm.") already says what happened.
+    // A label still led by one of the table's imperative verbs is a command
+    // whose name ends in punctuation ("Reorder Offset vent!", #3055): it
+    // takes the past tense, and the name's own mark ends the sentence.
+    const past = pastTense(verb!);
+    return past && rest.length > 0 ? `${past} ${rest.join(' ')}` : trimmed;
+  }
   // "Boolean subtract": the operation is the second word.
   if (verb!.toLowerCase() === 'boolean' && rest.length > 0) {
     const operation = rest[0]!.toLowerCase();
@@ -110,4 +120,47 @@ export function discardedRefusalMessage(
   title: string
 ): string {
   return `Discarded the failed ${title} · nothing was ${step === 'undo' ? 'undone' : 'redone'}.`;
+}
+
+/** The CommandManager getters `historyStepElsewhere` reads. */
+export type HistoryStepSource = Record<
+  | 'canUndo'
+  | 'canRedo'
+  | `${'undo' | 'redo'}Is${'Drawing' | 'Assembly' | 'Parameter' | 'DisplayUnits'}Only`,
+  boolean
+> &
+  Record<'undoLabel' | 'redoLabel', string | null>;
+
+/**
+ * #2114: Draw and Assemble step only their own history entries, and Tweak
+ * only parameter edits, so an entry made elsewhere hides every step behind
+ * it. Names that entry and the workspace that steps it, or null when this
+ * workspace can step it, nothing is left to step, or that workspace is
+ * `locked` here (a seat cannot be sent where it cannot go).
+ */
+export function historyStepElsewhere(
+  step: 'undo' | 'redo',
+  mode: WorkspaceMode,
+  source: HistoryStepSource,
+  locked: (owner: WorkspaceMode) => boolean = () => false
+): string | null {
+  if (
+    !source[step === 'undo' ? 'canUndo' : 'canRedo'] ||
+    source[`${step}IsDisplayUnitsOnly`]
+  )
+    return null;
+  const [owner, noun, place]: [WorkspaceMode, string, string] = source[
+    `${step}IsDrawingOnly`
+  ]
+    ? ['drawing', 'drawing', 'Draw']
+    : source[`${step}IsAssemblyOnly`]
+      ? ['assemble', 'assembly', 'Assemble']
+      : source[`${step}IsParameterOnly`]
+        ? ['tweak', 'model', 'Tweak']
+        : ['build', 'model', 'Build'];
+  // Build steps every entry; View steps none and says so itself.
+  if (mode === owner || mode === 'build' || mode === 'view' || locked(owner))
+    return null;
+  const label = source[`${step}Label`]?.trim().replace(/[.!?]+$/, '');
+  return `${step === 'undo' ? 'Undo' : 'Redo'} the ${noun}'s ${label || 'last change'} in ${place} first`;
 }

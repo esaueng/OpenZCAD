@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type * as NativeShell from '../lib/nativeShell';
 import type * as DesktopBridge from '../lib/desktopBridge';
@@ -18,7 +18,12 @@ vi.mock('../lib/desktopBridge', async (importOriginal) => ({
   isDesktopApp: () => host.desktop
 }));
 
-import { AboutDialog, AboutOverview, aboutHost } from './AboutDialog';
+import {
+  AboutDialog,
+  AboutOverview,
+  WelcomeDialog,
+  aboutHost
+} from './AboutDialog';
 import { APP_BUILD } from '../lib/appBuild';
 
 afterEach(() => {
@@ -27,6 +32,14 @@ afterEach(() => {
 });
 
 describe('About OpenZCAD', () => {
+  it('directs users to the provider disclosure without promising zero retention', () => {
+    render(<AboutOverview />);
+    expect(
+      screen.getByText(/Providers may retain your data or use it for training/)
+    ).toHaveTextContent('Settings → AI Assistant');
+    expect(screen.queryByText(/keep no data/)).toBeNull();
+  });
+
   // 4 Dec 2026 review: the iPhone app's About said OpenZCAD "runs in your
   // browser" and "saves in this browser".
   it('says where this copy runs and keeps projects', () => {
@@ -67,6 +80,9 @@ describe('About OpenZCAD', () => {
       within(about).getAllByText(/open-source parametric CAD/)
     ).toHaveLength(1);
     expect(
+      within(about).getByRole('link', { name: 'Website' })
+    ).toHaveAttribute('href', 'https://openzcad.com');
+    expect(
       within(about).getByRole('link', { name: 'Source code' })
     ).toBeVisible();
     expect(
@@ -74,5 +90,69 @@ describe('About OpenZCAD', () => {
     ).toBeVisible();
     within(about).getByRole('button', { name: 'Show welcome again' }).click();
     expect(onShowWelcomeAgain).toHaveBeenCalledTimes(1);
+  });
+
+  it('compares the plans on a card each, saying shared allowances once', () => {
+    render(<AboutDialog initialTab="plans" onClose={vi.fn()} />);
+    const about = screen.getByRole('dialog', { name: 'About OpenZCAD' });
+    expect(about).toHaveTextContent(
+      'Both plans include modeling and export on this device and private AI (zero data retention).'
+    );
+    // An explicit list role: WebKit drops list semantics from a list
+    // drawn without markers, so VoiceOver on iPhone and iPad lost it.
+    expect(
+      within(about).getByRole('list', { name: 'Free and Premium plans' })
+    ).toHaveAttribute('role', 'list');
+    const free = within(about).getByRole('listitem', { name: 'Free' });
+    const premium = within(about).getByRole('listitem', { name: 'Premium' });
+    expect(free).toHaveTextContent('Account storage100 MB');
+    expect(premium).toHaveTextContent('Account storage1 GB');
+    // Shared rows are not repeated on the cards.
+    expect(free).not.toHaveTextContent('Private AI');
+    expect(
+      within(premium).getByRole('button', { name: 'Upgrade · coming soon' })
+    ).toBeDisabled();
+    fireEvent.click(within(about).getByText('How credits work'));
+    expect(about).toHaveTextContent('$10 a month or $50 a year');
+  });
+
+  // App Store Review Guidelines 3.1.1 and 3.1.3(f): Premium is sold only
+  // on the web, so the iPhone and iPad app makes no offer of it. About
+  // there is the overview alone, even when a caller asks for Plans.
+  it('shows no plans, price or upgrade on iPhone and iPad', () => {
+    host.ios = true;
+    render(<AboutDialog initialTab="plans" onClose={vi.fn()} />);
+    const about = screen.getByRole('dialog', { name: 'About OpenZCAD' });
+    expect(within(about).queryByRole('tablist')).toBeNull();
+    expect(within(about).queryByRole('tab')).toBeNull();
+    expect(about).toHaveTextContent('Exact parametric modeling');
+    expect(about).not.toHaveTextContent(/Premium|\$|paid plans/i);
+    expect(within(about).queryByRole('button', { name: /Upgrade/ })).toBeNull();
+    // The project's own links stay.
+    expect(within(about).getByRole('link', { name: 'Website' })).toBeVisible();
+  });
+
+  it('leaves See plans off the welcome on iPhone and iPad', () => {
+    host.ios = true;
+    const { unmount } = render(
+      <WelcomeDialog
+        onGetStarted={vi.fn()}
+        onShowPlans={vi.fn()}
+        onClose={vi.fn()}
+      />
+    );
+    expect(screen.queryByRole('button', { name: 'See plans' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Get started' })).toBeVisible();
+    unmount();
+
+    host.ios = false;
+    render(
+      <WelcomeDialog
+        onGetStarted={vi.fn()}
+        onShowPlans={vi.fn()}
+        onClose={vi.fn()}
+      />
+    );
+    expect(screen.getByRole('button', { name: 'See plans' })).toBeVisible();
   });
 });

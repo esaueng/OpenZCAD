@@ -1,3 +1,4 @@
+import type { LiveStall } from '../lib/liveStall';
 import {
   act,
   cleanup,
@@ -37,6 +38,7 @@ import {
   type DrawingSectionStep,
   type DrawingSheet,
   type DrawingTolerance,
+  type DrawingViewId,
   type DrawingFeatureControlFrame,
   type UnitSystem,
   type ProjectDocument
@@ -58,6 +60,10 @@ import {
 import { ANNOTATION_TOOL_LABELS } from '../lib/drawing/annotationPicking';
 import { DrawingProjectionClient } from '../lib/drawing/projectionClient';
 import { WHEEL_DEVICE_STORAGE_KEY } from '../lib/wheelDeviceMemory';
+import {
+  ACTIVE_SHEET_STORAGE_KEY,
+  loadActiveSheet
+} from '../lib/drawing/activeSheetMemory';
 import {
   rowFencedFingerprint,
   viewConfigurationRows
@@ -234,6 +240,8 @@ function setup(
     straightEdges?: boolean;
     editDisabledReason?: string | null;
     geometryPending?: boolean;
+    /** #3000: what the pending model will not finish by itself. */
+    geometryStall?: LiveStall | null;
     previewAnnotations?: Parameters<
       typeof DrawingWorkspace
     >[0]['previewAnnotations'];
@@ -261,11 +269,15 @@ function setup(
   const onCommand = vi.fn((_command: AnyCommand) => true);
   const onStatus = vi.fn();
   const onAnnounceUndoable = vi.fn();
-  const workspace = (
+  const workspaceFor = (model: {
+    geometryPending?: boolean;
+    geometryStall?: LiveStall | null;
+  }) => (
     <DrawingWorkspace
       document={document}
       bodies={bodies}
-      geometryPending={options.geometryPending ?? false}
+      geometryPending={model.geometryPending ?? false}
+      geometryStall={model.geometryStall ?? null}
       previewAnnotations={options.previewAnnotations}
       defaultBodyIds={[bodyId]}
       requestTessellation={displayTessellation(bodies)}
@@ -276,7 +288,8 @@ function setup(
       onToolBridge={options.onToolBridge}
     />
   );
-  render(
+  const workspace = workspaceFor(options);
+  const { rerender } = render(
     options.compact ? (
       <CompactTrayHostContext.Provider value={{ host: null, setHost() {} }}>
         {workspace}
@@ -285,7 +298,10 @@ function setup(
       workspace
     )
   );
-  return { onCommand, onStatus, onAnnounceUndoable };
+  /** The same workspace, given the model's state anew (not compact). */
+  const updateModel = (model: Parameters<typeof workspaceFor>[0]) =>
+    rerender(workspaceFor(model));
+  return { onCommand, onStatus, onAnnounceUndoable, updateModel };
 }
 
 function starter(fingerprint: string): DrawingSheet {
@@ -371,9 +387,7 @@ describe('DrawingWorkspace', () => {
     later.views[0]!.scale = { numerator: 50, denominator: 1 };
     const { onStatus } = setup({ sheet, additionalSheets: [later] });
     await waitFor(() =>
-      expect(
-        screen.getByRole('button', { name: 'Export PDF' })
-      ).toBeEnabled()
+      expect(screen.getByRole('button', { name: 'Export PDF' })).toBeEnabled()
     );
     savePdf.mockClear();
     fireEvent.click(
@@ -388,6 +402,83 @@ describe('DrawingWorkspace', () => {
     expect(
       screen.getByRole('tab', { name: 'Sheet 1', selected: true })
     ).toBeInTheDocument();
+  });
+
+  it('waits for a pending model through every sheet, and stops once it never finishes (#3000)', async () => {
+    const fingerprint = drawingSourceFingerprint({ [bodyId]: cube() }, [
+      bodyId
+    ])!;
+    const sheet = starter(fingerprint);
+    const later = {
+      ...starter(fingerprint),
+      sheetId: createDrawingSheetId(),
+      name: 'Sheet 2'
+    };
+    const { onStatus, updateModel } = setup({
+      sheet,
+      additionalSheets: [later],
+      geometryPending: true
+    });
+    savePdf.mockClear();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Export all sheets PDF' })
+    );
+    // Pending, as after a reload: the batch waits for the restore.
+    expect(
+      await screen.findByText('Preparing sheet 1 of 2: Sheet 1')
+    ).toBeInTheDocument();
+    updateModel({ geometryPending: true, geometryStall: null });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(screen.getByText('Preparing sheet 1 of 2: Sheet 1')).toBeVisible();
+    expect(onStatus).not.toHaveBeenCalled();
+    // Never finishing: the batch stops at once, naming why.
+    const reason =
+      'The model could not be rebuilt: Kernel chunk missing. Edit the model or reload the page to try again.';
+    // Out of restarts: no document will be built.
+    updateModel({ geometryPending: true, geometryStall: { reason } });
+    await waitFor(() =>
+      expect(onStatus).toHaveBeenCalledWith(`Sheet 1: ${reason}`)
+    );
+    expect(screen.queryByText(/Preparing sheet/)).toBeNull();
+    expect(savePdf).not.toHaveBeenCalled();
+    // The sheet's own export says it too, in place of waiting.
+    expect(screen.getByRole('button', { name: 'Export PDF' })).toHaveAttribute(
+      'title',
+      reason
+    );
+  });
+
+  it('exports every sheet once a pending model finishes, a stall read only while pending (#3000)', async () => {
+    const fingerprint = drawingSourceFingerprint({ [bodyId]: cube() }, [
+      bodyId
+    ])!;
+    const sheet = starter(fingerprint);
+    const later = {
+      ...starter(fingerprint),
+      sheetId: createDrawingSheetId(),
+      name: 'Sheet 2'
+    };
+    const { onStatus, updateModel } = setup({
+      sheet,
+      additionalSheets: [later],
+      geometryPending: true
+    });
+    savePdf.mockClear();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Export all sheets PDF' })
+    );
+    await screen.findByText('Preparing sheet 1 of 2: Sheet 1');
+    // A stall said of a model no longer pending is not read.
+    updateModel({
+      geometryPending: false,
+      geometryStall: { reason: 'Stale stall.' }
+    });
+    await waitFor(() => expect(savePdf).toHaveBeenCalledOnce());
+    await waitFor(() =>
+      expect(onStatus).toHaveBeenCalledWith(
+        expect.stringMatching(/^Exported 2 sheets to /)
+      )
+    );
   });
 
   it('offers a new sheet on the stage only outside the phone', () => {
@@ -735,6 +826,166 @@ describe('DrawingWorkspace', () => {
     } finally {
       project.mockRestore();
     }
+  });
+
+  it('reopens a project on the sheet last shown on this device (#2104)', async () => {
+    window.localStorage.removeItem(ACTIVE_SHEET_STORAGE_KEY);
+    const fingerprint = drawingSourceFingerprint({ [bodyId]: cube() }, [
+      bodyId
+    ])!;
+    const sheets = [
+      starter(fingerprint),
+      { ...starter(fingerprint), name: 'Sheet 2' },
+      { ...starter(fingerprint), name: 'Sheet 3' }
+    ];
+    const project = (name: string, shown: DrawingSheet[]): ProjectDocument => ({
+      ...createProjectDocument(name, toUserId('test')),
+      bodyOrder: [bodyId],
+      drawings: { sheets: shown }
+    });
+    const bracket = project('Bracket', sheets);
+    const workspace = (shown: ProjectDocument) => (
+      <DrawingWorkspace
+        document={shown}
+        bodies={{ [bodyId]: cube() }}
+        geometryPending={false}
+        defaultBodyIds={[bodyId]}
+        requestTessellation={displayTessellation({ [bodyId]: cube() })}
+        editDisabledReason={null}
+        onCommand={vi.fn(() => true)}
+        onStatus={vi.fn()}
+      />
+    );
+    const shownSheet = () =>
+      within(screen.getByRole('tablist', { name: 'Drawing sheets' })).getByRole(
+        'tab',
+        { selected: true }
+      );
+    // Opening another project drops this visit's memory of the first, as a
+    // reload does: only what this device remembers can bring Sheet 3 back.
+    const reopen = (shown: ProjectDocument) => {
+      render(workspace(project('Other', [starter(fingerprint)]))).unmount();
+      return render(workspace(shown));
+    };
+    const first = render(workspace(bracket));
+    expect(shownSheet()).toHaveAccessibleName('Sheet 1');
+    await userEvent.click(screen.getByRole('tab', { name: 'Sheet 3' }));
+    expect(shownSheet()).toHaveAccessibleName('Sheet 3');
+    first.unmount();
+    // Again and again: every reopening keeps it.
+    for (let reload = 0; reload < 3; reload += 1) {
+      const again = reopen(bracket);
+      expect(shownSheet()).toHaveAccessibleName('Sheet 3');
+      // The sheet shown is the one drawn and exported.
+      expect(
+        screen.getByRole('application', { name: 'Sheet Sheet 3' })
+      ).toBeInTheDocument();
+      again.unmount();
+    }
+    // Deleted since: a remaining sheet opens instead.
+    const trimmed = reopen({
+      ...bracket,
+      drawings: { sheets: sheets.slice(0, 2) }
+    });
+    expect(shownSheet()).toHaveAccessibleName('Sheet 1');
+    expect(
+      screen.getByRole('application', { name: 'Sheet Sheet 1' })
+    ).toBeInTheDocument();
+    trimmed.unmount();
+  });
+
+  it('opens another project in the same workspace on its own remembered sheet (#2104)', async () => {
+    window.localStorage.removeItem(ACTIVE_SHEET_STORAGE_KEY);
+    const fingerprint = drawingSourceFingerprint({ [bodyId]: cube() }, [
+      bodyId
+    ])!;
+    const project = (name: string): ProjectDocument => ({
+      ...createProjectDocument(name, toUserId('test')),
+      bodyOrder: [bodyId],
+      drawings: {
+        sheets: [
+          starter(fingerprint),
+          { ...starter(fingerprint), name: 'Sheet 2' },
+          { ...starter(fingerprint), name: 'Sheet 3' }
+        ]
+      }
+    });
+    const workspace = (shown: ProjectDocument, geometryPending = false) => (
+      <DrawingWorkspace
+        document={shown}
+        bodies={geometryPending ? {} : { [bodyId]: cube() }}
+        geometryPending={geometryPending}
+        defaultBodyIds={geometryPending ? [] : [bodyId]}
+        requestTessellation={displayTessellation({ [bodyId]: cube() })}
+        editDisabledReason={null}
+        onCommand={vi.fn(() => true)}
+        onStatus={vi.fn()}
+      />
+    );
+    const shownSheet = () =>
+      within(screen.getByRole('tablist', { name: 'Drawing sheets' })).getByRole(
+        'tab',
+        { selected: true }
+      );
+    const bracket = project('Bracket');
+    const plate = project('Plate');
+    const first = render(workspace(plate));
+    await userEvent.click(screen.getByRole('tab', { name: 'Sheet 2' }));
+    first.unmount();
+    const { rerender, unmount } = render(workspace(bracket));
+    await userEvent.click(screen.getByRole('tab', { name: 'Sheet 3' }));
+    rerender(workspace(plate));
+    expect(shownSheet()).toHaveAccessibleName('Sheet 2');
+    rerender(workspace(bracket));
+    expect(shownSheet()).toHaveAccessibleName('Sheet 3');
+    // Saved to an account: the same drawing under a new id keeps its sheet,
+    // and the new id remembers it.
+    const adopted = {
+      ...bracket,
+      projectId: createProjectDocument('Adopted', toUserId('test')).projectId
+    };
+    rerender(workspace(adopted));
+    expect(shownSheet()).toHaveAccessibleName('Sheet 3');
+    expect(loadActiveSheet(adopted.projectId)).toBe(
+      bracket.drawings!.sheets[2]!.sheetId
+    );
+    unmount();
+    // A reload starts before the model has rebuilt: the remembered sheet is
+    // shown at once, a sheet chosen then is remembered, and the rebuild
+    // finishing keeps it.
+    render(workspace(plate, true)).unmount();
+    const pending = render(workspace(bracket, true));
+    expect(shownSheet()).toHaveAccessibleName('Sheet 3');
+    await userEvent.click(screen.getByRole('tab', { name: 'Sheet 2' }));
+    pending.unmount();
+    render(workspace(plate, true)).unmount();
+    const reloaded = render(workspace(bracket, true));
+    expect(shownSheet()).toHaveAccessibleName('Sheet 2');
+    reloaded.rerender(workspace(bracket));
+    expect(shownSheet()).toHaveAccessibleName('Sheet 2');
+    expect(loadActiveSheet(bracket.projectId)).toBe(
+      bracket.drawings!.sheets[1]!.sheetId
+    );
+    // Back to Build and in again, still rebuilding: a sheet chosen then is
+    // the one this visit returns to as well.
+    reloaded.rerender(workspace(bracket, true));
+    await userEvent.click(screen.getByRole('tab', { name: 'Sheet 1' }));
+    reloaded.unmount();
+    const returned = render(workspace(bracket, true));
+    expect(shownSheet()).toHaveAccessibleName('Sheet 1');
+    returned.rerender(workspace(bracket));
+    expect(shownSheet()).toHaveAccessibleName('Sheet 1');
+    // A copy shares the sheet ids, yet opens on the sheet it was left on.
+    const copy = {
+      ...bracket,
+      projectId: createProjectDocument('Copy', toUserId('test')).projectId
+    };
+    returned.rerender(workspace(copy));
+    await userEvent.click(screen.getByRole('tab', { name: 'Sheet 3' }));
+    returned.rerender(workspace(bracket));
+    expect(shownSheet()).toHaveAccessibleName('Sheet 1');
+    returned.rerender(workspace(copy));
+    expect(shownSheet()).toHaveAccessibleName('Sheet 3');
   });
 
   it('asks again for views whose projection was cut off when Draw closed', async () => {
@@ -1464,6 +1715,70 @@ describe('DrawingWorkspace', () => {
       ([document]) => document.configurations?.activeRowId === 'row_large'
     );
     expect(largeCalls).toHaveLength(0);
+  });
+
+  it('names the configuration of two Front views pinned to different rows (#2112)', async () => {
+    const fingerprint = drawingSourceFingerprint({ [bodyId]: cube() }, [
+      bodyId
+    ])!;
+    let base = createConfigurations(
+      createProjectDocument('Bracket', toUserId('test')),
+      { rowId: 'row_narrow', name: 'Narrow' }
+    );
+    base = addConfigurationRow(base, { rowId: 'row_wide', name: 'Wide' });
+    const sheet = starter(fingerprint);
+    const [first, ...rest] = sheet.views;
+    expect(first!.orientation).toBe('front');
+    // A second, independent Front view: one pinned to each row.
+    const views = [
+      { ...first!, configurationId: 'row_narrow' },
+      ...rest,
+      {
+        ...first!,
+        viewId: 'dvw_front_wide' as DrawingViewId,
+        centerMm: { x: first!.centerMm.x + 120, y: first!.centerMm.y },
+        configurationId: 'row_wide'
+      }
+    ];
+    const document = { ...base, bodyOrder: [bodyId] };
+    const rowSheet: DrawingSheet = {
+      ...sheet,
+      source: {
+        fingerprint: rowFencedFingerprint(fingerprint, { views }, document)
+      },
+      views
+    };
+    const bodies = { [bodyId]: cube() };
+    render(
+      <DrawingWorkspace
+        document={{ ...document, drawings: { sheets: [rowSheet] } }}
+        bodies={bodies}
+        geometryPending={false}
+        defaultBodyIds={[bodyId]}
+        requestTessellation={vi.fn(displayTessellation(bodies))}
+        requestDrawRow={rowBuildOf(bodies)}
+        editDisabledReason={null}
+        onCommand={vi.fn(() => true)}
+        onStatus={vi.fn()}
+      />
+    );
+    // The view list tells the two Front views apart without selecting one.
+    const list = screen.getByRole('listbox', { name: 'Views on this sheet' });
+    expect(
+      within(list).getByRole('option', { name: 'Front · Narrow' })
+    ).toBeTruthy();
+    expect(
+      within(list).getByRole('option', { name: 'Front · Wide' })
+    ).toBeTruthy();
+    expect(within(list).queryByRole('option', { name: 'Front' })).toBeNull();
+    // So does each view's name on the sheet.
+    const canvas = screen.getByRole('application', { name: 'Sheet Sheet 1' });
+    for (const row of ['Narrow', 'Wide'])
+      await waitFor(() =>
+        expect(
+          within(canvas).getAllByText(new RegExp(`^Front · ${row}\\b`)).length
+        ).toBe(1)
+      );
   });
 
   it('fails only the active row’s views when the active row cannot be meshed', async () => {
@@ -2372,6 +2687,86 @@ describe('DrawingWorkspace', () => {
       );
     });
 
+    it('refuses a lower deviation above the upper with a message on the field, then takes a correction (#2287)', async () => {
+      const { field, type, updates } = await tolerancedOn('mm', {
+        kind: 'deviation',
+        upper: 0.013,
+        lower: 0,
+        units: 'mm'
+      });
+      await type('lower', '0.02');
+      expect(updates()).toHaveLength(0);
+      const alert = screen.getByRole('alert');
+      expect(alert).toHaveTextContent(
+        'The lower deviation must be below the upper, +0.013 mm.'
+      );
+      // The field shows the stored bound again, described by the message.
+      expect(Number(field('lower').value)).toBe(0);
+      expect(field('lower')).toHaveAccessibleDescription(
+        'The lower deviation must be below the upper, +0.013 mm.'
+      );
+      await type('lower', '-0.004');
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(field('lower')).not.toHaveAttribute('aria-describedby');
+      expect(
+        (updates().at(-1)!.payload as { annotation: DrawingLinearDimension })
+          .annotation.tolerance
+      ).toEqual({
+        kind: 'deviation',
+        upper: 0.013,
+        lower: -0.004,
+        units: 'mm'
+      });
+    });
+
+    it('refuses an upper limit at or below the lower with a message (#2287)', async () => {
+      const { type, updates } = await tolerancedOn('inch', {
+        kind: 'limits',
+        upper: 0.002,
+        lower: -0.001,
+        units: 'inch'
+      });
+      await type('upper', '-0.001');
+      expect(updates()).toHaveLength(0);
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        'The upper deviation must be above the lower, -0.001 in.'
+      );
+    });
+
+    it('names a refused bound as stored when the pair is in other units (#2287 review)', async () => {
+      // 7 mm shows as 0.275591 in, but 0.275590945 in is 7.00001 mm.
+      const { field, type, updates } = await tolerancedOn('inch', {
+        kind: 'deviation',
+        upper: 7,
+        lower: 0,
+        units: 'mm'
+      });
+      expect(field('upper').value).toBe('0.275591');
+      await type('lower', '0.275590945');
+      expect(updates()).toHaveLength(0);
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        'The lower deviation must be below the upper, +0.275591 in (+7 mm).'
+      );
+    });
+
+    it('refuses a zero ± amount with a message (#2287)', async () => {
+      const { updates } = await tolerancedOn('mm', {
+        kind: 'symmetric',
+        value: 0.05,
+        units: 'mm'
+      });
+      const amount = screen.getByRole<HTMLInputElement>('spinbutton', {
+        name: 'Tolerance amount'
+      });
+      await userEvent.clear(amount);
+      await userEvent.type(amount, '0{Enter}');
+      expect(updates()).toHaveLength(0);
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        'The ± amount must be greater than zero.'
+      );
+      expect(Number(amount.value)).toBe(0.05);
+    });
+
     it('restates the pair in the sheet’s units when both bounds are exact there (re-check P2)', async () => {
       // 0.0008 mm is 0.0000315 in, so the pair moves to millimetres, where
       // its lower bound, 0.00001 in, would be 0.000254 mm, exact, while
@@ -3076,6 +3471,48 @@ describe('DrawingWorkspace QA fixes', () => {
       ).getByRole('option', { name: 'Isometric' })
     ).toBeTruthy();
     expect(screen.queryByRole('status')).toBeNull();
+  });
+
+  it('warns, without blocking export, when a detail prints over a neighbour (#2105)', async () => {
+    // An enlarged detail across Isometric is on the paper, so nothing said
+    // so and every export printed the two outlines through each other.
+    const sheet = starter(fingerprint());
+    const iso = sheet.views.find((view) => view.orientation === 'iso')!;
+    const top = sheet.views.find((view) => view.orientation === 'top')!;
+    const { parentViewId: _parent, ...source } = top;
+    sheet.views.push({
+      ...source,
+      viewId: 'dvw_detail_a' as DrawingViewId,
+      centerMm: { ...iso.centerMm },
+      detail: {
+        sourceViewId: top.viewId,
+        label: 'A',
+        center: { u: 0, v: 0 },
+        radius: 2,
+        scale: { numerator: 4, denominator: 1 }
+      }
+    });
+    render(
+      <DrawingWorkspace
+        document={withSheets([sheet])}
+        bodies={{ [bodyId]: cube() }}
+        geometryPending={false}
+        defaultBodyIds={[bodyId]}
+        requestTessellation={displayTessellation({ [bodyId]: cube() })}
+        editDisabledReason={null}
+        onCommand={vi.fn(() => true)}
+        onStatus={vi.fn()}
+      />
+    );
+    expect(
+      await screen.findByText(
+        'The Isometric and Detail A views overlap. Move them apart, or change a scale, before printing.'
+      )
+    ).toBeTruthy();
+    expect(
+      screen.getByRole<HTMLButtonElement>('button', { name: 'Export PDF' })
+        .disabled
+    ).toBe(false);
   });
 
   it('refits the views to a new paper in the same undo step (I64)', async () => {
@@ -4638,6 +5075,35 @@ describe('DrawingWorkspace auxiliary view by touch (U12 slice 9)', () => {
       (added()[0]!.payload as { view: DrawingSheet['views'][number] }).view
         .auxiliary
     ).toBeTruthy();
+    // #2222: a mouse press beside the view, outside its box but on an
+    // inclined edge within the pick tolerance, picks the edge and pans
+    // nothing, so the view follows the pointer to its placement.
+    fireEvent.click(screen.getByRole('button', { name: 'Auxiliary view' }));
+    // 2 mm back from the bottom edge's lower end, 6 mm square off it: past
+    // the view's padded box, nearer that edge than its end-on corner.
+    const corner = onPaper(
+      10 * Math.cos(Math.PI / 6),
+      -10 * Math.sin(Math.PI / 6)
+    );
+    const along = [Math.cos(Math.PI / 6), -Math.sin(Math.PI / 6)];
+    const beside = {
+      x: corner.x - 2 * along[0]! + 6 * along[1]!,
+      y: corner.y - 2 * along[1]! - 6 * along[0]!
+    };
+    const before = canvas.getAttribute('viewBox');
+    const rearmed = canvas.querySelector('.drawing-section-surface')!;
+    const press = { ...finger(beside), pointerType: 'mouse' };
+    fireEvent.pointerDown(rearmed, press);
+    fireEvent.pointerMove(rearmed, { ...press, clientX: press.clientX + 20 });
+    fireEvent.pointerUp(rearmed, { ...press, clientX: press.clientX + 20 });
+    expect(canvas.getAttribute('viewBox')).toBe(before);
+    fireEvent.pointerMove(rearmed, {
+      clientX: place.x,
+      clientY: 297 - place.y,
+      pointerId: 99,
+      pointerType: 'mouse'
+    });
+    expect(canvas.querySelector('.drawing-section-ghost')).not.toBeNull();
   });
 });
 
@@ -5003,6 +5469,71 @@ describe('DrawingWorkspace geometric tolerancing (D07 v98)', () => {
     expect(
       [...secondary.options].find((option) => option.value === '')!.disabled
     ).toBe(false);
+  });
+
+  it('names each datum modifier by its precedence slot (#2256)', async () => {
+    const sheet = starter(
+      drawingSourceFingerprint({ [bodyId]: cube() }, [bodyId])!
+    );
+    const front = sheet.views.find((view) => view.orientation === 'front')!;
+    const edge = { bodyId, hash: 210 };
+    sheet.annotations = [
+      ...(['A', 'B', 'C'] as const).map((letter, index): DrawingAnnotation => ({
+        annotationId: `dann_${letter}` as DrawingAnnotationId,
+        kind: 'datum-feature',
+        viewId: front.viewId,
+        leader: edge,
+        letter,
+        placementMm: { x: 20 * index, y: -30 }
+      })),
+      {
+        annotationId: 'dann_f' as DrawingAnnotationId,
+        kind: 'feature-control-frame',
+        viewId: front.viewId,
+        leader: edge,
+        characteristic: 'position',
+        amount: 0.1,
+        // Secondary and tertiary share a value, so only the name tells
+        // them apart.
+        datums: [
+          { letter: 'A' },
+          { letter: 'B', material: 'mmc' },
+          { letter: 'C', material: 'mmc' }
+        ],
+        placementMm: { x: 30, y: 0 }
+      }
+    ];
+    setup({ sheet });
+    const canvas = screen.getByRole('application', {
+      name: 'Sheet Sheet 1'
+    });
+    await userEvent.click(
+      await within(canvas).findByRole('button', {
+        name: /^Feature control frame Position/
+      })
+    );
+    const datums = screen.getByRole('group', { name: 'Datums' });
+    const expected = [
+      ['Primary', 'A', ''],
+      ['Secondary', 'B', 'mmc'],
+      ['Tertiary', 'C', 'mmc']
+    ] as const;
+    for (const [slot, letter, material] of expected) {
+      const select = within(datums).getByRole<HTMLSelectElement>('combobox', {
+        name: slot
+      });
+      expect(select.value).toBe(letter);
+      // The modifier named for this slot sits in this slot's row.
+      const row = select.closest<HTMLElement>('.drawing-field-row')!;
+      expect(
+        within(row).getByRole<HTMLSelectElement>('combobox', {
+          name: `${slot} datum modifier`
+        }).value
+      ).toBe(material);
+    }
+    expect(
+      within(datums).queryByRole('combobox', { name: 'Modifier' })
+    ).toBeNull();
   });
 });
 

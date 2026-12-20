@@ -280,6 +280,126 @@ describe('DrawingWorkspace: a stale exploded sheet (#2115)', () => {
     ).toBeGreaterThan(0);
   });
 
+  it('refuses the Update of an exploded view whose successor body is shared (#3030)', async () => {
+    const { manager, bodies, base, left, right } = railAssembly();
+    manager.execute(
+      commandFactories.addAssemblyComponents({
+        components: [
+          {
+            componentId: 'c_copy',
+            name: 'Base copy',
+            bodyId: base,
+            grounded: false
+          }
+        ]
+      })
+    );
+    // A fillet consumes the base: both parts made from it now resolve to
+    // its successor, which an exploded view cannot draw twice.
+    manager.execute(
+      commandFactories.filletEdges({
+        name: 'Fillet',
+        targetBodyId: base,
+        edgeHashes: [100],
+        size: 1
+      })
+    );
+    const filleted = manager.document.bodyOrder.at(-1) as BodyId;
+    expect(filleted).not.toBe(base);
+    const now = {
+      ...bodies,
+      [base]: { ...bodies[base]!, consumed: true },
+      [filleted]: box(filleted, 'Base Body', 0, 60, 5000)
+    };
+    // The view drew the base alone, exploded, before the fillet.
+    const sheet: DrawingSheet = {
+      sheetId: 'dsht_succeeded' as DrawingSheetId,
+      name: 'Successor sheet',
+      paper: { size: 'A3', orientation: 'landscape' },
+      scale: { numerator: 1, denominator: 2 },
+      projectionAngle: 'first',
+      titleBlock: {},
+      source: { fingerprint: 'v1:old' },
+      views: [
+        {
+          viewId: 'dvw_front' as DrawingViewId,
+          orientation: 'front',
+          bodyIds: [base],
+          centerMm: { x: 200, y: 170 },
+          hiddenLines: false,
+          exploded: true
+        }
+      ],
+      annotations: []
+    };
+    const onCommand = vi.fn(() => true);
+    const onStatus = vi.fn();
+    render(
+      workspace(
+        { ...manager.document, drawings: { sheets: [sheet] } },
+        { ...now, [left]: bodies[left]!, [right]: bodies[right]! },
+        { onCommand, onStatus }
+      )
+    );
+    const message =
+      /cannot show shared-source assembly instances: Base, Base copy/;
+    // No Update saves the successor into a view that would be refused as
+    // soon as it is saved: it is withheld, and the reason said up front.
+    expect(screen.queryByRole('button', { name: /Update/ })).toBeNull();
+    expect(screen.getAllByText(message).length).toBeGreaterThan(0);
+    expect(onCommand).not.toHaveBeenCalled();
+  });
+
+  it('offers the Update of an exploded view once its successor is not shared (#3030)', async () => {
+    const { manager, bodies, base, left, right } = railAssembly();
+    manager.execute(
+      commandFactories.filletEdges({
+        name: 'Fillet',
+        targetBodyId: base,
+        edgeHashes: [100],
+        size: 1
+      })
+    );
+    const filleted = manager.document.bodyOrder.at(-1) as BodyId;
+    const now = {
+      [base]: { ...bodies[base]!, consumed: true },
+      [filleted]: box(filleted, 'Base Body', 0, 60, 5000),
+      [left]: bodies[left]!,
+      [right]: bodies[right]!
+    };
+    const sheet: DrawingSheet = {
+      sheetId: 'dsht_succeeded' as DrawingSheetId,
+      name: 'Successor sheet',
+      paper: { size: 'A3', orientation: 'landscape' },
+      scale: { numerator: 1, denominator: 2 },
+      projectionAngle: 'first',
+      titleBlock: {},
+      source: { fingerprint: 'v1:old' },
+      views: [
+        {
+          viewId: 'dvw_front' as DrawingViewId,
+          orientation: 'front',
+          bodyIds: [base],
+          centerMm: { x: 200, y: 170 },
+          hiddenLines: false,
+          exploded: true
+        }
+      ],
+      annotations: []
+    };
+    const onCommand = vi.fn(() => true);
+    render(
+      workspace({ ...manager.document, drawings: { sheets: [sheet] } }, now, {
+        onCommand
+      })
+    );
+    await userEvent.click(screen.getByRole('button', { name: /Update/ }));
+    expect(onCommand).toHaveBeenCalledTimes(1);
+    expect(
+      (onCommand.mock.calls[0] as unknown as [{ payload: unknown }])[0].payload
+    ).toMatchObject({ bodyReplacements: [{ from: base, to: filleted }] });
+  });
+
   it('refuses an exploded view of a loop that does not close (#2893)', async () => {
     const { manager, bodies, base, left, right } = railAssembly();
     const at = (x: number, y: number) => ({

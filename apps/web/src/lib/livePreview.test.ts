@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
-import { GEOMETRY_PREVIEW_SCHEDULING, LivePreview } from './livePreview';
+import {
+  borrowPreviewResult,
+  GEOMETRY_PREVIEW_SCHEDULING,
+  LivePreview
+} from './livePreview';
 
 interface Doc {
   value: number;
@@ -41,6 +45,33 @@ function makePreview(overrides: {
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe('coalescing', () => {
+  it('lets a new rest check finish while a borrowed release is pending and ignores its late failure', async () => {
+    const release = deferred();
+    const published: string[] = [];
+    const failure = vi.fn();
+    const preview = new LivePreview<Doc, string>({
+      build: (value) => ({ value }),
+      derive: ({ value }, signal) =>
+        value === 1
+          ? borrowPreviewResult(release.promise, signal)
+          : Promise.resolve('second'),
+      publish: (result) => {
+        if (result) published.push(result.derived);
+      },
+      onFailure: failure
+    });
+    preview.request(1);
+    preview.clear();
+    preview.request(2);
+    await settle();
+    expect(published).toEqual(['second']);
+    release.reject(new Error('first refused'));
+    await expect(release.promise).rejects.toThrow('first refused');
+    await settle();
+    expect(failure).not.toHaveBeenCalled();
+    expect(published).toEqual(['second']);
+  });
+
   it('rejects an aborted intermediate frame even when its derive ignores cancellation', async () => {
     const first = deferred();
     const published: number[] = [];
@@ -927,8 +958,12 @@ describe('bounded progressive gestures', () => {
       preview.request(4);
       await vi.advanceTimersByTimeAsync(10);
       expect(starts).toEqual([0, 32]);
+      // A rest check must wait even in the gap between display frames.
+      expect(preview.running).toBeNull();
+      expect(preview.busy).toBe(true);
       await vi.advanceTimersByTimeAsync(100);
       expect(starts).toEqual([0, 32, 282]);
+      expect(preview.busy).toBe(false);
       preview.clear();
     } finally {
       vi.useRealTimers();

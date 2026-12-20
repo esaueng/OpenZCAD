@@ -44,6 +44,7 @@ import {
   fieldNumberText,
   isPlainLengthNumber,
   shownLengthText,
+  storedNumberText,
   useDisplayUnits
 } from '../lib/displayUnits';
 import { convertLength } from '@openzcad/shared';
@@ -557,9 +558,23 @@ function NumericKeypadControl({
     shown !== units &&
     selectedPrefill &&
     isPlainLengthNumber(request.initial);
+  // #2304: a selected stored length shown in its own unit drops the float
+  // noise of an earlier conversion (`1.5 in` reopens as 38.1, not
+  // 38.099999999999994). Untouched, it still commits the stored text; once
+  // the field is edited, even back to the same text, it commits as typed.
+  const cleansPrefill =
+    request.unitKind === 'length' &&
+    shown === units &&
+    selectedPrefill &&
+    storedNumberText(request.initial) !== request.initial;
+  const cleanedPrefillKept = useRef(true);
+  // Renders once an edit leaves the same text, so Enter reads it as typed.
+  const [, setCleanedPrefillEdited] = useState(false);
   const prefill = convertsPrefill
     ? shownLengthText(request.initial, units, shown)
-    : request.initial;
+    : cleansPrefill
+      ? storedNumberText(request.initial)
+      : request.initial;
   const initialEntryUnit: KeypadUnit =
     request.unitKind === 'length'
       ? shown !== units &&
@@ -614,7 +629,9 @@ function NumericKeypadControl({
           scope,
           mode
         )
-      : convertsPrefill && raw === prefill && unit === initialEntryUnit
+      : (convertsPrefill || (cleansPrefill && cleanedPrefillKept.current)) &&
+          raw === prefill &&
+          unit === initialEntryUnit
         ? evaluateKeypadInput(request.initial, units, units, scope, mode)
         : evaluateKeypadInput(raw, unit, units, scope, mode);
     // A Diameter or Radius of zero or less is no size: refused at the
@@ -963,6 +980,15 @@ function NumericKeypadControl({
         : new ResizeObserver(reposition);
     if (root.parentElement) observer?.observe(root.parentElement);
     observer?.observe(root);
+    // The bottom lane is the floor (keypadFloor), and a running command's
+    // bar in it grows while the value is open: a refused value's sentence,
+    // guidance that wraps. A control docked on the bar stayed where the bar
+    // had ended, and the grown bar then stood over its row, Apply included
+    // (#2271). Watching the lane keeps it above the bar as it grows.
+    const lane = root.parentElement
+      ?.closest('.viewer-area')
+      ?.querySelector<HTMLElement>('.command-bar-lane');
+    if (lane) observer?.observe(lane);
     window.addEventListener('resize', reposition);
     // The phone sheet rides above the on-screen keyboard, which shrinks the
     // visual viewport rather than the layout one; a placed control keeps
@@ -1129,6 +1155,8 @@ function NumericKeypadControl({
   // 0 read 0, not 50.
   const typePadKey = (key: string) => {
     const next = appendKeypadKey(value, key, fieldSelection());
+    cleanedPrefillKept.current = false;
+    setCleanedPrefillEdited(true);
     endReplace();
     previewIfValid(next);
     const input = inputRef.current;
@@ -1140,6 +1168,8 @@ function NumericKeypadControl({
   const previewIfValid = (next: string, requestedMode = dimensionMode) => {
     if (next !== value) {
       untouchedPrefill.current = false;
+      cleanedPrefillKept.current = false;
+      setCleanedPrefillEdited(true);
       if (replacePendingRef.current) endReplace();
     }
     const typedMode = dimensionModeForInput(next, scope);
@@ -1182,13 +1212,16 @@ function NumericKeypadControl({
       setReplacePending(false);
     };
     const onBeforeInput = (event: InputEvent) => {
-      if (!replacePendingRef.current) return;
       const { inputType } = event;
       const inserts = inputType.startsWith('insert');
       if (!inserts && !inputType.startsWith('delete')) return;
       if (inputType === 'insertLineBreak' || inputType === 'insertParagraph') {
         return;
       }
+      // An edit, even one that leaves the same text, is typed (#2304).
+      cleanedPrefillKept.current = false;
+      setCleanedPrefillEdited(true);
+      if (!replacePendingRef.current) return;
       release();
       const text = inserts
         ? (event.data ?? event.dataTransfer?.getData('text/plain') ?? null)
@@ -1279,6 +1312,8 @@ function NumericKeypadControl({
     };
     const untouched =
       untouchedPrefill.current &&
+      // A same-text edit of a cleaned prefill is typed (#2304).
+      (!cleansPrefill || cleanedPrefillKept.current) &&
       value === prefill &&
       (request.unitKind !== 'length' || entryUnit === initialEntryUnit);
     if (untouched || value.trim() === '') {

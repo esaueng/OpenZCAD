@@ -1,3 +1,4 @@
+import { isTransformCopy, transformStampBodyIds } from '@openzcad/shared';
 import type {
   BodyId,
   GeometryBodyRepresentation,
@@ -63,7 +64,7 @@ function edgeModifierTarget(feature: FeatureNode): BodyId | undefined {
     : undefined;
 }
 
-interface FeatureIndex {
+export interface FeatureIndex {
   byFeatureId: Map<FeatureId, FeatureNode>;
   byBodyId: Map<BodyId, FeatureNode>;
   /** The stored name of the body each feature made, keyed by its BodyId. */
@@ -72,7 +73,10 @@ interface FeatureIndex {
   order: Map<FeatureId, number>;
 }
 
-function indexFeatures(document: ProjectDocument): FeatureIndex {
+export function indexFeatures(
+  document: ProjectDocument,
+  includeStamps = false
+): FeatureIndex {
   const byFeatureId = new Map<FeatureId, FeatureNode>();
   const byBodyId = new Map<BodyId, FeatureNode>();
   const bodyNames = new Map<BodyId, { featureId: FeatureId; name: string }>();
@@ -80,6 +84,10 @@ function indexFeatures(document: ProjectDocument): FeatureIndex {
     if (node.kind === 'feature') {
       byFeatureId.set(node.featureId, node);
       if (node.bodyId) byBodyId.set(node.bodyId, node);
+      if (includeStamps) {
+        for (const id of transformStampBodyIds(node.data))
+          byBodyId.set(id, node);
+      }
     } else if (node.kind === 'body') {
       bodyNames.set(node.bodyId, {
         featureId: node.featureId,
@@ -104,14 +112,49 @@ export function faceProducingFeature(
   face: Pick<FaceTopology, 'hash' | 'reference'>,
   index: FeatureIndex = indexFeatures(document)
 ): FeatureNode | null {
+  return resolveFaceProducer(face, index, false);
+}
+
+/** Copies retain the original STEP witness name, even when a later Boolean
+ * identifies the operand by the copy's body. Keep naming the copy itself
+ * in the UI; only source-sensitive validation follows it back. */
+export function hasImportedStepFaceSource(
+  document: ProjectDocument,
+  face: Pick<FaceTopology, 'hash' | 'reference'>
+): boolean {
+  return (
+    resolveFaceProducer(face, indexFeatures(document, true), true)?.data
+      .featureKind === 'imported-step'
+  );
+}
+
+function resolveFaceProducer(
+  face: Pick<FaceTopology, 'hash' | 'reference'>,
+  index: FeatureIndex,
+  followCopies: boolean
+): FeatureNode | null {
   const reference = face.reference;
   if (!reference || reference.currentHash !== face.hash) return null;
   let feature = index.byFeatureId.get(reference.producingFeatureId);
   let name = reference.lineageName;
+  let copied = false;
   // Bounded: a lineage name only gets shorter, but a malformed document
   // should not be able to spin here.
   for (let step = 0; feature && step < 64; step += 1) {
     const data = feature.data;
+    if (followCopies && isTransformCopy(data)) {
+      const source = index.byBodyId.get(data.targetBodyId);
+      if (
+        !feature.bodyId ||
+        !source ||
+        (index.order.get(source.featureId) ?? Infinity) >=
+          (index.order.get(feature.featureId) ?? -1)
+      )
+        return null;
+      copied = true;
+      feature = source;
+      continue;
+    }
     const operand = OPERAND.exec(name);
     if (operand && data.featureKind === 'boolean') {
       const bodyId = data.targetBodyIds[Number(operand[1])];
@@ -137,6 +180,9 @@ export function faceProducingFeature(
       if (carried) name = `primitive.${carried[1]}.face.${carried[2]}`;
       continue;
     }
+    // A copied body can also carry native additions. After consuming the
+    // operand paths, require the STEP face's own exact witness name.
+    if (copied && !/^import\.step\.face\.[0-9a-f]{8}$/.test(name)) return null;
     return feature;
   }
   return null;

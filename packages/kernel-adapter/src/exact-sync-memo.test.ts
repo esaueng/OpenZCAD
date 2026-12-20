@@ -5,6 +5,7 @@ import {
   SyncReadMemo,
   TopologyWitnessStore,
   edgeToFaceMapOf,
+  nurbsSurfaceParityOf,
   surfaceTypeOf,
   withSyncReadMemo
 } from './exact-sync-memo';
@@ -89,6 +90,42 @@ describe('sync read memo', () => {
     expect(() => memo.faceValue('probe', 3, read)).toThrow('first read fails');
     expect(memo.faceValue('probe', 3, read)).toBe(2);
     expect(memo.faceValue('probe', 3, read)).toBe(2);
+  });
+
+  it('shares decoded control nets only within a tracked feature step', () => {
+    let reads = 0;
+    const kernel = {
+      getNurbsSurfaceDataParity() {
+        reads++;
+        return reads === 1 ? 'invalid JSON' : JSON.stringify({ reads });
+      }
+    } as unknown as RemusKernel;
+    const memo = new SyncReadMemo(kernel);
+    const read = () => nurbsSurfaceParityOf(kernel, 3);
+    expect(() =>
+      withSyncReadMemo(
+        memo,
+        () => {
+          expect(read).toThrow(SyntaxError);
+          expect(read()).toEqual({ reads: 2 });
+          expect(read()).toEqual({ reads: 2 });
+          throw new Error('cancel');
+        },
+        true
+      )
+    ).toThrow('cancel');
+    withSyncReadMemo(
+      memo,
+      () => {
+        expect(read()).toEqual({ reads: 3 });
+        expect(read()).toEqual({ reads: 3 });
+      },
+      true
+    );
+    withSyncReadMemo(memo, () => {
+      expect(read()).toEqual({ reads: 4 });
+      expect(read()).toEqual({ reads: 5 });
+    });
   });
 
   it('narrows adjacent faces in solid traversal order with one incidence read', () => {

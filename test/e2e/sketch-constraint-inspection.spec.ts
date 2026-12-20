@@ -152,10 +152,19 @@ async function enterSketch(page: Page, canvas: Locator, objectCount = 1) {
     .toBe(objectCount);
 }
 
-async function expectReachable(control: Locator) {
+async function expectReachable(
+  control: Locator,
+  { disabled = false }: { disabled?: boolean } = {}
+) {
   // Expansion can reflow the shared flyout after an initial scroll. A trial
   // click waits for a stable, unobstructed target without selecting geometry.
-  await control.click({ trial: true });
+  // It also waits for the control to be enabled, so a control that is meant
+  // to be disabled (Apply on an untouched entity, #2209) is scrolled to
+  // instead and relies on the hit test below.
+  if (disabled) {
+    await expect(control).toBeDisabled();
+    await control.scrollIntoViewIfNeeded();
+  } else await control.click({ trial: true });
   await expect(control).toBeInViewport({ ratio: 1 });
   await expect
     .poll(async () => {
@@ -308,7 +317,8 @@ test('inspects a real conflicting dimension and recovers with one undoable delet
     contentType: 'image/png'
   });
   await expectReachable(
-    entity.getByRole('button', { name: 'Apply', exact: true })
+    entity.getByRole('button', { name: 'Apply', exact: true }),
+    { disabled: true }
   );
   await expectReachable(
     entity.getByRole('button', { name: 'Close entity editor', exact: true })
@@ -343,7 +353,8 @@ test('inspects a real conflicting dimension and recovers with one undoable delet
   await page.setViewportSize({ width: 1024, height: 768 });
   await expectReachable(review);
   await expectReachable(
-    entity.getByRole('button', { name: 'Apply', exact: true })
+    entity.getByRole('button', { name: 'Apply', exact: true }),
+    { disabled: true }
   );
   await expectReachable(
     entity.getByRole('button', { name: 'Close entity editor', exact: true })

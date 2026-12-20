@@ -124,6 +124,98 @@ const BARE_ROUND_COLLAPSE = new RegExp(
 );
 
 /**
+ * A gear's thin-tip or thin-rim advice (`raiseGearWarnings`): "The tooth
+ * tips are thin (0.0846124 wide)." or "The rim under the teeth is thin
+ * (0.51)." Every gear type (spur, helical, internal, rack, bevel, worm and
+ * wheel) raises the same two sentences. Matched whole, since it is the
+ * adapter's own text.
+ */
+const BARE_GEAR_THICKNESS = new RegExp(
+  String.raw`^(The (?:tooth tips are|rim under the teeth is) thin \()(${SIZE})((?: wide)?\)\.)$`,
+  'u'
+);
+
+/**
+ * A face move's fillet travel limit ("The fillet of radius 2 beside this
+ * face would run off the round wall it meets past 17.5. Try a smaller
+ * offset. …"), where it has no unit yet. The whole of the product's own
+ * sentence (`blendLeavesWallSentence`), for the same reason. The limit is
+ * signed like the move.
+ */
+const BARE_BLEND_LEAVES_WALL = new RegExp(
+  String.raw`^(The fillet of radius )(${SIZE})( beside this face would run off the (?:round )?wall it meets past )(${SIZE})(\. Try a smaller offset\. For more travel, edit or remove the fillet in History\.)$`,
+  'u'
+);
+
+/**
+ * A Path pattern's fit (`pathPatternFitProblem`): "8 copies 25 apart need
+ * 175 of path, and the path is 173.664 long …", and the tool's seam
+ * warning (`pathPatternFitWarning`): "Copy 9 would land on the original
+ * where the path starts: 9 copies 25.708 apart go exactly once round the
+ * 205.664 path, …". Their lengths are bare stored-unit figures, matched
+ * from the sentence's first word.
+ */
+const BARE_PATH_FIT = new RegExp(
+  String.raw`^(\d+ copies )(${SIZE})( apart need )(${SIZE})( of path, and the path is )(${SIZE})(?= long)`,
+  'u'
+);
+const BARE_PATH_SEAM = new RegExp(
+  String.raw`^(Copy \d+ would land on the original where the path starts: \d+ copies )(${SIZE})( apart go exactly once round the )(${SIZE})(?= path,)`,
+  'u'
+);
+
+/**
+ * A Path pattern's fit warning with each length in the display unit, named,
+ * when the document shows another unit than it stores (#3208); otherwise,
+ * or given a bare unit name, as it is. The reach and the path's length keep
+ * the digits that tell them apart (`refusalSizeText`).
+ */
+export function pathFitWithUnit(text: string, unit: RefusalSizeUnit): string {
+  if (typeof unit === 'string' || documentDisplayUnits(unit) === unit.units)
+    return text;
+  const fit = BARE_PATH_FIT.exec(text);
+  const among = fit ? [fit[4]!, fit[6]!] : [];
+  const shown = (size: string) => refusalSizeText(size, unit, among);
+  return text
+    .replace(
+      BARE_PATH_FIT,
+      (
+        _,
+        a: string,
+        spacing: string,
+        b: string,
+        reach: string,
+        c: string,
+        length: string
+      ) => `${a}${shown(spacing)}${b}${shown(reach)}${c}${shown(length)}`
+    )
+    .replace(
+      BARE_PATH_SEAM,
+      (_, a: string, spacing: string, b: string, length: string) =>
+        `${a}${shown(spacing)}${b}${shown(length)}`
+    );
+}
+
+/**
+ * A gear's thin-tip or thin-rim advice with its amount as `unit` shows it,
+ * and any other text as it is. Unlike the other sizes, this one takes the
+ * unit even where the feature lead could not be removed as a known name
+ * (saved warnings reopened without their record): the sentence is matched
+ * from its first character to its last and holds no quote, so no text a
+ * feature name left in front of it can match.
+ */
+export function gearAdviceWithUnit(
+  text: string,
+  unit: RefusalSizeUnit
+): string {
+  return text.replace(
+    BARE_GEAR_THICKNESS,
+    (_, lead: string, size: string, tail: string) =>
+      `${lead}${reportedLengthText(size, unit)}${tail}`
+  );
+}
+
+/**
  * How a refusal's sizes are shown. The adapter quotes them in the
  * document's stored unit. A document writes each in its display unit
  * (`documentDisplayUnits`), converted with `formatShownLength`, so an inch
@@ -188,31 +280,75 @@ export function refusalSizeText(
 }
 
 /**
- * A limit to stay under ("below 2.5 mm", "thinner than 14 mm") as `unit`
- * shows it, never written above the stored limit. Rounded to the nearest
+ * An amount the adapter reports (a gear's thin tip or rim) as `unit` shows
+ * it, with its unit. Converted, it reads as `formatNumber` writes any other
+ * length (1.024 in), except that an amount its three places would misstate
+ * by more than 0.05% gets the digits that state it: a 0.0846 mm tip reads
+ * 0.00333 in, not 0.003 in, and a 0.51 mm rim 0.02008 in, not 0.02 in.
+ * Shown in its own unit, the adapter's digits stay.
+ */
+export function reportedLengthText(
+  size: string,
+  unit: RefusalSizeUnit
+): string {
+  if (typeof unit === 'string') return `${size} ${unit}`;
+  const shown = documentDisplayUnits(unit);
+  if (shown === unit.units) return `${size} ${displayLengthName(shown)}`;
+  const value = convertLength(Number(size), unit.units, shown);
+  const name = displayLengthName(shown);
+  const close = (written: string) =>
+    Math.abs(Number(written) - value) <= Math.abs(value) * 5e-4;
+  const plain = formatNumber(value);
+  if (close(plain)) return `${plain} ${name}`;
+  for (let extra = 1; extra <= 14; extra += 1) {
+    const written = preciseNumberText(value, extra);
+    if (close(written)) return `${written} ${name}`;
+  }
+  return `${size} ${displayLengthName(unit.units)}`;
+}
+
+/**
+ * A limit in display units, rounded toward the permitted side (below an
+ * upper bound or above a lower Total bound). Rounded to the nearest
  * display digit a converted limit can read above it: a 12.69 mm bore is
  * 0.49961 in, which `formatNumber` writes as 0.5 in, and 0.4999 in still
  * closes it. A figure that would round up is given more digits until it
  * does not (0.4996 in). Shown in its own unit, the adapter's digits stay.
  */
-export function refusalLimitText(size: string, unit: RefusalSizeUnit): string {
+export function refusalLimitText(
+  size: string,
+  unit: RefusalSizeUnit,
+  direction: 'upper' | 'lower' = 'upper'
+): string {
   if (typeof unit === 'string') return `${size} ${unit}`;
   const shown = documentDisplayUnits(unit);
   if (shown === unit.units) return `${size} ${displayLengthName(shown)}`;
   const limit = convertLength(Number(size), unit.units, shown);
-  const name = displayLengthName(shown);
+  const written = boundedLimitNumber(limit, direction);
+  return written === null
+    ? `${size} ${displayLengthName(unit.units)}`
+    : `${written} ${displayLengthName(shown)}`;
+}
+
+/** A measured limit already in display units, rounded into the permitted range. */
+export function boundedLimitNumber(
+  limit: number,
+  direction: 'upper' | 'lower'
+): string | null {
   // Above it by no more than float noise in the conversion is not above it:
   // 4.7675999999999994 mm is 0.0047676 m.
   const under = (written: string) =>
-    Number(written) - limit <= Math.abs(limit) * 1e-12;
+    (direction === 'upper'
+      ? Number(written) - limit
+      : limit - Number(written)) <=
+    Math.abs(limit) * 1e-12;
   const plain = formatNumber(limit);
-  if (under(plain)) return `${plain} ${name}`;
+  if (under(plain)) return plain;
   for (let extra = 1; extra <= 14; extra += 1) {
     const written = preciseNumberText(limit, extra);
-    if (under(written)) return `${written} ${name}`;
+    if (under(written)) return written;
   }
-  // No display figure stays under it: the adapter's stored-unit digits do.
-  return `${size} ${displayLengthName(unit.units)}`;
+  return null;
 }
 
 /**
@@ -233,8 +369,10 @@ export function quotedBlendSizes(adapterText: string): string[] {
  * when it already has a unit. Only text that opens with that sentence is
  * changed, so pass the adapter's own text (`withoutFeatureLead`). A refused
  * Shell's wall limit, and the wall it was built at instead, take the unit
- * the same way. Given the document, each size is written in its display
- * unit (`RefusalSizeUnit`).
+ * the same way, as does the thickness a gear's thin-tip or thin-rim advice
+ * reports. Given the document, each size is written in its display
+ * unit (`RefusalSizeUnit`). A Path pattern's fit takes a unit only where
+ * the display unit differs (`pathFitWithUnit`).
  */
 export function blendSizesWithUnit(
   adapterText: string,
@@ -262,6 +400,29 @@ export function blendSizesWithUnit(
         `${lead}${refusalLimitText(radius, unit)}${middle}${refusalLimitText(limit, unit)}${tail}`
     );
   }
+  if (BARE_GEAR_THICKNESS.test(adapterText)) {
+    return gearAdviceWithUnit(adapterText, unit);
+  }
+  if (BARE_BLEND_LEAVES_WALL.test(adapterText)) {
+    return adapterText.replace(
+      BARE_BLEND_LEAVES_WALL,
+      (
+        _,
+        lead: string,
+        radius: string,
+        middle: string,
+        limit: string,
+        tail: string
+      ) =>
+        // The travel is a limit: its magnitude is never shown past the
+        // stored one, whichever way the face moves.
+        `${lead}${refusalSizeText(radius, unit)}${middle}${
+          limit.startsWith('-')
+            ? `-${refusalLimitText(limit.slice(1), unit)}`
+            : refusalLimitText(limit, unit)
+        }${tail}`
+    );
+  }
   if (BARE_WALL_THAT_BUILDS.test(adapterText)) {
     return adapterText.replace(
       BARE_WALL_THAT_BUILDS,
@@ -269,7 +430,8 @@ export function blendSizesWithUnit(
         `${lead}${refusalSizeText(size, unit)}${tail}`
     );
   }
-  if (!ADAPTER_SENTENCE.test(adapterText)) return adapterText;
+  if (!ADAPTER_SENTENCE.test(adapterText))
+    return pathFitWithUnit(adapterText, unit);
   const among = quotedBlendSizes(adapterText);
   return adapterText
     .replace(

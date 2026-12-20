@@ -2428,6 +2428,111 @@ describe('StartScreen folders and selection', () => {
     expect(screen.queryByRole('toolbar')).toBeNull();
   });
 
+  // #2147: Bravo picked, then Pinned hid it and the bar; a pick restarted
+  // there came back to All as "2 selected" with Bravo checked again, so
+  // Archive and Move to trash took a project the filter never showed.
+  it('drops picks a filter or search hides, so bulk actions never take them', () => {
+    const onMoveManyToShelf = vi.fn();
+    const mixed = parts.map((part, index) =>
+      index === 2
+        ? { ...part, organization: { ...part.organization!, pinned: true } }
+        : part
+    );
+    renderStartScreen({ projects: mixed, onMoveManyToShelf });
+    const filters = () =>
+      within(screen.getByRole('group', { name: 'Show projects' }));
+    const pick = (name: string) =>
+      fireEvent.click(screen.getByRole('checkbox', { name: `Select ${name}` }));
+    pick('Bravo plate');
+    fireEvent.click(filters().getByRole('button', { name: /^Pinned/ }));
+    expect(screen.queryByRole('toolbar')).toBeNull();
+    pick('Charlie plate');
+    expect(
+      screen.getByRole('toolbar', { name: '1 project selected' })
+    ).toBeInTheDocument();
+
+    fireEvent.click(filters().getByRole('button', { name: /^All/ }));
+    const bar = screen.getByRole('toolbar', { name: '1 project selected' });
+    expect(
+      screen.getByRole('checkbox', { name: 'Select Bravo plate' })
+    ).not.toBeChecked();
+    fireEvent.click(within(bar).getByRole('button', { name: 'Move to trash' }));
+    expect(onMoveManyToShelf).toHaveBeenCalledWith([mixed[2]], 'deleted');
+
+    // A search that hides a pick drops it the same way.
+    pick('Alpha plate');
+    pick('Delta plate');
+    const search = screen.getByRole('textbox', { name: 'Search projects' });
+    fireEvent.change(search, { target: { value: 'delta' } });
+    fireEvent.change(search, { target: { value: '' } });
+    expect(
+      screen.getByRole('toolbar', { name: '1 project selected' })
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('checkbox', { name: 'Select Alpha plate' })
+    ).not.toBeChecked();
+  });
+
+  // #2147 review: a pick also leaves a narrowed view without any change to
+  // the filter or query, here renamed out of the search, and a Shift-click
+  // must not start a range at a dropped pick.
+  it('drops a pick that a rename takes out of the search, and its range anchor', () => {
+    const onMoveManyToShelf = vi.fn();
+    const props = startScreenProps({ projects: parts, onMoveManyToShelf });
+    const view = render(<StartScreen {...props} />);
+    const pick = (name: string, shiftKey = false) =>
+      fireEvent.click(
+        screen.getByRole('checkbox', { name: `Select ${name}` }),
+        { shiftKey }
+      );
+    const search = screen.getByRole('textbox', { name: 'Search projects' });
+    fireEvent.change(search, { target: { value: 'plate' } });
+    pick('Alpha plate');
+    const renamed = parts.map((part, index) =>
+      index === 0 ? { ...part, name: 'Alpha bracket' } : part
+    );
+    view.rerender(<StartScreen {...props} projects={renamed} />);
+    expect(screen.queryByRole('toolbar')).toBeNull();
+    pick('Charlie plate');
+    fireEvent.change(search, { target: { value: '' } });
+    const bar = screen.getByRole('toolbar', { name: '1 project selected' });
+    fireEvent.click(within(bar).getByRole('button', { name: 'Move to trash' }));
+    expect(onMoveManyToShelf).toHaveBeenCalledWith([renamed[2]], 'deleted');
+
+    // Alpha picked, then hidden: a Shift-click back on All picks one card.
+    pick('Alpha bracket');
+    fireEvent.change(search, { target: { value: 'delta' } });
+    fireEvent.change(search, { target: { value: '' } });
+    pick('Charlie plate', true);
+    expect(
+      screen.getByRole('toolbar', { name: '1 project selected' })
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('checkbox', { name: 'Select Bravo plate' })
+    ).not.toBeChecked();
+  });
+
+  // #2147 re-check: local cards can be picked while the account listing
+  // still loads, and a search there hides picks the same way.
+  it('drops a pick a search hides while the library is still loading', () => {
+    renderStartScreen({ projects: parts, loading: true });
+    const search = screen.getByRole('textbox', { name: 'Search projects' });
+    fireEvent.click(
+      screen.getByRole('checkbox', { name: 'Select Alpha plate' })
+    );
+    fireEvent.change(search, { target: { value: 'bravo' } });
+    fireEvent.click(
+      screen.getByRole('checkbox', { name: 'Select Bravo plate' })
+    );
+    fireEvent.change(search, { target: { value: '' } });
+    expect(
+      screen.getByRole('toolbar', { name: '1 project selected' })
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('checkbox', { name: 'Select Alpha plate' })
+    ).not.toBeChecked();
+  });
+
   it('makes room under the shelf while the selection bar shows', () => {
     const { container } = renderStartScreen({ projects: parts });
     const screenElement = container.querySelector('.start-screen')!;

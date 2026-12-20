@@ -32,7 +32,8 @@ import {
 import {
   commandFactories,
   composeCommands,
-  type AnyCommand
+  type AnyCommand,
+  type CommandManager
 } from '@openzcad/command-system';
 import {
   createBodyFeatureIds,
@@ -41,7 +42,7 @@ import {
   type ImportedStepInput
 } from '@openzcad/document-core';
 import {
-  parseStepMetadata,
+  firstStepProductName,
   sanitizeStepHeaderPrivacy,
   stepSemanticPmiNotice
 } from '@openzcad/io-step';
@@ -51,10 +52,12 @@ import type {
 } from '@openzcad/shared';
 
 import { errorMessage } from './errors';
+import type { FileImportHost } from './fileImportRun';
 import { stepImportRefusal } from './refusalLanguage';
 import {
   inspectStepInWorker,
   inspectStepSolidsInWorker,
+  startStepInspectionWorker,
   stepInspectionWritesSettled,
   type StepInspection
 } from './stepImportWorkerClient';
@@ -236,6 +239,15 @@ export interface StepImportRunDeps {
     sources?: readonly string[];
   }): Promise<string>;
   validatedFeature: StepImportCommitHook;
+  /**
+   * Starts the worker a first import into an empty project validates in,
+   * under this run's signal, so it and its exact kernel load while the file
+   * is read, hashed, stored and inspected (the workspace geometry hook's
+   * `prewarmFirstStepImport`). Returns the release the run calls when it
+   * ends, a no-op once validation took the worker; undefined when nothing
+   * started. Without it validation starts its worker when it needs it.
+   */
+  prewarmValidation?(signal: AbortSignal): (() => void) | undefined;
   status: StepImportStatusSink;
   /**
    * Where the progress card reads this run, if one is listening.
@@ -538,6 +550,49 @@ export async function runCadFileImport(
 }
 
 /**
+ * Import CAD files' STEP or IGES arm, from the workspace's import host once
+ * this module has loaded (moved out of `App.tsx`, which loads this module
+ * before anything else on that arm): the file still belongs to the project
+ * it was picked in, and lands in no other.
+ */
+export async function importCadFileFromHost(
+  host: FileImportHost,
+  file: File,
+  contentType: string,
+  importManager: CommandManager
+): Promise<void> {
+  if (!host.importStillBelongs(importManager.document.projectId, [file]))
+    return;
+  const abort = host.startImportAbort();
+  // I06: an IGES B-rep is imported as the exact STEP it restates to.
+  await runCadFileImport({
+    file,
+    contentType,
+    refuse: (message) => host.refuseImportOnCard(file.name, message),
+    archive: host.archiveArtifact,
+    validatedFeature: host.validatedFeature,
+    ...(host.prewarmFirstStepImport
+      ? { prewarmValidation: host.prewarmFirstStepImport }
+      : {}),
+    signal: abort.signal,
+    status: {
+      setStatus: host.setStatus,
+      setFeatureFormError: host.setFeatureFormError
+    },
+    progress: host.createImportProgressSink(),
+    marks: host.importMarks(),
+    currentDocument: () => host.manager()?.document ?? null,
+    editDisabledReason: host.editDisabledReason,
+    // Checked before the commit hook binds to the open project: a switch
+    // during inspection must not land this file in the project opened.
+    stillCurrent: () =>
+      host.manager()?.document.projectId === importManager.document.projectId,
+    newId: () => crypto.randomUUID()
+  });
+  host.finishImportAbort(abort);
+}
+
+/**
  * Waits for `settled`, or until `signal` aborts, whichever comes first.
  * Never rejects; the caller checks the signal afterwards.
  */
@@ -641,6 +696,32 @@ export async function runStepImport(
   /** The kernel's own words, kept for the pill's one failure line. */
   let rejection: string | null = null;
   const signal = deps.signal;
+  // A first import into an empty project validates in a fresh geometry worker
+  // that then becomes the workspace's (`prepareFirstStepImport`). Booting it
+  // and its exact kernel used to follow the inspection; started now, under
+  // this run's signal, it loads while the file is hashed, stored and
+  // inspected. A guided import's own command validates elsewhere.
+  let releasePrewarm: (() => void) | undefined;
+  if (signal && !deps.commandFactory) {
+    try {
+      releasePrewarm = deps.prewarmValidation?.(signal);
+    } catch {
+      // An optimization only: validation still starts its own worker.
+    }
+  }
+  // I02: an ordinary import reads the product structure, so an assembly's
+  // parts land where it places them, named and coloured as the file says.
+  // A caller with its own layout or command keeps the flat reader's
+  // numbering, which its layout was written for.
+  const readsStructure =
+    !deps.commandFactory && !deps.layout && !deps.inspectSolids;
+  // The inspection worker, likewise started now: its adapter and kernel
+  // load while the file is read, hashed and stored, not after.
+  const pendingInspection =
+    !deps.commandFactory &&
+    !(readsStructure ? deps.inspectStructure : deps.inspectSolids)
+      ? startStepInspectionWorker(signal)
+      : undefined;
   const stopIfCancelled = (): void => {
     if (signal?.aborted) {
       throw new ImportCancelledError();
@@ -730,14 +811,11 @@ export async function runStepImport(
       }
     }
     stopIfCancelled();
-    // Measured at about 0.15 s for 250 MB — decode and header scan together;
-    // taken when the ceiling was 250 MB, so it bounds today's 128 MB too —
-    // so this reports no fraction. There is nothing to watch.
+    // The identifier can occur anywhere. Stop at the first usable one.
     progress?.update({ phase: 'reading', fraction: null });
-    const metadata = parseStepMetadata(file.name, stepText);
+    const productName = firstStepProductName(stepText)?.trim();
     // Last boundary before the disposable exact-rebuild worker is created.
     stopIfCancelled();
-    const productName = metadata.products[0]?.trim();
     const fileStem = file.name.replace(/\.(step|stp|igs|iges)$/i, '');
     const importName = productName || fileStem;
     // Numbered like every other new feature: importing the same file twice
@@ -749,12 +827,6 @@ export async function runStepImport(
       ? numberedFeatureName(current, importName)
       : importName;
     progress?.update({ phase: 'building', fraction: null });
-    // I02: an ordinary import reads the product structure, so an assembly's
-    // parts land where it places them, named and coloured as the file says.
-    // A caller with its own layout or command keeps the flat reader's
-    // numbering, which its layout was written for.
-    const readsStructure =
-      !deps.commandFactory && !deps.layout && !deps.inspectSolids;
     let solidIndices: number[] = [];
     let structureInspection: StepInspection | null = null;
     // W01: naming the stored source lets the inspection keep its
@@ -774,7 +846,8 @@ export async function runStepImport(
           inspectStepInWorker(
             source,
             { structure: true, ...(inspected ? { source: inspected } : {}) },
-            abort
+            abort,
+            pendingInspection
           ))
       )(file, signal);
       solidIndices = structureInspection.solidIndices;
@@ -782,7 +855,12 @@ export async function runStepImport(
       solidIndices = await (
         deps.inspectSolids ??
         ((source: File, abort?: AbortSignal) =>
-          inspectStepSolidsInWorker(source, abort, inspected))
+          inspectStepSolidsInWorker(
+            source,
+            abort,
+            inspected,
+            pendingInspection
+          ))
       )(file, signal);
     }
     assertStepImportBodyBudget(solidIndices.length);
@@ -1043,6 +1121,9 @@ export async function runStepImport(
     // `run` released the lock itself; this covers every path that never reached
     // it, and releasing twice is a no-op.
     commitLock.release();
+    // Each a no-op once its worker was taken; otherwise it is never used.
+    releasePrewarm?.();
+    pendingInspection?.dispose();
     if (sourceRef) {
       deps.marks.inFlight.release(sourceRef.checksumSha256);
     }

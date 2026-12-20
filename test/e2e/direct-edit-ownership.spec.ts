@@ -561,19 +561,22 @@ test('the compact workspace reopens a set-aside refusal from History and its hea
   await page.keyboard.press('ControlOrMeta+Comma');
   const settings = page.getByRole('dialog', { name: 'Settings', exact: true });
   await settings.getByLabel('Find a setting').fill('Layout');
+  // A click, not a check: the choice takes effect at once, and a phone's
+  // search lists its results alone, so the radio leaves with the page.
   await settings
     .getByRole('radiogroup', { name: 'Layout' })
     .getByRole('radio', { name: 'Phone', exact: true })
-    .check();
+    .click();
+  await expect(page.locator('html')).toHaveAttribute('data-shell', 'compact');
   await settings
     .getByRole('button', { name: /^Close settings and go back/ })
     .first()
     .click();
   await expect(page.locator('.app-shell[data-shell="compact"]')).toBeVisible();
 
-  // The header carries the top bar's chip.
+  // The project also has a diagnostic, so the header combines both actions.
   const chip = page.getByRole('button', {
-    name: 'Edit not applied: reopen it'
+    name: 'Project alerts: edit not applied, 1 warning'
   });
   await expect(chip).toBeVisible();
 
@@ -598,6 +601,14 @@ test('the compact workspace reopens a set-aside refusal from History and its hea
   await park();
   await expect(chip).toBeVisible();
   await chip.click();
+  const alerts = page.getByRole('menu', { name: 'Project alerts' });
+  await expect(
+    alerts.getByRole('menuitem', { name: /1 warning.*Show Diagnostics/ })
+  ).toBeVisible();
+  await alerts
+    .getByRole('menuitem', { name: /Edit not applied.*Reopen edit/ })
+    .click();
+  await expect(alerts).toBeHidden();
   await expectReopened();
 });
 

@@ -40,6 +40,16 @@ export interface FaceTarget extends FaceCapabilityTarget {
   axisEnd?: [number, number, number];
   axialLength?: number;
   radialDirection?: [number, number, number];
+  /**
+   * A picked fillet's arrow, off the corner it rounds
+   * (`blendPullPlacement`). Absent, it stands on the pick along
+   * `radialDirection`.
+   */
+  blendPull?: {
+    origin: [number, number, number];
+    direction: [number, number, number];
+    reach: number;
+  };
   concavity?: 'hole' | 'boss';
   /** Semantic exact-surface role needed to choose the matching edit op. */
   featureType?: 'through-hole' | 'blend';
@@ -473,7 +483,11 @@ export interface CommandDiagnostic {
   limit?: number;
 }
 
+export type RadiusPreviewStatus = 'unchecked' | 'checking' | 'built';
+
 interface OperationLifecycle {
+  /** Only a settled check for the radius under the hand earns an apply prompt. */
+  radiusPreview?: RadiusPreviewStatus;
   phase: OperationPhase;
   /** Last submitted value, retained when exact validation fails. */
   lastValue: number | null;
@@ -576,6 +590,7 @@ export type InteractionEvent =
    */
   | { type: 'drag-retake' }
   | { type: 'drag-release' }
+  | { type: 'radius-preview'; status: RadiusPreviewStatus }
   /**
    * The hand moved a chained face set's handle to `value` (see
    * `OperationLifecycle.handValue`). Ignored for anything else.
@@ -621,6 +636,8 @@ export type InteractionEvent =
    */
   | { type: 'reopen-refusal'; state: InteractionState }
   | { type: 'reset-value' }
+  /** The check of the release under the hand was cancelled: it re-arms. */
+  | { type: 'validation-cancelled' }
   | { type: 'enter-sketch'; plane: SketchPlaneRef; sketchId?: string }
   | {
       type: 'sketch-tool';
@@ -684,6 +701,7 @@ const ARMED: OperationLifecycle = {
 function withoutDragMemory<T extends OperationLifecycle>(state: T): T {
   const {
     priorRefusal: _prior,
+    radiusPreview: _radius,
     handValue: _hand,
     typed: _typed,
     ...rest
@@ -1090,6 +1108,23 @@ function reduceInteraction(
             error: null
           }
         : state;
+    case 'radius-preview':
+      if (
+        state.mode !== 'face' ||
+        state.op !== 'resize-cylinder-radius' ||
+        state.phase !== 'dragging'
+      )
+        return state;
+      // A different size must not keep the previous size's Why or Save.
+      return state.radiusPreview === event.status &&
+        !state.error &&
+        !state.priorRefusal
+        ? state
+        : {
+            ...withoutPriorRefusal(state),
+            radiusPreview: event.status,
+            error: null
+          };
     case 'drag-retake':
       return state.mode === 'face' &&
         (state.op === 'offset-face' || state.op === 'resize-cylinder-radius') &&
@@ -1097,8 +1132,8 @@ function reduceInteraction(
         ? { ...withoutDragMemory(state), phase: 'dragging', error: null }
         : state;
     case 'drag-release':
-      // Letting go on a refused frame is the refusal: the card, its Why and
-      // its way out take over only now that the hand is off the handle.
+      // Keep a held refusal on the card after release. A radius can
+      // already show Why while the drag still owns the handle and Escape.
       return isOperationState(state) && state.phase === 'dragging'
         ? {
             ...withoutDragMemory(state),
@@ -1192,12 +1227,18 @@ function reduceInteraction(
       return isOperationState(state) && state.phase === 'failed'
         ? { ...state, phase: 'armed', error: null }
         : state;
+    case 'validation-cancelled':
+      // Nothing of the release reached the document: the handle re-arms on
+      // the committed geometry, as a cancelled gesture does.
+      return isOperationState(state) && state.phase === 'validating'
+        ? { ...withoutDragMemory(state), ...ARMED }
+        : state;
     case 'reset-value':
       // A cancelled gesture forgets its value and any refusal of it, so the
       // handle re-arms from the committed geometry rather than from the
       // value that was just abandoned.
       return isOperationState(state) && state.phase !== 'validating'
-        ? { ...state, ...ARMED }
+        ? { ...withoutDragMemory(state), ...ARMED }
         : state;
     case 'enter-sketch':
       return {
@@ -1880,8 +1921,7 @@ export function pendingHistoryStepFor(
 export function sizeHeldByHand(state: InteractionState): boolean {
   return (
     isOperationState(state) &&
-    (state.phase === 'dragging' ||
-      (state.phase === 'failed' && !state.typed))
+    (state.phase === 'dragging' || (state.phase === 'failed' && !state.typed))
   );
 }
 
@@ -2208,6 +2248,14 @@ function lifecycleHint(
       phase: state.phase,
       hint: 'Checking geometry…'
     };
+  }
+  if (
+    state.mode === 'face' &&
+    state.op === 'resize-cylinder-radius' &&
+    state.phase === 'dragging' &&
+    state.error
+  ) {
+    return { phase: state.phase, hint: armedHint, error: state.error };
   }
   if (state.phase === 'failed') {
     return {

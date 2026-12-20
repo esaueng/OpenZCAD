@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { BodyId } from '@openzcad/shared';
 import { OutputShader } from 'three/examples/jsm/shaders/OutputShader.js';
+import { updateSectionDisplayPlanes } from '@openzcad/viewport';
 import {
   IMAGE_EXPORT_MAX_PIXELS,
   IMAGE_EXPORT_MAX_SIDE
@@ -462,6 +463,11 @@ export function renderViewportImage(
         object.updateMatrixWorld(true);
       }
       parts.fitShadows?.();
+    }
+    // A section's clip planes are sized for the camera each live frame;
+    // size them for this one (its aspect and any pose above) as well.
+    for (const child of scene.children) {
+      updateSectionDisplayPlanes(child, camera);
     }
     renderer.setRenderTarget(scene3d);
     renderer.clear(true, true, true);

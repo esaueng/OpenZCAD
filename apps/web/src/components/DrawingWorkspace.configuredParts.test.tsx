@@ -468,7 +468,7 @@ describe('DrawingWorkspace: a part shown in another configuration (#2805)', () =
       workspace({ ...document, drawings: { sheets: [fenced] } }, bodies, rows)
     );
     const reason =
-      'A part this sheet lists shows a configuration that is still being built. Export once it has.';
+      'A listed part’s configuration is still building. Export once it has.';
     for (const name of ['Export SVG', 'Export DXF']) {
       const button = screen.getByRole('button', { name });
       await waitFor(() => expect(button).toHaveAttribute('title', reason));

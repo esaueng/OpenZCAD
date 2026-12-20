@@ -17,14 +17,7 @@ import {
   X,
   ZoomIn
 } from 'lucide-react';
-import {
-  useEffect,
-  useId,
-  useRef,
-  useState,
-  type PointerEvent as ReactPointerEvent,
-  type ReactNode
-} from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import {
   MAX_DRAWING_TEXT_LENGTH,
   type DrawingSheet,
@@ -41,7 +34,7 @@ import {
 import { DRAWING_NO_SHEET_REASON } from '../../lib/drawing/toolActions';
 import { ANNOTATION_TOOL_ICONS } from '../drawingToolIcons';
 import { useCompactTray } from './compactSlots';
-import { SwipeActionTaps } from './swipeActionTap';
+import { useLiftTaps } from './liftTaps';
 import { TrayPage, TrayRow, TrayTrailing, type TrayItem } from './CompactTray';
 
 /** A view tool (section, detail, auxiliary), as the drawing toolbar has it. */
@@ -336,53 +329,6 @@ function ViewsPage({
   );
 }
 
-/**
- * Buttons a finger or pen runs as it lifts, not on the click the browser
- * may make of the tap. The press before such a tap is often a drag that
- * flings: on the sheet (a section line, a detail circle, a pan), or on the
- * panel's grabber, flicked up to full. Chromium on Linux and ChromeOS
- * drops the tap that stops a fling, as it does after a row's swipe
- * (`SwipeActionTaps`): pointer events arrive, no click does. A click that
- * does follow a run on the lift is swallowed, so nothing runs twice. A
- * mouse, the keyboard and a screen reader click.
- *
- * Only one finger or a pen's tip runs a button, and only as it lifts over
- * that button: the button holds the pointer it pressed, so a lift past its
- * edge, still within the slop, comes to it too.
- *
- * Not disposed as the button goes: an action that removes its row (Done,
- * Delete) runs on the lift, and the click that may follow must still be
- * swallowed then, not land on what is drawn in its place. The swallow ends
- * itself on that click, the next press or a key.
- */
-function useLiftTaps<K extends string>() {
-  const [taps] = useState(() => new SwipeActionTaps<K>());
-  return (key: K, action: () => void) => ({
-    onPointerDown: (event: ReactPointerEvent<HTMLButtonElement>) => {
-      taps.press();
-      taps.pressAction(event, key);
-    },
-    onPointerUp: (event: ReactPointerEvent<HTMLButtonElement>) => {
-      if (taps.release(event) !== key) return;
-      // A disabled button is lifted on too: it runs nothing, and swallows
-      // no click after.
-      if (event.currentTarget.disabled) return;
-      const box = event.currentTarget.getBoundingClientRect();
-      const over =
-        event.clientX >= box.left &&
-        event.clientX <= box.right &&
-        event.clientY >= box.top &&
-        event.clientY <= box.bottom;
-      if (!over) return;
-      taps.ran(event);
-      action();
-    },
-    onPointerCancel: (event: ReactPointerEvent<HTMLButtonElement>) =>
-      taps.cancel(event),
-    onClick: action
-  });
-}
-
 function SheetRow({
   sheet,
   index,
@@ -398,7 +344,12 @@ function SheetRow({
 }) {
   const [draft, setDraft] = useState<string | null>(null);
   const input = useRef<HTMLInputElement | null>(null);
-  const tapAction = useLiftTaps<'delete'>();
+  // The row's actions run on a finger's lift: the tap that stops a flick of
+  // the grabber makes no click (#2406, #2411). A Move slides the row from
+  // under the finger, and the click that may follow is swallowed there.
+  const tapAction = useLiftTaps<
+    'rename' | 'duplicate' | 'up' | 'down' | 'delete'
+  >();
   const renaming = draft !== null;
   useEffect(() => {
     if (renaming) input.current?.focus();
@@ -482,7 +433,9 @@ function SheetRow({
           aria-label={`Rename ${name}`}
           disabled={!editable || draft !== null}
           title={why}
-          onClick={() => setDraft(name)}
+          {...tapAction('rename', () => {
+            if (editable && draft === null) setDraft(name);
+          })}
         >
           <PencilLine size={20} aria-hidden="true" />
         </button>
@@ -492,7 +445,9 @@ function SheetRow({
           aria-label={`Duplicate ${name}`}
           disabled={!editable}
           title={why}
-          onClick={() => control.onDuplicate(sheetId)}
+          {...tapAction('duplicate', () => {
+            if (editable) control.onDuplicate(sheetId);
+          })}
         >
           <Copy size={20} aria-hidden="true" />
         </button>
@@ -502,7 +457,9 @@ function SheetRow({
           aria-label={`Move ${name} up`}
           disabled={!editable || index === 0}
           title={why}
-          onClick={() => control.onMove(sheetId, index - 1)}
+          {...tapAction('up', () => {
+            if (editable && index > 0) control.onMove(sheetId, index - 1);
+          })}
         >
           <ChevronUp size={20} aria-hidden="true" />
         </button>
@@ -512,7 +469,11 @@ function SheetRow({
           aria-label={`Move ${name} down`}
           disabled={!editable || index === count - 1}
           title={why}
-          onClick={() => control.onMove(sheetId, index + 1)}
+          {...tapAction('down', () => {
+            if (editable && index < count - 1) {
+              control.onMove(sheetId, index + 1);
+            }
+          })}
         >
           <ChevronDown size={20} aria-hidden="true" />
         </button>

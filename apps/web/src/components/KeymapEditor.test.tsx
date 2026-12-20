@@ -129,6 +129,60 @@ describe('KeymapEditor', () => {
     expect(outside).not.toHaveBeenCalled();
   });
 
+  it('refuses a reset whose default another command holds and names it', () => {
+    // #2149: Reset fell silently to Unassigned and lost its Reset button.
+    const onChange = vi.fn();
+    render(<Harness onChange={onChange} />);
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Remove F from Fit view' })
+    );
+    const add = screen.getByRole('button', {
+      name: 'Add a shortcut for Front view'
+    });
+    fireEvent.click(add);
+    fireEvent.keyDown(add, { key: 'f', code: 'KeyF' });
+    expect(onChange).toHaveBeenLastCalledWith({
+      'view-fit': [],
+      'view-front': ['1', 'F']
+    });
+    onChange.mockClear();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reset Fit view' }));
+    expect(within(row('view-fit')).getByRole('alert')).toHaveTextContent(
+      'F is already Front view. Remove it there first.'
+    );
+    expect(onChange).not.toHaveBeenCalled();
+    expect(
+      within(row('view-fit')).getByRole('button', { name: 'Reset Fit view' })
+    ).toBeInTheDocument();
+    expect(within(row('view-front')).getByText('F')).toBeInTheDocument();
+
+    // Once the user frees F, the same Reset restores it.
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Remove F from Front view' })
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Reset Fit view' }));
+    expect(onChange).toHaveBeenLastCalledWith({});
+    expect(within(row('view-fit')).getByText('F')).toBeInTheDocument();
+    expect(within(row('view-fit')).queryByRole('alert')).toBeNull();
+  });
+
+  it('keeps custom keys when Reset cannot restore a displaced default', () => {
+    const onChange = vi.fn();
+    render(
+      <KeymapEditor
+        overrides={{ 'view-fit': ['J'], 'view-front': ['1', 'F'] }}
+        onChange={onChange}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Reset Fit view' }));
+    expect(onChange).not.toHaveBeenCalled();
+    expect(within(row('view-fit')).getByText('J')).toBeInTheDocument();
+    expect(within(row('view-fit')).getByRole('alert')).toHaveTextContent(
+      'F is already Front view.'
+    );
+  });
+
   it('resets every shortcut at once', () => {
     const onChange = vi.fn();
     render(

@@ -12,6 +12,8 @@ export type RetakeableOp = 'offset-face' | 'resize-cylinder-radius';
 export interface RetakenTarget {
   bodyId: string;
   topologyId: string;
+  hash?: number;
+  localFaceOffset?: boolean;
 }
 
 /** What the interaction is doing now, as far as a retaken drag cares. */
@@ -24,8 +26,6 @@ export interface RetakenInteraction {
 
 export const RETAKEN_DOCUMENT_CHANGED =
   'The document changed while the edit was validating.';
-export const RETAKEN_EDIT_BUSY =
-  'Another edit was still being checked, so the earlier release was not applied.';
 
 export interface RetakenReleaseHost {
   directEdit: Pick<DirectEditCommit, 'run' | 'supersede' | 'discard' | 'idle'>;
@@ -43,13 +43,22 @@ export interface RetakenRelease {
   retake(op: RetakeableOp, target: RetakenTarget): boolean;
   /** Whether a drag of `op` holds a set-aside release. */
   holds(op: RetakeableOp): boolean;
+  /** Borrow an existing check without consuming the release or its cancellation. */
+  matchingCheck(
+    op: RetakeableOp,
+    target: RetakenTarget,
+    value: number
+  ): SupersededDirectEdit | null;
   /**
    * Hands over the release `op`'s drag set aside, if it still applies to
    * the live document. Consumed either way: a drag ends once. A release the
    * document moved on from is dropped and reported, as a validating one is.
    */
   take(op: RetakeableOp): SupersededDirectEdit | null;
-  /** Commits a taken release as it was let go, from its own rebuild. */
+  /**
+   * Commits a taken release as it was let go, from its own rebuild (or a
+   * fresh one, for a release taken back while it was still queued).
+   */
   commit(edit: SupersededDirectEdit): boolean;
   /**
    * The drag ended without an edit of its own (abandoned, refused or
@@ -101,12 +110,9 @@ export function useRetakenRelease(host: RetakenReleaseHost): RetakenRelease {
   }
 
   function commit(edit: SupersededDirectEdit): boolean {
-    const { directEdit, onStatus } = hostRef.current;
-    if (!directEdit.idle()) {
-      directEdit.discard();
-      onStatus(RETAKEN_EDIT_BUSY);
-      return false;
-    }
+    const { directEdit } = hostRef.current;
+    // Another edit being checked holds it back only until it answers: the
+    // release waits its turn behind it rather than being dropped.
     void directEdit.run(
       edit.command,
       edit.targetBodyId,
@@ -115,7 +121,8 @@ export function useRetakenRelease(host: RetakenReleaseHost): RetakenRelease {
       edit.onSuccess,
       edit.validationTargets,
       edit.precomputed,
-      edit.fallback
+      edit.fallback,
+      edit.rebase
     );
     return true;
   }
@@ -133,12 +140,34 @@ export function useRetakenRelease(host: RetakenReleaseHost): RetakenRelease {
       held.current = {
         edit,
         op,
-        target: { bodyId: target.bodyId, topologyId: target.topologyId }
+        target: { ...target }
       };
       return true;
     },
     holds(op) {
       return held.current?.op === op;
+    },
+    matchingCheck(op, target, value) {
+      const release = held.current;
+      if (
+        !release ||
+        release.op !== op ||
+        release.target.bodyId !== target.bodyId ||
+        release.target.topologyId !== target.topologyId ||
+        release.target.hash !== target.hash ||
+        Boolean(release.target.localFaceOffset) !==
+          Boolean(target.localFaceOffset) ||
+        release.edit.submittedValue !== value
+      )
+        return null;
+      const base = hostRef.current.document();
+      const check = release.edit.precomputed;
+      return check.derived &&
+        !check.abort?.signal.aborted &&
+        base?.projectId === check.baseProjectId &&
+        base.version === check.baseVersion
+        ? release.edit
+        : null;
     },
     take,
     commit,

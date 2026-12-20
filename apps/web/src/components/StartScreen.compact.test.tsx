@@ -589,10 +589,33 @@ describe('the compact library', () => {
     expect(screen.getByRole('button', { name: /^Gear,/ })).toBeVisible();
   });
 
+  it('offers account access from an empty signed-out Shared shelf', async () => {
+    const onSignIn = vi.fn();
+    await renderCompact({ projects: [], onSignIn });
+    fireEvent.click(screen.getByRole('button', { name: 'Shared' }));
+    const prompt = screen
+      .getByText('Sign in to see shared projects')
+      .closest('[role="status"]')!;
+    fireEvent.click(
+      within(prompt as HTMLElement).getByRole('button', { name: 'Sign in' })
+    );
+    expect(onSignIn).toHaveBeenCalledOnce();
+    expect(screen.queryByText('Nothing shared yet')).toBeNull();
+  });
+
+  it('offers retry instead of sign-in when Shared cannot reach the cloud', async () => {
+    const onRetryCloud = vi.fn();
+    await renderCompact({ projects: [], cloudUnavailable: true, onRetryCloud });
+    fireEvent.click(screen.getByRole('button', { name: 'Shared' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(onRetryCloud).toHaveBeenCalledOnce();
+    expect(screen.queryByText('Sign in to see shared projects')).toBeNull();
+  });
+
   it("says what Shared holds on an empty library, not Projects' first-run prompt", async () => {
     // The phone review: Shared highlighted while the body still read "No
     // projects yet" and offered "Create a project".
-    await renderCompact({ projects: [] });
+    await renderCompact({ signedIn: true, projects: [] });
     expect(screen.getByText('No projects yet')).toBeVisible();
     const shelves = within(screen.getByRole('group', { name: 'Shelves' }));
     fireEvent.click(shelves.getByRole('button', { name: 'Shared' }));
@@ -632,7 +655,7 @@ describe('the compact library', () => {
   });
 
   it('says what Shared holds when every project is archived', async () => {
-    await renderCompact({ projects: [old] });
+    await renderCompact({ signedIn: true, projects: [old] });
     const shelves = within(screen.getByRole('group', { name: 'Shelves' }));
     expect(screen.getByText('No projects on this shelf')).toBeVisible();
     fireEvent.click(shelves.getByRole('button', { name: 'Shared' }));

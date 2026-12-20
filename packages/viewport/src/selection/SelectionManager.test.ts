@@ -202,7 +202,7 @@ describe('edge hover styling', () => {
     expect(overlay.hoverEdges.material.opacity).toBe(0);
   });
 
-  it('computes a smooth run only when the edge candidate changes', () => {
+  it('computes the whole edge only when the edge candidate changes', () => {
     const { manager, renders, setBodies } = makeManager();
     const { bodyId, overlay, selection, hit, topology } = makeBatchedEdge(true);
     setBodies([{ bodyId, topology } as unknown as BodyRepresentation]);
@@ -215,26 +215,49 @@ describe('edge hover styling', () => {
     expect(renders()).toBe(afterFirstCandidate);
   });
 
-  it('lights only the hovered edge, not its smooth run, when asked to', () => {
+  it('lights only the hovered edge, not the rest of its curve, when asked to', () => {
     const { manager, setBodies } = makeManager();
     const { bodyId, overlay, selection, hit, topology } = makeBatchedEdge(true);
     setBodies([{ bodyId, topology } as unknown as BodyRepresentation]);
     const hovered = candidate({ kind: 'edge', selection, hit });
 
-    manager.applyHover(hovered, { edgeRun: false });
+    manager.applyHover(hovered, { wholeEdge: false });
     expect(overlay.hoverEdges.geometry.instanceCount).toBe(2);
     expect(manager.hoveredEdgeTopologyIds()).toEqual([selection.topologyId]);
 
-    // The same edge under the default rule relights with its run, and back.
+    // The same edge under the default rule relights with its other piece,
+    // and back.
     manager.applyHover(hovered);
     expect(overlay.hoverEdges.geometry.instanceCount).toBe(3);
     expect(manager.hoveredEdgeTopologyIds()).toHaveLength(2);
-    manager.applyHover(hovered, { edgeRun: false });
+    manager.applyHover(hovered, { wholeEdge: false });
     expect(overlay.hoverEdges.geometry.instanceCount).toBe(2);
     expect(manager.hoveredEdgeTopologyIds()).toEqual([selection.topologyId]);
 
-    manager.applyHover(null, { edgeRun: false });
+    manager.applyHover(null, { wholeEdge: false });
     expect(manager.hoveredEdgeTopologyIds()).toEqual([]);
+
+    // The option's former name is still honoured.
+    manager.applyHover(hovered, { edgeRun: false });
+    expect(manager.hoveredEdgeTopologyIds()).toEqual([selection.topologyId]);
+  });
+
+  it('lights what a click takes, not the run a double click walks', () => {
+    // A third edge meets the shared vertex, so the straight continuation is
+    // a double-click run and not one curve cut in two.
+    const { manager, setBodies } = makeManager();
+    const { bodyId, overlay, selection, hit, topology } = makeBatchedEdge(true);
+    topology.edges.push({
+      topologyId: 'edge-wall',
+      hash: 44,
+      vertexIds: [2, 4],
+      points: [2, 0, 0, 2, 0, -1]
+    });
+    setBodies([{ bodyId, topology } as unknown as BodyRepresentation]);
+
+    manager.applyHover(candidate({ kind: 'edge', selection, hit }));
+    expect(manager.hoveredEdgeTopologyIds()).toEqual([selection.topologyId]);
+    expect(overlay.hoverEdges.geometry.instanceCount).toBe(2);
   });
 
   it('does not duplicate a selected edge with the batched hover overlay', () => {
@@ -1031,7 +1054,7 @@ describe('rebuild reset', () => {
 });
 
 describe('face hover hop', () => {
-  function threeFaceBody() {
+  function threeFaceBody(edges: unknown[] = []) {
     const { manager, objectsByBodyId, setBodies } = makeManager();
     const bodyId = toBodyId('body-three-face');
     const geometry = new THREE.BufferGeometry();
@@ -1070,7 +1093,7 @@ describe('face hover hop', () => {
               triangleCount: 1
             })
           ),
-          edges: []
+          edges
         }
       } as unknown as BodyRepresentation
     ]);
@@ -1267,5 +1290,37 @@ describe('face hover hop', () => {
     expect(disposedMaterialCount).toBe(4);
     expect(attached.every((mesh) => mesh.parent === null)).toBe(true);
     expect(manager.isSettling).toBe(false);
+  });
+
+  it('lights a wall an exporter wrote in halves whole, from either half', () => {
+    // Faces a and b are one round wall: the seam between them is not drawn,
+    // so the hover lights both, and crossing it is not a hop.
+    const { manager, bodyId, object } = threeFaceBody([
+      {
+        topologyId: 'edge-seam',
+        hash: 10,
+        displayRole: 'seam',
+        adjacentFaceHashes: [1, 2],
+        points: []
+      }
+    ]);
+
+    manager.setHoverFace({ bodyId, kind: 'face', topologyId: 'face-a' });
+    settle(manager);
+    const film = manager.hoverFaceMesh;
+    expect(Array.from(film.geometry.getIndex()?.array ?? [])).toEqual([
+      0, 1, 2, 3, 4, 5
+    ]);
+
+    manager.setHoverFace({ bodyId, kind: 'face', topologyId: 'face-b' });
+    expect(manager.hoverFaceMesh).toBe(film);
+    expect(manager.isSettling).toBe(false);
+    expect(attachedFaceSlots(object)).toEqual([film]);
+
+    manager.setHoverFace({ bodyId, kind: 'face', topologyId: 'face-c' });
+    expect(manager.hoverFaceMesh).not.toBe(film);
+    expect(
+      Array.from(manager.hoverFaceMesh.geometry.getIndex()?.array ?? [])
+    ).toEqual([6, 7, 8]);
   });
 });

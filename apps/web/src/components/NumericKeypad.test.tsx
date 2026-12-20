@@ -257,6 +257,88 @@ describe('numeric entry first character', () => {
     }
   });
 
+  it('keeps a docked control above the command bar as the bar grows (#2271)', () => {
+    // A refused value's sentence lifts the running command's bar into the
+    // lane over the stage's foot. Docked on the bar, the control stayed
+    // where the bar had ended, and the grown bar stood over its Apply.
+    let notify = () => {};
+    const observed: Element[] = [];
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(callback: () => void) {
+          notify = callback;
+        }
+        observe(element: Element) {
+          observed.push(element);
+        }
+        disconnect() {}
+      }
+    );
+    const area = document.createElement('div');
+    area.className = 'viewer-area';
+    const host = document.createElement('div');
+    Object.defineProperties(host, {
+      clientWidth: { value: 1000, configurable: true },
+      clientHeight: { value: 800 }
+    });
+    const lane = document.createElement('div');
+    lane.className = 'command-bar-lane';
+    let laneTop = 700;
+    lane.getBoundingClientRect = () => ({
+      top: laneTop,
+      bottom: 790,
+      left: 0,
+      right: 1000,
+      width: 1000,
+      height: 790 - laneTop,
+      x: 0,
+      y: laneTop,
+      toJSON() {}
+    });
+    area.append(host, lane);
+    document.body.append(area);
+    const anchor = {
+      current: null as ((point: { x: number; y: number } | null) => void) | null
+    };
+    const view = render(
+      <NumericKeypad
+        request={{
+          kind: 'offset',
+          label: 'Height',
+          initial: '10',
+          unitKind: 'length'
+        }}
+        units="mm"
+        scope={{}}
+        anchorRef={anchor}
+        onPreview={() => undefined}
+        onCommit={() => undefined}
+        onCancel={() => undefined}
+      />,
+      { container: host }
+    );
+    try {
+      const keypad = screen.getByRole('dialog', { name: 'Height value' });
+      notify();
+      act(() => anchor.current?.({ x: 800, y: 100 }));
+      act(() => anchor.current?.(null));
+      expect(keypad).toHaveAttribute('data-placement', 'docked');
+      // On the bar: its 40 px row ends 8 px above the lane.
+      expect(keypad.style.top).toBe('652px');
+      expect(observed).toContain(lane);
+      // The bar grows by a sentence; the control rises with it.
+      laneTop = 640;
+      act(() => notify());
+      expect(keypad.style.top).toBe('592px');
+      expect(keypad).toHaveAttribute('data-placement', 'docked');
+    } finally {
+      view.unmount();
+      area.remove();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('takes the place of the chip it was opened from, its row centred on it', () => {
     const host = document.createElement('div');
     Object.defineProperties(host, {

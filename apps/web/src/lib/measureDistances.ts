@@ -231,7 +231,10 @@ function farthestOnCircle(
   circle: Extract<MeasureEntity, { type: 'circle' }>
 ): { at: Vector3; value: number } {
   const offset = sub(point, circle.center);
-  const radial = sub(offset, scale(circle.axis, dot(offset, circle.axis)));
+  // Project with a double cross so the final direction stays in the plane.
+  // Subtracting nearly equal axial vectors amplifies their axial roundoff
+  // when the tiny remainder is normalized to a full radius.
+  const radial = cross(circle.axis, cross(offset, circle.axis));
   // On the axis every rim point is equally far: any radius will do. "On"
   // is relative, so projection roundoff on a far point cannot pick a
   // direction that leaves the circle's plane.

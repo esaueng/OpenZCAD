@@ -32,7 +32,7 @@ export const MAX_OFFSET_SET_FACES = 64;
  * any handle appears, in the kernel's own words.
  */
 export const OFFSET_SET_OPPOSITE_NORMALS =
-  'The selected faces face opposite ways, so one offset would thicken one and thin the other. Offset them separately.';
+  'Offset Faces cannot edit faces that point in opposite directions together. Offset them separately.';
 
 /** The kernel's cosine for two normals facing one way (or opposite ways). */
 const NORMAL_TOLERANCE = 1e-6;

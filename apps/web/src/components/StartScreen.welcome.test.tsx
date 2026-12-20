@@ -156,7 +156,7 @@ describe('StartScreen welcome and About', () => {
       'aria-selected',
       'true'
     );
-    expect(screen.getByRole('table')).toHaveTextContent('Cloud projects');
+    expect(screen.getByRole('tabpanel')).toHaveTextContent('Cloud projects');
 
     fireEvent.click(screen.getByRole('button', { name: 'Show welcome again' }));
     expect(localStorage.getItem(WELCOME_SEEN_STORAGE_KEY)).toBeNull();

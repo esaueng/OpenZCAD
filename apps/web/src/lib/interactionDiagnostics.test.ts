@@ -12,12 +12,13 @@ import type {
   DerivedState,
   ProjectDocument
 } from '@openzcad/shared';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DIRECT_EDIT_FIXTURE_FORMAT_VERSION,
   type DirectEditFixture
 } from './directEditFixture';
 import { createProjectDiagnosticBundle } from './projectDiagnostics';
+import type * as SaveFile from './saveFile';
 import {
   INTERACTION_DIAGNOSTICS_MAX_BYTES,
   INTERACTION_DIAGNOSTICS_MAX_ENTRIES,
@@ -37,6 +38,15 @@ const KERNEL = {
   packageVersion: '0.0.0-test',
   sourceCommit: 'abc1234'
 };
+
+const downloads = vi.hoisted(() => [] as { name: string; blob: Blob }[]);
+vi.mock('./saveFile', async (importOriginal) => ({
+  ...(await importOriginal<typeof SaveFile>()),
+  saveFile: async (name: string, blob: Blob) => {
+    downloads.push({ name, blob });
+    return 'downloaded';
+  }
+}));
 
 let factory: IDBFactory;
 
@@ -505,6 +515,40 @@ describe('the interaction log file', () => {
       new RegExp(
         `^Exported 1 recorded direct-edit attempts \\(\\d+ refused\\) to ${file!.fileName.replace('.', '\\.')}\\.$`
       )
+    );
+  });
+});
+
+/**
+ * Settings › Export interaction log, as App runs it once this module has
+ * loaded (#2861): the download and the status sentence are the module's.
+ */
+describe('Export interaction log after its module loads', () => {
+  beforeEach(() => {
+    downloads.length = 0;
+  });
+
+  it('says nothing was recorded, downloading nothing', async () => {
+    const { downloadInteractionLog } = await import('./interactionDiagnostics');
+    expect(await downloadInteractionLog(factory)).toBe(
+      'No direct-edit attempts have been recorded on this device yet.'
+    );
+    expect(downloads).toEqual([]);
+  });
+
+  it('downloads the log and says what it holds', async () => {
+    const { downloadInteractionLog } = await import('./interactionDiagnostics');
+    await recordInteractionDiagnostic(boxFixture(), factory);
+    const message = await downloadInteractionLog(factory);
+    expect(downloads).toHaveLength(1);
+    const [{ name, blob }] = downloads as [{ name: string; blob: Blob }];
+    expect(name).toMatch(/^openzcad-interaction-log-\d{4}-\d{2}-\d{2}\.json$/);
+    expect(blob.type).toBe('application/json');
+    expect(JSON.parse(await blob.text())).toMatchObject({
+      summary: { total: 1 }
+    });
+    expect(message).toBe(
+      `Exported 1 recorded direct-edit attempts (1 refused) to ${name}.`
     );
   });
 });

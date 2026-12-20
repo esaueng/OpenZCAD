@@ -382,6 +382,22 @@ export function commandPrompt(
     };
   }
   if (state.phase === 'dragging') {
+    if (
+      state.mode === 'face' &&
+      state.op === 'resize-cylinder-radius' &&
+      !state.error &&
+      !state.priorRefusal &&
+      state.radiusPreview !== 'built'
+    ) {
+      const checking = state.radiusPreview === 'checking';
+      return {
+        step: checking
+          ? 'Checking this size… · release to finish or type an exact value'
+          : 'Release to check this size · or type an exact value',
+        short: checking ? 'Checking this size…' : 'Release to check',
+        escape
+      };
+    }
     return { step: draggingStep(state), short: draggingShort(state), escape };
   }
   return {

@@ -14,11 +14,14 @@ import { createDimensionGraphic } from '../annotation/dimensionGraphic';
 import { ANALYTIC_GHOST_COLOR } from '../selection/analyticCylinderGhost';
 import { createLevelRing } from './levelRing';
 import { easeToward, fadeStepMs, hasSettled } from '../motion';
+import {
+  HEAD_ON_SHARE,
+  headOnPixelsPerUnit,
+  screenDragAxis
+} from './screenDragAxis';
 import { SELECTION_SEMANTICS } from '../render/semantics';
 
-const ARROW_HEAD_LENGTH = 0.22;
 const ARROW_HALF_LENGTH = 0.5;
-const ARROW_HIT_RADIUS = 0.34;
 const GHOST_OPACITY = 0.28;
 export const HANDLE_WARNING_COLOR = SELECTION_SEMANTICS.handle.invalid;
 /** The handle under the pointer, so "grabbable" is visible before pressing. */
@@ -122,185 +125,10 @@ function createRigPresence(roots: readonly THREE.Object3D[]) {
 const PIN_HALO_OPACITY = 0.16;
 /**
  * How far short of the handle's centre a dimension line stops, in rig
- * units: the arrow's half-length plus a little air, so the line's own white
- * head never sits under the blue arrow.
+ * units: past the double glyph's arrow tip and keyline with a little air, so
+ * the line's own white head never sits under the blue arrow.
  */
 const DIMENSION_CLEARANCE = ARROW_HALF_LENGTH + 0.18;
-/** Solid arrow proportions, in rig units the viewer rescales per frame. */
-const PIN_SHAFT_RADIUS = 0.05;
-const PIN_HEAD_RADIUS = 0.17;
-/** The ring lying in the face plane around the pick point. */
-const PIN_RING_INNER = 0.13;
-const PIN_RING_OUTER = 0.17;
-const PIN_RING_OPACITY = 0.95;
-/**
- * The ring fades in as the view turns to look down the normal: below this
- * much of the normal lying across the screen it is fully shown, and it is
- * gone once twice this much lies across.
- */
-const PIN_RING_FADE_START = 0.25;
-
-/** The lit lavender every handle shares; shading does the outlining. */
-function pinMaterial(): THREE.MeshStandardMaterial {
-  return new THREE.MeshStandardMaterial({
-    color: HANDLE_COLOR,
-    emissive: HANDLE_COLOR,
-    emissiveIntensity: 0.18,
-    roughness: 0.55,
-    metalness: 0.05,
-    transparent: true,
-    opacity: 1,
-    depthTest: false
-  });
-}
-
-/**
- * The pin: a solid double-headed arrow standing on the face normal — a
- * shaft with a cone at each end, lit by the scene so it reads as an object
- * from any angle without an outline — and a ring lying in the face plane
- * that fades in as the view turns to look down the normal, where the arrow
- * is only a cone tip.
- *
- * It draws over the model (no depth test), so its three solids are ordered
- * by distance to the camera every frame (`orderByDepth`): the far cone must
- * not paint over the near end of the shaft.
- */
-function solidPinParts(kind: string): {
-  arrow: THREE.Mesh[];
-  /** The shaft and the two cones, for per-frame depth ordering. */
-  solids: THREE.Mesh[];
-  halo: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
-  ringMaterial: THREE.MeshBasicMaterial;
-  hit: THREE.Mesh;
-} {
-  const material = pinMaterial();
-  const shaftLength = 2 * (ARROW_HALF_LENGTH - ARROW_HEAD_LENGTH);
-  const shaft = new THREE.Mesh(
-    new THREE.CylinderGeometry(
-      PIN_SHAFT_RADIUS,
-      PIN_SHAFT_RADIUS,
-      shaftLength,
-      24
-    ),
-    material
-  );
-  const headOut = new THREE.Mesh(
-    new THREE.ConeGeometry(PIN_HEAD_RADIUS, ARROW_HEAD_LENGTH, 32),
-    material
-  );
-  headOut.position.y = ARROW_HALF_LENGTH - ARROW_HEAD_LENGTH / 2;
-  const headIn = new THREE.Mesh(
-    new THREE.ConeGeometry(PIN_HEAD_RADIUS, ARROW_HEAD_LENGTH, 32),
-    material
-  );
-  headIn.rotation.z = Math.PI;
-  headIn.position.y = -(ARROW_HALF_LENGTH - ARROW_HEAD_LENGTH / 2);
-  // Local +Y is the normal, so the face plane is local XZ. The ring has its
-  // own material because it fades with the view angle while the arrow does
-  // not; it starts hidden and the rig's `orient` brings it up.
-  const ringMaterial = handleMaterial(PIN_RING_OPACITY);
-  ringMaterial.side = THREE.DoubleSide;
-  ringMaterial.opacity = 0;
-  const ring = new THREE.Mesh(
-    new THREE.RingGeometry(PIN_RING_INNER, PIN_RING_OUTER, 40),
-    ringMaterial
-  );
-  ring.rotation.x = -Math.PI / 2;
-  // The hover halo keeps the resting colour: the arrow itself darkens under
-  // the pointer, and a dark halo would read as a shadow, not a glow.
-  const halo = new THREE.Mesh(
-    new THREE.CircleGeometry(0.5, 32),
-    new THREE.MeshBasicMaterial({
-      color: HANDLE_COLOR,
-      transparent: true,
-      opacity: 0,
-      depthTest: false,
-      side: THREE.DoubleSide
-    })
-  );
-  const hit = createHitMesh(
-    new THREE.CylinderGeometry(
-      ARROW_HIT_RADIUS,
-      ARROW_HIT_RADIUS,
-      2 * ARROW_HALF_LENGTH + 0.3,
-      8
-    ),
-    kind
-  );
-  return {
-    arrow: [shaft, headOut, headIn, ring],
-    solids: [shaft, headOut, headIn],
-    halo,
-    ringMaterial,
-    hit
-  };
-}
-
-/**
- * Draws the farthest solid first. Without a depth test the draw order is
- * the only thing keeping a cone behind the shaft from painting over it.
- */
-function orderByDepth(solids: THREE.Mesh[], camera: THREE.Camera): void {
-  const position = new THREE.Vector3();
-  const byDistance = solids
-    .map((mesh) => ({
-      mesh,
-      distance: mesh.getWorldPosition(position).distanceTo(camera.position)
-    }))
-    .sort((a, b) => b.distance - a.distance);
-  byDistance.forEach(({ mesh }, index) => {
-    mesh.renderOrder = HANDLE_RENDER_ORDER + index;
-  });
-}
-
-/**
- * Keeps local +Y on `direction` and rolls the pin about it so its flat face
- * turns toward the camera. The arrow therefore stays on the face normal from
- * every viewpoint; only its roll follows the view. Looking straight down the
- * normal there is no roll to prefer, and any one will do: the arrow is a
- * point then and the ring carries the affordance.
- *
- * Returns how much of the normal lies across the screen, 0 when the view
- * looks straight down it and 1 when it lies flat in the screen plane.
- */
-function orientPin(
-  group: THREE.Group,
-  direction: THREE.Vector3,
-  camera: THREE.Camera
-): number {
-  const toCamera = new THREE.Vector3();
-  if ((camera as THREE.OrthographicCamera).isOrthographicCamera) {
-    camera.getWorldDirection(toCamera).negate();
-  } else {
-    toCamera.copy(camera.position).sub(group.position).normalize();
-  }
-  const up = direction.clone().normalize();
-  const facing = toCamera.clone().addScaledVector(up, -up.dot(toCamera));
-  const across = facing.length();
-  if (across < 1e-3) {
-    const seed =
-      Math.abs(up.z) < 0.9
-        ? new THREE.Vector3(0, 0, 1)
-        : new THREE.Vector3(1, 0, 0);
-    facing.crossVectors(up, seed);
-  }
-  facing.normalize();
-  const right = new THREE.Vector3().crossVectors(up, facing).normalize();
-  group.quaternion.setFromRotationMatrix(
-    new THREE.Matrix4().makeBasis(right, up, facing)
-  );
-  return across;
-}
-
-/** 1 looking down the normal, 0 once it lies well across the screen. */
-function ringPresenceFor(across: number): number {
-  return THREE.MathUtils.clamp(
-    (2 * PIN_RING_FADE_START - across) / PIN_RING_FADE_START,
-    0,
-    1
-  );
-}
-
 /** Pure: where the offset arrow sits and points for a face pick. */
 export function offsetHandlePlacement(
   point: HandleVec3,
@@ -445,7 +273,8 @@ function createSweepGhost(
 }
 
 /**
- * The face-offset handle: a pin on the face normal that rides the face to its
+ * The face-offset handle: the fillet arrow's flat glyph with an arrow each
+ * way, lying in the screen along the face normal, that rides the face to its
  * new level, both ways, with a dashed white dimension on the same axis back
  * to the old level that the value label rides, a dashed ring at the old level
  * (coral when cutting). The body preview shows the geometry change itself.
@@ -465,11 +294,7 @@ export function buildOffsetFaceHandle(params: OffsetFaceRigParams): DragRig {
     )
   );
 
-  const pin = solidPinParts(kind);
-  const arrowParts = [...pin.arrow, pin.hit];
-  addHandleParts(group, arrowParts);
-  addHandleParts(group, [pin.halo]);
-  pin.halo.renderOrder = HANDLE_RENDER_ORDER - 1;
+  const { halo, painted: arrowParts } = addGlyph(group, kind, true);
 
   const worldGroup = new THREE.Group();
   worldGroup.name = `${kind}-handle-world`;
@@ -532,10 +357,7 @@ export function buildOffsetFaceHandle(params: OffsetFaceRigParams): DragRig {
           presence.hotness()
         );
     for (const part of arrowParts) {
-      if (part.material instanceof THREE.MeshStandardMaterial) {
-        part.material.color.copy(color);
-        part.material.emissive.copy(color);
-      } else if (
+      if (
         part.material instanceof THREE.MeshBasicMaterial &&
         part.material.visible
       ) {
@@ -557,7 +379,7 @@ export function buildOffsetFaceHandle(params: OffsetFaceRigParams): DragRig {
       }
       // The halo is hover feedback only: it grows with hotness and the
       // presence ramp then scales it with everything else.
-      presence.rebase(pin.halo.material, PIN_HALO_OPACITY * presence.hotness());
+      presence.rebase(halo.material, PIN_HALO_OPACITY * presence.hotness());
       paintArrows();
       return true;
     },
@@ -565,12 +387,7 @@ export function buildOffsetFaceHandle(params: OffsetFaceRigParams): DragRig {
       presence.setHot(hot);
     },
     orient(camera: THREE.Camera) {
-      const across = orientPin(group, direction, camera);
-      presence.rebase(
-        pin.ringMaterial,
-        PIN_RING_OPACITY * ringPresenceFor(across)
-      );
-      orderByDepth(pin.solids, camera);
+      orientGlyph(group, direction, camera);
       changeArrow.orient(camera);
     },
     appear() {
@@ -688,13 +505,9 @@ export function buildCylinderRadiusHandle(
     )
   );
 
-  // The same flat pin as the offset rig, pointing along the radial direction
-  // and turned to face the camera each frame.
-  const pin = solidPinParts(kind);
-  const cylinderArrowParts = [...pin.arrow, pin.hit];
-  addHandleParts(group, cylinderArrowParts);
-  addHandleParts(group, [pin.halo]);
-  pin.halo.renderOrder = HANDLE_RENDER_ORDER - 1;
+  // The same flat double glyph as the offset rig, along the radial
+  // direction and laid flat to the camera each frame.
+  const { halo, painted: cylinderArrowParts } = addGlyph(group, kind, true);
 
   // The measurement graphic is the dimension the chip names: a dashed line
   // with a small arrowhead at each end, rim to rim through the axis for a
@@ -720,10 +533,7 @@ export function buildCylinderRadiusHandle(
       presence.hotness()
     );
     for (const part of cylinderArrowParts) {
-      if (part.material instanceof THREE.MeshStandardMaterial) {
-        part.material.color.copy(color);
-        part.material.emissive.copy(color);
-      } else if (
+      if (
         part.material instanceof THREE.MeshBasicMaterial &&
         part.material.visible
       ) {
@@ -765,7 +575,7 @@ export function buildCylinderRadiusHandle(
       if (!presence.step(dtMs)) {
         return false;
       }
-      presence.rebase(pin.halo.material, PIN_HALO_OPACITY * presence.hotness());
+      presence.rebase(halo.material, PIN_HALO_OPACITY * presence.hotness());
       paintParts();
       return true;
     },
@@ -773,12 +583,7 @@ export function buildCylinderRadiusHandle(
       presence.setHot(hot);
     },
     orient(camera: THREE.Camera) {
-      const across = orientPin(group, direction, camera);
-      presence.rebase(
-        pin.ringMaterial,
-        PIN_RING_OPACITY * ringPresenceFor(across)
-      );
-      orderByDepth(pin.solids, camera);
+      orientGlyph(group, direction, camera);
       dimension.orient(camera);
     },
     appear() {
@@ -817,17 +622,227 @@ export function buildCylinderRadiusHandle(
   };
 }
 
+/**
+ * The fillet/chamfer glyph, in rig units the viewer rescales per frame (one
+ * unit is about 57 px): a grip dot where the hand takes hold, and a short
+ * open arrow out of it the way that grows the blend, about 36 px in all.
+ * Local +Y is the drag axis, as on every pin; the dot sits on the origin.
+ */
+const GRIP_RADIUS = 0.13;
+/** The arrow's stroke, half its width, and where its open head is. */
+const ARROW_STROKE = 0.036;
+const ARROW_START = 0.08;
+const ARROW_TIP = 0.48;
+const ARROW_ARM_BACK = 0.17;
+const ARROW_ARM_SPREAD = 0.14;
+/** The white keyline round every part, so it reads on any shading. */
+const GLYPH_KEYLINE = 0.035;
+/** The middle of the glyph, where the glow and the grab target centre. */
+const GLYPH_MIDDLE = 0.2;
+/** The hover glow behind the glyph. */
+const GLYPH_HALO_RADIUS = 0.45;
+/** How far short of the grip's centre its dimension stops. */
+const GLYPH_CLEARANCE = GRIP_RADIUS + 0.1;
+/** The same, for a dimension coming in past the arrow's open head. */
+const GLYPH_TIP_CLEARANCE = ARROW_TIP + ARROW_STROKE + GLYPH_KEYLINE + 0.1;
+/** A thumb-sized grab target round a glyph drawn for a cursor. */
+const GLYPH_HIT_RADIUS = 0.55;
+
+/** A stroke from `from` to `to` with round ends, `half` its half width. */
+function roundStroke(
+  from: THREE.Vector2,
+  to: THREE.Vector2,
+  half: number
+): THREE.ShapeGeometry {
+  const angle = Math.atan2(to.y - from.y, to.x - from.x);
+  const shape = new THREE.Shape();
+  shape.absarc(to.x, to.y, half, angle - Math.PI / 2, angle + Math.PI / 2);
+  shape.absarc(
+    from.x,
+    from.y,
+    half,
+    angle + Math.PI / 2,
+    angle + (3 * Math.PI) / 2
+  );
+  shape.closePath();
+  return new THREE.ShapeGeometry(shape, 8);
+}
+
+/**
+ * The glyph's parts at `grow` past their drawn size: the keyline's. One
+ * open arrow out of the grip along +Y, or with `both` a second along -Y and
+ * a single shaft through the grip, for a drag that goes either way.
+ */
+function glyphGeometries(
+  grow: number,
+  both: boolean
+): {
+  grip: THREE.BufferGeometry;
+  strokes: THREE.BufferGeometry[];
+} {
+  const half = ARROW_STROKE + grow;
+  const head = (sense: number) => {
+    const tip = new THREE.Vector2(0, sense * ARROW_TIP);
+    const back = sense * (ARROW_TIP - ARROW_ARM_BACK);
+    return [
+      roundStroke(new THREE.Vector2(-ARROW_ARM_SPREAD, back), tip, half),
+      roundStroke(new THREE.Vector2(ARROW_ARM_SPREAD, back), tip, half)
+    ];
+  };
+  const shaft = roundStroke(
+    new THREE.Vector2(0, both ? -ARROW_TIP : ARROW_START),
+    new THREE.Vector2(0, ARROW_TIP),
+    half
+  );
+  return {
+    grip: new THREE.CircleGeometry(GRIP_RADIUS + grow, 24),
+    strokes: both ? [shaft, ...head(1), ...head(-1)] : [shaft, ...head(1)]
+  };
+}
+
+/**
+ * Adds the flat glyph to `group`: a blue grip dot on the origin with its
+ * open arrow (or two, `both` ways), all keylined in white, a hover glow and
+ * a thumb-sized grab disc round its middle. Parts are named `<kind>-grip`,
+ * `<kind>-arrow` and `<kind>-keyline`. Every blue part shares one material
+ * and every white one another, opaque at rest, so where strokes overlap at
+ * a tip or the grip they read as one shape.
+ */
+function addGlyph(
+  group: THREE.Group,
+  kind: string,
+  both: boolean
+): {
+  halo: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
+  /** The parts painted for hover and warning: one per material. */
+  painted: THREE.Mesh[];
+} {
+  const blue = handleMaterial(1);
+  const white = new THREE.MeshBasicMaterial({
+    color: 0xffffff,
+    transparent: true,
+    opacity: 1,
+    depthTest: false
+  });
+  const drawn = glyphGeometries(0, both);
+  const keyed = glyphGeometries(GLYPH_KEYLINE, both);
+  const grip = new THREE.Mesh(drawn.grip, blue);
+  grip.name = `${kind}-grip`;
+  const strokes = drawn.strokes.map((geometry) => {
+    const stroke = new THREE.Mesh(geometry, blue);
+    stroke.name = `${kind}-arrow`;
+    return stroke;
+  });
+  const keyline = [keyed.grip, ...keyed.strokes].map((geometry) => {
+    const part = new THREE.Mesh(geometry, white);
+    part.name = `${kind}-keyline`;
+    return part;
+  });
+  // The hover glow keeps the resting colour: the glyph itself darkens under
+  // the pointer, and a dark glow would read as a shadow.
+  const halo = new THREE.Mesh(
+    new THREE.CircleGeometry(GLYPH_HALO_RADIUS, 32),
+    new THREE.MeshBasicMaterial({
+      color: HANDLE_COLOR,
+      transparent: true,
+      opacity: 0,
+      depthTest: false
+    })
+  );
+  const middle = both ? 0 : GLYPH_MIDDLE;
+  halo.position.y = middle;
+  const hit = createHitMesh(
+    new THREE.CircleGeometry(GLYPH_HIT_RADIUS, 16),
+    kind
+  );
+  hit.position.y = middle;
+  addHandleParts(group, [halo, ...keyline, grip, ...strokes, hit]);
+  halo.renderOrder = HANDLE_RENDER_ORDER - 2;
+  for (const part of keyline) part.renderOrder = HANDLE_RENDER_ORDER - 1;
+  return { halo, painted: [grip, hit] };
+}
+
+/**
+ * Turns the glyph flat to the camera with its arrow along `direction` as
+ * the screen shows it. Unlike a pin it never stands on end: a drag axis
+ * pointing at the camera still shows the whole glyph, lying along the way
+ * the axis leans on screen, which is the way the drag reads. It reads that
+ * lean through the drag's own projection (`screenDragAxis`), so where the
+ * axis is too near head-on for the drag to follow it and the drag reads up
+ * the screen instead, the arrow points up the screen too.
+ *
+ * Returns the share of the head-on scale a unit of the axis spans on screen,
+ * 0 where the drag stopped following it: what a length along the axis is
+ * foreshortened by against the glyph, which keeps its size.
+ */
+function orientGlyph(
+  group: THREE.Group,
+  direction: THREE.Vector3,
+  camera: THREE.Camera
+): number {
+  const toCamera = new THREE.Vector3();
+  if ((camera as THREE.OrthographicCamera).isOrthographicCamera) {
+    camera.getWorldDirection(toCamera).negate();
+  } else {
+    toCamera.copy(camera.position).sub(group.position).normalize();
+  }
+  // The drag is read in CSS pixels; only the viewport's shape matters here,
+  // and the camera's own aspect is the canvas's.
+  const aspect = (camera as THREE.OrthographicCamera).isOrthographicCamera
+    ? ((camera as THREE.OrthographicCamera).right -
+        (camera as THREE.OrthographicCamera).left) /
+      Math.max(
+        (camera as THREE.OrthographicCamera).top -
+          (camera as THREE.OrthographicCamera).bottom,
+        0.0001
+      )
+    : (camera as THREE.PerspectiveCamera).aspect;
+  const viewport = { width: 1000 * aspect, height: 1000 };
+  const headOn = headOnPixelsPerUnit(camera, group.position, viewport.height);
+  const axis = direction.clone().normalize();
+  const drag = screenDragAxis(group.position, axis, camera, viewport, headOn);
+  const screenRight = new THREE.Vector3();
+  const screenUp = new THREE.Vector3();
+  camera.matrixWorld.extractBasis(screenRight, screenUp, new THREE.Vector3());
+  // Client +Y runs down the screen.
+  const up = screenRight
+    .normalize()
+    .multiplyScalar(drag.directionX)
+    .addScaledVector(screenUp.normalize(), -drag.directionY);
+  up.addScaledVector(toCamera, -up.dot(toCamera));
+  if (up.length() < 1e-6) up.set(1, 0, 0);
+  up.normalize();
+  const right = new THREE.Vector3().crossVectors(up, toCamera).normalize();
+  group.quaternion.setFromRotationMatrix(
+    new THREE.Matrix4().makeBasis(right, up, toCamera)
+  );
+  // The same test the drag made: below it the drag stopped following.
+  const share = projectedShare(group.position, axis, camera, viewport, headOn);
+  return share >= HEAD_ON_SHARE ? share : 0;
+}
+
+/** A unit of `axis` at `point` on screen, as a share of the head-on scale. */
+function projectedShare(
+  point: THREE.Vector3,
+  axis: THREE.Vector3,
+  camera: THREE.Camera,
+  viewport: { width: number; height: number },
+  headOn: number
+): number {
+  const start = point.clone().project(camera);
+  const end = point.clone().add(axis).project(camera);
+  return (
+    Math.hypot(
+      ((end.x - start.x) * viewport.width) / 2,
+      ((end.y - start.y) * viewport.height) / 2
+    ) / headOn
+  );
+}
+
 export interface EdgeRadiusRigParams {
   origin: HandleVec3;
   /** The way the hand pulls to grow the value; the arrow points along it. */
   direction: HandleVec3;
-  /**
-   * Signed travel of the blend's middle along `direction` per unit of value
-   * (`edgePullPlacement`'s `travel`): negative at an outside edge, where the
-   * blend eats into the material. The dashed leader starts there. Absent, it
-   * starts at `origin`, where the blend stood when the gesture began.
-   */
-  travel?: number;
   /** The arrow's travel along `direction` per unit of value; default 1. */
   reach?: number;
   /**
@@ -838,19 +853,21 @@ export interface EdgeRadiusRigParams {
 }
 
 /**
- * The fillet/chamfer arrow: the same solid double-headed pin as the face and
- * cylinder rigs, standing on the edge along the faces' bisector, or on a
- * picked fillet face along its radius. It is pulled away from the material
- * to grow the blend and follows the hand there, and a dashed leader runs
- * from the middle of the blend — eaten into an outside corner, grown out of
- * an inside one — to the arrow, so the value the chip reads stays tied to
- * the surface it sets.
+ * The fillet/chamfer arrow: a small flat glyph lying in the screen along the
+ * drag, a grip dot with an arrow out of it the way that grows the blend, standing on the edge along the faces' bisector, or off a picked
+ * fillet's corner. It is pulled away from the material to grow the blend and
+ * follows the hand there, and a dashed dimension runs back from it to where
+ * the edge was, so the line the value labels is the pull that set it.
+ *
+ * It is drawn for the hand rather than as a solid in the scene: the solid
+ * pin it replaced turned end-on as the view turned, and was a large lit
+ * object sitting over the very corner being rounded. The face and cylinder
+ * rigs carry the same glyph with an arrow each way.
  */
 export function buildEdgeRadiusHandle(params: EdgeRadiusRigParams): DragRig {
   const kind = 'edge-radius';
   const origin = toVector3(params.origin);
   const direction = toVector3(params.direction).normalize();
-  const travel = params.travel ?? 0;
   const reach = params.reach ?? 1;
   const baseValue = params.baseValue ?? 0;
 
@@ -866,11 +883,7 @@ export function buildEdgeRadiusHandle(params: EdgeRadiusRigParams): DragRig {
   leader.object.name = 'edge-radius-leader';
   worldGroup.add(leader.object);
 
-  const pin = solidPinParts(kind);
-  const arrowParts = [...pin.arrow, pin.hit];
-  addHandleParts(group, arrowParts);
-  addHandleParts(group, [pin.halo]);
-  pin.halo.renderOrder = HANDLE_RENDER_ORDER - 1;
+  const { halo, painted: arrowParts } = addGlyph(group, kind, false);
 
   const presence = createRigPresence([group, worldGroup]);
   let warned = false;
@@ -884,10 +897,7 @@ export function buildEdgeRadiusHandle(params: EdgeRadiusRigParams): DragRig {
           presence.hotness()
         );
     for (const part of arrowParts) {
-      if (part.material instanceof THREE.MeshStandardMaterial) {
-        part.material.color.copy(color);
-        part.material.emissive.copy(color);
-      } else if (
+      if (
         part.material instanceof THREE.MeshBasicMaterial &&
         part.material.visible
       ) {
@@ -897,26 +907,34 @@ export function buildEdgeRadiusHandle(params: EdgeRadiusRigParams): DragRig {
   };
 
   let current = baseValue;
+  /** The axis's on-screen share, from the last `orient`; 1 until then. */
+  let share = 1;
   const place = () => {
     const change = current - baseValue;
     group.position.copy(origin).addScaledVector(direction, change * reach);
     // Match the screen-space sizing of the handle, whose scale the viewer
     // stamps on the group each frame.
     const scale = (group.userData.gizmoScale as number | undefined) ?? 1;
-    const surface = origin.clone().addScaledVector(direction, change * travel);
-    const span = group.position.clone().sub(surface);
+    const span = group.position.clone().sub(origin);
     const length = span.length();
-    // Stops short of the arrow so the line's head stays clear of it, and
-    // only shows once there is a line to draw: at rest the arrow stands on
-    // the blend itself.
-    const clearance = DIMENSION_CLEARANCE * scale;
+    // Stops short of the grip so the line's head stays clear of it, and
+    // only shows once there is a line to draw: at a sharp edge the glyph
+    // stands on the edge itself. Shrinking a radius from the radial frame
+    // brings the glyph back past where it stood, so the line comes in on
+    // the arrow's side and stops short of its head instead.
+    // Both are glyph sizes, which hold on screen, measured along an axis
+    // that foreshortens: divided by its share, they hold on screen too.
+    const ahead = change * reach >= 0;
+    const clearance =
+      ((ahead ? GLYPH_CLEARANCE : GLYPH_TIP_CLEARANCE) * scale) /
+      Math.max(share, HEAD_ON_SHARE);
     const room = length > clearance * 1.5;
     leader.object.visible = room;
     if (room) {
       const end = group.position
         .clone()
         .addScaledVector(span, -clearance / length);
-      leader.update(surface, end, scale);
+      leader.update(origin, end, scale);
     }
   };
   place();
@@ -931,7 +949,7 @@ export function buildEdgeRadiusHandle(params: EdgeRadiusRigParams): DragRig {
       if (!presence.step(dtMs)) {
         return false;
       }
-      presence.rebase(pin.halo.material, PIN_HALO_OPACITY * presence.hotness());
+      presence.rebase(halo.material, PIN_HALO_OPACITY * presence.hotness());
       paintParts();
       return true;
     },
@@ -939,12 +957,7 @@ export function buildEdgeRadiusHandle(params: EdgeRadiusRigParams): DragRig {
       presence.setHot(hot);
     },
     orient(camera: THREE.Camera) {
-      const across = orientPin(group, direction, camera);
-      presence.rebase(
-        pin.ringMaterial,
-        PIN_RING_OPACITY * ringPresenceFor(across)
-      );
-      orderByDepth(pin.solids, camera);
+      share = orientGlyph(group, direction, camera);
       place();
       leader.orient(camera);
     },
@@ -974,16 +987,15 @@ export function buildEdgeRadiusHandle(params: EdgeRadiusRigParams): DragRig {
       return group.position.clone();
     },
     chipLine() {
-      // From the middle of the blend, along the leader, to just past the
-      // arrow's outer head: the viewer lays the value on from there, tilted
-      // to read along it, so it never covers the arrow it labels.
+      // From where the edge was, along the leader, to just past the arrow's
+      // head: the viewer lays the value on from there, tilted to read along
+      // it, so it never covers the glyph it labels.
       const scale = (group.userData.gizmoScale as number | undefined) ?? 1;
-      const change = current - baseValue;
       return {
-        start: origin.clone().addScaledVector(direction, change * travel),
+        start: origin.clone(),
         end: group.position
           .clone()
-          .addScaledVector(direction, (ARROW_HALF_LENGTH + 0.2) * scale)
+          .addScaledVector(direction, (ARROW_TIP + 0.2) * scale)
       };
     },
     dispose() {

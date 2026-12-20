@@ -11,8 +11,10 @@ import {
   type EdgeTopology
 } from '@openzcad/shared';
 import {
+  bevelledBarOperations,
   buildPart,
   flangeOperations,
+  frustumOperations,
   footOperations,
   frontId,
   plateOperations,
@@ -20,6 +22,7 @@ import {
   sheetOf,
   slopedOperations,
   stepOperations,
+  taperSleeveOperations,
   topId
 } from './helpers/drawing-dimension-fixtures';
 import { auditDrawingDimensions } from '../apps/web/src/lib/drawing/dimensionAudit';
@@ -625,5 +628,110 @@ describe('D06 dimension audit: blends', () => {
       expect.objectContaining({ annotationId: id('centre'), reason: 'derived' })
     ]);
     expect(audit.required).toBe(before.required);
+  });
+});
+
+describe('D06 dimension audit: kinds it does not read', () => {
+  it('says a resolved arc angle is outside the check, and a broken one measures nothing (#2288)', async () => {
+    const { bodies, bodyId, body } = await build(roundedOperations());
+    const arc = refOf(bodyId, circleEdge(body, 5, { y: body.bbox.min.y }));
+    const arcAngle = (
+      name: string,
+      edge: DrawingEdgeRef,
+      extra: Partial<DrawingAnnotation> = {}
+    ) =>
+      ({
+        annotationId: id(name),
+        kind: 'arc-angle',
+        viewId: frontId,
+        edge,
+        placementMm: { x: 20, y: 20 },
+        ...extra
+      }) as DrawingAnnotation;
+    const audit = auditDrawingDimensions(
+      sheetOf(bodyId, [
+        arcAngle('arc', arc),
+        // The same arc, toleranced as in the report.
+        arcAngle('toleranced', arc, {
+          tolerance: { kind: 'deviation', upper: 0.0125, lower: -0.000001 }
+        }),
+        // An edge the model no longer has.
+        arcAngle('broken', { bodyId, hash: 7 }),
+        // A reference dimension states nothing to check.
+        arcAngle('reference', arc, {
+          reference: true
+        })
+      ]),
+      bodies,
+      'mm'
+    );
+    expect(audit.unchecked).toEqual([
+      {
+        annotationId: id('arc'),
+        message:
+          'It measures the angle an arc sweeps, which this check does not read.'
+      },
+      {
+        annotationId: id('toleranced'),
+        message:
+          'It measures the angle an arc sweeps, which this check does not read.'
+      },
+      {
+        annotationId: id('broken'),
+        message: 'It does not measure anything in the current model.'
+      }
+    ]);
+  });
+});
+
+describe('#2214: a frustum wall is a taper, stated to the axis', () => {
+  const taper =
+    '1.79° taper to the axis (1:16 on diameter): its size and position need a dimension this check does not read yet.';
+
+  it.each([
+    ['widening downward', 13, 12],
+    ['widening upward', 12, 13]
+  ])(
+    'reads a 1:16 Cone primitive %s as a taper, not an 88.2° chamfer',
+    async (_, bottom, top) => {
+      const { bodies, bodyId } = await build(frustumOperations(bottom, top));
+      const audit = auditDrawingDimensions(sheetOf(bodyId), bodies, 'mm');
+      expect(messages(audit.missing)).toEqual([
+        'Z: nothing locates the face at z = 32 from the face at z = 0.'
+      ]);
+      expect(messages(audit.unmeasurable)).toEqual([taper]);
+    }
+  );
+
+  it("states a stepped sleeve's 1:16 taper on the same basis", async () => {
+    const { bodies, bodyId } = await build(taperSleeveOperations());
+    const audit = auditDrawingDimensions(sheetOf(bodyId), bodies, 'mm');
+    expect(messages(audit.unmeasurable)).toEqual([taper]);
+    expect(messages(audit.missing)).toEqual([
+      'Ø28 diameter.',
+      'Ø12 diameter.',
+      'Z: nothing locates the face at z = 16 from the face at z = 0.',
+      'Z: nothing locates the face at z = 30 from the face at z = 0.'
+    ]);
+  });
+
+  it("states a steep taper's diameter ratio the other way round, never 1:0", async () => {
+    // R13 → R1 over 0.05: 24 of diameter in 0.05 of length, 480:1.
+    const { bodies, bodyId } = await build(frustumOperations(13, 1, 0.05));
+    const audit = auditDrawingDimensions(sheetOf(bodyId), bodies, 'mm');
+    expect(messages(audit.unmeasurable)).toEqual([
+      '89.76° taper to the axis (480:1 on diameter): its size and position need a dimension this check does not read yet.'
+    ]);
+  });
+
+  it('keeps an edge bevel a chamfer, sized along the axis at its angle to it', async () => {
+    const { bodies, bodyId } = await build(bevelledBarOperations());
+    const audit = auditDrawingDimensions(sheetOf(bodyId), bodies, 'mm');
+    expect(messages(audit.missing)).toEqual([
+      'Ø40 diameter.',
+      '4 × 26.6° chamfer.',
+      'Z: nothing locates the face at z = 30 from the face at z = 0.'
+    ]);
+    expect(audit.unmeasurable).toEqual([]);
   });
 });

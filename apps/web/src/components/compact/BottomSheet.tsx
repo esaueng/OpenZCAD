@@ -17,6 +17,7 @@ import {
   SHEET_DETENT_NAMES,
   SHEET_PEEK_PX,
   nearestDetent,
+  flickDetent,
   sheetEscape,
   sheetReducer,
   type SheetAction,
@@ -26,6 +27,7 @@ import {
 import { OWN_ENTER_ATTRIBUTE } from '../../lib/exactEntryShortcut';
 import { SHEET_INERT_ATTRIBUTE, SHEET_OVERLAY_ATTRIBUTE } from './compactSlots';
 import { SheetHeadActionHost } from './sheetHeadAction';
+import { useLiftTaps } from './liftTaps';
 
 /** What a press on the sheet's surface leaves to itself, not to a drag. */
 const SURFACE_DRAG_EXCLUDED =
@@ -131,6 +133,18 @@ function typingInActive(): boolean {
   );
 }
 
+/** A pushed page as drawn this render (`renderPage`). */
+export interface SheetPageView {
+  title: string;
+  content: ReactNode;
+  /**
+   * Opened on its own (a panel from the bottom bar), not drilled into from
+   * the sheet: alone over the root it leads with its title and has Close
+   * only, as an iOS sheet does. Over another page it keeps Back.
+   */
+  topLevel?: boolean;
+}
+
 /** What opened a page, to give focus back to when the page goes. */
 interface PageOpener {
   element: HTMLElement | null;
@@ -157,11 +171,13 @@ interface BottomSheetProps {
   hasRoot: boolean;
   /** The root page: what the workspace puts in the sheet. */
   children?: ReactNode;
+  /** Keep this page mounted and inert behind the top page while inspecting a draft. */
+  coveredPageKey?: string | null;
   /**
    * A pushed page's title and content, drawn from current state on every
    * render; null draws it empty.
    */
-  renderPage(key: string): { title: string; content: ReactNode } | null;
+  renderPage(key: string): SheetPageView | null;
   /** A cross-fade in place of the spring between heights. */
   reducedMotion?: boolean;
   /**
@@ -240,6 +256,7 @@ export function BottomSheet({
   hasRoot,
   children,
   renderPage,
+  coveredPageKey,
   reducedMotion = false,
   background,
   companions,
@@ -256,6 +273,7 @@ export function BottomSheet({
     pointerId: number;
     startY: number;
     startHeight: number;
+    touchStart: number | null;
     moved: boolean;
     /**
      * A tap (no drag) is nothing: started on the row's surface, or on the
@@ -280,6 +298,18 @@ export function BottomSheet({
     active: boolean;
   } | null>(null);
   const [swipeX, setSwipeX] = useState<number | null>(null);
+  // Back runs on a finger's lift: the tap right after a flick (of the
+  // grabber, or off a row's swipe) makes no click on Linux and ChromeOS
+  // (#3064). An edge swipe begun on it takes its press over.
+  const backTap = useLiftTaps<'back'>();
+  const backRef = useRef<HTMLButtonElement | null>(null);
+  const goBack = () => {
+    // A field on the page commits as it blurs (Draw's title block). A
+    // click's mousedown gives Back the focus first; a finger's lift makes
+    // none, so Back takes it here, before the page and its field go.
+    backRef.current?.focus({ preventScroll: true });
+    dispatch({ type: 'pop' });
+  };
   const [dragHeight, setDragHeight] = useState<number | null>(null);
   const [dragMorph, setDragMorph] = useState<'raise' | 'lower' | null>(null);
   // How far the dragged sheet stands between its row (0) and half height
@@ -293,6 +323,10 @@ export function BottomSheet({
   const { detent, stack } = state;
   const page = stack.length > 0 ? stack[stack.length - 1]! : null;
   const drawn = page ? renderPage(page.key) : null;
+  // A top-level page alone over the root has one way out, Close: Back
+  // went to the same tray at nearly the same height (the iPhone polish
+  // review). Over another page it keeps Back to that page.
+  const topLevel = drawn?.topLevel === true && stack.length === 1;
   // The open page's slot beside Close (SheetHeadAction).
   const [headActionHost, setHeadActionHost] = useState<HTMLElement | null>(
     null
@@ -591,10 +625,11 @@ export function BottomSheet({
   };
 
   const onGrabberPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0 || !sheetRef.current) return;
+    if (event.button !== 0 || dragRef.current || !sheetRef.current) return;
     dragRef.current = {
       pointerId: event.pointerId,
       startY: event.clientY,
+      touchStart: event.pointerType === 'touch' ? event.timeStamp : null,
       startHeight: sheetRef.current.getBoundingClientRect().height,
       moved: false,
       tapIsNothing: asRow,
@@ -629,7 +664,18 @@ export function BottomSheet({
       setDragHeight(null);
       setDragMorph(null);
       if (drag.hold) return;
-      const next = nearestDetent(height, hostHeight(), canClose, isSideSheet());
+      const side = isSideSheet();
+      const nearest = nearestDetent(height, hostHeight(), canClose, side);
+      const next =
+        drag.touchStart === null
+          ? nearest
+          : flickDetent(
+              detent,
+              nearest,
+              drag.startY - event.clientY,
+              event.timeStamp - drag.touchStart,
+              side
+            );
       if (rowRaised(next, true)) return;
       if (drag.morph === 'lower' && pageLowered(next, true)) return;
       dispatch({ type: 'set-detent', detent: next });
@@ -641,7 +687,8 @@ export function BottomSheet({
       });
     }
   };
-  const onGrabberPointerCancel = () => {
+  const onGrabberPointerCancel = (event: ReactPointerEvent<HTMLElement>) => {
+    if (dragRef.current?.pointerId !== event.pointerId) return;
     dragRef.current = null;
     setDragHeight(null);
     setDragMorph(null);
@@ -651,12 +698,13 @@ export function BottomSheet({
   // A tap there is nothing; only a drag moves the sheet.
   const onSurfacePointerDown = (event: PointerEvent) => {
     const sheet = sheetRef.current;
-    if (!asRow || event.button !== 0 || !sheet) return;
+    if (!asRow || event.button !== 0 || dragRef.current || !sheet) return;
     const target = event.target as Element | null;
     if (target?.closest(SURFACE_DRAG_EXCLUDED)) return;
     dragRef.current = {
       pointerId: event.pointerId,
       startY: event.clientY,
+      touchStart: event.pointerType === 'touch' ? event.timeStamp : null,
       startHeight: sheet.getBoundingClientRect().height,
       moved: false,
       tapIsNothing: true,
@@ -710,6 +758,9 @@ export function BottomSheet({
       }
       if (dx < 10 || dx <= Math.abs(dy)) return;
       swipe.active = true;
+      // Begun on Back, the swipe is the gesture: Back's lift pops nothing,
+      // even back where it started.
+      backTap.cancel(event.pointerId);
       event.currentTarget.setPointerCapture?.(event.pointerId);
     }
     setSwipeX(Math.max(0, dx));
@@ -957,7 +1008,7 @@ export function BottomSheet({
         {/* The sheet's own controls and pages keep their Enter; the
           workspace's content under them keeps the workspace's keys. */}
         <div
-          className="compact-sheet-head"
+          className={`compact-sheet-head${topLevel ? ' is-top-level' : ''}`}
           {...{ [OWN_ENTER_ATTRIBUTE]: '' }}
           // The leading edge beside the title swipes back as the page's does.
           onPointerDown={page ? onPagePointerDown : undefined}
@@ -965,16 +1016,17 @@ export function BottomSheet({
           onPointerUp={page ? onPagePointerUp : undefined}
           onPointerCancel={page ? onPagePointerCancel : undefined}
         >
-          {page ? (
+          {page && !topLevel ? (
             <button
               type="button"
               className="compact-icon-button"
+              ref={backRef}
               aria-label="Back"
-              onClick={() => dispatch({ type: 'pop' })}
+              {...backTap('back', goBack)}
             >
               <ChevronLeft size={22} aria-hidden="true" />
             </button>
-          ) : asRow ? null : (
+          ) : asRow || topLevel ? null : (
             <span className="compact-sheet-head-spacer" aria-hidden="true" />
           )}
           <div
@@ -1008,18 +1060,21 @@ export function BottomSheet({
           {asRow ? null : (
             <button
               type="button"
-              className="compact-icon-button"
+              className="compact-icon-button compact-sheet-close"
               aria-label="Close sheet"
-              onClick={() => dispatch({ type: 'close' })}
+              // A top-level page's Close stands in for the Back it lost:
+              // the root comes back at the height it stood at, a form
+              // at half stays at half (review of #3322).
+              onClick={() => dispatch({ type: topLevel ? 'pop' : 'close' })}
             >
               {/* Over the workspace's own content the button only lowers
                   the sheet to its row: a chevron says so, where an X stood
                   over a running tool's Cancel, the same X meaning
                   something else (the iPhone review). */}
               {hasRoot && page === null ? (
-                <ChevronDown size={20} aria-hidden="true" />
+                <ChevronDown size={18} aria-hidden="true" />
               ) : (
-                <X size={20} aria-hidden="true" />
+                <X size={18} aria-hidden="true" />
               )}
             </button>
           )}
@@ -1031,35 +1086,45 @@ export function BottomSheet({
           lands on it there. */}
         <div
           className="compact-sheet-body"
+          data-sheet-root=""
           hidden={page !== null}
           inert={page !== null}
         >
           {children}
         </div>
-        {page ? (
-          <div
-            key={page.key}
-            data-page={page.key}
-            className={`compact-sheet-body${swipeX !== null ? ' is-swiping' : ''}`}
-            style={
-              swipeX !== null
-                ? {
-                    transform: `translateX(${Math.round(swipeX)}px)`,
-                    opacity: Math.max(0.4, 1 - swipeX / 320)
-                  }
-                : undefined
-            }
-            onPointerDown={onPagePointerDown}
-            onPointerMove={onPagePointerMove}
-            onPointerUp={onPagePointerUp}
-            onPointerCancel={onPagePointerCancel}
-            {...{ [OWN_ENTER_ATTRIBUTE]: '' }}
-          >
-            <SheetHeadActionHost.Provider value={headActionHost}>
-              {drawn?.content}
-            </SheetHeadActionHost.Provider>
-          </div>
-        ) : null}
+        {page &&
+          [coveredPageKey, page.key].map((key) => {
+            if (!key) return null;
+            const hidden = key !== page.key;
+            return (
+              <div
+                key={key}
+                hidden={hidden}
+                inert={hidden}
+                data-page={hidden ? undefined : key}
+                className={`compact-sheet-body${swipeX !== null ? ' is-swiping' : ''}`}
+                style={
+                  swipeX !== null
+                    ? {
+                        transform: `translateX(${Math.round(swipeX)}px)`,
+                        opacity: Math.max(0.4, 1 - swipeX / 320)
+                      }
+                    : undefined
+                }
+                onPointerDown={onPagePointerDown}
+                onPointerMove={onPagePointerMove}
+                onPointerUp={onPagePointerUp}
+                onPointerCancel={onPagePointerCancel}
+                {...{ [OWN_ENTER_ATTRIBUTE]: '' }}
+              >
+                <SheetHeadActionHost.Provider
+                  value={hidden ? null : headActionHost}
+                >
+                  {hidden ? renderPage(key)?.content : drawn?.content}
+                </SheetHeadActionHost.Provider>
+              </div>
+            );
+          })}
         {/* The page the row opens when let go, drawn as it will stand
           (its head, then its body) and uncovered as the sheet is pulled
           up: a picture only, which the finger never reaches. */}

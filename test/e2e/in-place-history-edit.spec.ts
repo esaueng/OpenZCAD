@@ -3,7 +3,8 @@ import {
   booleanBodies,
   createProjectDocument,
   listFeaturesInOrder,
-  patternBody
+  patternBody,
+  transformBody
 } from '@openzcad/document-core';
 import {
   toUserId,
@@ -242,6 +243,71 @@ test(
         '.body-row:not(.consumed) .body-row-main'
       )
     ).toHaveAttribute('aria-pressed', 'true');
+  }
+);
+
+test(
+  'switching straight to another edit with the same picks selects its picks (#3004)',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    test.setTimeout(120_000);
+    let document = createProjectDocument('Scale copies', toUserId('user_e2e'));
+    document = addPrimitiveFeature(document, {
+      name: 'Block',
+      primitiveKind: 'box',
+      dimensions: { width: 10, height: 10, depth: 10 }
+    });
+    const [source] = listFeaturesInOrder(document).flatMap((feature) =>
+      feature.bodyId ? [feature.bodyId] : []
+    );
+    // Two Scale copies of one source body: both edits pick only that body.
+    ({ document } = transformBody(document, {
+      name: 'Double',
+      targetBodyId: source!,
+      translation: { x: 0, y: 0, z: 0 },
+      scale: 2,
+      copy: true,
+      bodyName: 'Double copy'
+    }));
+    const tripled = transformBody(document, {
+      name: 'Triple',
+      targetBodyId: source!,
+      translation: { x: 0, y: 0, z: 0 },
+      scale: 3,
+      copy: true,
+      bodyName: 'Triple copy'
+    });
+    document = tripled.document;
+    const triple = tripled.bodyId;
+    await openDocument(page, document, '3');
+    const canvas = page.locator('.viewer-host canvas');
+    await revealModelPanel(page, 'Objects');
+    const objects = modelPanel(page, 'Objects');
+    await objects
+      .getByRole('button', { name: 'Hide body Triple copy', exact: true })
+      .click();
+    await expect(canvas).toHaveAttribute('data-e2e-rendered-bodies', '2');
+
+    await editFromHistory(page, 'Double');
+    await expect(canvas).toHaveAttribute('data-e2e-selected-bodies', source!);
+    // Straight to the other copy's row: its command's pick is the selection,
+    // not what the row selected for the hidden copy (nothing).
+    await editFromHistory(page, 'Triple');
+    await expect(canvas).toHaveAttribute('data-e2e-selected-bodies', source!);
+
+    await revealModelPanel(page, 'Objects');
+    await objects
+      .getByRole('button', { name: 'Show body Triple copy', exact: true })
+      .click();
+    await enterCommandValue(page, 'factor', '4');
+    await finishInPlaceCommand(page, 'Edit Triple');
+    await expect(page.getByRole('contentinfo')).toContainText('Edited Triple', {
+      timeout: 30_000
+    });
+    // The landed edit selects its rebuilt, visible copy.
+    await expect(canvas).toHaveAttribute('data-e2e-selected-bodies', triple, {
+      timeout: 30_000
+    });
   }
 );
 

@@ -201,6 +201,36 @@ describe('transform copy (M10)', { timeout: 60_000 }, () => {
     }
   );
 
+  it('copies a colour the source inherits through a step that replaced it', async () => {
+    // Pick a colour, offset the block (a new result body that inherits it),
+    // then copy the offset: the copy is drawn as its source is.
+    const { manager, blockId } = block();
+    const source = listNodesByKind(manager.document, 'body')[0]!;
+    manager.execute(
+      commandFactories.setNodeMetadata({
+        nodeId: source.id,
+        metadata: {
+          [BODY_COLOR_METADATA_KEY]: '#5f8fe8',
+          [BODY_COLOR_CHOSEN_METADATA_KEY]: true
+        }
+      })
+    );
+    manager.execute(
+      commandFactories.offsetSolidBody({
+        name: 'Offset',
+        targetBodyId: blockId,
+        distance: 1
+      })
+    );
+    const offsetId = manager.document.bodyOrder.at(-1)!;
+    manager.execute(copyCommand(offsetId));
+    const copiedId = manager.document.bodyOrder.at(-1)!;
+    expect(copiedId).not.toBe(offsetId);
+    const derived = await adapter.syncDocument(manager.document);
+    expect(derived.bodyRepresentations[offsetId]!.color).toBe('#5f8fe8');
+    expect(derived.bodyRepresentations[copiedId]!.color).toBe('#5f8fe8');
+  });
+
   it('keeps a copy of a default-colored copy neutral', async () => {
     const { manager, blockId } = block();
     manager.execute(copyCommand(blockId));
