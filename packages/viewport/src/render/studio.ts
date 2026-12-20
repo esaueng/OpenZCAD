@@ -116,7 +116,10 @@ export function createStudioEnvironment(
   });
   scene.add(new THREE.Mesh(geometry, material));
   const pmrem = new THREE.PMREMGenerator(renderer);
-  const target = pmrem.fromScene(scene, 0.04, 0.1, 100);
+  // This rig contains only a smooth gradient and a broad lobe. At 64
+  // texels per face edge even the initial 0.04 radian blur spans more
+  // than a texel. Avoid filtering 16× as many texels at the default 256.
+  const target = pmrem.fromScene(scene, 0.04, 0.1, 100, { size: 64 });
   pmrem.dispose();
   geometry.dispose();
   material.dispose();

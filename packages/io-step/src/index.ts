@@ -1,4 +1,5 @@
 import { boundedName } from '@openzcad/shared';
+import { afterString, commentEnd, productLabel } from './flat-product-names';
 /**
  * STEP (ISO 10303-21) import-side helpers.
  *
@@ -152,41 +153,168 @@ export function sanitizeStepHeaderPrivacy(
  */
 const MAX_METADATA_MATCHES = 1_000;
 
-function collectMatches(
-  text: string,
-  pattern: RegExp,
-  map: (match: RegExpExecArray) => string | undefined
-): string[] {
-  const collected: string[] = [];
-  for (const match of text.matchAll(pattern)) {
-    const value = map(match);
-    if (value) {
-      collected.push(boundedName(value));
-    }
-    if (collected.length >= MAX_METADATA_MATCHES) {
-      break;
-    }
+/** The index of the next token from `at`, past whitespace and comments. */
+function nextToken(text: string, at: number): number {
+  for (;;) {
+    while (at < text.length && /\s/.test(text[at]!)) at++;
+    if (text[at] !== '/') return at;
+    const end = commentEnd(text, at);
+    if (end === -1) return at;
+    at = end;
   }
-  return collected;
 }
 
 /**
  * Lightweight metadata scan of a STEP file (product names and colors). The
  * geometry itself is imported by the kernel; this only reads the labels needed
- * to describe the file to the user.
+ * to describe the file to the user: each PRODUCT's identifier and each
+ * COLOUR_RGB's name, decoded from Part 21 string syntax.
  */
 export function parseStepMetadata(
   fileName: string,
   text: string
 ): ParsedStepMetadata {
-  const products = collectMatches(
-    text,
-    /PRODUCT\('([^']+)'/g,
-    (match) => match[1]
-  );
-  const colors = collectMatches(text, /COLOUR_RGB\('([^']*)'/g, (match) =>
-    match[1] ? match[1] : 'unnamed'
-  );
+  return scanMetadata(fileName, text, false);
+}
+
+/** Import naming needs only the first usable identifier, often before the geometry. */
+export function firstStepProductName(text: string): string | undefined {
+  return scanMetadata('', text, true).products[0];
+}
+
+/**
+ * Check the gap before a prospective keyword. A literal or comment spanning
+ * the keyword moves the cursor past it. Search only this gap, so an early
+ * product does not cost a scan of the remaining geometry. Empty string
+ * arguments are very common on geometry records: use indexOf for those
+ * instead of allocating a regex match per vertex.
+ */
+function skipLiterals(text: string, from: number, to: number): number {
+  const gap = text.slice(from, to);
+  const special = /["</]/g;
+  let at = from;
+  let nextSpecial = from - 1;
+  let quote = from - 1;
+  while (at < to) {
+    if (nextSpecial < at) {
+      special.lastIndex = at - from;
+      nextSpecial = special.test(gap) ? from + special.lastIndex - 1 : to;
+    }
+    if (quote < at) {
+      const index = gap.indexOf("'", at - from);
+      quote = index < 0 ? to : from + index;
+    }
+    if (quote < nextSpecial) {
+      at = text[quote + 1] === "'" ? quote + 2 : afterString(text, quote);
+    } else if (nextSpecial === to) {
+      return to;
+    } else if (text[nextSpecial] === '/') {
+      const end = commentEnd(text, nextSpecial);
+      at = end === -1 ? nextSpecial + 1 : end;
+    } else {
+      const end = text.indexOf(
+        text[nextSpecial] === '"' ? '"' : '>',
+        nextSpecial + 1
+      );
+      if (end === -1) return text.length;
+      at = end + 1;
+    }
+  }
+  return at;
+}
+
+/**
+ * After a quoted or commented keyword, skip neighbouring literals directly.
+ * Descriptive records often repeat the same text. Searching for candidates
+ * inside each one and then rejecting them would scan every record twice.
+ * Bound the lookahead so a single comment cannot slow a long geometry tail.
+ */
+function skipRepeatedLiterals(text: string, from: number): number {
+  // Match only the first letter of a keyword so the caller can resume at it.
+  const markers = /['"</]|\b(?:P(?=RODUCT\b)|C(?=OLOUR_RGB\b))/gi;
+  const limit = from + 16_384;
+  markers.lastIndex = from;
+  while (markers.lastIndex < limit && markers.test(text)) {
+    const at = markers.lastIndex - 1;
+    switch (text[at]) {
+      case "'":
+        markers.lastIndex = afterString(text, at);
+        break;
+      case '/': {
+        const end = commentEnd(text, at);
+        if (end !== -1) markers.lastIndex = end;
+        break;
+      }
+      case '<':
+      case '"': {
+        const end = text.indexOf(text[at] === '"' ? '"' : '>', at + 1);
+        if (end === -1) return text.length;
+        markers.lastIndex = end + 1;
+        break;
+      }
+      default:
+        return at;
+    }
+  }
+  return markers.lastIndex || text.length;
+}
+
+function scanMetadata(
+  fileName: string,
+  text: string,
+  firstOnly: boolean
+): ParsedStepMetadata {
+  const products: string[] = [];
+  const colors: string[] = [];
+  // Once there are no more candidate keywords, the remaining geometry
+  // never needs tokenizing. Each gap is checked only once.
+  const product = /\bPRODUCT\b/gi;
+  const colour = /\bCOLOUR_RGB\b/gi;
+  const both = /\b(?:PRODUCT|COLOUR_RGB)\b/gi;
+  let cursor = 0;
+  while (
+    products.length < MAX_METADATA_MATCHES ||
+    colors.length < MAX_METADATA_MATCHES
+  ) {
+    const markers =
+      firstOnly || colors.length === MAX_METADATA_MATCHES
+        ? product
+        : products.length === MAX_METADATA_MATCHES
+          ? colour
+          : both;
+    markers.lastIndex = cursor;
+    const match = markers.exec(text);
+    if (!match) break;
+    const at = match.index;
+    const token = match[0];
+    cursor = skipLiterals(text, cursor, at);
+    if (cursor > at) {
+      cursor = skipRepeatedLiterals(text, cursor);
+      continue;
+    }
+    cursor = markers.lastIndex;
+    // `!PRODUCT` names a user-defined entity, not the AP's PRODUCT.
+    if (text[at - 1] === '!') continue;
+    const isProduct = token.toUpperCase() === 'PRODUCT';
+    const target = isProduct ? products : colors;
+    const open = nextToken(text, markers.lastIndex);
+    if (text[open] !== '(') continue;
+    const quote = nextToken(text, open + 1);
+    cursor = quote;
+    if (text[quote] !== "'") continue;
+    let end = text.indexOf("'", quote + 1);
+    while (end !== -1 && text[end + 1] === "'") {
+      end = text.indexOf("'", end + 2);
+    }
+    // An unterminated string runs to the end of the file: nothing follows.
+    if (end === -1) break;
+    const close = end + 1;
+    cursor = close;
+    const label = productLabel(text.slice(quote, close));
+    if (label) target.push(boundedName(label));
+    else if (!isProduct) target.push('unnamed');
+    if (firstOnly && products.length) break;
+  }
   return { name: fileName, products, colors };
 }
 

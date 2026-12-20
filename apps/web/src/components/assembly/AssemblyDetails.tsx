@@ -63,6 +63,9 @@ import {
   nextPositionName,
   setAnimatePrefs,
   sliderRange,
+  sliderTrack,
+  sliderTrackPosition,
+  sliderTrackValue,
   sweepUnavailableReason,
   unitSymbol,
   unsolvedReasonText,
@@ -474,9 +477,9 @@ export function JointDetails({
         <p className="assembly-recording" role="note">
           <span className="motion-recording-dot" aria-hidden="true" />
           <span>
-            Recording into {study.name}: a value set here is keyed at{' '}
+            Recording into {study.name}: values key at{' '}
             {formatStudyTime(Math.min(studyTimeS, study.durationS))} s. Close
-            the animation to change where the joint rests.
+            the animation to edit the rest pose.
           </span>
         </p>
       ) : null}
@@ -484,6 +487,9 @@ export function JointDetails({
       {units.map((unit, dof) => {
         const value = values[dof] ?? 0;
         const range = sliderRange(unit, joint.limits[dof], value, lengthUnit);
+        const step = unit === 'deg' ? 0.5 : lengthScale.step;
+        // Whole steps to either end, so Home and End reach the limits (#2180).
+        const track = sliderTrack(range, step);
         const label = dofLabel(joint.kind, dof);
         const limit = joint.limits[dof] ?? null;
         const withLimit = (next: AssemblyDofLimit | null) =>
@@ -498,14 +504,21 @@ export function JointDetails({
                 type="range"
                 className="assembly-slider"
                 aria-label={`${label} slider`}
-                min={range.min}
-                max={range.max}
-                step={unit === 'deg' ? 0.5 : lengthScale.step}
-                value={value}
+                min={track.min}
+                max={track.max}
+                step={track.step}
+                value={sliderTrackPosition(value, range, track)}
                 disabled={unsolved !== null || lockedDof(dof)}
                 onChange={(event) => {
                   sliderChanged.current = true;
-                  preview(dof, Number(event.currentTarget.value));
+                  preview(
+                    dof,
+                    sliderTrackValue(
+                      Number(event.currentTarget.value),
+                      range,
+                      track
+                    )
+                  );
                 }}
                 onPointerUp={commitSlider}
                 onKeyUp={commitSlider}
@@ -768,17 +781,29 @@ export function ComponentDetails({
   model,
   component,
   unavailable,
+  checking,
   rowPart,
+  staleNote,
   onInstanceAdded,
   onRename
 }: AssemblyDetailsProps & {
   component: AssemblyComponent;
+  /**
+   * #2185: why its source has no geometry (deleted, or failed to rebuild
+   * and naming the feature to repair), from `staleSourceFlag`.
+   */
+  staleNote?: string;
   onInstanceAdded(componentId: string): void;
   /**
    * F06 (#2463): the part's own configuration row failed to build, so the
    * view leaves it out rather than draw the active row in its place.
    */
   unavailable?: AssemblyUnavailablePart;
+  /**
+   * #3196: the part's own configuration row is still being built, or can't
+   * be for now: what its row's badge says, so the details say it too.
+   */
+  checking?: string;
   /**
    * #2390: the part's own configuration row as it shows it, when the part
    * names another row: its body is named from that row's build, as the
@@ -856,12 +881,11 @@ export function ComponentDetails({
       aria-label={`${component.name} details`}
     >
       <p className="assembly-details-kind">{roleText}</p>
-      {bodyName === null ? (
+      {/* #3196: in the order the part's row flags it, so the two agree. */}
+      {staleNote ? (
         <p className="assembly-banner" role="status">
           <TriangleAlert size={14} aria-hidden="true" />
-          <span>
-            {component.name} has a stale source. Its body no longer resolves.
-          </span>
+          <span>{staleNote}</span>
         </p>
       ) : unavailable ? (
         <p className="assembly-banner" role="status">
@@ -869,6 +893,17 @@ export function ComponentDetails({
           <span>
             Not shown: configuration “{unavailable.rowName}” can't be built.{' '}
             {unavailableDetail(document, unavailable)}
+          </span>
+        </p>
+      ) : checking ? (
+        <p className="assembly-muted" role="status">
+          {checking}
+        </p>
+      ) : bodyName === null ? (
+        <p className="assembly-banner" role="status">
+          <TriangleAlert size={14} aria-hidden="true" />
+          <span>
+            {component.name} has a stale source. Its body no longer resolves.
           </span>
         </p>
       ) : (

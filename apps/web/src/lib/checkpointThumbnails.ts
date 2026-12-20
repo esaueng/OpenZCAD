@@ -1,3 +1,4 @@
+import type { DerivedBodyRepresentation } from '@openzcad/shared';
 import { LOCAL_PROJECT_CHECKPOINT_THUMBNAIL_STORE as STORE } from './localProjectSchema';
 import {
   CHECKPOINT_THUMBNAIL_AGE_INDEX,
@@ -86,7 +87,8 @@ export async function saveCheckpointThumbnail(
 export function loadCheckpointThumbnails(
   checkpointIds: readonly string[]
 ): Promise<Map<string, string>> {
-  if (checkpointIds.length === 0) return Promise.resolve(new Map<string, string>());
+  if (checkpointIds.length === 0)
+    return Promise.resolve(new Map<string, string>());
   return scopedTransaction('readonly', [STORE], async (store) => {
     const thumbnails = store(STORE);
     const records = await Promise.all(
@@ -112,4 +114,27 @@ export function hasCheckpointThumbnail(checkpointId: string): Promise<boolean> {
   return scopedTransaction('readonly', [STORE], async (store) =>
     settled(store(STORE).count(checkpointId)).then((count) => count > 0)
   );
+}
+
+/**
+ * Draws a save point's card from `bodies` (meshes already in memory) and
+ * keeps it, unless this device already holds one. Throws what the caller
+ * ignores: a card is a convenience. Moved here from `App.tsx`, which already
+ * loaded this module first, so the drawing loads with it (#2861).
+ */
+export async function drawCheckpointThumbnail(
+  projectId: string,
+  checkpointId: string,
+  bodies: DerivedBodyRepresentation[]
+): Promise<void> {
+  if (await hasCheckpointThumbnail(checkpointId)) return;
+  const { renderPartThumbnail } = await import('./partThumbnail');
+  const source = await renderPartThumbnail(bodies);
+  if (!source) return;
+  await saveCheckpointThumbnail({
+    checkpointId,
+    projectId,
+    source,
+    capturedAt: new Date().toISOString()
+  });
 }

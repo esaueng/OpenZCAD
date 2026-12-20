@@ -42,7 +42,7 @@
   border: var(--border-thin);
   border-radius: var(--radius-lg);
   background: var(--color-surface);
-  box-shadow: var(--shadow-2);
+  box-shadow: var(--surface-rim), var(--shadow-2);
   text-align: center;
 }
 

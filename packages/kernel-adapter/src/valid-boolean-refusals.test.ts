@@ -29,9 +29,10 @@ import {
 
 /**
  * Issues #2333, #2075, #2161 and #2175 on the real kernel: exact Subtracts
- * of valid geometry that the pinned kernel (Remus 2026.1.173) refuses. From
- * Remus 2b99337 the kernel builds the #2075 side-opening groove, which is
- * held here to its closed forms and to the material at points through it.
+ * of valid geometry that the kernel refused as filed (Remus 2026.1.173).
+ * From Remus 2b99337 the kernel builds the #2075 side-opening groove, and
+ * from Remus c1aa1cd (esaueng/remus#2319) the #2333 torus inside a torus;
+ * both are held here to their closed forms.
  *
  * The rule under test: such a boolean builds the correct body, or refuses
  * for a cause it can stand behind. It never refuses with advice about an
@@ -67,6 +68,9 @@ interface Expected {
   /** Face count of each shell, outer first. */
   shells: number[];
   bounds: number[];
+  /** Points that must be material, and points that must be void or outside. */
+  inside?: readonly (readonly [number, number, number])[];
+  outside?: readonly (readonly [number, number, number])[];
 }
 
 /**
@@ -102,6 +106,16 @@ function settle(
   Array.from(kernel.boundingBox(solid)).forEach((value, index) =>
     expect(value).toBeCloseTo(expected.bounds[index]!, 6)
   );
+  for (const [points, side] of [
+    [expected.inside ?? [], 'inside'],
+    [expected.outside ?? [], 'outside']
+  ] as const) {
+    for (const point of points) {
+      expect(kernel.classifyPoint(solid, ...point, 1e-7), String(point)).toBe(
+        side
+      );
+    }
+  }
   return 'builds';
 }
 
@@ -154,7 +168,10 @@ describe('exact Subtracts of valid geometry the pinned kernel refuses', () => {
       kernel.makeTorus(major, minor, 32);
     const TORUS = (minor: number) => 2 * Math.PI ** 2 * 20 * minor ** 2;
 
-    it('refuses the coaxial torus by naming the cavity it would leave', () => {
+    it('builds the coaxial torus cavity as one solid with a toroidal inner shell', () => {
+      // Refused as `creates_sealed_cavity` through Remus 2026.1.210. Remus
+      // c1aa1cd (esaueng/remus#2319) keeps the whole inner torus as an inner
+      // shell of its own: one toroidal face outside, one inside.
       expect(
         settle(
           kernel,
@@ -162,23 +179,43 @@ describe('exact Subtracts of valid geometry the pinned kernel refuses', () => {
           {
             volume: TORUS(3) - TORUS(1.8),
             shells: [1, 1],
-            bounds: [-23, -23, -3, 23, 23, 3]
+            bounds: [-23, -23, -3, 23, 23, 3],
+            // Material between the r1.8 and r3 tubes about the R20 ring,
+            // void inside the r1.8 one: a cavity moved in the tube fails.
+            inside: [
+              [20, 0, 2.4],
+              [20, 0, -2.4],
+              [17.6, 0, 0]
+            ],
+            outside: [
+              [20, 0, -1.6],
+              [20, 0, 1.6],
+              [21.6, 0, 0],
+              [20, 0, 3.4]
+            ]
           },
           CREATES_SEALED_CAVITY_REASON
         )
-      ).toBe('refuses');
+      ).toBe('builds');
+      const outcome = exactBooleanOutcome(kernel, 'cut', torus(3), torus(1.8));
+      expect(outcome.status).toBe('ok');
     }, 60_000);
 
-    it('says so in the sentence, and offers no move', () => {
-      const outcome = exactBooleanOutcome(kernel, 'cut', torus(3), torus(1.8), [
+    it('says so in the sentence for a sphere inside a sphere, and offers no move', () => {
+      const outer = () => kernel.makeSphere(10, 32);
+      const inner = () => kernel.makeSphere(5, 32);
+      const outcome = exactBooleanOutcome(kernel, 'cut', outer(), inner(), [
         'Outer',
         'Inner'
       ]);
       // The typed outcome is the kernel's own answer, with no diagnosis.
       expect(outcome.status).toBe('refused');
+      if (outcome.status === 'refused') {
+        expect(outcome.refusal.kernelReason).toBeUndefined();
+      }
       let message = '';
       try {
-        exactCut(kernel, torus(3), torus(1.8), ['Outer', 'Inner']);
+        exactCut(kernel, outer(), inner(), ['Outer', 'Inner']);
       } catch (error) {
         message = (error as Error).message;
       }
@@ -188,7 +225,7 @@ describe('exact Subtracts of valid geometry the pinned kernel refuses', () => {
       expect(message).not.toMatch(/reposition/i);
     }, 60_000);
 
-    it('refuses a sphere inside a sphere the same way', () => {
+    it('refuses a sphere inside a sphere by naming the cavity it would leave', () => {
       expect(
         settle(
           kernel,

@@ -261,7 +261,23 @@ export const CAP_JOIN_PINS = [
   owner: 'K10',
   message:
     'Feature "Offset face": The upper rim was rebuilt with approximate corner surfaces.',
-  excessVolume: 8.11027
+  // The joined body's measured departure from the prismatic oracle
+  // (post-cap -8.6: +0.0200884; shoulder 8.6: +0.0201361).
+  prismaticResidual: 0.0201,
+  // Past the nominal limit (8.5) the R1.5 crown band would cross the R2
+  // shoulder band by 0.1, so building the part from scratch is refused
+  // (remus#2409). Before that, Remus built it open and 8.09 mm³ short, and
+  // this pin compared against that broken reference.
+  sourceRefusal: {
+    message:
+      'Fillet could not be created on the selected closed edge with radius 1.5. The kernel could not build this edge with its current neighboring faces. Try a different edge or change the adjacent geometry.',
+    kernelRefusal: {
+      family: 'blend',
+      operation: 'fillet',
+      category: 'unsupported',
+      code: 'cliff-encountered'
+    }
+  }
 }));
 
 /** Separate from the local outcome. The root fillet refuses on source replay at 0.1 mm plate thickness. */

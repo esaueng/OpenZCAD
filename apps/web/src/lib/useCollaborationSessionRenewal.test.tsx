@@ -6,7 +6,15 @@
  * that renewal is refused for authentication. It never loops.
  */
 import { act, renderHook } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi
+} from 'vitest';
 import { createProjectDocument } from '@openzcad/document-core';
 import {
   COLLABORATION_SESSION_ENDED_CLOSE_CODE,
@@ -37,6 +45,14 @@ import {
   ROOM_SESSION_ENDED_MESSAGE,
   useCollaboration
 } from './useCollaboration';
+import { loadRoomSession } from './collaborationRoomLoader';
+
+// The room session loads with a project's first join (#2861). Load it once
+// up front, so each case's socket opens in the effect itself, as every join
+// after the first does; `collaborationRoomLoad.test.tsx` covers the load.
+beforeAll(async () => {
+  await loadRoomSession();
+});
 
 class FakeWebSocket {
   static readonly CONNECTING = 0;

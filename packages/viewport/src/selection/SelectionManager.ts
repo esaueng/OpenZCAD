@@ -12,7 +12,7 @@ import {
   type BatchedEdgeTarget
 } from '../render/edgeOverlay';
 import { findBodyId, forEachMesh } from '../pick/meshes';
-import { edgeRunFrom } from '../pick/edgeChain';
+import { wholeEdgeFrom } from '../pick/edgeChain';
 import {
   EDGE_HOVER_COLOR,
   EDGE_HOVER_WIDTH,
@@ -28,6 +28,7 @@ import {
 } from '../render/scene';
 import { SELECTION_SEMANTICS } from '../render/semantics';
 import { createFaceHighlightGeometry } from './faceHighlightGeometry';
+import { wholeFaceFrom } from './wholeFace';
 import { easeToward, fadeStepMs, SETTLE_EPSILON } from '../motion';
 
 const HOVER_EMISSIVE = SELECTION_SEMANTICS.hover.faceEmissive;
@@ -353,8 +354,8 @@ export class SelectionManager {
 
   private options: SelectionManagerOptions;
   private hoveredEdgeTarget: EdgeHoverTarget | null = null;
-  /** Whether the last edge hover lit the smooth run (see `applyHover`). */
-  private hoverEdgeRun = true;
+  /** Whether the last edge hover lit the whole curve (see `applyHover`). */
+  private hoverWholeEdge = true;
   private hoverFaceKey: string | null = null;
   /** Last cursor written, so an unchanged one is not rewritten per frame. */
   private lastCursor: string | null = null;
@@ -498,16 +499,28 @@ export class SelectionManager {
   }
 
   /**
-   * Rebuilds the preselection film over one exact face. The film being left
-   * cuts off and the entering one cuts on in the same call, so a hop between
-   * neighbours never shows both. Their x-ray passes cross-fade, which is why
+   * Rebuilds the preselection film over one exact face — the whole wall when
+   * an exporter wrote it in pieces (`wholeFaceFrom`), as a click selects it.
+   * The film being left cuts off and the entering one cuts on in the same
+   * call, so a hop between neighbours never shows both; a hop between pieces
+   * of one wall keeps its film. Their x-ray passes cross-fade, which is why
    * there are two slots: the one being left keeps its geometry until its
    * pass has faded out, then releases it and detaches from the body.
    */
   setHoverFace(selection: TopologySelection | null) {
+    const body =
+      selection?.kind === 'face' && selection.topologyId
+        ? this.options
+            .bodies()
+            .find((candidate) => candidate.bodyId === selection.bodyId)
+        : undefined;
+    const faces =
+      selection?.kind === 'face' && selection.topologyId && body?.topology
+        ? wholeFaceFrom(body.topology, selection.topologyId)
+        : [];
     const key =
       selection?.kind === 'face' && selection.topologyId
-        ? `${selection.bodyId}:${selection.topologyId}`
+        ? `${selection.bodyId}:${faces[0]?.topologyId ?? selection.topologyId}`
         : null;
     if (this.hoverFaceKey === key) {
       return;
@@ -520,17 +533,11 @@ export class SelectionManager {
     if (!key || selection?.kind !== 'face') {
       return;
     }
-    const body = this.options
-      .bodies()
-      .find((candidate) => candidate.bodyId === selection.bodyId);
-    const face = body?.topology?.faces.find(
-      (candidate) => candidate.topologyId === selection.topologyId
-    );
     const object = this.options.objectsByBodyId.get(selection.bodyId);
-    if (!face || !object) {
+    if (faces.length === 0 || !object) {
       return;
     }
-    const geometry = createFaceHighlightGeometry(object, face);
+    const geometry = createFaceHighlightGeometry(object, faces);
     if (!geometry) {
       return;
     }
@@ -649,19 +656,25 @@ export class SelectionManager {
    * whole-body picks, which are imported meshes without face topology — a
    * body-wide emissive lift.
    *
-   * `edgeRun: false` lights only the edge under the pointer, never the
-   * smooth run it continues into: a step that takes that one edge (the
-   * sketch's Project) must not show more than it will take.
+   * An edge lights what a single click on it picks (`wholeEdgeFrom`): every
+   * piece of the curve it was cut from, never the longer smooth run a double
+   * click walks. `wholeEdge: false` lights only the edge under the pointer:
+   * a step that takes that one edge (the sketch's Project) must not show
+   * more than it will take.
    */
   applyHover(
     candidate: PickCandidate | null,
-    options: { edgeRun?: boolean } = {}
+    options: {
+      wholeEdge?: boolean;
+      /** @deprecated The former name of `wholeEdge`; still honoured. */
+      edgeRun?: boolean;
+    } = {}
   ) {
-    const edgeRun = options.edgeRun ?? true;
-    if (edgeRun !== this.hoverEdgeRun) {
+    const wholeEdge = options.wholeEdge ?? options.edgeRun ?? true;
+    if (wholeEdge !== this.hoverWholeEdge) {
       // The same edge re-hovered keeps what it lit; a change of rule must
       // relight it, so it is dropped first.
-      this.hoverEdgeRun = edgeRun;
+      this.hoverWholeEdge = wholeEdge;
       this.setEdgeHover(null);
     }
     this.setRegionHover(candidate?.region ? candidate.hit.object : null);
@@ -677,7 +690,7 @@ export class SelectionManager {
         : null;
     let hoveredTopologyIds: readonly string[] = [];
     if (
-      edgeRun &&
+      wholeEdge &&
       hoveredEdge &&
       isBatchedEdgeTarget(hoveredEdge) &&
       !(
@@ -689,8 +702,11 @@ export class SelectionManager {
         .bodies()
         .find((body) => body.bodyId === hoveredEdge.owner.bodyId)?.topology;
       if (topology) {
-        const run = edgeRunFrom(topology.edges, hoveredEdge.owner.topologyId);
-        hoveredTopologyIds = run.length > 1 ? run : [];
+        const pieces = wholeEdgeFrom(
+          topology.edges,
+          hoveredEdge.owner.topologyId
+        );
+        hoveredTopologyIds = pieces.length > 1 ? pieces : [];
       }
     }
     this.setEdgeHover(hoveredEdge, hoveredTopologyIds);

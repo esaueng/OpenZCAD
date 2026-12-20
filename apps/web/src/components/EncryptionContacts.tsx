@@ -39,6 +39,7 @@ import {
 import { PasskeyError, passkeysAvailable } from '../lib/e2ee/passkeys';
 import { encodeQr, qrSvgPath } from '../lib/e2ee/qrCode';
 import { Group, Notice, SettingRow, Status } from './settingsControls';
+import { MoreText } from './MoreText';
 
 /**
  * Settings › Encryption › People (ADR-024 Phase 5, slice 5-1; named People
@@ -192,8 +193,10 @@ export function EncryptionContacts({
             }
           >
             No other device of yours has confirmed this contacts list yet, so
-            people you verified elsewhere show as seen. Confirm it from another
-            of your devices.
+            people you verified elsewhere show as seen.
+            {onConfirmFromDevice
+              ? null
+              : ' Confirm it from another of your devices.'}
           </Notice>
         ) : null}
         {plaintextList ? (
@@ -214,8 +217,10 @@ export function EncryptionContacts({
             }
           >
             Your contacts list is stored where the server can read whom you
-            verified. Seal it under your account key; nothing in it changes. It
-            is also sealed the next time you verify someone.
+            verified. Seal it under your account key; nothing in it changes.
+            <MoreText summary="Details">
+              It is also sealed the next time you verify someone.
+            </MoreText>
           </Notice>
         ) : null}
         {plaintextList && sealing && book ? (

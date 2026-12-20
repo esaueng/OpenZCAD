@@ -4,6 +4,17 @@ import {
 } from '@openzcad/document-core';
 import { importedOpeningCommand } from './imported-opening';
 import {
+  faceOffsetFold,
+  type FaceOffsetFoldPermission
+} from './face-offset-fold';
+export {
+  faceOffsetFold,
+  faceOffsetFoldTarget,
+  foldedFaceOffset,
+  type FaceOffsetFold,
+  type FaceOffsetFoldPermission
+} from './face-offset-fold';
+import {
   convertLegacySketchObject,
   releaseSketchPromotionStructure,
   type LegacySketchConversionInput,
@@ -377,7 +388,8 @@ import {
   validateDatumAxisRef,
   validateDatumPlaneDefinition,
   validateModelingPlane,
-  documentIdentifierError
+  documentIdentifierError,
+  featureDeleteRefusal
 } from '@openzcad/document-core';
 import {
   PARAMETER_RESOLVED_SKETCH_UPDATE_KIND,
@@ -556,9 +568,37 @@ export interface CommandDefinition<TPayload> {
   replayVersion: number;
   payload: TPayload;
   readonly commands?: readonly AnyCommand[];
+  /**
+   * For a command whose effect depends on the document it lands on: the
+   * plain command it is on `document`. Its own `validate` and `apply` decide
+   * the same way, so a preview, a validation and the commit each judge the
+   * document they are given; `CommandManager` resolves before it records,
+   * so the log and the undo history hold what was actually done. Its own
+   * `serialize` is the unresolved default (see {@link resolveCommand}).
+   */
+  resolve?(document: ProjectDocument): AnyCommand;
+  /**
+   * The existing feature this command rewrites or removes in place of
+   * adding one, so a validation attributes the rebuild's records to it.
+   */
+  readonly amends?: FeatureId;
   validate(document: ProjectDocument): void;
   apply(document: ProjectDocument): ProjectDocument;
   serialize(): SerializedCommand<TPayload>;
+}
+
+/** The plain command `command` is on `document` (`CommandDefinition.resolve`). */
+export function resolveCommand(
+  command: AnyCommand,
+  document: ProjectDocument
+): AnyCommand {
+  let resolved = command;
+  while (resolved.resolve) {
+    const next = resolved.resolve(document);
+    if (next === resolved) break;
+    resolved = next;
+  }
+  return resolved;
 }
 
 export type AnyCommand =
@@ -717,7 +757,21 @@ export function composeCommands(
     commands,
     validate(document) {
       apply(document);
-    }
+    },
+    // Each step resolves on the document the steps before it produce.
+    ...(commands.some((command) => command.resolve)
+      ? {
+          resolve(document: ProjectDocument): AnyCommand {
+            let next = document;
+            const resolved = commands.map((command) => {
+              const plain = resolveCommand(command, next);
+              next = plain.apply(next);
+              return plain;
+            });
+            return composeCommands(label, resolved);
+          }
+        }
+      : {})
   };
 }
 
@@ -2437,12 +2491,15 @@ function validateShellInput(
   if (!input.openingFaceReferences) {
     return;
   }
+  // Replay binds each opening by the reference whose `currentHash` is its
+  // hash, and an opening with none by its hash, so a set may name some of
+  // its openings and not others (#3245): an unnamed face beside a named one.
   const referenceHashes = new Set(
     input.openingFaceReferences.map((reference) => reference.currentHash)
   );
   if (
+    referenceHashes.size === 0 ||
     referenceHashes.size !== input.openingFaceReferences.length ||
-    referenceHashes.size !== hashes.size ||
     [...referenceHashes].some((hash) => !hashes.has(hash))
   ) {
     throw new Error(
@@ -3521,6 +3578,57 @@ export const commandFactories = {
         validateDirectEditReference(payload);
       }
     );
+  },
+  /**
+   * A face push/pull: appended as an Offset face, or, when the newest
+   * feature is `foldInto` and already moved this face, folded into it
+   * (`faceOffsetFold`). `foldInto` is the planner's word that the feature
+   * built cleanly in the state the drag was planned on
+   * (`faceOffsetFoldTarget`), and names that state; without it, or on any
+   * other state, the push appends. Whether the fold
+   * still applies is decided on the document the command is applied to,
+   * never when it is built. Its own `serialize` is the appended form; a
+   * manager records the resolved command — a `feature.update` (or
+   * `feature.delete` when the moves cancel out) of that feature — so
+   * replay, collaboration and undo see exactly what happened, in commands
+   * every build knows, and the permission is never stored.
+   */
+  offsetFace(
+    payload: DirectEditInput,
+    foldInto?: FaceOffsetFoldPermission
+  ): CommandDefinition<DirectEditInput> {
+    const append = commandFactories.directEditBody(payload);
+    const resolve = (document: ProjectDocument): AnyCommand => {
+      const fold = faceOffsetFold(document, append.payload, foldInto);
+      if (!fold) return append;
+      if (fold.kind === 'remove') {
+        // A feature something still depends on stays, and the move appends.
+        if (featureDeleteRefusal(document, fold.featureId)) return append;
+        return {
+          ...commandFactories.deleteFeature(
+            { featureId: fold.featureId },
+            payload.name
+          ),
+          amends: fold.featureId
+        };
+      }
+      return {
+        ...commandFactories.updateFeature(
+          {
+            featureId: fold.featureId,
+            data: { featureKind: 'direct-edit', operation: fold.operation }
+          },
+          payload.name
+        ),
+        amends: fold.featureId
+      };
+    };
+    return {
+      ...append,
+      resolve,
+      validate: (document) => resolve(document).validate(document),
+      apply: (document) => resolve(document).apply(document)
+    };
   },
   filletEdges(
     payload: EdgeModifierInput
@@ -6671,6 +6779,18 @@ export function rollbackPlacementCommands(
     );
 }
 
+/** @internal Validate new direct edits in the order execute will commit.
+ * A checked append after the paused tail cannot seed the next edit's
+ * checkpoint at the marker. Keep the moves out of the candidate's log. */
+export function placeDirectEditCandidate(
+  previous: ProjectDocument,
+  candidate: ProjectDocument
+): ProjectDocument {
+  return candidate.featureOrder.length > previous.featureOrder.length
+    ? applyRollbackPlacement(previous, candidate, [])
+    : candidate;
+}
+
 /** Applies each placement move the reorder rules accept, in order. */
 function applyRollbackPlacement(
   previous: ProjectDocument,
@@ -6860,8 +6980,9 @@ export class CommandManager {
     return parametersOnly ? this.redoIsParameterOnly : this.canRedo;
   }
 
-  execute(command: AnyCommand): ProjectDocument {
+  execute(requested: AnyCommand): ProjectDocument {
     this.editGuard?.();
+    const command = resolveCommand(requested, this.document);
     assertCommandIdentifiers(serializedLeaves(command), this.document);
     command.validate(this.document);
     const previous = this.document;
@@ -6909,7 +7030,8 @@ export class CommandManager {
    * user's own actions. Adjacent history endpoints absorb the repair so later
    * undo/redo still matches the document.
    */
-  normalize(command: AnyCommand): ProjectDocument {
+  normalize(requested: AnyCommand): ProjectDocument {
+    const command = resolveCommand(requested, this.document);
     assertCommandIdentifiers(serializedLeaves(command), this.document);
     command.validate(this.document);
     let next = command.apply(this.document);
@@ -7003,17 +7125,26 @@ export class CommandManager {
     return this.document;
   }
 
-  runTransaction(label: string, commands: AnyCommand[]): ProjectDocument {
+  runTransaction(label: string, requested: AnyCommand[]): ProjectDocument {
     this.editGuard?.();
     const previous = this.document;
     let next = this.document;
     const serialized: SerializedCommand[] = [];
-    assertCommandIdentifiers(commands.flatMap(serializedLeaves), this.document);
-    for (const command of commands) {
+    const commands: AnyCommand[] = [];
+    assertCommandIdentifiers(
+      requested.flatMap(serializedLeaves),
+      this.document
+    );
+    for (const step of requested) {
+      // Each step resolves on the document the steps before it produce.
+      const command = resolveCommand(step, next);
+      commands.push(command);
       command.validate(next);
       next = command.apply(next);
       serialized.push(...serializedLeaves(command));
     }
+    if (requested.some((step) => step.resolve))
+      assertCommandIdentifiers(serialized, this.document);
     if (next === this.document) {
       return this.document;
     }

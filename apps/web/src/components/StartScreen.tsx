@@ -3595,6 +3595,22 @@ export function StartScreen({
   // A filter or search that hides every picked project ends selection mode
   // rather than leaving a bar that acts on nothing.
   const selecting = selectedOnScreen().length > 0;
+  // ...and drops the picks it hid, however they left (a filter, a search, a
+  // rename out of it): kept, they came back checked when the view widened,
+  // and bulk actions took projects the narrowed bar never counted (#2147).
+  // Loading too: local cards can be picked before the account answers.
+  const shownKey = visibleProjectIds().sort().join('\n');
+  useEffect(() => {
+    const shown = new Set(shownKey.split('\n'));
+    if (!shown.has(selectionAnchor.current ?? '')) {
+      selectionAnchor.current = null;
+    }
+    setSelected((current) =>
+      [...current].every((id) => shown.has(id))
+        ? current
+        : new Set([...current].filter((id) => shown.has(id)))
+    );
+  }, [shownKey]);
   const shownProjectCount = shelfGroups.reduce(
     (count, group) => count + group.items.filter((item) => item.project).length,
     0
@@ -4727,13 +4743,28 @@ export function StartScreen({
                 {sharedSegment ? (
                   // Shared before "all your projects are in Archive": this
                   // tab is about sharing, whatever else is on the shelves.
-                  <>
+                  !signedIn && !syncTotals ? (
+                    <>
+                      <strong>
+                        {cloudUnavailable
+                          ? 'Cloud unavailable'
+                          : 'Sign in to see shared projects'}
+                      </strong>
+                      {cloud.action && (
+                        <div className="start-empty-actions">
+                          <button
+                            type="button"
+                            className="primary"
+                            onClick={cloud.action.run}
+                          >
+                            {cloud.action.text}
+                          </button>
+                        </div>
+                      )}
+                    </>
+                  ) : (
                     <strong>Nothing shared yet</strong>
-                    {/* The phone's title says it all (4 Dec 2026 review). */}
-                    {compact ? null : (
-                      <span>Shared projects show up here.</span>
-                    )}
-                  </>
+                  )
                 ) : shelf === 'active' && partsElsewhere ? (
                   <>
                     <strong>No projects on this shelf</strong>

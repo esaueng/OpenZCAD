@@ -1,0 +1,5 @@
+---
+row: D07
+---
+
+The model PMI frame editor in Objects edits each datum reference's material boundary (RMB, MMB (M), LMB (L)) for the characteristics whose datums take one, in a field named for its slot ("Primary datum modifier", "Secondary datum modifier", "Tertiary datum modifier") that starts from the stored modifier, as drawing frames already did (#2259). Tests: `PmiRows.test.tsx` ("edits each datum boundary by its slot, starting from the stored modifier (#2259)": C set to LMB in the secondary slot alone, a stored A | C(L) | B(M) shown slot by slot and edited without touching the other slots, an empty slot disabled, runout offering none) and `test/step-pmi.test.ts` ("keeps each datum boundary of A | C(L) | B(M) through a native reload and into its compartment (#2259)": the frame survives a JSON save and reload unchanged and exports as `DATUM_SYSTEM('A|C(L)|B(M)')` with compartments A, C with `.LEAST_MATERIAL_REQUIREMENT.` and B with `.MAXIMUM_MATERIAL_REQUIREMENT.`, in that order).

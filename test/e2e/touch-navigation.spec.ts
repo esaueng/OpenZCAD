@@ -28,14 +28,14 @@ import {
  * the phone's: its library's head + asks for no name, and the stubbed
  * create names the project after its document either way.
  */
-async function openBlock(page: Page, { compact = false } = {}) {
+async function openBlock(page: Page, { compact = false, elevation = 0 } = {}) {
   await stubApi(page, { commandFoldClosed: true });
   const sketch = addSketchFeature(
     createProjectDocument('Touch fixture', toUserId('user_e2e')),
     {
       name: 'Sketch 01',
       plane: 'XY',
-      offset: 0,
+      offset: elevation,
       objects: [
         {
           objectKind: 'rectangle',
@@ -170,6 +170,34 @@ const angleBetween = (a: number[], b: number[]) =>
 test.describe('touch on the 3D viewport', () => {
   test.use({ hasTouch: true, isMobile: true });
 
+  test('phone controls quiet only during a sustained orbit and recover on cancellation', async ({
+    page
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.addInitScript(
+      (key) => localStorage.setItem(key, 'compact'),
+      LAYOUT_PREFERENCE_STORAGE_KEY
+    );
+    const canvas = await openBlock(page, { compact: true });
+    const cdp = await page.context().newCDPSession(page);
+    const header = page.locator('.compact-header');
+    const { empty } = await points(canvas);
+    await touch(cdp, 'touchStart', [empty]);
+    await expect(header).toHaveCSS('opacity', '1');
+    await touch(cdp, 'touchMove', [[empty[0] + 80, empty[1]]]);
+    await expect(header).toHaveCSS('opacity', '0.28');
+    await touch(cdp, 'touchCancel', []);
+    await expect(header).toHaveCSS('opacity', '1');
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await touch(cdp, 'touchStart', [empty]);
+    await touch(cdp, 'touchMove', [[empty[0] + 80, empty[1]]]);
+    await expect(canvas).toHaveAttribute('data-touch-orbit', 'true');
+    await expect(header).toHaveCSS('transition-delay', '0s');
+    await expect(header).toHaveCSS('opacity', '1');
+    await touch(cdp, 'touchEnd', []);
+    await cdp.detach();
+  });
+
   test(
     'one finger on empty space orbits instead of drawing a selection band',
     { tag: '@ci-smoke' },
@@ -295,6 +323,78 @@ test.describe('touch on the 3D viewport', () => {
       expect(frames.length).toBeGreaterThan(0);
       expect(angleBetween(frames[0]!, frames.at(-1)!)).toBeLessThan(1e-3);
       await expect(page.locator('.selection-callout')).toHaveCount(0);
+    }
+  );
+
+  test(
+    'tablet pinch zoom survives rotation, panel changes and Split View',
+    { tag: '@ci-smoke' },
+    async ({ page }) => {
+      test.setTimeout(120_000);
+      await page.setViewportSize({ width: 1180, height: 820 });
+      await page.addInitScript(
+        (key) => localStorage.setItem(key, 'tablet'),
+        LAYOUT_PREFERENCE_STORAGE_KEY
+      );
+      const canvas = await openBlock(page, { compact: true });
+      const cdp = await page.context().newCDPSession(page);
+      const {
+        body: [x, y]
+      } = await points(canvas);
+      const before = await cameraState(canvas);
+      await swipe(
+        cdp,
+        [
+          [x - 40, y],
+          [x + 40, y]
+        ],
+        [
+          [x - 160, y],
+          [x + 160, y]
+        ]
+      );
+      await waitForStillViewport(page);
+      const zoom = (await cameraState(canvas)).distance;
+      expect(zoom).toBeLessThan(before.distance * 0.5);
+      const expectCloseUp = async () => {
+        await waitForStillViewport(page);
+        expect((await cameraState(canvas)).distance).toBeCloseTo(zoom, 3);
+      };
+      await page.getByRole('button', { name: 'Fillet', exact: true }).tap();
+      const command = page.getByRole('group', { name: 'Fillet command' });
+      await expect(command).toBeVisible();
+      await page
+        .locator('.compact-command-row')
+        .getByRole('button', { name: 'Cancel' })
+        .tap();
+      await expect(command).toBeHidden();
+      await expectCloseUp();
+      const modes = page.locator('.tablet-modes');
+      await modes.getByRole('button', { name: 'View', exact: true }).tap();
+      await page
+        .getByRole('button', { name: 'Display mode', exact: true })
+        .tap();
+      await expect(
+        page.getByRole('group', { name: 'Display mode' })
+      ).toBeVisible();
+      await expectCloseUp();
+      await page.getByRole('button', { name: 'Close sheet' }).tap();
+      await modes.getByRole('button', { name: 'Build', exact: true }).tap();
+      await page.setViewportSize({ width: 820, height: 1180 });
+      await expectCloseUp();
+      await page
+        .locator('.compact-tabs')
+        .getByRole('button', { name: 'History' })
+        .tap();
+      await expect(page.locator('.compact-sheet-title')).toHaveText('History');
+      await expectCloseUp();
+      // The short landscape fallback also has a side-sheet fit on phones.
+      await page.setViewportSize({ width: 844, height: 390 });
+      await expectCloseUp();
+      await page.getByRole('button', { name: 'Close sheet' }).tap();
+      await expectCloseUp();
+      await page.setViewportSize({ width: 390, height: 844 });
+      await expectCloseUp();
     }
   );
 
@@ -582,6 +682,107 @@ test.describe('Apple Pencil', () => {
 
 test.describe('rendering on a tablet', () => {
   test.use({ hasTouch: true, isMobile: true });
+
+  test('Apple touch shadow leaves the floor clear and has a soft edge @ci-smoke', async ({
+    page
+  }) => {
+    await page.setViewportSize({ width: 960, height: 720 });
+    await enableFullRender(page);
+    const errors: string[] = [];
+    page.on('console', (message) => {
+      if (
+        message.type() === 'error' &&
+        /shader|webglprogram/i.test(message.text())
+      )
+        errors.push(message.text());
+    });
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, 'userAgent', {
+        value: 'Mozilla/5.0 (Macintosh; Intel Mac OS X)'
+      });
+      Object.defineProperty(navigator, 'maxTouchPoints', { value: 5 });
+      // Measure just the catcher's contribution over the grid, independent
+      // of theme, camera position, overlaid controls and body colours.
+      const proto = WebGL2RenderingContext.prototype;
+      const draw = proto.drawElements;
+      proto.drawElements = function (...args) {
+        const canvas = this.canvas;
+        if (
+          args[1] !== 6 ||
+          !(canvas instanceof HTMLCanvasElement) ||
+          canvas.dataset.shadowPixels !== 'armed'
+        )
+          return draw.apply(this, args);
+        const program = this.getParameter(this.CURRENT_PROGRAM) as WebGLProgram;
+        const basic = this.getAttachedShaders(program)?.some((shader) => {
+          const source = this.getShaderSource(shader) ?? '';
+          return (
+            source.includes('#define SHADOWMAP_TYPE_BASIC') &&
+            source.includes('ozShadowTap')
+          );
+        });
+        if (!basic) return draw.apply(this, args);
+        const read = () => {
+          const pixels = new Uint8Array(
+            this.drawingBufferWidth * this.drawingBufferHeight * 4
+          );
+          this.readPixels(
+            0,
+            0,
+            this.drawingBufferWidth,
+            this.drawingBufferHeight,
+            this.RGBA,
+            this.UNSIGNED_BYTE,
+            pixels
+          );
+          return pixels;
+        };
+        const before = read();
+        draw.apply(this, args);
+        const after = read();
+        const opacity = this.getUniform(
+          program,
+          this.getUniformLocation(program, 'opacity')!
+        ) as number;
+        let solid = 0,
+          soft = 0,
+          clear = 0;
+        for (let i = 0; i < before.length; i += 4) {
+          if (before[i]! < 15) continue;
+          const coverage = (before[i]! - after[i]!) / (before[i]! * opacity);
+          if (coverage > 0.9) solid++;
+          if (coverage > 0.15 && coverage < 0.85) soft++;
+          if (coverage === 0) clear++;
+        }
+        if (solid > 0)
+          canvas.dataset.shadowPixels = JSON.stringify({
+            solid,
+            soft,
+            clear,
+            total: before.length / 4
+          });
+      };
+    });
+    // Lift the block so the camera can see the shadow behind it.
+    const canvas = await openBlock(page, { elevation: 24 });
+    await waitForStillViewport(page);
+    // Request a fresh frame after the opening camera animation settles.
+    await canvas.evaluate((node) => {
+      node.dataset.shadowPixels = 'armed';
+    });
+    await page.setViewportSize({ width: 962, height: 720 });
+    await waitForStillViewport(page);
+    expect(errors).toEqual([]);
+    const pixels = await canvas.getAttribute('data-shadow-pixels');
+    expect(pixels).toMatch(/^\{/);
+    const { solid, soft, clear, total } = JSON.parse(pixels!) as Record<
+      'solid' | 'soft' | 'clear' | 'total',
+      number
+    >;
+    expect(solid).toBeGreaterThan(100);
+    expect(soft).toBeGreaterThan(20);
+    expect(clear / total).toBeGreaterThan(0.95);
+  });
 
   test('a lost WebGL context comes back drawing, with its shadows rebuilt', async ({
     page

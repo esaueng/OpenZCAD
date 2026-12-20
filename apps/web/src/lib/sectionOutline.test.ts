@@ -618,7 +618,9 @@ describe('what the section rail may offer to export', () => {
     expect(status).toEqual({
       kind: 'approximate',
       detail:
-        'About 600 mm² of material. Curved edges are cut as straight segments.'
+        'About 600 mm² of material. Curved edges are cut as straight segments.',
+      headline: 'About 600 mm² of material',
+      notes: ['Curved edges are cut as straight segments.']
     });
     expect(status.detail).not.toMatch(/±|within/);
   });
@@ -663,8 +665,13 @@ describe('what the section rail may offer to export', () => {
       expect(status).toEqual({
         kind: 'exact',
         detail:
-          '13.43 mm² summed over 3 solids (overlapping regions count more than once)'
+          '13.43 mm² summed over 3 solids (overlapping regions count more than once)',
+        // The panel's line keeps the sum and the count; the caveat is one
+        // tap away, never dropped.
+        headline: '13.43 mm² over 3 solids',
+        notes: ['Overlapping regions count more than once.']
       });
+      expect(status.headline).not.toMatch(/of material/);
       expect(status.detail).not.toMatch(/of material/);
     });
 

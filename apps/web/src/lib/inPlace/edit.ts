@@ -43,7 +43,6 @@ import { editOperandMissingNotice } from '../refusalLanguage';
 import {
   FILLET_VERTEX_SLOTS,
   IN_PLACE_TOOL_SPECS,
-  filletEdgeRuns,
   filletSelectionVertices,
   filletVertexValueId,
   runsDown,
@@ -151,12 +150,21 @@ export interface InPlaceEditContext {
 /** Keep the authored face identity together while placing handles on its live geometry. */
 export function inPlaceEditFacePick(
   pick: FacePick | null,
-  reference: FaceTopologyReferenceV5 | undefined
+  reference: FaceTopologyReferenceV5 | undefined,
+  /** False when refreshing a click: only the edited feature's pair is saved. */
+  saved = true
 ): FacePick | null {
   // A later feature may publish a different reference on the live face.
   // Preserve the original target's reference AND its hash until a re-pick.
   return pick && reference
-    ? { ...pick, hash: reference.currentHash, reference }
+    ? {
+        ...pick,
+        hash: reference.currentHash,
+        reference,
+        ...(saved
+          ? { savedReference: { reference, topologyId: pick.topologyId } }
+          : {})
+      }
     : pick;
 }
 
@@ -492,11 +500,14 @@ export function inPlaceEditSeed(
     hashes: readonly number[],
     references?: readonly FaceTopologyReferenceV5[]
   ) => {
-    for (const [index, hash] of hashes.entries()) {
-      // References run beside the hashes only when there is one per face.
-      const reference =
-        references?.length === hashes.length ? references[index] : undefined;
-      const face = ctx.face(bodyId, hash, reference);
+    // As replay binds them: by the reference saved at each hash (the last,
+    // if two are), and a hash with none by itself. A set may name some faces
+    // and not others (#3245).
+    const byHash = new Map(
+      references?.map((reference) => [reference.currentHash, reference])
+    );
+    for (const hash of hashes) {
+      const face = ctx.face(bodyId, hash, byHash.get(hash));
       if (face) seed.slots.faces.push(face);
       else missing.push('face');
     }
@@ -1139,7 +1150,9 @@ export function inPlaceEditSeed(
         }
         const { reference: _current, ...placed } = edge;
         // Placed where the edge is now (found by name if its hash moved),
-        // but stored back as it was stored.
+        // but stored back as it was stored. Its live curve stays, so a
+        // hash-only variable fillet on a rim still meets the straight-edge
+        // gate (#3171).
         seed.slots.edges.push({
           ...placed,
           hash,
@@ -1167,23 +1180,19 @@ export function inPlaceEditSeed(
             value('midRadius', data.radiusStations[0].radius);
             value('midAt', data.radiusStations[0].at * 100);
           }
-          // An edge that now runs the other way from when its corners or
-          // stations were set keeps its stored run (review): Done then writes
-          // the same fillet back, which the build refuses by name, rather
-          // than a run read off the turned edge that would swap its radii
-          // end for end. Picking the edge again sets them afresh.
+          // Each edge keeps its stored run (review), over the way it is
+          // drawn now, until it is picked again: an edge an upstream edit
+          // turned then writes the same fillet back, which the build refuses
+          // by name, rather than a run read off the turned edge that would
+          // swap its radii end for end. Kept on the pick, not by moving its
+          // drawn ends, so the pick refresh after a rebuild keeps it too, and
+          // the handles stand on the edge as it is (#2286). Each edge by its
+          // own stored hash: an edge that no longer resolves leaves the
+          // list, and the rest keep their own runs (review).
           if (data.vertexRadii || data.radiusStations) {
-            // Each edge by its own stored hash: an edge that no longer
-            // resolves leaves the list, and the rest must keep their own
-            // runs, not their neighbours' (review).
-            const live = filletEdgeRuns(seed.slots.edges);
-            seed.slots.edges.forEach((pick, index) => {
+            seed.slots.edges.forEach((pick) => {
               const run = data.edgeRuns?.[data.edgeHashes.indexOf(pick.hash)];
-              const witness = pick.reference?.witness;
-              if (run === undefined || !witness || witness.closed) return;
-              if (live?.[index] === run) return;
-              const [x, y, z] = witness.endpoints[run ? 1 : 0];
-              pick.end = { x: x * 1e-6, y: y * 1e-6, z: z * 1e-6 };
+              if (run !== undefined) pick.run = run;
             });
           }
           if (data.vertexRadii && vertices) {
@@ -1277,6 +1286,9 @@ export function inPlaceEditSeed(
         }
         if (data.path?.orientation === 'tangent')
           seed.options.orient = 'tangent';
+        // Start names an end of the path as it stands, read once the picks
+        // do (the tool's editOptions); until then the stored start holds.
+        delete seed.options.start;
         break;
       }
       if (data.patternKind === 'linear') {
@@ -2141,8 +2153,10 @@ function isIdentityTransform(data: FeatureData): boolean {
     still(rotationDeg) &&
     (scale === undefined || scale === 1 || scale === '1') &&
     (!data.axisRotation || zero(data.axisRotation.angleDeg)) &&
-    // M10 (schema v168): an Align by references moves the body by datums.
-    !data.referenceAlign
+    // M10 (schema v168): an Align by references moves the body by datums,
+    // and so does an Align to a coordinate system with zero offsets.
+    !data.referenceAlign &&
+    !data.csysAlign
   );
 }
 

@@ -4,7 +4,7 @@ import {
   planeIntersectionDatumAxis,
   requireRevolveAxisInPlane,
   chainPathCurves,
-  pathPatternFitProblem,
+  pathPatternFitWarning,
   pathStationAt,
   pathTurnDeg,
   type PathChain,
@@ -16,6 +16,7 @@ import {
   ANSI_HOLE_SIZES,
   ISO_HOLE_SIZES,
   MAX_HELICAL_SWEEP_TURNS,
+  convertLength,
   displayLengthName,
   holeStandardDiameter,
   holeStandardFromChoices,
@@ -103,9 +104,11 @@ import {
 import { referenceImage, type ImageSlot } from './image';
 import type { PlaneEdgePick } from './splitEdgePlane';
 import { faceAlignSpec } from './faceAlign';
+import { chamferSetbackLabels, chamferSetbackSummary } from './chamferSetbacks';
 import type { InPlaceReferenceAlign } from './referenceAlign';
 import { bendSpec, sheetMetalSpec, type SheetMetalRequest } from './sheetMetal';
 import { standardPartSpec, type StandardPartRequest } from './standardPart';
+import { filletStationPoint } from './blendEdgeRemap';
 
 export type { RefPick } from './datums';
 export type { ThreadRequest } from './thread';
@@ -296,6 +299,65 @@ export interface FacePick {
    * re-check finds it the same way when its hash moves.
    */
   reference?: FaceTopologyReferenceV5;
+  /**
+   * The edited feature's saved reference for this face and the live face it
+   * was found on, which the submission binds as replay does (#2131, #2117).
+   * See {@link keptSavedReference}.
+   */
+  savedReference?: {
+    reference: FaceTopologyReferenceV5;
+    topologyId: string;
+  };
+  /**
+   * A click put this pick here or placed its point (a Draft hinge): it is a
+   * click, bound by its hash, whatever it was seeded with or a reseed later
+   * brings. Not what it references, so the face list still reads as the
+   * same picks (#2131, #2117).
+   */
+  clicked?: true;
+}
+
+/**
+ * A click on a face already picked, which places a point on it (a Draft
+ * hinge): the click over the pick, as it always was, marked a click. The
+ * pick keeps its saved reference, so it still reads as the same pick when
+ * the face list follows the feature, but it is bound by its hash: two faces
+ * can share a hash and a topology id, so nothing proves the click landed on
+ * the face the saved pair names.
+ */
+export function clickOnPickedFace(pick: FacePick, click: FacePick): FacePick {
+  return { ...pick, ...click, clicked: true };
+}
+
+/**
+ * What a pick read afresh keeps of a click: the mark, and the pair the pick
+ * was seeded with, so it is still the same pick and still a click.
+ */
+export function clickKept(
+  pick: Pick<FacePick, 'clicked' | 'savedReference'>
+): Pick<FacePick, 'clicked' | 'savedReference'> {
+  return pick.clicked
+    ? {
+        clicked: true,
+        ...(pick.savedReference ? { savedReference: pick.savedReference } : {})
+      }
+    : {};
+}
+
+/**
+ * The saved reference a pick still holds: only while it is the live face
+ * the reference was found on, at the saved hash, and no click touched it,
+ * which makes it a click.
+ */
+export function keptSavedReference(
+  face: Pick<FacePick, 'hash' | 'topologyId' | 'savedReference' | 'clicked'>
+): FaceTopologyReferenceV5 | undefined {
+  const saved = face.savedReference;
+  return !face.clicked &&
+    saved?.topologyId === face.topologyId &&
+    saved.reference.currentHash === face.hash
+    ? saved.reference
+    : undefined;
 }
 
 /** A picked model edge, with where its handles stand. */
@@ -305,11 +367,32 @@ export interface EdgePick {
   topologyId: string;
   /** Its lineage name, when the body publishes one. */
   reference?: EdgeTopologyReferenceV5;
+  /**
+   * #3171: the curve the body names the edge on now (its live witness),
+   * read afresh where `reference` may stay the stored one, or none: a
+   * reopened hash-only fillet still knows a rim is not straight.
+   */
+  curve?: { curveType: string; closed: boolean };
   /** The middle of its drawn polyline, and the way out of the body there. */
   middle?: Vector3;
   outward?: Vector3;
   /** Its far end, where a variable fillet reaches its end radius. */
   end?: Vector3;
+  /** Its near end, the first point of its drawn polyline. */
+  start?: Vector3;
+  /**
+   * The way a reopened fillet stored it running (its `edgeRuns` entry),
+   * against the witness of `reference`, which the edge is stored back
+   * with, kept over the drawn ends until the edge is picked again: an edge an
+   * upstream edit turned is then refused by the build, not built with its
+   * radii swapped end for end (#2286 review).
+   */
+  run?: boolean;
+  /**
+   * #2273: the names of the two faces it borders, in the kernel's order
+   * (`edgeFacesInKernelOrder`); null when that order is not known.
+   */
+  faces?: readonly [string, string] | null;
 }
 
 /** A picked body, with the box its handles are placed from. */
@@ -446,6 +529,8 @@ export interface InPlaceValueContext {
   options?: Readonly<Record<string, string>>;
   /** The document's length unit. */
   units?: UnitSystem;
+  /** The sketches a summary reads a picked profile from (a coil's height). */
+  sketchViews?: readonly InPlaceSketchView[];
 }
 
 export type ValueUnit = 'angle' | 'length' | 'count';
@@ -459,7 +544,10 @@ export interface ValueSpec {
   max?: number;
   /** Whole numbers only (a pattern's counts): a fraction rounds, or is refused when typed. */
   integer?: boolean;
-  /** No handle: an exact number typed from the bar's Options (a position). */
+  /**
+   * An exact number typed from the bar's Options (a position) whether or
+   * not a handle stands for it.
+   */
   inOptions?: boolean;
   /**
    * `min` and `max` are themselves refused (a countersink's angle, strictly
@@ -1148,6 +1236,17 @@ export interface InPlaceToolSpec {
     ctx: InPlaceContext,
     slots?: InPlaceSlots
   ): Record<string, { value: number; from: string }> | null;
+  /**
+   * Options an edit leaves unset for the model to decide, not the stored
+   * data alone (a path pattern's Start, from the end its saved start stands
+   * at); null until the picks read. Read again each render, they stand for
+   * each such option until the user chooses it.
+   */
+  editOptions?(
+    slots: InPlaceSlots,
+    options: Readonly<Record<string, string>>,
+    ctx: InPlaceContext
+  ): Record<string, string> | null;
   wantsAxis: boolean;
   wantsPath: boolean;
   /**
@@ -1156,6 +1255,14 @@ export interface InPlaceToolSpec {
    * rather than starting it over.
    */
   pathAcrossSketches?: boolean;
+  /**
+   * False while its path's curves are not offered yet: they take a click
+   * before any face, so a step that wants a face hides them (#2125).
+   */
+  offersPath?(
+    slots: InPlaceSlots,
+    options?: Readonly<Record<string, string>>
+  ): boolean;
   /**
    * Entries the command keeps beyond its handles and Options values (a bend
    * table's fields): a refused one holds Done while this says it applies.
@@ -1214,11 +1321,14 @@ export interface InPlaceToolSpec {
    * Why the values as they stand make nothing, when each was accepted on
    * its own (a typed plane's normal of 0, 0, 0), and the values that say
    * so; null while they make something. The bar says why in place of the
-   * hint and marks those fields while Done waits.
+   * hint and marks those fields while Done waits. The picks and context
+   * are for a refusal that also reads them (a Path pattern's fit, #2140).
    */
   standingRefusal?(
     numbers: Readonly<Record<string, number>>,
-    options: Readonly<Record<string, string>>
+    options: Readonly<Record<string, string>>,
+    slots?: InPlaceSlots,
+    ctx?: InPlaceContext
   ): StandingRefusal | null;
   hint(
     slots: InPlaceSlots,
@@ -1291,7 +1401,7 @@ function section(pick: ProfilePick): SketchSectionReference {
 }
 
 function viewFor(
-  ctx: InPlaceContext,
+  ctx: Pick<InPlaceContext, 'sketchViews'>,
   sketchId: SketchId
 ): InPlaceSketchView | null {
   return ctx.sketchViews.find((view) => view.sketchId === sketchId) ?? null;
@@ -1517,7 +1627,9 @@ const revolve: InPlaceToolSpec = {
   ],
   hint(slots) {
     if (slots.profiles.length === 0) return 'Pick a profile';
-    if (!slots.axis) return 'Pick an axis: sketch line, edge or cylinder';
+    if (!slots.axis) {
+      return 'Pick an axis: datum axis, sketch line, edge or cylinder';
+    }
     return 'Drag the angle, or tap it to type';
   },
   ready: (slots) => slots.profiles.length > 0 && slots.axis !== null,
@@ -2148,20 +2260,24 @@ const TYPED_AXIS_VALUES: ValueSpec[] = [
   ...vectorValues('axisD', 'count', { x: 0, y: 0, z: 1 }, 'Direction')
 ];
 
-/** How a coil is sized: its height and turns (the pitch follows), or its pitch. */
+/**
+ * How a coil is sized: its rise and turns (the pitch follows), or its pitch.
+ * The rise is stored as `height` (#2118: shown as Rise, since the spring
+ * stands taller by its profile).
+ */
 const HELIX_SIZE_OPTION: OptionSpec = {
   id: 'size',
   label: 'Size by',
   choices: [
     {
       value: 'height',
-      label: 'Height & turns',
+      label: 'Rise & turns',
       tip: 'How far the coil climbs along its axis; the pitch follows'
     },
     {
       value: 'pitch',
       label: 'Pitch & turns',
-      tip: 'How far one turn climbs; the height follows'
+      tip: 'How far one turn climbs; the rise follows'
     }
   ],
   initial: 'height'
@@ -2354,7 +2470,7 @@ function axisFoot(
  * winds it in place from the profile (M04: an explicit, undoable rebuild).
  */
 function coilConstruction(
-  ctx: InPlaceContext,
+  ctx: Pick<InPlaceContext, 'saved'>,
   options: Readonly<Record<string, string>>
 ): 'in-place' | undefined {
   if (ctx.saved?.featureKind !== 'helical-sweep') return 'in-place';
@@ -2418,6 +2534,38 @@ function coilPath(
   return { center, axis: climb, startDirection, radius };
 }
 
+/**
+ * The regions a sweep's profile pick builds, as the kernel resolves them:
+ * an entity-wide pick every region bounded only by its entities, a region
+ * pick its fingerprint or else its same entities. Empty when that is unsure
+ * (an implicit pick, or nothing matching), where a handle would fall back
+ * to the whole sketch: a size read from it must not.
+ */
+function sweptRegions<Region extends InPlaceSketchView['regions'][number]>(
+  regions: readonly Region[],
+  pick: ProfilePick
+): readonly Region[] {
+  if (pick.implicit) return [];
+  const wanted = new Set(pick.reference.sourceEntityIds ?? []);
+  const bounded = (region: Region, exactly: boolean) => {
+    const ids = region.sourceEntityIds ?? [];
+    return (
+      ids.length > 0 &&
+      (!exactly || ids.length === wanted.size) &&
+      ids.every((id) => wanted.has(id))
+    );
+  };
+  if (pick.reference.all === true) {
+    return regions.filter((region) => bounded(region, false));
+  }
+  const byFingerprint = regions.filter(
+    (region) => region.regionFingerprint === pick.regionFingerprint
+  );
+  return byFingerprint.length > 0
+    ? byFingerprint
+    : regions.filter((region) => bounded(region, true));
+}
+
 const helicalSweep: InPlaceToolSpec = {
   id: 'helical-sweep',
   title: 'Helical sweep',
@@ -2442,13 +2590,13 @@ const helicalSweep: InPlaceToolSpec = {
     // radius, so the coil always runs through the profile.
     {
       id: 'height',
-      label: 'Height',
+      // #2118: the rise of the coil's path, pitch × turns. The spring is
+      // taller than this by the profile's own height along the axis.
+      label: 'Rise',
       unit: 'length',
       initial: 15,
       min: 0,
       exclusive: true,
-      // #2118: the rise of the coil's path, pitch × turns. The spring is
-      // taller than this by the profile's own height along the axis.
       note: 'How far the coil climbs along its axis, from its first section to its last. The profile adds its own height to the spring.'
     },
     {
@@ -2499,14 +2647,45 @@ const helicalSweep: InPlaceToolSpec = {
     if (!(before > 0) || !(value > 0)) return null;
     return { height: ((values.height ?? 15) / before) * value };
   },
-  summary(state, units) {
+  summary(state, units, slots, context) {
     // The value the other two decide, so each row's effect reads at once.
     const turns = state.numbers.turns ?? 3;
     if (!(turns > 0)) return null;
     const round = (value: number) => Math.round(value * 1000) / 1000;
-    return state.options.size === 'pitch'
-      ? `Climbs ${round(Math.abs(state.numbers.pitch ?? 5) * turns)} ${units} along its axis`
-      : `Each turn climbs ${round((state.numbers.height ?? 15) / turns)} ${units}`;
+    const byPitch = state.options.size === 'pitch';
+    const rise = byPitch
+      ? Math.abs(state.numbers.pitch ?? 5) * turns
+      : (state.numbers.height ?? 15);
+    const text = byPitch
+      ? `Climbs ${round(rise)} ${units} along its axis`
+      : `Each turn climbs ${round(rise / turns)} ${units}`;
+    // #2118: the spring end to end. Wound in place, each section is the
+    // profile screwed along the axis, so the coil stands its rise plus the
+    // profile's height along the axis. That height is read from the
+    // profile's sampled outline, a little short on a curve the samples miss
+    // the top of: hence "about", to four figures in any unit.
+    const pick = slots?.profiles[0];
+    const axis = slots && commandAxis(slots, state.numbers, state.options);
+    const view =
+      pick &&
+      viewFor({ sketchViews: context?.sketchViews ?? [] }, pick.sketchId);
+    if (
+      !pick ||
+      !axis ||
+      !view ||
+      coilConstruction(context ?? {}, state.options) !== 'in-place'
+    )
+      return text;
+    // A sweep builds exactly one closed profile: two regions (a text's
+    // glyphs, or a fingerprint two regions share) build no coil to size.
+    const swept = sweptRegions(view.regions, pick);
+    const outline =
+      swept.length === 1
+        ? swept[0]!.outer.map((point) => toWorld(view.basis, point))
+        : [];
+    return outline.length > 0
+      ? `${text} · about ${Number((rise + profileTallness(outline, unit(axis.direction))).toPrecision(4))} ${units} overall`
+      : text;
   },
   defaults(slots, ctx, numbers): Record<string, number> {
     const pick = slots.profiles[0];
@@ -4295,9 +4474,12 @@ const hole: InPlaceToolSpec = {
           }`
         : ' · drag the diameter';
     if (options?.place === 'points') {
-      return slots.path.length === 0
+      // How many it will drill, so a batch can be checked before Done
+      // (#2123): a click a chip took instead is missing from the count.
+      const picked = holePointsPicked(slots)?.pointIds.length ?? 0;
+      return picked === 0
         ? 'Click the sketch points to drill at'
-        : `Click more points${drag}`;
+        : `Click more points · ${picked} picked${drag}`;
     }
     if (options?.place === 'typed') {
       return `Tap U and V to place it${drag}`;
@@ -4347,6 +4529,7 @@ const hole: InPlaceToolSpec = {
           name: 'Hole',
           targetBodyId: face.bodyId,
           faceHash: face.hash,
+          ...savedReference(face),
           style: (options.style ?? 'simple') as
             'simple' | 'counterbore' | 'countersink',
           diameter:
@@ -4830,6 +5013,30 @@ function holeStepSizes(diameter: number): {
   };
 }
 
+/**
+ * The saved references of the faces an edit kept, beside their hashes, so
+ * each is bound by the lineage it was saved with (#2131, #2117); none when
+ * no pick kept one. A click is bound by its hash, as it always was.
+ */
+function faceReferences<K extends string>(
+  key: K,
+  faces: readonly FacePick[]
+): { [key in K]?: (FaceTopologyReferenceV5 | null)[] } {
+  const saved = faces.map((face) => savedReference(face).faceReference);
+  return saved.some(Boolean)
+    ? ({ [key]: saved.map((reference) => reference ?? null) } as {
+        [key in K]: (FaceTopologyReferenceV5 | null)[];
+      })
+    : {};
+}
+
+function savedReference(face: FacePick): {
+  faceReference?: FaceTopologyReferenceV5;
+} {
+  const reference = keptSavedReference(face);
+  return reference ? { faceReference: reference } : {};
+}
+
 const shell: InPlaceToolSpec = {
   id: 'shell',
   title: 'Shell',
@@ -4863,7 +5070,8 @@ const shell: InPlaceToolSpec = {
           name: 'Shell',
           targetBodyId: first.bodyId,
           thickness: text(values.thickness, 2),
-          openingFaceHashes: slots.faces.map((face) => face.hash)
+          openingFaceHashes: slots.faces.map((face) => face.hash),
+          ...faceReferences('openingFaceReferences', slots.faces)
         }
       }
     };
@@ -4987,6 +5195,29 @@ function oneSketch(profiles: readonly { sketchId: string }[]): boolean {
 }
 
 /**
+ * The unit direction from an axis's foot out to `at`, square to the axis;
+ * any square direction when `at` lies on the axis (a saved face's vertex
+ * mean can).
+ */
+function wrapRadial(at: Vector3, foot: Vector3, axis: Vector3): Vector3 {
+  const out = { x: at.x - foot.x, y: at.y - foot.y, z: at.z - foot.z };
+  const across = dot(out, axis);
+  const radial = {
+    x: out.x - axis.x * across,
+    y: out.y - axis.y * across,
+    z: out.z - axis.z * across
+  };
+  if (Math.hypot(radial.x, radial.y, radial.z) > 1e-9) return unit(radial);
+  const other =
+    Math.abs(axis.x) < 0.9 ? { x: 1, y: 0, z: 0 } : { x: 0, y: 1, z: 0 };
+  return unit({
+    x: axis.y * other.z - axis.z * other.y,
+    y: axis.z * other.x - axis.x * other.z,
+    z: axis.x * other.y - axis.y * other.x
+  });
+}
+
+/**
  * M12 (schema v111): Wrap in place. Regions of a sketch drawn on a plane
  * parallel to a cylinder are clicked, then the cylinder's face; the depth
  * drags out of the face (emboss) or into it (engrave), the turn rides a
@@ -5001,6 +5232,8 @@ const wrap: InPlaceToolSpec = {
   faceFilter: 'revolution',
   wantsAxis: false,
   wantsPath: false,
+  // Typed in Options whether or not a handle stands for each (#2195): a
+  // reopened wrap's handles wait on its face's geometry.
   values: [
     {
       id: 'depth',
@@ -5008,10 +5241,23 @@ const wrap: InPlaceToolSpec = {
       unit: 'length',
       initial: 1,
       min: 0,
-      exclusive: true
+      exclusive: true,
+      inOptions: true
     },
-    { id: 'rotation', label: 'Turn', unit: 'angle', initial: 0 },
-    { id: 'offset', label: 'Along', unit: 'length', initial: 0 }
+    {
+      id: 'rotation',
+      label: 'Turn',
+      unit: 'angle',
+      initial: 0,
+      inOptions: true
+    },
+    {
+      id: 'offset',
+      label: 'Along',
+      unit: 'length',
+      initial: 0,
+      inOptions: true
+    }
   ],
   options: [
     {
@@ -5057,7 +5303,10 @@ const wrap: InPlaceToolSpec = {
   },
   handles(slots, values, _ctx, options) {
     const face = slots.faces[0];
-    const at = face?.point ?? face?.centroid;
+    // A saved wrap reopens with no click: its face's vertex mean stands in,
+    // carried onto the exact surface below, as a curved face has no
+    // centroid (#2195).
+    const at = face?.point ?? face?.centroid ?? face?.center;
     if (!face || !at) return [];
     // The axis, the axis foot under the click, the click's point on the
     // face and the face's outward normal there.
@@ -5082,7 +5331,7 @@ const wrap: InPlaceToolSpec = {
         y: cylinder.axisStart.y + axis.y * along,
         z: cylinder.axisStart.z + axis.z * along
       };
-      normal = unit({ x: at.x - foot.x, y: at.y - foot.y, z: at.z - foot.z });
+      normal = wrapRadial(at, foot, axis);
       surface = {
         x: foot.x + normal.x * cylinder.radius,
         y: foot.y + normal.y * cylinder.radius,
@@ -5106,19 +5355,28 @@ const wrap: InPlaceToolSpec = {
         y: apex.y + axis.y * along,
         z: apex.z + axis.z * along
       };
-      const radial = unit({
-        x: at.x - foot.x,
-        y: at.y - foot.y,
-        z: at.z - foot.z
-      });
+      const radial = wrapRadial(at, foot, axis);
       const [sin, cos] = [Math.sin(halfAngle), Math.cos(halfAngle)];
       normal = unit({
         x: radial.x * sin - axis.x * cos,
         y: radial.y * sin - axis.y * cos,
         z: radial.z * sin - axis.z * cos
       });
-      surface = at;
-      reach = Math.hypot(at.x - foot.x, at.y - foot.y, at.z - foot.z);
+      // The nearest point of the cone along its generator: the click itself,
+      // or a saved face's vertex mean, which is off its surface.
+      const distance = Math.hypot(at.x - foot.x, at.y - foot.y, at.z - foot.z);
+      const slant = Math.max(0, distance * cos + along * sin);
+      reach = slant * cos;
+      foot = {
+        x: apex.x + axis.x * slant * sin,
+        y: apex.y + axis.y * slant * sin,
+        z: apex.z + axis.z * slant * sin
+      };
+      surface = {
+        x: foot.x + radial.x * reach,
+        y: foot.y + radial.y * reach,
+        z: foot.z + radial.z * reach
+      };
     } else {
       return [];
     }
@@ -5128,13 +5386,15 @@ const wrap: InPlaceToolSpec = {
       z: surface.z - foot.z
     });
     // Out of the face is away from its material: toward the axis in a bore,
-    // when the pick says which way the face looks.
+    // when the pick says which way the face looks. A curved face carries no
+    // normal; a cylinder's mesh says which side its material is on.
     const bore =
-      face.normal !== undefined &&
-      face.normal.x * radial.x +
-        face.normal.y * radial.y +
-        face.normal.z * radial.z <
-        0;
+      face.cylinder?.boss === false ||
+      (face.normal !== undefined &&
+        face.normal.x * radial.x +
+          face.normal.y * radial.y +
+          face.normal.z * radial.z <
+          0);
     const inward = (options.mode === 'engrave') !== bore ? -1 : 1;
     const key = `wrap:${face.bodyId}:${face.hash}`;
     return [
@@ -5172,10 +5432,22 @@ const thicken: InPlaceToolSpec = {
   faceMode: 'one',
   wantsAxis: false,
   wantsPath: false,
-  values: [{ id: 'thickness', label: 'Thickness', unit: 'length', initial: 2 }],
+  // Typed in Options whether or not a handle stands for it (#2199): a
+  // curved face (a cone) publishes no normal to drag along.
+  values: [
+    {
+      id: 'thickness',
+      label: 'Thickness',
+      unit: 'length',
+      initial: 2,
+      inOptions: true
+    }
+  ],
   hint(slots) {
     if (slots.faces.length === 0) return 'Click the face to thicken';
-    return 'Drag the thickness, either side';
+    return slots.faces[0]?.normal
+      ? 'Drag the thickness, either side'
+      : 'Set the thickness in Options, either side';
   },
   ready: (slots) => slots.faces.length > 0,
   request(slots, values) {
@@ -5189,6 +5461,7 @@ const thicken: InPlaceToolSpec = {
           name: 'Thicken',
           targetBodyId: face.bodyId,
           faceHash: face.hash,
+          ...savedReference(face),
           thickness: text(values.thickness, 2)
         }
       }
@@ -5489,6 +5762,7 @@ const draft: InPlaceToolSpec = {
           name: 'Draft',
           targetBodyId: first.bodyId,
           faceHashes: slots.faces.map((face) => face.hash),
+          ...faceReferences('faceReferences', slots.faces),
           pullDirection: vectorText(
             customPull ? typedVector(values, 'pull', pull) : pull
           ),
@@ -7408,6 +7682,9 @@ const pointPattern: InPlaceToolSpec = {
   wantsAxis: false,
   // Its path is the sketch points it repeats at, clicked one by one.
   wantsPath: true,
+  // Only once the seed is picked: a point drawn over a hole would take
+  // the click meant for the hole.
+  offersPath: (slots, options) => !patternHint(slots, options),
   values: [],
   options: [REPEAT_OPTION],
   hint(slots, options, ctx) {
@@ -7551,18 +7828,34 @@ function pathPatternPlan(
   const middle = centre(seed);
   const reach = (point: Vector3) =>
     Math.hypot(point.x - middle.x, point.y - middle.y, point.z - middle.z);
-  // The nearer end, or the start an edit stored; Other end flips it.
-  const near = saved
-    ? saved.reversed === true
-    : reach(world(pathStationAt(forward, forward.length)!.point)) <
-      reach(world(pathStationAt(forward, 0)!.point));
-  const reversed = options.start === 'far' ? !near : near;
+  // Start names an end as it stands: the one nearer the original, or the
+  // other. An edit keeps its stored start until its Start is read from it
+  // (#2127), so the choice shown is the end in use.
+  const near =
+    reach(world(pathStationAt(forward, forward.length)!.point)) <
+    reach(world(pathStationAt(forward, 0)!.point));
+  const reversed =
+    saved && options.start === undefined
+      ? saved.reversed === true
+      : (options.start === 'far') !== near;
   const chain = reversed ? chainPathCurves(read.curves, true) : forward;
   if (typeof chain === 'string') return chain;
   const turning = options.orient === 'tangent';
   const count = wholeCount(values.count, 3);
   const spacing = values.spacing ?? 20;
-  const problem = pathPatternFitProblem(chain, count, spacing);
+  // Said in the display unit where it is not the stored one (#3208).
+  const shownUnits = ctx?.displayUnits ?? ctx?.units;
+  const problem = pathPatternFitWarning(
+    chain,
+    count,
+    spacing,
+    ctx?.units && shownUnits && shownUnits !== ctx.units
+      ? {
+          scale: convertLength(1, ctx.units, shownUnits),
+          unit: displayLengthName(shownUnits)
+        }
+      : undefined
+  );
   const start = pathStationAt(chain, 0)!;
   const from = world(start.point);
   const normal = unit({
@@ -7633,6 +7926,17 @@ const pathPattern: InPlaceToolSpec = {
     }
   ],
   options: [REPEAT_OPTION, PATH_ORIENT_OPTION, PATH_START_OPTION],
+  editOptions(slots, options, ctx) {
+    // The end the stored start stands at, as Start names it.
+    const stored = ctx.saved?.featureKind === 'pattern' && ctx.saved.path;
+    const plan =
+      stored && pathPatternPlan(slots, {}, { ...options, start: 'near' }, ctx);
+    return plan &&
+      typeof plan !== 'string' &&
+      samePathCurves(stored.entityIds, plan.path.entityIds)
+      ? { start: !plan.path.reversed === !stored.reversed ? 'near' : 'far' }
+      : null;
+  },
   hint(slots, options, ctx, request) {
     const pick = patternHint(slots, options ?? {});
     if (pick) return pick;
@@ -7658,6 +7962,21 @@ const pathPattern: InPlaceToolSpec = {
     if (typeof plan === 'string') return plan;
     if (plan?.problem) return plan.problem;
     return 'Drag the spacing · tap a copy to skip it';
+  },
+  // The fit, said in the tool's words over the exact preview's plain
+  // refusal of the same values (#2140), and Done held while it stands.
+  // Only for a count the build takes: an expression's fraction rounds as
+  // the build rounds it (9.5 is 10), but one that rounds outside 2 to 100
+  // is the preview's to refuse as out of range, not as the clamped count.
+  standingRefusal(numbers, options, slots, ctx) {
+    const plan =
+      slots &&
+      numbers.count! >= 1.5 &&
+      numbers.count! < 100.5 &&
+      pathPatternPlan(slots, numbers, options, ctx);
+    return plan && typeof plan !== 'string' && plan.problem
+      ? { valueIds: ['count', 'spacing'], message: plan.problem }
+      : null;
   },
   ready(slots, options, ctx) {
     if (patternSource(slots, options, ctx) === null) return false;
@@ -8227,44 +8546,68 @@ function alongEdge(options: Readonly<Record<string, string>>): boolean {
 }
 
 /**
- * M03 (v152): where the interior radius stands on the first picked edge, at
- * `fraction` from its witness end 0, and the way into the body there. Null
- * without an open lineage witness to measure along.
- */
-function filletStationPoint(
-  edge: Pick<EdgePick, 'reference' | 'outward'> | undefined,
-  fraction: number
-): { point: Vector3; inward: Vector3 } | null {
-  const witness = edge?.reference?.witness;
-  if (!witness || witness.closed || !edge?.outward) return null;
-  const [a, b] = witness.endpoints;
-  const at = (i: 0 | 1 | 2) => (a[i] + (b[i] - a[i]) * fraction) * 1e-6;
-  return {
-    point: { x: at(0), y: at(1), z: at(2) },
-    inward: scaled(unit(edge.outward), -1)
-  };
-}
-
-/**
  * M03: for each picked edge, whether it runs from its witness end 0 to end 1
  * as the kernel built it (its drawn far end, `end`, at witness end 1). Null
  * when an edge has no drawn end or no open witness.
+ *
+ * Read, as the build reads it, from the way the edge is drawn against the
+ * way its witness runs: a reopened edit's witness may be from before an
+ * upstream resize, and a far end measured against its ends would read an
+ * edge shrunk past half its stored length as turned (#2286). Only an edge
+ * without a drawn near end falls back to the nearer witness end. A run a
+ * reopened edit kept (`run`) stands until the edge is picked again.
  */
 export function filletEdgeRuns(
-  edges: readonly Pick<EdgePick, 'reference' | 'end'>[]
+  edges: readonly Pick<EdgePick, 'reference' | 'start' | 'end' | 'run'>[]
 ): boolean[] | null {
   const runs: boolean[] = [];
   for (const pick of edges) {
     const witness = pick.reference?.witness;
     const far = pick.end;
     if (!witness || witness.closed || !far) return null;
-    const distance = (end: 0 | 1) => {
-      const [x, y, z] = witness.endpoints[end];
-      return Math.hypot(far.x - x * 1e-6, far.y - y * 1e-6, far.z - z * 1e-6);
-    };
-    runs.push(distance(1) < distance(0));
+    if (pick.run !== undefined) {
+      runs.push(pick.run);
+      continue;
+    }
+    const [a, b] = witness.endpoints;
+    const near = pick.start;
+    const along = near
+      ? (far.x - near.x) * (b[0] - a[0]) +
+        (far.y - near.y) * (b[1] - a[1]) +
+        (far.z - near.z) * (b[2] - a[2])
+      : 0;
+    const distance = ([x, y, z]: typeof a) =>
+      Math.hypot(far.x - x * 1e-6, far.y - y * 1e-6, far.z - z * 1e-6);
+    runs.push(along !== 0 ? along > 0 : distance(b) < distance(a));
   }
   return runs;
+}
+
+/**
+ * #2285: why a variable radius cannot run along the picked edges, naming the
+ * first that is not straight: the exact variable path needs a straight
+ * spine, as Constant does not. Null for straight edges, and for edges whose
+ * curve the body does not name, which the kernel then judges.
+ */
+export function filletVariableSpineProblem(
+  edges: readonly Pick<EdgePick, 'reference' | 'curve'>[]
+): string | null {
+  for (const pick of edges) {
+    const witness = pick.curve ?? pick.reference?.witness;
+    const type = witness?.curveType.toUpperCase();
+    if (!type || type === 'LINE') continue;
+    const curve =
+      type === 'CIRCLE' ? (witness?.closed ? 'circle' : 'arc') : 'curved edge';
+    // Led by what to do, which the compact tray's chip keeps ("Use
+    // Constant") where it hides the rest of the hint (review).
+    return `Use Constant on ${edges.length === 1 ? 'this' : 'a picked'} ${curve}: Linear and Eased need straight edges.`;
+  }
+  return null;
+}
+
+/** A variable-radius law: Linear or Eased. */
+function variableLaw(options: Readonly<Record<string, string>> | undefined) {
+  return options?.law === 'linear' || options?.law === 'scurve';
 }
 
 /** A per-vertex fillet: the law is variable and its radius is set by corner. */
@@ -8387,6 +8730,10 @@ const fillet: InPlaceToolSpec = {
     )
   }),
   hint: (slots, options) => {
+    const spine = variableLaw(options)
+      ? filletVariableSpineProblem(slots.edges)
+      : null;
+    if (spine) return spine;
     if (
       options &&
       (perVertex(options) || alongEdge(options)) &&
@@ -8406,6 +8753,8 @@ const fillet: InPlaceToolSpec = {
   },
   ready: (slots, options) => {
     if (slots.edges.length === 0) return false;
+    if (variableLaw(options) && filletVariableSpineProblem(slots.edges))
+      return false;
     if (!options || !(perVertex(options) || alongEdge(options))) return true;
     const vertices = filletSelectionVertices(slots.edges);
     return (
@@ -8439,7 +8788,20 @@ const fillet: InPlaceToolSpec = {
       tool: 'edge-modifier',
       kind: 'fillet',
       targetBodyId: first.bodyId,
-      edgeHashes: slots.edges.map((edge) => edge.hash),
+      // An edge that keeps its stored run goes back by the hash its stored
+      // name carries, as an untouched edit stores it, so Done keeps that
+      // name beside the run measured against it: a rebuilt edge's hash
+      // would have Done write the body's current name instead (#2286
+      // review). Only while the request carries both the runs and the
+      // names: without them the build finds each edge by its hash now.
+      edgeHashes: slots.edges.map((edge) =>
+        runs &&
+        references &&
+        edge.run !== undefined &&
+        edge.reference?.lineageName
+          ? edge.reference.currentHash
+          : edge.hash
+      ),
       ...(references ? { edgeReferences: references } : {}),
       size: radius,
       ...(variable
@@ -8487,6 +8849,10 @@ const fillet: InPlaceToolSpec = {
     return keys;
   },
   handles: (slots, values, _ctx, options) => {
+    // A variable radius the edges cannot take shows no end or station
+    // handles to set, only R, for the Constant fillet the hint offers.
+    if (variableLaw(options) && filletVariableSpineProblem(slots.edges))
+      return edgeSizeHandle('radius', slots);
     if (alongEdge(options)) {
       const station = filletStationPoint(
         slots.edges[0],
@@ -8611,11 +8977,18 @@ const chamfer: InPlaceToolSpec = {
         : {})
     };
   },
-  handles: (slots, _values, _ctx, options) => [
-    ...edgeSizeHandle('distance', slots),
-    ...(options.shape === 'angle' ? edgeEndChip('angle', slots) : []),
-    ...(options.shape === 'two' ? edgeEndChip('distance2', slots) : [])
-  ]
+  // #2273: each distance named by the face it lands on.
+  summary: chamferSetbackSummary,
+  handles: (slots, _values, _ctx, options) =>
+    chamferSetbackLabels(
+      [
+        ...edgeSizeHandle('distance', slots),
+        ...(options.shape === 'angle' ? edgeEndChip('angle', slots) : []),
+        ...(options.shape === 'two' ? edgeEndChip('distance2', slots) : [])
+      ],
+      slots.edges,
+      options.shape
+    )
 };
 
 const PRIMITIVE_TITLES: Record<PrimitiveKind, string> = {

@@ -115,7 +115,10 @@ function writtenTriangleCount(format: MeshFormat, bytes: Uint8Array): number {
 
 /**
  * A radius-10 mm, 5 mm tall cylinder cross-drilled by a radius-2 mm hole
- * along x at z = 2 (#2926's repro).
+ * along x at z = 2.5. #2926's repro drilled at z = 2, where the bore touches
+ * the bottom cap along a line: a zero-thickness result Remus refuses since
+ * v2026.2.17 (esaueng/remus#2383, #2385). At z = 2.5 the written OBJ is still
+ * more than a millimetre off at 0.1 mm, so the check is held to the file.
  */
 async function crossDrilledCylinder() {
   let document = createProjectDocument('Drilled', toUserId('user_2926'));
@@ -133,7 +136,7 @@ async function crossDrilledCylinder() {
   document = transformBody(document, {
     name: 'Along x',
     targetBodyId: document.bodyOrder.at(-1)!,
-    translation: { x: -20, y: 0, z: 2 },
+    translation: { x: -20, y: 0, z: 2.5 },
     rotationDeg: { x: 0, y: 90, z: 0 }
   }).document;
   const cut = booleanBodies(document, {
@@ -150,7 +153,7 @@ async function crossDrilledCylinder() {
 /**
  * The distance, in millimetres, from `p` to the drilled cylinder's
  * boundary, worked out from its four faces alone: the side (r = 10, holed
- * where the drill leaves it), the bore (r = 2 about z = 2, inside r = 10),
+ * where the drill leaves it), the bore (r = 2 about z = 2.5, inside r = 10),
  * and the two caps. A face's own distance is never less, so this is a
  * lower bound on what the check measures for a point of the written mesh.
  */
@@ -158,7 +161,7 @@ const RIM: Vec[] = [];
 for (let i = 0; i < 20_000; i += 1) {
   const phi = (i / 20_000) * 2 * Math.PI;
   const y = 2 * Math.cos(phi);
-  const z = 2 + 2 * Math.sin(phi);
+  const z = 2.5 + 2 * Math.sin(phi);
   const x = Math.sqrt(100 - y * y);
   RIM.push([x, y, z], [-x, y, z]);
 }
@@ -169,10 +172,10 @@ function drilledBoundaryDistance([x, y, z]: Vec): number {
   const onSideY = (y / (rho || 1)) * 10;
   const zOnSide = Math.min(Math.max(z, 0), 5);
   const side =
-    onSideY ** 2 + (zOnSide - 2) ** 2 >= 4
+    onSideY ** 2 + (zOnSide - 2.5) ** 2 >= 4
       ? Math.hypot(rho - 10, z - zOnSide)
       : rim();
-  const bore = Math.hypot(y, z - 2);
+  const bore = Math.hypot(y, z - 2.5);
   const onBoreY = (y / (bore || 1)) * 2;
   const boreFace =
     Math.abs(x) <= Math.sqrt(100 - onBoreY ** 2) ? Math.abs(bore - 2) : rim();

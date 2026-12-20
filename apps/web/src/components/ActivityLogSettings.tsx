@@ -69,10 +69,16 @@ function fileStamp(date: Date): string {
  * an export for bug reports. Live: entries arrive while it is open.
  */
 export function ActivityLogSettings({
-  confirmDestructive = true
+  confirmDestructive = true,
+  nativeApp = false
 }: {
   /** Settings › General › "Confirm destructive actions". */
   confirmDestructive?: boolean;
+  /**
+   * The Mac or iPhone/iPad app, whose log lives in the app on this device,
+   * not in a browser tab.
+   */
+  nativeApp?: boolean;
 } = {}) {
   const { entries, dropped, startedAt } = useActivityLog();
   const { confirm, dialog: confirmDialog } = useConfirm();
@@ -287,7 +293,14 @@ export function ActivityLogSettings({
       </div>
       <p className="settings-footnote">
         <ShieldCheck size={14} aria-hidden="true" />
-        <span>This session only. Kept in this tab, never sent.</span>
+        {/* Where it lives in the words Privacy and Saving use (iPhone
+            audit #8). The log is this session's; only the newest errors
+            are kept for the next one (activityLogPersistence). */}
+        <span>
+          {nativeApp
+            ? 'Kept on this device, never sent. Only recent errors outlast the session.'
+            : 'Kept in this browser, never sent. Only recent errors outlast the session.'}
+        </span>
       </p>
       {confirmDialog}
     </Section>

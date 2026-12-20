@@ -1,7 +1,15 @@
 import 'fake-indexeddb/auto';
 import { IDBFactory } from 'fake-indexeddb';
 import { act, renderHook, waitFor } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi
+} from 'vitest';
 import { expectDeclaredProjectContext } from '../test/projectRequestContext';
 import {
   addPrimitiveFeature,
@@ -26,6 +34,14 @@ import {
 } from './localProjectStore';
 import * as localStore from './localProjectStore';
 import { useCollaboration } from './useCollaboration';
+import { loadRoomSession } from './collaborationRoomLoader';
+
+// The room session loads with a project's first join (#2861). Load it once
+// up front, so each case's socket opens in the effect itself, as every join
+// after the first does; `collaborationRoomLoad.test.tsx` covers the load.
+beforeAll(async () => {
+  await loadRoomSession();
+});
 
 class Socket extends EventTarget {
   static readonly OPEN = 1;

@@ -61,6 +61,14 @@ describe('gesture-only run modules', () => {
     ['App.tsx', './lib/importProjectName'],
     ['App.tsx', './lib/libraryProjectRename'],
     ['App.tsx', './lib/projectBackupTransfer'],
+    // #2861's second pass.
+    ['App.tsx', './lib/accountGestureRun'],
+    ['App.tsx', './lib/conflictResolution'],
+    ['App.tsx', './lib/desktopSignInRun'],
+    ['App.tsx', './lib/importSourceArchiveRun'],
+    ['App.tsx', './lib/projectRestoreRun'],
+    ['App.tsx', './lib/projectBackupWorkerClient'],
+    ['App.tsx', './lib/aiPatchPreflight'],
     ['components/ConvertUnitsDialog.tsx', '../lib/unitsConversion']
   ])('%s loads %s only on its gesture', (file, specifier) => {
     const source = read(file);
@@ -78,6 +86,11 @@ describe('gesture-only run modules', () => {
       './lib/thumbnailRegenerationRun',
       './lib/libraryRenameRun',
       './lib/projectBackupTransfer',
+      './lib/accountGestureRun',
+      './lib/desktopSignInRun',
+      './lib/importSourceArchiveRun',
+      './lib/projectRestoreRun',
+      './lib/aiPatchPreflight',
       './lib/drawing/assistantPreflight'
     ])
       expect(app).toContain(`import('${specifier}')`);
@@ -92,7 +105,9 @@ describe('gesture-only run modules', () => {
     ['meshImportWorkerClient', 'lib/fileImportRun.ts'],
     ['shaprMigration', 'lib/fileImportRun.ts'],
     ['importProjectName', 'lib/fileImportRun.ts'],
-    ['libraryProjectRename', 'lib/libraryRenameRun.ts']
+    ['libraryProjectRename', 'lib/libraryRenameRun.ts'],
+    ['projectBackupWorkerClient', 'lib/projectRestoreRun.ts'],
+    ['conflictResolution', 'lib/accountGestureRun.ts']
   ])(
     '%s loads only through %s, so the two are cached together',
     (module, run) => {

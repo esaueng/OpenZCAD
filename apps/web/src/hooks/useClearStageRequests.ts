@@ -28,7 +28,12 @@ export function useClearStageRequests(): [
     // its event here.
     const since =
       typeof options?.since === 'number' ? options.since : performance.now();
-    const record = clearStageRequest(seqRef.current, since);
+    const record = clearStageRequest(
+      seqRef.current,
+      since,
+      options?.giveBack === true,
+      options?.rescue === true
+    );
     setRequests((current) => addClearStageRequest(current, record));
     return () => {
       withdraw(record);

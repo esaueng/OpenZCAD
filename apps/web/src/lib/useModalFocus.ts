@@ -10,6 +10,39 @@ const FOCUSABLE = [
   '[tabindex]:not([tabindex="-1"])'
 ].join(', ');
 
+/**
+ * Tab stops also include a disclosure's toggle ("Details"), which the
+ * browser tabs to but never takes first focus on open.
+ */
+const TAB_STOPS = `${FOCUSABLE}, details > summary:not([tabindex^="-"])`;
+
+/**
+ * Inside a closed `<details>`, only its own summary is shown: anything else
+ * in it is no Tab stop until it opens.
+ */
+function hiddenInClosedDetails(element: HTMLElement): boolean {
+  for (
+    let node = element.parentElement;
+    node !== null;
+    node = node.parentElement
+  ) {
+    if (node instanceof HTMLDetailsElement && !node.open) {
+      const summary = node.querySelector(':scope > summary');
+      if (!summary || !summary.contains(element)) return true;
+    }
+  }
+  return false;
+}
+
+/** The first control focus may land on: none inside a closed disclosure. */
+function firstFocusable(dialog: HTMLElement): HTMLElement | null {
+  return (
+    Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE)).find(
+      (element) => !hiddenInClosedDetails(element)
+    ) ?? null
+  );
+}
+
 interface ModalFocusOptions {
   /** Keep the hook mounted in an owner component while the dialog is closed. */
   enabled?: boolean;
@@ -102,8 +135,7 @@ function waitForContent(registration: ModalRegistration): void {
       registration.stopWaitingForContent?.();
       return;
     }
-    const target =
-      initialFocusRef?.current ?? dialog.querySelector<HTMLElement>(FOCUSABLE);
+    const target = initialFocusRef?.current ?? firstFocusable(dialog);
     if (target) {
       registration.stopWaitingForContent?.();
       target.focus();
@@ -144,8 +176,10 @@ function tabStops(dialog: HTMLElement): HTMLElement[] {
   // A control under a `hidden` ancestor (an inactive tab's panel) is not
   // a Tab stop: aiming the wrap at it left focus where it was.
   const candidates = Array.from(
-    dialog.querySelectorAll<HTMLElement>(FOCUSABLE)
-  ).filter((element) => !element.closest('[hidden]'));
+    dialog.querySelectorAll<HTMLElement>(TAB_STOPS)
+  ).filter(
+    (element) => !element.closest('[hidden]') && !hiddenInClosedDetails(element)
+  );
   return candidates.filter(
     (element) =>
       !isGroupedRadio(element) ||
@@ -181,7 +215,7 @@ function activateModal(
   // Delete… → Escape landed on the top of Settings).
   const returned = returnFocusInto(dialog, returnFocus);
   if (!returned && autoFocus && !dialog.contains(document.activeElement)) {
-    const first = dialog.querySelector<HTMLElement>(FOCUSABLE);
+    const first = firstFocusable(dialog);
     const target = initialFocusRef?.current ?? first;
     (target ?? dialog).focus();
     if (!target) {

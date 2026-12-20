@@ -346,6 +346,23 @@ describe('a limit to stay under, in the display unit', () => {
     );
   });
 
+  it('gives a fillet travel limit and its radius the unit, signed like the move', () => {
+    const wall = (radius: string, limit: string) =>
+      `The fillet of radius ${radius} beside this face would run off the round wall it meets past ${limit}. Try a smaller offset. For more travel, edit or remove the fillet in History.`;
+    expect(blendSizesWithUnit(wall('2', '17.5'), { units: 'mm' })).toBe(
+      wall('2 mm', '17.5 mm')
+    );
+    // Shown in inches, the travel is never written past the stored one.
+    expect(blendSizesWithUnit(wall('2', '12.69'), inches)).toBe(
+      wall('0.079 in', '0.4996 in')
+    );
+    expect(blendSizesWithUnit(wall('2', '-12.69'), inches)).toBe(
+      wall('0.079 in', '-0.4996 in')
+    );
+    const once = blendSizesWithUnit(wall('2', '17.5'), 'mm');
+    expect(blendSizesWithUnit(once, 'mm')).toBe(once);
+  });
+
   it('never writes a Shell wall limit above the limit', () => {
     expect(
       blendSizesWithUnit(
@@ -382,4 +399,123 @@ describe('a limit to stay under, in the display unit', () => {
       }
     }
   );
+});
+
+// #2178: a gear's thin-tip and thin-rim advice quoted a bare stored-unit
+// number, which an inch view of a millimetre Worm read as inches. Every gear
+// type raises these two sentences (`raiseGearWarnings`).
+describe("a gear's thin-tip and thin-rim advice", () => {
+  const tip = 'The tooth tips are thin (0.0846124 wide).';
+  const rim = 'The rim under the teeth is thin (0.51).';
+
+  it('names millimetres in a millimetre view, keeping the digits', () => {
+    expect(blendSizesWithUnit(tip, { units: 'mm' })).toBe(
+      'The tooth tips are thin (0.0846124 mm wide).'
+    );
+    expect(blendSizesWithUnit(rim, { units: 'mm', displayUnits: 'mm' })).toBe(
+      'The rim under the teeth is thin (0.51 mm).'
+    );
+  });
+
+  it('converts a millimetre gear shown in inches', () => {
+    expect(blendSizesWithUnit(tip, { units: 'mm', displayUnits: 'inch' })).toBe(
+      'The tooth tips are thin (0.00333 in wide).'
+    );
+    expect(blendSizesWithUnit(rim, { units: 'mm', displayUnits: 'inch' })).toBe(
+      'The rim under the teeth is thin (0.02008 in).'
+    );
+  });
+
+  it('converts an inch gear shown in millimetres', () => {
+    expect(
+      blendSizesWithUnit('The rim under the teeth is thin (0.02).', {
+        units: 'inch',
+        displayUnits: 'mm'
+      })
+    ).toBe('The rim under the teeth is thin (0.508 mm).');
+  });
+
+  it('writes a bare unit name after the quoted amount', () => {
+    expect(blendSizesWithUnit(tip, 'mm')).toBe(
+      'The tooth tips are thin (0.0846124 mm wide).'
+    );
+  });
+
+  it('reads an amount in exponent notation whole', () => {
+    expect(
+      blendSizesWithUnit('The tooth tips are thin (1.5e-7 wide).', {
+        units: 'mm'
+      })
+    ).toBe('The tooth tips are thin (1.5e-7 mm wide).');
+  });
+
+  it('never gives an amount a second unit', () => {
+    const once = blendSizesWithUnit(tip, {
+      units: 'mm',
+      displayUnits: 'inch'
+    });
+    expect(
+      blendSizesWithUnit(once, { units: 'mm', displayUnits: 'inch' })
+    ).toBe(once);
+  });
+
+  it('converts through the lead once it is removed as the feature name', () => {
+    expect(
+      blendRefusalText(
+        `Feature "Worm": ${rim}`,
+        { units: 'mm', displayUnits: 'inch' },
+        'Worm'
+      )
+    ).toBe('The rim under the teeth is thin (0.02008 in).');
+  });
+});
+
+// #3208: a Path pattern's fit quoted bare stored-unit lengths, which an
+// inch view of a millimetre model read as inches.
+describe("a Path pattern's fit in the display unit", () => {
+  const MM_IN = { units: 'mm', displayUnits: 'inch' } as const;
+  // #2141's refusal, as the exact build words it.
+  const SHORT =
+    '8 copies 25 apart need 175 of path, and the path is 173.664 long all the way round. Lower the count or the spacing.';
+  // #2140's seam warning, as the tool words it.
+  const SEAM =
+    'Copy 9 would land on the original where the path starts: 9 copies 25.708 apart go exactly once round the 205.664 path, and Count includes the original. Use 8 copies, or a spacing of 1/9 of the path for 9.';
+
+  it('writes each length in inches, named', () => {
+    expect(blendSizesWithUnit(SHORT, MM_IN)).toBe(
+      '8 copies 0.984 in apart need 6.89 in of path, and the path is 6.837 in long all the way round. Lower the count or the spacing.'
+    );
+    expect(blendSizesWithUnit(SEAM, MM_IN)).toBe(
+      'Copy 9 would land on the original where the path starts: 9 copies 1.012 in apart go exactly once round the 8.097 in path, and Count includes the original. Use 8 copies, or a spacing of 1/9 of the path for 9.'
+    );
+    expect(
+      blendRefusalText(
+        `Feature "Path pattern": ${SHORT}`,
+        MM_IN,
+        'Path pattern'
+      )
+    ).toBe(blendSizesWithUnit(SHORT, MM_IN));
+  });
+
+  it('leaves the stored unit as it is', () => {
+    for (const text of [SHORT, SEAM]) {
+      expect(blendSizesWithUnit(text, { units: 'mm' })).toBe(text);
+      expect(
+        blendSizesWithUnit(text, { units: 'mm', displayUnits: 'mm' })
+      ).toBe(text);
+      expect(blendSizesWithUnit(text, 'mm')).toBe(text);
+    }
+  });
+
+  it('keeps a reach and a length a hair apart told apart', () => {
+    const hair = blendSizesWithUnit(
+      '9 copies 25.708 apart need 205.664008 of path, and the path is 205.664 long all the way round. Lower the count or the spacing.',
+      MM_IN
+    );
+    const [, need, have] =
+      /need ([\d.]+) in of path, and the path is ([\d.]+) in long/.exec(hair) ??
+      [];
+    expect(Number(need)).toBeGreaterThan(Number(have));
+    expect(Number(have)).toBeCloseTo(convertLength(205.664, 'mm', 'inch'), 6);
+  });
 });

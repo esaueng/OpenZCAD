@@ -146,6 +146,7 @@ describe('Remus package recording', () => {
         '.gitignore',
         'LICENSE-APACHE',
         'NOTICE',
+        'THIRD-PARTY-NOTICES.txt',
         'package.json',
         `${stem}.d.ts`,
         `${stem}.js`,
@@ -163,6 +164,7 @@ describe('Remus package recording', () => {
           `${stem}.d.ts`,
           'LICENSE-APACHE',
           'NOTICE',
+          'THIRD-PARTY-NOTICES.txt',
           `${stem}_node.cjs`
         ]
       };

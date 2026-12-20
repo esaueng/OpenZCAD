@@ -21,7 +21,7 @@
   background: var(--color-surface);
   border: var(--border-thin);
   border-radius: var(--radius-md);
-  box-shadow: var(--shadow-1);
+  box-shadow: var(--surface-rim), var(--shadow-1);
   font-size: var(--fs-sm);
 }
 

@@ -446,7 +446,16 @@ for (const size of [
       await expect(notice).toBeVisible({ timeout: 30_000 });
       if (!size.compact) await notice.hover();
       await watchNoticeFrames(page);
-      await grip(page, PLACEMENT).press('ArrowDown');
+      // A phone's History has no grip: its row menu moves the step instead.
+      if (size.compact) {
+        await page
+          .getByRole('button', {
+            name: `More actions for ${PLACEMENT}`,
+            exact: true
+          })
+          .click();
+        await page.getByRole('menuitem', { name: 'Move down' }).click();
+      } else await grip(page, PLACEMENT).press('ArrowDown');
       const line = status.locator('.workspace-toast-body > [role="status"]');
       await expect(line).toHaveText(REFUSAL);
       // The regular stage's card says it on one line (U13 owner decision 8):
@@ -480,6 +489,13 @@ for (const size of [
       expect(refusal.bottom).toBeLessThanOrEqual(viewport.height);
       expect(refusal.left).toBeGreaterThanOrEqual(0);
       expect(refusal.right).toBeLessThanOrEqual(viewport.width);
+      if (size.compact && !size.full) {
+        const headerBottom = await page
+          .locator('.compact-header')
+          .evaluate((header) => header.getBoundingClientRect().bottom);
+        expect(undo.top).toBeGreaterThanOrEqual(headerBottom);
+        expect(refusal.top).toBeGreaterThanOrEqual(undo.bottom);
+      }
       // The notice covers none of it: over it on the regular stage, and on
       // a phone (the line at the stage's top) under it or over it.
       // Over a full sheet both stand at its foot, the notice over the line.

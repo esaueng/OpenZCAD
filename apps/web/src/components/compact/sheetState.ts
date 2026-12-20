@@ -69,6 +69,13 @@ export type SheetAction =
   | { type: 'set-detent'; detent: SheetDetent }
   | { type: 'push'; page: SheetPage; detent?: SheetDetent }
   | { type: 'pop' }
+  /**
+   * The pages on top of the stack with these keys go, as so many pops: a
+   * menu left over another mode's tools (More, after the header's mode
+   * switch) goes, and a page it stood over stays. One under another page
+   * (More under the panel it opened) is not on top, and stays too.
+   */
+  | { type: 'drop'; keys: readonly string[] }
   | { type: 'close' }
   /**
    * The workspace took the sheet for its own content (an edit, a tool or an
@@ -236,6 +243,19 @@ function reduceSheet(
       const back = state.rootDetent ?? state.detent;
       return { detent: back === 'closed' ? 'peek' : back, stack };
     }
+    case 'drop': {
+      let depth = state.stack.length;
+      while (depth > 0 && action.keys.includes(state.stack[depth - 1]!.key)) {
+        depth -= 1;
+      }
+      if (depth === state.stack.length) return state;
+      if (depth > 0) return { ...state, stack: state.stack.slice(0, depth) };
+      return reduceSheet(
+        { ...state, stack: state.stack.slice(0, 1) },
+        { type: 'pop' },
+        hasRoot
+      );
+    }
     case 'close':
       return {
         stack: [],
@@ -355,4 +375,28 @@ export function nearestDetent(
     }
   }
   return best[0];
+}
+
+/**
+ * A short finger flick can still reach the next stop on a tall screen.
+ * Preserve distance-based snaps for long drags, slow adjustments and
+ * pauses. A flick never skips a stop or closes a running command.
+ */
+export function flickDetent(
+  from: SheetDetent,
+  nearest: SheetDetent,
+  travel: number,
+  elapsedMs: number,
+  side: boolean
+): SheetDetent {
+  if (
+    nearest !== from ||
+    elapsedMs <= 0 ||
+    elapsedMs > 240 ||
+    Math.abs(travel) < 32 ||
+    Math.abs(travel) < elapsedMs * 0.55
+  )
+    return nearest;
+  if (travel > 0) return side && from === 'half' ? from : above(from);
+  return from === 'full' ? 'half' : 'peek';
 }

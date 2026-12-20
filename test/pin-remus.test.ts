@@ -105,6 +105,12 @@ describe('immutable Remus updates', () => {
     );
     expect(step).toContain('continue-on-error: true');
     expect(step).toContain('set -euo pipefail');
+    const update = workflow.slice(workflow.indexOf('id: update'), start);
+    expect(update).toMatch(
+      /old_sha="\$\(extract_remus_sha\)"[\s\S]*echo "old_sha=\$old_sha"[\s\S]*>> "\$GITHUB_OUTPUT"/
+    );
+    expect(step).toContain('OLD_SHA: ${{ steps.update.outputs.old_sha }}');
+    expect(step).toContain('ref=$OLD_SHA');
     expect(step).toContain('--baseline-package "$baseline"');
     expect(step).toContain('--runs 20');
     expect(step).toMatch(/for profile in desktop mobile/);

@@ -980,6 +980,15 @@ function NumericKeypadControl({
         : new ResizeObserver(reposition);
     if (root.parentElement) observer?.observe(root.parentElement);
     observer?.observe(root);
+    // The bottom lane is the floor (keypadFloor), and a running command's
+    // bar in it grows while the value is open: a refused value's sentence,
+    // guidance that wraps. A control docked on the bar stayed where the bar
+    // had ended, and the grown bar then stood over its row, Apply included
+    // (#2271). Watching the lane keeps it above the bar as it grows.
+    const lane = root.parentElement
+      ?.closest('.viewer-area')
+      ?.querySelector<HTMLElement>('.command-bar-lane');
+    if (lane) observer?.observe(lane);
     window.addEventListener('resize', reposition);
     // The phone sheet rides above the on-screen keyboard, which shrinks the
     // visual viewport rather than the layout one; a placed control keeps

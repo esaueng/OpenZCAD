@@ -292,11 +292,14 @@ for (const completed of [true, false]) {
             { timeout: 30_000 }
           )
           .not.toBeNull();
+      await expect(page.locator('.workspace-step-chip')).toHaveText(
+        completed ? 'Release to apply' : 'Checking this size…'
+      );
       const released = Date.now();
       await page.mouse.up();
       if (!completed) {
         await expect(
-          page.getByRole('status', { name: 'Checking' })
+          page.locator('.save-state[data-phase="checking"]')
         ).toBeVisible();
         await testInfo.attach('checking-held-hole', {
           body: await page.screenshot({
@@ -315,10 +318,9 @@ for (const completed of [true, false]) {
         ).toHaveLength(1);
         await page.evaluate(() => (window as BoreScope).releaseBore());
       }
-      await expect(page.getByRole('status', { name: 'Checking' })).toHaveCount(
-        0,
-        { timeout: 30_000 }
-      );
+      await expect(
+        page.locator('.save-state[data-phase="checking"]')
+      ).toHaveCount(0, { timeout: 30_000 });
       await expect(canvas).not.toHaveAttribute(
         'data-e2e-cylinder-proxy-radius',
         /.+/,

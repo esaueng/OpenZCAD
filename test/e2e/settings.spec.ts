@@ -782,7 +782,7 @@ test('settings name their sections and search individual settings', async ({
 // One palette for every layout since U13 slice 1.
 const DARK_GROUND = 'rgb(24, 25, 28)';
 const LIGHT_GROUND = 'rgb(243, 242, 239)';
-const DARK_SURFACE = 'rgb(35, 36, 40)';
+const DARK_SURFACE = 'rgb(32, 33, 37)';
 const LIGHT_SURFACE = 'rgb(255, 255, 255)';
 // The 3D stage behind the canvas turns with the chrome. The dark stage is
 // the neutral graphite `--color-viewport-bg` (#18191c, #1293), not the ground.

@@ -4,6 +4,7 @@ import {
   projectionTransferables
 } from '../lib/projectionStream';
 import { GeometryWorkerError } from '../lib/workerRefusal';
+import { sameLocalProjectContent } from '../lib/localProjectAutosave';
 import { beginEditTrace, recordEditPhase } from '../lib/editTrace';
 import type { GeometryReadyState } from '@openzcad/shared';
 import type { EditAnalysisRequest } from '@openzcad/shared';
@@ -59,7 +60,9 @@ import type {
 } from '@openzcad/shared';
 import type { CommandManager } from '@openzcad/command-system';
 import { mark, measure, timed } from '../lib/perf';
+import { measureWorkerReadiness } from '../lib/workerReadiness';
 import { faceDragTraceEnabled, traceFaceDrag } from '../lib/faceDragTrace';
+import { validationRebuilds } from '../lib/validationRebuild';
 import type {
   DrawingBodyTessellation,
   DrawingSectionBody,
@@ -94,7 +97,11 @@ import type {
 } from '../worker/geometryWorker';
 import type { SketchEntityFreedomReport } from '../lib/sketch/entityFreedom';
 
-import { prepareStepWorker } from '../lib/preparedStepWorker';
+import {
+  prepareStepWorker,
+  warmImportWorker,
+  type WarmImportWorker
+} from '../lib/preparedStepWorker';
 import type { LiveStall } from '../lib/liveStall';
 
 function createGeometryWorker(): Worker {
@@ -252,6 +259,14 @@ export interface GeometryWorkerHost {
   manager(): CommandManager | null;
   /** A rebuild arrived for the document currently on screen. */
   onDerived(derived: DerivedState): void;
+  /**
+   * `retainReadyGeometry` kept the live result for `document` (the same
+   * project, geometry inputs and warnings as the revision it was built
+   * for), whose `derived` is a new object. `live` is that worker result, so
+   * its typed record (`featureWarnings`, which a committed document never
+   * carries) still describes `document` and can be re-keyed onto it (#3149).
+   */
+  onRetained?(document: ProjectDocument, live: DerivedState): void;
   /** Ephemeral upstream display only. Never commits derived state or marks ready. */
   onProjection?(derived: DerivedState): void;
   onGeometryReady?(
@@ -312,6 +327,14 @@ export interface GeometryWorkerApi {
    * when the browser asks to save data (a hover is not yet an open).
    */
   prepareKernel?(): void;
+  /**
+   * A first STEP import into this empty project has begun: start the worker
+   * {@link prepareFirstStepImport} will validate it in, and its exact kernel,
+   * now, so they load while the file is hashed, stored and inspected rather
+   * than after. Undefined when the project is not empty. The returned release
+   * discards the worker if no validation has taken it; an abort does too.
+   */
+  prewarmFirstStepImport(signal: AbortSignal): (() => void) | undefined;
   /** Isolate a first STEP import so an accepted build can warm the empty workspace. */
   prepareFirstStepImport(
     document: ProjectDocument,
@@ -344,6 +367,8 @@ export interface GeometryWorkerApi {
        * someone else's project. Unset means false.
        */
       persistSession?: boolean;
+      /** On sync(null), the revision written under the departing tab's claim. */
+      savedOnClose?: ProjectDocument | null;
       /**
        * A stored session the worker restores for this broadcast may be
        * shown body by body: the viewer opens on a remembered camera, which
@@ -789,6 +814,8 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
   const preparedImport = useRef<ReturnType<typeof prepareStepWorker> | null>(
     null
   );
+  /** A first import's validation worker, started ahead of its document. */
+  const warmImport = useRef<WarmImportWorker | null>(null);
   const replaceEmptyWorker = useRef<((worker: Worker) => void) | null>(null);
   const lastSyncedKey = useRef<string | null>(null);
   const broadcastDocument = useRef<ProjectDocument | null>(null);
@@ -858,6 +885,36 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
   // through a ref keeps the worker from being torn down and rebuilt.
   const hostRef = useRef(host);
   hostRef.current = host;
+  const prewarmFirstStepImport = useCallback(
+    (signal: AbortSignal): (() => void) | undefined => {
+      const current = hostRef.current.manager()?.document;
+      if (
+        signal.aborted ||
+        !current ||
+        current.featureOrder.length ||
+        current.bodyOrder.length
+      )
+        return undefined;
+      warmImport.current?.discard();
+      let warm: WarmImportWorker;
+      try {
+        warm = warmImportWorker(
+          createGeometryWorker(),
+          current.projectId,
+          signal
+        );
+      } catch {
+        // Validation creates its own worker, and reports that failure.
+        return undefined;
+      }
+      warmImport.current = warm;
+      return () => {
+        warm.discard();
+        if (warmImport.current === warm) warmImport.current = null;
+      };
+    },
+    []
+  );
   // The restore whose geometry is on screen body by body, if any.
   const restoreOnScreen = useRef<{
     projectId: string;
@@ -1356,6 +1413,14 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
           return;
         }
         if (message.type === 'state') {
+          // This worker's first live result: its own steps, and how long
+          // the message waited for this thread (`lib/workerReadiness.ts`).
+          // Timing only: it never enters the workspace's state.
+          if (message.readiness) {
+            measureWorkerReadiness(message.readiness);
+            const { readiness: _readiness, ...state } = message;
+            message = state;
+          }
           workerPhase = message.phase;
           const clock = requestClocks.current.get(message.requestId ?? '');
           if (clock) clock.phase = message.phase;
@@ -1712,6 +1777,7 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
             if (message.ok) {
               if (message.transient)
                 transientSyncResults.current.add(message.derived);
+              validationRebuilds.set(message.derived, message.rebuild);
               pending.resolve(message.derived);
             } else {
               // Keeps the refusal's code: a release refusal routes on it.
@@ -1847,6 +1913,8 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
       replaceEmptyWorker.current = null;
       preparedImport.current?.cancel();
       preparedImport.current = null;
+      warmImport.current?.discard();
+      warmImport.current = null;
       window.removeEventListener('online', respawnOnline);
       clearInterval(watchdog);
       const closed = workerOutage('Geometry worker closed.');
@@ -2082,7 +2150,19 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
       if (!document) {
         retainedAnalysis.current = null;
         if (broadcastDocument.current) {
-          worker.postMessage({ type: 'cancel' });
+          const closing = broadcastDocument.current;
+          worker.postMessage({
+            type: 'cancel',
+            ...(persistSessionFor(persistSessionRef, closing) &&
+            options?.savedOnClose &&
+            // Local save points retain the broadcast's geometry and version.
+            sameLocalProjectContent(options.savedOnClose, {
+              ...closing,
+              checkpoints: options.savedOnClose.checkpoints
+            })
+              ? { saveSessionFor: closing.projectId }
+              : {})
+          } satisfies GeometryWorkerRequest);
           // Cancel recovery work without retiring a completed geometry witness.
           broadcastDocument.current = null;
           lastSyncedKey.current = null;
@@ -2584,10 +2664,24 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
         lastDemandRef.current ?? []
       );
       setState((current) => ({ ...current, version: document.version }));
+      // The typed record annotates `warnings`: re-key it only onto the same
+      // list, never onto a copy that arrived without it (a room echo).
+      const retained = readyDerived.current;
+      const warnings = document.derived.warnings;
+      if (
+        retained &&
+        retained.warnings.length === warnings.length &&
+        retained.warnings.every((warning, index) => warning === warnings[index])
+      )
+        hostRef.current.onRetained?.(document, retained);
       return true;
     },
+    prewarmFirstStepImport,
     prepareFirstStepImport(document, signal) {
       const current = hostRef.current.manager()?.document;
+      // Taken whatever follows: a warm worker serves this run once or never.
+      const warm = warmImport.current;
+      warmImport.current = null;
       if (
         !current ||
         current.projectId !== document.projectId ||
@@ -2597,11 +2691,13 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
         !listFeaturesInOrder(document).every(
           (node) => node.data.featureKind === 'imported-step'
         )
-      )
+      ) {
+        warm?.discard();
         return undefined;
+      }
       preparedImport.current?.cancel();
       const prepared = prepareStepWorker(
-        createGeometryWorker(),
+        warm?.take(document.projectId, signal) ?? createGeometryWorker(),
         document,
         signal
       );
@@ -2609,6 +2705,10 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
       return prepared.promise;
     },
     releasePreparedImport(signal) {
+      if (warmImport.current?.signal === signal) {
+        warmImport.current.discard();
+        warmImport.current = null;
+      }
       if (preparedImport.current?.signal !== signal) return;
       preparedImport.current.cancel();
       preparedImport.current = null;

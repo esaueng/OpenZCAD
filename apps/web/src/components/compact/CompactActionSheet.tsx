@@ -10,6 +10,18 @@ interface CompactActionSheetProps {
   onClose(): void;
 }
 
+/** The event that puts an open action sheet away (`dismissActionSheet`). */
+const DISMISS_EVENT = 'openzcad:dismiss-action-sheet';
+
+/**
+ * Puts away the action sheet standing open, as Cancel would: a History
+ * row's hold opens its menu, and the same finger moving on drags the row
+ * instead, the menu giving way as an iOS context menu does.
+ */
+export function dismissActionSheet() {
+  window.dispatchEvent(new Event(DISMISS_EVENT));
+}
+
 /**
  * A context menu as the compact workspace shows one (U12 slice 5): an
  * action sheet over the foot of the screen, opened by a long press on the
@@ -37,7 +49,11 @@ export default function CompactActionSheet({
       }
     };
     window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
+    window.addEventListener(DISMISS_EVENT, onClose);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener(DISMISS_EVENT, onClose);
+    };
   }, [closing, onClose]);
 
   return (

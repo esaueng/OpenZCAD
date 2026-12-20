@@ -53,6 +53,7 @@ export * from './selection/boxSelect';
 export * from './selection/topologyBoxSelect';
 export * from './selection/boundaryEdgesOfFace';
 export * from './selection/faceHighlightGeometry';
+export * from './selection/wholeFace';
 export * from './selection/analyticCylinderGhost';
 
 // Gizmos: the shared drag-rig contract, the selection-first handles built

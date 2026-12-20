@@ -111,7 +111,8 @@
 /* The save point the viewport is previewing (L03): marked in the list as
    well as by the notice over the model. */
 .revision-row.is-previewing {
-  box-shadow: inset 2px 0 0 var(--color-accent);
+  background: var(--color-accent-dim);
+  border-radius: var(--radius-md);
 }
 
 .revision-row.is-previewing .revision-reason {
@@ -438,7 +439,7 @@
 
 .error-page-eyebrow {
   color: var(--color-text-subtle);
-  font-family: var(--font-mono);
+  font-family: var(--font-ui);
   font-size: var(--fs-xs);
   letter-spacing: var(--ls-eyebrow);
   text-transform: var(--tt-eyebrow);

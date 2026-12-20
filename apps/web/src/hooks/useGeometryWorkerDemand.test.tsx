@@ -2,6 +2,7 @@ import { act, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createProjectDocument,
+  createCheckpoint,
   addPrimitiveFeature,
   booleanBodies
 } from '@openzcad/document-core';
@@ -122,6 +123,59 @@ describe('useGeometryWorker persisted kernel sessions', () => {
         (message as { type?: string; requestId?: string }).type === 'sync' &&
         !(message as { requestId?: string }).requestId
     ).length;
+
+  it('requests a final capture on close only while the project is still owned', () => {
+    installWorker();
+    const document = createProjectDocument('Closing', toUserId('user'));
+    const host = { manager: () => null, onDerived: vi.fn(), onError: vi.fn() };
+    const { result } = renderHook(() => useGeometryWorker(host));
+    const worker = FakeWorker.instances[0]!;
+    result.current.sync(document, [], { persistSession: true });
+    result.current.sync(null, [], { savedOnClose: document });
+    expect(worker.postMessage).toHaveBeenLastCalledWith({
+      type: 'cancel',
+      saveSessionFor: document.projectId
+    });
+    result.current.sync(document, [], { persistSession: true });
+    result.current.sync(document, [], { persistSession: false });
+    result.current.sync(null, [], { savedOnClose: document });
+    expect(worker.postMessage).toHaveBeenLastCalledWith({ type: 'cancel' });
+  });
+
+  it('keeps an eligible close after a device save point without another broadcast', () => {
+    installWorker();
+    const document = createProjectDocument('Closing', toUserId('user'));
+    const saved = createCheckpoint(document, 'Local save point');
+    const host = { manager: () => null, onDerived: vi.fn(), onError: vi.fn() };
+    const { result } = renderHook(() => useGeometryWorker(host));
+    const worker = FakeWorker.instances[0]!;
+    result.current.sync(document, [], { persistSession: true });
+    result.current.sync(saved, [], { persistSession: true });
+    expect(broadcasts(worker)).toBe(1);
+    result.current.sync(null, [], { savedOnClose: saved });
+    expect(worker.postMessage).toHaveBeenLastCalledWith({
+      type: 'cancel',
+      saveSessionFor: document.projectId
+    });
+  });
+
+  it('drops the original session when a refused edit was saved only as a copy', () => {
+    installWorker();
+    const original = createProjectDocument('Original', toUserId('user'));
+    const copy = createProjectDocument('Original (copy)', original.ownerUserId);
+    const host = { manager: () => null, onDerived: vi.fn(), onError: vi.fn() };
+    const { result } = renderHook(() => useGeometryWorker(host));
+    const worker = FakeWorker.instances[0]!;
+    for (const savedOnClose of [
+      null,
+      copy,
+      { ...original, version: original.version + 1 }
+    ]) {
+      result.current.sync(original, [], { persistSession: true });
+      result.current.sync(null, [], { savedOnClose });
+      expect(worker.postMessage).toHaveBeenLastCalledWith({ type: 'cancel' });
+    }
+  });
 
   it('marks only the broadcasts the app says to persist', () => {
     installWorker();

@@ -216,5 +216,6 @@
   "live-agent-connect.spec.ts": 22,
   "live-agent-workspace.spec.ts": 50,
   "touch-tile-reorder.spec.ts": 15,
-  "compact-tray-labels.spec.ts": 22
+  "compact-tray-labels.spec.ts": 22,
+  "keypad-docked-command-bar.spec.ts": 20
 }

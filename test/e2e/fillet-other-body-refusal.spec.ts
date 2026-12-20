@@ -235,6 +235,10 @@ test("a Fillet refused on another body shows nothing of the first body's fillet"
   await page
     .getByRole('button', { name: 'Top front left isometric view', exact: true })
     .click();
+  // B's typed position framed only B, the body being created (#1375): Fit
+  // brings A's edge back on screen. Its bounds reached the origin until
+  // #3006, which kept A in that frame by accident.
+  await page.getByRole('button', { name: 'Fit view (F)' }).click();
   await waitForStillViewport(page);
 
   await pressTool(page, /^Fillet —/);

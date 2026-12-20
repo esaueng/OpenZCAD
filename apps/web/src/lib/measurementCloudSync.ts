@@ -123,7 +123,7 @@ export async function syncProjectMeasurements(
   local: StoredMeasurementRecord | null
 ): Promise<ProjectMeasurementSyncResult> {
   let remote = await api.loadProjectMeasurements(projectId);
-  for (let attempt = 0; attempt < MAX_CONFLICT_RETRIES; attempt += 1) {
+  for (let attempt = 0; ; attempt += 1) {
     if (!local) {
       return {
         ...remote,
@@ -143,6 +143,10 @@ export async function syncProjectMeasurements(
     ) {
       return { ...remote, source: 'cloud' };
     }
+    // Compare the final read too. If the device still wins, leave it intact
+    // and let the watcher retry instead of installing the older account list.
+    if (attempt >= MAX_CONFLICT_RETRIES)
+      throw new Error('The account kept changing the project measurements.');
     try {
       const saved = await api.saveProjectMeasurements({
         projectId,
@@ -162,7 +166,6 @@ export async function syncProjectMeasurements(
       remote = await api.loadProjectMeasurements(projectId);
     }
   }
-  return { ...remote, source: remote.record ? 'cloud' : 'none' };
 }
 
 /** How often an open, visible workspace re-reads the account's measurements. */

@@ -22,6 +22,7 @@ import type {
   StagedPqSwitchSummary
 } from '../../lib/e2ee/pagePqSwitch';
 import { Group, Meter, Notice, SettingRow, Status } from '../settingsControls';
+import { MoreText } from '../MoreText';
 import { preSwitchDeletion } from '../../lib/e2ee/pqDeletionGate';
 import { realmStorageName } from '../../lib/deploymentRealm';
 import { EncryptionDialog } from './EncryptionDialog';
@@ -1300,10 +1301,13 @@ function PqSwitchDialog({
       {step.kind === 'recovery' ? (
         <>
           <p>
-            Your account keys move to post-quantum encryption. It starts with
-            your existing recovery key, which is upgraded first; your devices
-            and passkeys keep opening what they open today.
+            Your account keys move to post-quantum encryption, starting with
+            your recovery key.
           </p>
+          <MoreText summary="Details">
+            Your existing recovery key is upgraded first; your devices and
+            passkeys keep opening what they open today.
+          </MoreText>
           <RecoveryKeyField
             label="Your recovery key"
             value={text}

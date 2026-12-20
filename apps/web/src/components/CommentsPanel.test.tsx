@@ -5,6 +5,7 @@ import type { ProjectComment } from '@openzcad/shared';
 import {
   CommentsPanel,
   commentThreads,
+  shortWhen,
   type CommentsPanelProps
 } from './CommentsPanel';
 
@@ -64,7 +65,51 @@ describe('commentThreads', () => {
   });
 });
 
+describe('shortWhen', () => {
+  const now = new Date(2026, 11, 19, 15, 0);
+  const at = (...parts: [number, number, number, number?]) =>
+    new Date(parts[0], parts[1], parts[2], parts[3] ?? 9).toISOString();
+  it('says the time today, then Yesterday, the weekday, the date', () => {
+    expect(shortWhen(at(2026, 11, 19, 9), now)).toBe(
+      new Date(at(2026, 11, 19, 9)).toLocaleTimeString(undefined, {
+        timeStyle: 'short'
+      })
+    );
+    expect(shortWhen(at(2026, 11, 18), now)).toBe('Yesterday');
+    expect(shortWhen(at(2026, 11, 15), now)).toBe(
+      new Date(at(2026, 11, 15)).toLocaleDateString(undefined, {
+        weekday: 'long'
+      })
+    );
+    expect(shortWhen(at(2026, 10, 2), now)).toBe(
+      new Date(at(2026, 10, 2)).toLocaleDateString(undefined, {
+        month: 'short',
+        day: 'numeric'
+      })
+    );
+    expect(shortWhen(at(2025, 10, 2), now)).toBe(
+      new Date(at(2025, 10, 2)).toLocaleDateString(undefined, {
+        dateStyle: 'medium'
+      })
+    );
+  });
+});
+
 describe('CommentsPanel', () => {
+  it('names the reader’s own comments You, with the full date on hover', () => {
+    const mine = comment('a', { authorUserId: 'user_me', authorName: 'Me' });
+    render(<CommentsPanel {...props({ comments: [mine, comment('b')] })} />);
+    const open = screen.getByRole('list', { name: 'Open comments' });
+    const [first, second] = within(open).getAllByRole('listitem');
+    expect(first).toHaveTextContent(/^1You/);
+    expect(second).toHaveTextContent(/^2Grace/);
+    expect(first!.querySelector('time')).toHaveAttribute(
+      'dateTime',
+      mine.createdAt
+    );
+    expect(first!.querySelector('time')?.title).toMatch(/2026/);
+  });
+
   it('says why comments are unavailable instead of offering them', () => {
     render(
       <CommentsPanel
@@ -77,6 +122,21 @@ describe('CommentsPanel', () => {
     expect(
       screen.getByRole('complementary', { name: 'Comments' })
     ).toHaveTextContent('not available on encrypted projects');
+    expect(screen.queryByRole('button', { name: 'Add comment' })).toBeNull();
+  });
+
+  it('opens the supplied account action without starting a thread', async () => {
+    const run = vi.fn();
+    render(
+      <CommentsPanel
+        {...props({
+          unavailableReason: 'Account required',
+          unavailableAction: { label: 'Sign in', run }
+        })}
+      />
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    expect(run).toHaveBeenCalledOnce();
     expect(screen.queryByRole('button', { name: 'Add comment' })).toBeNull();
   });
 
@@ -155,7 +215,10 @@ describe('CommentsPanel', () => {
       />
     );
     expect(screen.getByText('1 open')).toBeVisible();
-    await user.click(screen.getByRole('button', { name: 'Show 1 resolved' }));
+    const toggle = screen.getByRole('button', { name: 'Resolved (1)' });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
     expect(
       screen.getByRole('list', { name: 'Resolved comments' })
     ).toHaveTextContent('Resolved by Ed');

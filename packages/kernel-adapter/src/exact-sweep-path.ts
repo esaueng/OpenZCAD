@@ -189,11 +189,9 @@ export function drawnPathCloses(
 }
 
 /**
- * How far apart two path curves' ends may be for the kernel to join them, in
- * model units, for a path whose farthest end stands `reach` from the model's
- * origin. Measured on the pin (Remus 2026.1.173): `sweepExact` chains two
- * edges whose ends are within 0.000001, or a billionth of that reach where
- * it is larger, and refuses a wider gap as a path that is not one chain.
+ * Join distance in model units for sampled paths and explicit-arc retries.
+ * Retain the reach used since Remus 2026.1.173 for existing documents.
+ * The exact kernel now checks coordinate rounding separately on each axis.
  */
 export function pathJoinTolerance(reach: number): number {
   return Math.max(PATH_JOIN_TOLERANCE, 1e-9 * reach);
@@ -256,8 +254,8 @@ export function pathJoinTolerance(reach: number): number {
  * turning between about 13° and 167° (1 / sin 13° ≈ 4.45). A shallower or
  * sharper corner is deliberately given no more room. Its rounds are read as
  * meeting only where the numbers bring them this close; otherwise they are
- * the overlap or the sliver of line the numbers show, and the path is left
- * to the kernel. An overlap a person could have drawn is never joined.
+ * the overlap or the sliver of line the numbers show. An overlap between
+ * two rounds on a connected sketch is refused before sweeping.
  */
 const ROUND_MEET_ULPS = 16;
 
@@ -644,6 +642,106 @@ export type RoundedPathPiece =
       ccw: boolean;
     };
 
+// Remus exact_sweep::round_corners skips joints within this angle (radians).
+const ROUND_G1_ANGLE = 1e-6;
+
+// Remus uses nested fused multiply-adds for a 3D dot product. At the G1
+// threshold a single bit in the cosine decides whether a round exists.
+// Emulate one rounding for the dot product and length (Dekker product,
+// Knuth TwoSum and Boldo–Melquiond round-to-odd correction).
+function tangentMultiplyAdd(a: number, b: number, c: number): number {
+  const product = a * b;
+  if (product === 0 || c === 0) return product + c;
+  const high = (x: number) => {
+    const split = 134217729 * x; // 2^27 + 1
+    return split - (split - x);
+  };
+  const ah = high(a);
+  const bh = high(b);
+  const al = a - ah;
+  const bl = b - bh;
+  const productError = ah * bh - product + ah * bl + al * bh + al * bl;
+  const sumError = (x: number, y: number, sum: number) => {
+    const part = sum - x;
+    return x - (sum - part) + (y - part);
+  };
+  const sum = product + c;
+  const error = sumError(product, c, sum);
+  const correction = error + productError;
+  const tail = sumError(error, productError, correction);
+  if (tail === 0) return sum + correction;
+  const bits = new DataView(new ArrayBuffer(8));
+  bits.setFloat64(0, correction);
+  const word = bits.getBigUint64(0);
+  if ((word & 1n) === 0n) {
+    bits.setBigUint64(0, word + (tail > 0 === correction > 0 ? 1n : -1n));
+  }
+  return sum + bits.getFloat64(0);
+}
+
+interface WorldLine {
+  start: Vec3;
+  end: Vec3;
+  tangent: Vec3;
+}
+
+function tangentAngle(a: Vec3, b: Vec3): number {
+  const dot = tangentMultiplyAdd(
+    a.x,
+    b.x,
+    tangentMultiplyAdd(a.y, b.y, a.z * b.z)
+  );
+  return Math.acos(Math.max(-1, Math.min(1, dot)));
+}
+
+// Remus sums the squared components in x, y, z order, fusing each addition.
+function worldLength(x: number, y: number, z: number): number {
+  return Math.sqrt(tangentMultiplyAdd(z, z, tangentMultiplyAdd(y, y, x * x)));
+}
+
+/** Mirror the straight-line case of Remus exact_sweep::close_exactly.
+ * The first edge stays put. Only the last edge can move at both ends.
+ * Keep the drawn geometry separately for the actual overlap measurement.
+ */
+function closedTangents(lines: WorldLine[]): Vec3[] {
+  const tangents = lines.map((line) => line.tangent);
+  // Sketch chaining also accepts gaps that Remus leaves open. Remus
+  // allows for 16 roundings separately on each world coordinate.
+  const gap = (a: number, b: number) =>
+    Math.max(
+      0,
+      Math.abs(a - b) - 16 * Number.EPSILON * Math.max(Math.abs(a), Math.abs(b))
+    );
+  for (const [i, line] of lines.entries()) {
+    const a = line.end;
+    const b = lines[(i + 1) % lines.length]!.start;
+    if (
+      worldLength(gap(a.x, b.x), gap(a.y, b.y), gap(a.z, b.z)) >
+      PATH_JOIN_TOLERANCE
+    ) {
+      return tangents;
+    }
+  }
+  const same = (a: Vec3, b: Vec3) => a.x === b.x && a.y === b.y && a.z === b.z;
+  for (let i = 1; i < lines.length; ++i) {
+    const line = lines[i]!;
+    const start = lines[i - 1]!.end;
+    const end = i === lines.length - 1 ? lines[0]!.start : line.end;
+    if (same(start, line.start) && same(end, line.end)) continue;
+    const x = end.x - start.x;
+    const y = end.y - start.y;
+    const z = end.z - start.z;
+    const length = worldLength(x, y, z);
+    if (!(length > 0)) continue;
+    const inv = 1 / length;
+    const joined = { x: x * inv, y: y * inv, z: z * inv };
+    if (tangentAngle(line.tangent, joined) <= ROUND_G1_ANGLE) {
+      tangents[i] = joined;
+    }
+  }
+  return tangents;
+}
+
 /** As the kernel: a corner within about 0.1° of turning straight back. */
 const TURN_BACK = (0.1 * Math.PI) / 180;
 
@@ -654,18 +752,28 @@ const TURN_BACK = (0.1 * Math.PI) / 180;
  * it. Null when the lines are not one chain, a corner turns straight back,
  * or two tangent points pass each other (the rounds overlap).
  *
- * The kernel's own round-corner search asks for a positive length of every
- * line to be kept, so it refuses two rounds that exactly consume the line
- * between them, which is a valid tangent path; this builds that path for
- * the kernel to sweep as drawn arcs. `consumedLines` counts the lines left
- * with no length, which is what tells such a path from one the kernel
- * rounds itself.
+ * The adapter may retry an exact fit with explicit arcs. The count of
+ * consumed lines distinguishes such a fit from a path with room to spare.
  */
 export function roundLineCorners(
   lines: readonly { id: string; start: Point2; end: Point2 }[],
   radius: number,
   joinTolerance = PATH_JOIN_TOLERANCE
 ): { pieces: RoundedPathPiece[]; consumedLines: number } | null {
+  const plan = planRoundLineCorners(lines, radius, joinTolerance);
+  return plan && 'overlap' in plan ? null : plan;
+}
+
+/** Distinguish a measured overlap between rounds from an unknown fit. */
+export function planRoundLineCorners(
+  lines: readonly { id: string; start: Point2; end: Point2 }[],
+  radius: number,
+  joinTolerance: number,
+  readLine?: (id: string) => WorldLine
+):
+  | { pieces: RoundedPathPiece[]; consumedLines: number }
+  | { overlap: number }
+  | null {
   if (!(radius > 0) || lines.length === 0) return null;
   const chain = chainPathCurves(
     lines.map((line): PathCurve2 => ({
@@ -687,23 +795,22 @@ export function roundLineCorners(
         : { from: piece.curve.end, to: piece.curve.start }
     );
   }
-  // The chain above is found with a looser tolerance than the kernel joins
-  // with, for the pattern tools it was written for.
+  // Keep the drawn endpoints for the overlap test. The explicit-arc
+  // retry below uses a single point at each toleranced joint.
+  const gaps: number[] = [];
   for (let index = 0; index < count; index += 1) {
     if (!chain.closed && index + 1 === count) break;
     const tip = runs[index]!.to;
     const next = runs[(index + 1) % count]!.from;
-    if (!(Math.hypot(next.x - tip.x, next.y - tip.y) <= joinTolerance)) {
-      return null;
-    }
+    const gap = Math.hypot(next.x - tip.x, next.y - tip.y);
+    if (!(gap <= joinTolerance)) return null;
+    gaps.push(gap);
   }
   // An open chain of n lines has n + 1 points; a closed one returns to its
   // first.
   const points = runs.map((run) => run.from);
   if (!chain.closed) points.push(runs[count - 1]!.to);
-  const segment = (index: number) => {
-    const from = points[index]!;
-    const to = points[(index + 1) % points.length]!;
+  const segment = (from: Point2, to: Point2) => {
     const length = Math.hypot(to.x - from.x, to.y - from.y);
     return {
       from,
@@ -713,7 +820,82 @@ export function roundLineCorners(
       dy: (to.y - from.y) / length
     };
   };
-  const segments = Array.from({ length: count }, (_, index) => segment(index));
+  const segments = runs.map(({ from }, index) =>
+    segment(from, points[(index + 1) % points.length]!)
+  );
+  type Segment = (typeof segments)[number];
+  const turnBetween = (before: Segment, after: Segment) =>
+    Math.atan2(
+      Math.abs(before.dx * after.dy - before.dy * after.dx),
+      before.dx * after.dx + before.dy * after.dy
+    );
+
+  const trimTolerance = (line: Segment, start: number, end: number) =>
+    ROUND_MEET_ULPS *
+    Number.EPSILON *
+    (Math.abs(line.from.x) +
+      Math.abs(line.from.y) +
+      Math.abs(line.to.x) +
+      Math.abs(line.to.y) +
+      start +
+      end +
+      line.length);
+
+  // Test every pair of rounds on the drawn directions before snapping.
+  // A transverse gap can change the turns enough to hide an overlap or
+  // invent one. Give the middle line both gaps before declaring it short.
+  const drawn = runs.map(({ from, to }) => segment(from, to));
+  // Use the drawn turn for the setback, but only compare setbacks if
+  // Remus would actually round both joints. Ask for the world tangents
+  // lazily, only when an overlap would otherwise veto the sweep.
+  const directedLine = (i: number): WorldLine => {
+    const piece = chain.pieces[i]!;
+    const line = readLine!(piece.curve.id);
+    if (piece.forward) return line;
+    const { x, y, z } = line.tangent;
+    return {
+      start: line.end,
+      end: line.start,
+      tangent: { x: -x, y: -y, z: -z }
+    };
+  };
+  let closed: Vec3[] | undefined;
+  const tangent = (i: number) => {
+    if (!chain.closed) return directedLine(i).tangent;
+    closed ??= closedTangents(
+      chain.pieces.map((_, index) => directedLine(index))
+    );
+    return closed[i]!;
+  };
+  const isRounded = (i: number) => {
+    const next = (i + 1) % count;
+    const angle = readLine
+      ? tangentAngle(tangent(i), tangent(next))
+      : turnBetween(drawn[i]!, drawn[next]!);
+    return angle > ROUND_G1_ANGLE;
+  };
+  const trims = gaps.map((_, i) => {
+    const before = drawn[i]!;
+    const after = drawn[(i + 1) % count]!;
+    const turn = turnBetween(before, after);
+    if (Math.PI - turn <= TURN_BACK) return 0;
+    return radius * Math.tan(turn / 2);
+  });
+  for (let i = chain.closed ? 0 : 1; i < trims.length; i += 1) {
+    const prev = (i - 1 + count) % count;
+    const start = trims[prev]!;
+    const end = trims[i]!;
+    if (!(start > 0 && end > 0)) continue;
+    const line = drawn[i]!;
+    const available = line.length + gaps[prev]! + gaps[i]!;
+    if (
+      available - start - end < -trimTolerance(line, start, end) &&
+      isRounded(prev) &&
+      isRounded(i)
+    ) {
+      return { overlap: i };
+    }
+  }
 
   /** The round at the joint where `segments[i]` hands over to the next. */
   interface Corner {
@@ -726,8 +908,7 @@ export function roundLineCorners(
     const before = segments[index]!;
     const after = segments[(index + 1) % count]!;
     const crossed = before.dx * after.dy - before.dy * after.dx;
-    const along = before.dx * after.dx + before.dy * after.dy;
-    const turn = Math.atan2(Math.abs(crossed), along);
+    const turn = turnBetween(before, after);
     if (turn <= GEOMETRY_EPSILON) return { trim: 0, arc: null };
     if (Math.PI - turn <= TURN_BACK) return null;
     const trim = radius * Math.tan(turn / 2);
@@ -776,16 +957,7 @@ export function roundLineCorners(
     const endTrim = trailing?.trim ?? 0;
     const kept = here.length - startTrim - endTrim;
     // The error of this sum (see ROUND_MEET_ULPS), not a share of the radius.
-    const tolerance =
-      ROUND_MEET_ULPS *
-      Number.EPSILON *
-      (Math.abs(here.from.x) +
-        Math.abs(here.from.y) +
-        Math.abs(here.to.x) +
-        Math.abs(here.to.y) +
-        startTrim +
-        endTrim +
-        here.length);
+    const tolerance = trimTolerance(here, startTrim, endTrim);
     if (kept < -tolerance) return null;
     if (kept > tolerance) {
       pieces.push({

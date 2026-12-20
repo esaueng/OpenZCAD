@@ -18,6 +18,35 @@ function parameter(expression: string): ParameterNode {
 }
 
 describe('ParameterRow evaluated value', () => {
+  it('shows the expression identifier when it adds information to the readable label', () => {
+    const props = {
+      readableName: true,
+      parameter: parameter('80'),
+      value: 80,
+      onSet: vi.fn()
+    };
+    const { container, rerender } = render(<ParameterRow {...props} />);
+    expect(screen.getByText('width')).toBeVisible();
+    rerender(
+      <ParameterRow
+        {...props}
+        parameter={{ ...props.parameter, name: 'Width' }}
+      />
+    );
+    expect(screen.getByText('Width')).toBeVisible();
+    expect(container.querySelector('.param-readable-name code')).toBeNull();
+    rerender(
+      <ParameterRow
+        {...props}
+        parameter={{ ...props.parameter, name: 'mount_inset' }}
+      />
+    );
+    expect(screen.getByText('Mount inset')).toBeVisible();
+    expect(
+      container.querySelector('.param-readable-name code')
+    ).toHaveTextContent('mount_inset');
+  });
+
   it('mounts binding choices on demand and preserves the stored selection across closing', async () => {
     const user = userEvent.setup();
     const configure = vi.fn();

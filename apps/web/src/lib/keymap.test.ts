@@ -358,6 +358,117 @@ describe('typing and hints', () => {
     }
   });
 
+  it('keeps the chords a field edits with for the field, however bound (#2150)', () => {
+    // Ctrl+A bound to Open the command bar selects the field's text, as
+    // Cmd+A does: a keydown with metaKey spells the same chord.
+    const custom = resolveKeymap(
+      withBindings({}, 'command-palette', ['Ctrl+K', 'Ctrl+A'])
+    );
+    expect(custom.commandFor('Ctrl+A', ['global'])?.id).toBe('command-palette');
+    for (const modifier of ['ctrlKey', 'metaKey'] as const) {
+      const chord = chordFromEvent({
+        key: 'a',
+        code: 'KeyA',
+        ctrlKey: false,
+        metaKey: false,
+        altKey: false,
+        shiftKey: false,
+        [modifier]: true
+      });
+      expect(chord, modifier).toBe('Ctrl+A');
+      expect(chordLeavesTypingAlone(chord ?? ''), modifier).toBe(false);
+    }
+    for (const chord of [
+      'Ctrl+C',
+      'Ctrl+V',
+      'Ctrl+X',
+      'Ctrl+Z',
+      'Ctrl+Y',
+      'Ctrl+Insert',
+      'Ctrl+Shift+Z',
+      'Ctrl+Shift+V',
+      'Ctrl+Home',
+      'Ctrl+Shift+End',
+      'Alt+Home'
+    ]) {
+      expect(chordLeavesTypingAlone(chord), chord).toBe(false);
+    }
+    // Other Ctrl chords still reach a global command from a field.
+    for (const chord of ['Ctrl+K', 'Ctrl+Shift+A', 'Ctrl+Alt+A', 'Ctrl+S']) {
+      expect(chordLeavesTypingAlone(chord), chord).toBe(true);
+    }
+  });
+
+  it("leaves a Mac field its physical Control+letter chords, not ⌘'s (#3179)", () => {
+    // A Mac field moves the caret and kills text with Control+letter
+    // (Control+E goes to the line's end); ⌘ is the app's modifier. Both
+    // spell Ctrl+E, so the press decides, and only on a Mac.
+    const control = key('e', { ctrlKey: true }, 'KeyE');
+    const command = key('e', { metaKey: true }, 'KeyE');
+    expect(chordFromEvent(control)).toBe('Ctrl+E');
+    expect(chordFromEvent(command)).toBe('Ctrl+E');
+    for (const letter of 'EFBNPDHKOT') {
+      const chord = `Ctrl+${letter}`;
+      expect(chordLeavesTypingAlone(chord, control, 'MacIntel'), chord).toBe(
+        false
+      );
+      expect(chordLeavesTypingAlone(chord, command, 'MacIntel'), chord).toBe(
+        true
+      );
+      // Control and ⌘ together are ⌘'s chord.
+      expect(
+        chordLeavesTypingAlone(
+          chord,
+          key('e', { ctrlKey: true, metaKey: true }, 'KeyE'),
+          'MacIntel'
+        ),
+        chord
+      ).toBe(true);
+      // Windows and Linux fields keep today's rule.
+      for (const platform of ['Win32', 'Linux x86_64']) {
+        expect(chordLeavesTypingAlone(chord, control, platform), chord).toBe(
+          true
+        );
+      }
+    }
+    // Only a bare Control+letter: Shift, Alt, keys other than letters and
+    // function keys are unchanged, as are the cross-platform edit chords.
+    for (const chord of ['Ctrl+Shift+E', 'Ctrl+Alt+E', 'Ctrl+1', 'Ctrl+\\']) {
+      expect(chordLeavesTypingAlone(chord, control, 'MacIntel'), chord).toBe(
+        true
+      );
+    }
+    expect(chordLeavesTypingAlone('Ctrl+A', command, 'MacIntel')).toBe(false);
+    // Text editors keep it, whatever they are; an iPad's keyboard edits
+    // the same way.
+    const editable = document.createElement('div');
+    editable.contentEditable = 'true';
+    for (const target of [
+      document.createElement('input'),
+      Object.assign(document.createElement('input'), { type: 'search' }),
+      document.createElement('textarea'),
+      editable
+    ]) {
+      for (const platform of ['MacIntel', 'iPad']) {
+        expect(
+          chordLeavesTypingAlone('Ctrl+E', { ...control, target }, platform),
+          `${target.tagName} ${platform}`
+        ).toBe(false);
+      }
+    }
+    // A list or a checkbox edits no text: Control+S there still saves.
+    for (const target of [
+      document.createElement('select'),
+      Object.assign(document.createElement('input'), { type: 'checkbox' }),
+      Object.assign(document.createElement('input'), { type: 'range' })
+    ]) {
+      expect(
+        chordLeavesTypingAlone('Ctrl+S', { ...control, target }, 'MacIntel'),
+        target.tagName
+      ).toBe(true);
+    }
+  });
+
   it('names the live key in hint copy, or nothing when unbound', () => {
     expect(keyHint(DEFAULTS, 'tool-union', 'union')).toBe('U union');
     const unbound = resolveKeymap(withBindings({}, 'tool-union', []));

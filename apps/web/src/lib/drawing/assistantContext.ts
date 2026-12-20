@@ -26,9 +26,11 @@ import { edgeRefFor } from './annotationPicking';
 import {
   annotationBody,
   edgeEndsInPageOrder,
+  resolveDrawnSheetAnnotations,
   resolveSheetAnnotations,
   type AnnotationBodies,
-  type AnnotationResolution
+  type AnnotationResolution,
+  type HoleCalloutLookup
 } from './annotations';
 import { auditDrawingDimensions } from './dimensionAudit';
 import {
@@ -59,6 +61,11 @@ export interface DrawingAssistantSource {
   /** The bodies the drawing on screen measures. */
   bodies: AnnotationBodies;
   units: UnitSystem;
+  /**
+   * #3201: the sheet's hole callouts, as the sheet and Dimension Check read
+   * its tapped bores with.
+   */
+  holeCallouts?: HoleCalloutLookup;
   /** Built on first read: listing every edge is not free. */
   digest: () => CadDigestDrawing;
   /**
@@ -160,8 +167,10 @@ export function drawingAssistantDigest(input: {
   units: UnitSystem;
   ready: boolean;
   resolutions?: ReadonlyMap<DrawingAnnotationId, AnnotationResolution>;
+  /** #3201: the sheet's hole callouts. */
+  holes?: HoleCalloutLookup;
 }): CadDigestDrawing {
-  const { sheet, bodies, units, ready } = input;
+  const { sheet, bodies, units, ready, holes } = input;
   const drawn = ready ? input.views : [];
   const listed = listedEdges(drawn, sheet, bodies);
   const views: CadDigestDrawingView[] = sheet.views.map((view) => {
@@ -224,9 +233,11 @@ export function drawingAssistantDigest(input: {
   const resolutions =
     input.resolutions ??
     (ready
-      ? resolveSheetAnnotations(sheet, bodies, units)
+      ? resolveDrawnSheetAnnotations(sheet, drawn, bodies, units, holes)
       : new Map<DrawingAnnotationId, AnnotationResolution>());
-  const audit = ready ? auditDrawingDimensions(sheet, bodies, units) : null;
+  const audit = ready
+    ? auditDrawingDimensions(sheet, bodies, units, undefined, holes)
+    : null;
   return {
     sheetId: sheet.sheetId,
     name: sheet.name,
@@ -335,6 +346,8 @@ export function drawingProposalProblems(input: {
   after: DrawingSheet;
   bodies: AnnotationBodies;
   units: UnitSystem;
+  /** #3201: the sheet's hole callouts. */
+  holes?: HoleCalloutLookup;
 }): string[] {
   const existing = new Set(
     (input.before.annotations ?? []).map((entry) => entry.annotationId)
@@ -342,7 +355,8 @@ export function drawingProposalProblems(input: {
   const resolutions = resolveSheetAnnotations(
     input.after,
     input.bodies,
-    input.units
+    input.units,
+    input.holes
   );
   const problems: string[] = [];
   (input.after.annotations ?? [])
@@ -358,7 +372,9 @@ export function drawingProposalProblems(input: {
   for (const finding of auditDrawingDimensions(
     input.after,
     input.bodies,
-    input.units
+    input.units,
+    undefined,
+    input.holes
   ).redundant)
     problems.push(
       `${existing.has(finding.annotationId) ? `Existing dimension ${finding.annotationId}` : 'A proposed dimension'} repeats a value: ${finding.message}`

@@ -146,6 +146,177 @@ describe('MotionStudyTimeline', () => {
     expect(screen.getByText('67.5°')).toBeTruthy();
   });
 
+  it('reads the solved value and the limit when a limit tightened after keying holds the joint (#2155)', () => {
+    const manager = pivotProject();
+    // Keyed 0° → 90°, then the pivot's maximum tightened to 30°.
+    manager.execute(
+      commandFactories.updateAssemblyJoint(
+        { jointId: 'j_pivot', limits: [{ min: 0, max: 30 }] },
+        'Set joint limits'
+      )
+    );
+    mount(manager);
+    const track = screen.getByRole('group', { name: 'Track Pivot' });
+    const readout = () =>
+      track.querySelector('.motion-track-value') as HTMLElement;
+    const row = lane(screen.getByTestId('motion-lane-0'));
+    fireEvent.pointerDown(row, { clientX: 100, pointerId: 1, button: 0 });
+    fireEvent.pointerUp(row, { pointerId: 1 });
+    // At 1.00 s the keys ask for 45°; the joint and the parts stop at 30°.
+    const runtime = getAssemblyRuntime();
+    expect(
+      shownJointValues(
+        manager.document.assembly,
+        runtime.overrides,
+        runtime.drivers
+      ).get('j_pivot')
+    ).toEqual([30]);
+    expect(readout().textContent).toBe('30° at max, requested 45°');
+    expect(within(readout()).getByText('at max').className).toBe(
+      'motion-track-limit'
+    );
+    expect(within(readout()).getByText(', requested 45°').className).toBe(
+      'visually-hidden'
+    );
+    expect(readout().title).toBe(
+      'Held at its maximum, 30°: the keys ask for 45° here and are kept.'
+    );
+    // The authored key is kept and still editable.
+    fireEvent.click(
+      within(track).getByRole('button', { name: 'Key at 2.00 s, 90°' })
+    );
+    expect(screen.getByLabelText<HTMLInputElement>('Key value').value).toBe(
+      '90'
+    );
+    // Inside the limit the row reads one value again.
+    fireEvent.pointerDown(row, { clientX: 50, pointerId: 2, button: 0 });
+    fireEvent.pointerUp(row, { pointerId: 2 });
+    expect(readout().textContent).toBe('22.5°');
+    expect(readout().title).toBe('');
+    // A key dragged to 1.00 s and not yet dropped is not shown: the row
+    // claims no limit the parts are not held at, and reads the draft's
+    // keys alone, as before.
+    const last = within(track).getByRole('button', {
+      name: 'Key at 2.00 s, 90°'
+    });
+    fireEvent.pointerDown(last, { clientX: 200, pointerId: 3, button: 0 });
+    fireEvent.pointerMove(last, { clientX: 100, pointerId: 3 });
+    expect(readout().textContent).toBe('45°');
+    expect(track.querySelector('.motion-track-limit')).toBeNull();
+    // Dropped, the parts show it and the row reads the hold again.
+    fireEvent.pointerUp(last, { pointerId: 3 });
+    expect(readout().textContent).toBe('30° at max, requested 45°');
+  });
+
+  it("keeps another track's hold while a key on one track is dragged (#2155)", () => {
+    const manager = coupledPairProject({ limited: false, third: true });
+    manager.execute(
+      commandFactories.updateAssemblyJoint(
+        { jointId: 'turn_c', limits: [{ min: 0, max: 30 }] },
+        'Set joint limits'
+      )
+    );
+    manager.execute(
+      commandFactories.setAssemblyStudy({
+        study: {
+          id: 'study_1',
+          name: 'Motion 1',
+          durationS: 2,
+          playback: 'loop',
+          tracks: [
+            {
+              jointId: 'turn_a',
+              dof: 0,
+              keys: [
+                { t: 0, value: 0, easing: 'linear' },
+                { t: 2, value: 80, easing: 'linear' }
+              ]
+            },
+            {
+              jointId: 'turn_c',
+              dof: 0,
+              keys: [
+                { t: 0, value: 0, easing: 'linear' },
+                { t: 2, value: 90, easing: 'linear' }
+              ]
+            }
+          ]
+        }
+      })
+    );
+    mount(manager);
+    const value = (name: string) =>
+      screen
+        .getByRole('group', { name: `Track ${name}` })
+        .querySelector('.motion-track-value')?.textContent;
+    const row = lane(screen.getByTestId('motion-lane-0'));
+    fireEvent.pointerDown(row, { clientX: 100, pointerId: 1, button: 0 });
+    fireEvent.pointerUp(row, { pointerId: 1 });
+    expect(value('Turn A')).toBe('40°');
+    expect(value('Turn C')).toBe('30° at max, requested 45°');
+    // Turn A's last key dragged to 1.00 s and held there: its row reads
+    // the draft's keys; Turn C's keys and pose are unchanged, so is its row.
+    const last = within(
+      screen.getByRole('group', { name: 'Track Turn A' })
+    ).getByRole('button', { name: 'Key at 2.00 s, 80°' });
+    fireEvent.pointerDown(last, { clientX: 200, pointerId: 2, button: 0 });
+    fireEvent.pointerMove(last, { clientX: 100, pointerId: 2 });
+    expect(value('Turn A')).toBe('80°');
+    expect(value('Turn C')).toBe('30° at max, requested 45°');
+    fireEvent.pointerUp(last, { pointerId: 2 });
+  });
+
+  it("never gives a row another motion's readout when a track goes mid-drag (#2155)", () => {
+    const manager = coupledPairProject({ limited: false, third: true });
+    manager.execute(
+      commandFactories.updateAssemblyJoint(
+        { jointId: 'turn_c', limits: [{ min: 0, max: 30 }] },
+        'Set joint limits'
+      )
+    );
+    // Turn A (free) and Turn C (held at 30°) keyed alike.
+    const keys = [
+      { t: 0, value: 0, easing: 'linear' as const },
+      { t: 2, value: 90, easing: 'linear' as const }
+    ];
+    manager.execute(
+      commandFactories.setAssemblyStudy({
+        study: {
+          id: 'study_1',
+          name: 'Motion 1',
+          durationS: 2,
+          playback: 'loop',
+          tracks: [
+            { jointId: 'turn_a', dof: 0, keys },
+            { jointId: 'turn_c', dof: 0, keys }
+          ]
+        }
+      })
+    );
+    mount(manager);
+    const value = (name: string) =>
+      screen
+        .getByRole('group', { name: `Track ${name}` })
+        .querySelector('.motion-track-value')?.textContent;
+    const row = lane(screen.getByTestId('motion-lane-0'));
+    fireEvent.pointerDown(row, { clientX: 100, pointerId: 1, button: 0 });
+    fireEvent.pointerUp(row, { pointerId: 1 });
+    expect(value('Turn A')).toBe('45°');
+    // A key on Turn C held mid-drag while Turn A's track is removed: the
+    // draft still draws Turn A first, where the saved study now has Turn
+    // C. Turn A must not read Turn C's hold.
+    const last = within(
+      screen.getByRole('group', { name: 'Track Turn C' })
+    ).getByRole('button', { name: 'Key at 2.00 s, 90°' });
+    fireEvent.pointerDown(last, { clientX: 200, pointerId: 2, button: 0 });
+    fireEvent.pointerMove(last, { clientX: 150, pointerId: 2 });
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Remove track Turn A' })
+    );
+    expect(manager.document.assembly?.studies[0]?.tracks).toHaveLength(1);
+    expect(value('Turn A')).toBe('45°');
+  });
+
   it('keys every track at the playhead as one study command', () => {
     const { executed, manager } = mount();
     const ruler = lane(screen.getByTestId('motion-ruler'));
@@ -564,6 +735,57 @@ describe('MotionStudyTimeline', () => {
     expect(executed).toHaveLength(3);
   });
 
+  it('puts the applied duration back when one is refused, and keeps it there past a playback change (#2294)', () => {
+    const manager = pivotProject();
+    manager.execute(
+      commandFactories.setAssemblyStudy({
+        study: {
+          id: 'study_1',
+          name: 'Motion 1',
+          durationS: 2,
+          playback: 'once',
+          tracks: [
+            {
+              jointId: 'j_pivot',
+              dof: 0,
+              keys: [
+                { t: 0, value: 0, easing: 'linear' },
+                { t: 0.5, value: 20, easing: 'linear' },
+                { t: 1.2, value: 60, easing: 'linear' },
+                { t: 2, value: 90, easing: 'linear' }
+              ]
+            }
+          ]
+        }
+      })
+    );
+    const { executed } = mount(manager);
+    const field = () =>
+      screen.getByLabelText<HTMLInputElement>('Duration in seconds');
+    const note = () => document.querySelector('.motion-timeline-note');
+    // Four keys cannot sit 1 ms apart inside 2 ms: the edit is refused.
+    fireEvent.change(field(), { target: { value: '0.002' } });
+    fireEvent.blur(field());
+    expect(executed).toHaveLength(0);
+    expect(note()?.textContent).toMatch(/leaves room for every key/);
+    expect(field().value).toBe('2');
+    // An unrelated edit that succeeds clears the note; the field still
+    // reads what the timeline and the saved study use.
+    fireEvent.change(screen.getByRole('combobox', { name: 'Playback' }), {
+      target: { value: 'loop' }
+    });
+    expect(lastStudy(executed)).toMatchObject({
+      durationS: 2,
+      playback: 'loop'
+    });
+    expect(note()).toBeNull();
+    expect(field().value).toBe('2');
+    expect(field().getAttribute('aria-invalid')).toBeNull();
+    // Blurring the restored field commits nothing more.
+    fireEvent.blur(field());
+    expect(executed).toHaveLength(1);
+  });
+
   it('names keys packed 1 ms apart by their own times (#2295)', () => {
     const manager = pivotProject();
     manager.execute(
@@ -672,6 +894,144 @@ describe('MotionStudyTimeline', () => {
     ]);
     // Every motion now has a track: nothing left to add.
     expect(screen.queryByRole('button', { name: 'Add track' })).toBeNull();
+  });
+
+  it('opens the floating timeline’s Add track menu outside its scrolling grid (#2156)', () => {
+    const manager = pivotProject();
+    const study = manager.document.assembly!.studies[0]!;
+    manager.execute(
+      commandFactories.setAssemblyStudy({ study: { ...study, tracks: [] } })
+    );
+    render(
+      <MotionStudyTimeline
+        assembly={manager.document.assembly}
+        execute={(command) => {
+          manager.execute(command);
+          return true;
+        }}
+        floating
+      />
+    );
+    const add = screen.getByRole('button', { name: 'Add track' });
+    fireEvent.click(add);
+    const menu = screen.getByRole('menu', { name: 'Joint motions' });
+    // The grid scrolls and clipped it there; the window holds it instead.
+    expect(add.closest('.motion-timeline-grid')!.contains(menu)).toBe(false);
+    expect(menu.parentElement).toBe(document.body);
+    // A press on the menu keeps it; a press elsewhere dismisses it.
+    fireEvent.pointerDown(menu);
+    expect(screen.queryByRole('menu', { name: 'Joint motions' })).toBe(menu);
+    fireEvent.pointerDown(document.body);
+    expect(screen.queryByRole('menu', { name: 'Joint motions' })).toBeNull();
+    expect(add.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  function mountFloating() {
+    const manager = pivotProject();
+    const study = manager.document.assembly!.studies[0]!;
+    manager.execute(
+      commandFactories.setAssemblyStudy({ study: { ...study, tracks: [] } })
+    );
+    render(
+      <MotionStudyTimeline
+        assembly={manager.document.assembly}
+        execute={(command) => {
+          manager.execute(command);
+          return true;
+        }}
+        floating
+      />
+    );
+    return screen.getByRole('button', { name: 'Add track' });
+  }
+
+  it('returns focus to Add track on Escape when a click left it unfocused (#2156 review)', () => {
+    const add = mountFloating();
+    // A click focuses nothing here, as in Safari.
+    expect(document.activeElement).not.toBe(add);
+    fireEvent.click(add);
+    const menu = screen.getByRole('menu', { name: 'Joint motions' });
+    expect(document.activeElement).toBe(menu);
+    fireEvent.keyDown(menu, { key: 'Escape' });
+    expect(screen.queryByRole('menu', { name: 'Joint motions' })).toBeNull();
+    expect(document.activeElement).toBe(add);
+  });
+
+  it('keeps keys on the open Add track menu from Play and the workspace (#2156 review)', () => {
+    const workspace = vi.fn();
+    window.addEventListener('keydown', workspace);
+    try {
+      const add = mountFloating();
+      fireEvent.click(add);
+      const menu = screen.getByRole('menu', { name: 'Joint motions' });
+      for (const key of [' ', 'Delete', 'k']) fireEvent.keyDown(menu, { key });
+      expect(screen.getByRole('button', { name: 'Play' })).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Pause' })).toBeNull();
+      // Space started the selected joint's sweep, Delete removed the
+      // workspace's selection: nothing behind the menu hears them.
+      expect(workspace).not.toHaveBeenCalled();
+      expect(screen.getByRole('menu', { name: 'Joint motions' })).toBe(menu);
+    } finally {
+      window.removeEventListener('keydown', workspace);
+    }
+  });
+
+  it('scrolls the option the arrows reach into the menu’s view (#2156 review)', () => {
+    const scrolled = vi.spyOn(Element.prototype, 'scrollIntoView');
+    const add = mountFloating();
+    fireEvent.click(add);
+    const menu = screen.getByRole('menu', { name: 'Joint motions' });
+    fireEvent.keyDown(menu, { key: 'End' });
+    const last = within(menu).getAllByRole('menuitem').at(-1)!;
+    expect(document.activeElement).toBe(last);
+    expect(scrolled.mock.contexts).toContain(last);
+  });
+
+  it('never lays the menu over Add track in a window too short for it (#2156 review)', () => {
+    const height = Object.getOwnPropertyDescriptor(window, 'innerHeight');
+    Object.defineProperty(window, 'innerHeight', {
+      configurable: true,
+      value: 200
+    });
+    vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockReturnValue(238);
+    try {
+      const add = mountFloating();
+      // 80 px above the button, 78 below: the menu's 238 fits neither.
+      add.getBoundingClientRect = () =>
+        ({
+          left: 20,
+          right: 42,
+          top: 90,
+          bottom: 112,
+          width: 22,
+          height: 22
+        }) as DOMRect;
+      fireEvent.click(add);
+      const menu = screen.getByRole('menu', { name: 'Joint motions' });
+      const top = parseFloat(menu.style.top);
+      const maxHeight = parseFloat(menu.style.maxHeight);
+      expect(maxHeight).toBe(80);
+      expect(top).toBeGreaterThanOrEqual(0);
+      expect(top + maxHeight).toBeLessThanOrEqual(90);
+    } finally {
+      if (height) Object.defineProperty(window, 'innerHeight', height);
+    }
+  });
+
+  it('keeps the compact timeline’s Add track menu in its flow (#2156)', () => {
+    const manager = pivotProject();
+    const study = manager.document.assembly!.studies[0]!;
+    manager.execute(
+      commandFactories.setAssemblyStudy({ study: { ...study, tracks: [] } })
+    );
+    mount(manager);
+    const add = screen.getByRole('button', { name: 'Add track' });
+    fireEvent.click(add);
+    expect(
+      add
+        .closest('.motion-track-add')!
+        .contains(screen.getByRole('menu', { name: 'Joint motions' }))
+    ).toBe(true);
   });
 
   it('marks a track a coupled track overrides and keeps its keys for when the coupling goes (#2297)', () => {

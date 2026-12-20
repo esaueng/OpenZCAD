@@ -49,13 +49,15 @@ import {
   holdSplitTool as heldSplitTool,
   inPlaceBodyMode,
   inPlaceFaceMode,
-  inPlaceRefKinds
+  inPlaceRefKinds,
+  clickOnPickedFace
 } from '../lib/inPlace/tools';
 import { placeImage as placedImage } from '../lib/inPlace/image';
 import type { RevolveAxisCandidate } from '../lib/inPlace/revolve';
 import type { InPlaceEditSeed } from '../lib/inPlace/edit';
 import { inPlacePanelState } from '../lib/inPlace/panel';
 import { toolValueName } from '../lib/inPlace/valueName';
+import { blendRefusalText } from '../lib/inPlace/sizeRefusal';
 import { findFeature } from '@openzcad/document-core';
 import type { PlacementPick } from '../lib/inPlace/primitives';
 import {
@@ -247,6 +249,7 @@ const PLACEMENT_KEYS = new Set([
   'min',
   'max',
   'point',
+  'clicked',
   'centroid',
   'outerCentroid',
   'center',
@@ -742,7 +745,13 @@ export function useInPlaceCommand(
   const [keptValues, setKeptValues] = useState<Readonly<
     Record<string, number>
   > | null>(null);
-  const [previewAdvisory, setPreviewAdvisory] = useState<string | null>(null);
+  /**
+   * The preview's new advisories, as the rebuild raised them. Their sizes
+   * get the display unit when the hint is written (`blendRefusalText`).
+   */
+  const [previewAdvisory, setPreviewAdvisory] = useState<
+    readonly FeatureWarning[] | null
+  >(null);
   // A typed value the tool refused: it stands until the next accepted
   // value, and Done waits with it, since the chip went back to the value
   // before and finishing would commit that instead of what was typed.
@@ -1054,7 +1063,22 @@ export function useInPlaceCommand(
     for (const [id, raw] of Object.entries(session?.raws ?? {})) out[id] = raw;
     return out;
   }, [heldValues, session?.raws]);
-  const chosen = useMemo(() => session?.options ?? {}, [session?.options]);
+  // An option an edit leaves unset (a path pattern's Start) is the model's
+  // to decide, read again each render and never held: only a choice the
+  // user makes is stored.
+  const own = session?.options;
+  const decidedKey = JSON.stringify(
+    (editSeed && spec?.editOptions?.(slots, own ?? {}, ctx)) ?? null
+  );
+  const chosen = useMemo(() => {
+    const decided = JSON.parse(decidedKey) as Record<string, string> | null;
+    const unset = Object.entries(decided ?? {}).filter(
+      ([id]) => own?.[id] === undefined
+    );
+    return unset.length > 0
+      ? { ...own, ...Object.fromEntries(unset) }
+      : (own ?? {});
+  }, [own, decidedKey]);
   const request = useMemo<InPlaceRequest | null>(() => {
     if (!spec || targetMissingSentence || !spec.ready(slots, chosen, ctx))
       return null;
@@ -1479,17 +1503,13 @@ export function useInPlaceCommand(
               .filter((warning) => warning.kind === 'advisory')
               .map(key)
           );
-          const notes = (result.derived.featureWarnings ?? [])
-            .filter(
-              (warning) =>
-                warning.kind === 'advisory' &&
-                (warning.featureId === edit?.featureId ||
-                  !known.has(key(warning)))
-            )
-            .map((warning) =>
-              warning.message.replace(/^Feature "[^"]+":\s*/, '')
-            );
-          setPreviewAdvisory(notes.length ? notes.join(' · ') : null);
+          const notes = (result.derived.featureWarnings ?? []).filter(
+            (warning) =>
+              warning.kind === 'advisory' &&
+              (warning.featureId === edit?.featureId ||
+                !known.has(key(warning)))
+          );
+          setPreviewAdvisory(notes.length ? notes : null);
           draw(shown, frame ?? null);
         } else {
           refusalShown.current = true;
@@ -1838,11 +1858,26 @@ export function useInPlaceCommand(
           };
           if (slotIdentity(live.slots[key]) === now) return;
           let next = live.slots[key];
-          if (key === 'faces' && placed?.point) {
-            const point = placed.point;
-            next = live.slots.faces.map((face) =>
-              sameFace(face, placed) ? { ...face, point } : face
-            ) as typeof next;
+          if (key === 'faces') {
+            // A face the user clicked stays a click, bound by its hash, as
+            // the reseed hands it the feature's pick (#2131, #2117).
+            const point = placed?.point;
+            next = live.slots.faces.map((face) => {
+              const hinge =
+                placed && point && sameFace(face, placed) ? { point } : {};
+              // Matched by its hash as well: a saved reference the reseed
+              // brings may name the face otherwise than the click did, and
+              // marking one face too many only binds it as main does.
+              const clicked = slots.faces.some(
+                (pick) =>
+                  pick.clicked &&
+                  (sameFace(face, pick) ||
+                    (pick.bodyId === face.bodyId && pick.hash === face.hash))
+              )
+                ? { clicked: true as const }
+                : {};
+              return { ...face, ...hinge, ...clicked };
+            }) as typeof next;
           }
           slots = { ...slots, [key]: next };
           changed = true;
@@ -2330,6 +2365,9 @@ export function useInPlaceCommand(
       face.feature && other.feature
         ? other.feature.featureId === face.feature.featureId
         : other.hash === face.hash;
+    // Whatever a click puts in the slot is a click, bound by its hash, even
+    // once a reseed hands it a saved reference (#2131, #2117).
+    const asClick: FacePick = { ...face, clicked: true };
     setSession((latest) => {
       if (!latest) return latest;
       const faces = latest.slots.faces;
@@ -2338,7 +2376,7 @@ export function useInPlaceCommand(
       if (faceMode === 'one') {
         // One face: a click replaces it, or (on the same face) moves where
         // it was clicked, which is how a hole is repositioned.
-        next = [face];
+        next = [asClick];
       } else if (faceMode === 'pair') {
         // Two faces in order: the moving face clicked again takes both back
         // (the target was chosen for it), the target clicked again only
@@ -2347,12 +2385,12 @@ export function useInPlaceCommand(
         const clicked = (other: FacePick) =>
           other.bodyId === face.bodyId && other.hash === face.hash;
         next = !moving
-          ? [face]
+          ? [asClick]
           : clicked(moving)
             ? []
             : target && clicked(target)
               ? [moving]
-              : [moving, face];
+              : [moving, asClick];
       } else {
         const picked = faces.some(same);
         const placing =
@@ -2368,17 +2406,19 @@ export function useInPlaceCommand(
           });
           next = picked
             ? unplaced.map((other) =>
-                other.hash === face.hash ? { ...other, ...face } : other
+                other.hash === face.hash
+                  ? clickOnPickedFace(other, face)
+                  : other
               )
-            : [...unplaced, face];
+            : [...unplaced, asClick];
         } else {
           // Faces of one body: a face of another starts the set over, and
           // a picked face clicked again comes back out.
           next = !sameBody
-            ? [face]
+            ? [asClick]
             : picked
               ? faces.filter((other) => !same(other))
-              : [...faces, face];
+              : [...faces, asClick];
         }
       }
       return { ...latest, slots: { ...latest.slots, faces: next } };
@@ -2397,7 +2437,10 @@ export function useInPlaceCommand(
     const accepted = faces.filter((face) =>
       faceFilterAccepts(toolSpec.faceFilter, face)
     );
-    const next = mergeSweptFaces(current.slots.faces, accepted);
+    const next = mergeSweptFaces(
+      current.slots.faces,
+      accepted.map((face) => ({ ...face, clicked: true as const }))
+    );
     const merged = { ...current, slots: { ...current.slots, faces: next } };
     sessionRef.current = merged;
     setSession(merged);
@@ -2691,55 +2734,90 @@ export function useInPlaceCommand(
     [ctx, clearEntryRefusals]
   );
 
-  const setOption = useCallback((optionId: string, value: string) => {
-    if (committingRef.current) return;
-    setSession((current) => {
-      if (!current) return current;
-      const specs = IN_PLACE_TOOL_SPECS[current.tool].options ?? [];
-      const optionSpec = specs.find((candidate) => candidate.id === optionId);
-      // The operation of a boolean is its tool: the bodies stay picked.
-      if (optionSpec?.switchesTool && value in IN_PLACE_TOOL_SPECS) {
-        return {
-          ...current,
-          tool: value as InPlaceToolId,
-          options: { ...current.options, [optionId]: value }
-        };
-      }
-      const options = { ...current.options, [optionId]: value };
-      // Two options that may not match (a grid's directions) trade places
-      // rather than leave a pair the kernel refuses.
-      const other = optionSpec?.distinctFrom;
-      const otherSpec = specs.find((candidate) => candidate.id === other);
-      if (other && otherSpec) {
-        const otherValue = current.options[other] ?? otherSpec.initial;
-        if (otherValue === value) {
-          options[other] = current.options[optionId] ?? optionSpec.initial;
+  const setOptionShown = useCallback(
+    (
+      optionId: string,
+      value: string,
+      /** What the model decided as the clicked panel was drawn. */
+      shown?: { sessionId: number; decided: Record<string, string> | null }
+    ) => {
+      if (committingRef.current) return;
+      setSession((current) => {
+        if (!current) return current;
+        const decided = shown?.sessionId === current.id ? shown.decided : null;
+        const specs = IN_PLACE_TOOL_SPECS[current.tool].options ?? [];
+        const optionSpec = specs.find((candidate) => candidate.id === optionId);
+        // An option an edit leaves for the model to decide (a path pattern's
+        // Start) shows its initial choice until the model reads: choosing
+        // that is no change, and leaves it to be decided.
+        if (
+          current.options[optionId] === undefined &&
+          decided?.[optionId] === undefined &&
+          value === optionSpec?.initial
+        )
+          return current;
+        // The operation of a boolean is its tool: the bodies stay picked.
+        if (optionSpec?.switchesTool && value in IN_PLACE_TOOL_SPECS) {
+          return {
+            ...current,
+            tool: value as InPlaceToolId,
+            options: { ...current.options, [optionId]: value }
+          };
         }
-      }
-      // Values the choice carries (a gear's pitch in its new terms) land as
-      // numbers, set if what they came from was.
-      const spec = IN_PLACE_TOOL_SPECS[current.tool];
-      const carried = spec.optionCarries?.(
+        const options = { ...current.options, [optionId]: value };
+        // Two options that may not match (a grid's directions) trade places
+        // rather than leave a pair the kernel refuses.
+        const other = optionSpec?.distinctFrom;
+        const otherSpec = specs.find((candidate) => candidate.id === other);
+        if (other && otherSpec) {
+          const otherValue = current.options[other] ?? otherSpec.initial;
+          if (otherValue === value) {
+            options[other] = current.options[optionId] ?? optionSpec.initial;
+          }
+        }
+        // Values the choice carries (a gear's pitch in its new terms) land as
+        // numbers, set if what they came from was.
+        const spec = IN_PLACE_TOOL_SPECS[current.tool];
+        const carried = spec.optionCarries?.(
+          optionId,
+          value,
+          inPlacePanelState(spec, current.options, numbersFor(current)),
+          ctxRef.current,
+          slotsOf(current)
+        );
+        if (!carried) return { ...current, options };
+        const values = { ...current.values };
+        const raws = { ...current.raws };
+        const touched = new Set(current.touched);
+        for (const [id, { value: number, from }] of Object.entries(carried)) {
+          const target = spec.values.find((candidate) => candidate.id === id);
+          values[id] = target ? clampValue(target, number) : number;
+          delete raws[id];
+          if (touched.has(from)) touched.add(id);
+          else touched.delete(id);
+        }
+        return { ...current, options, values, raws, touched: [...touched] };
+      });
+    },
+    []
+  );
+  // Bound to what this render shows: a render React later abandons cannot
+  // change what a click on the panel drawn here meant.
+  const sessionId = session?.id;
+  const setOption = useCallback(
+    (optionId: string, value: string) =>
+      setOptionShown(
         optionId,
         value,
-        inPlacePanelState(spec, current.options, numbersFor(current)),
-        ctxRef.current,
-        slotsOf(current)
-      );
-      if (!carried) return { ...current, options };
-      const values = { ...current.values };
-      const raws = { ...current.raws };
-      const touched = new Set(current.touched);
-      for (const [id, { value: number, from }] of Object.entries(carried)) {
-        const target = spec.values.find((candidate) => candidate.id === id);
-        values[id] = target ? clampValue(target, number) : number;
-        delete raws[id];
-        if (touched.has(from)) touched.add(id);
-        else touched.delete(id);
-      }
-      return { ...current, options, values, raws, touched: [...touched] };
-    });
-  }, []);
+        sessionId === undefined
+          ? undefined
+          : {
+              sessionId,
+              decided: JSON.parse(decidedKey) as Record<string, string> | null
+            }
+      ),
+    [setOptionShown, sessionId, decidedKey]
+  );
 
   const writeValue = useCallback(
     (
@@ -2968,7 +3046,7 @@ export function useInPlaceCommand(
   const standingRefusal = useMemo(
     () =>
       spec?.standingRefusal && spec.ready(slots, chosen, ctx)
-        ? spec.standingRefusal(numbers, chosen)
+        ? spec.standingRefusal(numbers, chosen, slots, ctx)
         : null,
     [spec, slots, numbers, chosen, ctx]
   );
@@ -3179,7 +3257,22 @@ export function useInPlaceCommand(
       ? [
           spec.hint(slots, chosen, ctx, request),
           previewValid && previewedKey === requestKey && previewAdvisory
-            ? `Note: ${previewAdvisory}`
+            ? `Note: ${previewAdvisory
+                .map((warning) =>
+                  blendRefusalText(
+                    warning.message,
+                    options.units
+                      ? {
+                          units: options.units,
+                          ...(options.displayUnits
+                            ? { displayUnits: options.displayUnits }
+                            : {})
+                        }
+                      : null,
+                    warning.featureName
+                  )
+                )
+                .join(' · ')}`
             : null
         ]
           .filter(Boolean)

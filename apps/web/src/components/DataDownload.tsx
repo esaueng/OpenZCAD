@@ -134,7 +134,7 @@ export function DataDownload({
       </SettingRow>
       <SettingRow
         title="Include device recovery data"
-        hint="Browser recovery records. Off is smaller and faster."
+        hint="Recovery records stored locally. Turn off for a smaller, faster download."
       >
         <Toggle
           label="Include extra device recovery data"

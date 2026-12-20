@@ -210,6 +210,7 @@ describe('a departure that cannot write its project keeps a recovery copy', () =
     expect(featuresOf(stored)).toEqual(featuresOf(edited));
     expect(tab.autosave.dirty).toBe(false);
     expect(tab.reported).not.toHaveBeenCalled();
+    expect(tab.autosave.writtenDocument).toBeNull();
     // The owning tab's copy of A was never written over.
     expect((await loadLocalProject(a.projectId))?.featureOrder).toEqual([]);
 
@@ -218,8 +219,9 @@ describe('a departure that cannot write its project keeps a recovery copy', () =
     tracker.giveUp();
     const bTab = workspace(b, bClaim.read);
     end();
-    bTab.edit('B edit');
+    const editedB = bTab.edit('B edit');
     await bTab.depart();
+    expect(bTab.autosave.writtenDocument).toBe(editedB);
     expect(bTab.kept).not.toHaveBeenCalled();
     expect((await loadLocalProject(b.projectId))?.featureOrder).toHaveLength(1);
     bClaim.giveUp();

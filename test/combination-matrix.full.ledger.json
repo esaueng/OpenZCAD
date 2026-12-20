@@ -1,7 +1,7 @@
 {
   "summary": {
-    "qualified": 1213,
-    "typed-refusal": 179,
+    "qualified": 1216,
+    "typed-refusal": 176,
     "untyped-refusal": 0,
     "wrong": 0,
     "timeout": 0
@@ -510,7 +510,7 @@
     "cylinder×cylinder/off-centre/subtract/cap-offset/direct-grow": "typed-refusal",
     "cylinder×cylinder/off-centre/subtract/cap-offset/reopen": "qualified",
     "cylinder×cylinder/off-centre/intersect/no-modifier/none": "qualified",
-    "cylinder×cylinder/off-centre/intersect/no-modifier/source-grow": "typed-refusal",
+    "cylinder×cylinder/off-centre/intersect/no-modifier/source-grow": "qualified",
     "cylinder×cylinder/off-centre/intersect/no-modifier/source-shrink": "qualified",
     "cylinder×cylinder/off-centre/intersect/no-modifier/direct-grow": "typed-refusal",
     "cylinder×cylinder/off-centre/intersect/no-modifier/direct-shrink": "typed-refusal",
@@ -964,8 +964,8 @@
     "box×torus/tangent/subtract/no-modifier/step-roundtrip": "qualified",
     "box×torus/tangent/union-reversed/no-modifier/none": "typed-refusal",
     "box×torus/tangent/union-reversed/no-modifier/reopen": "typed-refusal",
-    "box×torus/tangent/subtract-reversed/no-modifier/none": "typed-refusal",
-    "box×torus/tangent/subtract-reversed/no-modifier/reopen": "typed-refusal",
+    "box×torus/tangent/subtract-reversed/no-modifier/none": "qualified",
+    "box×torus/tangent/subtract-reversed/no-modifier/reopen": "qualified",
     "box×torus/sliver/union/no-modifier/none": "qualified",
     "box×torus/sliver/union/no-modifier/source-grow": "qualified",
     "box×torus/sliver/union/no-modifier/source-shrink": "typed-refusal",

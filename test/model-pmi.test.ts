@@ -216,6 +216,8 @@ describe('D07 model PMI (schema v106)', () => {
     expect(moved.anchor.x).toBeCloseTo(30, 6);
     expect(moved.anchor.z).toBeCloseTo(5, 6);
     expect(moved.broken).toBe(false);
+    // #2263: it names its body, whose Assemble pose the viewer draws it by.
+    expect(moved.bodyId).toBe(wide.bodyId);
     expect(resolutions.get(id('a'))!.ok).toBe(true);
     // A frame naming an undeclared datum, and a face on a gone body.
     const orphan = resolveModelPmi(

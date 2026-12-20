@@ -4,7 +4,11 @@ import { ANNOTATION_TOOLS } from '../drawing/toolKeys';
 import type { SelectionActionId } from '../interaction/capabilities';
 import { KEYMAP_COMMANDS, toolCommandId } from '../keymap';
 import { TOOL_GROUPS, type ToolId } from '../tools';
-import { LOOK_AT_FACE_ITEM_ID, SELECT_OTHER_ITEM_ID } from '../viewportMenu';
+import {
+  EXPORT_FACE_DXF_ITEM_ID,
+  LOOK_AT_FACE_ITEM_ID,
+  SELECT_OTHER_ITEM_ID
+} from '../viewportMenu';
 
 /**
  * Every user-reachable action, once (U12 slice 1; plan in
@@ -129,6 +133,9 @@ export const COMPACT_ENTRIES: Readonly<
   // action sheets. Those menus also run Fit, the display toggles and a
   // body's visibility, whose home is View's tray below.
   'feature-rename': 'action-sheet',
+  // The same sheet moves a step one place up or down; the row's hold and
+  // drag moves it further.
+  'feature-reorder': 'action-sheet',
   'view-normal-to-face': 'action-sheet',
   // A sketch's or a datum's row: its section, from the same sheet.
   'view-section-on-plane': 'action-sheet',
@@ -349,10 +356,12 @@ const MENU_ITEMS: readonly (readonly [
   ['viewport', 'projection', 'view-projection'],
   ['viewport', 'xray', 'view-xray'],
   ['viewport', 'showAll', 'view-show-all'],
-  // A selection's menu (`viewportMenu.ts` adds the face verbs and Look at
-  // face; Select other leads it over stacked targets).
+  // A selection's menu (`viewportMenu.ts` adds the face verbs, Look at
+  // face and the face outline export; Select other leads it over stacked
+  // targets).
   ['selection', SELECT_OTHER_ITEM_ID, 'selection-select-other'],
   ['selection', LOOK_AT_FACE_ITEM_ID, 'view-normal-to-face'],
+  ['selection', EXPORT_FACE_DXF_ITEM_ID, 'file-export-face-dxf'],
   ['selection', 'fillet', toolCommandId('fillet')],
   ['selection', 'chamfer', toolCommandId('chamfer')],
   ['selection', 'move', toolCommandId('transform')],
@@ -403,6 +412,10 @@ const MENU_ITEMS: readonly (readonly [
     'history-rollback',
     'Roll back or resume history'
   ],
+  // A phone's row: its menu moves the step one place (its grip's arrow
+  // keys do this on the regular stage, and hold and drag on a phone).
+  ['history-row', 'move-up', 'feature-reorder', 'Move step up or down'],
+  ['history-row', 'move-down', 'feature-reorder'],
   ['history-row', 'duplicate', 'feature-duplicate', 'Duplicate step'],
   ['history-row', 'delete', 'feature-delete', 'Delete step']
 ];

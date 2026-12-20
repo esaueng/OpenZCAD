@@ -42,6 +42,7 @@ import {
 } from '../lib/inPlace/sizeRefusal';
 import { previewExpression } from '../lib/model';
 import { trayState, trayStep } from '../lib/compactTray';
+import { tapWording } from '../lib/touchWording';
 import {
   KEYPAD_HANDOFF_ATTRIBUTE,
   lowerCompactSheet,
@@ -497,6 +498,9 @@ export function InPlaceCommandBar({
   // of the tool's icon, its step, Options, Cancel and Done; the rest lies
   // in one column under it.
   const tray = useCompactCommandTray();
+  // The tray is the touch frame's (U12): its sentences are read, and its
+  // refusals shown, to a finger, which taps ("Tap the edges to fillet").
+  const pointerWords = (text: string) => (tray ? tapWording(text) : text);
   const keypadSlot = useCompactKeypadSlot();
   const optionsRef = useRef<HTMLDetailsElement>(null);
   const optionsId = useId();
@@ -748,9 +752,11 @@ export function InPlaceCommandBar({
         className={`in-place-command-hint${expanded ? ' is-expanded' : ''}`}
         role="status"
         aria-live="polite"
-        title={shown ?? undefined}
+        title={shown !== null ? pointerWords(shown) : undefined}
       >
-        {shown ?? shownRecovery?.hint ?? hint}
+        {shown !== null
+          ? pointerWords(shown)
+          : (shownRecovery?.hint ?? pointerWords(hint))}
       </span>
       {shown && (clamped || expanded) ? (
         <button

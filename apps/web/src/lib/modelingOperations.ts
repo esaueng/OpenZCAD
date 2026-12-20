@@ -139,6 +139,8 @@ export interface ShellFormState {
   targetBodyId: BodyId | '';
   thickness: string;
   openingFaceHashes: number[];
+  /** Each opening's saved reference, beside its hash; see {@link requireFaces}. */
+  openingFaceReferences?: (FaceTopologyReferenceV5 | null)[];
 }
 
 export interface SolidOffsetFormState {
@@ -195,6 +197,8 @@ export interface DraftFormState {
   name: string;
   targetBodyId: BodyId | '';
   faceHashes: number[];
+  /** Each face's saved reference, beside its hash; see {@link requireFaces}. */
+  faceReferences?: (FaceTopologyReferenceV5 | null)[];
   pullDirection: { x: string; y: string; z: string };
   neutralPoint: { x: string; y: string; z: string };
   angleDeg: string;
@@ -205,6 +209,8 @@ export interface HoleFormState {
   targetBodyId: BodyId | '';
   /** The planar entry face; null until picked. */
   faceHash: number | null;
+  /** Its saved reference; see {@link requireFaces}. */
+  faceReference?: FaceTopologyReferenceV5;
   style: 'simple' | 'counterbore' | 'countersink';
   diameter: string;
   depthMode: 'blind' | 'through';
@@ -230,6 +236,8 @@ export interface ThickenFormState {
   name: string;
   targetBodyId: BodyId | '';
   faceHash: number | null;
+  /** Its saved reference; see {@link requireFaces}. */
+  faceReference?: FaceTopologyReferenceV5;
   thickness: string;
 }
 
@@ -621,15 +629,37 @@ export function modelingFormStateFromFeature(
 }
 
 /**
+ * The `clearData` that drops a saved face reference the submission does not
+ * send. A patch skips absent keys, so without it the saved reference stayed
+ * beside the new pick: a set with one reference too few was refused (#3245),
+ * and replay bound a click whose hash a saved reference carried to that
+ * reference's lineage, another face (#3264). Named only when the saved
+ * feature holds one (or is not given), so an edit of a feature that never
+ * had a reference writes nothing new.
+ */
+function unreferenced(
+  parameters: Record<string, unknown>,
+  key: string | undefined,
+  saved: object | undefined
+): { clearData?: string[] } {
+  return key && parameters[key] === undefined && (!saved || key in saved)
+    ? { clearData: [key] }
+    : {};
+}
+
+/**
  * The `updateFeature` payload for a submission made while editing. The
  * data keys are exactly what each creation command stores (the builders
  * spread the input minus name and ids), so a round trip through the form
  * leaves an untouched feature unchanged. `positionAnchor` is left out of a
  * hole: it is not a patchable key, and re-anchoring would move the hole.
+ * `saved` is the feature's data as it stands, which says whether there is a
+ * face reference to clear.
  */
 export function modelingFeatureUpdate(
   featureId: FeatureId,
-  submission: ModelingOperationSubmission
+  submission: ModelingOperationSubmission,
+  saved?: object
 ): FeatureUpdateInput | null {
   switch (submission.operation) {
     case 'loft': {
@@ -708,7 +738,8 @@ export function modelingFeatureUpdate(
       return {
         featureId,
         name,
-        data: { featureKind: 'hole', ...parameters }
+        data: { featureKind: 'hole', ...parameters },
+        ...unreferenced(parameters, 'faceReference', saved)
       };
     }
     case 'split': {
@@ -745,7 +776,18 @@ export function modelingFeatureUpdate(
       return {
         featureId,
         name,
-        data: { featureKind: submission.operation, ...parameters }
+        data: { featureKind: submission.operation, ...parameters },
+        ...unreferenced(
+          parameters,
+          submission.operation === 'shell'
+            ? 'openingFaceReferences'
+            : submission.operation === 'draft'
+              ? 'faceReferences'
+              : submission.operation === 'thicken'
+                ? 'faceReference'
+                : undefined,
+          saved
+        )
       };
     }
     default:
@@ -1253,17 +1295,66 @@ function requirePath(
   return matches[0]!.path;
 }
 
+/**
+ * The live face each picked hash names. A face an edit kept from the saved
+ * feature carries its saved reference (`currentHash` its hash) and is bound
+ * as the rebuild binds it, by lineage, so an upstream edit that renamed the
+ * hash does not strand it (#2131, #2117); the pair is kept as saved. Only
+ * one live face may answer, and no two picks may land on one face.
+ */
 function requireFaces(
   hashes: readonly number[],
-  options: readonly ModelingFaceOption[]
+  options: readonly ModelingFaceOption[],
+  references?: readonly (FaceTopologyReferenceV5 | null | undefined)[]
 ): ModelingFaceOption[] {
-  return hashes.map((hash) => {
-    const matches = options.filter((face) => face.hash === hash);
-    if (matches.length !== 1) {
+  const taken = new Set<ModelingFaceOption>();
+  return hashes.map((hash, index) => {
+    const saved = references?.[index];
+    const reference =
+      saved?.kind === 'face' && saved.currentHash === hash ? saved : null;
+    const byHash = options.filter((face) => face.hash === hash);
+    const byLineage = reference
+      ? options.filter(
+          (face) =>
+            face.reference?.producingFeatureId ===
+              reference.producingFeatureId &&
+            face.reference.lineageName === reference.lineageName
+        )
+      : [];
+    // A saved pair resolves as replay resolves it: a lineage one face
+    // carries wins (over a hash two faces share, a sphere's hemispheres), a
+    // lineage two faces share refuses, and one that is gone falls back only
+    // to an unnamed face. Anything else, a click's pick, is its hash alone.
+    const face =
+      byLineage.length > 1
+        ? undefined
+        : byLineage.length === 1
+          ? byLineage[0]
+          : byHash.length === 1 && !(reference && byHash[0]!.reference)
+            ? byHash[0]
+            : undefined;
+    if (!face || taken.has(face)) {
       throw new Error(`Face hash ${hash} did not resolve uniquely.`);
     }
-    return matches[0]!;
+    taken.add(face);
+    return reference ? { ...face, hash, reference } : face;
   });
+}
+
+/**
+ * The references of a face set, one per face that has one, or none. Replay
+ * binds each hash by the reference whose `currentHash` it is and any other
+ * by the hash alone, so a named face keeps its lineage beside an unnamed one
+ * (#3245), and an edit's set replaces the saved one whole: a saved reference
+ * left beside a click would bind the clicked hash to its lineage (#3264).
+ */
+function setReferences(
+  faces: readonly ModelingFaceOption[]
+): FaceTopologyReferenceV5[] | undefined {
+  const references = faces.flatMap((face) =>
+    face.reference?.currentHash === face.hash ? [face.reference] : []
+  );
+  return references.length ? references : undefined;
 }
 
 export function buildModelingOperationSubmission(
@@ -1360,10 +1451,12 @@ export function buildModelingOperationSubmission(
     };
   }
   if (state.operation === 'shell') {
-    const selected = requireFaces(state.value.openingFaceHashes, faceOptions);
-    const references = selected.every((face) => face.reference)
-      ? selected.map((face) => face.reference!)
-      : undefined;
+    const selected = requireFaces(
+      state.value.openingFaceHashes,
+      faceOptions,
+      state.value.openingFaceReferences
+    );
+    const references = setReferences(selected);
     return {
       operation: 'shell',
       input: {
@@ -1386,10 +1479,12 @@ export function buildModelingOperationSubmission(
     };
   }
   if (state.operation === 'draft') {
-    const selected = requireFaces(state.value.faceHashes, faceOptions);
-    const references = selected.every((face) => face.reference)
-      ? selected.map((face) => face.reference!)
-      : undefined;
+    const selected = requireFaces(
+      state.value.faceHashes,
+      faceOptions,
+      state.value.faceReferences
+    );
+    const references = setReferences(selected);
     return {
       operation: 'draft',
       input: {
@@ -1412,7 +1507,9 @@ export function buildModelingOperationSubmission(
     };
   }
   if (state.operation === 'hole') {
-    const [entry] = requireFaces([state.value.faceHash!], faceOptions);
+    const [entry] = requireFaces([state.value.faceHash!], faceOptions, [
+      state.value.faceReference
+    ]);
     return {
       operation: 'hole',
       input: {
@@ -1488,7 +1585,9 @@ export function buildModelingOperationSubmission(
       }
     };
   }
-  const [selected] = requireFaces([state.value.faceHash!], faceOptions);
+  const [selected] = requireFaces([state.value.faceHash!], faceOptions, [
+    state.value.faceReference
+  ]);
   return {
     operation: 'thicken',
     input: {

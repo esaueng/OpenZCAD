@@ -205,7 +205,7 @@
   background: var(--color-surface);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-3);
+  box-shadow: var(--surface-rim), var(--shadow-3);
 }
 
 .encryption-dialog.danger {
@@ -267,8 +267,7 @@
 /* What losing every way in costs (I80): said plainly, not as an error. */
 .encryption-dialog-warning {
   padding: var(--sp-2) var(--sp-3);
-  border-left: 3px solid var(--color-warning);
-  border-radius: 0 var(--radius-md) var(--radius-md) 0;
+  border-radius: var(--radius-md);
   background: color-mix(in srgb, var(--color-warning) 12%, transparent);
 }
 

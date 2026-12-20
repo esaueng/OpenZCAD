@@ -20,6 +20,8 @@ export interface SketchCurveCandidate {
   sketchId: SketchId;
   entityId: string;
   points: Vector3[];
+  /** A sketch point's mark rather than a curve. */
+  point?: true;
 }
 
 export function curveCandidateId(sketchId: string, entityId: string): string {
@@ -204,6 +206,7 @@ export function sketchPointCandidates(
           id: curveCandidateId(view.sketchId, id),
           sketchId: view.sketchId as SketchId,
           entityId: id,
+          point: true,
           // Both diagonals cross the point itself, so a click right on it
           // is on the mark, however far the camera stands.
           points: [

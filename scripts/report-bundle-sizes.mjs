@@ -126,7 +126,14 @@ const CHECK = process.argv.includes('--check');
 // and Apply onto their gestures: entry chunk 1,146,784 → 1,137,712 bytes.
 // Main stands at about 1,140,690 (Vite's rounded figure), some 6 KB under
 // the edge. The riskier moves that remain are listed in #2861.
-const DEFAULT_RAW_BUDGET = (1024 + 96) * 1024;
+//
+// 2026-12-11: raised by 8 KiB at the maintainer's direction, so the
+// direct-edit release queue (about 2.3 KB of App wiring) and its long-check
+// card (about 1.2 KB after the card itself loads lazily) can land. Main
+// stood at 1,146,768 bytes, 112 under the edge; the two together measured
+// 1,150,283; the checkpoint and offset-merge fixes beside them add a few
+// hundred bytes more. Paying it back is still #2861.
+const DEFAULT_RAW_BUDGET = (1024 + 104) * 1024;
 const APPROVED_LAZY_ASSETS = [
   {
     // 2026-11-28: 24 KiB above the default at the maintainer's direction,
@@ -179,8 +186,12 @@ const APPROVED_LAZY_ASSETS = [
     // structure reader (I02) and the exact IGES B-rep reader and writer (I06)
     // took it 32 KiB past 4 MiB. It is still fetched only around an import
     // or export, never at start-up.
+    // 2026-12-15: raised from 4.5 MiB to 4.75 MiB at the maintainer's
+    // direction. Remus 2db76e4 (v2026.2.17) is 4,741,243 bytes: the kernel
+    // fixes it links in (remus#2377, #2380, #2383) took it 22.1 KiB past
+    // 4.5 MiB.
     pattern: TRANSLATOR_WASM_ASSET_PATTERN,
-    maxBytes: 4.5 * 1024 * 1024,
+    maxBytes: 4.75 * 1024 * 1024,
     reason:
       'Remus file-format translators, loaded only around an import or export'
   },

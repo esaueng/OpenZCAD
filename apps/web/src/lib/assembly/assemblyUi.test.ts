@@ -7,6 +7,9 @@ import {
   jointValueSummary,
   nextPositionName,
   sliderRange,
+  sliderTrack,
+  sliderTrackPosition,
+  sliderTrackValue,
   suggestJointKind,
   sweepDof,
   sweepUnavailableReason,
@@ -139,6 +142,111 @@ describe('assembly presentation helpers', () => {
       min: 2,
       max: 8
     });
+  });
+
+  it('puts both slider ends on a step, each the exact limit (#2180)', () => {
+    const gear = { min: -32.398223686155006, max: 43 };
+    const track = sliderTrack(gear, 0.1);
+    expect(track).toEqual({ min: -32.4, max: 43, step: 0.1 });
+    // End and Home land on the track's ends: the exact limits.
+    expect(sliderTrackValue(track.max, gear, track)).toBe(43);
+    expect(sliderTrackValue(track.min, gear, track)).toBe(gear.min);
+    // Steps between are kept as they are.
+    expect(sliderTrackValue(-32.3, gear, track)).toBe(-32.3);
+    expect(sliderTrackValue(42.9, gear, track)).toBe(42.9);
+    // A limit already on the grid, even one floats miss (0.3 / 0.1), stays.
+    expect(sliderTrack({ min: 0.3, max: 8 }, 0.1)).toEqual({
+      min: 0.3,
+      max: 8,
+      step: 0.1
+    });
+    expect(sliderTrack({ min: -180, max: 180 }, 0.5)).toEqual({
+      min: -180,
+      max: 180,
+      step: 0.5
+    });
+    // Both ends between steps, in degrees and inches.
+    expect(sliderTrack({ min: -37.25, max: 123.2 }, 0.5)).toEqual({
+      min: -37.5,
+      max: 123.5,
+      step: 0.5
+    });
+    expect(sliderTrack({ min: 0.123, max: 1.275 }, 0.01)).toEqual({
+      min: 0.12,
+      max: 1.28,
+      step: 0.01
+    });
+    expect(sliderTrack({ min: -0.04, max: 0.04 }, 0.1)).toEqual({
+      min: -0.1,
+      max: 0.1,
+      step: 0.1
+    });
+    // A span inside one step has no step between its ends: it runs
+    // between the exact limits without a grid.
+    expect(sliderTrack({ min: 0.06, max: 0.07 }, 0.1)).toEqual({
+      min: 0.06,
+      max: 0.07,
+      step: 'any'
+    });
+    expect(sliderTrack({ min: 0, max: 0.1 }, 0.1)).toEqual({
+      min: 0,
+      max: 0.1,
+      step: 'any'
+    });
+  });
+
+  it('shows a value where End and Home still move it (#2180)', () => {
+    const gear = { min: -32.398223686155006, max: 43.08 };
+    const track = sliderTrack(gear, 0.1);
+    expect(track).toEqual({ min: -32.4, max: 43.1, step: 0.1 });
+    // A value at a limit sits at that end of the track.
+    expect(sliderTrackPosition(43.08, gear, track)).toBe(43.1);
+    expect(sliderTrackPosition(gear.min, gear, track)).toBe(-32.4);
+    const turn = { min: -37.25, max: 123.2 };
+    expect(sliderTrackPosition(123.2, turn, sliderTrack(turn, 0.5))).toBe(
+      123.5
+    );
+    // Any other value shows as it is, but at least a step inside an end,
+    // where a browser would not round it onto the end.
+    expect(sliderTrackPosition(10.37, gear, track)).toBe(10.37);
+    expect(sliderTrackPosition(43.06, gear, track)).toBe(43);
+    expect(sliderTrackPosition(-32.39, gear, track)).toBe(-32.3);
+    // Without a grid, the value as it is.
+    const narrow = { min: 0.06, max: 0.07 };
+    const free = sliderTrack(narrow, 0.1);
+    expect(sliderTrackPosition(0.065, narrow, free)).toBe(0.065);
+    expect(sliderTrackPosition(0.07, narrow, free)).toBe(0.07);
+    expect(sliderTrackValue(0.07, narrow, free)).toBe(0.07);
+  });
+
+  it('lands on the exact limit through float noise and far from zero (#2180)', () => {
+    // A browser reports End on a limit that is a rounding off 0.07 as 0.07.
+    const noisy = { min: 0.06, max: 0.07000000000000002 };
+    const free = sliderTrack(noisy, 0.1);
+    expect(sliderTrackValue(0.07, noisy, free)).toBe(noisy.max);
+    expect(sliderTrackValue(0.06000000000000001, noisy, free)).toBe(0.06);
+    // A step back from an end is still a step, not the end.
+    const gear = { min: -32.398223686155006, max: 43 };
+    const track = sliderTrack(gear, 0.1);
+    expect(sliderTrackValue(42.9, gear, track)).toBe(42.9);
+    expect(sliderTrackValue(-32.3, gear, track)).toBe(-32.3);
+    // Even on a long slide, where a billionth of the travel is two steps.
+    const long = { min: 0, max: 200000 };
+    const longTrack = sliderTrack(long, 0.0001);
+    expect(sliderTrackValue(199999.9999, long, longTrack)).toBe(199999.9999);
+    expect(sliderTrackValue(0.0001, long, longTrack)).toBe(0.0001);
+    expect(sliderTrackValue(200000, long, longTrack)).toBe(200000);
+    // Far from zero, a value near an end still shows a step inside it:
+    // 100000000.9999 m on a 0.1 mm grid is 13 digits.
+    const far = { min: 100000000, max: 100000001 };
+    const farTrack = sliderTrack(far, 0.0001);
+    expect(farTrack).toEqual({ ...far, step: 0.0001 });
+    expect(sliderTrackPosition(100000000.99998, far, farTrack)).toBe(
+      100000000.9999
+    );
+    expect(sliderTrackPosition(100000000.00002, far, farTrack)).toBe(
+      100000000.0001
+    );
   });
 
   it('names positions and trims stored names', () => {

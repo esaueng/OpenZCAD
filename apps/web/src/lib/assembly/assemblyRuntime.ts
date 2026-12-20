@@ -337,6 +337,22 @@ export function registerStudyPoseSink(next: StudyPoseSink | null): void {
   studyPoseSink = next;
 }
 
+/**
+ * Whether a pose commit now is keyed into the open study at the playhead
+ * (its timeline is showing and can edit), rather than saved as the rest
+ * pose: what `commitOverrides` checks before it hands the pose over. A
+ * study can be selected with no timeline to key it (an interference
+ * sweep's Show at in the compact tray), and its pose then must not be
+ * built on, or a commit would save it as the rest pose (#3034).
+ */
+export function studyKeysPose(): boolean {
+  return (
+    studyPoseSink !== null &&
+    state.selectedStudyId !== null &&
+    state.placementOverrides.size === 0
+  );
+}
+
 export const assemblyRuntime = {
   /** Back to nothing selected, nothing playing, no tool: on project switch. */
   reset(): void {

@@ -39,6 +39,41 @@ function box(
 }
 
 describe('Union connectivity', () => {
+  it('surfaces required overlap errors during pre-fuse analysis', () => {
+    const operands = [
+      box('a', [0, 0, 0], [10, 10, 10]),
+      box('b', [5, 0, 0], [15, 10, 10])
+    ];
+    expect(() =>
+      analyzeUnionConnectivity(
+        operands,
+        () => 1,
+        () => {
+          throw new Error('proof failed');
+        }
+      )
+    ).toThrow('proof failed');
+  });
+
+  it('validates the gap between ends only when adjacent contacts do not connect them', () => {
+    const operands = [
+      box('left', [0, 0, 0], [10, 10, 10]),
+      box('middle', [10, 0, 0], [20, 10, 10]),
+      box('right', [20, 0, 0], [30, 10, 10])
+    ];
+    const distance = vi.fn((a: string, b: string) =>
+      a === 'left' && b === 'right' ? NaN : null
+    );
+    expect(
+      analyzeUnionConnectivity(operands, distance, () => true).connected
+    ).toBe(true);
+    expect(distance).not.toHaveBeenCalledWith('left', 'right');
+    expect(() =>
+      analyzeUnionConnectivity(operands, distance, () => false)
+    ).toThrow('invalid solid distance');
+    expect(distance).toHaveBeenCalledWith('left', 'right');
+  });
+
   it('rejects a real gap and reports the exact closest distance', () => {
     const distance = vi.fn(() => 2);
     const result = analyzeUnionConnectivity(

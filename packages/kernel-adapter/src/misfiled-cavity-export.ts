@@ -1,15 +1,15 @@
 /**
  * The exact writers' guard against a sealed cavity filed in the outer shell.
  *
- * Measured on the pin (PR #2454, esaueng/remus#2031): the exact boolean
- * pipeline sorts a result's closed shells into outer and cavity shells by a
- * signed volume that reads zero for a shell made of a cylinder wall and two
- * round caps. Most such results are rejected and refuse. One is accepted: a
- * through hole drilled in a body that keeps a cylindrical cavity, where the
- * hole's handle and the stray shell cancel in the Euler count. The body it
- * returns has the right material, validates and meshes closed, but its
+ * Such a body has the right material, validates and meshes closed, but its
  * cavity's faces sit in the OUTER shell, as a second face set that shares no
- * edge with the first. Cutting the cavity last gives the same body.
+ * edge with the first. A mesh file makes one: a hollow part whose inner
+ * surface faces inward is imported as a single shell. Before Remus 1c7415d
+ * the exact boolean pipeline made one too (PR #2454, esaueng/remus#2031): a
+ * through hole drilled beside a cylindrical cavity, whose three-face shell
+ * read zero signed volume and was filed as outer. That pin and later file the
+ * cavity as an inner shell (esaueng/remus#2287); the guard stays for bodies
+ * that come from files.
  *
  * STEP and IGES write a solid shell by shell, so that body becomes one
  * `MANIFOLD_SOLID_BREP` whose `CLOSED_SHELL` holds two disconnected face
@@ -238,15 +238,16 @@ function outerShellOf(
  * How many of `solid`'s cavity (inner) shells are in separate parts that
  * share no edge.
  *
- * Measured on the pin: a Subtract whose tool lies wholly inside the target
- * and is itself one shell in two lumps (a box and a cylinder the bare
- * kernel united while they stood apart) builds both cavities as ONE inner
- * shell, 9 faces in two sets, where two shells of 6 and 3 faces are the
- * sound form. The material is right and the kernel validates it, but STEP
- * then lists one void `CLOSED_SHELL` that is not connected, which ISO
- * 10303-42 does not allow. Each part faces into its own void, so a reader
- * that accepts the shell reads the right body; this is a warning, as for an
- * outer shell in separate lumps, not a refusal.
+ * A STEP file may list separate cavities as ONE void `CLOSED_SHELL`, and
+ * the reader keeps it: one inner shell in two face sets, where a shell per
+ * cavity is the sound form. Before Remus 1c7415d a Subtract whose tool lay
+ * wholly inside the target as one shell in two lumps built the same shell;
+ * that pin cuts one inner shell per lump (esaueng/remus#2287). The material
+ * is right and the kernel validates it, but STEP then lists one void
+ * `CLOSED_SHELL` that is not connected, which ISO 10303-42 does not allow.
+ * Each part faces into its own void, so a reader that accepts the shell
+ * reads the right body; this is a warning, as for an outer shell in separate
+ * lumps, not a refusal.
  *
  * Zero where the sets cannot be read: the check reports what it has shown.
  */
