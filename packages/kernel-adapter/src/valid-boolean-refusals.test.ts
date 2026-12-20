@@ -32,7 +32,8 @@ import {
  * of valid geometry that the kernel refused as filed (Remus 2026.1.173).
  * From Remus 2b99337 the kernel builds the #2075 side-opening groove, and
  * from Remus c1aa1cd (esaueng/remus#2319) the #2333 torus inside a torus;
- * both are held here to their closed forms.
+ * from Remus 2026.3.25 the #2333 sphere inside a sphere; all are held here
+ * to their closed forms.
  *
  * The rule under test: such a boolean builds the correct body, or refuses
  * for a cause it can stand behind. It never refuses with advice about an
@@ -134,7 +135,7 @@ function integrate(
   return (sum * h) / 3;
 }
 
-describe('exact Subtracts of valid geometry the pinned kernel refuses', () => {
+describe('exact Subtracts of valid geometry the kernel refused as filed', () => {
   let kernel: RemusKernel;
   const box = (dx: number, dy: number, dz: number, x = 0, y = 0, z = 0) =>
     kernel.copyAndTransformSolid(

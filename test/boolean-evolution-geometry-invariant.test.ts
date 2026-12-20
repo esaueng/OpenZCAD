@@ -9,6 +9,10 @@ import {
   createExactKernelAdapter,
   type ExactKernelAdapter
 } from '@openzcad/kernel-adapter/exact';
+import {
+  inspectTriangleMeshClosure,
+  isClosedConsistentlyOrientedMesh
+} from '../packages/kernel-adapter/src/boolean-result-validation';
 import { toUserId } from '@openzcad/shared';
 import type { BodyId, ProjectDocument } from '@openzcad/shared';
 
@@ -256,6 +260,17 @@ describe('boolean geometry is the plain pipeline, not the evolution one', () => 
     const ball = (4 / 3) * Math.PI * 1000;
     const lens = (Math.PI * 45 * 15 ** 2) / 12;
     expect(body.volume).toBeCloseTo(2 * ball - lens, 2);
+    expect(body.exportableStep).toBe(true);
+    // One closed body spanning both balls: x from -10 to 15, y and z +/-10.
+    expect(
+      isClosedConsistentlyOrientedMesh(
+        inspectTriangleMeshClosure(body.mesh.vertices, body.mesh.indices)
+      )
+    ).toBe(true);
+    const { min, max } = body.bbox;
+    expect(
+      [min.x, min.y, min.z, max.x, max.y, max.z].map((v) => +v.toFixed(5))
+    ).toEqual([-10, -10, -10, 15, 10, 10]);
     expect(
       body.topology!.faces.every(
         (face) => face.geometry?.surfaceType === 'sphere'
