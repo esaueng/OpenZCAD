@@ -450,7 +450,7 @@ describe.skipIf(!supportsFeatureModel)(
 );
 
 describe('edit-feature document validation', () => {
-  function valid(): DirectEditOperation {
+  function valid(): EditFeature {
     return {
       kind: 'edit-feature',
       faceHash: 7,
