@@ -26,13 +26,13 @@ function metrics(
 }
 
 describe('kernel WASM size policy', () => {
-  it('holds the approved ceiling step 2 thresholds', () => {
+  it('holds the approved ceiling step 3 thresholds', () => {
     const MIB = 1024 * 1024;
     expect(KERNEL_WASM_POLICY).toEqual({
-      rawReviewBytes: 15 * MIB,
-      rawHardBytes: 16 * MIB,
-      gzipHardBytes: 6 * MIB,
-      brotliReviewBytes: 4 * MIB,
+      rawReviewBytes: 23 * MIB,
+      rawHardBytes: 24 * MIB,
+      gzipHardBytes: 10 * MIB,
+      brotliReviewBytes: 6_990_506,
       brotliQuality: 11,
       pinRawGrowthReviewBytes: 256 * 1024,
       pinRawGrowthReviewRatio: 0.03
