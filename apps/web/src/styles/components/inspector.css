@@ -835,6 +835,20 @@ fieldset.field > legend {
   font-size: var(--fs-mini);
 }
 
+.imported-feature-panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--sp-2);
+  overflow-wrap: anywhere;
+}
+
+.imported-feature-declines {
+  margin: var(--sp-1) 0 0;
+  padding-inline-start: var(--sp-4);
+  color: var(--color-text-muted);
+  font-size: var(--fs-xs);
+}
+
 .direct-diameter-form {
   margin-top: 12px;
 }

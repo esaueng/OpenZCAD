@@ -113,15 +113,12 @@ export function importedFeatureRefusalOf(error: unknown): KernelRefusal | null {
     return null;
   }
   const message = error.message.trim();
-  const separator = message.indexOf(': ');
-  if (separator <= 0) return null;
-  const code = message.slice(0, separator);
+  const prefix = message.match(/^((?:feature|delete_faces):[a-z_]+): /);
+  if (!prefix) return resizeBlendRefusalOf(error);
+  const code = prefix[1]!;
   const category = FEATURE_REFUSAL_CATEGORIES[code];
-  if (!category) {
-    // A blend resize refuses with its own codes.
-    return resizeBlendRefusalOf(error);
-  }
-  const detail = message.slice(separator + 1).trim();
+  if (!category) return null;
+  const detail = message.slice(prefix[0].length).trim();
   return new KernelRefusal({
     family: 'direct-edit',
     category,

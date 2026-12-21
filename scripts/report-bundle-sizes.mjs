@@ -158,8 +158,12 @@ const APPROVED_LAZY_ASSETS = [
     // shoulder and pocket-ceiling recognition and the staged exact cuts the
     // kernel accepts there, taking the largest copy to 1,164,013 bytes, 749
     // over the edge. The tripwire stays a tripwire.
+    //
+    // 2026-12-21: raised by 8 KiB at the maintainer's direction. Reading
+    // imported features and replaying their edits (#3330) takes the largest
+    // copy to 1,177,474 bytes. Other chunk limits stay unchanged.
     pattern: /^assets\/exact-[A-Za-z0-9_-]{8}\.js$/,
-    maxBytes: (1024 + 120) * 1024,
+    maxBytes: (1024 + 128) * 1024,
     reason: 'Exact geometry adapter, loaded behind its lazy boundary'
   },
   {
