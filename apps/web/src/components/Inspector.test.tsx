@@ -815,6 +815,45 @@ describe('imported face recognition display', () => {
       );
     });
 
+    it('does not apply display rounding to a fitted fillet', () => {
+      const onEditImportedFeature = vi.fn();
+      const reading = {
+        featureKind: 'fillet',
+        parameters: [{ name: 'radius', value: 9.98752 }]
+      } as const;
+      render(
+        <Inspector
+          {...importedProps({
+            onEditImportedFeature,
+            featureReading: {
+              ...blindHole,
+              featureKind: 'fillet',
+              parameters: [{ ...reading.parameters[0], editable: true }],
+              quality: {
+                kind: 'approximate',
+                maxDeviation: 0.072,
+                tier: 'approximate'
+              },
+              expect: { ...reading, parameters: [...reading.parameters] }
+            }
+          })}
+        />
+      );
+      const apply = screen.getByRole('button', { name: 'Apply' });
+      const input = screen.getByLabelText('Radius (mm)');
+      expect(input).toHaveValue('9.988');
+      expect(apply).toBeDisabled();
+      fireEvent.change(input, { target: { value: '8' } });
+      expect(apply).toBeEnabled();
+      fireEvent.click(apply);
+      expect(onEditImportedFeature).toHaveBeenCalledWith(
+        importedFace,
+        reading,
+        { kind: 'set-parameter', parameter: 'radius', value: 8 },
+        'Fillet'
+      );
+    });
+
     it('applies one dimension at a time', () => {
       render(
         <Inspector

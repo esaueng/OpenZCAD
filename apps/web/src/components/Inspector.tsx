@@ -1130,7 +1130,12 @@ function ImportedFeaturePanel({
     entries[dimensionKey(dimension)] ?? formatNumber(dimension.value);
   const changed = reading.parameters.filter((dimension) => {
     if (!dimension.editable) return false;
-    const value = evalParamValue(coerceParamValue(entryOf(dimension)), scope);
+    // The initial text can be rounded. Only user input is an edit.
+    const entry = entries[dimensionKey(dimension)];
+    if (entry === undefined || entry === formatNumber(dimension.value)) {
+      return false;
+    }
+    const value = evalParamValue(coerceParamValue(entry), scope);
     return (
       value === null ||
       Math.abs(value - dimension.value) >
