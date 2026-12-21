@@ -13,6 +13,7 @@ import type {
   BodyRepresentation,
   EdgeWitnessV1,
   FeatureNode,
+  ImportedFeatureReading,
   ProjectDocument,
   SketchObjectData,
   TopologySelection
@@ -755,6 +756,175 @@ describe('imported face recognition display', () => {
       />
     );
     expect(screen.getByText(/worker gone/)).toBeVisible();
+  });
+
+  describe('feature model panel', () => {
+    const blindHole: ImportedFeatureReading = {
+      kind: 'read',
+      featureKind: 'blind_hole',
+      faceCount: 2,
+      parameters: [
+        { name: 'radius', value: 3, editable: true },
+        { name: 'depth', value: 8, editable: true }
+      ],
+      deletable: true,
+      quality: { kind: 'exact' },
+      volume: 226.19,
+      expect: {
+        featureKind: 'blind_hole',
+        parameters: [
+          { name: 'radius', value: 3 },
+          { name: 'depth', value: 8 }
+        ]
+      }
+    };
+
+    it('reads the named feature and commits one changed dimension', () => {
+      const onEditImportedFeature = vi.fn();
+      render(
+        <Inspector
+          {...importedProps({
+            onEditImportedFeature,
+            featureReading: blindHole
+          })}
+        />
+      );
+      const inspector = screen.getByRole('region', {
+        name: 'Feature inspector'
+      });
+      expect(within(inspector).getByText('Blind hole')).toBeVisible();
+      expect(within(inspector).getByText(/2 faces · Exact/)).toBeVisible();
+      // The named feature replaces the legacy face actions.
+      expect(
+        within(inspector).queryByRole('button', {
+          name: /Remove selected feature/
+        })
+      ).not.toBeInTheDocument();
+      const apply = within(inspector).getByRole('button', { name: 'Apply' });
+      expect(apply).toBeDisabled();
+      fireEvent.change(within(inspector).getByLabelText('Radius (mm)'), {
+        target: { value: '4' }
+      });
+      expect(apply).toBeEnabled();
+      fireEvent.click(apply);
+      expect(onEditImportedFeature).toHaveBeenCalledWith(
+        importedFace,
+        blindHole.expect,
+        { kind: 'set-parameter', parameter: 'radius', value: 4 },
+        'Blind hole'
+      );
+    });
+
+    it('applies one dimension at a time', () => {
+      render(
+        <Inspector
+          {...importedProps({
+            onEditImportedFeature: vi.fn(),
+            featureReading: blindHole
+          })}
+        />
+      );
+      fireEvent.change(screen.getByLabelText('Radius (mm)'), {
+        target: { value: '4' }
+      });
+      fireEvent.change(screen.getByLabelText('Depth (mm)'), {
+        target: { value: '6' }
+      });
+      expect(screen.getByRole('button', { name: 'Apply' })).toBeDisabled();
+      expect(screen.getByText('Change one dimension at a time.')).toBeVisible();
+    });
+
+    it('deletes the named feature with the reading it showed', () => {
+      const onEditImportedFeature = vi.fn();
+      render(
+        <Inspector
+          {...importedProps({
+            onEditImportedFeature,
+            featureReading: blindHole
+          })}
+        />
+      );
+      fireEvent.click(
+        screen.getByRole('button', { name: /Delete blind hole/ })
+      );
+      expect(onEditImportedFeature).toHaveBeenCalledWith(
+        importedFace,
+        blindHole.expect,
+        { kind: 'delete' },
+        'Blind hole'
+      );
+    });
+
+    it('states an approximate reading, read-only dimensions and a refused delete', () => {
+      render(
+        <Inspector
+          {...importedProps({
+            onEditImportedFeature: vi.fn(),
+            featureReading: {
+              ...blindHole,
+              featureKind: 'fillet',
+              faceCount: 1,
+              parameters: [
+                {
+                  name: 'radius',
+                  value: 10,
+                  editable: false,
+                  reason: 'the band is read within a bound'
+                }
+              ],
+              deletable: false,
+              notDeletableReason: 'it consumes a face',
+              quality: {
+                kind: 'approximate',
+                maxDeviation: 0.072,
+                tier: 'approximate'
+              },
+              expect: { featureKind: 'fillet', parameters: [] }
+            }
+          })}
+        />
+      );
+      expect(
+        screen.getByText(/Approximate, within 0\.072 mm \(approximate\)/)
+      ).toBeVisible();
+      expect(screen.getByText('radius')).toBeVisible();
+      expect(
+        screen.queryByRole('button', { name: 'Apply' })
+      ).not.toBeInTheDocument();
+      expect(
+        screen.getByText(/Can’t delete this fillet: it consumes a face/)
+      ).toBeVisible();
+    });
+
+    it('keeps the face actions when no named feature is read', () => {
+      render(
+        <Inspector
+          {...importedProps({
+            onEditImportedFeature: vi.fn(),
+            featureReading: {
+              ...blindHole,
+              featureKind: 'faces',
+              parameters: [],
+              declines: [
+                {
+                  recognizer: 'blend',
+                  reason: 'bounded blend reads are not in the browser kernel'
+                }
+              ]
+            }
+          })}
+        />
+      );
+      expect(screen.getByText('No named feature at this face.')).toBeVisible();
+      expect(
+        screen.getByRole('button', { name: /Remove selected feature/ })
+      ).toBeVisible();
+    });
+
+    it('shows nothing of the panel without an edit callback', () => {
+      render(<Inspector {...importedProps({ featureReading: blindHole })} />);
+      expect(screen.queryByText('Blind hole')).not.toBeInTheDocument();
+    });
   });
 });
 

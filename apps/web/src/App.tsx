@@ -425,6 +425,9 @@ import type {
   FeatureWarning,
   FaceGeometry,
   FaceRecognitionSummary,
+  ImportedFeatureEdit,
+  ImportedFeatureExpectation,
+  ImportedFeatureReading,
   ParamValue,
   ConfigurationSet,
   FaceTopology,
@@ -1289,6 +1292,7 @@ import {
   withFaceSweepReading,
   type FaceSweepReading
 } from './lib/refusalLanguage';
+import { importedFeatureParameterLabel } from './lib/importedFeatureLabels';
 import { withFeatureRefusalSource } from './lib/refusalSource';
 import { extrudeCapAncestor } from './lib/interaction/extrudeCapAncestry';
 import { updateProfileSelection } from './lib/profileSelection';
@@ -12733,6 +12737,10 @@ export function App() {
    */
   const importedFaceRecognitionCache = useRef(
     new Map<string, FaceRecognitionSummary>()
+  ).current;
+  // The feature panel's `featureAt` readings, cached like recognition.
+  const importedFeatureReadingCache = useRef(
+    new Map<string, ImportedFeatureReading>()
   ).current;
   const importedFaceRecognitionQuery =
     renderedSelectedTopology?.kind === 'face' &&
@@ -38385,6 +38393,40 @@ export function App() {
     );
   }
 
+  function handleEditImportedFeature(
+    selection: TopologySelection,
+    expect: ImportedFeatureExpectation,
+    edit: ImportedFeatureEdit,
+    featureLabel: string
+  ) {
+    if (!requireExactGeometryReady()) {
+      return;
+    }
+    const subject = featureLabel.toLowerCase();
+    void executeValidatedDirectEdit(
+      commandFactories.directEditBody({
+        name:
+          edit.kind === 'delete'
+            ? `Delete ${subject}`
+            : `Edit ${subject} ${importedFeatureParameterLabel(edit.parameter, edit.stage).toLowerCase()}`,
+        targetBodyId: selection.bodyId,
+        operation: {
+          kind: 'edit-feature',
+          faceHash: selection.hash ?? -1,
+          ...(selection.reference?.kind === 'face'
+            ? { faceReference: selection.reference }
+            : {}),
+          expect,
+          edit
+        }
+      }),
+      selection.bodyId,
+      edit.kind === 'delete'
+        ? `Deleted the ${subject}.`
+        : `Changed the ${subject}'s ${importedFeatureParameterLabel(edit.parameter, edit.stage).toLowerCase()}.`
+    );
+  }
+
   function handleRemoveFaceFeature(
     selection: TopologySelection,
     geometry: FaceGeometry
@@ -47662,6 +47704,7 @@ export function App() {
                 recognitionDocument={previewDoc ?? doc}
                 recognitionQuery={importedFaceRecognitionQuery}
                 recognitionCache={importedFaceRecognitionCache}
+                featureReadingCache={importedFeatureReadingCache}
                 recognitionWorker={geometry}
                 massPropertiesDocument={previewDoc ?? doc}
                 massPropertiesWorker={geometry}
@@ -47859,6 +47902,7 @@ export function App() {
                 }}
                 onResizeThroughHole={handleResizeThroughHole}
                 onRemoveFaceFeature={handleRemoveFaceFeature}
+                onEditImportedFeature={handleEditImportedFeature}
                 onPinFeature={(feature) =>
                   handleSelectFeatureFromTree(feature.id, false)
                 }
