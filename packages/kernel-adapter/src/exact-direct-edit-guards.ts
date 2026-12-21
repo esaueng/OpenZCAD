@@ -3,7 +3,11 @@
  * finite numbers, well-formed vectors, and per-kind field checks. Throwing
  * here keeps malformed payloads out of replayable history.
  */
-import type { DirectEditOperation } from '@openzcad/shared';
+import type {
+  DirectEditOperation,
+  ImportedFeatureKind,
+  ImportedFeatureParameterName
+} from '@openzcad/shared';
 
 export function assertFiniteDirectEditNumber(
   value: unknown,
@@ -47,9 +51,7 @@ function assertRemovedFaceSnapshot(
   if (typeof value.sourceSurfaceType !== 'string' || !value.sourceSurfaceType) {
     throw new Error(`Direct-edit ${label} surface type is invalid.`);
   }
-  if (
-    assertFiniteDirectEditNumber(value.sourceArea, `${label} area`) <= 0
-  ) {
+  if (assertFiniteDirectEditNumber(value.sourceArea, `${label} area`) <= 0) {
     throw new Error(`Direct-edit ${label} area must be greater than zero.`);
   }
   assertDirectEditVector(value.sourceCenter, `${label} center`);
@@ -379,7 +381,9 @@ export function assertDirectEditOperation(
         !Array.isArray(value.additionalFaces) ||
         value.additionalFaces.length === 0
       ) {
-        throw new Error('Direct-edit face set offset needs at least two faces.');
+        throw new Error(
+          'Direct-edit face set offset needs at least two faces.'
+        );
       }
       if (value.additionalFaces.length + 1 > MAX_REMOVED_FACES) {
         throw new Error(
@@ -408,7 +412,117 @@ export function assertDirectEditOperation(
       }
       return;
     }
+    case 'edit-feature':
+      assertEditFeature(value);
+      return;
     default:
       throw new Error('Direct-edit operation kind is not supported.');
+  }
+}
+
+const IMPORTED_FEATURE_KINDS: ReadonlySet<unknown> =
+  new Set<ImportedFeatureKind>([
+    'fillet',
+    'chamfer',
+    'through_hole',
+    'blind_hole',
+    'counterbore',
+    'countersink',
+    'boss',
+    'pocket',
+    'through_slot',
+    'pad',
+    'faces'
+  ]);
+
+const IMPORTED_FEATURE_PARAMETERS: ReadonlySet<unknown> =
+  new Set<ImportedFeatureParameterName>([
+    'radius',
+    'distance',
+    'depth',
+    'height',
+    'width',
+    'length',
+    'stage_radius',
+    'stage_depth'
+  ]);
+
+/** Most dimensions one feature reading carries (a deep stepped hole). */
+const MAX_FEATURE_PARAMETERS = 64;
+
+function plainRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+/** A parameter name with the stage it needs: staged names take one, others none. */
+function assertFeatureParameterName(
+  name: unknown,
+  stage: unknown,
+  label: string
+): void {
+  if (!IMPORTED_FEATURE_PARAMETERS.has(name)) {
+    throw new Error(`Direct-edit feature ${label} names an unknown dimension.`);
+  }
+  const staged = name === 'stage_radius' || name === 'stage_depth';
+  if (staged) {
+    if (
+      typeof stage !== 'number' ||
+      !Number.isSafeInteger(stage) ||
+      stage < 0
+    ) {
+      throw new Error(`Direct-edit feature ${label} needs a stage index.`);
+    }
+  } else if (stage !== undefined) {
+    throw new Error(`Direct-edit feature ${label} takes no stage.`);
+  }
+}
+
+function assertEditFeature(value: Record<string, unknown>): void {
+  const expect = plainRecord(value.expect);
+  if (!expect || !IMPORTED_FEATURE_KINDS.has(expect.featureKind)) {
+    throw new Error('Direct-edit feature expectation is invalid.');
+  }
+  if (
+    !Array.isArray(expect.parameters) ||
+    expect.parameters.length > MAX_FEATURE_PARAMETERS
+  ) {
+    throw new Error('Direct-edit feature dimensions are invalid.');
+  }
+  for (const [index, entry] of (expect.parameters as unknown[]).entries()) {
+    const parameter = plainRecord(entry);
+    if (!parameter) {
+      throw new Error(`Direct-edit feature dimension ${index + 1} is invalid.`);
+    }
+    assertFeatureParameterName(
+      parameter.name,
+      parameter.stage,
+      `dimension ${index + 1}`
+    );
+    assertFiniteDirectEditNumber(parameter.value, `dimension ${index + 1}`);
+  }
+  const edit = plainRecord(value.edit);
+  if (edit?.kind === 'delete') {
+    if (Object.keys(edit).length !== 1) {
+      throw new Error('Direct-edit feature delete takes no other fields.');
+    }
+    return;
+  }
+  if (edit?.kind !== 'set-parameter') {
+    throw new Error('Direct-edit feature edit is invalid.');
+  }
+  assertFeatureParameterName(edit.parameter, edit.stage, 'edit');
+  assertDirectEditParam(edit.value, 'feature dimension');
+  // The kernel refuses a dimension the reading does not carry; checking
+  // here keeps a corrupt document from reaching it.
+  const carried = (expect.parameters as Record<string, unknown>[]).some(
+    (parameter) =>
+      parameter.name === edit.parameter && parameter.stage === edit.stage
+  );
+  if (!carried) {
+    throw new Error(
+      'Direct-edit feature edit names a dimension the feature does not have.'
+    );
   }
 }

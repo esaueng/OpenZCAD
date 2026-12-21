@@ -106,6 +106,11 @@ function directEdit(data: DirectEditOperation, rewrite: Rewrite): void {
     case 'resize-blend':
       fields(data, ['newRadius'], rewrite, 'length');
       return;
+    case 'edit-feature':
+      if (data.edit.kind === 'set-parameter') {
+        fields(data.edit, ['value'], rewrite, 'length');
+      }
+      return;
     case 'remove-face-feature':
     case 'remove-faces':
     case 'remove-blends':

@@ -558,6 +558,13 @@ export const DIRECT_EDIT_QUANTITIES = switchOn<DirectEditOperation>()('kind', {
       center: literal('position'),
       axis: literal('direction')
     }
+  },
+  'edit-feature': {
+    ...PICKED_FACE,
+    expect: {
+      parameters: { stage: literal('index'), value: literal('length') }
+    },
+    edit: { stage: literal('index'), value: 'length' }
   }
 });
 
