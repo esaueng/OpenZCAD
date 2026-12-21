@@ -921,6 +921,60 @@ describe('imported face recognition display', () => {
       ).toBeVisible();
     });
 
+    it('forgets an unapplied entry when another face is picked', () => {
+      const secondFace: TopologySelection = {
+        ...importedFace,
+        topologyId: 'face:round',
+        hash: 702
+      };
+      const twoFaces: BodyRepresentation = {
+        ...importedBody,
+        topology: {
+          faces: [
+            ...importedBody.topology!.faces,
+            {
+              ...importedBody.topology!.faces[0]!,
+              topologyId: 'face:round',
+              hash: 702
+            }
+          ],
+          edges: []
+        }
+      };
+      const round: ImportedFeatureReading = {
+        ...blindHole,
+        featureKind: 'fillet',
+        parameters: [{ name: 'radius', value: 2, editable: true }],
+        expect: {
+          featureKind: 'fillet',
+          parameters: [{ name: 'radius', value: 2 }]
+        }
+      };
+      const shared = {
+        onEditImportedFeature: vi.fn(),
+        selectedBody: twoFaces
+      };
+      const { rerender } = render(
+        <Inspector
+          {...importedProps({ ...shared, featureReading: blindHole })}
+        />
+      );
+      fireEvent.change(screen.getByLabelText('Radius (mm)'), {
+        target: { value: '5' }
+      });
+      rerender(
+        <Inspector
+          {...importedProps({
+            ...shared,
+            selectedTopology: secondFace,
+            featureReading: round
+          })}
+        />
+      );
+      expect(screen.getByLabelText('Radius (mm)')).toHaveValue('2');
+      expect(screen.getByRole('button', { name: 'Apply' })).toBeDisabled();
+    });
+
     it('shows nothing of the panel without an edit callback', () => {
       render(<Inspector {...importedProps({ featureReading: blindHole })} />);
       expect(screen.queryByText('Blind hole')).not.toBeInTheDocument();
@@ -1429,6 +1483,38 @@ describe('direct-edit readout', () => {
     expect(within(inspector).getByText('Measurements')).toBeVisible();
     expect(within(inspector).getByText('live')).toBeVisible();
     expect(within(inspector).queryByText('last applied model')).toBeNull();
+  });
+  it('names an imported feature edit in its History card', () => {
+    const directEdit = {
+      ...feature,
+      featureKind: 'direct-edit',
+      name: 'Edit blind hole radius',
+      data: {
+        featureKind: 'direct-edit',
+        targetBodyId: bodyId,
+        operation: {
+          kind: 'edit-feature',
+          faceHash: 701,
+          expect: {
+            featureKind: 'blind_hole',
+            parameters: [{ name: 'radius', value: 3 }]
+          },
+          edit: { kind: 'set-parameter', parameter: 'radius', value: 4 }
+        }
+      }
+    } as unknown as FeatureNode;
+    render(
+      <Inspector
+        {...makeProps({
+          selectedFeature: directEdit,
+          selectedTopology: null,
+          commandSession: null,
+          featureSelectionSource: 'pinned'
+        })}
+      />
+    );
+    expect(screen.getByText('edit imported feature')).toBeVisible();
+    expect(screen.queryByText('remove face feature')).toBeNull();
   });
   /*
     #2377: a refused Offset faces edit named "face 1", but the panel showed

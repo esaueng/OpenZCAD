@@ -1825,7 +1825,11 @@ export function Inspector(props: InspectorProps) {
                             ? 'offset face'
                             : data.operation.kind === 'offset-faces'
                               ? 'offset faces'
-                              : 'remove face feature'}
+                              : data.operation.kind === 'edit-feature'
+                                ? data.operation.edit.kind === 'delete'
+                                  ? 'delete imported feature'
+                                  : 'edit imported feature'
+                                : 'remove face feature'}
           </span>
           {data.operation.kind !== 'offset-faces' && (
             <>
@@ -2328,6 +2332,7 @@ export function Inspector(props: InspectorProps) {
           selectedTopology.kind === 'face' &&
           selectedBody.source === 'imported-step' && (
             <FaceDirectEdit
+              key={`${selectedBody.bodyId}:${selectedTopology.hash ?? selectedTopology.topologyId}`}
               body={selectedBody}
               selection={selectedTopology}
               scope={scope}

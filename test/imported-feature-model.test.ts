@@ -18,6 +18,10 @@ import {
 import { drillHole } from '../packages/kernel-adapter/src/exact-cylinder-ops';
 import { assertDirectEditOperation } from '../packages/kernel-adapter/src/exact-direct-edit-guards';
 import {
+  readImportedFeature,
+  unavailableFeatureReading
+} from '../packages/kernel-adapter/src/exact-imported-feature';
+import {
   RemusKernel,
   loadRemusTranslators,
   remusTranslators
@@ -337,6 +341,52 @@ describe.skipIf(!supportsFeatureModel)(
       );
     });
 
+    it('refuses a stale reading even when the new value equals it', async () => {
+      const face = cylinderFace(plate, 3);
+      const reading = requireRead(await read(plate, face));
+      const stale: Read['expect'] = {
+        ...reading.expect,
+        parameters: reading.expect.parameters.map((p) =>
+          p.name === 'radius' ? { ...p, value: 3.5 } : p
+        )
+      };
+      const { document, derived } = await apply(plate, {
+        ...editOperation(face, reading, {
+          kind: 'set-parameter',
+          parameter: 'radius',
+          value: 3.5
+        }),
+        expect: stale
+      });
+      const warnings = derived.featureWarnings ?? [];
+      expect(
+        warnings.some((w) => w.kernelRefusal?.code === 'feature:stale'),
+        JSON.stringify(warnings)
+      ).toBe(true);
+      expect(volumeOf(derived, document)).toBeCloseTo(
+        BLOCK - bore(3, 8) - round(2),
+        6
+      );
+    });
+
+    it('keeps the body when a dimension is set to the size it has', async () => {
+      const face = cylinderFace(plate, 3);
+      const reading = requireRead(await read(plate, face));
+      const { document, derived } = await apply(
+        plate,
+        editOperation(face, reading, {
+          kind: 'set-parameter',
+          parameter: 'radius',
+          value: 3
+        })
+      );
+      expect(derived.featureWarnings ?? []).toEqual([]);
+      expect(volumeOf(derived, document)).toBeCloseTo(
+        BLOCK - bore(3, 8) - round(2),
+        6
+      );
+    });
+
     describe('the pipe tee with a 10 mm seam fillet', () => {
       let tee: ProjectDocument;
       const fixture = (name: string) =>
@@ -480,5 +530,32 @@ describe('edit-feature document validation', () => {
         ...patch
       } as unknown as DirectEditOperation)
     ).toThrow(message);
+  });
+});
+
+describe.skipIf(!supportsFeatureModel)('a refused feature reading', () => {
+  it("keeps the kernel's code and message", () => {
+    const kernel = new RemusKernel();
+    try {
+      const a = kernel.makeBox(1, 1, 1);
+      const b = kernel.makeBox(2, 2, 2);
+      const foreign = Array.from(kernel.getSolidFaces(b))[0]!;
+      let thrown: unknown;
+      try {
+        readImportedFeature(kernel, a, foreign);
+      } catch (error) {
+        thrown = error;
+      }
+      const reading = unavailableFeatureReading(thrown);
+      expect(reading).toMatchObject({
+        kind: 'unavailable',
+        kernelCode: 'feature:foreign_face'
+      });
+      expect(reading.kind === 'unavailable' && reading.message).not.toMatch(
+        /edit was refused/
+      );
+    } finally {
+      kernel.free();
+    }
   });
 });

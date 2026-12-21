@@ -289,6 +289,7 @@ export function editImportedFeature(
   }
   const { edit, expect } = operation;
   let kernelEdit: Record<string, unknown>;
+  let unchanged = false;
   if (edit.kind === 'delete') {
     kernelEdit = { kind: 'delete' };
   } else {
@@ -297,9 +298,7 @@ export function editImportedFeature(
       (parameter) =>
         parameter.name === edit.parameter && parameter.stage === edit.stage
     );
-    // An unchanged dimension is no edit; the kernel would rebuild the
-    // feature at the size it already has.
-    if (current && current.value === value) return solid;
+    unchanged = current !== undefined && current.value === value;
     kernelEdit = {
       kind: 'set_parameter',
       parameter: edit.parameter,
@@ -323,11 +322,43 @@ export function editImportedFeature(
   try {
     raw = editFeature(solid, JSON.stringify(spec));
   } catch (error) {
-    throw importedFeatureRefusalOf(error) ?? error;
+    const refusal = importedFeatureRefusalOf(error);
+    // A dimension set to the size the reading already has is no edit. The
+    // kernel checks the reading before it refuses the value as unchanged,
+    // so a stale reading still refuses as stale.
+    if (unchanged && refusal?.kernelCode === 'feature:invalid_value') {
+      return solid;
+    }
+    throw refusal ?? error;
   }
   const result = JSON.parse(raw) as { solid?: unknown };
   if (typeof result.solid !== 'number') {
     throw new Error('The kernel returned no solid for the feature edit.');
   }
   return result.solid;
+}
+
+/**
+ * The reading of a face the feature model refused or could not read, with
+ * the kernel's own code and message when it refused.
+ */
+export function unavailableFeatureReading(
+  error: unknown
+): ImportedFeatureReading {
+  const refusal =
+    error instanceof KernelRefusal ? error : importedFeatureRefusalOf(error);
+  if (refusal) {
+    return {
+      kind: 'unavailable',
+      message: refusal.kernelMessage,
+      kernelCode: refusal.kernelCode
+    };
+  }
+  return {
+    kind: 'unavailable',
+    message:
+      error instanceof Error
+        ? error.message
+        : 'The kernel could not read this feature.'
+  };
 }

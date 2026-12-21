@@ -416,7 +416,7 @@ import {
   resolveDirectEditFace
 } from './exact-direct-edit-ops';
 import {
-  importedFeatureRefusalOf,
+  unavailableFeatureReading,
   readImportedFeature
 } from './exact-imported-feature';
 import {
@@ -12973,16 +12973,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           try {
             return readImportedFeature(kernel, solid, face);
           } catch (error) {
-            const refusal = importedFeatureRefusalOf(error);
-            return {
-              kind: 'unavailable',
-              message: refusal
-                ? refusal.kernelMessage
-                : error instanceof Error
-                  ? error.message
-                  : 'The kernel could not read this feature.',
-              ...(refusal ? { kernelCode: refusal.kernelCode } : {})
-            };
+            return unavailableFeatureReading(error);
           }
         }
       )

@@ -55,6 +55,7 @@ export function useImportedFeatureReading(
     if (!query || !document || !key || !cache || !worker || cache.has(key)) {
       inFlight.current = null;
       setPending(false);
+      setError(null);
       return;
     }
     if (inFlight.current === key) {
