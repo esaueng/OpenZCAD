@@ -1609,6 +1609,47 @@ describe('BottomSheet at peek on its row', () => {
     expect(sheet()).not.toHaveClass('is-typing');
   });
 
+  it('stops typing when a form over the root goes with its field focused', async () => {
+    // iOS leaves focus in the field when Done is tapped, and a field removed
+    // while focused sends no focusout: the panel bar stayed hidden.
+    const Form = ({ open }: { open: boolean }) => (
+      <Harness hasRoot initial={[{ type: 'set-detent', detent: 'half' }]}>
+        <button type="button">Tray</button>
+        {open ? (
+          <>
+            <input type="text" aria-label="Width" />
+            <button type="button">Done</button>
+          </>
+        ) : null}
+      </Harness>
+    );
+    const { rerender } = render(<Form open />);
+    const typeInWidth = () =>
+      act(() => screen.getByRole('textbox', { name: 'Width' }).focus());
+    typeInWidth();
+    expect(sheet()).toHaveClass('is-typing');
+    const focusout = vi.fn();
+    sheet().addEventListener('focusout', focusout);
+    const done = () => act(async () => rerender(<Form open={false} />));
+    await done();
+    expect(focusout).not.toHaveBeenCalled();
+    expect(sheet()).not.toHaveClass('is-typing');
+
+    // A control that takes the focus as it is pressed holds the bar until
+    // its tap is done, whatever the field's blur removes meanwhile.
+    rerender(<Form open />);
+    typeInWidth();
+    const tray = screen.getByRole('button', { name: 'Tray' });
+    act(() => tray.focus());
+    await done();
+    expect(sheet()).toHaveClass('is-typing');
+    fireEvent.click(tray);
+    await act(
+      () => new Promise<void>((next) => requestAnimationFrame(() => next()))
+    );
+    expect(sheet()).not.toHaveClass('is-typing');
+  });
+
   it('opens a page of fields on its grabber, not the keyboard', () => {
     // The space review: Draw's Properties focused the sheet name, and the
     // keyboard left the drawing a sliver beside it.

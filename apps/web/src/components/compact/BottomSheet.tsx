@@ -859,6 +859,7 @@ export function BottomSheet({
   // the tabs coming back then moved the sheet 58px under the finger, so
   // the tap missed it. iOS leaves focus in the field.
   const [typing, setTyping] = useState(false);
+  const tapHolds = useRef(false);
   useEffect(() => {
     const sheet = sheetRef.current;
     if (!sheet) return;
@@ -868,6 +869,7 @@ export function BottomSheet({
       node.closest('.compact-sheet-body') !== null;
     let frame = 0;
     const settle = () => {
+      tapHolds.current = false;
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => setTyping(typingInActive()));
     };
@@ -880,6 +882,7 @@ export function BottomSheet({
         setTyping(false);
         return;
       }
+      tapHolds.current = true;
       document.addEventListener('click', settle, { once: true });
       document.addEventListener('keyup', settle, { once: true });
     };
@@ -897,6 +900,18 @@ export function BottomSheet({
   useEffect(() => {
     setTyping(typingInActive());
   }, [stackKeys]);
+  // So does a form applied or closed over the root, which leaves the stack
+  // as it was. Done tapped on iOS, the field still has focus as it goes, and
+  // a removed field sends no focusout: its going is watched for.
+  useEffect(() => {
+    const sheet = sheetRef.current;
+    if (!typing || !sheet) return;
+    const observer = new MutationObserver(() => {
+      if (!tapHolds.current && !typingInActive()) setTyping(false);
+    });
+    observer.observe(sheet, { childList: true, subtree: true });
+    return () => observer.disconnect();
+  }, [typing]);
 
   const onGrabberKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     const step = (next: SheetDetent) => {
