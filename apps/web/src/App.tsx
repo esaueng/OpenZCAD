@@ -46160,7 +46160,9 @@ export function App() {
               canRedo: !viewMode && redoAvailable,
               onUndo: actionHandlers['edit-undo'],
               onRedo: actionHandlers['edit-redo'],
-              ...(viewerBodies.length > 0 ? { onFit: requestFit } : {}),
+              ...(viewerBodies.length > 0 || sketchViews.length > 0
+                ? { onFit: requestFit }
+                : {}),
               onHome: () => void handleGoHome(),
               onSearch: actionHandlers['command-palette'],
               onSettings: actionHandlers['app-settings'],
@@ -46240,6 +46242,8 @@ export function App() {
                     />
                   ) : null,
                 onOpen: openCompactPanel,
+                editing:
+                  inPlaceEditing !== null || extrudeEditFeatureId !== null,
                 warningCount: modelingLocked ? 0 : diagnostics.length,
                 onStageCovered: requestClearStage
               },

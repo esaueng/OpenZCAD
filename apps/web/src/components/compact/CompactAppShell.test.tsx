@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AppShell } from '../AppShell';
 // The shell loads this lazily; loaded here, no test waits on the transform.
 import './CompactWorkspace';
+import { useState } from 'react';
 import { createPortal } from 'react-dom';
 import { commandContextFor } from '../../lib/commandContext';
 import { InPlaceCommandBar } from '../InPlaceCommandBar';
@@ -1033,6 +1034,81 @@ describe('AppShell in the compact workspace', () => {
     expect(screen.queryByRole('heading', { name: 'Objects' })).toBeNull();
   });
 
+  it('comes back to the panel, where it was scrolled, after a step edited on the model', async () => {
+    const onOpen = vi.fn();
+    const build = {
+      context: commandContextFor({
+        edgeCount: 0,
+        faceSelected: false,
+        bodyCount: 0,
+        regionCount: 0
+      }),
+      pick: null,
+      availability: {
+        sketchCount: 0,
+        liveBodyCount: 1,
+        exactGeometryReady: true,
+        hasEdgeSelected: false
+      },
+      activeTool: null,
+      recentTools: [],
+      pinnedTools: [],
+      onLaunchTool: vi.fn()
+    };
+    // The workspace's own state: a panel opened is drawn at once.
+    let change = (_next: { open: 'history' | null; step?: 'coming' | 'up' }) =>
+      undefined as void;
+    function Workspace() {
+      const [state, setState] = useState<Parameters<typeof change>[0]>({
+        open: 'history'
+      });
+      change = setState;
+      return shell(
+        chrome({
+          build,
+          sheetKey: state.step === 'up' ? 'cut' : '',
+          panels: {
+            ...chrome().panels,
+            open: state.open,
+            content: state.open ? <p>Mount hole cut</p> : null,
+            editing: state.step !== undefined,
+            onOpen: (panel) => {
+              onOpen(panel);
+              if (panel === 'history') setState({ open: panel });
+            }
+          }
+        }),
+        {
+          command:
+            state.step === 'up' ? (
+              <div className="extrude-instruction">Hole</div>
+            ) : null
+        }
+      );
+    }
+    const { container } = render(<Workspace />);
+    await screen.findByRole('tabpanel', { name: 'History' });
+    const page = () =>
+      container.querySelector<HTMLElement>(
+        '.compact-sheet-body[data-page="panels"]'
+      )!;
+    page().scrollTop = 254;
+    fireEvent.scroll(page());
+
+    // A cut is edited on the model: the panel shuts with its row still to
+    // come, so the sheet itself says nothing of an edit yet.
+    act(() => change({ open: null, step: 'coming' }));
+    act(() => change({ open: null, step: 'up' }));
+    expect(screen.queryByRole('tabpanel', { name: 'History' })).toBeNull();
+    expect(onOpen).not.toHaveBeenCalled();
+
+    // Cancelled: History again, at the row the edit was opened from.
+    act(() => change({ open: null }));
+    await screen.findByRole('tabpanel', { name: 'History' });
+    expect(onOpen).toHaveBeenCalledWith('history');
+    await waitFor(() => expect(page().scrollTop).toBe(254));
+  });
+
   it('opens and shuts a panel from the bottom panel bar', async () => {
     const onOpen = vi.fn();
     const props = chrome({ panels: { ...chrome().panels, onOpen } });
@@ -1440,6 +1516,25 @@ describe('AppShell in the compact workspace', () => {
     rerender(shell(chrome()));
     expect(await modePill('Build')).toBeVisible();
     expect(screen.getByRole('group', { name: 'Panels' })).toBeVisible();
+  });
+
+  it('offers Fit in a sketch too, and leaves it to the drawing’s own sheet', async () => {
+    const onFit = vi.fn();
+    const { rerender } = render(
+      shell(
+        chrome({
+          onFit,
+          sketch: { name: 'Sketch 01', solve: null, onFinish: vi.fn() }
+        })
+      )
+    );
+    await screen.findByRole('button', { name: 'Finish sketch' });
+    fireEvent.click(screen.getByRole('button', { name: 'Fit view' }));
+    expect(onFit).toHaveBeenCalledTimes(1);
+
+    rerender(shell(chrome({ onFit, workspaceMode: 'drawing' })));
+    await modePill('Draw');
+    expect(screen.queryByRole('button', { name: 'Fit view' })).toBeNull();
   });
 
   it('puts the mode menu away when a sketch takes the header over', async () => {

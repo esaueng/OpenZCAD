@@ -101,6 +101,16 @@
   height: 18px;
 }
 
+/* A phone's sheet comes up over the starters, and the controls riding its
+   edge come up across them: a row half covered is worse than none, and
+   whatever is in the sheet is what is being used. */
+.app-shell[data-shell='compact']:not([data-tablet]):has(
+    .compact-sheet:is([data-detent='half'], [data-detent='full']):not([hidden])
+  )
+  .stage-empty {
+  visibility: hidden;
+}
+
 /* A phone on its side has no tool rail to begin from (stage-empty.css hides
    the invitation there for one), so it keeps the starters, without the line
    over them: the notice says the project is empty. They stand clear of the

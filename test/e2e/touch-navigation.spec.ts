@@ -97,10 +97,17 @@ type Point = [number, number];
 /** Real touch points, one id per finger, through the input domain. */
 type TouchEventType = 'touchStart' | 'touchMove' | 'touchEnd' | 'touchCancel';
 
-async function touch(cdp: CDPSession, type: TouchEventType, points: Point[]) {
+async function touch(
+  cdp: CDPSession,
+  type: TouchEventType,
+  points: Point[],
+  /** When it lands, in epoch ms; as it is sent without one. */
+  at?: number
+) {
   await cdp.send('Input.dispatchTouchEvent', {
     type,
-    touchPoints: points.map(([x, y], id) => ({ x, y, id }))
+    touchPoints: points.map(([x, y], id) => ({ x, y, id })),
+    ...(at === undefined ? {} : { timestamp: at / 1000 })
   });
 }
 
@@ -118,6 +125,41 @@ async function swipe(cdp: CDPSession, from: Point[], to: Point[], steps = 8) {
     );
   }
   await touch(cdp, 'touchEnd', []);
+}
+
+/**
+ * Two fingers moving together from `from` to `to`, the second landing
+ * `apart` ms after the first, which has come `ahead` of its way by then.
+ * The events carry those times: on a busy runner the page may take longer
+ * over each one than a hand takes between its fingers.
+ */
+async function pairOfFingers(
+  cdp: CDPSession,
+  from: [Point, Point],
+  to: [Point, Point],
+  { apart = 0, ahead = 0 } = {}
+) {
+  const along = (index: 0 | 1, share: number): Point => [
+    from[index][0] + (to[index][0] - from[index][0]) * share,
+    from[index][1] + (to[index][1] - from[index][1]) * share
+  ];
+  let at = Date.now();
+  if (apart > 0) {
+    await touch(cdp, 'touchStart', [from[0]], at);
+    at += apart;
+    if (ahead > 0) await touch(cdp, 'touchMove', [along(0, ahead)], at);
+  }
+  await touch(cdp, 'touchStart', [along(0, ahead), from[1]], at);
+  for (let step = 1; step <= 8; step += 1) {
+    at += 16;
+    await touch(
+      cdp,
+      'touchMove',
+      [along(0, ahead + ((1 - ahead) * step) / 8), along(1, step / 8)],
+      at
+    );
+  }
+  await touch(cdp, 'touchEnd', [], at);
 }
 
 async function cameraState(canvas: Locator) {
@@ -293,6 +335,69 @@ test.describe('touch on the 3D viewport', () => {
     }
   );
 
+  for (const [layout, width, height] of [
+    ['compact', 393, 852],
+    ['tablet', 1194, 834]
+  ] as const) {
+    test(
+      `a tap that picks a face never presses the value it brings up, ${layout}`,
+      { tag: '@ci-smoke' },
+      async ({ page }) => {
+        test.setTimeout(120_000);
+        // The browser sends the tap's click to whatever stands under the
+        // finger once it lifts, and the pick has just put a value there, if
+        // it was drawn in time: on some of these taps, not on all.
+        await page.setViewportSize({ width, height });
+        await page.addInitScript(
+          ([key, value]) => localStorage.setItem(key!, value!),
+          [LAYOUT_PREFERENCE_STORAGE_KEY, layout]
+        );
+        const canvas = await openBlock(page, { compact: true });
+        const value = page
+          .locator('.handle-value-chip')
+          .filter({ visible: true });
+        const keypad = page.locator('.numeric-keypad');
+        const face = await canvas.evaluate(
+          (element) =>
+            new Promise<{ x: number; y: number }[]>((resolve) => {
+              element.dispatchEvent(
+                new CustomEvent('openzcad:e2e-project-points', {
+                  detail: {
+                    // The block's top, 40 × 30 at z 20: its near left
+                    // corner, where the value stands on the pick, and the
+                    // middle, where it stands beside it.
+                    points: [
+                      [-14, -10, 20],
+                      [-13, -8, 20],
+                      [-15, -11, 20],
+                      [-12, -11, 20],
+                      [0, 0, 20]
+                    ],
+                    resolve: (state: { points: { x: number; y: number }[] }) =>
+                      resolve(state.points)
+                  }
+                })
+              );
+            })
+        );
+        for (const { x, y } of face) {
+          await page.touchscreen.tap(x, y);
+          await expect(value.first()).toBeVisible();
+          await page.waitForTimeout(300);
+          await expect(keypad).toHaveCount(0);
+          await expect(page.getByText(/^Edit not applied/)).toHaveCount(0);
+          await page.keyboard.press('Escape');
+          await expect(value).toHaveCount(0);
+          await waitForStillViewport(page);
+        }
+        // Tapped for itself, the value opens.
+        await page.touchscreen.tap(face.at(-1)!.x, face.at(-1)!.y);
+        await value.first().tap();
+        await expect(keypad).toBeVisible();
+      }
+    );
+  }
+
   test(
     'two fingers spread apart zoom in and keep the view direction',
     { tag: '@ci-smoke' },
@@ -416,7 +521,19 @@ test.describe('touch on the 3D viewport', () => {
         const bounds = (await tray.boundingBox())!;
         const left = bounds.x + bounds.width * 0.4;
         const right = bounds.x + bounds.width * 0.8;
-        const startY = bounds.y - 26;
+        // Above the controls riding the tray's edge, which are not canvas.
+        const riding = await page
+          .locator('.compact-stage-controls > *')
+          .evaluateAll((controls) =>
+            Math.min(
+              ...controls
+                .map((control) => control.getBoundingClientRect())
+                .filter((box) => box.height > 0)
+                .map((box) => box.top)
+            )
+          );
+        const startY = Math.min(bounds.y, riding) - 14;
+        const intoTray = bounds.y + 14 - startY;
         await tray.evaluate((element, dropEnding) => {
           // Observe the real release before it reaches the viewport's document
           // listener. Drop it in one run to model a missing terminal event.
@@ -442,8 +559,8 @@ test.describe('touch on the 3D viewport', () => {
             [right, startY]
           ],
           [
-            [left, startY + 40],
-            [right, startY - 40]
+            [left, startY + intoTray],
+            [right, startY - intoTray]
           ]
         );
         await expect(tray).toHaveAttribute('data-e2e-touch-ended', 'true');
@@ -517,6 +634,10 @@ test.describe('touch stand-ins for keys and right-click', () => {
     await openBlock(page);
     const row = page.locator('.feature-row').filter({ hasText: 'Extrude' });
     await expect(row).toBeVisible();
+    // The list may be shorter than its rows: under its fold, a finger at the
+    // row's place is on the bar below.
+    await row.evaluate((element) => element.scrollIntoView({ block: 'end' }));
+    await expect(row).toBeInViewport({ ratio: 0.9 });
     const box = (await row.boundingBox())!;
     const cdp = await page.context().newCDPSession(page);
     const at: Point = [box.x + 40, box.y + box.height / 2];
@@ -531,6 +652,272 @@ test.describe('touch stand-ins for keys and right-click', () => {
 
 test.describe('touch sketching', () => {
   test.use({ hasTouch: true, isMobile: true });
+
+  /** The open sketch's entity count, and plane points in client pixels. */
+  const sketchState = (canvas: Locator, project: Point[] = []) =>
+    canvas.evaluate(
+      (element, project) =>
+        new Promise<{ entities: number; screen: { x: number; y: number }[] }>(
+          (resolve) => {
+            element.dispatchEvent(
+              new CustomEvent('openzcad:e2e-sketch-state', {
+                detail: {
+                  project: project.map(([x, y]) => ({ x, y })),
+                  resolve: (
+                    state: {
+                      objects: unknown[];
+                      screen: { x: number; y: number }[];
+                    } | null
+                  ) =>
+                    resolve({
+                      entities: state?.objects.length ?? 0,
+                      screen: state?.screen ?? []
+                    })
+                }
+              })
+            );
+          }
+        ),
+      project
+    );
+
+  /** The compact workspace with a sketch open on Top, Line armed. */
+  async function openSketch(page: Page, layout: 'compact' | 'tablet') {
+    await page.addInitScript(
+      ([key, value]) => localStorage.setItem(key!, value!),
+      [LAYOUT_PREFERENCE_STORAGE_KEY, layout]
+    );
+    const canvas = await openBlock(page, { compact: true });
+    await page.getByRole('button', { name: 'All tools', exact: true }).tap();
+    const sheet = page.locator('.compact-sheet');
+    await sheet
+      .getByRole('region', { name: 'Create' })
+      .getByRole('button', { name: 'Sketch', exact: true })
+      .tap();
+    await sheet.getByRole('button', { name: 'Top (XY)' }).tap();
+    const tools = page.getByRole('toolbar', { name: 'Sketch tools' });
+    await expect(
+      tools.getByRole('button', { name: 'Line', exact: true })
+    ).toHaveAttribute('aria-pressed', 'true', { timeout: 30_000 });
+    await waitForStillViewport(page);
+    return { canvas, tools };
+  }
+
+  for (const [layout, width, height] of [
+    ['compact', 393, 852],
+    ['tablet', 1194, 834]
+  ] as const) {
+    test(
+      `two fingers move the view and draw nothing with a drawing tool armed, ${layout}`,
+      { tag: '@ci-smoke' },
+      async ({ page }) => {
+        test.setTimeout(120_000);
+        await page.setViewportSize({ width, height });
+        const { canvas, tools } = await openSketch(page, layout);
+        const cdp = await page.context().newCDPSession(page);
+        const x = width / 2;
+        const y = height * 0.35;
+        const undo = page.getByRole('button', { name: 'Undo', exact: true });
+        /** Where the sketch's plane is drawn, and 10 mm of it in pixels. */
+        const plane = async () => {
+          const [origin, along] = (
+            await sketchState(canvas, [
+              [0, 0],
+              [10, 0]
+            ])
+          ).screen;
+          return { y: origin!.y, scale: along!.x - origin!.x };
+        };
+
+        for (const name of ['Line', /^Circle:/]) {
+          const tool = tools.getByRole('button', { name, exact: true });
+          await tool.tap();
+          await expect(tool).toHaveAttribute('aria-pressed', 'true');
+          // Together, a moment apart, and with the first finger already on
+          // its way as the second lands.
+          for (const landing of [
+            {},
+            { apart: 40 },
+            { apart: 120, ahead: 0.4 }
+          ]) {
+            const told = `${String(name)} ${JSON.stringify(landing)}`;
+            const from = await plane();
+            await pairOfFingers(
+              cdp,
+              [
+                [x - 40, y],
+                [x + 40, y]
+              ],
+              [
+                [x - 40, y + 60],
+                [x + 40, y + 60]
+              ],
+              landing
+            );
+            await waitForStillViewport(page);
+            // The plane follows the pair: the drag, less what one finger had
+            // covered alone.
+            expect((await plane()).y - from.y, told).toBeGreaterThan(20);
+
+            const before = await plane();
+            await pairOfFingers(
+              cdp,
+              [
+                [x - 70, y],
+                [x + 70, y]
+              ],
+              [
+                [x - 35, y],
+                [x + 35, y]
+              ],
+              landing
+            );
+            await waitForStillViewport(page);
+            expect((await plane()).scale, told).toBeLessThan(
+              before.scale * 0.85
+            );
+            await page.getByRole('button', { name: 'Fit view' }).tap();
+            await waitForStillViewport(page);
+          }
+          expect((await sketchState(canvas)).entities).toBe(0);
+          await expect(undo).toBeDisabled();
+        }
+
+        // One finger still draws, and a stray touch beside a stroke well
+        // under way neither ends it nor moves the view.
+        const still = await plane();
+        let at = Date.now() - 1_000;
+        await touch(cdp, 'touchStart', [[x - 60, y]], at);
+        for (let step = 1; step <= 6; step += 1) {
+          at += 100;
+          await touch(cdp, 'touchMove', [[x - 60 + step * 10, y]], at);
+        }
+        await touch(
+          cdp,
+          'touchStart',
+          [
+            [x, y],
+            [x + 80, y + 90]
+          ],
+          at
+        );
+        await touch(
+          cdp,
+          'touchMove',
+          [
+            [x + 20, y],
+            [x + 80, y + 90]
+          ],
+          at + 16
+        );
+        await touch(cdp, 'touchEnd', [], at + 32);
+        await expect
+          .poll(async () => (await sketchState(canvas)).entities)
+          .toBeGreaterThan(0);
+        expect((await plane()).y).toBeCloseTo(still.y, 1);
+        expect((await plane()).scale).toBeCloseTo(still.scale, 2);
+
+        // Two fingers tapped take it back, the tool still armed.
+        await waitForStillViewport(page);
+        at = Date.now();
+        await touch(
+          cdp,
+          'touchStart',
+          [
+            [x - 30, y],
+            [x + 30, y]
+          ],
+          at
+        );
+        await touch(cdp, 'touchEnd', [], at + 90);
+        await expect
+          .poll(async () => (await sketchState(canvas)).entities)
+          .toBe(0);
+        await cdp.detach();
+      }
+    );
+  }
+
+  test(
+    'two fingers move the view while a new box waits for its footprint',
+    { tag: '@ci-smoke' },
+    async ({ page }) => {
+      test.setTimeout(120_000);
+      await page.setViewportSize({ width: 393, height: 852 });
+      await page.addInitScript(
+        (key) => localStorage.setItem(key, 'compact'),
+        LAYOUT_PREFERENCE_STORAGE_KEY
+      );
+      const canvas = await openBlock(page, { compact: true });
+      await page.getByRole('button', { name: 'All tools', exact: true }).tap();
+      await page
+        .locator('.compact-sheet')
+        .getByRole('region', { name: 'Create' })
+        .getByRole('button', { name: 'Box', exact: true })
+        .tap();
+      const step = page.locator('.compact-step-chip');
+      const values = page
+        .locator('.handle-value-chip')
+        .filter({ visible: true });
+      await expect(step).toHaveText('Drag footprint');
+      await expect(values).toHaveCount(3);
+      await waitForStillViewport(page);
+      const sizes = await values.allTextContents();
+      const origin = () =>
+        canvas.evaluate(
+          (element) =>
+            new Promise<number>((resolve) => {
+              element.dispatchEvent(
+                new CustomEvent('openzcad:e2e-project-points', {
+                  detail: {
+                    points: [[0, 0, 0]],
+                    resolve: (state: { points: { y: number }[] }) =>
+                      resolve(state.points[0]!.y)
+                  }
+                })
+              );
+            })
+        );
+      const cdp = await page.context().newCDPSession(page);
+      // Clear of the block and the box, over the grid.
+      const pair: [Point, Point] = [
+        [110, 170],
+        [190, 170]
+      ];
+      const lowered: [Point, Point] = [
+        [110, 230],
+        [190, 230]
+      ];
+      for (const landing of [{ apart: 40 }, { apart: 120, ahead: 0.4 }]) {
+        const from = await origin();
+        await pairOfFingers(cdp, pair, lowered, landing);
+        await waitForStillViewport(page);
+        expect((await origin()) - from).toBeGreaterThan(20);
+        await expect(step).toHaveText('Drag footprint');
+        expect(await values.allTextContents()).toEqual(sizes);
+      }
+
+      // With one of the two on a value standing over the model, the other
+      // is alone on the canvas, and draws nothing either.
+      const chip = (await values.first().boundingBox())!;
+      const on: Point = [chip.x + chip.width / 2, chip.y + chip.height / 2];
+      await pairOfFingers(
+        cdp,
+        [on, pair[0]],
+        [[on[0], on[1] + 40], lowered[0]],
+        { apart: 40 }
+      );
+      await waitForStillViewport(page);
+      await expect(page.locator('.numeric-keypad')).toHaveCount(0);
+      await expect(step).toHaveText('Drag footprint');
+      expect(await values.allTextContents()).toEqual(sizes);
+
+      // One finger still draws it.
+      await swipe(cdp, [[100, 300]], [[180, 360]]);
+      await expect(step).not.toHaveText('Drag footprint');
+      await cdp.detach();
+    }
+  );
 
   test('a finger draws a circle with a magnifier over the point it hides', async ({
     page

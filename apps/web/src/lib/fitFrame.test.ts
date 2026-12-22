@@ -972,6 +972,28 @@ describe('measureCreationFrame', () => {
     });
   });
 
+  it('leaves a value chip’s room under the compact header', () => {
+    // The height's chip stands over the top of what is being made: framed up
+    // to the header's edge, it ended under the header's pills.
+    const canvas = stage();
+    const shell = document.createElement('div');
+    shell.className = 'app-shell';
+    shell.append(canvas.closest('.viewer-area')!);
+    document.body.append(shell);
+    const regular = measureCreationFrame(canvas);
+    shell.dataset.shell = 'compact';
+    const compact = measureCreationFrame(canvas);
+    const fit = measureFitFrame(canvas) ?? { minY: -1, maxY: 1 };
+    expect(regular.maxY).toBe(1);
+    expect(((fit.maxY - compact.maxY) / 2) * 768).toBeCloseTo(48, 6);
+    expect(compact.minY).toBe(fit.minY);
+    // The same room once a keypad goes and the stage it covered is given
+    // back, and only while there are chips to leave it for.
+    const back = measureClearStageRequestFrame(canvas)!;
+    const chips = measureClearStageRequestFrame(canvas, { chips: true })!;
+    expect(((back.maxY - chips.maxY) / 2) * 768).toBeCloseTo(48, 6);
+  });
+
   it('does not frame above a lane that takes most of the stage', () => {
     // A phone's sheet: framing into the sliver above it would shrink the
     // preview to nothing.

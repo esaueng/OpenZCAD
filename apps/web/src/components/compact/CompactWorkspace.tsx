@@ -587,9 +587,8 @@ export default function CompactWorkspace({
     }
   }, [dispatch, hasModeTray, hasSheetContent, trayPage]);
 
-  // Fit frames the solids: a sketch and a drawing bring their own.
-  const fitShown =
-    onFit !== undefined && !sketch && workspaceMode !== 'drawing';
+  // A drawing's sheet brings its own Fit.
+  const fitShown = onFit !== undefined && workspaceMode !== 'drawing';
 
   const shell = () => chromeRef.current?.closest('.app-shell') ?? null;
   const panelBar = () => {
@@ -939,7 +938,14 @@ export default function CompactWorkspace({
   }, [panelOpen]);
   // The edit over: back to the panel it came from, unless a sketch, Measure
   // or another mode took over from it.
-  const editing = hasSheetContent || Boolean(sketch);
+  // A step edited on the model (a cut, a fillet) reports its row a render
+  // after the panel shuts, so the workspace's own word for it counts too.
+  const stepEditing = hasSheetContent || panels.editing === true;
+  const editing = stepEditing || Boolean(sketch);
+  // Its own frame, not the effect's: opening the panel re-runs that effect,
+  // whose cleanup took back the scroll before the page was there to scroll.
+  const scrollBackFrame = useRef(0);
+  useEffect(() => () => cancelAnimationFrame(scrollBackFrame.current), []);
   const measureOn = build?.measure?.on === true;
   useEffect(() => {
     if (editedFrom === null) return;
@@ -956,15 +962,15 @@ export default function CompactWorkspace({
     const top = panelScroll.current;
     onPanelOpen(editedFrom);
     // Two frames: the panel's page, then its rows.
-    let frame = requestAnimationFrame(() => {
-      frame = requestAnimationFrame(() => {
+    cancelAnimationFrame(scrollBackFrame.current);
+    scrollBackFrame.current = requestAnimationFrame(() => {
+      scrollBackFrame.current = requestAnimationFrame(() => {
         const body = chromeRef.current?.querySelector<HTMLElement>(
           `.compact-sheet-body[data-page="${PANEL_SHEET_PAGE}"]`
         );
         if (body && top > 0) body.scrollTop = top;
       });
     });
-    return () => cancelAnimationFrame(frame);
     // `onPanelOpen` is a new function each render: only the edit's end
     // brings the panel back.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -983,7 +989,7 @@ export default function CompactWorkspace({
       // from a panel (a History tap), or Ctrl+\. Every page goes with it, so
       // More, under Panels, never covers the edit form that took its place.
       dispatch({ type: 'leave' });
-      if (hasSheetContent && build !== null) setEditedFrom(lastPanel.current);
+      if (stepEditing && build !== null) setEditedFrom(lastPanel.current);
     }
     // What the sheet holds is read as the panel shuts.
     // eslint-disable-next-line react-hooks/exhaustive-deps
