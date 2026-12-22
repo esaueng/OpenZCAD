@@ -4,6 +4,7 @@ import { preparedBodies } from '../../../packages/viewport/src/render/preparedBo
 import {
   CAD_IMPORT_ACCEPT,
   fileAccept,
+  isAppleTouchDevice,
   persistStorageForInstalledApp
 } from './lib/appleTouch';
 import { compactSplineStatus } from './lib/compactTray';
@@ -1043,9 +1044,19 @@ const STL_EXPORT_FILE_INFO = {
  * app hands a local file to an installed slicer. The browser has no route
  * that reaches a slicer with a local file (the slicers' URL schemes only
  * download an http(s) URL), so it downloads the 3MF to be opened from there.
- * Neither uploads anything.
+ * An iPhone or iPad has no downloads to open it from: its share sheet offers
+ * the slicers themselves (saveFile). Neither uploads anything.
  */
 function slicerTargets(desktop: boolean): SlicerTarget[] {
+  if (!desktop && isAppleTouchDevice()) {
+    return [
+      {
+        id: 'download',
+        label: 'Send to slicer',
+        hint: 'Shares a 3MF with your slicer app. Nothing is uploaded.'
+      }
+    ];
+  }
   return desktop
     ? DESKTOP_SLICERS.map(({ id, label }) => ({
         id,
@@ -25161,7 +25172,10 @@ export function App() {
       completed: (bodies) =>
         slicer
           ? `Opened ${bodies} in ${slicer.label} as ${fileName}.`
-          : `Downloaded ${bodies} as ${fileName}. Open it from your browser’s downloads in your slicer.`,
+          : isAppleTouchDevice()
+            ? // It went through the share sheet, which offers the slicers.
+              `Exported ${bodies} as ${fileName} for your slicer.`
+            : `Downloaded ${bodies} as ${fileName}. Open it from your browser’s downloads in your slicer.`,
       // #2080: the unit is read at the click, as the mesh export does.
       produce: meshProducerAtClick({
         overLimit,
