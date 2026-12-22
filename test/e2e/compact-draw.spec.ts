@@ -24,6 +24,7 @@ import {
   waitForSurfacesToSettle
 } from './openzcad-fixtures';
 import {
+  LAYOUT_KEY,
   STAGE_WORD_BUDGET,
   TRAY_CAPTION,
   TRAY_WORD_BUDGET,
@@ -759,6 +760,37 @@ test.describe('Draw in the compact sheet', () => {
       }
     );
   }
+
+  test('keeps the model out of sight beside a page open on an iPad', async ({
+    page
+  }) => {
+    test.setTimeout(180_000);
+    await stubApi(page);
+    await page.addInitScript(
+      ([key, layout]) => localStorage.setItem(key!, layout!),
+      [LAYOUT_KEY, 'tablet']
+    );
+    await page.setViewportSize({ width: 1194, height: 834 });
+    await page.goto('/');
+    await page.getByRole('button', { name: /^Open demo: Scissors/ }).tap();
+    await expect(page.locator('.app-shell[data-tablet]')).toBeVisible({
+      timeout: 60_000
+    });
+    await page.getByRole('button', { name: 'Draw', exact: true }).tap();
+    await trayButton(page, 'New sheet').tap();
+    await expect(
+      canvas(page).locator('[data-view="top"]:not(.is-placeholder)')
+    ).toHaveCount(1, { timeout: 60_000 });
+    await openPage(page, 'Export');
+    await settled(page);
+    // The page stands at the paper's side, short: below it was the live
+    // scene, its grid running on from under the paper.
+    const scene = page.locator('.viewer-host canvas').first();
+    await expect(scene).toBeHidden();
+    // And it is there again outside Draw.
+    await page.getByRole('button', { name: 'View', exact: true }).tap();
+    await expect(scene).toBeVisible();
+  });
 
   test('draws a section and a detail on a zoomed sheet, worded for a finger, with a new view in sight', async ({
     page

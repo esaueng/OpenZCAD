@@ -530,6 +530,16 @@ test.describe('View and Tweak in the compact sheet', () => {
         // Its toggle, Apply, keys and Backspace each a finger's size.
         await waitForSurfacesToSettle(page, ['.compact-sheet']);
         expect((await layoutReport(page)).smallTargets).toEqual([]);
+        // Over it the list keeps the edited row alone, and on a short phone
+        // not even that: each row more hid more of the model being typed for.
+        if (size.height > size.width) {
+          const list = await sheet(page)
+            .locator('.compact-sheet-body[data-page]')
+            .boundingBox();
+          expect(list?.height ?? 0).toBeLessThanOrEqual(
+            size.height > 700 ? 64 : 0
+          );
+        }
         // The pad adds to what the field holds: clear it, then the value.
         for (const key of ['Backspace', 'Backspace', '3', '0']) {
           await keypad.getByRole('button', { name: key, exact: true }).tap();
