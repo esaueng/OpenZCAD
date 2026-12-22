@@ -40078,6 +40078,8 @@ export function App() {
             announce(failure);
             return;
           }
+          // The dialog says it, as for Suppress.
+          setStatus('');
           setPendingResume({
             projectId: document.projectId,
             version: document.version,
@@ -40176,6 +40178,9 @@ export function App() {
           ...dependentIds,
           ...refused.dependents.map((dependent) => dependent.featureId)
         ]);
+        // The dialog says it: the refused status stood as a warning toast
+        // after Cancel, about the very thing just cancelled.
+        setStatus('');
         setPendingSuppression({
           projectId: document.projectId,
           featureId: source.featureId,
@@ -40292,6 +40297,7 @@ export function App() {
             announce(failure);
             return;
           }
+          setStatus('');
           setPendingResume({
             projectId: document.projectId,
             version: document.version,

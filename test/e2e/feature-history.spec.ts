@@ -290,6 +290,29 @@ test('asks before resuming a suppressed row that an edit since breaks', async ({
   expect(errors).toEqual([]);
 });
 
+/** The refusal behind the question is the dialog's to say, once. */
+test('leaves no warning behind when suppressing with dependents is cancelled', async ({
+  page
+}) => {
+  await stubApi(page);
+  await page.goto('/');
+  await page.getByRole('button', { name: /^Open demo: Heat Sink/ }).click();
+  await expectBodyCount(page, 1);
+  const base = page.locator('.feature-row', { hasText: /^Extrude base/ });
+  await base.hover();
+  await base
+    .getByRole('button', { name: 'Suppress Extrude base', exact: true })
+    .click();
+  const dialog = page.getByRole('alertdialog', {
+    name: 'Suppress “Extrude base”?'
+  });
+  await expect(dialog).toBeVisible({ timeout: 30_000 });
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(dialog).toBeHidden();
+  await expect(base).not.toContainText('suppressed');
+  await expect(page.locator('.workspace-toast:not(.hidden)')).toHaveCount(0);
+});
+
 /**
  * F1 follow-up from the 1 October 2026 design review: suppressing a feature
  * that replaces its body used to take the body away from everything built on
