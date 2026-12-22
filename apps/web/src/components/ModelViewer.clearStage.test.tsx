@@ -36,6 +36,21 @@ const gl = vi.hoisted(() => {
       return 1;
     }
     setClearColor() {}
+    getRenderTarget() {
+      return null;
+    }
+    setRenderTarget() {}
+    clear() {}
+    getClearColor(target: unknown) {
+      return target;
+    }
+    getClearAlpha() {
+      return 1;
+    }
+    setClearAlpha() {}
+    setScissorTest() {}
+    setScissor() {}
+    setViewport() {}
     render() {}
     getContext() {
       return { isContextLost: () => false, getExtension: () => null };
@@ -233,17 +248,20 @@ function viewerProps(): ModelViewerProps {
  */
 function Stage({
   props,
-  ask
+  ask,
+  compact = false
 }: {
   props: ModelViewerProps;
   ask: { current: RequestClearStage | null };
+  compact?: boolean;
 }): ReactElement {
   const [requests, request] = useClearStageRequests();
   ask.current = request;
-  return createElement(ModelViewer, {
-    ...props,
-    clearStageRequests: requests
-  });
+  return createElement(
+    'div',
+    compact ? { className: 'app-shell', 'data-shell': 'compact' } : {},
+    createElement(ModelViewer, { ...props, clearStageRequests: requests })
+  );
 }
 
 let clock = 0;
@@ -284,16 +302,16 @@ function settle() {
   for (let index = 0; index < 120; index += 1) step();
 }
 
-function mount(props = viewerProps()) {
+function mount(props = viewerProps(), compact = false) {
   const ask: { current: RequestClearStage | null } = { current: null };
   const glides = vi.spyOn(CameraController.prototype, 'startTween');
   // The 3D mouse's keys, as the viewer hears them.
   const buttons = vi.spyOn(spaceMouse, 'subscribeButtons');
-  const view = render(createElement(Stage, { props, ask }));
+  const view = render(createElement(Stage, { props, ask, compact }));
   settle();
   glides.mockClear();
   const rerender = (next: ModelViewerProps) =>
-    view.rerender(createElement(Stage, { props: next, ask }));
+    view.rerender(createElement(Stage, { props: next, ask, compact }));
   /** Presses the 3D mouse's roll key. */
   const roll = () => {
     const listener = buttons.mock.calls.at(-1)?.[0];
@@ -761,6 +779,189 @@ describe('ModelViewer clear-stage request', () => {
     } finally {
       reactAct.IS_REACT_ACT_ENVIRONMENT = actEnvironment;
       view.unmount();
+    }
+  });
+});
+
+/**
+ * The compact shell's own side of it (`lib/heldView.ts`): the view a sheet
+ * moved the camera from is given back once it has gone.
+ */
+describe('ModelViewer compact stage', () => {
+  beforeEach(() => {
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1000);
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(800);
+  });
+
+  const settled = (glides: ReturnType<typeof mount>['glides']) =>
+    glides.mock.calls.map(([pose]) => [
+      ...pose.position.toArray(),
+      ...pose.target.toArray()
+    ]);
+  const near = (actual: number[], expected: readonly number[]) =>
+    actual.forEach((value, index) =>
+      expect(value).toBeCloseTo(expected[index]!, 3)
+    );
+
+  /** Opens a sheet, then closes it, `between` run while it is up. */
+  function throughASheet(
+    { ask }: Pick<ReturnType<typeof mount>, 'ask'>,
+    between = () => {}
+  ) {
+    const since = clock;
+    act(() => {
+      ask.current!({ since });
+    });
+    settle();
+    between();
+    clock += 5;
+    act(() => {
+      ask.current!({ since, giveBack: true });
+    });
+    settle();
+  }
+
+  // The UI review: after Section, Parameters or the keypad closed, the model
+  // stayed small in the top half of the stage, through every mode after it.
+  it('gives back the very view the sheet moved the camera from', () => {
+    const stage = mount(viewerProps(), true);
+    try {
+      throughASheet(stage);
+      const glides = settled(stage.glides);
+      expect(glides).toHaveLength(2);
+      near(glides[1]!, [140, -160, 120, 0, 0, 0]);
+    } finally {
+      stage.view.unmount();
+    }
+  });
+
+  it('leaves a view the user made with the sheet up', () => {
+    const stage = mount(viewerProps(), true);
+    try {
+      throughASheet(stage, () => swipe(stage.view));
+      expect(stage.glides).toHaveBeenCalledTimes(1);
+    } finally {
+      stage.view.unmount();
+    }
+  });
+
+  // Two sheets, one after the other, still end where the first began.
+  it('keeps the first view through a second sheet', () => {
+    const stage = mount(viewerProps(), true);
+    try {
+      const since = clock;
+      act(() => {
+        stage.ask.current!({ since });
+      });
+      settle();
+      throughASheet(stage);
+      near(settled(stage.glides).at(-1)!, [140, -160, 120, 0, 0, 0]);
+    } finally {
+      stage.view.unmount();
+    }
+  });
+
+  it('does not back out of a close look at part of the model', () => {
+    const stage = mount(
+      {
+        ...viewerProps(),
+        initialView: {
+          position: [14, -16, 12],
+          target: [10, 0, 0],
+          orthographicZoom: 1
+        }
+      },
+      true
+    );
+    try {
+      throughASheet(stage);
+      expect(stage.glides).not.toHaveBeenCalled();
+    } finally {
+      stage.view.unmount();
+    }
+  });
+
+  // Top, tapped on a phone's cube over a part just fitted above the tray,
+  // turned about a point beside it and cut a third of it off the screen.
+  it('fits a named view that would turn the model out of the stage', () => {
+    const props = viewerProps();
+    const ask = (stage: ReturnType<typeof mount>) => {
+      stage.glides.mockClear();
+      stage.rerender({
+        ...props,
+        viewRequest: { view: 'top', nonce: 1, requestedAt: clock }
+      } as ModelViewerProps);
+      settle();
+      expect(stage.glides).toHaveBeenCalledTimes(1);
+      const [pose] = stage.glides.mock.calls[0]!;
+      return {
+        distance: pose.position.distanceTo(pose.target),
+        target: pose.target.toArray()
+      };
+    };
+    const before = Math.hypot(140, 160, 120);
+    const compact = mount(props, true);
+    const regular = mount(props);
+    try {
+      // The stage stands left of a sheet: the view slides right of it.
+      const framed = ask(compact);
+      expect(framed.target[0]).toBeGreaterThan(1);
+      expect(framed.distance).not.toBeCloseTo(before, 1);
+      // Elsewhere a named view keeps the zoom and turns about its target.
+      const turned = ask(regular);
+      expect(turned.target).toEqual([0, 0, 0]);
+      expect(turned.distance).toBeCloseTo(before, 3);
+    } finally {
+      compact.view.unmount();
+      regular.view.unmount();
+    }
+  });
+
+  // Fitted upright, the model stood in the middle fifth of a screen turned
+  // to landscape; one the user had placed stays as placed.
+  it('fits again a turned view that was a fit, and only that', () => {
+    let size = { width: 393, height: 852 };
+    const measure = vi
+      .spyOn(HTMLCanvasElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(
+        () =>
+          ({
+            left: 0,
+            top: 0,
+            right: size.width,
+            bottom: size.height,
+            ...size
+          }) as DOMRect
+      );
+    const props = viewerProps();
+    const stage = mount(props, true);
+    const turn = (next: typeof size) => {
+      size = next;
+      clock += 5;
+      act(() => {
+        stage.ask.current!({ since: clock, rescue: true });
+      });
+      settle();
+    };
+    try {
+      stage.rerender({ ...props, fitSignal: 1 });
+      settle();
+      expect(stage.glides).toHaveBeenCalledTimes(1);
+      turn({ width: 852, height: 393 });
+      expect(stage.glides).toHaveBeenCalledTimes(2);
+    } finally {
+      stage.view.unmount();
+      measure.mockRestore();
+    }
+  });
+
+  it('gives nothing back in the regular workspace, whose panels stay', () => {
+    const stage = mount();
+    try {
+      throughASheet(stage);
+      expect(stage.glides).toHaveBeenCalledTimes(1);
+    } finally {
+      stage.view.unmount();
     }
   });
 });

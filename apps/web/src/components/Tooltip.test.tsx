@@ -134,6 +134,37 @@ describe('Tooltip', () => {
     expect(screen.queryByRole('tooltip')).toBeNull();
   });
 
+  // The UI review: one tap on the view cube left its keyboard help over the
+  // model. A finger leaves the trigger as it lifts, and the browser moves
+  // the focus only then.
+  it('opens nothing for the focus a tap leaves behind', () => {
+    render(
+      <Tooltip label="Free orbit" shortcut="Shift+O">
+        <button type="button">Cube</button>
+      </Tooltip>
+    );
+    const trigger = screen.getByRole('button', { name: 'Cube' });
+    const finger = { pointerType: 'touch', pointerId: 1 };
+    fireEvent.pointerEnter(trigger, finger);
+    fireEvent.pointerDown(trigger, finger);
+    fireEvent.pointerUp(trigger, finger);
+    fireEvent.pointerLeave(trigger, finger);
+    act(() => trigger.focus());
+    fireEvent.click(trigger);
+    act(() => {
+      vi.advanceTimersByTime(TOOLTIP_OPEN_DELAY_MS * 3);
+    });
+    expect(screen.queryByRole('tooltip')).toBeNull();
+
+    // A keyboard's focus later still opens it.
+    act(() => trigger.blur());
+    act(() => {
+      vi.advanceTimersByTime(5_000);
+    });
+    act(() => trigger.focus());
+    expect(screen.getByRole('tooltip')).toHaveTextContent('Free orbit');
+  });
+
   it('cancels a pending hover open when the trigger is pressed', () => {
     const onPointerDown = vi.fn();
     render(

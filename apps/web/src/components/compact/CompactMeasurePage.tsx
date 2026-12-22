@@ -45,18 +45,12 @@ export function useMeasurePage(measure: CompactMeasure) {
  * with a second head of its own (the iPhone and iPad reviews).
  */
 export function BuildMeasurePage({
-  measure = OFF,
-  onStageCovered
+  measure = OFF
 }: {
   measure?: CompactMeasure;
-  onStageCovered?(options?: { since?: number }): void;
 }) {
   useMeasurePage(measure);
-  return (
-    <TrayPage page="measure" onStageCovered={onStageCovered}>
-      {measure.dock}
-    </TrayPage>
-  );
+  return <TrayPage page="measure">{measure.dock}</TrayPage>;
 }
 
 const OFF: CompactMeasure = { on: false, toggle: () => undefined, dock: null };

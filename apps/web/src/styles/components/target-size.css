@@ -84,6 +84,18 @@
   }
 }
 
+/* In a short Stage Manager window, or with a larger text size, an iPad lays
+   out a page 556 to 640 px tall, where those two columns stood on the end of
+   the search bar and ran off the bottom, Panel layout with them. Without the
+   lines between its groups the rail is a hundred pixels shorter (Panel
+   layout takes the place beside Diagnostics) and ends above the bar. A
+   phone's rail folds instead (phone-stage.css). */
+@media (pointer: coarse) and (min-width: 521px) and (min-height: 541px) and (max-height: 640px) {
+  .workspace.column-layout .instrument-rail .rail-divider {
+    display: none;
+  }
+}
+
 @media (pointer: coarse) and (max-height: 540px) {
   .workspace.column-layout {
     --lane-end: calc(

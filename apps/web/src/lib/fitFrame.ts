@@ -6,6 +6,7 @@ import {
   type StageRect
 } from '@openzcad/viewport';
 import { SELECTION_CALLOUT_OBSTACLES } from './selectionCalloutView';
+import { sheetSide } from './stageRect';
 
 /**
  * What covers the stage as well as the panels a selection chip keeps out
@@ -53,6 +54,47 @@ const COMPACT_SHEET = ".compact-sheet:not([hidden]):not([data-detent='full'])";
 const TABLET_RAIL = '.compact-tabs:not(.is-empty)';
 const TOUCH_HEADER = '.compact-header';
 const TOUCH_CONTROLS = '.compact-stage-controls';
+
+/**
+ * The inspection palette standing upright at the stage's edge (its place on
+ * an iPad, and wherever a phone's was dragged): the model is framed beside
+ * it. In the floating row it takes no more than the row does, and one
+ * parked over the middle is where the user put it.
+ */
+const EDGE_PALETTE =
+  ".inspect-palette:not([hidden], .is-collapsed, [data-in-row])[data-orientation='vertical']";
+/** How far into the stage a palette at its edge reaches, rail and notch in. */
+const EDGE_PALETTE_REACH_PX = 140;
+
+/** The compact shell around `canvas`, whose bars stand over the scene. */
+function compactShell(canvas: Element): Element | null {
+  return canvas.closest('.app-shell[data-shell="compact"]');
+}
+
+/**
+ * Where the stage ends at its foot. The compact shell's canvas runs on under
+ * the panel bar, a docked sheet and the keyboard (`--stage-bleed-bottom`,
+ * compact-shell.css); its workspace ends at them.
+ */
+function stageFoot(canvas: HTMLElement, bounds: DOMRect): number {
+  const workspace = compactShell(canvas) && canvas.closest('.workspace');
+  const foot = workspace?.getBoundingClientRect().bottom ?? 0;
+  return foot > bounds.top ? Math.min(bounds.bottom, foot) : bounds.bottom;
+}
+
+/**
+ * The compact workspace's sheet where it stands beside the stage, as
+ * measured (`sheetSide`). Null for one along its foot, and for a full sheet,
+ * which leaves no stage.
+ */
+export function compactSideSheetRect(canvas: HTMLElement): DOMRect | null {
+  const sheet = compactShell(canvas)?.querySelector(COMPACT_SHEET);
+  if (!sheet) return null;
+  const rect = sheet.getBoundingClientRect();
+  const { left, right, top } = canvas.getBoundingClientRect();
+  const bottom = stageFoot(canvas, canvas.getBoundingClientRect());
+  return sheetSide(rect, { left, right, top, bottom }) ? rect : null;
+}
 
 /**
  * Whether the modeling guide's card changes the clear stage on `canvas`: a
@@ -146,7 +188,7 @@ export function measureClearStage(
   const height = bounds.height;
   if (!(width > 0) || !(height > 0)) return undefined;
   let top = bounds.top;
-  let bottom = bounds.bottom;
+  let bottom = stageFoot(canvas, bounds);
   const topbar = canvas.closest('.app-shell')?.querySelector('.topbar');
   if (topbar)
     top = Math.max(
@@ -155,20 +197,39 @@ export function measureClearStage(
     );
   const middle = bounds.left + width / 2;
   const sides: StageRect[] = [];
-  if (
-    canvas.closest('.app-shell[data-tablet], .app-shell[data-floating-header]')
-  ) {
+  if (compactShell(canvas)) {
     const chrome = (selector: string) =>
       panelsOver(canvas, selector, throughCover, '.app-shell');
     if (canvas.closest('.app-shell[data-tablet]'))
       sides.push(...chrome(TABLET_RAIL));
     for (const header of chrome(TOUCH_HEADER)) {
-      top = Math.max(top, header.bottom + STAGE_FRAME_GAP_PX);
+      // Held landscape a phone's header is a bar over the stage, not on it.
+      if (header.bottom > top + 1)
+        top = Math.max(top, header.bottom + STAGE_FRAME_GAP_PX);
     }
     for (const controls of chrome(TOUCH_CONTROLS)) {
-      if (controls.bottom > controls.top && controls.top - top >= height / 3) {
+      if (
+        controls.bottom > controls.top &&
+        controls.top - top >= FOOT_GUIDE_MIN_BAND_PX
+      ) {
         bottom = Math.min(bottom, controls.top - STAGE_FRAME_GAP_PX);
       }
+    }
+    const edge = compactSideSheetRect(canvas)?.left ?? bounds.right;
+    for (const palette of panelsOver(
+      canvas,
+      EDGE_PALETTE,
+      throughCover,
+      '.app-shell'
+    )) {
+      // Taken out to its edge: beside a side sheet it stands left of the
+      // canvas's middle, though it is the stage's right that it closes. (A
+      // DOMRect's sides are getters, which a spread leaves behind.)
+      const { left, right, top, bottom } = palette;
+      if (edge - left <= EDGE_PALETTE_REACH_PX)
+        sides.push({ left, right: bounds.right, top, bottom });
+      else if (right - bounds.left <= EDGE_PALETTE_REACH_PX)
+        sides.push({ left: bounds.left, right, top, bottom });
     }
   }
   // Wide lower sheets and panels over the middle reserve height, while
@@ -208,39 +269,37 @@ export function measureClearStage(
     top = nextTop;
     bottom = nextBottom;
   }
-  // The compact sheet across the foot takes its band, above the same
-  // minimum the guide keeps: there is no side to frame beside it. A phone
-  // held landscape stands the sheet at the stage's side instead (U12 slice
-  // 4), clear of its middle: the model is framed beside it. Its tray row
-  // at rest is only a strip in the side's foot: the model is framed above
-  // it where that leaves the larger stage. Framed beside it, the bracket
-  // sat in the left half of a phone held landscape, over empty grid on the
-  // right (the iPhone simulator review).
+  // The compact sheet at the stage's side (a phone held landscape, an
+  // iPad's inspector) closes that side. Along the foot it takes its band,
+  // above the same minimum the guide keeps. A phone's landscape tray is a
+  // strip in the foot of one side: the model is framed above it, unless
+  // beside it leaves the larger stage. Framed beside it, the bracket sat in
+  // the left half of a phone held landscape, over empty grid on the right
+  // (the iPhone simulator review).
   for (const sheet of panelsOver(
     canvas,
     COMPACT_SHEET,
     throughCover,
     '.app-shell'
   )) {
-    if (Math.max(sheet.left, bounds.left) >= middle - 1) {
-      const sheetTop = Math.max(sheet.top, bounds.top);
-      const above = sheetTop - STAGE_FRAME_GAP_PX - top;
-      const beside = Math.max(sheet.left, bounds.left) - STAGE_FRAME_GAP_PX;
-      if (
-        sheetTop < bottom &&
-        Math.min(sheet.bottom, bounds.bottom) - sheetTop < height / 2 &&
-        above >= FOOT_GUIDE_MIN_BAND_PX &&
-        above * width >= (beside - bounds.left) * (bottom - top)
-      ) {
-        bottom = sheetTop - STAGE_FRAME_GAP_PX;
-        continue;
-      }
+    const stage = {
+      left: bounds.left,
+      right: bounds.right,
+      top: bounds.top,
+      bottom: stageFoot(canvas, bounds)
+    };
+    const above = Math.max(sheet.top, bounds.top) - STAGE_FRAME_GAP_PX - top;
+    if (sheetSide(sheet, stage)) {
       sides.push(sheet);
       continue;
     }
-    const nextBottom = Math.max(sheet.top, bounds.top) - STAGE_FRAME_GAP_PX;
-    if (nextBottom < bottom && nextBottom - top >= FOOT_GUIDE_MIN_BAND_PX) {
-      bottom = nextBottom;
+    if (top + above >= bottom) continue;
+    const left = Math.max(sheet.left, bounds.left);
+    const beside = left - STAGE_FRAME_GAP_PX - bounds.left;
+    if (left >= middle - 1 && above * width < beside * (bottom - top)) {
+      sides.push(sheet);
+    } else if (above >= FOOT_GUIDE_MIN_BAND_PX) {
+      bottom = top + above;
     }
   }
   // The guide across the middle takes its band off the foot, however little
@@ -391,22 +450,33 @@ function sideFrame(
 
 /**
  * The inset, in normalized device coordinates of the frame's half-size,
- * that Fit keeps on a touch stage: the tablet's inspector framing's. An
- * upright phone's stage is narrow, so width decides its fit, and with no
- * inset the bracket ran from one edge of the screen to the other, with no
- * grid beside it to start an orbit from (the iPhone simulator review).
+ * that a fit keeps on a touch stage. An upright phone's stage is narrow, so
+ * width decides its fit, and with no inset the bracket ran from one edge of
+ * the screen to the other, with no grid beside it to start an orbit from
+ * (the iPhone simulator review). An iPad has the room for more.
  */
 export const TOUCH_FIT_MARGIN = 0.08;
+export const TABLET_FIT_MARGIN = 0.14;
 
 /**
- * The inset Fit keeps on `canvas` (`computeFitPose`'s margin): the compact
- * shell's touch margin, none on the regular workspace, whose fit keeps its
- * padding from the model's size.
+ * How full a fit makes `canvas` (`computeFitPose`'s margin and padding): the
+ * compact shell's stage to its touch margin, whichever fit it is (opening,
+ * Fit, a double tap, beside a sheet), so none of them looks different from
+ * the others. The regular workspace keeps no margin, and its padding from
+ * the model's size.
  */
-export function fitMargin(canvas: HTMLElement): number {
-  return canvas.closest(".app-shell[data-shell='compact']")
-    ? TOUCH_FIT_MARGIN
-    : 0;
+export function fitFill(canvas: HTMLElement): {
+  margin: number;
+  padded: boolean;
+} {
+  const shell = compactShell(canvas);
+  if (!shell) return { margin: 0, padded: true };
+  return {
+    margin: shell.matches('[data-tablet]')
+      ? TABLET_FIT_MARGIN
+      : TOUCH_FIT_MARGIN,
+    padded: false
+  };
 }
 
 /**
@@ -438,10 +508,9 @@ export function measureClearStageRequestFrame(
   const frame = measureFitFrame(canvas, { request: true });
   const full = { minX: -1, maxX: 1, minY: -1, maxY: 1 };
   const cut = aboveCommandLane(canvas, frame ?? full);
-  // Tablet's inspector has its own column. It can crop the model even
-  // though no overlay intersects the smaller canvas. Keep a full frame so
-  // the viewer still checks the projected corners against the new bounds.
-  if (canvas.closest('.app-shell[data-tablet]')) return cut;
+  // The compact shell's stage never is the whole canvas (its bars stand over
+  // it), and a tablet turned or narrowed can crop a model nothing covers.
+  if (compactShell(canvas)) return cut;
   return cut.minY === full.minY &&
     cut.maxY === full.maxY &&
     cut.minX === full.minX &&
@@ -497,12 +566,10 @@ export function cornersClearOfStage(
     ?.getBoundingClientRect();
   const covers = [
     ...(topbar ? [topbar] : []),
-    ...(canvas.closest(
-      '.app-shell[data-tablet], .app-shell[data-floating-header]'
-    )
+    ...(compactShell(canvas)
       ? panelsOver(
           canvas,
-          [TOUCH_HEADER, TABLET_RAIL, TOUCH_CONTROLS].join(', '),
+          [TOUCH_HEADER, TABLET_RAIL, TOUCH_CONTROLS, EDGE_PALETTE].join(', '),
           false,
           '.app-shell'
         )

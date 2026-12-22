@@ -66,7 +66,6 @@ export interface CompactTweakTrayProps {
   exactExport?: ExactExportControls | null;
   onExportStep(): void;
   onOpenMeshExport(): void;
-  onStageCovered?(): void;
 }
 
 type TweakPage = 'parameters' | 'configuration' | 'export';
@@ -511,14 +510,12 @@ export function CompactTweakTray(props: CompactTweakTrayProps) {
   return (
     <>
       <TrayRow label="Tweak tools" items={items} page={page} />
-      <TrayPage page="measure" onStageCovered={props.onStageCovered}>
-        {props.measure.dock}
-      </TrayPage>
-      <TrayPage page="parameters" onStageCovered={props.onStageCovered}>
+      <TrayPage page="measure">{props.measure.dock}</TrayPage>
+      <TrayPage page="parameters">
         <ParametersPage {...props} />
       </TrayPage>
       {configuration && hasConfigurations ? (
-        <TrayPage page="configuration" onStageCovered={props.onStageCovered}>
+        <TrayPage page="configuration">
           <ConfigurationPage configuration={configuration} />
         </TrayPage>
       ) : null}

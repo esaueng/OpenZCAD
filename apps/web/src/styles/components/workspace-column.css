@@ -530,18 +530,9 @@
 
 /* ── Narrow windows ── */
 
-/* The dock outgrows its lane below ~1000px and left-anchors at the column
-   edge, so its right end (about 848px in from the left) runs under the cube
-   once the window is narrower than that plus the 132px widget. Step the cube
-   up above the dock there, the way the phone layout already does. */
-@media (max-width: 960px) {
-  .workspace.column-layout .viewer-rail-stack,
-  .workspace.column-layout .viewer-area.has-inspector .viewer-rail-stack {
-    bottom: 52px;
-  }
-}
-
-/* A command's card stands in the same lane over the search bar, centred on
+/* At 960px and narrower the search bar runs under the cube, which stands
+   over the bar's rows there (quiet-stage.css). A command's card stands in
+   the same lane over the search bar, centred on
    it, and at 768px with the panels docked it covered the cube completely
    (I7). While one is up the cube steps above it, and above the status row
    that stands on it too. */

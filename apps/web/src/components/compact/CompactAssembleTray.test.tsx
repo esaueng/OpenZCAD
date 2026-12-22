@@ -83,8 +83,7 @@ function mount(fixture = scissorsManager({ joint: true })) {
       },
       onStatus,
       checkInterference: vi.fn(async () => ({ pairs: [] }) as never)
-    },
-    onStageCovered: vi.fn()
+    }
   });
   const element = () => (
     <AppShell

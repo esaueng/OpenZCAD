@@ -2233,6 +2233,20 @@ export interface NdcFrame {
   maxY: number;
 }
 
+/** How a fit fills its frame, and the roll it lands with. */
+export interface FitStyle {
+  /**
+   * Keeps the established padding as a lower bound (the default): the
+   * model's largest dimension takes at most about half the canvas's height.
+   * A touch stage passes false and is filled to its margin instead: half of
+   * a phone's canvas held landscape left the part 140 px wide on a screen
+   * six times that.
+   */
+  padded?: boolean;
+  /** Screen-up to land with (`CameraPose.up`): a sketch keeps its roll. */
+  up?: THREE.Vector3;
+}
+
 /**
  * Computes the fit pose without touching the live camera: the Z-up isometric
  * home orientation by default, or — given a direction from the target toward
@@ -2253,7 +2267,8 @@ export function computeFitPose(
   objects: THREE.Object3D[],
   viewDirection?: THREE.Vector3,
   margin = 0,
-  frame?: NdcFrame
+  frame?: NdcFrame,
+  { padded = true, up: rolled }: FitStyle = {}
 ): CameraPose {
   const box = new THREE.Box3();
   for (const object of objects) {
@@ -2271,7 +2286,7 @@ export function computeFitPose(
   const center = box.getCenter(new THREE.Vector3());
   const maxDim = Math.max(size.x, size.y, size.z) || 1;
   const halfFov = THREE.MathUtils.degToRad(camera.fov / 2);
-  let distance = (maxDim / 2 / Math.tan(halfFov)) * 2.1;
+  let distance = padded ? (maxDim / 2 / Math.tan(halfFov)) * 2.1 : 0;
   // Without a direction, fit lands on the home orientation: the same iso
   // direction the default camera pose and the ISO view preset use.
   const direction =
@@ -2285,7 +2300,7 @@ export function computeFitPose(
   // for a direction parallel to up. Keep the established padding as a lower
   // bound.
   const basis = new THREE.Matrix4().makeRotationFromQuaternion(
-    tweenOrientationFor(direction)
+    tweenOrientationFor(direction, rolled)
   );
   const right = new THREE.Vector3().setFromMatrixColumn(basis, 0);
   const up = new THREE.Vector3().setFromMatrixColumn(basis, 1);
@@ -2345,21 +2360,25 @@ export function computeFitPose(
     position: target.clone().addScaledVector(direction, distance),
     target,
     near: Math.max(distance / 1000, 0.05),
-    far: distance * 12 + maxDim * 4
+    far: distance * 12 + maxDim * 4,
+    ...(rolled ? { up: rolled.clone() } : {})
   };
 }
 
 /**
  * Puts the live camera on the home fit of `objects`. `frame` frames them into
- * that part of the view instead of the whole canvas (see `computeFitPose`).
+ * that part of the view instead of the whole canvas, `margin` and `style`
+ * how full (see `computeFitPose`).
  */
 export function fitCameraToObjects(
   camera: THREE.PerspectiveCamera,
   controlsTarget: THREE.Vector3,
   objects: THREE.Object3D[],
-  frame?: NdcFrame
+  frame?: NdcFrame,
+  margin = 0,
+  style?: FitStyle
 ) {
-  const pose = computeFitPose(camera, objects, undefined, 0, frame);
+  const pose = computeFitPose(camera, objects, undefined, margin, frame, style);
   camera.position.copy(pose.position);
   controlsTarget.copy(pose.target);
   camera.near = pose.near;

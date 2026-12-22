@@ -23150,7 +23150,8 @@ export function App() {
   // the stage: the viewer reframes only if part of the model is covered.
   // Otherwise panels, menus, workbenches and mode changes never move the
   // camera; the model stays where it was, and closing one never moves it
-  // back.
+  // back. The compact workspace's one sheet takes the room it needs and
+  // gives it back as it goes (`useStageRoom`).
   // Each request is its own record, so the sheet that asked can take it
   // back (it closed, or stopped standing over the stage) before it runs.
   const [clearStageRequests, requestClearStage] = useClearStageRequests();
@@ -45151,7 +45152,6 @@ export function App() {
           onSelectAll={() => void handleSketchClipboardKey('a')}
           onCopy={() => void handleSketchClipboardKey('c')}
           onPaste={() => void handleSketchClipboardKey('v')}
-          onStageCovered={requestClearStage}
         />
       </ErrorBoundary>
     ) : null;
@@ -45990,7 +45990,6 @@ export function App() {
                 : {}),
               onInterferenceCheckStart: noteInterferenceCheck
             }}
-            onStageCovered={requestClearStage}
           />
         ) : viewMode ? (
           <LazyCompactModeTray
@@ -46028,7 +46027,6 @@ export function App() {
                   }
                 : null
             }}
-            onStageCovered={requestClearStage}
           />
         ) : (
           <LazyCompactModeTray
@@ -46074,7 +46072,6 @@ export function App() {
             exactExport={shownExactExportControls}
             onExportStep={() => void handleExportStep()}
             onOpenMeshExport={openMeshExport}
-            onStageCovered={requestClearStage}
           />
         )}
       </ErrorBoundary>
@@ -46245,8 +46242,7 @@ export function App() {
                         on: measuring,
                         toggle: toggleMeasure,
                         dock: measurementDock
-                      },
-                      onStageCovered: requestClearStage
+                      }
                     }
                   : null,
               sheetKey: `${commandCardKey}|${inspectorKey}|${inPlaceKey}|${

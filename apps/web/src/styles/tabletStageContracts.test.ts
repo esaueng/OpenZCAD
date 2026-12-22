@@ -62,18 +62,36 @@ describe('the tablet stage on an iPad', () => {
   });
 
   // Fillet's row lifted Undo over it, away from the thumb that used it, and
-  // Draw's lifted it on a change of mode.
-  it('leaves Undo in the bottom row beside every row, a mode’s or a command’s', () => {
-    const lowered = selectorsWith(
-      css,
-      /bottom:\s*calc\(var\(--tablet-gap\)\s*\+\s*14px\)/
+  // a selection, a panel and All tools each to a height of their own (the
+  // UI review): one height, which nothing on the stage changes.
+  it('keeps the bottom row at one height whatever the stage holds', () => {
+    const setting = selectorsWith(css, /--stage-row-bottom:/);
+    expect(setting).toEqual([
+      ".app-shell[data-tablet], .app-shell[data-tablet]:has(.compact-sheet[data-detent='peek'])",
+      // But for the planes' row on a narrower iPad, which reaches the corners.
+      ".app-shell[data-tablet]:has( .compact-sheet[data-detent='peek'] .sketch-plane-prompt )"
+    ]);
+    expect(rules(css, setting[0]!).join('\n')).toMatch(
+      /--stage-row-bottom:\s*calc\(\s*var\(--tablet-foot, 0px\)\s*\+\s*var\(--tablet-gap\)\s*\+\s*14px\s*\)/
     );
-    expect(lowered).toHaveLength(1);
-    expect(lowered[0]).toContain(
-      ".app-shell[data-tablet]:has(.compact-sheet[data-detent='peek'].is-row)"
-    );
-    // Still its own line for a selection chip or a stage tray.
-    expect(lowered[0]).toContain('.compact-selection-chip');
-    expect(lowered[0]).toContain('.compact-stage-tray:not(:empty)');
+    // The one other place the row is set lines the pinned tray's buttons up
+    // with it.
+    expect(
+      selectorsWith(css, /[^-]bottom:[^;]*--stage-row-bottom/).filter(
+        (selector) => selector.includes('.compact-stage-controls')
+      )
+    ).toEqual([
+      '.app-shell[data-tablet] .compact-stage-controls:has(> .compact-tray)'
+    ]);
+  });
+
+  // The ruler's foot stood under Undo whenever a selection raised the row.
+  it('stands the scale bar on the same height as the row under it', () => {
+    expect(
+      rules(
+        css,
+        '.app-shell[data-tablet] .workspace.column-layout .viewport-scale-indicator'
+      ).join('\n')
+    ).toMatch(/bottom:\s*calc\(\s*var\(--stage-row-bottom\)/);
   });
 });

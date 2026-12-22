@@ -71,17 +71,13 @@ import {
 } from './compactSlots';
 import {
   COMPACT_PANEL_TITLES,
+  COMPACT_SIDE_SHEET_MEDIA,
   PANEL_SHEET_PAGE,
   type CompactPanelId
 } from './panelSheet';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
-import {
-  PHONE_TURN_FIT,
-  TABLET_OPENING_FIT,
-  TrayCaption,
-  whenSheetSettles,
-  whenWindowTurns
-} from './CompactTray';
+import { TrayCaption } from './CompactTray';
+import { useStageRoom } from './useStageRoom';
 import { SheetHeadAction } from './sheetHeadAction';
 import { ContextTray } from './ContextTray';
 import { ProjectSheet } from './ProjectSheet';
@@ -582,6 +578,10 @@ export default function CompactWorkspace({
     }
   }, [dispatch, hasModeTray, hasSheetContent, trayPage]);
 
+  // Fit frames the solids: a sketch and a drawing bring their own.
+  const fitShown =
+    onFit !== undefined && !sketch && workspaceMode !== 'drawing';
+
   const shell = () => chromeRef.current?.closest('.app-shell') ?? null;
   const panelBar = () => {
     const tabs = tabsRef.current;
@@ -598,73 +598,6 @@ export default function CompactWorkspace({
     ],
     []
   );
-  // Keep checking the same model across the Split View boundary, including
-  // when a narrow pane shrinks further. A manual camera move takes priority.
-  const requestClearStage = panels.onStageCovered;
-  const checkTabletStage =
-    tabletLayout &&
-    state.detent !== 'full' &&
-    !sketch &&
-    workspaceMode !== 'drawing' &&
-    !commandRowPresent &&
-    !keypadUp;
-  useEffect(() => {
-    if (!checkTabletStage || !requestClearStage) return;
-    let withdraw: (() => void) | undefined;
-    let stop: (() => void) | undefined;
-    const resize = () => {
-      stop?.();
-      withdraw?.();
-      const request = () => {
-        withdraw = requestClearStage(TABLET_OPENING_FIT);
-      };
-      if (tablet) request();
-      // Below the tablet breakpoint the sheet animates to its new height.
-      else
-        stop = whenSheetSettles(
-          chromeRef.current?.querySelector('.compact-sheet') ?? null,
-          request
-        );
-    };
-    resize();
-    window.addEventListener('resize', resize);
-    return () => {
-      window.removeEventListener('resize', resize);
-      stop?.();
-      withdraw?.();
-    };
-  }, [checkTabletStage, requestClearStage, tablet, state.detent]);
-  // A phone turned continues the opening fit too (`PHONE_TURN_FIT`), once
-  // its sheet has settled into the new stage: the camera's distance framed
-  // for the stage held landscape cropped both sides of the upright one.
-  // Only while the viewer still owns the pose: a gesture or a view the user
-  // asked for drops it, unless the turn left the model wholly off screen.
-  const checkPhoneTurn =
-    !tabletLayout &&
-    state.detent !== 'full' &&
-    !sketch &&
-    workspaceMode !== 'drawing';
-  useEffect(() => {
-    if (!checkPhoneTurn || !requestClearStage) return;
-    let withdraw: (() => void) | undefined;
-    let stop: (() => void) | undefined;
-    const stopTurns = whenWindowTurns(() => {
-      stop?.();
-      withdraw?.();
-      stop = whenSheetSettles(
-        chromeRef.current?.querySelector('.compact-sheet') ?? null,
-        () => {
-          withdraw = requestClearStage(PHONE_TURN_FIT);
-        }
-      );
-    });
-    return () => {
-      stopTurns();
-      stop?.();
-      withdraw?.();
-    };
-  }, [checkPhoneTurn, requestClearStage]);
-
   // The notice host stands beside the sheet, outside the stage it makes
   // inert at full height: its Undo (a toast's, the status line's) is part
   // of the sheet's focus trap there.
@@ -793,6 +726,25 @@ export default function CompactWorkspace({
   // workspace's, no running tool's row, no keypad.
   const trayOnly =
     trayShown && !hasSheetContent && !commandRowPresent && !keypadUp;
+  // The camera keeps the model where the sheet leaves it in view. Two
+  // sheets it leaves alone: a phone's held upright under a running tool,
+  // whose picks and handles stay where they were tapped (the viewer lifts a
+  // covered handle clear itself), and the tray come up for a line saying
+  // why a verb is off.
+  const sideSheet = useMediaQuery(COMPACT_SIDE_SHEET_MEDIA);
+  const stageHasModel = workspaceMode !== 'drawing';
+  useStageRoom({
+    root: chromeRef,
+    request: panels.onStageCovered,
+    stands:
+      stageHasModel && (state.detent === 'half' || state.detent === 'full'),
+    asks:
+      state.detent === 'half' &&
+      !(trayOnly && state.stack.length === 0) &&
+      (tablet || sideSheet || !(commandRowPresent || keypadUp)),
+    turns: stageHasModel && !sketch,
+    tablet: tabletLayout
+  });
   // Build's tray pulled up opens All tools at the height it was pulled to:
   // the tray alone at half or full was a row over blank space (the space
   // review; the owner's choice).
@@ -1327,7 +1279,6 @@ export default function CompactWorkspace({
                 </SheetHeadAction>
               ) : null}
               <CompactPanelSheet
-                stageManaged={tabletLayout}
                 panels={
                   panelSegments &&
                   panels.warningCount === 0 &&
@@ -1773,22 +1724,6 @@ export default function CompactWorkspace({
               onLaunch={closePages}
             />
           ) : null}
-          {onFit &&
-          !sketch &&
-          workspaceMode !== 'drawing' &&
-          !selectionLabel &&
-          !analysisKind &&
-          !trayPage &&
-          !commandRowPresent ? (
-            <button
-              type="button"
-              className="compact-float-button compact-fit"
-              aria-label="Fit view"
-              onClick={onFit}
-            >
-              <Maximize2 size={20} aria-hidden="true" />
-            </button>
-          ) : null}
           {analysisKind && !analysisPanelShown ? (
             <button
               type="button"
@@ -1814,6 +1749,19 @@ export default function CompactWorkspace({
               <span className="compact-selection-text">{selectionLabel}</span>
             </button>
           ) : null}
+          {/* Last, at the row's end, whatever else the row holds: with a
+              face picked, or a tool or a page up, the part is most likely
+              to have left the stage, and its place went to the chip. */}
+          {fitShown ? (
+            <button
+              type="button"
+              className="compact-float-button compact-fit"
+              aria-label="Fit view"
+              onClick={onFit}
+            >
+              <Maximize2 size={20} aria-hidden="true" />
+            </button>
+          ) : null}
           {/* A tray's row on the stage (the sketch's relations), over the
               undo pair and the chip: last, so it wraps to a row above. */}
           <div ref={setTrayStageHost} className="compact-stage-tray" />
@@ -1828,6 +1776,11 @@ export default function CompactWorkspace({
             onDisplay={() => openInspectPage(INSPECT_DISPLAY_PAGE)}
             onSectionPage={() => openInspectPage(INSPECT_SECTION_PAGE)}
             promptHost={trayStageHost}
+            row={[
+              fitShown ? 'fit' : '',
+              selectionLabel ?? '',
+              analysisKind && !analysisPanelShown ? analysisKind : ''
+            ].join('|')}
           />
         ) : null}
         <BottomSheet
@@ -1876,10 +1829,7 @@ export default function CompactWorkspace({
                 hidden={commandRowPresent || cardShown}
               >
                 {build ? (
-                  <BuildMeasurePage
-                    measure={build.measure}
-                    onStageCovered={build.onStageCovered}
-                  />
+                  <BuildMeasurePage measure={build.measure} />
                 ) : null}
                 {build ? (
                   commandRowPresent || cardShown ? null : (

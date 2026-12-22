@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  arrangePalette,
   compactStageObstacleRects,
   DEFAULT_INSPECT_PALETTE,
   INSPECT_PALETTE_STORAGE_KEY,
@@ -11,11 +12,14 @@ import {
   placementAt,
   readInspectPalette,
   readToolNames,
+  rectsOverlap,
   resetInspectPaletteForTests,
+  rowSlot,
   subscribeInspectPalette,
   writeInspectPalette,
   writeToolNames,
-  type PaletteRect
+  type PaletteRect,
+  type PaletteStage
 } from './inspectPalette';
 
 afterEach(() => {
@@ -27,11 +31,13 @@ const PHONE_STAGE: PaletteRect = { left: 8, top: 60, right: 382, bottom: 780 };
 const SIZE = { width: 52, height: 196 };
 
 describe('the inspection palette’s device storage', () => {
-  it('starts at the trailing edge, open, on each frame', () => {
+  it('starts open: in a phone’s floating row, at an iPad’s trailing edge', () => {
     expect(readInspectPalette('phone')).toEqual(DEFAULT_INSPECT_PALETTE.phone);
+    expect(readInspectPalette('phone').docked).toBe(true);
     expect(readInspectPalette('tablet')).toEqual(
       DEFAULT_INSPECT_PALETTE.tablet
     );
+    expect(readInspectPalette('tablet').docked).toBeUndefined();
     expect(readToolNames()).toBe('on-demand');
   });
 
@@ -56,17 +62,40 @@ describe('the inspection palette’s device storage', () => {
   it('clamps and repairs whatever storage holds', () => {
     localStorage.setItem(
       INSPECT_PALETTE_STORAGE_KEY,
-      JSON.stringify({ phone: { x: 7, y: 'low', collapsed: 'yes' } })
+      JSON.stringify({ phone: { x: 7, y: 0.5, collapsed: 'yes' } })
     );
     expect(readInspectPalette('phone')).toEqual({
       x: 1,
-      y: DEFAULT_INSPECT_PALETTE.phone.y,
+      y: 0.5,
       collapsed: false
     });
+    localStorage.setItem(
+      INSPECT_PALETTE_STORAGE_KEY,
+      JSON.stringify({ phone: { x: 7, y: 'low' } })
+    );
+    expect(readInspectPalette('phone')).toEqual(DEFAULT_INSPECT_PALETTE.phone);
     localStorage.setItem(INSPECT_PALETTE_STORAGE_KEY, '{not json');
     expect(readInspectPalette('tablet')).toEqual(
       DEFAULT_INSPECT_PALETTE.tablet
     );
+  });
+
+  // A device that kept the palette before the row had a place for it: one
+  // left in the corner it opened in moves there, one dragged stays put.
+  it('docks one kept where it used to open, not one that was moved', () => {
+    const kept = (phone: object) => {
+      localStorage.setItem(
+        INSPECT_PALETTE_STORAGE_KEY,
+        JSON.stringify({ phone })
+      );
+      return readInspectPalette('phone').docked === true;
+    };
+    expect(kept({ x: 1, y: 1, collapsed: true })).toBe(true);
+    expect(kept({ x: 0.4, y: 1, collapsed: false })).toBe(false);
+    // Since then, dragged to that very corner: said outright.
+    writeInspectPalette('phone', { x: 1, y: 1, collapsed: false });
+    resetInspectPaletteForTests();
+    expect(readInspectPalette('phone').docked).toBeUndefined();
   });
 
   it('holds a choice for the visit when storage refuses it', () => {
@@ -209,6 +238,137 @@ describe('where the palette may stand', () => {
     const short = { left: 8, top: 60, right: 382, bottom: 300 };
     const beside = placePalette({ x: 1, y: 0 }, SIZE, short, cube);
     expect(beside.left + SIZE.width).toBeLessThanOrEqual(cube.left);
+  });
+});
+
+describe('the gap in the floating row', () => {
+  const row = { left: 8, top: 636, right: 385, bottom: 680 };
+  const undo = { left: 8, top: 636, right: 96, bottom: 680 };
+  const fit = { left: 341, top: 636, right: 385, bottom: 680 };
+
+  it('is between Undo and Fit, or what a chip leaves of it', () => {
+    expect(rowSlot(row, [undo, fit])).toEqual({
+      left: 96 + PALETTE_GAP,
+      right: 341 - PALETTE_GAP,
+      top: 636,
+      bottom: 680
+    });
+    const chip = { left: 252, top: 636, right: 333, bottom: 680 };
+    expect(rowSlot(row, [undo, chip, fit])?.right).toBe(252 - PALETTE_GAP);
+  });
+
+  it('is on the row’s foot, whatever wraps above it', () => {
+    // The sketch's relations stand over Undo.
+    const tall = { ...row, top: 580 };
+    const relations = { left: 8, top: 580, right: 385, bottom: 624 };
+    expect(rowSlot(tall, [undo, fit, relations])).toEqual(
+      rowSlot(row, [undo, fit])
+    );
+  });
+
+  it('is none in an empty row', () => {
+    expect(rowSlot(row, [])).toBeNull();
+    expect(rowSlot(null, [undo])).toBeNull();
+  });
+});
+
+describe('arrangePalette', () => {
+  const docked = { x: 1, y: 1, collapsed: false, docked: true } as const;
+  const placed = { x: 1, y: 1, collapsed: false };
+  const phone = { unit: 44, tools: 4, frame: 'phone' } as const;
+  const tablet = { unit: 44, tools: 4, frame: 'tablet' } as const;
+  const stage = (overrides: Partial<PaletteStage> = {}): PaletteStage => ({
+    room: { left: 8, top: 119, right: 385, bottom: 628 },
+    slot: { left: 104, top: 636, right: 333, bottom: 680 },
+    cube: { left: 297, top: 119, right: 385, bottom: 207 },
+    guide: null,
+    ...overrides
+  });
+  const boxOf = (at: {
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+  }) => ({
+    left: at.left,
+    top: at.top,
+    right: at.left + at.width,
+    bottom: at.top + at.height
+  });
+
+  // The UI review: upright on the stage, it stood on the end of the model at
+  // rest and in the middle of it with a sheet up.
+  it('stands in a phone’s row, whole, beside Fit', () => {
+    const at = arrangePalette(docked, phone, stage());
+    expect(at).toMatchObject({
+      inRow: true,
+      folded: false,
+      orientation: 'horizontal',
+      height: 44
+    });
+    expect(at.left + at.width).toBe(333);
+    expect(at.top).toBe(636);
+  });
+
+  it('folds in the row while a chip leaves it less, and opens over it', () => {
+    const narrow = stage({
+      slot: { left: 104, top: 636, right: 244, bottom: 680 }
+    });
+    expect(arrangePalette(docked, phone, narrow)).toMatchObject({
+      inRow: true,
+      folded: true,
+      width: 44
+    });
+    const raised = arrangePalette(docked, { ...phone, raised: true }, narrow);
+    expect(raised).toMatchObject({ inRow: false, folded: false });
+    expect(raised.top + raised.height).toBeLessThanOrEqual(628);
+  });
+
+  it('stands where it was dragged, clear of the cube', () => {
+    const at = arrangePalette({ ...placed, y: 0 }, phone, stage());
+    expect(at).toMatchObject({ inRow: false, orientation: 'vertical' });
+    expect(rectsOverlap(boxOf(at), stage().cube)).toBe(false);
+  });
+
+  // With a sheet at half, the stage over it is shorter than the cube and an
+  // upright palette: that one stood in the middle of the model.
+  it('goes to the row when there is no room for it under the cube', () => {
+    const half = stage({
+      room: { left: 8, top: 119, right: 385, bottom: 375 },
+      slot: { left: 104, top: 383, right: 333, bottom: 427 }
+    });
+    expect(arrangePalette(placed, phone, half).inRow).toBe(true);
+    // An iPad has no such row: it folds.
+    expect(arrangePalette(placed, tablet, half)).toMatchObject({
+      inRow: false,
+      folded: true
+    });
+    // Under a finger it follows it, whatever it is over.
+    expect(
+      arrangePalette(placed, { ...tablet, moving: true }, half).folded
+    ).toBe(false);
+  });
+
+  // Issue 3295: on the modeling guide's Next and Close.
+  it('stands above the modeling guide, or gives way to it', () => {
+    const guide = { left: 8, top: 560, right: 385, bottom: 628 };
+    const at = arrangePalette(placed, phone, stage({ guide }));
+    expect(at).toMatchObject({ inRow: false, folded: false });
+    expect(at.top + at.height).toBe(560 - PALETTE_GAP);
+    const tall = { ...guide, top: 330 };
+    const gives = arrangePalette(placed, phone, stage({ guide: tall }));
+    expect(gives.inRow).toBe(true);
+    const folded = arrangePalette(placed, tablet, stage({ guide: tall }));
+    expect(rectsOverlap(boxOf(folded), tall)).toBe(false);
+  });
+
+  it('gives way to a section bar with no room beside it', () => {
+    expect(
+      arrangePalette(placed, { ...phone, crowded: true }, stage()).inRow
+    ).toBe(true);
+    expect(
+      arrangePalette(placed, { ...tablet, crowded: true }, stage()).folded
+    ).toBe(true);
   });
 });
 
