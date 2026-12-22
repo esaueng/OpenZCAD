@@ -6,6 +6,44 @@
    the paint: track, item, hover, selection, focus and disabled.
    styles/primitivesContracts.test.ts fails when a host repaints one. */
 
+/* ── Field box ─────────────────────────────────────────────
+   One box around a bare input or select and whatever stands beside it (a
+   glass, a unit, a menu). The box is what looks like a field, so the box
+   takes a field's focus: the Objects search drew none at all, and the
+   others each a different one. A button in the box rings itself. */
+:is(
+  .object-filter,
+  .history-find,
+  .settings-search,
+  .activity-log-search,
+  .command-flyout-search,
+  .start-launch-field,
+  .sharing-invite,
+  .motion-number,
+  .analysis-number,
+  .rail-section-value
+):has(:is(input, select):focus) {
+  border-color: var(--color-accent);
+  box-shadow: var(--field-focus-ring);
+}
+
+:is(
+    .object-filter,
+    .history-find,
+    .settings-search,
+    .activity-log-search,
+    .command-flyout-search,
+    .start-launch-field,
+    .sharing-invite,
+    .motion-number,
+    .analysis-number,
+    .rail-section-value
+  )
+  :is(input, select):is(:focus, :focus-visible) {
+  outline: none;
+  box-shadow: none;
+}
+
 /* ── Segmented control ─────────────────────────────────────
    A short choice shown whole. The track is a recessed surface and the
    chosen item a solid accent fill (owner decision, 2026-11-30): a tint
@@ -403,6 +441,14 @@ input:disabled + .oz-switch {
   min-height: var(--compact-target, 44px);
 }
 
+/* Two buttons of one width read as a pair only if both are buttons: Cancel
+   keeps a face here, where the desktop's narrower one is bare. */
+[data-shell='compact']
+  .oz-dialog-footer
+  > .secondary:not(.danger, :hover:not(:disabled), :focus-visible) {
+  background: var(--color-surface-2);
+}
+
 /* ── On-state buttons (owner decision 6) ───────────────────
    A rail button that is on, and the flyout items and tiles that arm a
    tool, are the solid accent with the on-accent icon, on the phone too.
@@ -474,7 +520,7 @@ input:disabled + .oz-switch {
 
 /* A touch leaves :hover standing, so only a pointer that hovers lights an
    unchosen item it is over. */
-@media (hover: hover) {
+@media (any-hover: hover) {
   .oz-segment:hover:not(
       [aria-pressed='true'],
       [aria-selected='true'],

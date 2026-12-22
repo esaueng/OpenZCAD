@@ -241,7 +241,7 @@
   color: var(--color-text-subtle);
 }
 
-@media (hover: hover) {
+@media (any-hover: hover) {
   .about-link:hover {
     color: var(--color-text);
     background: var(--color-surface-hover);

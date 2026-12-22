@@ -3,6 +3,7 @@ import type {
   DerivedBodyRepresentation,
   ParameterNode
 } from '@openzcad/shared';
+import { useMediaQuery } from '../../hooks/useMediaQuery';
 import type { ModelPanelSource } from './modelPanelProps';
 import {
   AddParameterRow,
@@ -75,6 +76,7 @@ export function ParametersPanel({
   rowFrame
 }: ParametersPanelProps) {
   const table = parameterTable(parameters);
+  const coarsePointer = useMediaQuery('(pointer: coarse)');
   return (
     <>
       <div className="param-list">
@@ -110,6 +112,7 @@ export function ParametersPanel({
             onConfigureToggle={onConfigureToggle}
             table={table}
             {...(rowFrame ? { frame: rowFrame } : {})}
+            actionsMenu={coarsePointer}
           />
         ))}
         <AddParameterRow

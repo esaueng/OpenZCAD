@@ -514,6 +514,14 @@
   opacity: 1;
 }
 
+/* Touch: nothing hovers, so they show at rest (sidebar.css's row-controls
+   note). A tap on the row used to bring them up by leaving :hover behind. */
+@media (hover: none) {
+  .view-mode-rail-action {
+    opacity: 1;
+  }
+}
+
 .view-mode-rail-action:hover {
   color: var(--color-text);
   background: var(--color-surface-2);

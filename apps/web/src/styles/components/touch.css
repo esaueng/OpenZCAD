@@ -38,8 +38,49 @@ body {
     font-size: 17px !important;
   }
 
-  .app-shell {
+  /* iOS flashes a grey rectangle over whatever is tapped, square over round
+     rows and pills. Every control draws its own press (pressed.css), so the
+     flash is off everywhere: it is inherited, and the library, Settings and
+     the dialogs stand outside the workspace's shell. */
+  html {
     -webkit-tap-highlight-color: transparent;
+  }
+
+  /* Holding a control is a press, a drag or its own hold menu, never a
+     request to select its label: WebKit's selection and callout arrive as
+     the app's hold does (touchLongPress.ts), and took it. The bars around
+     the controls go with them, so a hold that lands just beside one starts
+     nothing either. What is read or copied (keys, links, refusals, log
+     lines, comments, replies) is none of these and stays selectable. */
+  button,
+  summary,
+  label,
+  [role='button'],
+  [role='menuitem'],
+  [role='menuitemradio'],
+  [role='menuitemcheckbox'],
+  [role='tab'],
+  [role='option'],
+  [role='radio'],
+  [role='switch'],
+  .topbar,
+  .context-menu,
+  .model-panel-header,
+  .settings-nav,
+  .start-launch-head,
+  .start-folders-head,
+  .start-list-head,
+  .start-learn-head,
+  .start-column-foot,
+  .start-tile-project.is-reorderable,
+  .compact-header,
+  .compact-tabs,
+  .compact-tray,
+  .compact-sheet-grabber,
+  .compact-library-top {
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
   }
 
   .viewer-host {
@@ -48,6 +89,10 @@ body {
     user-select: none;
   }
 
+  /* A field inherits neither: WebKit would take no typing in it. */
+  input,
+  textarea,
+  [contenteditable]:not([contenteditable='false']),
   .viewer-host
     :is(input, textarea, [contenteditable]:not([contenteditable='false'])) {
     -webkit-user-select: text;

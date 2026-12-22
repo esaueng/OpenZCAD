@@ -620,10 +620,6 @@
   font-variant-numeric: tabular-nums;
 }
 
-.rail-section-value:focus-within {
-  border-color: var(--color-accent);
-}
-
 .rail-section-value input {
   width: 100%;
   min-width: 0;
@@ -1773,14 +1769,6 @@
   color: var(--color-text);
   font: inherit;
   text-align: right;
-}
-
-.analysis-number input:focus {
-  outline: none;
-}
-
-.analysis-number:focus-within {
-  border-color: var(--color-accent);
 }
 
 .analysis-unit {

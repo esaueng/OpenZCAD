@@ -151,9 +151,18 @@ describe('dialog layout', () => {
 
 describe('dialog focus', () => {
   it('draws a focus indicator on the borderless sharing invite field', () => {
-    // `.sharing-invite input:focus` strips border, shadow and outline.
-    expect(rule('.sharing-invite input:focus-visible')).toMatch(
-      /box-shadow:\s*inset 0 -2px 0 var\(--color-accent\)/
+    // The input is bare; its box takes the shared field ring
+    // (primitives.css), and nothing here may take it away again.
+    const primitives = readFileSync(
+      resolve(__dirname, './components/primitives.css'),
+      'utf8'
     );
+    const box =
+      /:is\(([^)]*\.sharing-invite[^)]*)\):has\(:is\(input, select\):focus\)\s*\{([^}]*)\}/.exec(
+        primitives
+      );
+    expect(box?.[2]).toMatch(/border-color:\s*var\(--color-accent\)/);
+    expect(box?.[2]).toMatch(/box-shadow:\s*var\(--field-focus-ring\)/);
+    expect(modals).not.toMatch(/\.sharing-invite:focus/);
   });
 });

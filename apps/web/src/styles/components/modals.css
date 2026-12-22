@@ -1467,8 +1467,14 @@
 }
 
 .palette-row.disabled {
-  opacity: var(--opacity-disabled);
+  opacity: 1;
   cursor: not-allowed;
+}
+
+/* The command fades, not its reason: that line is what says how to get the
+   command back, as in the viewport's context menu. */
+.palette-row.disabled > :not(.palette-reason) {
+  opacity: var(--opacity-disabled);
 }
 
 .palette-icon {
@@ -1487,8 +1493,7 @@
   white-space: nowrap;
 }
 
-.palette-group,
-.palette-reason {
+.palette-group {
   color: var(--color-text-subtle);
   font-size: var(--fs-mini);
   white-space: nowrap;
@@ -1505,6 +1510,9 @@
 
 .palette-reason {
   min-width: 0;
+  color: var(--color-text-muted);
+  font-family: var(--font-ui);
+  font-size: var(--fs-mini);
   white-space: normal;
   overflow-wrap: anywhere;
 }
@@ -1725,10 +1733,6 @@
   background: var(--color-bg);
 }
 
-.sharing-invite:focus-within {
-  border-color: var(--color-accent);
-}
-
 .sharing-invite input {
   flex: 1;
   min-width: 0;
@@ -1738,19 +1742,6 @@
   background: transparent;
   color: var(--color-text);
   font-size: var(--fs-sm);
-}
-
-.sharing-invite input:focus {
-  outline: none;
-  box-shadow: none;
-  border: none;
-}
-
-/* Borderless by design, but never without a focus mark: the rule above
-   removed all three, so a keyboard user could not see the field they had
-   tabbed into. */
-.sharing-invite input:focus-visible {
-  box-shadow: inset 0 -2px 0 var(--color-accent);
 }
 
 .sharing-invite select,

@@ -44,11 +44,6 @@
   touch-action: none;
 }
 
-.drawing-canvas:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 2px;
-}
-
 .drawing-paper {
   fill: #ffffff;
   filter: drop-shadow(0 2px 10px rgb(0 0 0 / 35%));

@@ -155,6 +155,7 @@
 }
 
 .compact-project-name {
+  --focus-ring-inset: -2px;
   margin: 0;
   min-width: 0;
   overflow: hidden;
@@ -206,21 +207,10 @@
 /* A touch leaves :hover standing on what it tapped: More kept a filled
    circle after its sheet closed (the iPhone review, plainest in light).
    Only a pointer that hovers lights the compact frame's controls. */
-@media (hover: hover) {
+@media (any-hover: hover) {
   .compact-icon-button:hover {
     background: var(--color-surface-hover);
   }
-}
-
-.compact-icon-button:focus-visible,
-.compact-tab:focus-visible,
-.compact-float-button:focus-visible,
-.compact-selection-chip:focus-visible,
-.compact-analysis-chip:focus-visible,
-.compact-menu-row:focus-visible,
-.compact-sheet-grabber:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 2px;
 }
 
 .compact-icon-button[aria-expanded='true'] {
@@ -262,12 +252,6 @@
   font-size: var(--fs-sm);
   font-weight: var(--fw-semibold);
   cursor: pointer;
-}
-
-.compact-mode-button:focus-visible,
-.compact-mode-item:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 2px;
 }
 
 .compact-mode-chevron {
@@ -328,7 +312,7 @@
 .compact-mode-item > svg {
   flex: 0 0 auto;
 }
-@media (hover: hover) {
+@media (any-hover: hover) {
   .compact-mode-item:hover:not(.active) {
     background: var(--color-surface-hover);
   }
@@ -694,6 +678,7 @@
 }
 
 .compact-sheet-grabber {
+  --focus-ring-inset: -2px;
   min-width: 0;
   min-height: var(--compact-target);
   display: flex;
@@ -820,7 +805,7 @@
   color: var(--color-text-muted);
 }
 
-@media (hover: hover) {
+@media (any-hover: hover) {
   .compact-sheet-close:hover {
     background: var(--color-border-strong);
     background-clip: content-box;
@@ -1120,7 +1105,7 @@
   text-align: left;
   cursor: pointer;
 }
-@media (hover: hover) {
+@media (any-hover: hover) {
   .compact-menu-row:hover:not([aria-pressed='true']) {
     background: var(--color-surface-hover);
   }
@@ -1252,7 +1237,7 @@
   width: 22px;
   height: 22px;
 }
-@media (hover: hover) {
+@media (any-hover: hover) {
   .compact-tray-button:hover:not(
       .active,
       [aria-pressed='true'],
@@ -1286,8 +1271,6 @@
   color: var(--color-text-dim);
 }
 
-.compact-tray-button:focus-visible,
-.compact-tool-tile:focus-visible,
 .compact-search-input:focus-visible {
   outline: 2px solid var(--color-accent);
   outline-offset: 2px;
@@ -2018,7 +2001,7 @@
   border-radius: var(--radius-lg, 16px);
   cursor: pointer;
 }
-@media (hover: hover) {
+@media (any-hover: hover) {
   .compact-tool-tile:hover:not(.active) {
     background: var(--color-surface-hover);
   }
@@ -2238,7 +2221,7 @@
   ) {
   background: transparent;
 }
-@media (hover: hover) {
+@media (any-hover: hover) {
   .compact-tray.is-mode
     .compact-tray-button:hover:not(
       .active,
@@ -2277,9 +2260,6 @@
   cursor: not-allowed;
 }
 
-.compact-tray-button:focus-visible,
-.compact-round-button:focus-visible,
-.compact-choice:focus-visible,
 .compact-param-value:focus-visible {
   outline: 2px solid var(--color-accent);
   outline-offset: 2px;
@@ -2436,7 +2416,7 @@
     ) {
     background: var(--color-surface-2);
   }
-  @media (hover: hover) {
+  @media (any-hover: hover) {
     .compact-tray.is-mode
       .compact-tray-button:has(> .compact-tray-caption):hover:not(
         .active,
@@ -2811,12 +2791,6 @@
   cursor: pointer;
 }
 
-.compact-finish-button:focus-visible,
-.compact-relation-chip:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 2px;
-}
-
 /* The tools scroll; Finish spline before them and All sketch tools after
    them stay put. */
 .compact-tray.is-sketch {
@@ -2863,11 +2837,6 @@
   border-width: 0 0 5px 5px;
   border-color: transparent transparent currentColor;
   opacity: 0.6;
-}
-
-.compact-tray-button.has-types {
-  -webkit-touch-callout: none;
-  user-select: none;
 }
 
 .compact-tray.is-mode .compact-tray-button.is-confirm {
@@ -3140,19 +3109,10 @@
   color: var(--color-warning);
   cursor: pointer;
 }
-@media (hover: hover) {
+@media (any-hover: hover) {
   .compact-warning-badge:hover {
     background: var(--color-surface-hover);
   }
-}
-
-.compact-warning-badge:focus-visible,
-.compact-row-main:focus-visible,
-.compact-row-action:focus-visible,
-.compact-verb:focus-visible,
-.compact-action-sheet-item:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 2px;
 }
 
 .compact-warning-count {
@@ -3178,15 +3138,10 @@
   font: inherit;
   cursor: pointer;
 }
-@media (hover: hover) {
+@media (any-hover: hover) {
   .compact-refusal-chip:hover {
     background: var(--color-surface-hover);
   }
-}
-
-.compact-refusal-chip:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 2px;
 }
 
 .compact-refusal-text {
@@ -3715,15 +3670,10 @@
   background: transparent;
   cursor: pointer;
 }
-@media (hover: hover) {
+@media (any-hover: hover) {
   .compact-row-refused.is-reopen:hover {
     background: var(--color-surface-hover);
   }
-}
-
-.compact-row-refused.is-reopen:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 2px;
 }
 
 /* A failed pick an earlier failure explains, as the regular History's
@@ -3747,16 +3697,11 @@
   white-space: nowrap;
   cursor: pointer;
 }
-@media (hover: hover) {
+@media (any-hover: hover) {
   .compact-row-blocked:hover {
     color: var(--color-error-text);
     background: var(--color-surface-hover);
   }
-}
-
-.compact-row-blocked:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 2px;
 }
 
 /* On a narrow phone the badge keeps only its step number (#N): with the
@@ -4131,7 +4076,7 @@
   color: var(--color-text);
   cursor: pointer;
 }
-@media (hover: hover) {
+@media (any-hover: hover) {
   .compact-verb:hover:not([aria-pressed='true']) {
     background: var(--color-surface-hover);
   }
@@ -4259,7 +4204,7 @@
   text-align: left;
   cursor: pointer;
 }
-@media (hover: hover) {
+@media (any-hover: hover) {
   .compact-action-sheet-item:hover {
     background: var(--color-surface-hover);
   }
@@ -4662,11 +4607,6 @@
   cursor: not-allowed;
 }
 
-.compact-draw-new-sheet:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 2px;
-}
-
 .app-shell[data-shell='compact'] .drawing-stage {
   gap: var(--sp-2);
   padding: var(--sp-2) max(var(--sp-2), env(safe-area-inset-right))
@@ -4742,12 +4682,6 @@
 .compact-draw-run-button.is-done {
   background: var(--color-accent);
   color: var(--color-on-accent);
-}
-
-.compact-draw-run-button:focus-visible,
-.compact-draw-chip:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 2px;
 }
 
 /* A page: tiles first, then the regular panel's sections, at thumb size. */

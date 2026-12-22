@@ -66,10 +66,6 @@
   background-position-x: right 2px;
 }
 
-.object-filter input:focus {
-  box-shadow: none;
-}
-
 /* Find and the type filter on one row: the search takes what the type
    picker, sized to its longest option, leaves. */
 .object-toolbar {
@@ -866,10 +862,6 @@
   font-size: var(--fs-xs);
 }
 
-.history-find input:focus {
-  box-shadow: none;
-}
-
 /* The browser's own clear button is a small accent-blue glyph in no theme;
    Escape and the Find toggle already clear the field. */
 .history-find input::-webkit-search-cancel-button {
@@ -1357,11 +1349,6 @@ button.history-pending-row:hover {
   background: color-mix(in srgb, var(--color-error) 14%, transparent);
 }
 
-button.history-pending-row:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 1px;
-}
-
 .history-pending-name {
   flex: 1 1 auto;
   min-width: 0;
@@ -1404,11 +1391,6 @@ button.history-row-refused.is-reopen:hover {
   background: color-mix(in srgb, var(--color-error) 14%, transparent);
 }
 
-button.history-row-refused.is-reopen:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 1px;
-}
-
 /* A failed pick an earlier failure on the same body explains: the badge
    names that step and goes to it. Quieter than a failure of its own, since
    fixing the step it names is the repair. */
@@ -1431,11 +1413,6 @@ button.history-row-blocked {
 button.history-row-blocked:hover {
   color: var(--color-error-text);
   background: color-mix(in srgb, var(--color-error) 10%, transparent);
-}
-
-button.history-row-blocked:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 1px;
 }
 
 /* The row's actions open over the value's end on hover or keyboard focus

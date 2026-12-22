@@ -275,7 +275,8 @@ describe('shared segmented control', () => {
     const selected =
       /(\[aria-(pressed|selected|checked)='true'\]|:checked|\.(is-)?active\b)/;
     const repainted = sheets
-      .filter(({ name }) => name !== 'primitives.css')
+      // pressed.css names the selected states only to leave them alone.
+      .filter(({ name }) => !['primitives.css', 'pressed.css'].includes(name))
       .flatMap(({ name, css }) =>
         rules(css)
           .filter(

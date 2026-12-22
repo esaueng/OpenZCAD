@@ -123,6 +123,31 @@ describe('PanelFrame in a dock', () => {
     expect(dock.onGripKey).toHaveBeenCalledTimes(1);
   });
 
+  it('moves Pop out into the grip’s menu under a finger', async () => {
+    const media = window.matchMedia;
+    window.matchMedia = ((query: string) => ({
+      matches: query === '(pointer: coarse)',
+      media: query,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn()
+    })) as unknown as typeof window.matchMedia;
+    try {
+      const user = userEvent.setup();
+      const dock = dockControls();
+      const region = renderFrame(frame(dock));
+      expect(
+        region.queryByRole('button', { name: 'Pop out History' })
+      ).toBeNull();
+      await user.click(region.getByRole('button', { name: 'Move History' }));
+      await user.click(
+        screen.getByRole('menuitem', { name: 'Pop out History' })
+      );
+      expect(dock.onPopOut).toHaveBeenCalledTimes(1);
+    } finally {
+      window.matchMedia = media;
+    }
+  });
+
   it('has no Pop out where the dock offers none, and no Move menu outside a dock', () => {
     const lone = renderFrame(frame(dockControls({ onPopOut: undefined })));
     expect(lone.queryByRole('button', { name: 'Pop out History' })).toBeNull();

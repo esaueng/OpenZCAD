@@ -98,6 +98,12 @@
   opacity: 1;
 }
 
+@media (hover: none) {
+  .assembly-study-action {
+    opacity: 1;
+  }
+}
+
 .assembly-study-action:hover {
   background: var(--color-surface-2);
   color: var(--color-text);
@@ -307,10 +313,6 @@
   border-radius: var(--radius-md);
 }
 
-.motion-number:focus-within {
-  border-color: var(--color-accent);
-}
-
 .motion-number-input {
   font-variant-numeric: tabular-nums;
   width: 44px;
@@ -448,6 +450,12 @@
 .motion-track-label:hover .motion-track-remove,
 .motion-track-remove:focus-visible {
   opacity: 1;
+}
+
+@media (hover: none) {
+  .motion-track-remove {
+    opacity: 1;
+  }
 }
 
 .motion-track-remove:hover {

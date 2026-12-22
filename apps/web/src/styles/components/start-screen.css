@@ -522,16 +522,6 @@
   min-width: 0;
 }
 
-.start-launch-field:focus-within {
-  border-color: var(--color-accent);
-  box-shadow: 0 0 0 2px var(--color-accent-dim);
-}
-
-.start-launch-field:has(:focus-visible) {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 1px;
-}
-
 .start-field {
   display: grid;
   min-width: 0;
@@ -1545,16 +1535,6 @@
 
   100% {
     scale: 1.05;
-  }
-}
-
-/* A held finger lifts a card to drag it: not the picture's save callout,
-   nor a text selection of its name. */
-@media (pointer: coarse) {
-  .start-tile-project.is-reorderable {
-    -webkit-touch-callout: none;
-    -webkit-user-select: none;
-    user-select: none;
   }
 }
 
@@ -3576,11 +3556,6 @@
 
 .storage-panel:focus {
   outline: none;
-}
-
-.storage-panel:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 1px;
 }
 
 .storage-panel-head {

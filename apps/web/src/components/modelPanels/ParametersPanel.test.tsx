@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import type { ComponentProps } from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BodyRepresentation, ParameterNode } from '@openzcad/shared';
 import { ParametersPanel, parameterCount } from './ParametersPanel';
 
@@ -52,6 +52,56 @@ describe('ParametersPanel', () => {
     expect(screen.getByLabelText('Expression for h')).toHaveValue('20');
     expect(screen.queryByText(/and use it in any feature field/)).toBeNull();
     expect(parameterCount(parameters)).toBe(2);
+  });
+
+  describe('under a finger', () => {
+    const media = window.matchMedia;
+    beforeEach(() => {
+      window.matchMedia = ((query: string) => ({
+        matches: query === '(pointer: coarse)',
+        media: query,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn()
+      })) as unknown as typeof window.matchMedia;
+    });
+    afterEach(() => {
+      window.matchMedia = media;
+    });
+
+    it('keeps the Tweak toggle and Delete in one menu at the row’s end', () => {
+      const onExposeParameter = vi.fn();
+      const onDeleteParameter = vi.fn();
+      renderPanel({
+        parameters: [parameter('w', '60')],
+        parameterValues: { w: 60 },
+        exposedParameterNames: new Set(['w']),
+        onExposeParameter,
+        onDeleteParameter
+      });
+      expect(
+        screen.queryByRole('button', { name: 'Delete parameter w' })
+      ).toBeNull();
+      expect(
+        screen.queryByRole('button', { name: 'Hide w in Tweak mode' })
+      ).toBeNull();
+      // The name still renames; the menu is a button of its own.
+      expect(
+        screen.getByRole('button', { name: 'Rename parameter w' })
+      ).toBeInTheDocument();
+      const more = screen.getByRole('button', {
+        name: 'More actions for parameter w'
+      });
+      fireEvent.click(more);
+      expect(more).toHaveAttribute('aria-expanded', 'true');
+      fireEvent.click(
+        screen.getByRole('menuitem', { name: 'Hide from Tweak' })
+      );
+      expect(onExposeParameter).toHaveBeenCalledWith('w', false);
+      expect(screen.queryByRole('menu')).toBeNull();
+      fireEvent.click(more);
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }));
+      expect(onDeleteParameter).toHaveBeenCalledWith('w');
+    });
   });
 
   it('offers the bodies it is given to a new toggle parameter', () => {

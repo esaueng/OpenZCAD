@@ -131,13 +131,6 @@
   color: var(--color-text);
 }
 
-.keypad-unit-help:focus-visible,
-.keypad-grid-toggle:focus-visible,
-.keypad-commit:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 1px;
-}
-
 .keypad-grid-toggle {
   display: grid;
   place-items: center;
@@ -506,11 +499,6 @@
   background: var(--color-surface-hover);
 }
 
-.keypad-operation:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 1px;
-}
-
 .keypad-operation > svg {
   flex: none;
   color: var(--color-text-muted);
@@ -648,13 +636,6 @@
 .edit-refusal-why:hover,
 .edit-refusal-why[aria-expanded='true'] {
   background: var(--color-surface-hover);
-}
-
-.edit-refusal-why:focus-visible,
-.edit-refusal-action:focus-visible,
-.edit-refusal-close:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 1px;
 }
 
 .edit-refusal-card {

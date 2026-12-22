@@ -65,16 +65,6 @@
     color var(--dur-fast) var(--ease-out);
 }
 
-:is(
-    .compact-tab,
-    .compact-icon-button,
-    .compact-float-button,
-    .compact-mode-button,
-    .tablet-modes button
-  ):enabled:active {
-  background-color: var(--color-surface-hover);
-}
-
 @media (prefers-reduced-motion: no-preference) {
   :root:not([data-reduced-motion='true']) .compact-tab > svg {
     transition: transform var(--dur-base) var(--ease-out);
@@ -110,10 +100,6 @@
   background: var(--color-surface-2);
   border: none;
   box-shadow: none;
-}
-
-.app-shell[data-shell='compact'] .stage-empty-action:active {
-  background: var(--color-accent-dim);
 }
 
 .app-shell[data-shell='compact'] .stage-empty-action > svg {
@@ -592,10 +578,6 @@
     var(--shadow-2);
 }
 
-.inspect-palette :is(button, .inspect-palette-grip) {
-  -webkit-touch-callout: none;
-}
-
 .inspect-palette-grip,
 .inspect-palette-button {
   position: relative;
@@ -675,17 +657,13 @@
   color: var(--color-text-dim);
 }
 
-@media (hover: hover) {
+@media (any-hover: hover) {
   .inspect-palette-button:hover:not(
       [aria-pressed='true'],
       [aria-disabled='true']
     ) {
     background: var(--color-surface-hover);
   }
-}
-
-.inspect-palette-button:enabled:active:not([aria-pressed='true']) {
-  background: var(--color-surface-hover);
 }
 
 .inspect-palette-button[aria-expanded='true']:not([aria-pressed='true']) {
@@ -751,10 +729,6 @@
   background: transparent;
   color: var(--color-text);
   cursor: pointer;
-}
-
-.inspect-section-button:active {
-  background: var(--color-surface-hover);
 }
 
 .inspect-section-button.is-warning {
@@ -838,14 +812,6 @@
     background: Canvas;
     text-shadow: none;
   }
-}
-
-/* Named controls are looked at by holding them: no callout or selection
-   takes the hold. */
-[data-tool-names] [data-tool-name] {
-  -webkit-touch-callout: none;
-  user-select: none;
-  -webkit-user-select: none;
 }
 
 /* ── The iPad's icon-only rail and trays (U13) ─────────────────

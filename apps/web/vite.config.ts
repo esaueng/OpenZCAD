@@ -21,6 +21,7 @@ import {
 import { remusTranslatorRetry } from './build/remusTranslatorRetry';
 import { lazyChunkPrefetch } from './build/lazyChunkPrefetch';
 import { expandIsSelectors } from './build/expandIsSelectors';
+import { guardHover } from './build/guardHover';
 import {
   FONT_ASSET_BASE,
   FONT_FAMILIES
@@ -384,8 +385,10 @@ export default defineConfig(async ({ command, isPreview, mode }) => {
     css: {
       postcss: {
         // Long `:is()` host lists become selectors the browser can index;
-        // matching and specificity stay as written (see the module).
-        plugins: [expandIsSelectors()]
+        // matching and specificity stay as written (see the module). Then
+        // every `:hover` is kept to pointers that hover: a tap leaves it
+        // standing. All builds (web, desktop, iPad) take both.
+        plugins: [expandIsSelectors(), guardHover()]
       }
     },
     define: {

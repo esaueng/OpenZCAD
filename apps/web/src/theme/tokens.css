@@ -56,6 +56,8 @@
   --color-surface: #202125;
   --color-surface-2: #2a2c31;
   --color-surface-hover: #32353c;
+  /* A control held down: one step past hover, in both themes. */
+  --color-surface-pressed: #3d3f45;
   --color-border: rgba(255, 255, 255, 0.06);
   --color-border-strong: #45464d;
   --color-text: #f2f2f4;
@@ -268,6 +270,16 @@
      rails used to fade the dim colour as well, and went near-invisible. */
   --opacity-disabled: 0.45;
 
+  /* ── Focus ────────────────────────────────────────────── */
+  /* One ring for every control, in the accent, just clear of its edge. A
+     host whose box clips (a scrolling list, a panel's header) sets
+     --focus-ring-inset: -2px on itself, and the ring is drawn inside each
+     control instead of being cut. A field's own border is its ring: it turns
+     accent and takes one more pixel outside. */
+  --focus-ring: 2px solid var(--color-accent);
+  --focus-ring-offset: 1px;
+  --field-focus-ring: 0 0 0 1px var(--color-accent);
+
   /* ── Elevation ────────────────────────────────────────── */
   /* Three steps: a chip or card, a popover, then a dialog. With the
      hairlines gone they carry the separation between surfaces. Light
@@ -383,6 +395,7 @@
   --color-surface: #ffffff;
   --color-surface-2: #f1f0ed;
   --color-surface-hover: #e9e8e4;
+  --color-surface-pressed: #dcdbd6;
   --color-border: rgba(30, 30, 40, 0.08);
   --color-border-strong: #c9c8c4;
   --color-text: #1d1d1f;
@@ -447,6 +460,7 @@
     --color-surface: #ffffff;
     --color-surface-2: #f1f0ed;
     --color-surface-hover: #e9e8e4;
+    --color-surface-pressed: #dcdbd6;
     --color-border: rgba(30, 30, 40, 0.08);
     --color-border-strong: #c9c8c4;
     --color-text: #1d1d1f;
@@ -523,6 +537,9 @@
   --fs-lg: 20px;
   --fs-xl: 24px;
   --fs-dialog-title: 20px;
+
+  /* Rounder and roomier controls stand their ring one pixel further off. */
+  --focus-ring-offset: 2px;
 
   /* Inherited from <body>, which resolved it with the regular size. */
   font-size: var(--fs-base);
@@ -635,8 +652,8 @@ select:focus-visible,
 summary:focus-visible,
 textarea:focus-visible,
 [tabindex]:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 1px;
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-ring-inset, var(--focus-ring-offset));
 }
 
 /* Checkboxes and radios keep their native glyph (themed by color-scheme and
@@ -668,7 +685,7 @@ select:focus,
 textarea:focus {
   outline: none;
   border-color: var(--color-accent);
-  box-shadow: 0 0 0 2px var(--color-accent-dim);
+  box-shadow: var(--field-focus-ring);
 }
 
 @media (prefers-reduced-motion: reduce) {

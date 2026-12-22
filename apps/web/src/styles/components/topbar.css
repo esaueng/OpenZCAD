@@ -92,6 +92,9 @@
   gap: 7px;
   overflow: hidden;
   white-space: nowrap;
+  /* What it clips to holds the name button's own 5px either side. */
+  padding-inline: 5px;
+  margin-inline: -5px;
 }
 
 .breadcrumb strong {
@@ -109,7 +112,14 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  /* A face for the hover, press and focus ring to be drawn on, clear of the
+     first letter; the margin keeps the name where it stood. */
+  padding-inline: 5px;
+  margin-inline: -5px;
   color: var(--color-text);
+  /* A pixel tighter than a button: at 24px tall, the full corner would hand
+     the target's own corners to the bar. */
+  border-radius: calc(var(--radius-sm) - 1px);
 }
 
 .project-title-button strong {
@@ -163,7 +173,8 @@
 }
 
 .project-title-input:focus {
-  box-shadow: 0 0 0 2px var(--color-accent-dim);
+  border-color: var(--color-accent);
+  box-shadow: var(--field-focus-ring);
 }
 
 /* The document unit beside the name. It names what every typed value
@@ -697,11 +708,6 @@ button.save-state:focus-visible,
   border-color: var(--color-border-strong);
 }
 
-button.save-state:active:not(:disabled),
-.collaboration-state:active:not(:disabled, [aria-disabled='true']) {
-  transform: translateY(1px);
-}
-
 /*
  * Only the states that need a decision are coloured. The rest — including
  * "saved on this device only" — are ordinary outcomes, and tinting them would
@@ -832,6 +838,7 @@ button.save-state:active:not(:disabled),
   background: transparent;
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
+  box-shadow: none;
   font-family: var(--font-ui);
   font-size: var(--fs-sm);
   font-weight: var(--fw-medium);

@@ -72,7 +72,7 @@ export interface CubePalette {
   hover: string;
   seam: string;
   label: string;
-  /** The keyboard focus stroke: the viewport's preselection blue. */
+  /** The keyboard focus stroke: the accent every other ring is drawn in. */
   focus: string;
   axisX: string;
   axisY: string;
@@ -86,7 +86,7 @@ export const DARK_CUBE_PALETTE: Readonly<CubePalette> = Object.freeze({
   hover: '#4a5767',
   seam: '#12161a',
   label: '#ebedef',
-  focus: '#81a9ff',
+  focus: '#8db0ff',
   axisX: '#ef6a6a',
   axisY: '#6fd66f',
   axisZ: '#5f8fef'
@@ -98,7 +98,7 @@ const CUBE_TOKENS: Record<keyof CubePalette, string> = {
   hover: '--color-cube-hover',
   seam: '--color-cube-seam',
   label: '--color-cube-label',
-  focus: '--color-preselect',
+  focus: '--color-accent',
   axisX: '--color-handle-x',
   axisY: '--color-handle-y',
   axisZ: '--color-handle-z'
