@@ -3368,25 +3368,31 @@
   pointer-events: auto;
 }
 
-/* Hung from the field: in the flow it made the row, and the shelf below it,
-   jump as the name was typed. */
-.start-tile-grid.is-list .start-rename-hint {
+/* Hung from the field: in the flow it made a list row, and the shelf below
+   it, jump as the name was typed, and pushed a card's field up its picture. */
+.start-rename-hint {
   position: absolute;
   top: 100%;
+  left: 0;
   z-index: 3;
-  margin-top: 0;
-  border: var(--border-thin);
-  box-shadow: var(--shadow-1);
-}
-
-.start-rename-hint {
-  display: block;
-  margin-top: 2px;
   padding: 2px 6px;
   font-size: var(--fs-xs);
   line-height: 1.3;
   background: var(--color-surface);
+  border: var(--border-thin);
   border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-1);
+}
+
+/* A row is taller than its field: 2px under the field's 30, not the row. */
+.start-tile-grid.is-list .start-rename-hint {
+  top: calc(50% + 17px);
+}
+
+/* A card's field stops short of its ⋯; the hint takes the card's width. */
+.start-tile-grid:not(.is-list) .start-rename-hint {
+  right: -28px;
+  width: fit-content;
 }
 
 .start-folder-rename {
