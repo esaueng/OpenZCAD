@@ -58,8 +58,8 @@ import { createRemusModelingOperations } from './remus-modeling-operations';
  * so a through hole beside one builds too. What still refuses for the
  * cavity is pinned with the body it should build beside it: a pocket whose
  * floor cuts the torus-shaped cavity (the kernel cannot split that torus
- * face, and refuses the same pocket on a plain torus), an island united
- * inside the void, and a draft steep enough to reach the cavity.
+ * face, and refuses the same pocket on a plain torus) and a draft steep
+ * enough to reach the cavity. A separate island in the void now builds.
  *
  * The fixtures are the issues' own: a 64 × 42 × 16 stock at the origin, an
  * R3 × 6 cylinder standing at (52, 21) from z = 5 to z = 11, and a
@@ -253,6 +253,31 @@ describe('sealed internal cavities on the exact kernel', () => {
     );
   /** The stock with the sealed cylindrical cavity. */
   const housing = () => exactCut(kernel, stock(), cylinder());
+
+  // A 1 mm cube from (52, 21, 7) inside the void adds one positive
+  // component to the outer shell. The cylinder remains a distinct void.
+  const expectIsland = (solid: number) => {
+    expect(
+      settle(kernel, () => solid, {
+        volume: STOCK - CYLINDER + 1,
+        shells: [12, 3],
+        bounds: [0, 0, 0, 64, 42, 16],
+        inside: [
+          [5, 5, 5],
+          [52.5, 21.5, 7.5]
+        ],
+        outside: [
+          [51, 21, 7.5],
+          [54, 21, 7.5],
+          [52.5, 21.5, 8.5]
+        ]
+      })
+    ).toBe('builds');
+    expect(readOuterShell(kernel, solid)).toEqual({
+      faceSets: 2,
+      misfiledCavities: 0
+    });
+  };
   /** The stock with the sealed rectangular cavity. */
   const pocketed = () => exactCut(kernel, stock(), rect());
   /** A box whose floor at `z` clips everything below it off the stock. */
@@ -712,11 +737,7 @@ describe('sealed internal cavities on the exact kernel', () => {
         expect(kernelRefusalOf(thrown)?.kernelReason).toBeUndefined();
       });
 
-      it('still names the cavity where the body it should build keeps it', () => {
-        // Subtracting the cube removes nothing, which the pin builds: the
-        // housing as it was. Uniting it adds an island inside the void,
-        // which still refuses, and the cavity is what the engine could not
-        // carry.
+      it('leaves the void on subtraction and adds an island in it on union', () => {
         expect(
           settle(kernel, () => exactCut(kernel, housing(), cube()), {
             volume: STOCK - CYLINDER,
@@ -724,13 +745,7 @@ describe('sealed internal cavities on the exact kernel', () => {
             bounds: [0, 0, 0, 64, 42, 16]
           })
         ).toBe('builds');
-        expect(
-          settle(kernel, () => exactFuse(kernel, housing(), cube()), {
-            volume: STOCK - CYLINDER + 1,
-            shells: [6, 3, 6],
-            bounds: [0, 0, 0, 64, 42, 16]
-          })
-        ).toBe('refuses');
+        expectIsland(exactFuse(kernel, housing(), cube()));
       });
 
       // Review round 2: the answer was read from two volumes against a
@@ -896,7 +911,7 @@ describe('sealed internal cavities on the exact kernel', () => {
     });
   });
 
-  it('unites a boss with the housing, and names the cavity for a refused union member', () => {
+  it('unites the housing with a boss or with a separate island in its cavity', () => {
     const boss = box(10, 10, 10, 5, 5, 12);
     expect(
       settle(
@@ -909,19 +924,10 @@ describe('sealed internal cavities on the exact kernel', () => {
         }
       )
     ).toBe('builds');
-    // A 1 mm cube inside the void is an island the union cannot carry.
     const island = box(1, 1, 1, 52, 21, 7);
-    expect(
-      settle(
-        kernel,
-        () => exactFuseAll(kernel, [housing(), island], ['Housing', 'Island']),
-        {
-          volume: STOCK - CYLINDER + 1,
-          shells: [6, 3, 6],
-          bounds: [0, 0, 0, 64, 42, 16]
-        }
-      )
-    ).toBe('refuses');
+    expectIsland(
+      exactFuseAll(kernel, [housing(), island], ['Housing', 'Island'])
+    );
   });
 
   describe('a through hole drilled clear of the sealed cavity', () => {
