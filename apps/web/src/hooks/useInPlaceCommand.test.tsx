@@ -5909,7 +5909,7 @@ describe('useInPlaceCommand: M11 Mirror of several bodies', () => {
     expect(hook.result.current.standingRefusal).toBeNull();
     expect(hook.result.current.refusal).toBeNull();
     expect(hook.result.current.hint).toBe(
-      'Slide the plane, or tap its chips to type'
+      'Slide the plane, or click its chips to type'
     );
     await waitFor(() => expect(hook.result.current.canFinish).toBe(true));
     expect(built.length).toBeGreaterThan(before);

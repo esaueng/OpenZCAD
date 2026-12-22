@@ -201,7 +201,7 @@ test(
     await bar.locator('summary').click();
     await expect(bar).toContainText('Click a hole, boss or cut to repeat');
     await expect.poll(() => pickBore(canvas), { timeout: 30_000 }).toBe(true);
-    await expect(bar).toContainText('tap a copy to skip it');
+    await expect(bar).toContainText('click a copy to skip it');
     const done = bar.getByRole('button', { name: /Done/ });
     await expect(done).toBeEnabled({ timeout: 60_000 });
     await expect(page.getByTestId('command-handle-instance:1')).toBeVisible();

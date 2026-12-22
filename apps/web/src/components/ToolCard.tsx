@@ -9,6 +9,8 @@ import {
   SAVE_REPRODUCTION_HINT,
   SAVE_REPRODUCTION_LABEL
 } from '../lib/selectionCalloutView';
+import { tapWording } from '../lib/touchWording';
+import { TOUCH_ONLY_QUERY, useMediaQuery } from '../hooks/useMediaQuery';
 import { CardHeader } from './CardHeader';
 import { StableLabel } from './StableLabel';
 import { Tooltip } from './Tooltip';
@@ -73,6 +75,7 @@ export function ToolCard({
   selectAllEdges,
   onClose
 }: ToolCardProps) {
+  const touchOnly = useMediaQuery(TOUCH_ONLY_QUERY);
   const status = (
     <>
       {model.phase === 'dragging' ? (
@@ -182,7 +185,11 @@ export function ToolCard({
           ) : null}
           {/* The diagnostic is the message; the phase hint under it said the
               same thing a second time ("adjust the value") on every refusal. */}
-          {model.error ? null : <small aria-live="polite">{model.hint}</small>}
+          {model.error ? null : (
+            <small aria-live="polite">
+              {touchOnly ? tapWording(model.hint) : model.hint}
+            </small>
+          )}
         </div>
         {(model.actions && model.actions.length > 1) || selectAllEdges ? (
           <div className="tool-card-actions">

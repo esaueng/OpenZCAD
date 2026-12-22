@@ -322,7 +322,7 @@ test('a reference image is placed, scaled from two points, moved, faded and hidd
   await clickWorldPoint(page, [center.x - 5, center.y, 0]);
   await expect(imageBar).toContainText('Click the second point');
   await clickWorldPoint(page, [center.x + 5, center.y, 0]);
-  await expect(imageBar).toContainText('Tap the distance');
+  await expect(imageBar).toContainText('Click the distance');
   await enterCommandValue(page, 'span', '15');
   await expect
     .poll(async () => (await drawnImages(canvas))[0]?.width)

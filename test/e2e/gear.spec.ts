@@ -268,7 +268,7 @@ test('Gear teeth in place: one pick sizes the teeth, the arrow stops them short'
   // The boss's side, near its top: the teeth run down from there.
   await setSelectionFilter(page, 'Face');
   await clickWorldPoint(page, [0, -11, 5]);
-  await expect(bar).toContainText('Tap the teeth to type');
+  await expect(bar).toContainText('Click the teeth to type');
   await expect(page.getByTestId('command-handle-faceWidth')).toHaveText(
     'Length 6 mm'
   );

@@ -218,7 +218,7 @@ test(
       await page.mouse.move(at.x, at.y);
       await page.mouse.click(at.x, at.y);
     }
-    await expect(bar).toContainText('tap a copy to skip it');
+    await expect(bar).toContainText('click a copy to skip it');
     const done = bar.getByRole('button', { name: /Done/ });
     await expect(done).toBeEnabled({ timeout: 60_000 });
     const [reference, first, second] = pointIds as [string, string, string];

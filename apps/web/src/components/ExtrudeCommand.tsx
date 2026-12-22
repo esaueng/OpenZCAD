@@ -527,7 +527,7 @@ export function ExtrudeCommand({
           ? `Through all${regions}`
           : toNext
             ? `Up to the next face${evaluated(draft.distance, 'length') < 0 ? ', reversed' : ''}${from}${regions}`
-            : `Drag the arrows, or tap a value${from}${regions}`;
+            : `Drag the arrows, or click a value${from}${regions}`;
   const checking =
     previewPending &&
     !toFacePicking?.armed &&
