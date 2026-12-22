@@ -11251,12 +11251,14 @@ export function App() {
             lastSyncedVersionPromise
           ]);
         if (!isCurrent()) return;
-        const merged = (listed?.projects ?? []).map((project) =>
-          withVerifiedShelfMetadata(
-            project,
-            verifiedMetadata.get(project.projectId)
-          )
-        );
+        const withVerified = (projects: ProjectSummary[]) =>
+          projects.map((project) =>
+            withVerifiedShelfMetadata(
+              project,
+              verifiedMetadata.get(project.projectId)
+            )
+          );
+        const merged = withVerified(listed?.projects ?? []);
         const rememberedRemote = rememberedRemoteResult.document;
         const accountOwnsStartupProject = Boolean(
           startupProjectId && listed?.cloudProjectIds.has(startupProjectId)
@@ -11374,7 +11376,9 @@ export function App() {
             activeSession?.userId ?? null
           );
           if (!kept) return;
-          setProjects(kept.projects(merged));
+          // Names verified while the thumbnails were prepared were applied to
+          // the shelf this replaces, so they are applied again here.
+          setProjects(kept.projects(withVerified(merged)));
           setCloudProjectIds(kept.cloudProjectIds());
           setAccountProjectListReached(listed.remoteReached);
           setCloudAvailable(canUseCloud);

@@ -133,7 +133,8 @@ export { E2EE_KEYS_LOCKED_CODE };
 interface Opened {
   readonly userId: string;
   readonly revision: number;
-  readonly lifetime: { active: boolean };
+  /** `failed`: its own opening failed, rather than being retired by a change. */
+  readonly lifetime: { active: boolean; failed?: boolean };
   readonly references: Promise<BlobReferenceRegistry>;
   readonly store: Promise<EncryptedProjectStore>;
   readonly blobs: Promise<EncryptedContentBlobs>;
@@ -839,7 +840,7 @@ async function openedForSession(
     // An unlocked invalidation already installed a lazy reader. Keep it
     // available while this shared opening is pending.
     if (opened) forgetOpened();
-    const lifetime = { active: true };
+    const lifetime: Opened['lifetime'] = { active: true };
     const both = openStore(userId, revision, email, () => lifetime.active);
     const current: Opened = {
       userId,
@@ -872,7 +873,10 @@ async function openedForSession(
       (error: unknown) => {
         const report =
           opened === current && getKeySessionRevision() === revision;
-        if (opened === current) invalidateAccountClients(userId, revision);
+        if (opened === current) {
+          lifetime.failed = true;
+          invalidateAccountClients(userId, revision);
+        }
         // A locked key session shows on the indicator; nothing else does.
         if (report) {
           reportEncryptedFailure(null, error);
@@ -1049,8 +1053,21 @@ export async function encryptedProjectShelf(
     isCurrentKeySession(revision) && (progress?.isCurrent() ?? true);
   if (!sessionCurrent()) return new Map();
   const view = await openedForSession();
-  let store = await view.store;
   const isCurrent = () => sessionCurrent() && !!unlockedAccount(view.userId);
+  const reopen = async () =>
+    (
+      await openedForSession((userId) => {
+        if (userId !== view.userId) throw locked();
+      })
+    ).store;
+  let store = await view.store.catch((error: unknown) => {
+    // Settings can finish loading the account first and retire this store
+    // while it is still opening. The shelf may not be listed again for a
+    // minute, so reopen it, once, for the account still unlocked here.
+    if (view.lifetime.failed || isRateLimitError(error) || !isCurrent())
+      throw error;
+    return reopen();
+  });
   const shelf = new Map<string, EncryptedShelfEntry>();
   await verifyShelfEntries(
     records,
@@ -1062,7 +1079,7 @@ export async function encryptedProjectShelf(
           throw error;
         // A settings recheck retired the captured verifier. Retry once
         // against the fresh account view without another catalog request.
-        store = await encryptedProjectStore();
+        store = await reopen();
         return store.info.verify(record);
       }
     },

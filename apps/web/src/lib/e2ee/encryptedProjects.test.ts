@@ -688,6 +688,97 @@ it.each([false, true])(
   }
 );
 
+/** A shelf listing whose store is still loading the account. */
+async function openingShelf() {
+  const f = await fixture();
+  const stores = await import('./encryptedProjectStore');
+  const real = stores.createEncryptedProjectStore;
+  vi.spyOn(stores, 'createEncryptedProjectStore').mockImplementation((ctx) => {
+    const store = real(ctx);
+    vi.spyOn(store.info, 'verify').mockImplementation(
+      async () => ({ name: 'Fresh project name' }) as ProjectInfoBody
+    );
+    return store;
+  });
+  const realLoad = f.load.getMockImplementation()!;
+  let settle!: (error?: Error) => void;
+  const gate = new Promise<void>((resolve, reject) => {
+    settle = (error) => (error ? reject(error) : resolve());
+  });
+  f.load.mockImplementationOnce(async (ctx) => {
+    await gate;
+    // As the real load does once its context is no longer current.
+    if (ctx.isCurrent?.() === false) throw new Error('Superseded load');
+    return realLoad(ctx);
+  });
+  const record = { projectId: 'shelf_project' } as E2eeProjectEnvelopeRecord;
+  const onEntry = vi.fn();
+  const listing = f.page.encryptedProjectShelf([record], {
+    isCurrent: () => true,
+    onEntry
+  });
+  await vi.waitFor(() => expect(f.load).toHaveBeenCalledOnce());
+  return { ...f, settle, listing, onEntry, projectId: record.projectId };
+}
+
+// After a reload, Settings loads the account beside the shelf's listing. Its
+// load finishing first retired the store the listing was still opening, and
+// every encrypted project kept its placeholder name until the next listing.
+it('names the shelf when a settings load retires the store it is opening', async () => {
+  const f = await openingShelf();
+  f.events.encryptionStateChanged(f.userId);
+  f.settle();
+  expect((await f.listing).get(f.projectId)).toEqual({
+    name: 'Fresh project name'
+  });
+  expect(f.onEntry).toHaveBeenCalledOnce();
+  expect(f.load).toHaveBeenCalledTimes(2);
+});
+
+it.each<[string, (f: Awaited<ReturnType<typeof openingShelf>>) => unknown]>([
+  [
+    'the account locked',
+    (f) => {
+      f.lock();
+      f.settle();
+    }
+  ],
+  [
+    'the key session ended',
+    async (f) => {
+      (await import('./keySession')).announceKeySessionChange();
+      f.settle();
+    }
+  ],
+  ['its own load failed', (f) => f.settle(new Error('Offline'))],
+  [
+    'the account met its rate limit',
+    async (f) => {
+      const { ApiError } = await import('../api');
+      f.events.encryptionStateChanged(f.userId);
+      f.settle(new ApiError(429, 'API request limit reached.'));
+    }
+  ],
+  [
+    'another account signed in',
+    (f) => {
+      f.fetcher.mockImplementation(
+        async () =>
+          new Response(JSON.stringify({ userId: 'other', email: null }))
+      );
+      f.events.encryptionStateChanged(f.userId);
+      f.settle();
+    }
+  ]
+])('does not reopen the shelf it was opening when %s', async (_, end) => {
+  const f = await openingShelf();
+  const refused = expect(f.listing).rejects.toBeInstanceOf(Error);
+  await end(f);
+  await refused;
+  expect(f.onEntry).not.toHaveBeenCalled();
+  expect(f.load).toHaveBeenCalledOnce();
+});
+
 it('does not retry or publish progressive shelf data after locking', async () => {
   const f = await fixture();
   const stores = await import('./encryptedProjectStore');
