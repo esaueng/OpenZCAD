@@ -869,25 +869,18 @@ describe('custom instructions with each assistant request', () => {
 });
 
 describe('adopting account settings in the app', () => {
-  it('ends the sealed-settings merge wherever the page adopts an account copy', () => {
-    // An adoption that skipped it would keep a merge base from a locked
-    // read, so adopted account values would later count as this device's
-    // edits (ADR-024 amendment 2026-11-14, #1519 review).
-    const read = (path: string) =>
-      readFileSync(new URL(`../apps/web/src/${path}`, import.meta.url), 'utf8');
-    // Startup, sign-in and a session confirmed later all go through the
-    // settings hook, which does it.
-    const app = read('App.tsx');
-    expect(app).not.toContain('setAppSettings(remoteSettings.settings)');
-    expect(
-      app.split('settleAccountSettings(activeSession.userId, remoteSettings)')
-        .length - 1
-    ).toBe(3);
-    const settle = read('hooks/useAppSettingsSync.ts')
-      .split('function settleAccountSettings(')[1]!
-      .split('\n  }\n')[0]!;
-    expect(settle).toMatch(
-      /setAppSettings\(settings\);[^}]*accountSettingsAdopted\(userId, account\);/
+  it('takes every account copy through the merge that keeps this device’s edits', () => {
+    // Startup, sign-in and the refresh behind opening Settings. One that set
+    // the page itself, or left it alone, would let the next save put back
+    // what another device changed (ADR-024 amendment 2026-12-22), and would
+    // keep a merge base from a locked read (#1519 review).
+    const source = readFileSync(
+      new URL('../apps/web/src/App.tsx', import.meta.url),
+      'utf8'
     );
+    expect(source).not.toContain('setAppSettings(remoteSettings.settings)');
+    expect(
+      source.match(/takeAccountSettings\(activeSession\.userId/g)
+    ).toHaveLength(3);
   });
 });

@@ -16,11 +16,11 @@ import {
   APP_SETTINGS_STORAGE_KEY,
   defaultAppSettings,
   loadLocalAppSettings,
+  loadLocalAppSettingsFor,
   loadLocalAppSettingsRecord,
   normalizeAppSettings,
   saveLocalAppSettings,
-  SETTINGS_MERGE_STATE_NAME,
-  shouldAdoptAccountSettings
+  SETTINGS_MERGE_STATE_PREFIX
 } from '../apps/web/src/lib/appSettings';
 import {
   decryptAssistantCredential,
@@ -494,25 +494,6 @@ describe('application settings', () => {
     expect(loadLocalAppSettings().layout.sidebarWidth).toBe(288);
   });
 
-  it('keeps an unsaved device change from being reverted by the account copy', () => {
-    // A boot-time account fetch is only allowed to replace what is on the
-    // device when the device has nothing unsaved; otherwise turning the
-    // assistant off and reloading would turn it back on.
-    expect(shouldAdoptAccountSettings(null)).toBe(true);
-    expect(
-      shouldAdoptAccountSettings({
-        settings: defaultAppSettings(),
-        syncedRevision: 4
-      })
-    ).toBe(true);
-    expect(
-      shouldAdoptAccountSettings({
-        settings: defaultAppSettings(),
-        syncedRevision: null
-      })
-    ).toBe(false);
-  });
-
   it('round-trips the synced revision alongside device settings', () => {
     const edited = defaultAppSettings();
     edited.collaboration.enabled = false;
@@ -521,68 +502,82 @@ describe('application settings', () => {
     const dirty = loadLocalAppSettingsRecord();
     expect(dirty?.syncedRevision).toBeNull();
     expect(dirty?.settings.collaboration.enabled).toBe(false);
-    expect(shouldAdoptAccountSettings(dirty)).toBe(false);
 
     expect(saveLocalAppSettings(edited, 7)).toBe(true);
     const clean = loadLocalAppSettingsRecord();
     expect(clean?.syncedRevision).toBe(7);
-    expect(shouldAdoptAccountSettings(clean)).toBe(true);
   });
 
-  it('keeps the defaults a copy started from until it is in step with an account', () => {
-    window.localStorage.removeItem(APP_SETTINGS_STORAGE_KEY);
-    const defaults = defaultAppSettings();
-    const edited = defaultAppSettings();
-    edited.general.defaultUnits = 'inch';
+  it('round-trips what the account held, and whose account it was', () => {
+    const base = {
+      userId: 'user_a',
+      revision: 7,
+      settings: defaultAppSettings(),
+      sealed: true as const
+    };
+    saveLocalAppSettings(defaultAppSettings(), null, base);
+    expect(loadLocalAppSettingsRecord()?.base).toEqual(base);
+    expect(loadLocalAppSettingsFor('user_a')).toEqual(defaultAppSettings());
 
-    saveLocalAppSettings(defaults, null);
-    saveLocalAppSettings(edited, null);
-    expect(loadLocalAppSettingsRecord()).toEqual({
-      settings: edited,
-      syncedRevision: null,
-      base: defaults
-    });
-
-    saveLocalAppSettings(edited, 7);
-    expect(loadLocalAppSettingsRecord()?.base).toBeNull();
-    // An edit of the account's copy, not of the defaults.
-    saveLocalAppSettings(defaults, null);
-    expect(loadLocalAppSettingsRecord()?.base).toBeNull();
+    const inches = defaultAppSettings();
+    inches.general.defaultUnits = 'inch';
+    saveLocalAppSettings(inches, null, base);
+    expect(loadLocalAppSettingsFor('user_a').general.defaultUnits).toBe('inch');
+    // Another account never sees them.
+    expect(loadLocalAppSettingsFor('user_b')).toEqual(defaultAppSettings());
   });
 
-  describe('an unsaved copy an older build stored', () => {
-    const store = (settings: AppSettings) =>
+  describe('a copy stored before the account’s was kept beside it', () => {
+    function stored(
+      settings: AppSettings,
+      syncedRevision: number | null,
+      mergeState?: object
+    ) {
       window.localStorage.setItem(
         APP_SETTINGS_STORAGE_KEY,
-        JSON.stringify({ settings, syncedRevision: null })
+        JSON.stringify({ settings, syncedRevision })
       );
+      if (mergeState)
+        window.localStorage.setItem(
+          `${SETTINGS_MERGE_STATE_PREFIX}:user_a`,
+          JSON.stringify(mergeState)
+        );
+      return loadLocalAppSettingsRecord()!.base!;
+    }
+    const inches = () => {
+      const settings = defaultAppSettings();
+      settings.general.defaultUnits = 'inch';
+      return settings;
+    };
 
-    it('started from the defaults on a device that never signed in', () => {
-      const edited = defaultAppSettings();
-      edited.general.defaultUnits = 'inch';
-      store(edited);
-      expect(loadLocalAppSettingsRecord()?.base).toEqual(defaultAppSettings());
+    it('is its own base when it was in step', () => {
+      expect(stored(inches(), 4)).toEqual({
+        userId: null,
+        revision: 4,
+        settings: inches()
+      });
+      expect(stored(inches(), 4, { revision: 4 }).userId).toBe('user_a');
     });
 
-    it.each([
-      ['openai/gpt-5.6-terra', true],
-      ['openai/gpt-5.6-sol', false],
-      ['openai/gpt-5.6-sol', true]
-    ])(
-      'reads the former defaults (%s, grid snap %s) as untouched',
-      (model, snap) => {
-        const former = defaultAppSettings();
-        former.assistant.model = model;
-        former.sketching.snapEnabled = snap;
-        store(former);
-        expect(loadLocalAppSettingsRecord()?.base).toEqual(former);
-      }
-    );
+    it('is compared with the defaults when no account was read here', () => {
+      expect(stored(inches(), null)).toEqual({
+        userId: null,
+        revision: null,
+        settings: defaultAppSettings()
+      });
+    });
 
-    it('is an edit of an account copy on a device that has read one', () => {
-      store(defaultAppSettings());
-      window.localStorage.setItem(`${SETTINGS_MERGE_STATE_NAME}:user_1`, '{}');
-      expect(loadLocalAppSettingsRecord()?.base).toBeNull();
+    it('is compared with what its account held, except that sharing off wins', () => {
+      const held = inches();
+      held.collaboration.enabled = false;
+      const base = stored(defaultAppSettings(), null, {
+        revision: 4,
+        readable: held
+      });
+      expect(base).toMatchObject({ userId: 'user_a', revision: null });
+      expect(base.settings.general.defaultUnits).toBe('inch');
+      // Stored "on" reads as no edit, stored "off" as one.
+      expect(base.settings.collaboration.enabled).toBe(true);
     });
   });
 
@@ -598,7 +593,8 @@ describe('application settings', () => {
 
     const stored = loadLocalAppSettingsRecord();
     expect(stored?.settings.appearance.density).toBe('comfortable');
-    expect(shouldAdoptAccountSettings(stored)).toBe(true);
+    expect(stored?.syncedRevision).toBe(0);
+    expect(stored?.base?.settings).toEqual(stored?.settings);
   });
 
   it('falls back to defaults when device storage is empty or corrupt', () => {

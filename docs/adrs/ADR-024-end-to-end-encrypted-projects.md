@@ -1656,8 +1656,11 @@ account whose library is encrypted (the rule above) stores them sealed.
   settings: each field changed since what it showed or last sent keeps the
   device's value, every other field takes the account's. That ends once the
   page adopts an account copy it opened or a save catches up. Two devices
-  that can both open the record follow last-writer-wins on the whole
-  settings, as accounts that store them readable always have. A save that
+  that can both open the record merge field by field as well, and so do the
+  devices of an account that stores its settings readable (amended
+  2026-12-22, [settings merge field by
+  field](#amendment-2026-12-22-settings-merge-field-by-field); until then the
+  last writer won on the whole settings). A save that
   merged becomes the new base, so an edit queued behind it merges too, and the
   state survives a reload; the page folds the merged result into what it
   shows, keeping edits made meanwhile. A record sealed under a replaced
@@ -1705,18 +1708,6 @@ account whose library is encrypted (the rule above) stores them sealed.
   of the settings, so once another account reads or saves them there, every
   other account's state is dropped rather than merged against a copy that is
   no longer its own.
-- **First sign-in on a device.** This covers readable accounts too. A
-  device that has never been in step with an account keeps the defaults its
-  settings started from. When it signs in to an account that has settings,
-  each setting changed from those defaults keeps the device's value and is
-  saved, and every other setting takes the account's; a device with nothing
-  changed adopts the account's copy and saves nothing. With locked keys those
-  defaults are the merge base above, so the change is still merged after
-  unlocking. A setting changed and put back to its default counts as
-  unchanged. A device that has been in step with an account and was edited
-  since keeps last-writer-wins on the whole settings, except that signing in
-  never turns an account's Project sharing back on, and an account with no
-  settings of its own receives the device's.
 - **Unanswered library rule.** Only a Worker without the encryption routes
   reads as "not encrypted"; one that cannot be reached or fails refuses the
   save (`E2EE_PREFERENCE_UNVERIFIED`), so settings never leave readable on a
@@ -6123,3 +6114,61 @@ owner accepted, so they are recorded as accepted residuals, not fixed:
    device's tabs before the deletion, which narrows it.
 3. (Non-blocking) The boundary guarantee now uses the stored sequence the
    read reports, which can include a mismatched record's own sequence.
+
+## Amendment 2026-12-22: settings merge field by field
+
+### Status
+
+- **DECIDED (owner, 2026-12-22).** It replaces the rule of the
+  [amendment of 2026-11-14](#amendment-2026-11-14-the-account-library-rule)
+  that two devices which can both open the settings follow last-writer-wins
+  on the whole settings, for encrypted and readable accounts alike.
+- It changes the browser only: no Worker route, record format or D1 schema.
+
+### Why
+
+Every device uploaded its whole copy, so a device that had not seen a change
+undid it with its next save. The sharing switch made that a security
+problem: an owner turned **Project sharing** off, another tab or device
+still showing it on saved an unrelated setting, and blocked collaborators
+had their access to encrypted projects back (#3343 closed two of the ways).
+
+### The rule
+
+- **What a device's edits are.** Beside its copy of the settings, a device
+  stores what the account held when it last took the account's settings, at
+  which revision, and whose account it was (`base` in
+  `openzcad-app-settings:v1`). Its edits are the fields that differ.
+- **Every read merges.** Startup, sign-in, the refresh behind opening
+  Settings, and the read after a conflict all take the account's settings as
+  the new base, under this device's edits. The page shows the result, and
+  only a page with edits left saves.
+- **Every save names its base's revision.** An account that moved on since
+  answers with a conflict, so nothing is sent before its change is merged,
+  however long the device was offline.
+- **The same field on two devices.** The later save wins. Turning sharing on
+  again on purpose therefore works from any device.
+- **An unanswered save.** It may have landed, so what it sent is kept beside
+  the base until an answer comes: a field set back to its old value
+  meanwhile is still an edit.
+- **Another account.** Settings left on a device by one account, saved or
+  not, never go to the next one that signs in there. That account's own
+  settings replace them.
+- **A device that took no account's settings yet** compares its copy with the
+  defaults. An account that holds no settings receives the device's.
+- **Copies stored before this change** have no base. One in step with the
+  account is its own base. An unsaved one is compared with what its account
+  last held, as far as the device kept that, or else with the defaults; its
+  sharing switch always with the default, on. So a stored "on" never
+  outranks the account's "off", and a stored "off" is kept.
+- **Sealed settings.** While a device cannot open the record, its base holds
+  the readable part as the Worker has it and the device's own values for the
+  rest. A locked save moves the readable part of the base, the sharing
+  switch included, and leaves the rest pending. Once the record opens, the
+  save seals only the fields that differ from the base over it.
+
+### Limits
+
+- A browser tab still running an earlier version uploads its whole copy
+  until it reloads.
+- A list, such as the hidden relation glyphs, is one field.

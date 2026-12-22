@@ -7,24 +7,21 @@ import {
 } from 'react';
 import type { AppSettings, AppSettingsResponse } from '@openzcad/shared';
 import {
+  assumedSettingsBase,
   defaultAppSettings,
   loadLocalAppSettingsRecord,
-  localAppSettingsBase,
   saveLocalAppSettings
 } from '../lib/appSettings';
-import { accountSettingsAdopted } from '../lib/api';
+import type { AccountSettingsRead } from '../lib/api';
 import {
   CloudSettingsAutosave,
   type CloudSettingsAutosaveOptions,
-  type CloudSettingsAutosaveStatus
+  type CloudSettingsAutosaveStatus,
+  type TakeAccountSettingsOptions
 } from '../lib/cloudSettingsAutosave';
 import { errorMessage } from '../lib/errors';
 import { subscribeAccountSettingsMerged } from '../lib/accountSettingsEvents';
-import {
-  mergeSettingsOntoAccount,
-  sameSettings,
-  settleWithAccount
-} from '../lib/settingsMerge';
+import { mergeSettingsOntoAccount, sameSettings } from '../lib/settingsMerge';
 import { savedPanelWidths } from '../lib/panelWidths';
 
 export interface AppSettingsSyncInput {
@@ -99,6 +96,10 @@ export function useAppSettingsSync({
   const syncedRevisionRef = useRef<number | null>(
     bootSettingsRef.current?.syncedRevision ?? null
   );
+  /** What this device's edits are edits of, persisted beside them. */
+  const settingsBaseRef = useRef(
+    bootSettingsRef.current?.base ?? assumedSettingsBase()
+  );
   const cloudSettingsAutosaveRef = useRef<CloudSettingsAutosave | null>(null);
   /**
    * The account session's last autosave outcome, or null before its first
@@ -123,7 +124,11 @@ export function useAppSettingsSync({
   };
 
   useEffect(() => {
-    saveLocalAppSettings(appSettings, syncedRevisionRef.current);
+    saveLocalAppSettings(
+      appSettings,
+      syncedRevisionRef.current,
+      settingsBaseRef.current
+    );
     globalThis.document.documentElement.dataset.density =
       appSettings.appearance.density;
     globalThis.document.documentElement.dataset.reducedMotion = appSettings
@@ -196,13 +201,19 @@ export function useAppSettingsSync({
     const controller = new CloudSettingsAutosave({
       initialSettings: appSettingsRef.current,
       initialSyncedRevision: syncedRevisionRef.current,
+      initialBase: settingsBaseRef.current,
       api,
       onAccountSettings(response) {
         callbacksRef.current.onAccountSettings(response);
       },
-      onLocalSettings(settings, syncedRevision) {
+      onLocalSettings(settings, syncedRevision, base) {
         syncedRevisionRef.current = syncedRevision;
-        saveLocalAppSettings(settings, syncedRevision);
+        settingsBaseRef.current = base;
+        saveLocalAppSettings(settings, syncedRevision, base);
+      },
+      onSettings(settings) {
+        appSettingsRef.current = settings;
+        setAppSettings(settings);
       },
       onStatus(status) {
         setPreferencesSave(status.state);
@@ -287,17 +298,39 @@ export function useAppSettingsSync({
   }, []);
 
   /**
+   * Takes settings just read for `userId` under this device's edits, onto
+   * the page and into its next save. Returns whether something is left to
+   * save. Every account read the page acts on comes through here.
+   */
+  const takeAccountSettings = useCallback(
+    (
+      userId: string,
+      account: AccountSettingsRead,
+      options: Omit<TakeAccountSettingsOptions, 'settings'> = {}
+    ): boolean =>
+      cloudSettingsAutosaveRef.current?.takeAccountSettings(userId, account, {
+        ...options,
+        settings: appSettingsRef.current
+      }) ?? false,
+    []
+  );
+
+  /**
    * Keeps the autosave's session in step with the account: connects when a
-   * signed-in user with settings appears, ends when either goes away, and
-   * otherwise hands it the account copy it just learned about.
+   * signed-in user with settings appears, and ends when either goes away.
    */
   const syncCloudSettingsSession = useCallback(
-    (userId: string | null, accountSettings: AppSettingsResponse | null) => {
+    (userId: string | null, accountSettings: AccountSettingsRead | null) => {
       const controller = cloudSettingsAutosaveRef.current;
       if (!controller) {
         return;
       }
-      if (!userId || !accountSettings) {
+      if (
+        !userId ||
+        !accountSettings ||
+        // Read after another tab switched accounts.
+        (accountSettings.userId ?? userId) !== userId
+      ) {
         endCloudSettingsAutosave();
         return;
       }
@@ -308,49 +341,10 @@ export function useAppSettingsSync({
         setPreferencesSave(null);
         controller.connectSession(userId, accountSettings);
         cloudSettingsSessionUserRef.current = userId;
-        return;
       }
-      controller.updateAccountSettings(accountSettings);
     },
     [endCloudSettingsAutosave]
   );
-
-  /**
-   * Settles this device's settings with the ones just read for the account
-   * that signed in or was restored, and saves what the account does not have
-   * yet. Returns whether there was anything to save.
-   */
-  function settleAccountSettings(
-    userId: string,
-    account: AppSettingsResponse
-  ): boolean {
-    const controller = cloudSettingsAutosaveRef.current;
-    const device = {
-      settings: appSettingsRef.current,
-      syncedRevision: syncedRevisionRef.current,
-      base: localAppSettingsBase()
-    };
-    const { settings, unsaved } = account.synced
-      ? settleWithAccount(device, account.settings)
-      : { settings: device.settings, unsaved: true };
-    if (settings !== device.settings) {
-      appSettingsRef.current = settings;
-      setAppSettings(settings);
-      // Whether or not the autosave has connected yet: the page now shows
-      // an account copy (ADR-024 amendment 2026-11-14).
-      accountSettingsAdopted(userId, account);
-      // The account's own copy first, even when changes made here go on top:
-      // from now on they are edits of it, not of the defaults.
-      if (controller) {
-        controller.adoptSyncedSettings(account.settings, account);
-      } else {
-        syncedRevisionRef.current = account.revision;
-        saveLocalAppSettings(account.settings, account.revision);
-      }
-    }
-    if (unsaved) controller?.schedule(settings, 0);
-    return unsaved;
-  }
 
   function handleAppSettingsChange(next: AppSettings) {
     appSettingsRef.current = next;
@@ -362,7 +356,7 @@ export function useAppSettingsSync({
       controller.schedule(next);
     } else {
       syncedRevisionRef.current = null;
-      saveLocalAppSettings(next, null);
+      saveLocalAppSettings(next, null, settingsBaseRef.current);
     }
     if (isCloudEnabled() && hasAccountSession()) {
       setSettingsMessage('Saved on this device · saving to cloud profile…');
@@ -393,17 +387,16 @@ export function useAppSettingsSync({
   }
 
   return {
-    bootSettingsRef,
     appSettings,
     setAppSettings,
     appSettingsRef,
     syncedRevisionRef,
     cloudSettingsAutosaveRef,
     preferencesSave,
-    settleAccountSettings,
     handleAppSettingsChange,
     commitPanelWidth,
     endCloudSettingsAutosave,
+    takeAccountSettings,
     syncCloudSettingsSession
   };
 }

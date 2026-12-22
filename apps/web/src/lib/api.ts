@@ -114,13 +114,12 @@ import { getKeySessionRevision, isCurrentKeySession } from './e2ee/keySession';
 import { prioritizeShelfEntries } from './projectShelf';
 import {
   loadLocalAppSettings,
-  localAppSettingsBase,
+  loadLocalAppSettingsFor,
   normalizeAppSettings,
-  SETTINGS_MERGE_STATE_NAME
+  SETTINGS_MERGE_STATE_PREFIX
 } from './appSettings';
 import { mergeSettingsOntoAccount, sameSettings } from './settingsMerge';
 import { accountSettingsMerged } from './accountSettingsEvents';
-import { realmStorageName } from './deploymentRealm';
 
 /** Optional presentation updates; document opens still perform full verification. */
 export interface ProjectListingProgress {
@@ -1682,7 +1681,6 @@ interface SettingsMergeState {
   readable?: AppSettings | null;
 }
 
-const MERGE_STATE_PREFIX = realmStorageName(SETTINGS_MERGE_STATE_NAME);
 /** This visit's copy, for a browser that refuses device storage. */
 const mergeStates = new Map<string, SettingsMergeState | null>();
 
@@ -1690,7 +1688,7 @@ function loadMergeState(userId: string): SettingsMergeState | null {
   if (mergeStates.has(userId)) return mergeStates.get(userId) ?? null;
   try {
     const raw = globalThis.localStorage?.getItem(
-      `${MERGE_STATE_PREFIX}:${userId}`
+      `${SETTINGS_MERGE_STATE_PREFIX}:${userId}`
     );
     const parsed = raw ? (JSON.parse(raw) as SettingsMergeState) : null;
     const state =
@@ -1721,7 +1719,7 @@ function saveMergeState(userId: string, state: SettingsMergeState | null) {
       : null;
   mergeStates.set(userId, kept);
   try {
-    const key = `${MERGE_STATE_PREFIX}:${userId}`;
+    const key = `${SETTINGS_MERGE_STATE_PREFIX}:${userId}`;
     if (kept) globalThis.localStorage?.setItem(key, JSON.stringify(kept));
     else globalThis.localStorage?.removeItem(key);
   } catch {
@@ -1741,7 +1739,7 @@ function dropOtherMergeStates(userId: string): void {
   try {
     const storage = globalThis.localStorage;
     if (!storage) return;
-    const prefix = `${MERGE_STATE_PREFIX}:`;
+    const prefix = `${SETTINGS_MERGE_STATE_PREFIX}:`;
     const stale: string[] = [];
     for (let index = 0; index < storage.length; index += 1) {
       const key = storage.key(index);
@@ -1813,15 +1811,27 @@ export const SETTINGS_SEAL_DEFERRED_CODE = 'SETTINGS_SEAL_DEFERRED';
  * until it can open the account's sealed record. Reported as a failure so
  * the page keeps the edit pending and says it is not in the account yet.
  */
-function sealDeferred(reason: 'locked' | 'unopened' | 'unsigned'): ApiError {
-  return new ApiError(
-    423,
+export class SettingsSealDeferredError extends ApiError {
+  constructor(
+    message: string,
+    /** The revision the readable part saved at; null when nothing did. */
+    readonly savedRevision: number | null
+  ) {
+    super(423, message, SETTINGS_SEAL_DEFERRED_CODE);
+  }
+}
+
+function sealDeferred(
+  reason: 'locked' | 'unopened' | 'unsigned',
+  savedRevision: number | null
+): SettingsSealDeferredError {
+  return new SettingsSealDeferredError(
     reason === 'locked'
       ? 'Saved on this device · unlock encryption to save your private settings to your account.'
       : reason === 'unsigned'
         ? 'Saved on this device · only a device in your device list can save your private settings to your account.'
         : 'Saved on this device · your account’s encrypted settings could not be opened here, so your private settings stay on this device.',
-    SETTINGS_SEAL_DEFERRED_CODE
+    savedRevision
   );
 }
 
@@ -1838,6 +1848,18 @@ async function signSettingsWrite(
 ): Promise<E2eeSignedStatementRecord | null> {
   const signing = await import('./e2ee/accountRecordSigning');
   return signing.signSealedSettingsWrite(userId, record, expectedRevision);
+}
+
+/** The account's settings as one read found them. */
+export interface AccountSettingsRead extends AppSettingsResponse {
+  /**
+   * What the account holds, without this device's own values, or null while
+   * this device cannot open the sealed part. Absent when `settings` is
+   * already that.
+   */
+  held?: AppSettings | null;
+  /** Whose settings these are, when the session could be read. */
+  userId?: string;
 }
 
 /**
@@ -1858,13 +1880,24 @@ async function readAccountSettings(
      */
     strict?: boolean;
   } = {}
-): Promise<AppSettingsResponse> {
-  const response = await requestJson<AppSettingsResponse>('/api/settings');
+): Promise<AccountSettingsRead> {
+  const answer = await requestJson<AppSettingsResponse>('/api/settings');
   const userId = await sessionUserId();
+  const response: AccountSettingsRead = userId ? { ...answer, userId } : answer;
   if (userId) dropOtherMergeStates(userId);
   if (response.sealedSettings) {
-    const local = loadLocalAppSettings();
-    if (!userId) return { ...response, settings: local };
+    // The readable part is the account's even when the session read failed:
+    // with this device's own, a later save turned sharing back on.
+    if (!userId)
+      return {
+        ...response,
+        settings: withAccountServerSettings(
+          loadLocalAppSettings(),
+          response.settings
+        ),
+        held: null
+      };
+    const local = loadLocalAppSettingsFor(userId);
     // Before this read records anything over the merge state.
     await acceptedSettingsRecord(userId);
     const sealed = await sealedSettingsKeys(userId, options);
@@ -1891,26 +1924,16 @@ async function readAccountSettings(
     const earlier = loadMergeState(userId);
     // Whatever this device shows in place of a record it cannot open is its
     // own, and stays the merge base until the page adopts an account copy it
-    // opened (`accountSettingsAdopted`) or a save catches up. Two devices
-    // that could both open the record follow last-writer-wins on the whole
-    // settings, as accounts that store them readable always have.
+    // opened (`accountSettingsAdopted`) or a save catches up.
     // A locked read still shows the readable part (the sharing switch and
     // the assistant's route) as the Worker holds it, so that is the base
     // for it, not the device's own copy: with the device's, choosing the
     // assistant's Built-in source over the account's personal token
     // matched the device default, read as no change, and the merge put the
     // personal token back.
-    //
-    // A device that never signed in shows its defaults plus what was changed
-    // there, so its base is those defaults: with its own copy, a change made
-    // before signing in read as no change once the keys were unlocked.
     const base = opened
       ? (earlier?.base ?? null)
-      : (earlier?.base ??
-        withAccountServerSettings(
-          localAppSettingsBase() ?? local,
-          response.settings
-        ));
+      : (earlier?.base ?? withAccountServerSettings(local, response.settings));
     saveMergeState(userId, {
       base,
       theirs: opened,
@@ -1918,8 +1941,9 @@ async function readAccountSettings(
       revision: response.revision,
       readable: response.settings
     });
-    const shown: AppSettingsResponse = {
+    const shown: AccountSettingsRead = {
       ...response,
+      held: opened && withAccountServerSettings(opened, response.settings),
       settings: withAccountServerSettings(
         opened
           ? base
@@ -1936,10 +1960,11 @@ async function readAccountSettings(
     // write keeps what was read, and the next read (or carry-over) tries
     // again.
     try {
-      return await writeAccountSettings(
+      const resealed = await writeAccountSettings(
         { settings: shown.settings, expectedRevision: response.revision },
         true
       );
+      return { ...resealed, held: resealed.settings, userId };
     } catch (error) {
       if (options.strict) throw error;
       return shown;
@@ -1963,17 +1988,19 @@ async function readAccountSettings(
     return {
       ...response,
       settings: withAccountServerSettings(
-        loadLocalAppSettings(),
+        loadLocalAppSettingsFor(userId),
         response.settings
-      )
+      ),
+      held: null
     };
   }
   if (!(await sealedSettingsKeys(userId))) return response;
   try {
-    return await writeAccountSettings(
+    const sealed = await writeAccountSettings(
       { settings: response.settings, expectedRevision: response.revision },
       true
     );
+    return { ...sealed, held: sealed.settings, userId };
   } catch {
     return response;
   }
@@ -1998,6 +2025,16 @@ export async function carryOverAccountSettings(
   await readAccountSettings({ previousKey, strict: true });
 }
 
+/** A settings save as the page asks for it; `base` never leaves the device. */
+export interface AccountSettingsSave extends UpdateAppSettingsRequest {
+  /**
+   * What the account held at `expectedRevision` as far as this device could
+   * open it. A sealed save sends the fields that differ from it over the
+   * account's record.
+   */
+  base?: AppSettings;
+}
+
 /**
  * Saves the account's settings. Where its library is encrypted only
  * `accountServerSettings` is sent readable, with the whole settings sealed
@@ -2011,7 +2048,7 @@ export async function carryOverAccountSettings(
  * on a guess.
  */
 async function writeAccountSettings(
-  payload: UpdateAppSettingsRequest,
+  payload: AccountSettingsSave,
   knownLibrary?: boolean
 ): Promise<AppSettingsResponse> {
   const library = knownLibrary ?? (await encryptsAccountLibrary());
@@ -2046,7 +2083,7 @@ async function writeAccountSettings(
 }
 
 async function writeSealedAccountSettings(
-  payload: UpdateAppSettingsRequest,
+  payload: AccountSettingsSave,
   userId: string | null,
   sealed: Awaited<ReturnType<typeof sealedSettingsKeys>>
 ): Promise<AppSettingsResponse> {
@@ -2133,8 +2170,9 @@ async function writeSealedAccountSettings(
   const keepOnDevice = async (
     reason: 'locked' | 'unopened' | 'unsigned'
   ): Promise<never> => {
+    let savedRevision: number | null = null;
     try {
-      await readablePatch(payload.settings);
+      savedRevision = (await readablePatch(payload.settings)).revision;
     } catch (error) {
       if (!(
         error instanceof ApiError && error.code === SETTINGS_SEAL_REQUIRED_CODE
@@ -2142,14 +2180,15 @@ async function writeSealedAccountSettings(
         throw error;
       }
     }
-    throw sealDeferred(reason);
+    throw sealDeferred(reason, savedRevision);
   };
   if (keepRecord) {
     return keepOnDevice(sealed ? 'unopened' : 'locked');
   }
+  const base = payload.base ?? state?.base;
   const settings =
-    theirs && state?.base
-      ? mergeSettingsOntoAccount(state.base, payload.settings, theirs)
+    theirs && base
+      ? mergeSettingsOntoAccount(base, payload.settings, theirs)
       : payload.settings;
   if (!sealed.current()) throw settingsKeyChanged();
   // Past every record this page saw the account hold, so the Worker takes
@@ -2343,7 +2382,7 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(payload)
     }),
-  updateSettings: (payload: UpdateAppSettingsRequest) =>
+  updateSettings: (payload: AccountSettingsSave) =>
     writeAccountSettings(payload),
   /**
    * The account's answer to the built-in assistant's opt-in: its own

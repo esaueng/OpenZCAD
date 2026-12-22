@@ -1,9 +1,5 @@
 import type { AppSettings } from '@openzcad/shared';
-import {
-  normalizeAppSettings,
-  shouldAdoptAccountSettings,
-  type LocalAppSettingsRecord
-} from './appSettings';
+import { normalizeAppSettings } from './appSettings';
 
 /**
  * Three-way merge of account settings (ADR-024 amendment 2026-11-14), kept
@@ -59,34 +55,4 @@ export function mergeSettingsOntoAccount(
 /** Whether two settings objects hold the same values. */
 export function sameSettings(left: AppSettings, right: AppSettings): boolean {
   return sameValue(left, right);
-}
-
-/**
- * What a device shows once it has read an account's settings, and whether
- * that still has to be saved to the account (ADR-024, "First sign-in on a
- * device"). A copy in step with an account takes the account's; one edited
- * since wins as a whole. One that has never been in step with any merges:
- * settings changed from its defaults are kept, the rest are the account's,
- * so an untouched one takes the account's too.
- */
-export function settleWithAccount(
-  device: LocalAppSettingsRecord,
-  account: AppSettings
-): { settings: AppSettings; unsaved: boolean } {
-  if (shouldAdoptAccountSettings(device)) {
-    return { settings: account, unsaved: false };
-  }
-  if (!device.base) return { settings: device.settings, unsaved: true };
-  // Unsaved even when the merge matches `account`: with locked keys that
-  // copy shows this device's own values for what it could not open.
-  return sameSettings(device.settings, device.base)
-    ? { settings: account, unsaved: false }
-    : {
-        settings: mergeSettingsOntoAccount(
-          device.base,
-          device.settings,
-          account
-        ),
-        unsaved: true
-      };
 }

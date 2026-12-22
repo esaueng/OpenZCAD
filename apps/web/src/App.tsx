@@ -2817,7 +2817,7 @@ import {
   adoptAccountCopyLocally,
   stampLegacyViewUnits
 } from './lib/adoptAccountCopy';
-import { defaultAppSettings, localAppSettingsBase } from './lib/appSettings';
+import { defaultAppSettings } from './lib/appSettings';
 import { refreshSettingsAfterRouteMismatch } from './lib/cloudSettingsAutosave';
 import { useCommandFold } from './hooks/useCommandFold';
 import { sketchEnterAction } from './lib/interaction/sketchEnter';
@@ -3936,10 +3936,10 @@ export function App() {
     appSettingsRef,
     cloudSettingsAutosaveRef,
     preferencesSave,
-    settleAccountSettings,
     handleAppSettingsChange,
     commitPanelWidth,
     endCloudSettingsAutosave,
+    takeAccountSettings,
     syncCloudSettingsSession
   } = useAppSettingsSync({
     api,
@@ -11406,7 +11406,7 @@ export function App() {
             return;
           accountSettingsRef.current = remoteSettings;
           setAccountSettings(remoteSettings);
-          if (settleAccountSettings(activeSession.userId, remoteSettings)) {
+          if (takeAccountSettings(activeSession.userId, remoteSettings)) {
             setSettingsMessage(
               'This device has settings that are not saved to your account yet · saving to cloud profile…'
             );
@@ -18956,6 +18956,11 @@ export function App() {
     const activeSession =
       sessionRead.state === 'signed-in' ? sessionRead.session : null;
     organizationBackground.begin(activeSession?.userId ?? null);
+    if (sessionRef.current?.userId !== activeSession?.userId) {
+      // Until the new account's are read, below.
+      accountSettingsRef.current = null;
+      setAccountSettings(null);
+    }
     sessionRef.current = activeSession;
     setSession(activeSession);
     if (!activeSession) {
@@ -18983,10 +18988,9 @@ export function App() {
       }
       accountSettingsRef.current = remoteSettings;
       setAccountSettings(remoteSettings);
-      // A session startup could not confirm: a device never in step with an
-      // account would upload its defaults with its next change.
-      if (localAppSettingsBase())
-        settleAccountSettings(activeSession.userId, remoteSettings);
+      takeAccountSettings(activeSession.userId, remoteSettings, {
+        refresh: true
+      });
       accountKnown();
       setCollaborationRollout(collaborationCapabilities);
       if (activeSession.userId !== listedAccount) {
@@ -19238,19 +19242,9 @@ export function App() {
     accountSettingsRef.current = remoteSettings;
     setAccountSettings(remoteSettings);
     setCollaborationRollout(collaborationCapabilities);
-    // A copy edited after it was in step with an account replaces the
-    // account's, but must not give collaborators back the access its owner
-    // turned off. One that never was merges, which keeps the opt-out.
-    const { collaboration } = remoteSettings.settings;
-    if (
-      remoteSettings.synced &&
-      !collaboration.enabled &&
-      !localAppSettingsBase()
-    ) {
-      appSettingsRef.current = { ...appSettingsRef.current, collaboration };
-      setAppSettings(appSettingsRef.current);
-    }
-    settleAccountSettings(activeSession.userId, remoteSettings);
+    takeAccountSettings(activeSession.userId, remoteSettings, {
+      signIn: true
+    });
     const kept = keepingLandedCopies(
       listed,
       sessionRef.current?.userId ?? null

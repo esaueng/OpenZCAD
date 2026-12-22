@@ -17,7 +17,6 @@ import {
 import type { AppSettings, ProjectDocument } from '@openzcad/shared';
 import { DEFAULT_APP_SETTINGS, toUserId } from '@openzcad/shared';
 import type { Page } from '@playwright/test';
-import { APP_SETTINGS_STORAGE_KEY } from '../../apps/web/src/lib/appSettings';
 import { PROJECT_INVITATION_SESSION_KEY } from '../../apps/web/src/lib/projectInvitationLink';
 
 const invitationToken = 'i'.repeat(43);
@@ -2207,80 +2206,54 @@ test('signs in with an email code only when cloud profile access is requested', 
   await expect(page.getByText('Email sign-in', { exact: true })).toBeVisible();
 });
 
-for (const [browser, stored, message, uploaded] of [
-  ['a new browser', null, 'Signed in', []],
-  [
-    'a browser with unsaved changes',
-    // Edited after it was in step with an account, so it wins as a whole.
-    { settings: DEFAULT_APP_SETTINGS, syncedRevision: null, base: null },
-    'Saved to this device and cloud profile.',
-    [false]
-  ]
-] as const) {
-  test(
-    `keeps Project sharing off when ${browser} signs in`,
-    { tag: '@ci-smoke' },
-    async ({ page }) => {
-      await stubEmailLoginApi(page);
-      const uploads: { settings: AppSettings; expectedRevision: number }[] = [];
-      let account = {
-        settings: {
-          ...DEFAULT_APP_SETTINGS,
-          collaboration: { enabled: false }
-        },
-        revision: 8,
-        synced: true,
-        credential: { stored: false, storageAvailable: true },
-        effectiveAssistant: {
-          configured: false,
-          source: 'deployment',
-          provider: 'openrouter',
-          model: 'openai/gpt-5.6-sol',
-          reasoningEffort: 'high'
-        }
-      };
-      await page.route('**/api/settings', (route) => {
-        if (route.request().method() === 'PATCH') {
-          const upload = route
-            .request()
-            .postDataJSON() as (typeof uploads)[number];
-          uploads.push(upload);
-          account = {
-            ...account,
-            settings: upload.settings,
-            revision: account.revision + 1
-          };
-        }
-        return route.fulfill({ json: account });
-      });
-      if (stored) {
-        await page.addInitScript(
-          ([key, record]) => localStorage.setItem(key, record),
-          [APP_SETTINGS_STORAGE_KEY, JSON.stringify(stored)] as const
-        );
-      }
-      await page.goto('/');
-      await page.getByRole('button', { name: 'Open settings' }).click();
-      await page.getByRole('button', { name: 'Account', exact: true }).click();
-      await page.getByLabel('Email address').fill('maker@example.com');
-      await page.getByRole('button', { name: 'Email me a code' }).click();
-      await page.getByLabel('Email sign-in code').fill('123456');
-      await page.getByRole('button', { name: 'Sign in' }).click();
-      await expect(
-        page.getByRole('button', { name: 'Sign out' })
-      ).toBeVisible();
-      await expect(page.locator('.settings-save-message')).toContainText(
-        message
-      );
-      await expect(
-        page.getByRole('checkbox', { name: 'Project sharing' })
-      ).not.toBeChecked();
-      expect(
-        uploads.map(({ settings }) => settings.collaboration.enabled)
-      ).toEqual(uploaded);
+test('keeps Project sharing off when a new browser signs in', { tag: '@ci-smoke' }, async ({
+  page
+}) => {
+  await stubEmailLoginApi(page);
+  const uploads: { settings: AppSettings; expectedRevision: number }[] = [];
+  let account = {
+    settings: { ...DEFAULT_APP_SETTINGS, collaboration: { enabled: false } },
+    revision: 8,
+    synced: true,
+    credential: { stored: false, storageAvailable: true },
+    effectiveAssistant: {
+      configured: false,
+      source: 'deployment',
+      provider: 'openrouter',
+      model: 'openai/gpt-5.6-sol',
+      reasoningEffort: 'high'
     }
+  };
+  await page.route('**/api/settings', (route) => {
+    if (route.request().method() === 'PATCH') {
+      const upload = route.request().postDataJSON() as (typeof uploads)[number];
+      uploads.push(upload);
+      account = {
+        ...account,
+        settings: upload.settings,
+        revision: account.revision + 1
+      };
+    }
+    return route.fulfill({ json: account });
+  });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Open settings' }).click();
+  await page.getByRole('button', { name: 'Account', exact: true }).click();
+  await page.getByLabel('Email address').fill('maker@example.com');
+  await page.getByRole('button', { name: 'Email me a code' }).click();
+  await page.getByLabel('Email sign-in code').fill('123456');
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible();
+  await expect(page.locator('.settings-save-message')).toContainText(
+    'Saved to this device and cloud profile.'
   );
-}
+  expect(
+    uploads.map(({ settings }) => settings.collaboration.enabled)
+  ).toEqual([false]);
+  await expect(
+    page.getByRole('checkbox', { name: 'Project sharing' })
+  ).not.toBeChecked();
+});
 
 test('explains beta auth and Turnstile readiness failures', async ({
   page

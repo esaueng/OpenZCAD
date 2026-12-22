@@ -305,6 +305,74 @@ describe('settings of an account whose library is encrypted', () => {
     expect(JSON.stringify(patches[0])).not.toContain(SECRET);
   });
 
+  it('tells what the account holds apart from this device’s own values', async () => {
+    state.libraryEncrypted = true;
+    state.account = { accountKey: ACCOUNT_KEY };
+    const full = privateSettings();
+    const patches = worker(() => response(DEFAULT_APP_SETTINGS));
+    await api.updateSettings({ settings: full, expectedRevision: 1 });
+    const sealed = () =>
+      response(accountServerSettings(full), {
+        revision: 2,
+        sealedSettings: patches[0]!.sealedSettings as string
+      });
+    worker(sealed);
+    expect(await api.getSettings()).toMatchObject({
+      userId: state.userId,
+      held: full
+    });
+    state.account = undefined;
+    worker(sealed);
+    expect(await api.getSettings()).toMatchObject({
+      userId: state.userId,
+      held: null
+    });
+  });
+
+  it('keeps the account’s sharing switch when the session read after it fails', async () => {
+    // The device's own switch stood in for the account's, and the next save
+    // turned sharing back on.
+    const device = privateSettings();
+    saveLocalAppSettings(device, null);
+    const server = accountServerSettings(DEFAULT_APP_SETTINGS);
+    server.collaboration.enabled = false;
+    vi.mocked(desktopFetch).mockImplementation(async (input) =>
+      input === '/api/settings'
+        ? json(response(server, { sealedSettings: 'AQ' }))
+        : json({ error: 'down' }, 503)
+    );
+    const read = await api.getSettings();
+    expect(read.settings.collaboration.enabled).toBe(false);
+    expect(read.settings.appearance.theme).toBe('light');
+    expect(read.held).toBeNull();
+    expect(read.userId).toBeUndefined();
+  });
+
+  it('seals only the fields that differ from the base a save names', async () => {
+    state.libraryEncrypted = true;
+    state.account = { accountKey: ACCOUNT_KEY };
+    const full = privateSettings();
+    const patches = worker(() => response(DEFAULT_APP_SETTINGS));
+    await api.updateSettings({ settings: full, expectedRevision: 1 });
+    // This device showed defaults for what it could not open, and changed
+    // the density since.
+    const shown = structuredClone(DEFAULT_APP_SETTINGS);
+    shown.assistant.model = full.assistant.model;
+    const edited = structuredClone(shown);
+    edited.appearance.density = 'comfortable';
+    const saved = await api.updateSettings({
+      settings: edited,
+      expectedRevision: 2,
+      base: shown
+    });
+    expect(saved.settings).toEqual({
+      ...full,
+      appearance: { ...full.appearance, density: 'comfortable' }
+    });
+    expect(patches).toHaveLength(2);
+    expect(patches[1]).not.toHaveProperty('base');
+  });
+
   it('refuses a rolled-back record and keeps device values', async () => {
     state.libraryEncrypted = true;
     state.account = { accountKey: ACCOUNT_KEY };
@@ -391,36 +459,6 @@ describe('settings of an account whose library is encrypted', () => {
     } finally {
       stop();
     }
-  });
-
-  it('keeps a setting changed before the first sign-in once unlocked', async () => {
-    const account = privateSettings();
-    const { record } = await sealSettings(
-      {
-        accountKey: ACCOUNT_KEY,
-        userId: state.userId,
-        pins: { read: () => 4, write: () => undefined }
-      },
-      account
-    );
-    state.libraryEncrypted = true;
-    const edited = structuredClone(DEFAULT_APP_SETTINGS);
-    edited.general.defaultUnits = 'cm';
-    saveLocalAppSettings(edited, null);
-    worker(() =>
-      response(accountServerSettings(account), { sealedSettings: record })
-    );
-    // Signs in with its keys locked, then unlocks.
-    const read = await api.getSettings();
-    expect(read.settings.general.defaultUnits).toBe('cm');
-    state.account = { accountKey: ACCOUNT_KEY };
-    const saved = await api.updateSettings({
-      settings: read.settings,
-      expectedRevision: 1
-    });
-    expect(saved.settings.general.defaultUnits).toBe('cm');
-    expect(saved.settings.appearance.theme).toBe('light');
-    expect(saved.settings.assistant.customInstructions).toBe(SECRET);
   });
 
   it('keeps the assistant source the page picks over a base read locked', async () => {

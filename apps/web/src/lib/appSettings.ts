@@ -15,14 +15,16 @@ import {
   type AppSettings,
   type PanelWidthLimits,
   type UnitSystem,
-  normalizeSpaceMouseSettings
+  normalizeSpaceMouseSettings,
+  withAccountServerSettings
 } from '@openzcad/shared';
+import { realmStorageName } from './deploymentRealm';
 
 export const APP_SETTINGS_STORAGE_KEY = 'openzcad-app-settings:v1';
-/** Per account whose settings this device has read (`SettingsMergeState`, api.ts). */
-export const SETTINGS_MERGE_STATE_NAME = 'openzcad.settings.merge.v1';
-/** Models `DEFAULT_APP_SETTINGS` named in earlier releases. */
-const FORMER_DEFAULT_MODELS = ['openai/gpt-5.6-terra', 'openai/gpt-5.6-sol'];
+/** What `api.ts` knows of an account's sealed settings, by user ID. */
+export const SETTINGS_MERGE_STATE_PREFIX = realmStorageName(
+  'openzcad.settings.merge.v1'
+);
 
 const UNITS: UnitSystem[] = ['mm', 'cm', 'm', 'inch'];
 const THEMES: AppSettings['appearance']['theme'][] = [
@@ -421,6 +423,30 @@ export function normalizeAppSettings(value: unknown): AppSettings {
 }
 
 /**
+ * What an account held when this device last took its settings. This
+ * device's edits are the fields that differ from it, and a save changes only
+ * those (ADR-024 amendment 2026-12-22).
+ */
+export interface AccountSettingsBase {
+  /** Whose settings; null while this device knows of no account. */
+  userId: string | null;
+  /** The revision `settings` were held at; null while they are assumed. */
+  revision: number | null;
+  settings: AppSettings;
+  /**
+   * The account keeps part of its settings in a sealed record. A device that
+   * could not open it has that part here from an earlier copy, so a save is
+   * merged onto the record itself.
+   */
+  sealed?: true;
+  /**
+   * What saves not answered yet sent over `settings`. They may have landed,
+   * so a field set back to its value in `settings` since is an edit too.
+   */
+  sent?: AppSettings;
+}
+
+/**
  * What is on this device: the settings themselves plus the account revision they
  * were last in step with. `syncedRevision: null` means "edited here and not yet
  * saved to the account" — the dirty flag that stops a boot-time account fetch
@@ -429,39 +455,72 @@ export function normalizeAppSettings(value: unknown): AppSettings {
 export interface LocalAppSettingsRecord {
   settings: AppSettings;
   syncedRevision: number | null;
-  /**
-   * The defaults these settings started from, while they have never been in
-   * step with an account: what differs from it is what was changed here.
-   * Null once they have been. Kept with the settings, since the defaults can
-   * change between releases.
-   */
-  base?: AppSettings | null;
+  base?: AccountSettingsBase;
+}
+
+/** The base of a copy no account's settings were ever taken into. */
+export function assumedSettingsBase(
+  userId: string | null = null,
+  settings: AppSettings = copyDefaults()
+): AccountSettingsBase {
+  return { userId, revision: null, settings };
+}
+
+function storedBase(value: unknown): AccountSettingsBase | null {
+  const root = record(value);
+  if (root.settings === undefined) return null;
+  return {
+    userId: typeof root.userId === 'string' ? root.userId : null,
+    revision: Number.isSafeInteger(root.revision)
+      ? (root.revision as number)
+      : null,
+    settings: normalizeAppSettings(root.settings),
+    ...(root.sealed === true ? { sealed: true } : {}),
+    ...(root.sent === undefined
+      ? {}
+      : { sent: normalizeAppSettings(root.sent) })
+  };
 }
 
 /**
- * The `base` of an unsaved copy that an older build stored without one. A
- * device that has read an account's settings holds an edit of an account
- * copy; any other never signed in, and holds the defaults plus its changes.
+ * The base of a copy stored before the base was. The one account whose
+ * settings were read here last, if any, is known from its merge state. An
+ * unsaved copy is compared with what that account held then, or else with the
+ * defaults, but its sharing switch always with the default, on: a stored "on"
+ * may only be out of date, so it never outranks the account's "off", while a
+ * stored "off" counts as this device's edit and is kept.
  */
-function baseOfOlderCopy(settings: AppSettings): AppSettings | null {
+function baseOfOlderCopy(
+  settings: AppSettings,
+  syncedRevision: number | null
+): AccountSettingsBase {
+  const prefix = `${SETTINGS_MERGE_STATE_PREFIX}:`;
   const storage = window.localStorage;
+  let key: string | null = null;
   for (let index = 0; index < storage.length; index += 1) {
-    if (storage.key(index)?.startsWith(SETTINGS_MERGE_STATE_NAME)) return null;
+    const stored = storage.key(index);
+    if (stored?.startsWith(prefix)) key = stored;
   }
-  const defaults = copyDefaults();
-  const { model } = settings.assistant;
-  if (FORMER_DEFAULT_MODELS.includes(model)) {
-    // Grid snap was off by default in some of the releases that named them.
-    const former = copyDefaults();
-    former.assistant.model = model;
-    former.sketching.snapEnabled = settings.sketching.snapEnabled;
-    if (
-      JSON.stringify(normalizeAppSettings(former)) === JSON.stringify(settings)
-    ) {
-      return former;
-    }
+  const userId = key?.slice(prefix.length) ?? null;
+  if (syncedRevision !== null) {
+    return { userId, revision: syncedRevision, settings };
   }
-  return defaults;
+  if (key === null) return assumedSettingsBase();
+  let state: Record<string, unknown> = {};
+  try {
+    state = record(JSON.parse(storage.getItem(key) ?? ''));
+  } catch {
+    // Unreadable: only the account is known.
+  }
+  const shown = normalizeAppSettings(
+    state.base ?? state.theirs ?? state.readable
+  );
+  return assumedSettingsBase(userId, {
+    ...(state.readable
+      ? withAccountServerSettings(shown, normalizeAppSettings(state.readable))
+      : shown),
+    collaboration: copyDefaults().collaboration
+  });
 }
 
 function readStoredRecord(): LocalAppSettingsRecord | null {
@@ -484,13 +543,11 @@ function readStoredRecord(): LocalAppSettingsRecord | null {
         ? 0
         : null;
   const settings = normalizeAppSettings(nested);
-  const base =
-    syncedRevision !== null || root.base === null
-      ? null
-      : root.base === undefined
-        ? baseOfOlderCopy(settings)
-        : normalizeAppSettings(root.base);
-  return { settings, syncedRevision, base };
+  return {
+    settings,
+    syncedRevision,
+    base: storedBase(root.base) ?? baseOfOlderCopy(settings, syncedRevision)
+  };
 }
 
 export function loadLocalAppSettingsRecord(): LocalAppSettingsRecord | null {
@@ -505,15 +562,20 @@ export function loadLocalAppSettings(): AppSettings {
   return loadLocalAppSettingsRecord()?.settings ?? copyDefaults();
 }
 
-/** The `base` of the device copy as it stands; the defaults before any copy. */
-export function localAppSettingsBase(): AppSettings | null {
+/**
+ * This device's settings as `userId` may see them: the defaults while the
+ * copy here is another account's.
+ */
+export function loadLocalAppSettingsFor(userId: string): AppSettings {
   const stored = loadLocalAppSettingsRecord();
-  return stored ? (stored.base ?? null) : copyDefaults();
+  const owner = stored?.base?.userId ?? userId;
+  return stored && owner === userId ? stored.settings : copyDefaults();
 }
 
 export function saveLocalAppSettings(
   settings: AppSettings,
-  syncedRevision: number | null = null
+  syncedRevision: number | null = null,
+  base?: AccountSettingsBase
 ): boolean {
   try {
     window.localStorage.setItem(
@@ -521,27 +583,13 @@ export function saveLocalAppSettings(
       JSON.stringify({
         settings: normalizeAppSettings(settings),
         syncedRevision,
-        base: syncedRevision === null ? localAppSettingsBase() : null
+        base
       })
     );
     return true;
   } catch {
     return false;
   }
-}
-
-/**
- * Whether a boot-time account fetch may replace what is on this device.
- *
- * The account copy is authoritative — it can be newer, from another device —
- * but only when this device has nothing unsaved. Adopting it unconditionally
- * means any setting changed and not explicitly saved reverts on the next
- * reload, which for the assistant kill switch reads as the switch not working.
- */
-export function shouldAdoptAccountSettings(
-  stored: LocalAppSettingsRecord | null
-): boolean {
-  return stored === null || stored.syncedRevision !== null;
 }
 
 export function defaultAppSettings(): AppSettings {
