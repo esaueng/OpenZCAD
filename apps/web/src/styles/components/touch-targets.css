@@ -441,6 +441,13 @@
     height: 44px;
   }
 
+  /* History's two tools leave its title 57 px: the glyph and the count give
+     way to the name, as they do in a narrow column. */
+  .model-panel-header:has(> .history-find-toggle) .model-panel-count,
+  .model-panel-header:has(> .history-find-toggle) > .model-panel-icon {
+    display: none;
+  }
+
   /* A parameter: its value a finger tall, its type a picker of the same
      size, and what it can do in the menu at the row's end. */
   .model-panel .param-row {
@@ -490,6 +497,17 @@
 
   .model-panel .param-create > select {
     min-height: 44px;
+  }
+
+  .object-toolbar .object-filter :is(select, input) {
+    min-height: 44px;
+  }
+
+  /* As tall as its field; wider, it would cut the field's own words. */
+  .object-toolbar .object-folder-new {
+    width: 32px;
+    height: 44px;
+    margin-right: -4px;
   }
 
   .model-panel .param-add {

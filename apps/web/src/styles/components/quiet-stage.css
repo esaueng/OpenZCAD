@@ -716,10 +716,8 @@
 }
 
 .command-bar.open {
-  border-color: var(--color-accent-border);
-  box-shadow:
-    var(--shadow-2),
-    0 0 0 3px var(--color-accent-dim);
+  border-color: var(--color-accent);
+  box-shadow: var(--shadow-2), var(--field-focus-ring);
 }
 
 /* The glyph: the ask chevron in the accent, turned down in the add green
@@ -1124,11 +1122,9 @@
     }
 
     .command-bar-row .command-bar.open:has(> .command-bar-float) {
-      border-color: var(--color-accent-border);
+      border-color: var(--color-accent);
       border-radius: var(--radius-lg);
-      box-shadow:
-        var(--shadow-2),
-        0 0 0 3px var(--color-accent-dim);
+      box-shadow: var(--shadow-2), var(--field-focus-ring);
     }
   }
 }

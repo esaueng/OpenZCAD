@@ -92,6 +92,9 @@
   gap: 7px;
   overflow: hidden;
   white-space: nowrap;
+  /* What it clips to holds the name button's own 5px either side. */
+  padding-inline: 5px;
+  margin-inline: -5px;
 }
 
 .breadcrumb strong {

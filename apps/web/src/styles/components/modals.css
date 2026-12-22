@@ -1880,10 +1880,9 @@
   white-space: nowrap;
 }
 
-.palette-group,
-.palette-reason {
-  color: var(--color-text-muted);
-  font-family: var(--font-ui);
+.palette-group {
+  color: var(--color-text-subtle);
+  font-family: var(--font-mono);
   font-size: var(--fs-mini);
   white-space: nowrap;
 }
@@ -1899,6 +1898,9 @@
 
 .palette-reason {
   min-width: 0;
+  color: var(--color-text-muted);
+  font-family: var(--font-ui);
+  font-size: var(--fs-mini);
   white-space: normal;
   overflow-wrap: anywhere;
 }
