@@ -1640,8 +1640,19 @@ account whose library is encrypted (the rule above) stores them sealed.
   (`SETTINGS_SEAL_REQUIRED`), since it would reset them for every device.
   The Worker refuses a write that carries more than the readable part, or
   that omits fields it would fill from the stored copy
-  (`SETTINGS_ENCRYPTION_REQUIRED`); an account that stores settings readable
-  drops any sealed record on its next write.
+  (`SETTINGS_ENCRYPTION_REQUIRED`).
+  A stored record binds writes the same way once the library is no longer
+  encrypted (amended 2026-12-22, owner decision). The library rule is read
+  live, so it turns false when the account opts out with no encrypted project
+  left, or its last one goes, while its private settings are still only in the
+  record. A device with locked keys then still saves the readable part, and
+  the Worker keeps the record. A device that opened the record moves the
+  settings back to readable storage with its next save, which carries all of
+  them and says so (`replacesSealedSettings`); only that write drops the
+  record. A browser from before that field seals them again instead. Until
+  this amendment such an account dropped the record on any write, so a new
+  browser changing one setting replaced the account's private settings with
+  its own.
 - **Never sealing over a record it has not opened.** Each device keeps,
   per account in device storage, the record the account held when it last
   read or wrote, that record's settings once opened, and what it showed in

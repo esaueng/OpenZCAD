@@ -264,6 +264,7 @@ import {
   settingsRequestOmitsKeymap,
   settingsRequestOmitsHiddenRelationGlyphs,
   settingsRequestOmitsReferenceDisplayUnit,
+  settingsRequestReplacesSealed,
   settingsRequestOmitsRelationGlyphs,
   settingsRequestOmittedViewportFields,
   resolveUserAssistant,
@@ -356,9 +357,7 @@ import {
   ASSISTANT_ROUTE_MISMATCH_CODE,
   ENCRYPTED_PROJECT_ASSISTANT_CONSENT_REQUIRED_CODE,
   ENCRYPTED_PROJECT_ASSISTANT_UNAVAILABLE_CODE,
-  holdsOnlyAccountServerSettings,
   MAX_ARTIFACT_PART_BYTES,
-  SETTINGS_ENCRYPTION_REQUIRED_CODE,
   MAX_ARTIFACT_UPLOAD_PARTS,
   MAX_CLOUD_PROJECT_WRITE_BYTES,
   LEGACY_PROJECT_FRAME_CONTENT_TYPE,
@@ -2798,23 +2797,6 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     const keepStoredHiddenRelationGlyphs =
       settingsRequestOmitsHiddenRelationGlyphs(body);
     const keepStoredViewportFields = settingsRequestOmittedViewportFields(body);
-    if (
-      libraryEncrypted &&
-      (!holdsOnlyAccountServerSettings(payload.settings) ||
-        keepStoredKeymap ||
-        keepStoredRelationGlyphs ||
-        keepStoredHiddenRelationGlyphs ||
-        keepStoredViewportFields.length > 0)
-    ) {
-      return json(
-        {
-          error:
-            'This account encrypts its settings. Update OpenZCAD to save them.',
-          code: SETTINGS_ENCRYPTION_REQUIRED_CODE
-        },
-        409
-      );
-    }
     const { response: updated, previous } = await updateAppSettings(
       userId,
       sealedSettings === undefined ? payload : { ...payload, sealedSettings },
@@ -2828,14 +2810,11 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
         keepStoredKeymap,
         keepStoredRelationGlyphs,
         keepStoredHiddenRelationGlyphs,
-        // A display preference: an older client keeps the stored unit. It
-        // is not worth refusing an encrypted account's older client for, and
-        // an encrypted account's readable copy holds only the server part,
-        // so its stored unit is never carried there (review).
         keepStoredReferenceDisplayUnit:
-          !libraryEncrypted && settingsRequestOmitsReferenceDisplayUnit(body),
+          settingsRequestOmitsReferenceDisplayUnit(body),
         keepStoredViewportFields,
         libraryEncrypted,
+        replacesSealedSettings: settingsRequestReplacesSealed(body),
         liveSession: await admittedSession(request, session, env),
         recordSignature: recordSignatureOf(body)
       }

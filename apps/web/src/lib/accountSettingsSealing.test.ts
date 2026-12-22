@@ -2,8 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   accountServerSettings,
   DEFAULT_APP_SETTINGS,
+  holdsOnlyAccountServerSettings,
   type AppSettings,
-  type AppSettingsResponse
+  type AppSettingsResponse,
+  type UpdateAppSettingsRequest
 } from '@openzcad/shared';
 import {
   ACCOUNT_SETTINGS_RECORD,
@@ -1535,6 +1537,218 @@ describe('a read-only device and settings still readable from before encryption 
       for (const sent of patches) {
         expect(sent).not.toHaveProperty('sealedSettings');
       }
+    } finally {
+      autosave.dispose();
+    }
+  });
+});
+
+describe('an account that stopped encrypting its library with its settings still sealed', () => {
+  /**
+   * The Worker's settings route once the library rule reads false: a stored
+   * record stays until a write says it replaces it (`updateAppSettings`).
+   */
+  async function sealedAccount() {
+    const { record } = await sealSettings(
+      {
+        accountKey: ACCOUNT_KEY,
+        userId: state.userId,
+        pins: { read: () => 0, write: () => undefined }
+      },
+      privateSettings()
+    );
+    const account = {
+      settings: accountServerSettings(privateSettings()),
+      sealed: record as string | null,
+      revision: 1
+    };
+    const read = () =>
+      response(account.settings, {
+        revision: account.revision,
+        ...(account.sealed ? { sealedSettings: account.sealed } : {})
+      });
+    const patches: Record<string, unknown>[] = [];
+    worker(read);
+    const route = vi.mocked(desktopFetch).getMockImplementation()!;
+    vi.mocked(desktopFetch).mockImplementation(async (input, init) => {
+      if (input !== '/api/settings' || init?.method !== 'PATCH')
+        return route(input, init);
+      const body = JSON.parse(init.body as string) as UpdateAppSettingsRequest;
+      patches.push(body as unknown as Record<string, unknown>);
+      const keeps = account.sealed !== null && !body.replacesSealedSettings;
+      if (keeps && !holdsOnlyAccountServerSettings(body.settings))
+        return json(
+          { error: 'sealed', code: 'SETTINGS_ENCRYPTION_REQUIRED' },
+          409
+        );
+      if (body.expectedRevision !== account.revision)
+        return json({ error: 'conflict' }, 409);
+      account.settings = body.settings;
+      account.sealed = keeps ? (body.sealedSettings ?? account.sealed) : null;
+      account.revision += 1;
+      return json(read());
+    });
+    return { account, record, patches };
+  }
+
+  /** The page: its autosave, after startup took the account's settings. */
+  async function openPage() {
+    const read = await api.getSettings();
+    let shown = DEFAULT_APP_SETTINGS;
+    const autosave = new CloudSettingsAutosave({
+      initialSettings: DEFAULT_APP_SETTINGS,
+      initialSyncedRevision: null,
+      api,
+      connectivity: { isOnline: () => true, subscribe: () => () => {} },
+      autosaveDelayMs: 60_000,
+      retryDelayMs: 60_000,
+      onSettings: (settings) => {
+        shown = settings;
+      }
+    });
+    autosave.takeAccountSettings(state.userId, read);
+    autosave.connectSession(state.userId, read);
+    return {
+      autosave,
+      edit(change: (settings: AppSettings) => void) {
+        const next = structuredClone(shown);
+        change(next);
+        shown = next;
+        autosave.schedule(next, 60_000);
+      }
+    };
+  }
+
+  it('leaves the sealed settings alone when a locked browser changes only the units', async () => {
+    const { account, record, patches } = await sealedAccount();
+    const { autosave, edit } = await openPage();
+    try {
+      edit((settings) => {
+        settings.general.defaultUnits = 'cm';
+      });
+      await autosave.flush();
+      expect(account.sealed).toBe(record);
+      const kept = await openSettings(
+        {
+          accountKey: ACCOUNT_KEY,
+          userId: state.userId,
+          pins: { read: () => 0, write: () => undefined }
+        },
+        account.sealed!
+      );
+      expect(kept?.assistant.customInstructions).toBe(SECRET);
+      expect(kept?.appearance.theme).toBe('light');
+      // Nothing sent offered this browser's own values in their place, and
+      // the edit waits here for the keys.
+      expect(patches).toHaveLength(1);
+      expect(patches[0]).toEqual({
+        settings: accountServerSettings(privateSettings()),
+        expectedRevision: 1
+      });
+      expect(autosave.hasPendingChanges).toBe(true);
+    } finally {
+      autosave.dispose();
+    }
+  });
+
+  it('still turns Project sharing off from a locked browser', async () => {
+    const { account, record } = await sealedAccount();
+    const { autosave, edit } = await openPage();
+    try {
+      edit((settings) => {
+        settings.collaboration.enabled = false;
+      });
+      await autosave.flush();
+      expect(account.settings.collaboration.enabled).toBe(false);
+      expect(account.sealed).toBe(record);
+    } finally {
+      autosave.dispose();
+    }
+  });
+
+  it('moves them to readable storage on an unlocked browser’s next change', async () => {
+    const { account, patches } = await sealedAccount();
+    state.account = { accountKey: ACCOUNT_KEY };
+    const { autosave, edit } = await openPage();
+    try {
+      edit((settings) => {
+        settings.general.defaultUnits = 'cm';
+      });
+      await autosave.flush();
+      const moved = privateSettings();
+      moved.general.defaultUnits = 'cm';
+      expect(account.sealed).toBeNull();
+      expect(account.settings).toEqual(moved);
+      expect(patches).toHaveLength(1);
+      expect(autosave.hasPendingChanges).toBe(false);
+      // An ordinary readable account from here on.
+      edit((settings) => {
+        settings.appearance.theme = 'dark';
+      });
+      await autosave.flush();
+      expect(patches[1]).not.toHaveProperty('replacesSealedSettings');
+      expect(account.settings.appearance.theme).toBe('dark');
+      expect(account.settings.assistant.customInstructions).toBe(SECRET);
+    } finally {
+      autosave.dispose();
+    }
+  });
+
+  it('merges an edit made while locked onto them once the browser unlocks', async () => {
+    const { account, patches } = await sealedAccount();
+    const { autosave, edit } = await openPage();
+    try {
+      edit((settings) => {
+        settings.general.defaultUnits = 'cm';
+      });
+      // Unlocked before the save, with the page still showing its own
+      // values for what it could not open.
+      state.account = { accountKey: ACCOUNT_KEY };
+      await autosave.flush();
+      const moved = privateSettings();
+      moved.general.defaultUnits = 'cm';
+      expect(account.sealed).toBeNull();
+      expect(account.settings).toEqual(moved);
+      expect(patches).toHaveLength(1);
+      // The page shows the result: its next save, no longer merged, would
+      // otherwise put its own values over the account's.
+      edit((settings) => {
+        settings.viewport.showGrid = !settings.viewport.showGrid;
+      });
+      await autosave.flush();
+      expect(account.settings).toEqual({
+        ...moved,
+        viewport: {
+          ...moved.viewport,
+          showGrid: !moved.viewport.showGrid
+        }
+      });
+    } finally {
+      autosave.dispose();
+    }
+  });
+
+  it('does not seal them again after moving them in a visit that began encrypted', async () => {
+    const { account, record, patches } = await sealedAccount();
+    state.account = { accountKey: ACCOUNT_KEY };
+    // A read before the account had a record remembers the library rule.
+    account.sealed = null;
+    state.libraryEncrypted = true;
+    await api.getSettings();
+    account.sealed = record;
+    state.libraryEncrypted = false;
+    const { autosave, edit } = await openPage();
+    try {
+      edit((settings) => {
+        settings.general.defaultUnits = 'cm';
+      });
+      await autosave.flush();
+      expect(account.sealed).toBeNull();
+      const sent = patches.length;
+      const read = await api.getSettings();
+      expect(read.settings.assistant.customInstructions).toBe(SECRET);
+      expect(patches).toHaveLength(sent);
+      expect(account.sealed).toBeNull();
     } finally {
       autosave.dispose();
     }

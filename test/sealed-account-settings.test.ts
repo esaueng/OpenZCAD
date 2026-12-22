@@ -746,7 +746,7 @@ describe('signed sealed settings writes (#2667 question 4)', () => {
 });
 
 describe('PATCH /api/settings for a readable account', () => {
-  it('stores everything as before and drops any sealed record', async () => {
+  it('stores everything as before, over a sealed record a device says it opened', async () => {
     const d1 = await seed(false);
     const full = privateSettings();
     db!
@@ -756,7 +756,11 @@ describe('PATCH /api/settings for a readable account', () => {
       )
       .run(USER, JSON.stringify(DEFAULT_APP_SETTINGS), NOW, SEALED());
     const response = await worker.fetch(
-      await patch({ expectedRevision: 1, settings: full }),
+      await patch({
+        expectedRevision: 1,
+        settings: full,
+        replacesSealedSettings: true
+      }),
       env(d1, projectsOn)
     );
     expect(response.status).toBe(200);
@@ -768,6 +772,103 @@ describe('PATCH /api/settings for a readable account', () => {
     ).json()) as AppSettingsResponse;
     expect(read).not.toHaveProperty('sealedSettings');
     expect(read.settings.appearance.theme).toBe('light');
+  });
+
+  /** Settings sealed while the account had an encrypted project, now gone. */
+  async function leftEncryption() {
+    const d1 = await seed(true);
+    const sealed = await worker.fetch(
+      await patch({
+        expectedRevision: 0,
+        settings: accountServerSettings(privateSettings()),
+        sealedSettings: SEALED()
+      }),
+      env(d1, projectsOn)
+    );
+    expect(sealed.status).toBe(200);
+    db!.prepare("DELETE FROM projects WHERE id = 'proj_sealed'").run();
+    return d1;
+  }
+
+  it('keeps the sealed record when the write does not say it replaces it', async () => {
+    const d1 = await leftEncryption();
+    const before = storedRow();
+    // A browser with locked keys, or a tab from before
+    // `replacesSealedSettings`, has only its own private settings.
+    const own = structuredClone(DEFAULT_APP_SETTINGS);
+    own.general.defaultUnits = 'cm';
+    const refused = await worker.fetch(
+      await patch({ expectedRevision: 1, settings: own }),
+      env(d1, projectsOn)
+    );
+    expect(refused.status).toBe(409);
+    // The code every client since the 2026-11-14 amendment answers with the
+    // readable part alone, or a new record.
+    expect(await refused.json()).toMatchObject({
+      code: SETTINGS_ENCRYPTION_REQUIRED_CODE
+    });
+    expect(storedRow()).toEqual(before);
+
+    const server = accountServerSettings(privateSettings());
+    server.collaboration.enabled = true;
+    const locked = await worker.fetch(
+      await patch({ expectedRevision: 1, settings: server }),
+      env(d1, projectsOn)
+    );
+    expect(locked.status).toBe(200);
+    expect(await locked.json()).toMatchObject({
+      revision: 2,
+      sealedSettings: SEALED(),
+      settings: { collaboration: { enabled: true } }
+    });
+    expect(storedRow().sealed_settings).toBe(SEALED());
+  });
+
+  it('stores a record sealed again after the account stopped encrypting', async () => {
+    // As a device does to carry its settings over a key rotation.
+    const d1 = await leftEncryption();
+    const resealed = await worker.fetch(
+      await patch({
+        expectedRevision: 1,
+        settings: accountServerSettings(privateSettings()),
+        sealedSettings: sealedShape(2)
+      }),
+      env(d1, projectsOn)
+    );
+    expect(resealed.status).toBe(200);
+    expect(storedRow().sealed_settings).toBe(sealedShape(2));
+  });
+
+  it('never drops the record of an encrypted library, whatever the write says', async () => {
+    const d1 = await seed(true);
+    await worker.fetch(
+      await patch({
+        expectedRevision: 0,
+        settings: accountServerSettings(privateSettings()),
+        sealedSettings: SEALED()
+      }),
+      env(d1, projectsOn)
+    );
+    const readable = await worker.fetch(
+      await patch({
+        expectedRevision: 1,
+        settings: privateSettings(),
+        replacesSealedSettings: true
+      }),
+      env(d1, projectsOn)
+    );
+    expect(readable.status).toBe(409);
+    const server = await worker.fetch(
+      await patch({
+        expectedRevision: 1,
+        settings: accountServerSettings(privateSettings()),
+        replacesSealedSettings: true
+      }),
+      env(d1, projectsOn)
+    );
+    expect(server.status).toBe(200);
+    expect(storedRow().sealed_settings).toBe(SEALED());
+    expect(storedRow().settings_json).not.toContain('sliding clearances');
   });
 
   it('leaves an encrypted library alone while the rollout flag is off', async () => {
