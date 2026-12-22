@@ -346,6 +346,7 @@ import {
   type WheelDevice
 } from '@openzcad/viewport';
 import {
+  PREVIEW_BODY_COLOR,
   UNIT_TO_MM,
   VIEWPORT_FIELD_OF_VIEW_BOUNDS,
   XRAY_OPACITY_BOUNDS,
@@ -1217,6 +1218,13 @@ const AXIS_LABEL_MARGIN_PX = 24;
  * heights: `.handle-value-chip` is drawn at translate(-50%, -130%).
  */
 const COMMAND_CHIP_LIFT = 0.8;
+/** The same for a pattern copy's tag, drawn under its point (-50%, 45%). */
+const INSTANCE_CHIP_LIFT = -0.95;
+function commandChipLift(chip: HTMLElement): number {
+  return chip.classList.contains('handle-instance-chip')
+    ? INSTANCE_CHIP_LIFT
+    : COMMAND_CHIP_LIFT;
+}
 /**
  * Clearance a chip keeps from its own handle's grip, in CSS pixels: past
  * the ball's drawn size, so the chip never takes the press meant for it.
@@ -2042,6 +2050,11 @@ export interface ModelViewerProps {
    * as usual and the command explains what it wants.
    */
   facePickSurfaces?: readonly string[] | null;
+  /**
+   * The running command takes whole bodies: hovering any face or edge lights
+   * the body its click would take.
+   */
+  wholeBodyPick?: boolean;
   /**
    * The body whose faces the host holds as a face set, when a Shift pick
    * adds to it. A Shift pick on that body then takes the face under the
@@ -3414,6 +3427,7 @@ export function ModelViewer({
   facePickOnly = false,
   sectionPlanePick = false,
   facePickSurfaces = null,
+  wholeBodyPick = false,
   faceSetPickBodyId = null,
   facePickOverEdges = false,
   sketchMode,
@@ -3571,6 +3585,8 @@ export function ModelViewer({
   sectionPlanePickRef.current = sectionPlanePick;
   const facePickSurfacesRef = useRef(facePickSurfaces);
   facePickSurfacesRef.current = facePickSurfaces;
+  const wholeBodyPickRef = useRef(wholeBodyPick);
+  wholeBodyPickRef.current = wholeBodyPick;
   const faceSetPickBodyIdRef = useRef(faceSetPickBodyId);
   faceSetPickBodyIdRef.current = faceSetPickBodyId;
   const facePickOverEdgesRef = useRef(facePickOverEdges);
@@ -6755,7 +6771,7 @@ export function ModelViewer({
           commandDragRef.current?.valueId === valueId
         )!;
         const text = `${view.warning ? '⚠ ' : ''}${view.format(shownValue)}`;
-        setElementText(entry.chip, text);
+        renderChipText(entry.chip, text);
         nameCommandChip(entry.chip, view.describe?.(shownValue));
         entry.chip.hidden = false;
       }
@@ -6909,12 +6925,14 @@ export function ModelViewer({
                     stageRect.top +
                     y -
                     halfHeight -
-                    (chipHeights.get(valueId) ?? 0) * COMMAND_CHIP_LIFT,
+                    (chipHeights.get(valueId) ?? 0) *
+                      commandChipLift(entry.chip),
                   bottom:
                     stageRect.top +
                     y +
                     halfHeight -
-                    (chipHeights.get(valueId) ?? 0) * COMMAND_CHIP_LIFT
+                    (chipHeights.get(valueId) ?? 0) *
+                      commandChipLift(entry.chip)
                 },
                 otherPanels,
                 chipStage,
@@ -6924,7 +6942,7 @@ export function ModelViewer({
             : { dx: 0, dy: 0 };
         const warning = view.warning === true;
         const text = `${warning ? '⚠ ' : ''}${view.format(value)}`;
-        setElementText(entry.chip, text);
+        renderChipText(entry.chip, text);
         nameCommandChip(entry.chip, view.describe?.(value));
         markCommandChipWarning(entry, warning);
         shown.push({
@@ -6995,10 +7013,11 @@ export function ModelViewer({
                 }
               ]
             : []),
-          ...shown.map(({ valueId, x, y }) => ({
+          ...shown.map(({ valueId, entry, x, y }) => ({
             id: valueId,
             x,
-            y: y - (chipHeights.get(valueId) ?? 0) * COMMAND_CHIP_LIFT,
+            y:
+              y - (chipHeights.get(valueId) ?? 0) * commandChipLift(entry.chip),
             width: chipWidths.get(valueId) ?? 0,
             height: chipHeights.get(valueId) ?? 0
           }))
@@ -7032,7 +7051,7 @@ export function ModelViewer({
         const leader =
           Math.hypot(dx, dy) > 1
             ? chipLeader(
-                { x: chipX, y: chipY - height * COMMAND_CHIP_LIFT },
+                { x: chipX, y: chipY - height * commandChipLift(entry.chip) },
                 { x, y },
                 width,
                 height
@@ -9604,6 +9623,27 @@ export function ModelViewer({
       }
     }
 
+    /**
+     * How far the move already goes along a handle's axis, or about it; none
+     * while it has not. Let go, the handle said only its name again, and
+     * the distance just dragged was gone.
+     */
+    function heldMoveAmount(
+      focus: MoveGizmoFocus,
+      held: {
+        translation: MovePreview['translation'];
+        rotation: MovePreview['rotationDeg'];
+      } | null = null
+    ): number | undefined {
+      const preview = movePreviewRef.current;
+      if (focus.kind === 'center' || preview?.pivotMode) return undefined;
+      const amount =
+        focus.kind === 'ring'
+          ? (held?.rotation ?? preview?.rotationDeg)?.[focus.axis]
+          : (held?.translation ?? preview?.translation)?.[focus.axis];
+      return amount || undefined;
+    }
+
     function positionMoveGizmoHud(
       event: PointerEvent,
       focus: MoveGizmoFocus,
@@ -9687,8 +9727,15 @@ export function ModelViewer({
     }
 
     /** Applies a hover now and tells the dwell that is what is on screen. */
-    function applyHover(result: PickCandidate | null) {
-      hoverDwellRef.current.reset(result);
+    function applyHover(under: PickCandidate | null) {
+      hoverDwellRef.current.reset(under);
+      const result: PickCandidate | null =
+        wholeBodyPickRef.current && under?.selection
+          ? {
+              ...under,
+              selection: { bodyId: under.selection.bodyId, kind: 'body' }
+            }
+          : under;
       // I01: Project takes the one edge under the pointer, never the rest
       // of the curve it was cut from, so its hover lights that edge alone.
       selection.applyHover(result, {
@@ -9954,7 +10001,12 @@ export function ModelViewer({
       const moveFocus = moveGizmoFocusFromHit(pickMoveGizmo(event));
       if (movePreviewRef.current && moveFocus) {
         updateMoveGizmoFocus(moveFocus);
-        positionMoveGizmoHud(event, moveFocus);
+        positionMoveGizmoHud(
+          event,
+          moveFocus,
+          false,
+          heldMoveAmount(moveFocus)
+        );
         renderer.domElement.style.cursor = 'grab';
         return;
       }
@@ -14843,6 +14895,7 @@ export function ModelViewer({
         return;
       }
       if (moveDrag && event.pointerId === moveDrag.pointerId) {
+        const released = moveDrag.pendingValues;
         publishMoveDragResult(moveDrag);
         moveDrag = null;
         moveSnaps = [];
@@ -14853,7 +14906,12 @@ export function ModelViewer({
         const moveFocus = moveGizmoFocusFromHit(pickMoveGizmo(event));
         updateMoveGizmoFocus(moveFocus);
         if (moveFocus) {
-          positionMoveGizmoHud(event, moveFocus);
+          positionMoveGizmoHud(
+            event,
+            moveFocus,
+            false,
+            heldMoveAmount(moveFocus, released)
+          );
           renderer.domElement.style.cursor = 'grab';
         } else {
           moveGizmoHud.hidden = true;
@@ -17439,10 +17497,16 @@ export function ModelViewer({
         (body.opacity ?? 1) *
         xrayFactor *
         (dimmedForAssembly ? ASSEMBLY_DIMMED_OPACITY : 1);
+      // A result not applied yet is one mint in every command. Receding
+      // under its picked edge or face (Fillet, Shell) drew it a dull green,
+      // and the selection's lift over it (Scale) a teal.
+      const previewed = body.color === PREVIEW_BODY_COLOR;
       const recedeLevel = recede.set(
         body.bodyId,
         body.color,
-        dimmedForAssembly || (selectionRecedes && !isSelected) ? 1 : 0,
+        dimmedForAssembly || (selectionRecedes && !isSelected && !previewed)
+          ? 1
+          : 0,
         easeRecede
       );
       forEachMesh(object, (mesh) => {
@@ -17454,7 +17518,8 @@ export function ModelViewer({
         // not the sketch recede, which fades bodies only while sketching.
         if (syncBodyShadowCasting(mesh, faceOpacity))
           shadowCastersChanged = true;
-        const baseEmissive = isSelected ? SELECTION_EMISSIVE : 0x000000;
+        const baseEmissive =
+          isSelected && !previewed ? SELECTION_EMISSIVE : 0x000000;
         mesh.material.emissive.setHex(baseEmissive);
         mesh.userData.baseEmissive = baseEmissive;
         // A colour write, not a new material: nothing recompiles when the
@@ -21598,7 +21663,8 @@ export function ModelViewer({
         const created = createdBodiesToFrame(
           creationFrame.before,
           creationFrame.after,
-          creationFrame.features
+          creationFrame.features,
+          creationFrame.startsPattern
         ).flatMap((bodyId) => {
           const object = context.objectsByBodyId.get(bodyId);
           return object?.visible ? [object] : [];

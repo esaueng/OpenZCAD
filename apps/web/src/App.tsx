@@ -646,7 +646,7 @@ import {
   chipEntryOpenedOver,
   type SlotPickCounts
 } from './lib/inPlace/chipEntrySlots';
-import { commandChipName } from './lib/inPlace/chipNames';
+import { commandChipName, commandChipText } from './lib/inPlace/chipNames';
 import { loneBodyFor } from './lib/inPlace/loneBody';
 import { foldCommandOptions } from './lib/inPlace/optionsFold';
 import {
@@ -2571,6 +2571,7 @@ import {
   profileRegionLoops,
   isInPlacePatternTool,
   booleanOperandRoles,
+  inPlaceTakesWholeBodies,
   booleanOperationSwitch,
   inPlaceBodyMode,
   inPlaceFaceMode,
@@ -12469,6 +12470,14 @@ export function App() {
         interaction.op === 'resize-cylinder-radius' ||
         interaction.op === 'edit-fillet')) ||
     interaction.mode === 'edges';
+  // Let go on a value that did not build, the drag leaves the last one that
+  // did on screen (its refusal offers to use it). That is a preview again,
+  // not the part: in the part's own colour it read as the result.
+  const refusedDragHeld =
+    faceDragInteraction &&
+    isOperationState(interaction) &&
+    interaction.phase === 'failed' &&
+    keypad === null;
   const viewerBodies = useMemo<GeometryBodyRepresentation[]>(() => {
     const bodies = (
       currentFaceGeometryPreview
@@ -12485,7 +12494,8 @@ export function App() {
     // starts to grow read as a different part. A fillet or chamfer dragged
     // on its arrow is the same: the part keeps its own shading over a ghost
     // of its sharp edges, and the new blend faces carry the preview mark.
-    const faceDragPreview = currentFaceGeometryPreview && faceDragInteraction;
+    const faceDragPreview =
+      currentFaceGeometryPreview && faceDragInteraction && !refusedDragHeld;
     return !faceDragPreview &&
       (currentFaceGeometryPreview || (previewDoc && !currentGeometrySnapshot))
       ? tintPreviewResultBodies(bodies, representations)
@@ -12496,6 +12506,7 @@ export function App() {
     currentGeometrySnapshot,
     currentFaceGeometryPreview,
     faceDragInteraction,
+    refusedDragHeld,
     previewDoc,
     representations
   ]);
@@ -32938,6 +32949,7 @@ export function App() {
           )
         : null,
     bodyBounds: (bodyId) => inPlaceBodyPick(bodyId),
+    bodyName: (bodyId) => representations[bodyId]?.name,
     // M17 (schema v71): the hole a standard part is inserted into.
     holeFeature: (featureId) =>
       doc ? standardPartHoleSource(doc, representations, featureId) : null,
@@ -33787,6 +33799,20 @@ export function App() {
   );
   const creationFrameAnswered = useRef(0);
   const inPlaceCanFinish = inPlace.canFinish;
+  // A pattern's copies run on past the body it repeats: its first preview
+  // asks too, once, or the last copy opened under the rail and the bar.
+  const framedPattern = useRef<unknown>(null);
+  const patternStarting = inPlaceCreating && isInPlacePatternTool(inPlace.tool);
+  useEffect(() => {
+    if (
+      !patternStarting ||
+      !inPlaceCanFinish ||
+      framedPattern.current === inPlace.sessionId
+    )
+      return;
+    framedPattern.current = inPlace.sessionId;
+    setCreationFrameAsk((ask) => ask + 1);
+  }, [patternStarting, inPlace.sessionId, inPlaceCanFinish]);
   useEffect(() => {
     if (creationFrameAsk === creationFrameAnswered.current) return;
     if (!creating) {
@@ -33806,12 +33832,14 @@ export function App() {
     setCreationFrame({
       before: doc.derived.bodyRepresentations,
       after: previewDoc.derived.bodyRepresentations,
-      features: listFeaturesInOrder(previewDoc)
+      features: listFeaturesInOrder(previewDoc),
+      startsPattern: patternStarting
     });
   }, [
     creationFrameAsk,
     creating,
     inPlaceCreating,
+    patternStarting,
     inPlaceCanFinish,
     regionExtrudePreview,
     previewDoc,
@@ -34146,18 +34174,17 @@ export function App() {
         // U01: a value Done does not commit as shown (an untouched tapped
         // through-hole's whole-bore thread) reads what it commits instead.
         const reading = handle.reading;
+        // Every chip reads name, value, unit, in that order.
         const format = reading
           ? () => `${label} ${reading}`.trim()
-          : valueSpec?.unit === 'angle'
-            ? (value: number) => `${round(value)}°`
-            : valueSpec?.label === '×'
-              ? (value: number) => `× ${round(value)}`
-              : valueSpec?.unit === 'count'
-                ? handle.label
-                  ? (value: number) => `${label} ${round(value)}`
-                  : (value: number) => `${round(value)} ${label.toLowerCase()}`
-                : (value: number) =>
-                    `${label} ${round(value)} ${inPlaceShownName}`.trim();
+          : (value: number) =>
+              commandChipText(
+                label,
+                valueSpec?.vector,
+                round(value),
+                valueSpec?.unit,
+                inPlaceShownName
+              );
         const value = inPlace.values[handle.valueId] ?? valueSpec?.initial ?? 0;
         // A refused value the kept preview did not build from: its arrow
         // stands on the value that built, at the model, under the refusal.
@@ -47287,6 +47314,14 @@ export function App() {
                 ? inPlaceFacePickSurfaces(inPlaceSpec, inPlace.options)
                 : null
             }
+            wholeBodyPick={
+              inPlace.active &&
+              inPlaceTakesWholeBodies(
+                inPlaceSpec,
+                inPlace.options,
+                inPlace.editing !== null
+              )
+            }
             facePickOverEdges={
               inPlace.active &&
               inPlaceFacesOverEdges(inPlaceSpec, inPlace.options)
@@ -48828,6 +48863,7 @@ export function App() {
                           bodies: inPlace.slots.bodies,
                           name: (id) => representations[id]?.name,
                           remove: inPlace.pickBody,
+                          swap: inPlace.swapBodies,
                           labels: {
                             shown: !booleanLabelsHidden,
                             onToggle: () =>

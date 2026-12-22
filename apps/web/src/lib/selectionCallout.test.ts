@@ -773,7 +773,7 @@ describe('renderSelectionCallout', () => {
           detail: 'BRep_API: command not done',
           culprit: { featureId: 'f-1', featureName: 'Fillet 1' }
         },
-        keepLastValidLabel: 'Keep 2.5 mm'
+        keepLastValidLabel: 'Use 2.5 mm'
       });
       renderSelectionCallout(
         element,
@@ -794,7 +794,7 @@ describe('renderSelectionCallout', () => {
       ];
       expect(recovery.map((button) => button.textContent)).toEqual([
         'Edit Fillet 1',
-        'Keep 2.5 mm',
+        'Use 2.5 mm',
         'View details'
       ]);
       recovery[0]?.click();

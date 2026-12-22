@@ -166,7 +166,7 @@ export interface SelectionCalloutOperation {
   /** Context behind a named marker, such as a hash-anchored offset. */
   badge?: { label: string; detail: string } | undefined;
   error?: CommandDiagnostic | undefined;
-  /** "Keep 4 mm": commits the value the last passing preview showed. */
+  /** "Use 4 mm": commits the value the last passing preview showed. */
   keepLastValidLabel?: string | undefined;
   /** Edges on the body, when not all of them are picked yet. */
   selectAllEdgesCount?: number | undefined;

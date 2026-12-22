@@ -550,7 +550,7 @@ describe('a refused face offset read as a Total', () => {
     expect(read.error.message).toBe(
       'A neighbouring face would shrink to nothing once the face moves 19 mm (a Total of 5 mm). Try a larger Total.'
     );
-    expect(read.keepLabel).toBe('Keep Total 5.01 mm');
+    expect(read.keepLabel).toBe('Use Total 5.01 mm');
     expect(read.error.limit).toBe(-19);
   });
 
@@ -650,7 +650,7 @@ describe('a refused face offset read as a Total', () => {
     expect(inches.error.message).toBe(
       'A neighbouring face would shrink to nothing once the face moves 0.748 in (a Total of 0.1969 in). Try a larger Total.'
     );
-    expect(inches.keepLabel).toBe('Keep Total 0.1972 in');
+    expect(inches.keepLabel).toBe('Use Total 0.1972 in');
   });
 
   it('has the chip state the limit as the keypad does, in inches', () => {
@@ -718,7 +718,7 @@ describe('a refused face offset read as a Total', () => {
       }
     );
     expect(metres.error.headline).toBe('Total can’t go below 0.0176 m here');
-    expect(metres.keepLabel).toBe('Keep Total 0.01761 m');
+    expect(metres.keepLabel).toBe('Use Total 0.01761 m');
     expect(metres.error.message).toBe(
       'A neighbouring face would shrink to nothing once the face moves 0.0064 m (a Total of 0.0176 m). Try a larger Total.'
     );
@@ -741,7 +741,7 @@ describe('a refused face offset read as a Total', () => {
 });
 
 // Browser check (beta): offset-limit sentences named a bare, unsigned number
-// ("past 6.4") beside a signed "Keep −6.39 mm". They state the limit signed
+// ("past 6.4") beside a signed "Use −6.39 mm". They state the limit signed
 // like the offset, in the document's display unit.
 describe('an offset-limit sentence in units', () => {
   const mm = (value: number) =>

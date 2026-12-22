@@ -483,6 +483,8 @@ interface ViewerShellProps {
   sectionPlanePick?: boolean;
   /** The surfaces a running command takes, picked through others (see `ModelViewer`). */
   facePickSurfaces?: readonly string[] | null;
+  /** A running command takes whole bodies, lit whole (see `ModelViewer`). */
+  wholeBodyPick?: boolean;
   /** Shift adds faces of this body to a held face set (see `ModelViewer`). */
   faceSetPickBodyId?: string | null;
   /** A running command takes faces and no edges (ModelViewer). */
@@ -747,6 +749,7 @@ export function ViewerShell({
   facePickOnly,
   sectionPlanePick,
   facePickSurfaces,
+  wholeBodyPick = false,
   faceSetPickBodyId = null,
   facePickOverEdges = false,
   onSelectSketchProfile,
@@ -1366,6 +1369,7 @@ export function ViewerShell({
         {...(facePickOnly ? { facePickOnly } : {})}
         {...(sectionPlanePick ? { sectionPlanePick } : {})}
         {...(facePickSurfaces ? { facePickSurfaces } : {})}
+        wholeBodyPick={wholeBodyPick}
         faceSetPickBodyId={faceSetPickBodyId}
         facePickOverEdges={facePickOverEdges}
         onSelectSketchProfile={onSelectSketchProfile}

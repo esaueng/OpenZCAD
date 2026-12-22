@@ -321,24 +321,34 @@
   transform: none;
 }
 
-/* Value chip beside a drag handle; tap to type the exact value. A small,
-   translucent tag rather than a tooltip: it reads at a glance and lets the
-   geometry under it show through. */
+/* Every value on the stage is one chip: 28px high in the interface's own
+   face, its name quiet and its number full, in whichever command draws it.
+   Only the surface differs, and it says one thing: the value the hand is on
+   is white (below), the others are dark and let the geometry show through. */
+.handle-value-chip,
+.handle-label-chip {
+  box-sizing: border-box;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: var(--radius-md);
+  font-family: var(--font-ui);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  line-height: 26px;
+  white-space: nowrap;
+}
+
+/* Value chip beside a drag handle; tap to type the exact value. */
 .handle-value-chip {
   position: absolute;
   z-index: calc(var(--z-viewer-overlay) + 1);
-  padding: 2px 7px;
   color: var(--hud-ink);
   background: color-mix(in srgb, var(--hud-bg) 80%, transparent);
   border: 1px solid
     color-mix(in srgb, var(--hud-accent-border) 70%, transparent);
-  border-radius: var(--radius-sm);
   box-shadow: 0 2px 10px rgba(0, 0, 0, 0.3);
   backdrop-filter: blur(6px);
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  line-height: 1.5;
-  white-space: nowrap;
   transform: translate(-50%, -130%);
   cursor: pointer;
   user-select: none;
@@ -351,6 +361,13 @@
     border-color var(--dur-fast) var(--ease-out),
     box-shadow var(--dur-fast) var(--ease-out);
   animation: oz-fade var(--dur-fast) var(--ease-out);
+}
+
+/* The field that edits it stands in its place, so it is not drawn twice. It
+   keeps its box: the field is placed by it. */
+.handle-value-chip[data-editing] {
+  pointer-events: none;
+  opacity: 0;
 }
 
 .handle-value-chip:hover {
@@ -370,8 +387,10 @@
    reads as chosen rather than missing. */
 .handle-value-chip.handle-instance-chip {
   min-width: 1.6em;
-  padding: 1px 6px;
+  height: 22px;
+  padding: 0 6px;
   border-radius: 999px;
+  line-height: 20px;
   text-align: center;
   transform: translate(-50%, 45%);
 }
@@ -493,22 +512,16 @@
    same pill without the border. */
 .handle-value-chip[data-variant='line'],
 .handle-label-chip[data-variant='line'] {
-  padding: 2px 8px;
   color: var(--hud-chip-ink);
   background: color-mix(in srgb, var(--hud-chip-bg) 98%, transparent);
-  border: 1.5px solid var(--color-select);
-  border-radius: var(--radius-md);
+  border: 1px solid var(--color-select);
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
   backdrop-filter: none;
-  font-family: var(--font-ui);
-  font-size: var(--fs-xs);
-  font-weight: 700;
   transform: translate(-50%, -50%) rotate(var(--chip-rotate, 0deg));
 }
 
 .handle-label-chip[data-variant='line'] {
   border-color: transparent;
-  font-weight: 600;
 }
 
 .handle-value-chip[data-variant='line']:hover,
@@ -534,15 +547,6 @@
   border-color: var(--hud-warning);
 }
 
-/* A tag, not a pill: the small radius token on the line and at rest alike. */
-.handle-value-chip:is(
-  [data-rig='edge-radius'],
-  [data-rig='offset-face'],
-  [data-rig='cylinder-radius']
-) {
-  border-radius: var(--radius-sm);
-}
-
 /* The value at rest on every flat-glyph handle (fillet/chamfer, face offset,
    hole radius): the line variant's light tag, upright beside the glyph, so
    the label does not change look when the drag starts. (At rest the chip is
@@ -554,10 +558,8 @@
   ):not([data-variant='line']) {
   color: var(--hud-chip-ink);
   background: color-mix(in srgb, var(--hud-chip-bg) 96%, transparent);
-  border: 1.5px solid color-mix(in srgb, var(--color-select) 75%, transparent);
+  border: 1px solid color-mix(in srgb, var(--color-select) 75%, transparent);
   backdrop-filter: none;
-  font-family: var(--font-ui);
-  font-weight: 700;
 }
 
 .handle-value-chip:is(
@@ -628,16 +630,10 @@
 .handle-label-chip {
   position: absolute;
   z-index: calc(var(--z-viewer-overlay) + 1);
-  padding: 4px 10px;
   color: var(--color-viewport-text);
   background: #1e2126;
   border: 1px solid var(--hud-accent-border);
-  border-radius: var(--radius-md);
   box-shadow: 0 8px 22px rgba(0, 0, 0, 0.35);
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  font-weight: 600;
-  white-space: nowrap;
   transform: translate(calc(-100% - 4px), -50%);
   cursor: pointer;
   user-select: none;

@@ -280,7 +280,7 @@ for (const kind of ['loft', 'sweep', 'helical-sweep'] as const) {
         'Pitch 5 mm'
       );
       await expect(page.getByTestId('command-handle-turns')).toHaveText(
-        '2 turns'
+        'Turns 2'
       );
     }
     // Opening and canceling a changed value must leave the document as it was.

@@ -132,8 +132,72 @@ function setup(overrides: Partial<UseInPlaceCommandOptions> = {}) {
   return { hook, commit, publishPreview, built };
 }
 
+// Another tool's shortcut used to throw away a finished command unsaid.
+describe('useInPlaceCommand: a command another tool took over from', () => {
+  it('keeps one with work in it, to start again as it was', () => {
+    const { hook } = setup({ baseVersion: 3 });
+    act(() => hook.result.current.start('loft', [PICK, SECOND]));
+    act(() => hook.result.current.setOption('profileOperation', 'cut'));
+    const first = hook.result.current;
+    act(() => void hook.result.current.cancel(true));
+    act(() => hook.result.current.start('box'));
+    const dropped = hook.result.current.takeDropped()!;
+    expect(dropped).toMatchObject({ title: 'Loft', picks: 2 });
+    // Taken once: the next switch reports only what it ended itself.
+    expect(hook.result.current.takeDropped()).toBeNull();
+
+    const clear = vi.fn();
+    act(() => {
+      expect(hook.result.current.resume(dropped, clear)).toBe(true);
+    });
+    expect(clear).toHaveBeenCalledOnce();
+    expect(hook.result.current.tool).toBe('loft');
+    expect(hook.result.current.slots.profiles).toEqual([PICK, SECOND]);
+    expect(hook.result.current.options).toEqual(first.options);
+    // A gesture begun under the box is not finished by it.
+    expect(hook.result.current.sessionId).not.toBe(first.sessionId);
+  });
+
+  it('drops one cheap to start over, and one the user cancelled', () => {
+    const { hook } = setup();
+    act(() => hook.result.current.start('loft', [PICK]));
+    act(() => void hook.result.current.cancel(true));
+    expect(hook.result.current.takeDropped()).toBeNull();
+    act(() => hook.result.current.start('loft', [PICK, SECOND]));
+    act(() => void hook.result.current.cancel());
+    expect(hook.result.current.takeDropped()).toBeNull();
+    // One value set by hand is work enough.
+    act(() => hook.result.current.start('box'));
+    act(() => void hook.result.current.setValue('width', 40));
+    act(() => void hook.result.current.cancel(true));
+    expect(hook.result.current.takeDropped()).toMatchObject({
+      title: 'Box',
+      picks: 0
+    });
+  });
+
+  it('is not brought back once the model has changed', () => {
+    const built: InPlaceRequest[] = [];
+    const base = setupOptions(built, vi.fn());
+    const hook = renderHook(
+      ({ baseVersion }) => useInPlaceCommand({ ...base, baseVersion }),
+      { initialProps: { baseVersion: 1 } }
+    );
+    act(() => hook.result.current.start('loft', [PICK, SECOND]));
+    act(() => void hook.result.current.cancel(true));
+    const dropped = hook.result.current.takeDropped()!;
+    hook.rerender({ baseVersion: 2 });
+    const clear = vi.fn();
+    act(() => {
+      expect(hook.result.current.resume(dropped, clear)).toBe(false);
+    });
+    expect(clear).not.toHaveBeenCalled();
+    expect(hook.result.current.active).toBe(false);
+  });
+});
+
 describe('useInPlaceCommand: a preview drawn with gaps', () => {
-  it('keeps the step clear of it, under Technical details', async () => {
+  it('keeps the step clear of it, under its details', async () => {
     const message = `Feature "Preview": ${displayMeshGapsAdvisory(false)}`;
     const { hook } = setup({
       derive: async () => ({
@@ -4107,6 +4171,26 @@ describe('useInPlaceCommand: editing a stored feature', () => {
     // Landed: the edit ends.
     act(() => hook.result.current.settleEdit(SEED, true));
     expect(hook.result.current.editing).toBeNull();
+  });
+
+  it('swaps a boolean’s Base and first Tool, and leaves the rest', () => {
+    const { hook } = setup();
+    const body = (id: string) => ({
+      bodyId: id as BodyId,
+      min: { x: 0, y: 0, z: 0 },
+      max: { x: 1, y: 1, z: 1 }
+    });
+    const order = () =>
+      hook.result.current.slots.bodies.map(({ bodyId }) => bodyId);
+    act(() => hook.result.current.start('subtract'));
+    act(() => void hook.result.current.pickBody(body('a')));
+    // One body has no other place to take.
+    act(() => hook.result.current.swapBodies());
+    expect(order()).toEqual(['a']);
+    act(() => void hook.result.current.pickBody(body('b')));
+    act(() => void hook.result.current.pickBody(body('c')));
+    act(() => hook.result.current.swapBodies());
+    expect(order()).toEqual(['b', 'a', 'c']);
   });
 
   it('switches operation with its bodies, and hides a locked option', () => {
