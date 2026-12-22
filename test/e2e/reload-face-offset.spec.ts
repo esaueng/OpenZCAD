@@ -315,14 +315,12 @@ test(
   async ({ page }) => {
     await stubApi(page, { panelLayout: MODEL_ONLY });
     await page.goto('/');
-    await createProject(page, 'Operation instructions');
+    await createProject(page, 'Readable guidance');
     await createPrimitiveInPlace(page, 'box');
     await expectBodyCount(page, 1);
     await page.keyboard.press('Escape');
     // At rest the bar says all there is to say; Sketch asks for a plane.
-    await expect(
-      page.getByLabel('Operation instructions', { exact: true })
-    ).toHaveCount(0);
+    await expect(page.locator('.workspace-hint-help')).toHaveCount(0);
     await page.getByRole('button', { name: /^Sketch \(S\)/ }).click();
     for (const width of [1440, 390]) {
       await page.setViewportSize({ width, height: 900 });
