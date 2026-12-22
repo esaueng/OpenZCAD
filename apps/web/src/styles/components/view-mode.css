@@ -175,7 +175,10 @@
 
 .param-readable-name > span {
   white-space: normal;
-  overflow-wrap: anywhere;
+  /* Between words, then with a hyphen; `anywhere` split "Thickness" as
+     "Thicknes / s" with room to spare on the next line. */
+  overflow-wrap: break-word;
+  hyphens: auto;
   line-height: var(--lh-normal);
 }
 
@@ -268,6 +271,13 @@
   border-radius: var(--radius-md);
 }
 
+/* Undo and redo, then how the model is looked at: as in Build's viewer bar,
+   the groups take no box of their own and a hairline parts them. A roomy
+   stage makes each an island instead (quiet-stage.css). */
+.view-mode-group {
+  display: contents;
+}
+
 .view-mode-button {
   min-width: 30px;
   min-height: 28px;
@@ -285,7 +295,12 @@
   cursor: pointer;
 }
 
-.view-mode-button:hover:not(.active) {
+.view-mode-button[aria-disabled='true'] {
+  opacity: var(--opacity-disabled);
+  cursor: default;
+}
+
+.view-mode-button:hover:not(.active, [aria-disabled='true']) {
   color: var(--color-text);
   background: var(--color-surface-hover);
 }
@@ -333,7 +348,7 @@
 }
 
 .view-mode-views-panel button {
-  min-width: 66px;
+  min-width: 88px;
   min-height: 26px;
   padding: 0 8px;
   color: var(--color-text-muted);
@@ -350,11 +365,11 @@
   background: var(--color-surface-hover);
 }
 
-/* A view's key rides its tile, after the name. */
+/* A view's key at its tile's end, so names and keys each keep a column. */
 .view-mode-views-panel button:has(kbd) {
   display: flex;
   align-items: center;
-  justify-content: center;
+  justify-content: space-between;
   gap: 5px;
 }
 

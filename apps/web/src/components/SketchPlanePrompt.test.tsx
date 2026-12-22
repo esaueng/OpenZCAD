@@ -1,4 +1,5 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { addDatumPlane, createProjectDocument } from '@openzcad/document-core';
 import { toUserId } from '@openzcad/shared';
@@ -175,11 +176,47 @@ describe('SketchPlanePrompt on a phone', () => {
     expect(plane('Right (YZ)')).toHaveFocus();
   });
 
-  it('leaves the focus on the control that opened it', () => {
+  it('gives the focus back to what opened it when canceled', async () => {
     const shown = props();
     render(<button type="button">Sketch</button>);
-    screen.getByRole('button', { name: 'Sketch' }).focus();
-    render(<SketchPlanePrompt {...shown} />);
-    expect(screen.getByRole('button', { name: 'Sketch' })).toHaveFocus();
+    const opener = screen.getByRole('button', { name: 'Sketch' });
+    opener.focus();
+    const { unmount } = render(<SketchPlanePrompt {...shown} />);
+    expect(screen.getByRole('button', { name: 'Top (XY)' })).toHaveFocus();
+    unmount();
+    await waitFor(() => expect(opener).toHaveFocus());
+  });
+});
+
+describe('SketchPlanePrompt from the keyboard', () => {
+  it('starts on the first plane, and the arrows walk the planes', async () => {
+    const user = userEvent.setup();
+    const onPickPlane = vi.fn();
+    const viewKeys = vi.fn();
+    window.addEventListener('keydown', viewKeys);
+    try {
+      render(
+        <SketchPlanePrompt
+          document={createProjectDocument('Keys', toUserId('user_keys'))}
+          offsetText="0"
+          datumsReady
+          onOffsetTextChange={vi.fn()}
+          onPickPlane={onPickPlane}
+          onEnterSketch={vi.fn()}
+          onCancel={vi.fn()}
+        />
+      );
+      expect(screen.getByText('Top').closest('button')).toHaveFocus();
+      await user.keyboard('{ArrowRight}');
+      expect(screen.getByText('Front').closest('button')).toHaveFocus();
+      await user.keyboard('{ArrowLeft}{ArrowLeft}');
+      expect(screen.getByText('Right').closest('button')).toHaveFocus();
+      // The view keeps its arrows: none of these reached it.
+      expect(viewKeys).not.toHaveBeenCalled();
+      await user.keyboard('{Enter}');
+      expect(onPickPlane).toHaveBeenCalledExactlyOnceWith('YZ');
+    } finally {
+      window.removeEventListener('keydown', viewKeys);
+    }
   });
 });

@@ -9520,6 +9520,20 @@ export function App() {
     : redoAvailable
       ? null
       : historyElsewhere('redo', resolvedWorkspaceMode);
+  // Undo and Redo as View, Tweak, Assemble and Draw show them.
+  const historySteps = {
+    canUndo: !viewMode && undoAvailable,
+    canRedo: !viewMode && redoAvailable,
+    undoNote: viewMode
+      ? 'View changes nothing'
+      : (undoElsewhere ??
+        (undoFloorTrimmed && !undoAvailable
+          ? UNDO_FLOOR_TRIMMED_REASON
+          : null)),
+    redoNote: viewMode ? 'View changes nothing' : redoElsewhere,
+    onUndo: () => handleUndo(),
+    onRedo: handleRedo
+  };
   /**
    * Ctrl+Z's refusal for such a step. Read from refs, as the edit guards
    * are: a toast's Undo can run a closure from before a workspace switch.
@@ -13792,29 +13806,33 @@ export function App() {
     () => (doc && historyFocus ? ghostBodiesFor(doc, historyFocus.focus) : []),
     [doc, historyFocus]
   );
-  // The focus faces are drawn as a selected face is, not with the accent
-  // fill of a blend preview that does not exist yet.
-  // A box sweep's faces draw the same way: several faces lit as one pick.
+  /**
+   * A pick on a hole, fillet or chamfer stands for the whole of it: all its
+   * faces light and the callout has its name. A whole-body pick does not:
+   * the body's last step happening to be a fillet is no reason to light the
+   * fillet alone and name the body after it.
+   */
+  const pickedDetail =
+    selectedFeature &&
+    featureSelectionSource === 'inferred' &&
+    selectedTopology?.kind !== 'body' &&
+    isRemovableDetail(selectedFeature)
+      ? selectedFeature
+      : null;
   const pickedDetailFaces = useMemo(() => {
     if (
       !doc ||
-      !selectedFeature ||
-      featureSelectionSource !== 'inferred' ||
+      !pickedDetail ||
       tool !== null ||
-      !isRemovableDetail(selectedFeature) ||
       (isOperationState(interaction) && interaction.phase !== 'armed')
     )
       return undefined;
-    const faces = selectedFeatureFaces(doc, representations, selectedFeature);
+    const faces = selectedFeatureFaces(doc, representations, pickedDetail);
     return faces.length ? faces : undefined;
-  }, [
-    doc,
-    selectedFeature,
-    featureSelectionSource,
-    tool,
-    interaction,
-    representations
-  ]);
+  }, [doc, pickedDetail, tool, interaction, representations]);
+  // The focus faces are drawn as a selected face is, not with the accent
+  // fill of a blend preview that does not exist yet.
+  // A box sweep's faces draw the same way: several faces lit as one pick.
   const focusFaces =
     historyFocus?.focus.faces ??
     pickedDetailFaces ??
@@ -14113,12 +14131,9 @@ export function App() {
       return null;
     }
     return {
-      label:
-        selectedFeature &&
-        featureSelectionSource === 'inferred' &&
-        isRemovableDetail(selectedFeature)
-          ? textLabelSegments(selectedFeature.name)
-          : selectionSummary.label,
+      label: pickedDetail
+        ? textLabelSegments(pickedDetail.name)
+        : selectionSummary.label,
       // Several bodies are counted in the name; the verbs say what they
       // are for.
       ...(selectionSummary.detail && selectedBodyIds.length < 2
@@ -14138,8 +14153,7 @@ export function App() {
     historyFocus,
     boxSelectedFaces,
     selectionSummary,
-    selectedFeature,
-    featureSelectionSource,
+    pickedDetail,
     selectedBodyIds,
     calloutVerbsKey,
     calloutPickKey,
@@ -45684,7 +45698,6 @@ export function App() {
   const commentsAccountAction = (() => {
     if (
       !commentsOpen ||
-      !compactShell ||
       !commentsUnavailableReason ||
       shareSession ||
       isEncryptedProject(doc.projectId)
@@ -45696,11 +45709,9 @@ export function App() {
       !cloudFunctionsEnabled ||
       !projectSharingPreferenceEnabled
     ) {
-      return {
-        label:
-          !session && cloudFunctionsEnabled ? 'Sign in' : 'Account settings',
-        run: () => openSettingsAt('account')
-      };
+      return !session && cloudFunctionsEnabled
+        ? { label: 'Sign in', run: openSignIn }
+        : { label: 'Account settings', run: () => openSettingsAt('account') };
     }
     // The sharing dialog explains what will be saved before upload.
     if (!accountProjectListReached) return null;
@@ -46477,6 +46488,7 @@ export function App() {
       toolBar={
         drawingMode || compactModeTray ? null : modelingLocked ? (
           <ViewModeBar
+            {...(viewMode && shareSession ? {} : { history: historySteps })}
             settings={viewerSettings}
             projection={projection}
             measuring={measuring}
@@ -48508,6 +48520,7 @@ export function App() {
           <ErrorBoundary label="Drawings" resetKey={doc.projectId}>
             <Suspense fallback={<WorkspacePending />}>
               <LazyDrawingWorkspace
+                history={historySteps}
                 loadReferenceImage={loadReferenceImage}
                 document={doc}
                 bodies={doc.derived.bodyRepresentations}
@@ -49422,6 +49435,9 @@ export function App() {
             workspace={workspaceModeLabel(resolvedWorkspaceMode)}
             project={doc.name}
           />
+          {/* Over the stage, not the window: it stands clear of the right
+              dock, whose width is known here. */}
+          {compactShell ? null : commentsPanel}
         </>
       }
       overlays={
@@ -49568,7 +49584,6 @@ export function App() {
               onClose={() => setContextMenu(null)}
             />
           ) : null}
-          {compactShell ? null : commentsPanel}
           {aboutOpen ? (
             <Suspense fallback={null}>
               <LazyAboutDialog onClose={() => setAboutOpen(false)} />

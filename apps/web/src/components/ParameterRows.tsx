@@ -7,15 +7,16 @@ import {
   type ComponentType,
   type ReactNode
 } from 'react';
-import { createPortal } from 'react-dom';
 import {
   ChevronDown,
+  Copy,
   Ellipsis,
   Eye,
   EyeOff,
   Pencil,
   Plus,
-  Trash2
+  Trash2,
+  X
 } from 'lucide-react';
 import type {
   BodyId,
@@ -39,8 +40,8 @@ import {
   SAVE_REPRODUCTION_HINT,
   SAVE_REPRODUCTION_LABEL
 } from '../lib/selectionCalloutView';
-import { ContextMenu } from './ContextMenu';
 import { Tooltip } from './Tooltip';
+import { useRowMenu, type RowMenuItem } from './useRowMenu';
 
 /**
  * The parameter table rows, shared between the Build sidebar and the Tweak
@@ -536,8 +537,6 @@ export function ParameterRow({
       ? formattedValue
       : `${formattedValue}${unit === '°' ? '' : ' '}${unit}`.trim();
   const rowRef = useRef<HTMLDivElement | null>(null);
-  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
-  const menuButtonRef = useRef<HTMLButtonElement | null>(null);
   const inMenu = actionsMenu && !Frame && Boolean(onExpose || onDelete);
   const startRename = () => {
     setNameDraft(parameter.name);
@@ -548,12 +547,18 @@ export function ParameterRow({
   const remove = (from: HTMLElement) => {
     if (!onDelete) return;
     const next = focusAfterDelete(from);
+    const list = from.closest('.param-list');
     onDelete(parameter.name);
     // The delete re-renders synchronously; once this row is gone, focus
     // moves on instead of falling to <body>. A refused delete leaves the
     // row, and focus, where they were.
     setTimeout(() => {
-      if (!from.isConnected && next?.isConnected) next.focus();
+      if (from.isConnected) return;
+      // The last parameter's delete turns "Add parameter" into its form.
+      (next?.isConnected
+        ? next
+        : list?.querySelector<HTMLElement>('.param-create input')
+      )?.focus();
     }, 0);
   };
   const actions: ParameterRowActions = {
@@ -596,11 +601,54 @@ export function ParameterRow({
         }
       : {})
   };
+  const rowMenu = useRowMenu();
+  const menuFor = () => {
+    const { rename, tweak, remove: removeRow } = actions;
+    const items: RowMenuItem[] = [];
+    if (rename)
+      items.push({
+        id: 'rename',
+        label: 'Rename',
+        icon: <Pencil size={14} />,
+        run: rename
+      });
+    if (navigator.clipboard)
+      items.push({
+        id: 'copy',
+        label: 'Copy name',
+        icon: <Copy size={14} />,
+        run: () => void navigator.clipboard.writeText(parameter.name)
+      });
+    if (tweak)
+      items.push({
+        id: 'tweak',
+        label: tweak.shown ? 'Hide from Tweak' : 'Show in Tweak',
+        icon: tweak.shown ? <EyeOff size={14} /> : <Eye size={14} />,
+        run: () => tweak.set(!tweak.shown)
+      });
+    if (removeRow)
+      items.push({
+        id: 'delete',
+        label: 'Delete',
+        icon: <Trash2 size={14} />,
+        danger: true,
+        section: true,
+        run: removeRow
+      });
+    return { id: parameter.name, heading: actions.label, items };
+  };
   const renderRow = (openMenu?: (at: ParameterMenuAt) => void) => (
     <div
       ref={rowRef}
       className="param-row"
       title={`${parameter.name} = ${parameter.expression}`}
+      // Not on a touch row, whose own menu is a hold and a tap away, nor in
+      // Tweak, whose rows only turn values.
+      onContextMenu={
+        !Frame && (onRename || onExpose || onDelete)
+          ? (event) => rowMenu.openAt(event, menuFor())
+          : undefined
+      }
     >
       {renaming ? (
         <input
@@ -867,65 +915,18 @@ export function ParameterRow({
       )}
       {inMenu && (
         <button
-          ref={menuButtonRef}
           type="button"
           className="row-more"
           title="More actions"
           aria-label={`More actions for parameter ${parameter.name}`}
           aria-haspopup="menu"
-          aria-expanded={menu !== null}
-          onClick={(event) => {
-            const box = event.currentTarget.getBoundingClientRect();
-            setMenu({ x: box.right, y: box.bottom + 2 });
-          }}
+          aria-expanded={rowMenu.openId !== null}
+          onClick={(event) => rowMenu.openBelow(event.currentTarget, menuFor())}
         >
           <Ellipsis size={16} aria-hidden="true" />
         </button>
       )}
-      {/* In the body: the panel's list scrolls and clips. */}
-      {menu &&
-        createPortal(
-          <ContextMenu
-            menu={{
-              ...menu,
-              heading: actions.label,
-              items: [
-                ...(actions.tweak
-                  ? [
-                      {
-                        id: 'tweak',
-                        label: actions.tweak.shown
-                          ? 'Hide from Tweak'
-                          : 'Show in Tweak',
-                        icon: actions.tweak.shown ? (
-                          <EyeOff size={16} />
-                        ) : (
-                          <Eye size={16} />
-                        )
-                      }
-                    ]
-                  : []),
-                ...(actions.remove
-                  ? [
-                      {
-                        id: 'delete',
-                        label: 'Delete',
-                        icon: <Trash2 size={16} />,
-                        danger: true,
-                        section: Boolean(actions.tweak)
-                      }
-                    ]
-                  : [])
-              ]
-            }}
-            onSelect={(id) => {
-              if (id === 'tweak') actions.tweak?.set(!actions.tweak.shown);
-              if (id === 'delete') actions.remove?.();
-            }}
-            onClose={() => setMenu(null)}
-          />,
-          document.body
-        )}
+      {rowMenu.menu}
     </div>
   );
   return (
@@ -1006,12 +1007,13 @@ export function ParameterRow({
 
 /**
  * Where focus goes when a row's delete removes it: the next parameter's name
- * (or expression, where names are read-only), the add row's name field after
- * the last one, or the previous parameter at the end of a list without one.
+ * (or expression, where names are read-only), the open add form's name field
+ * after the last one, the previous parameter, or "Add parameter".
  */
 function focusAfterDelete(inRow: HTMLElement): HTMLElement | null {
   const entry = inRow.closest('[data-param-entry]');
   if (!entry) return null;
+  let add: HTMLElement | null = null;
   for (const sibling of [
     entry.nextElementSibling,
     entry.previousElementSibling
@@ -1020,8 +1022,9 @@ function focusAfterDelete(inRow: HTMLElement): HTMLElement | null {
       '.param-name-button, input'
     );
     if (target) return target;
+    if (sibling?.matches('.param-add-open')) add = sibling as HTMLElement;
   }
-  return null;
+  return add;
 }
 
 /**
@@ -1169,9 +1172,23 @@ export function AddParameterRow({
    */
   existingNames?: readonly string[];
 }) {
+  // At rest one quiet row that says what it does. With no parameter yet the
+  // form is the panel, so it is open; it also stays while it is being used.
+  const [opened, setOpened] = useState(false);
+  const open = opened || existingNames.length === 0;
+  const openerRef = useRef<HTMLButtonElement | null>(null);
+  const nameRef = useRef<HTMLInputElement | null>(null);
+  /** The field or button that takes focus once the form opens or closes. */
+  const focusNext = useRef<'name' | 'opener' | null>(null);
+  useLayoutEffect(() => {
+    const next = focusNext.current;
+    focusNext.current = null;
+    if (next === 'name') nameRef.current?.focus();
+    if (next === 'opener') openerRef.current?.focus();
+  }, [open]);
   const [name, setName] = useState('');
   const [expression, setExpression] = useState('');
-  const [type, setType] = useState('number');
+  const [type, setType] = useState<'number' | 'toggle'>('number');
   const [bodyIds, setBodyIds] = useState<BodyId[]>([]);
   const [error, setError] = useState<string | null>(null);
   const feedbackId = useId();
@@ -1182,6 +1199,18 @@ export function AddParameterRow({
   function edited() {
     edits.current += 1;
     setError(null);
+    setOpened(true);
+  }
+
+  function close() {
+    edits.current += 1;
+    setName('');
+    setExpression('');
+    setBodyIds([]);
+    setType('number');
+    setError(null);
+    focusNext.current = 'opener';
+    setOpened(false);
   }
 
   async function submit() {
@@ -1232,6 +1261,22 @@ export function AddParameterRow({
     setError(null);
   }
 
+  if (!open) {
+    return (
+      <button
+        ref={openerRef}
+        type="button"
+        className="param-add-open"
+        onClick={() => {
+          focusNext.current = 'name';
+          setOpened(true);
+        }}
+      >
+        <Plus size={14} aria-hidden="true" /> Add parameter
+      </button>
+    );
+  }
+
   return (
     <form
       className="param-create"
@@ -1239,59 +1284,110 @@ export function AddParameterRow({
         event.preventDefault();
         void submit();
       }}
+      onKeyDown={(event) => {
+        // Escape puts the form away once there is a list to go back to.
+        if (event.key !== 'Escape' || existingNames.length === 0) return;
+        event.preventDefault();
+        event.stopPropagation();
+        close();
+      }}
     >
-      {onConfigureToggle && (
-        <select
-          aria-label="New parameter type"
-          value={type}
-          onChange={(event) => {
-            edited();
-            setType(event.target.value);
-          }}
-        >
-          <option value="number">Number / expression</option>
-          <option value="toggle">On/off toggle</option>
-        </select>
-      )}
+      <div className="param-create-head">
+        <h3 className="param-section-title">New parameter</h3>
+        {onConfigureToggle && (
+          <div
+            className="param-create-type oz-segmented"
+            role="radiogroup"
+            aria-label="New parameter type"
+            onKeyDown={(event) => {
+              if (!/^Arrow/.test(event.key)) return;
+              event.preventDefault();
+              edited();
+              setType(type === 'toggle' ? 'number' : 'toggle');
+              event.currentTarget
+                .querySelector<HTMLElement>('[aria-checked="false"]')
+                ?.focus();
+            }}
+          >
+            {(['number', 'toggle'] as const).map((option) => (
+              <button
+                key={option}
+                type="button"
+                role="radio"
+                className="oz-segment"
+                aria-checked={type === option}
+                tabIndex={type === option ? 0 : -1}
+                onClick={() => {
+                  edited();
+                  setType(option);
+                }}
+              >
+                {option === 'toggle' ? 'On/off' : 'Number'}
+              </button>
+            ))}
+          </div>
+        )}
+        {existingNames.length > 0 && (
+          <button
+            type="button"
+            className="param-create-close"
+            title="Close"
+            aria-label="Close new parameter"
+            onClick={close}
+          >
+            <X size={14} aria-hidden="true" />
+          </button>
+        )}
+      </div>
       <div className="param-add">
-        <input
-          className="mono"
-          placeholder={type === 'toggle' ? 'show_text' : 'name'}
-          value={name}
-          {...EXPRESSION_FIELD_PROPS}
-          enterKeyHint="next"
-          aria-label="New parameter name"
-          aria-invalid={error ? true : undefined}
-          aria-describedby={error ? feedbackId : undefined}
-          onChange={(event) => {
-            edited();
-            setName(event.target.value);
-          }}
-        />
-        {type === 'toggle' ? (
-          <span className="param-value">On</span>
-        ) : (
+        <label className="param-create-field">
+          <span>Name</span>
           <input
+            ref={nameRef}
             className="mono"
-            placeholder="expression"
-            value={expression}
+            placeholder={type === 'toggle' ? 'show_text' : 'width'}
+            value={name}
             {...EXPRESSION_FIELD_PROPS}
-            aria-label="New parameter expression"
+            enterKeyHint="next"
+            aria-label="New parameter name"
             aria-invalid={error ? true : undefined}
             aria-describedby={error ? feedbackId : undefined}
             onChange={(event) => {
               edited();
-              setExpression(event.target.value);
+              setName(event.target.value);
             }}
           />
+        </label>
+        {type === 'toggle' ? (
+          <span className="param-create-field">
+            <span>Starts</span>
+            <span className="param-create-on">On</span>
+          </span>
+        ) : (
+          <label className="param-create-field">
+            <span>Expression</span>
+            <input
+              className="mono"
+              placeholder="30"
+              value={expression}
+              {...EXPRESSION_FIELD_PROPS}
+              aria-label="New parameter expression"
+              aria-invalid={error ? true : undefined}
+              aria-describedby={error ? feedbackId : undefined}
+              onChange={(event) => {
+                edited();
+                setExpression(event.target.value);
+              }}
+            />
+          </label>
         )}
         <button
           type="submit"
-          className="icon-button"
+          className="secondary"
           title="Add parameter"
           aria-label="Add parameter"
         >
-          <Plus size={13} aria-hidden="true" />
+          Add
         </button>
       </div>
       {error ? (

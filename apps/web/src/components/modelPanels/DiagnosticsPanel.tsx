@@ -1,16 +1,14 @@
 import { useMemo } from 'react';
-import { AlertTriangle } from 'lucide-react';
+import { AlertTriangle, Check, Info } from 'lucide-react';
 import type { DiagnosticRow } from '../../lib/diagnosticsRows';
-import {
-  fragileSelectionSteps,
-  fragileSelectionSummary
-} from '../../lib/fragileSelections';
+import { fragileSelectionSteps } from '../../lib/fragileSelections';
 import type { ModelPanelSource } from './modelPanelProps';
 
 export type DiagnosticsPanelProps = Pick<
   ModelPanelSource,
   'warnings' | 'document'
->;
+> &
+  Partial<Pick<ModelPanelSource, 'onSelectFeature'>>;
 
 /** The Diagnostics header count, and the rail button's badge. */
 export function diagnosticCount(warnings: readonly DiagnosticRow[]): number {
@@ -19,36 +17,28 @@ export function diagnosticCount(warnings: readonly DiagnosticRow[]): number {
 
 export function DiagnosticsPanel({
   warnings,
-  document
+  document,
+  onSelectFeature
 }: DiagnosticsPanelProps) {
-  // A standing property of the saved picks, not a rebuild warning: it is
-  // neither counted in the badge nor listed as a row.
-  const fragile = useMemo(() => {
-    if (!document) return null;
-    const steps = fragileSelectionSteps(document);
-    const summary = fragileSelectionSummary(steps);
-    return summary
-      ? {
-          summary,
-          detail: `${steps.map((step) => step.featureName).join(', ')}: these picks may need re-picking if earlier steps change.`
-        }
-      : null;
-  }, [document]);
-  const fragileHint = fragile ? (
-    <p className="muted sidebar-hint" title={fragile.detail}>
-      {fragile.summary}
-    </p>
-  ) : null;
-  if (warnings.length === 0) {
-    return (
-      <>
-        <p className="muted sidebar-hint">No warnings in this model.</p>
-        {fragileHint}
-      </>
-    );
-  }
+  // A standing property of the saved picks, not a rebuild warning: a note of
+  // its own per step, neither counted in the badge nor drawn as a warning.
+  const fragile = useMemo(
+    () => (document ? fragileSelectionSteps(document) : []),
+    [document]
+  );
   return (
     <>
+      {warnings.length === 0 && (
+        <p className="diagnostic-row is-clear">
+          <Check size={12} aria-hidden="true" />
+          {/* With a note under it, "no warnings" would read as denying it. */}
+          <span>
+            {fragile.length > 0
+              ? 'No problems found'
+              : 'No warnings in this model.'}
+          </span>
+        </p>
+      )}
       {warnings.map((warning) => (
         <p key={warning.key} className="diagnostic-row" title={warning.detail}>
           <AlertTriangle size={12} aria-hidden="true" />
@@ -60,7 +50,24 @@ export function DiagnosticsPanel({
           </span>
         </p>
       ))}
-      {fragileHint}
+      {fragile.map((step) => (
+        <div key={step.featureId} className="diagnostic-row is-note">
+          <Info size={12} aria-hidden="true" />
+          <span>
+            <strong>{step.featureName}</strong> may need a new pick if earlier
+            steps change.
+          </span>
+          {onSelectFeature && (
+            <button
+              type="button"
+              aria-label={`Show ${step.featureName}`}
+              onClick={() => onSelectFeature(step.nodeId)}
+            >
+              Show
+            </button>
+          )}
+        </div>
+      ))}
     </>
   );
 }

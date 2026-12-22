@@ -559,35 +559,36 @@
 
   /* A parameter: its value a finger tall, its type a picker of the same
      size, and what it can do in the menu at the row's end. */
-  .model-panel .param-row {
+  .model-panel :is(.param-row, .param-clearance) {
     grid-template-columns: minmax(0, 1fr) 64px minmax(0, max-content) 44px;
     column-gap: 2px;
     min-height: 44px;
   }
 
   @supports (field-sizing: content) {
-    .model-panel .param-row {
+    .model-panel :is(.param-row, .param-clearance) {
       grid-template-columns:
         minmax(0, 1fr) minmax(64px, max-content) minmax(0, max-content)
         44px;
     }
   }
 
-  .model-panel .param-row > .row-more {
+  .model-panel :is(.param-row, .param-clearance) > .row-more {
     grid-column: 4;
     width: 44px;
     height: 44px;
   }
 
   .model-panel .param-name-button,
-  .model-panel :is(.param-row, .param-add) input,
+  .model-panel :is(.param-row, .param-clearance, .param-add) input,
   .model-panel :is(.param-toggle, .param-description),
   .model-panel .param-quantity-chip {
     height: auto;
     min-height: 44px;
   }
 
-  .model-panel .param-quantity-chip {
+  .model-panel .param-quantity-chip,
+  .model-panel .param-clearance > .param-value {
     min-width: 44px;
   }
 
@@ -604,12 +605,76 @@
     right: 7px;
   }
 
-  .model-panel .param-create > select {
+  .object-toolbar .object-filter :is(select, input) {
     min-height: 44px;
   }
 
-  .object-toolbar .object-filter :is(select, input) {
+  /* The other panels' rows: a finger tall, each with one More button where
+     a pointer has its hover icons, and a last column of the same width. */
+  .model-panel
+    :is(
+      .feature-row,
+      .feature-row-main,
+      .feature-row-grip,
+      .object-row,
+      .body-row,
+      .body-row-main,
+      .consumed-toggle,
+      .object-folder-toggle,
+      .revision-action,
+      .history-link,
+      .history-links-more,
+      .feature-history-panel summary,
+      .history-find-field,
+      .history-find-related,
+      .history-find-problems
+    ) {
     min-height: 44px;
+  }
+
+  .model-panel
+    :is(.feature-row, .object-row, .body-row, .revision-row)
+    > :is(.row-more, .row-visibility, .object-color-swatch),
+  .model-panel .history-row-actions > .row-more {
+    flex: 0 0 44px;
+    width: 44px;
+    height: 44px;
+  }
+
+  .model-panel .object-folder-toggle {
+    width: 32px;
+  }
+
+  /* More has Suppress and Roll back in it (as in a narrow panel,
+     sidebar.css). */
+  .model-panel .history-row-actions :is(.row-suppression, .row-rollback) {
+    display: none;
+  }
+
+  .model-panel .history-timeline .feature-row {
+    --history-actions-w: 44px;
+    padding-right: 0;
+  }
+
+  /* From the timeline to the name: the glyph stays where it was. */
+  .model-panel .history-timeline .feature-row-grip {
+    width: 44px;
+    margin-inline: -12px -8px;
+  }
+
+  /* The end of history: a larger knob, its reach a finger's, in a foot of
+     that height under the last row. */
+  .model-panel .history-timeline .feature-list:has(> .history-handle) {
+    padding-bottom: 44px;
+  }
+
+  .model-panel .history-handle::before {
+    width: 20px;
+    height: 20px;
+  }
+
+  .model-panel .history-handle::after {
+    inset: -12px;
   }
 
   /* As tall as its field; wider, it would cut the field's own words. */
@@ -619,11 +684,17 @@
     margin-right: -4px;
   }
 
-  .model-panel .param-add {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 44px;
+  .model-panel .param-add button {
+    min-width: 44px;
+    height: 44px;
   }
 
-  .model-panel .param-add button {
+  .model-panel
+    :is(.param-add-open, .param-create-type > .oz-segment, .param-create-on) {
+    min-height: 44px;
+  }
+
+  .model-panel :is(.param-create-close, .configuration-export) {
     width: 44px;
     height: 44px;
   }

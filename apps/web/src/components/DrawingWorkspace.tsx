@@ -156,6 +156,10 @@ import {
 } from '@openzcad/viewport/wheel-gesture';
 import { DrawingSheetTabs } from './DrawingSheetTabs';
 import {
+  HistoryStepButtons,
+  type HistoryStepButtonsProps
+} from './HistoryStepButtons';
+import {
   readWheelDeviceMemory,
   writeWheelDeviceMemory
 } from '../lib/wheelDeviceMemory';
@@ -493,6 +497,8 @@ import {
  * draws outlines only when it does not.
  */
 export interface DrawingWorkspaceProps {
+  /** Undo and Redo, for the sheet bar; the compact shell has its own pair. */
+  history?: HistoryStepButtonsProps;
   document: ProjectDocument;
   /**
    * D02 (v92): a reference image's bytes by checksum, from the project's
@@ -10271,6 +10277,17 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     );
   }
 
+  const historySteps =
+    props.history && !compact ? (
+      <div className="drawing-history" role="group" aria-label="Edit">
+        <HistoryStepButtons
+          {...props.history}
+          className="drawing-zoom-button"
+          size={14}
+        />
+      </div>
+    ) : null;
+
   if (!sheet || !shownSheet || !page || !status) {
     return (
       <section
@@ -10279,6 +10296,8 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         aria-label="Drawings"
       >
         {compactTray(null, null)}
+        {/* Deleting the last sheet lands here; its Undo stays on screen. */}
+        {historySteps}
         <div className="drawing-empty">
           <PencilRuler
             className="drawing-empty-mark"
@@ -12023,6 +12042,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
                   </button>
                 </span>
               )}
+              {historySteps}
               <div
                 className="drawing-zoom"
                 role="toolbar"

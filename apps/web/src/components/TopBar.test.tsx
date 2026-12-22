@@ -572,6 +572,31 @@ describe('TopBar identity room', () => {
     stubNameOverflow((bar) => bar.dataset.saveRoom !== 'glyph');
     renderTopBar({ signedIn: true, saveToAccount: true });
     expect(topbar().dataset.saveRoom).toBe('glyph');
+    expect(topbar().dataset.actionRoom).toBeUndefined();
+    expect(topbar().dataset.labelRoom).toBeUndefined();
+  });
+
+  it('folds File and Settings, and lets the switch off the centre, before the mode names', () => {
+    // 13 November audit: a laptop's window took the words off the switch,
+    // the way around the app, while File and Settings kept theirs.
+    stubNameOverflow((bar) => bar.dataset.actionRoom !== 'glyph');
+    renderTopBar({ signedIn: true, saveToAccount: true });
+    expect(topbar().dataset.actionRoom).toBe('glyph');
+    expect(topbar().dataset.modePlace).toBe('free');
+    expect(topbar().dataset.labelRoom).toBeUndefined();
+  });
+
+  it('gives nothing up for a name longer than the bar ever shows', () => {
+    stubNameOverflow(() => true);
+    const real = globalThis.getComputedStyle;
+    vi.spyOn(globalThis, 'getComputedStyle').mockImplementation((el, pseudo) =>
+      el instanceof HTMLElement &&
+      el.matches('.topbar-identity .breadcrumb strong')
+        ? ({ maxWidth: '100px' } as CSSStyleDeclaration)
+        : real(el, pseudo)
+    );
+    renderTopBar({ signedIn: true, saveToAccount: true });
+    expect(topbar().dataset.nameRoom).toBeUndefined();
     expect(topbar().dataset.labelRoom).toBeUndefined();
   });
 
@@ -904,14 +929,13 @@ describe('TopBar File menu', () => {
     }
   });
 
-  it('offers IGES beside STEP on one row, so the File menu gains no height', () => {
+  it('offers IGES as an export of its own, not as an option of STEP', () => {
     const { onExportIges, onExportStep } = renderTopBar({ canExport: true });
     fileMenu().open = true;
     const iges = screen.getByRole('button', { name: 'Export IGES' });
     expect(iges).toHaveAttribute('title', 'Export all bodies as IGES');
     const step = screen.getByRole('button', { name: /^Export STEP/ });
-    expect(iges.parentElement).toBe(step.parentElement);
-    expect(iges.parentElement).toHaveClass('topbar-menu-item-row');
+    expect(step.nextElementSibling).toBe(iges);
     fireEvent.click(iges);
     expect(onExportIges).toHaveBeenCalledTimes(1);
     expect(onExportStep).not.toHaveBeenCalled();

@@ -81,7 +81,18 @@ describe('action registry', () => {
     expect(palette).toContain('DRAWING_TOOL_ACTIONS.map(');
     expect(palette).toContain('drawingToolRow(drawingTool)');
 
+    // The mode rows, one from each entry of the list ahead of their template.
+    expect(palette).toContain('id: `workspace-mode-${mode}`');
+    const modes = new Set(
+      literalIds(
+        palette.slice(0, palette.indexOf('id: `workspace-mode-${mode}`')),
+        /\[\s*'(view|tweak|build|assemble|drawing)',\s*'/g
+      )
+    );
+    expect(modes.size).toBe(5);
+
     const rows = new Set(literalIds(palette, /\bid: '([^']+)'/g));
+    for (const mode of modes) rows.add(`workspace-mode-${mode}`);
     for (const group of TOOL_GROUPS) {
       for (const tool of group.tools) rows.add(toolCommandId(tool));
     }

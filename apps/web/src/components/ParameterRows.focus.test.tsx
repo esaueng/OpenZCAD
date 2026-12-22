@@ -70,6 +70,7 @@ describe('adding a parameter', () => {
         existingNames={['w', 'h']}
       />
     );
+    await user.click(screen.getByRole('button', { name: 'Add parameter' }));
     await user.type(screen.getByLabelText('New parameter name'), ' w ');
     await user.type(
       screen.getByLabelText('New parameter expression'),
@@ -88,11 +89,66 @@ describe('adding a parameter', () => {
     );
   });
 
+  it('is one row under a list until it is asked for, then a form with the focus', async () => {
+    const user = userEvent.setup();
+    const onSet = vi.fn().mockResolvedValue(null);
+    render(<AddParameterRow onSet={onSet} existingNames={['w']} />);
+    expect(screen.queryByLabelText('New parameter name')).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Add parameter' }));
+    const name = screen.getByLabelText('New parameter name');
+    expect(name).toHaveFocus();
+
+    // It stays for the next one after an add.
+    await user.keyboard('h');
+    await user.type(
+      screen.getByLabelText('New parameter expression'),
+      '20{Enter}'
+    );
+    expect(onSet).toHaveBeenCalledWith('h', '20');
+    expect(screen.getByLabelText('New parameter name')).toHaveValue('');
+
+    // Escape puts it away and hands the focus back to its row.
+    await user.type(screen.getByLabelText('New parameter name'), 'half');
+    await user.keyboard('{Escape}');
+    expect(screen.queryByLabelText('New parameter name')).toBeNull();
+    const open = screen.getByRole('button', { name: 'Add parameter' });
+    expect(open).toHaveFocus();
+    await user.click(open);
+    expect(screen.getByLabelText('New parameter name')).toHaveValue('');
+  });
+
+  it('is the form itself while there is no parameter yet', async () => {
+    const user = userEvent.setup();
+    render(<AddParameterRow onSet={vi.fn()} />);
+    const name = screen.getByLabelText('New parameter name');
+    expect(
+      screen.queryByRole('button', { name: 'Close new parameter' })
+    ).toBeNull();
+    await user.click(name);
+    await user.keyboard('{Escape}');
+    expect(screen.getByLabelText('New parameter name')).toBeInTheDocument();
+  });
+
+  it('takes its type from a pair of radios, by pointer or arrow key', async () => {
+    const user = userEvent.setup();
+    render(<AddParameterRow onSet={vi.fn()} onConfigureToggle={vi.fn()} />);
+    const types = screen.getByRole('radiogroup', {
+      name: 'New parameter type'
+    });
+    expect(types).toBeInTheDocument();
+    await user.click(screen.getByRole('radio', { name: 'On/off' }));
+    expect(screen.queryByLabelText('New parameter expression')).toBeNull();
+    await user.keyboard('{ArrowLeft}');
+    expect(screen.getByRole('radio', { name: 'Number' })).toHaveFocus();
+    expect(screen.getByRole('radio', { name: 'Number' })).toBeChecked();
+    expect(
+      screen.getByLabelText('New parameter expression')
+    ).toBeInTheDocument();
+  });
+
   it('says there are no bodies to bind a new toggle to yet', () => {
     render(<AddParameterRow onSet={vi.fn()} onConfigureToggle={vi.fn()} />);
-    fireEvent.change(screen.getByLabelText('New parameter type'), {
-      target: { value: 'toggle' }
-    });
+    fireEvent.click(screen.getByRole('radio', { name: 'On/off' }));
     expect(screen.getByText('No bodies yet.')).toBeInTheDocument();
   });
 });

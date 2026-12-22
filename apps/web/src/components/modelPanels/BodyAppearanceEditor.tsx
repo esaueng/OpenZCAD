@@ -174,6 +174,18 @@ export function BodyAppearanceEditor({
       role="group"
       tabIndex={-1}
       aria-label={`Appearance of ${body.name}`}
+      onBlur={(event) => {
+        // Tab went past the last control, or back over the first: the editor
+        // goes with the focus rather than staying open behind it. Focus that
+        // went nowhere is a press, which the listener above answers.
+        const next = event.relatedTarget;
+        if (
+          next instanceof Node &&
+          !contentRef.current?.contains(next) &&
+          !anchorRef.current?.contains(next)
+        )
+          dismiss(false);
+      }}
     >
       <div className="object-appearance-heading">
         <span>

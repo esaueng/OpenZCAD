@@ -257,7 +257,7 @@ test('STEP and every mesh format export only visible result bodies through hide,
 
   // Parameter-off bodies use the same scope count and recovery as local eyes.
   await expect(fileMenu).not.toHaveAttribute('open');
-  await page.getByLabel('New parameter type').selectOption('toggle');
+  await page.getByRole('radio', { name: 'On/off' }).click();
   await page.getByLabel('New parameter name').fill('show_parts');
   for (const name of ['Plate', 'Upper']) {
     await page.getByRole('checkbox', { name, exact: true }).check();

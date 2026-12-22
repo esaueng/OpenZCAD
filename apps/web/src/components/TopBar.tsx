@@ -43,6 +43,7 @@ import {
   avoidWindowsReservedName,
   displayLengthName,
   UNIT_SYSTEM_NAMES,
+  UNIT_SYSTEM_WORDS,
   type ArtifactRecord,
   type AuthSession,
   type UnitSystem
@@ -342,11 +343,13 @@ function PresenceGlyph({
 /**
  * The wide bar spends about 170px on the wordmark and the "Saved" word. A
  * long project name would be cut short for them, so where it would be, the
- * bar drops both, then an actionable status's words, then the mode and
- * action labels — as it does for every name below 1200px (responsive.css,
- * topbar.css). Measured with the full identity in place, so the answer
- * never depends on itself, and written straight to the header: the toggle
- * and the measure happen in one layout pass, with no render between.
+ * bar drops both, then an actionable status's words, then the action row's,
+ * then the switch's place on the centre line, and the mode labels last
+ * (responsive.css, topbar.css, view-mode.css): the switch is how the app is
+ * got around, so it keeps its words while anything else has some to give.
+ * Measured with the full identity in place, so the answer never depends on
+ * itself, and written straight to the header: the toggle and the measure
+ * happen in one layout pass, with no render between.
  *
  * The question is the name's own: is it cut? Comparing the island's need
  * with its grid track allowed a pixel for rounding, and that pixel was
@@ -366,9 +369,18 @@ function fitProjectNameSteps(topbar: HTMLElement) {
   if (!name) {
     return;
   }
-  const cut = () => name.scrollWidth > name.clientWidth;
+  // A name longer than its cap (topbar.css) is as long as it will be shown:
+  // no more room would change that.
+  const cut = () =>
+    name.scrollWidth > name.clientWidth &&
+    !(
+      name.clientWidth >=
+      Number.parseFloat(getComputedStyle(name).maxWidth) - 1
+    );
   delete topbar.dataset.nameRoom;
   delete topbar.dataset.saveRoom;
+  delete topbar.dataset.actionRoom;
+  delete topbar.dataset.modePlace;
   delete topbar.dataset.labelRoom;
   if (!cut()) {
     return;
@@ -381,10 +393,15 @@ function fitProjectNameSteps(topbar: HTMLElement) {
     return;
   }
   topbar.dataset.saveRoom = 'glyph';
-  // Still cut: the mode switch and the action row shed their words, as the
-  // whole bar does below 960px (view-mode.css, responsive.css). The labelled
-  // switch is about 220px wider than its icons, and the flanks are equal,
-  // so the name gains half of that. The name outranks the labels: the
+  if (!cut()) {
+    return;
+  }
+  // Still cut: File and Settings shed their words, as below 960px. They stand
+  // in the other flank, so on their own they give the name nothing while the
+  // two are equal; the next step is what spends the room.
+  topbar.dataset.actionRoom = 'glyph';
+  topbar.dataset.modePlace = 'free';
+  // The name outranks the mode labels too, once it has everything else: the
   // tooltips and accessible names still carry them.
   if (cut()) {
     topbar.dataset.labelRoom = 'glyph';
@@ -976,7 +993,7 @@ export function TopBar({
               // project named after a command would otherwise answer to that
               // command's name.
               aria-label={`Rename project ${projectName}`}
-              title="Rename project"
+              title={`Rename ${projectName}`}
               onClick={beginProjectRename}
             >
               <strong>{projectName}</strong>
@@ -1533,80 +1550,71 @@ export function TopBar({
                   {exportWithheld}
                 </span>
               )}
-              {/* IGES shares STEP's row: a row of its own pushed the File
-                  menu past a 900px window's height. */}
               {/* #2097, #2102: off, STEP and IGES stay in the Tab order
                   and say why (the plan's refusal, or Checking…) as their
                   description, not only in a tooltip; on, the mesh
                   references they leave out (#2460). */}
-              <div className="topbar-menu-item-row">
+              <button
+                type="button"
+                className="topbar-menu-item"
+                aria-disabled={!canExportExact || undefined}
+                aria-describedby={exactExportDescribedBy}
+                title={exactExportTitle('STEP')}
+                onClick={exportStepFromMenu}
+              >
+                <Download size={13} aria-hidden="true" />
+                <span>Export STEP</span>
+                <small>{exactExportScope ?? 'all bodies'}</small>
+              </button>
+              {onExportIges && (
                 <button
                   type="button"
                   className="topbar-menu-item"
                   aria-disabled={!canExportExact || undefined}
                   aria-describedby={exactExportDescribedBy}
-                  title={exactExportTitle('STEP')}
-                  onClick={exportStepFromMenu}
+                  title={exactExportTitle('IGES')}
+                  onClick={exportIgesFromMenu}
                 >
                   <Download size={13} aria-hidden="true" />
-                  <span>Export STEP</span>
-                  <small>{exactExportScope ?? 'all bodies'}</small>
+                  <span>Export IGES</span>
                 </button>
-                {onExportIges && (
-                  <button
-                    type="button"
-                    className="topbar-menu-item topbar-menu-item-compact"
-                    aria-disabled={!canExportExact || undefined}
-                    aria-describedby={exactExportDescribedBy}
-                    title={exactExportTitle('IGES')}
-                    aria-label="Export IGES"
-                    onClick={exportIgesFromMenu}
-                  >
-                    <Download size={13} aria-hidden="true" />
-                    <span>IGES</span>
-                  </button>
-                )}
-              </div>
+              )}
               {exactExportReason && (
                 <span id={exactExportReasonId} className="topbar-menu-reason">
                   {exactExportReason}
                 </span>
               )}
-              {/* The CNC cut layout shares the mesh row, as IGES shares
-                  STEP's: both are maker hand-offs, and a row of its own
-                  would push the File menu past a 900px window. */}
-              <div className="topbar-menu-item-row">
+              <button
+                type="button"
+                className="topbar-menu-item"
+                disabled={!canExport}
+                title={exportTitle('3MF, STL, OBJ, glTF or PLY')}
+                onClick={openMeshExportFromMenu}
+              >
+                <Download size={13} aria-hidden="true" />
+                <span>Export mesh…</span>
+                <small>3MF · STL · OBJ · glTF · PLY</small>
+              </button>
+              {onExportCncLayout && (
                 <button
                   type="button"
                   className="topbar-menu-item"
                   disabled={!canExport}
-                  title={exportTitle('3MF, STL, OBJ, glTF or PLY')}
-                  onClick={openMeshExportFromMenu}
+                  // #2431: off, it says why, as Export mesh beside it does
+                  // (a previewed version, nothing in scope, a failure).
+                  title={
+                    canExport
+                      ? CNC_LAYOUT_TITLE
+                      : exportTitle('a CNC cut layout (DXF)')
+                  }
+                  aria-label="Export CNC cut layout (DXF)"
+                  onClick={exportCncLayoutFromMenu}
                 >
                   <Download size={13} aria-hidden="true" />
-                  <span>Export mesh…</span>
-                  <small>3MF · STL · OBJ · glTF · PLY</small>
+                  <span>Export CNC cut layout</span>
+                  <small>DXF</small>
                 </button>
-                {onExportCncLayout && (
-                  <button
-                    type="button"
-                    className="topbar-menu-item topbar-menu-item-compact"
-                    disabled={!canExport}
-                    // #2431: off, it says why, as Export mesh beside it does
-                    // (a previewed version, nothing in scope, a failure).
-                    title={
-                      canExport
-                        ? CNC_LAYOUT_TITLE
-                        : exportTitle('a CNC cut layout (DXF)')
-                    }
-                    aria-label="Export CNC cut layout (DXF)"
-                    onClick={exportCncLayoutFromMenu}
-                  >
-                    <Download size={13} aria-hidden="true" />
-                    <span>CNC DXF</span>
-                  </button>
-                )}
-              </div>
+              )}
               {onOpenImageExport && (
                 <button
                   type="button"
@@ -1649,7 +1657,7 @@ export function TopBar({
                   <div className="topbar-menu-sep" />
                   <button
                     type="button"
-                    className="topbar-menu-item"
+                    className="topbar-menu-item is-explained"
                     title={
                       session
                         ? 'Upload device-only imports so other devices can rebuild'
@@ -1852,14 +1860,14 @@ export function DisplayUnitsRow({
       {showNote ? (
         <small className="topbar-units-note" id={noteId}>
           {shown === stored
-            ? `Lengths are shown and typed in ${displayLengthName(shown)}.`
-            : `Shown in ${displayLengthName(shown)}, stored in ${displayLengthName(stored)}. Sizes stay exact.`}
+            ? `Lengths are shown and typed in ${UNIT_SYSTEM_WORDS[shown]}.`
+            : `Shown in ${UNIT_SYSTEM_WORDS[shown]}, stored in ${UNIT_SYSTEM_WORDS[stored]}. Sizes stay exact.`}
         </small>
       ) : null}
       {onConvertStored ? (
         <button
           type="button"
-          className="topbar-menu-item"
+          className={`topbar-menu-item${convertDisabledReason ? ' is-explained' : ''}`}
           disabled={Boolean(convertDisabledReason)}
           title={
             convertDisabledReason ??
@@ -1870,7 +1878,7 @@ export function DisplayUnitsRow({
           <Ruler size={13} aria-hidden="true" />
           <span>Convert stored units…</span>
           <small>
-            {convertDisabledReason ?? 'rare · rewrites the model’s numbers'}
+            {convertDisabledReason ?? 'rewrites every stored length'}
           </small>
         </button>
       ) : null}

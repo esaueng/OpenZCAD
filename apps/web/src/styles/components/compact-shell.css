@@ -4557,7 +4557,7 @@
   min-height: 56px;
 }
 
-.compact-panel-list .param-row {
+.compact-panel-list :is(.param-row, .param-clearance) {
   flex: 1 1 auto;
   min-width: 0;
   grid-template-columns: minmax(0, 1fr) auto auto;
@@ -4570,16 +4570,18 @@
   padding: var(--sp-1) var(--sp-1) var(--sp-1) var(--sp-3);
 }
 
-.compact-panel-list .param-row > :first-child {
+.compact-panel-list :is(.param-row, .param-clearance) > :first-child {
   grid-area: name;
 }
 
-.compact-panel-list .param-row > :is(.param-expression, .param-toggle) {
+.compact-panel-list
+  :is(.param-row, .param-clearance)
+  > :is(.param-expression, .param-toggle) {
   grid-area: field;
 }
 
 /* The value cell's parts take places of their own in the row. */
-.compact-panel-list .param-row > .param-value {
+.compact-panel-list :is(.param-row, .param-clearance) > .param-value {
   display: contents;
 }
 
@@ -4624,7 +4626,7 @@
   text-align: left;
 }
 
-.compact-panel-list :is(.param-row, .param-add) input,
+.compact-panel-list :is(.param-row, .param-clearance, .param-add) input,
 .compact-panel-list .param-description {
   height: var(--compact-target);
   /* The no-zoom size: no field is drawn above it (touchContracts). */
@@ -4633,7 +4635,7 @@
 
 /* As wide as what it holds, between a short number's and half the row:
    the name keeps the rest. */
-.compact-panel-list .param-row .param-expression {
+.compact-panel-list :is(.param-row, .param-clearance) .param-expression {
   field-sizing: content;
   width: 96px;
   min-width: 72px;
@@ -4642,7 +4644,7 @@
 }
 
 @supports (field-sizing: content) {
-  .compact-panel-list .param-row .param-expression {
+  .compact-panel-list :is(.param-row, .param-clearance) .param-expression {
     width: auto;
   }
 }
@@ -4660,18 +4662,51 @@
   background: var(--color-accent);
 }
 
-/* The add row and print clearance: their fields share the width, and
-   each button after them is a finger's square. */
-.compact-panel-list .param-add {
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  grid-auto-columns: var(--compact-target);
-  grid-auto-flow: column;
-  gap: var(--sp-1);
+/* The groups under the list keep its rows' inset, their controls a
+   finger's height. */
+.compact-panel-list :is(.param-create, .configuration-table) {
+  padding-inline: var(--sp-3);
 }
 
-.compact-panel-list .param-add .icon-button {
+.compact-panel-list .param-section-title {
+  font-size: var(--fs-base);
+}
+
+.compact-panel-list .param-add :is(button, .param-create-on),
+.compact-panel-list .param-create-type > .oz-segment,
+.compact-panel-list .param-add-open {
+  min-width: var(--compact-target);
+  height: auto;
+  min-height: var(--compact-target);
+  font-size: var(--fs-base);
+}
+
+.compact-panel-list .param-list > .param-add-open {
+  margin-inline: 0;
+  padding-inline: var(--sp-3);
+  border-radius: 0;
+}
+
+.compact-panel-list .param-create-close,
+.compact-panel-list .configuration-export,
+.compact-panel-list .param-clearance > .row-more {
   width: var(--compact-target);
   height: var(--compact-target);
+}
+
+/* Print clearance reads as one more row of the list, its Set or Clear
+   after the unit. */
+.compact-panel-list .param-clearance {
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
+  grid-template-areas: 'name field type action';
+}
+
+.compact-panel-list .param-clearance > .row-more {
+  grid-area: action;
+}
+
+.compact-panel-list .param-section > .parameter-feedback {
+  padding-inline: var(--sp-3);
 }
 
 /* Revisions: each row's name and its actions at a finger's size, the
@@ -4681,14 +4716,12 @@
   font-size: var(--fs-base);
 }
 
-/* Level with the first finger-sized action, as revisions.css's 24px is.
-   A time of day in the sheet's secondary type, not the desktop's mono
+/* A time of day in the sheet's secondary type, not the desktop's mono
    caption (owner design review N9). */
 .compact-panel-list .revision-time {
-  line-height: var(--compact-target);
   color: var(--color-text-muted);
   font-family: var(--font-ui);
-  font-size: var(--fs-sm);
+  font-size: var(--fs-xs);
   font-variant-numeric: tabular-nums;
 }
 
@@ -4716,12 +4749,6 @@
    opened row shows them in words with its details. */
 .compact-panel-list .revision-row:not(.is-open) .revision-actions {
   display: none;
-}
-
-/* With nothing beside it, the time sits close under the name. */
-.compact-panel-list .revision-row:not(.is-open) .revision-time {
-  line-height: var(--lh-normal);
-  font-size: var(--fs-xs);
 }
 
 .compact-panel-list .revision-row:not(.is-open) {

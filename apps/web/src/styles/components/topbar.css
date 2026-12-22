@@ -133,6 +133,12 @@
   min-width: 0;
 }
 
+/* A name too long for the bar beside everything in it: this much of it, its
+   whole in the tooltip, and the labels keep the rest of the room. */
+.topbar[data-name-room='tight'] .breadcrumb strong {
+  max-width: 28ch;
+}
+
 .project-title-button svg {
   flex: 0 0 auto;
   color: var(--color-text-subtle);
@@ -482,7 +488,7 @@
   z-index: var(--z-modal);
   top: calc(100% + 8px);
   right: 0;
-  width: min(340px, 80vw);
+  width: min(348px, 80vw);
   /* As tall as the window allows. A fixed 320px predates Stored files: the
      File menu grew past it, so on a 900px window its last section sat
      behind a scrollbar with 500px of room below it. */
@@ -490,32 +496,60 @@
   overflow: auto;
 }
 
+/* A shorter window cuts the File menu off between two rows, with nothing to
+   say there were more: a shade at whichever edge has some, drawn by the
+   scroll position alone (as the workspace column does). */
+.file-menu > .topbar-menu-panel {
+  background:
+    linear-gradient(var(--color-surface) 30%, transparent) top / 100% 18px
+      no-repeat local,
+    linear-gradient(transparent, var(--color-surface) 70%) bottom / 100% 18px
+      no-repeat local,
+    linear-gradient(var(--color-scroll-shade), transparent) top / 100% 12px
+      no-repeat scroll,
+    linear-gradient(transparent, var(--color-scroll-shade)) bottom / 100% 12px
+      no-repeat scroll,
+    var(--color-surface);
+}
+
+/* One line a row: the glyph, the action, and at the right edge what it takes
+   or its keys. With the detail under each name the menu was 776px tall, past
+   a laptop's window, and its keys read as descriptions. */
 .topbar-menu-item {
   width: 100%;
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-columns: 14px minmax(0, max-content) minmax(0, 1fr);
   align-items: center;
-  gap: 2px 8px;
+  gap: 0 8px;
   background: transparent;
   border: 0;
   text-align: left;
 }
 
-/* Two exports on one line (STEP and IGES), so the File menu gains a format
-   without gaining a row. */
-.topbar-menu-item-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 2px;
+.topbar-menu-item > svg {
+  width: 14px;
+  height: 14px;
 }
 
-.topbar-menu-item-compact {
-  width: auto;
-  grid-template-columns: auto auto;
+.topbar-menu-item > :is(small, .topbar-menu-key) {
+  justify-self: end;
+  max-width: 100%;
 }
 
-.topbar-menu-item.topbar-menu-item-compact svg {
-  grid-row: auto;
+/* A stored file's name is as long as its author made it: the kind and size
+   keep their place and the name gives way. */
+a.topbar-menu-item {
+  grid-template-columns: 14px minmax(0, 1fr) auto;
+}
+
+/* A sentence, not a format: under its name. */
+.topbar-menu-item.is-explained {
+  grid-template-columns: 14px minmax(0, 1fr);
+}
+
+.topbar-menu-item.is-explained > small {
+  grid-column: 2;
+  justify-self: start;
 }
 
 .topbar-menu-item:hover:not(:disabled, [aria-disabled='true']) {
@@ -528,25 +562,6 @@
   color: var(--color-text-subtle);
 }
 
-.topbar-menu-item svg {
-  grid-row: 1 / span 2;
-}
-
-.topbar-menu-item:not(:has(> small)) svg {
-  grid-row: 1;
-}
-
-/* The keys on the row's right edge, as in the context menus; under the
-   label they read as a second line of it. */
-.topbar-menu-item:has(> .topbar-menu-key) {
-  grid-template-columns: auto minmax(0, 1fr) auto;
-}
-
-.topbar-menu-key {
-  grid-column: 3;
-  grid-row: 1;
-}
-
 .topbar-menu-item span {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -556,8 +571,15 @@
 /* The detail line was the browser's `smaller` of an 11.5px row: 9.6px, the
    smallest text in the app. */
 .topbar-menu-item small {
+  overflow: hidden;
   color: var(--color-text-subtle);
   font-size: var(--fs-mini);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.topbar-menu-item.is-explained small {
+  white-space: normal;
 }
 
 .topbar-menu-sep {
@@ -1181,7 +1203,7 @@ button.save-state:focus-visible,
   width: 18px;
   flex: 0 0 18px;
   gap: 0;
-  margin-left: -8px;
+  margin-left: -2px;
   margin-right: -3px;
   padding: 0;
   background: transparent;
@@ -1205,7 +1227,7 @@ button.save-state:focus-visible,
     width: 18px;
     flex: 0 0 18px;
     gap: 0;
-    margin-left: -8px;
+    margin-left: -2px;
     margin-right: -3px;
     padding: 0;
     background: transparent;

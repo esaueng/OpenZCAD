@@ -242,6 +242,24 @@ interface WorkspaceReadoutProps {
 }
 
 /**
+ * The bar's own name ("Search commands · ? shortcuts") with the words a short
+ * bar can spare marked for it: "Search · ?" beside the key badge, rather than
+ * the line cut off mid-word and no badge (quiet-stage.css).
+ */
+function restingWords(line: string): ReactNode {
+  if (!line.startsWith('Search commands')) return line;
+  return line.split(/( commands| shortcuts)/).map((part, index) =>
+    index % 2 === 1 ? (
+      <span key={part} className="workspace-hint-spare">
+        {part}
+      </span>
+    ) : (
+      part
+    )
+  );
+}
+
+/**
  * What the status bar said, as a toast above the viewport dock: the live
  * message while it has its lifetime, nothing once it has gone quiet. It is
  * also a handle for the activity log, a page in Settings.
@@ -862,12 +880,24 @@ export function WorkspaceReadout({
       </span>
 
       {/* Says what it counts: a bare "+11" after every status read as
-          jargon. The title above carries the same for the tooltip. */}
-      {shown && missed ? (
+          jargon. It is the way to them too, on the regular stage; the
+          compact one has its log in Settings. */}
+      {!shown || !missed ? null : compactShell ? (
         <span className="workspace-toast-more" aria-hidden="true">
           {missed} in log
         </span>
-      ) : null}
+      ) : (
+        <button
+          type="button"
+          className="workspace-toast-more"
+          aria-label={`Open activity log — current status: ${line}`}
+          title={`${missed} in the activity log`}
+          aria-haspopup="dialog"
+          onClick={onOpenLog}
+        >
+          {missed} in log
+        </button>
+      )}
     </>
   );
   // Always in the tree, as the page's contentinfo landmark: what the status
@@ -907,7 +937,7 @@ export function WorkspaceReadout({
             ) : restingLine !== null ? (
               <p className="workspace-hint">
                 <span className="workspace-hint-text" aria-hidden="true">
-                  {restingLine}
+                  {restingWords(restingLine)}
                 </span>
               </p>
             ) : chip ? (
@@ -975,42 +1005,31 @@ export function WorkspaceReadout({
         >
           {pill(
             <>
-              {compactShell ? (
-                <div
-                  ref={setStatusBody}
-                  className={`workspace-toast-body${quiet ? ' quiet' : ''}`}
-                >
-                  {toastBody}
-                </div>
-              ) : (
-                <button
-                  ref={setStatusBody}
-                  type="button"
-                  className={`workspace-toast-body${quiet ? ' quiet' : ''}`}
-                  // Keep the toast out of the tab order while it is faded out.
-                  tabIndex={shown ? undefined : -1}
-                  title={
-                    quiet
-                      ? 'View activity log'
-                      : sectionShown && section?.note
-                        ? `${paced.status} — ${section.note}`
-                        : missed
-                          ? `${paced.status} — ${missed} in the activity log`
-                          : `${paced.status} — View activity log`
-                  }
-                  // No trailing period on the action's name (I9): the status, when
-                  // there is one, follows it as what the toast currently says.
-                  aria-label={
-                    quiet || line === ''
-                      ? 'Open activity log'
-                      : `Open activity log — current status: ${line}`
-                  }
-                  aria-haspopup="dialog"
-                  onClick={onOpenLog}
-                >
-                  {toastBody}
-                </button>
-              )}
+              {/* Text, not a control: as the activity log's button it took
+                  a stray click over the search bar to a page of Settings.
+                  The log is named where it has more to say (the counter),
+                  and in the search bar. */}
+              <div
+                ref={setStatusBody}
+                className={`workspace-toast-body${quiet ? ' quiet' : ''}`}
+                // Whole, where the line is cut short; a cut's note with it.
+                title={
+                  compactShell || !shown || line === ''
+                    ? undefined
+                    : sectionShown && section?.note
+                      ? `${paced.status} — ${section.note}`
+                      : paced.status
+                }
+                // A press on a success puts it away, as its Dismiss does; a
+                // warning waits for the button.
+                onClick={
+                  closable && paced.tone === 'ready'
+                    ? () => close(false)
+                    : undefined
+                }
+              >
+                {toastBody}
+              </div>
 
               {section && turnOffShown ? (
                 <>

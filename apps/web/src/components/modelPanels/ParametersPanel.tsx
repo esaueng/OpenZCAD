@@ -82,6 +82,12 @@ export function ParametersPanel({
   const names = parameters.map((parameter) => parameter.name);
   return (
     <>
+      {parameters.length === 0 && (
+        <p className="muted sidebar-hint param-empty-hint">
+          Name a value (<span className="mono">w = 30</span>) and use it in any
+          feature field.
+        </p>
+      )}
       <div className="param-list">
         {parameters.map((parameter) => (
           <ParameterRow
@@ -130,12 +136,6 @@ export function ParametersPanel({
           bodies={bodies}
         />
       </div>
-      {parameters.length === 0 && (
-        <p className="muted sidebar-hint">
-          Name a value (<span className="mono">w = 30</span>) and use it in any
-          feature field.
-        </p>
-      )}
       {printClearance && (
         <PrintClearanceRow
           clearance={printClearance}

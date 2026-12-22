@@ -96,7 +96,7 @@ describe('storage formats on the shelf', () => {
     expect(projectNeedsUpdate(encrypted, [1])).toBe(true);
   });
 
-  it('opens an encrypted card, unmarked and with copies (4-8)', () => {
+  it('opens an encrypted card, unmarked and with copies (4-8)', async () => {
     const shelf = props();
     render(<StartScreen {...shelf} />);
     const card = screen
@@ -111,7 +111,7 @@ describe('storage formats on the shelf', () => {
         name: 'Actions for Encrypted project'
       })
     );
-    const menu = screen.getByRole('menu', {
+    const menu = await screen.findByRole('menu', {
       name: 'Actions for Encrypted project'
     });
     fireEvent.click(within(menu).getByRole('menuitem', { name: 'Duplicate' }));
@@ -155,7 +155,7 @@ describe('storage formats on the shelf', () => {
     expect(screen.queryByRole('img', { name: /encrypted/i })).toBeNull();
   });
 
-  it('shows a locked card that says to update and opens nothing', () => {
+  it('shows a locked card that says to update and opens nothing', async () => {
     const shelf = props();
     render(<StartScreen {...shelf} />);
     const card = screen
@@ -176,7 +176,7 @@ describe('storage formats on the shelf', () => {
         name: 'Actions for Future project'
       })
     );
-    const menu = screen.getByRole('menu', {
+    const menu = await screen.findByRole('menu', {
       name: 'Actions for Future project'
     });
     expect(

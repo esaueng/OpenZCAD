@@ -222,7 +222,11 @@ export function PanelFrame({
         // menu (design review I19).
         onContextMenu={(event) => {
           event.preventDefault();
-          const moveItems = dock?.moveItems() ?? [];
+          // Float is Pop out, and Close is named below: the grip's Move
+          // menu, which has neither button, keeps both.
+          const moveItems = (dock?.moveItems() ?? []).filter(
+            (item) => item.id !== 'float' && item.id !== 'close'
+          );
           setMenu({
             x: event.clientX,
             y: event.clientY,

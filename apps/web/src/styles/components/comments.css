@@ -36,17 +36,20 @@
   outline-offset: 1px;
 }
 
+/* At the head of the right lane, inside the instrument rail and whatever is
+   docked past it: over the window's corner it lay across the Parameters
+   panel's header and first rows. */
 .comments-panel {
-  position: fixed;
-  top: 64px;
-  right: 16px;
+  position: absolute;
+  top: var(--stage-top);
+  right: var(--lane-end);
   z-index: var(--z-panel-float);
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   align-content: start;
   gap: var(--sp-2);
-  width: min(340px, calc(100vw - 32px));
-  max-height: calc(100dvh - 160px);
+  width: min(340px, calc(100% - var(--lane-end) - var(--lane-inset, 0px)));
+  max-height: calc(100% - var(--stage-top) - var(--stage-corner-h, 96px));
   overflow-y: auto;
   padding: var(--sp-3);
   color: var(--color-text);

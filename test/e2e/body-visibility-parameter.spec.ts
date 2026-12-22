@@ -54,7 +54,7 @@ test('creates a body switch, toggles it in Tweak, and preserves it through undo 
     page.getByRole('button', { name: 'Rename project' })
   ).toContainText('Body toggle');
   await expect(page.locator('.body-row')).toHaveCount(2);
-  await page.getByLabel('New parameter type').selectOption('toggle');
+  await page.getByRole('radio', { name: 'On/off' }).click();
   await page.getByLabel('New parameter name').fill('show_text');
   await page.getByRole('checkbox', { name: 'Text Body', exact: true }).check();
   await page

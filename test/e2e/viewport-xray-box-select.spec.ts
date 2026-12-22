@@ -13,7 +13,8 @@ import {
   setSelectionFilter,
   stubApi,
   test,
-  openMoveOptions
+  openMoveOptions,
+  selectBodyFromObjects
 } from './openzcad-fixtures';
 
 /**
@@ -800,4 +801,24 @@ test('a saved perspective view restores its captured field of view', async ({
   await page.getByRole('button', { name: 'Standard views' }).click();
   await page.getByRole('button', { name: 'Go to View 1' }).click();
   await expect(canvas(page)).toHaveAttribute('data-e2e-field-of-view', '45');
+});
+
+test('a body picked by name lights none of its own steps', async ({ page }) => {
+  // The bracket's last step is a fillet. Picking the whole body lit the
+  // fillet's faces alone and named the pick after it.
+  test.setTimeout(150_000);
+  await stubApi(page);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/');
+  await page
+    .getByRole('button', { name: /^Open demo: Mounting Bracket/ })
+    .click();
+  await expect(page.locator('.model-panel .feature-row')).toHaveCount(17, {
+    timeout: 60_000
+  });
+  await selectBodyFromObjects(page);
+  await expect(page.locator('.selection-callout-chip')).not.toContainText(
+    'Wall top edge break'
+  );
+  await expect(canvas(page)).not.toHaveAttribute('data-e2e-focus-faces', /.+/);
 });

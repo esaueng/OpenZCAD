@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CircleCheck,
   CircleX,
+  Download,
   LoaderCircle,
   Minus,
   Plus,
@@ -281,21 +282,27 @@ export function ConfigurationTable({
     return refusal === null;
   }
 
+  // A row just added is there to be named: its name field takes the focus,
+  // which the button that added it would otherwise keep, or hand to whatever
+  // button React drew in its place.
+  const tableRef = useRef<HTMLDivElement | null>(null);
+  const focusRowRef = useRef<number | null>(null);
+  const rowCount = configurations?.rows.length ?? 0;
+  useEffect(() => {
+    const index = focusRowRef.current;
+    if (index === null || index >= rowCount) return;
+    focusRowRef.current = null;
+    const field = tableRef.current?.querySelectorAll<HTMLInputElement>(
+      'tbody th .configuration-cell-input'
+    )[index];
+    field?.focus();
+    field?.select();
+  }, [rowCount]);
+
   if (!configurations) {
     return (
-      <div className="configuration-table">
-        <div className="configuration-header">
-          <span className="param-value">Configurations</span>
-          {actions && (
-            <button
-              type="button"
-              className="secondary"
-              onClick={() => void run(() => actions.create('Default'))}
-            >
-              <Plus size={13} aria-hidden="true" /> Add configurations
-            </button>
-          )}
-        </div>
+      <div className="configuration-table param-section">
+        <h3 className="param-section-title">Configurations</h3>
         {compactShell ? (
           <MoreText className="muted sidebar-hint">
             Named variants: parameters, suppressed features, bodies and
@@ -306,6 +313,18 @@ export function ConfigurationTable({
             Named variants: parameters, suppressed features, bodies and
             material.
           </p>
+        )}
+        {actions && (
+          <button
+            type="button"
+            className="param-add-open"
+            onClick={() => {
+              focusRowRef.current = 0;
+              void run(() => actions.create('Default'));
+            }}
+          >
+            <Plus size={14} aria-hidden="true" /> Add configurations
+          </button>
         )}
         {error && (
           <p className="parameter-feedback error" role="alert">
@@ -456,9 +475,9 @@ export function ConfigurationTable({
   };
 
   return (
-    <div className="configuration-table">
+    <div className="configuration-table param-section" ref={tableRef}>
       <div className="configuration-header">
-        <span className="param-value">Configurations</span>
+        <h3 className="param-section-title">Configurations</h3>
         {actions && (
           <button
             type="button"
@@ -467,7 +486,7 @@ export function ConfigurationTable({
             aria-label="Remove configurations"
             onClick={() => void run(() => actions.remove())}
           >
-            <X size={13} aria-hidden="true" />
+            <Trash2 size={13} aria-hidden="true" />
           </button>
         )}
       </div>
@@ -549,37 +568,44 @@ export function ConfigurationTable({
                         )
                       )}
                       {onExportRow && (
-                        <select
-                          className="configuration-export"
-                          aria-label={`Export ${row.name}`}
-                          value=""
-                          onFocus={() => {
-                            closeExport(row.id);
-                            if (onStepExportShown)
-                              shownExports.current.set(
-                                row.id,
-                                onStepExportShown(row.id)
-                              );
-                          }}
-                          onBlur={() => closeExport(row.id)}
-                          onChange={(event) => {
-                            const kind = event.target.value;
-                            if (kind === 'step' || kind === 'mesh')
-                              onExportRow(row.id, kind);
-                          }}
-                        >
-                          <option value="">Export…</option>
-                          <option
-                            value="step"
-                            disabled={Boolean(step?.unavailableReason)}
-                            title={
-                              step?.unavailableReason ?? step?.note ?? undefined
-                            }
+                        <span className="configuration-export">
+                          <Download size={13} aria-hidden="true" />
+                          <select
+                            // The download glyph is what shows; the select lies over
+                            // it, unseen, and lists the formats.
+                            title={`Export ${row.name}`}
+                            aria-label={`Export ${row.name}`}
+                            value=""
+                            onFocus={() => {
+                              closeExport(row.id);
+                              if (onStepExportShown)
+                                shownExports.current.set(
+                                  row.id,
+                                  onStepExportShown(row.id)
+                                );
+                            }}
+                            onBlur={() => closeExport(row.id)}
+                            onChange={(event) => {
+                              const kind = event.target.value;
+                              if (kind === 'step' || kind === 'mesh')
+                                onExportRow(row.id, kind);
+                            }}
                           >
-                            STEP
-                          </option>
-                          <option value="mesh">3MF, STL…</option>
-                        </select>
+                            <option value="">Export…</option>
+                            <option
+                              value="step"
+                              disabled={Boolean(step?.unavailableReason)}
+                              title={
+                                step?.unavailableReason ??
+                                step?.note ??
+                                undefined
+                              }
+                            >
+                              STEP
+                            </option>
+                            <option value="mesh">3MF, STL…</option>
+                          </select>
+                        </span>
                       )}
                       {actions && !active && (
                         <button
@@ -641,9 +667,10 @@ export function ConfigurationTable({
           <button
             type="button"
             className="secondary"
-            onClick={() =>
-              void run(() => actions.addRow(nextRowName(configurations)))
-            }
+            onClick={() => {
+              focusRowRef.current = configurations.rows.length;
+              void run(() => actions.addRow(nextRowName(configurations)));
+            }}
           >
             <Plus size={13} aria-hidden="true" /> Add configuration
           </button>

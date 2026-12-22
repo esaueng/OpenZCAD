@@ -163,7 +163,7 @@ test(
     page.on('pageerror', (error) => errors.push(error.message));
     const f = fixture();
     await open(page, f.document);
-    await expectShownIn(page, 'Lengths are shown and typed in mm.');
+    await expectShownIn(page, 'Lengths are shown and typed in millimeters.');
 
     const dialog = await openConversion(page);
     await expect(dialog).toContainText(
@@ -181,7 +181,7 @@ test(
     );
 
     // The read-outs are in inches, and the 50.8 mm line is stored as 2 in.
-    await expectShownIn(page, 'Lengths are shown and typed in in.');
+    await expectShownIn(page, 'Lengths are shown and typed in inches.');
     const converted = await exportDocument(page);
     expect(converted.units).toBe('inch');
     expect(converted.displayUnits).toBeUndefined();
@@ -201,17 +201,17 @@ test(
 
     // One undo step puts millimetres back; redo converts again.
     await page.keyboard.press('ControlOrMeta+z');
-    await expectShownIn(page, 'Lengths are shown and typed in mm.');
+    await expectShownIn(page, 'Lengths are shown and typed in millimeters.');
     expect((await exportDocument(page)).units).toBe('mm');
     await page.keyboard.press('ControlOrMeta+Shift+z');
-    await expectShownIn(page, 'Lengths are shown and typed in in.');
+    await expectShownIn(page, 'Lengths are shown and typed in inches.');
     expect((await exportDocument(page)).units).toBe('inch');
 
     // The conversion and its checkpoint survive a reload.
     await expect(page.locator('.save-state')).toHaveClass(SAVED, READY);
     await page.reload();
     await expect(page.locator('.viewer-host canvas')).toBeVisible(READY);
-    await expectShownIn(page, 'Lengths are shown and typed in in.');
+    await expectShownIn(page, 'Lengths are shown and typed in inches.');
 
     // Restoring the safety checkpoint brings the millimetre model back.
     await revealModelPanel(page, 'Revisions');
@@ -225,7 +225,7 @@ test(
       `Restored “${CHECKPOINT}”`,
       READY
     );
-    await expectShownIn(page, 'Lengths are shown and typed in mm.');
+    await expectShownIn(page, 'Lengths are shown and typed in millimeters.');
     const restored = await exportDocument(page);
     expect(restored.units).toBe('mm');
     const line = findSketch(restored, f.sketchId)!;
@@ -265,7 +265,7 @@ test('converts a copy and leaves the original in millimeters', async ({
     projectName: original.name,
     checkpointReason: 'Copied to convert to inches'
   });
-  await expectShownIn(page, 'Lengths are shown and typed in in.');
+  await expectShownIn(page, 'Lengths are shown and typed in inches.');
 
   // Reopened, the original was never converted: still millimeters, its
   // 50.8 mm line and reference distance exactly as imported.
@@ -275,7 +275,7 @@ test('converts a copy and leaves the original in millimeters', async ({
     .filter({ hasNotText: copy.name })
     .click();
   await expect(page.locator('.viewer-host canvas')).toBeVisible(READY);
-  await expectShownIn(page, 'Lengths are shown and typed in mm.');
+  await expectShownIn(page, 'Lengths are shown and typed in millimeters.');
   const reopened = await exportDocument(page);
   expect(reopened.projectId).toBe(original.projectId);
   expect(reopened.units).toBe('mm');
@@ -383,7 +383,7 @@ test('a kept measurement and the camera follow the conversion, its undo and a re
   // Undo puts the millimetres, the reading and the camera back.
   await switchWorkspace(page, 'Build');
   await page.keyboard.press('ControlOrMeta+z');
-  await expectShownIn(page, 'Lengths are shown and typed in mm.');
+  await expectShownIn(page, 'Lengths are shown and typed in millimeters.');
   await expect
     .poll(async () => (await cameraDistance(page)) / distance, READY)
     .toBeCloseTo(1, 4);
@@ -392,7 +392,7 @@ test('a kept measurement and the camera follow the conversion, its undo and a re
   // Redo, then a reload: still inches, and still the same edge.
   await switchWorkspace(page, 'Build');
   await page.keyboard.press('ControlOrMeta+Shift+z');
-  await expectShownIn(page, 'Lengths are shown and typed in in.');
+  await expectShownIn(page, 'Lengths are shown and typed in inches.');
   expect((await keptReading(page, 'in')).toFixed(2)).toBe(inches);
   await page.waitForTimeout(700);
   await expect(page.locator('.save-state')).toHaveClass(SAVED, READY);
@@ -504,18 +504,18 @@ test('an undo or a reload straight after converting keeps the same view', async 
   // converted view in one step, so there is no glide frame for the undo to
   // scale back by 25.4.
   await page.keyboard.press('ControlOrMeta+z');
-  await expectShownIn(page, 'Lengths are shown and typed in mm.');
+  await expectShownIn(page, 'Lengths are shown and typed in millimeters.');
   await expect
     .poll(async () => (await cameraDistance(page)) / distance, READY)
     .toBeCloseTo(1, 4);
 
   // Redo, then reload as soon as the document is saved.
   await page.keyboard.press('ControlOrMeta+Shift+z');
-  await expectShownIn(page, 'Lengths are shown and typed in in.');
+  await expectShownIn(page, 'Lengths are shown and typed in inches.');
   await expect(page.locator('.save-state')).toHaveClass(SAVED, READY);
   await page.reload();
   await expect(page.locator('.viewer-host canvas')).toBeVisible(READY);
-  await expectShownIn(page, 'Lengths are shown and typed in in.');
+  await expectShownIn(page, 'Lengths are shown and typed in inches.');
 
   await expect
     .poll(async () => (await cameraDistance(page)) / distance, READY)
@@ -643,7 +643,7 @@ test(
       READY
     );
     await dialog.getByRole('button', { name: 'Done' }).click();
-    await expectShownIn(page, 'Lengths are shown and typed in in.');
+    await expectShownIn(page, 'Lengths are shown and typed in inches.');
 
     await fitView(page);
     const live = await scalePerPixel(page, 'in');
@@ -736,7 +736,7 @@ test(
     await expect(page.locator('.save-state')).toHaveClass(SAVED, READY);
     await page.reload();
     await expect(page.locator('.viewer-host canvas')).toBeVisible(READY);
-    await expectShownIn(page, 'Lengths are shown and typed in in.');
+    await expectShownIn(page, 'Lengths are shown and typed in inches.');
     await expect
       .poll(async () => (await cameraDistance(page)) / liveDistance, READY)
       .toBeCloseTo(1, 3);

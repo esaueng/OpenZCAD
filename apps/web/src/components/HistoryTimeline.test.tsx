@@ -331,7 +331,12 @@ describe('HistoryTimeline', () => {
         body_cylinder: { name: 'Cylinder 1' }
       } as unknown as ComponentProps<typeof HistoryTimeline>['representations']
     });
-    expect(screen.getByText('Box 1 + Cylinder 1')).toBeInTheDocument();
+    // The row says what was added; its tooltip has the whole sentence.
+    expect(screen.getByText('+ Cylinder 1')).toBeInTheDocument();
+    expect(row('Feature 1').querySelector('.feature-row-main')).toHaveAttribute(
+      'title',
+      expect.stringContaining('Box 1 + Cylinder 1')
+    );
   });
 
   it('puts the value beside the name in the row tooltip, whole', () => {
@@ -1090,7 +1095,7 @@ describe('HistoryTimeline', () => {
       'Feature 3'
     );
     expect(container.querySelectorAll('.feature-row')).toHaveLength(1);
-    // Repaired: the toggle turns off and disables rather than emptying the list.
+    // Repaired: the filter goes rather than emptying the list.
     rerender(
       <HistoryTimeline
         {...props}
@@ -1098,11 +1103,7 @@ describe('HistoryTimeline', () => {
         failureLineage={new Map()}
       />
     );
-    expect(screen.getByRole('button', { name: 'Problems' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Problems' })).toHaveAttribute(
-      'aria-pressed',
-      'false'
-    );
+    expect(screen.queryByRole('button', { name: 'Problems' })).toBeNull();
     await user.clear(screen.getByRole('searchbox', { name: 'Find a step' }));
     expect(container.querySelectorAll('.feature-row')).toHaveLength(4);
   });
@@ -1385,6 +1386,33 @@ describe('HistoryTimeline', () => {
     expect(setProperty).toHaveBeenCalledWith('--highlight-y', '40px');
   });
 
+  it('stands the end of history in the foot under the last row', () => {
+    const list = document.createElement('div');
+    list.style.paddingBottom = '22px';
+    list.dataset.last = '1';
+    for (const index of [0, 1]) {
+      const row = document.createElement('div');
+      row.className = 'feature-row';
+      row.dataset.historyIndex = String(index);
+      Object.defineProperty(row, 'offsetTop', { value: index * 40 });
+      Object.defineProperty(row, 'offsetHeight', { value: 40 });
+      list.append(row);
+    }
+    document.body.append(list);
+    try {
+      list.dataset.end = '1';
+      placeTimeline(list);
+      expect(list.style.getPropertyValue('--handle-y')).toBe('91px');
+      expect(list.style.getPropertyValue('--fill-height')).toBe('71px');
+      // Rolled back, it stands on the boundary under its row.
+      list.dataset.end = '0';
+      placeTimeline(list);
+      expect(list.style.getPropertyValue('--handle-y')).toBe('40px');
+    } finally {
+      list.remove();
+    }
+  });
+
   it('resumes when the handle is moved back to the end', () => {
     vi.useFakeTimers();
     const { props } = renderTimeline({
@@ -1598,10 +1626,10 @@ describe('HistoryTimeline', () => {
       'Feature 4'
     );
     expect(container.querySelectorAll('.feature-row')).toHaveLength(1);
-    // Clearing the selection disables the toggle and restores every row
+    // Clearing the selection takes the toggle away and restores every row
     // the text filter allows, rather than emptying the list.
     rerender(<HistoryTimeline {...props} findOpen relatedFeatureIds={null} />);
-    expect(screen.getByRole('button', { name: 'Related' })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: 'Related' })).toBeNull();
     await user.clear(screen.getByRole('searchbox', { name: 'Find a step' }));
     expect(container.querySelectorAll('.feature-row')).toHaveLength(4);
     // A new selection does not re-filter on its own: Related stays off

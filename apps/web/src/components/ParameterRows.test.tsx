@@ -332,9 +332,7 @@ describe('on/off parameter controls', () => {
         bodies={[{ bodyId: 'body_text' as never, name: 'Text' }]}
       />
     );
-    fireEvent.change(screen.getByLabelText('New parameter type'), {
-      target: { value: 'toggle' }
-    });
+    fireEvent.click(screen.getByRole('radio', { name: 'On/off' }));
     fireEvent.change(screen.getByLabelText('New parameter name'), {
       target: { value: 'show_text' }
     });

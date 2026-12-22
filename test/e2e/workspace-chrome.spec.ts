@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 import {
   createPrimitiveInPlace,
   createProject,
+  expectBodyCount,
   seedDismissedWorkspaceTour,
   seedOpenCommandFold,
   stubApi
@@ -66,4 +67,30 @@ test('View mode opens its standard views inside the window', async ({
   await expect(front).toBeInViewport({ ratio: 1 });
   await front.click();
   await expect(page.locator('.view-mode-views-panel')).toHaveCount(0);
+});
+
+test('every mode has Undo and Redo on its bar', async ({ page }) => {
+  // The desktop had them in Build alone: an edit made in Tweak, or a part
+  // placed in Assemble, could be taken back only with the key.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await stubApi(page);
+  await seedDismissedWorkspaceTour(page);
+  await createProject(page, 'Undo everywhere');
+  await createPrimitiveInPlace(page, 'box');
+  await createPrimitiveInPlace(page, 'box');
+  await expectBodyCount(page, 2);
+  const modes = page.getByRole('group', { name: 'Workspace mode' });
+  const step = (name: 'Undo' | 'Redo') =>
+    page.getByRole('button', { name, exact: true });
+  for (const mode of ['View', 'Assemble', 'Tweak', 'Draw']) {
+    await modes.getByRole('button', { name: mode, exact: true }).click();
+    await expect(step('Undo'), `${mode} has Undo`).toBeInViewport();
+    await expect(step('Redo'), `${mode} has Redo`).toBeInViewport();
+  }
+  await modes.getByRole('button', { name: 'Tweak', exact: true }).click();
+  await step('Undo').click();
+  await expectBodyCount(page, 1);
+  await expect(step('Redo')).toHaveAttribute('aria-disabled', 'false');
+  await step('Redo').click();
+  await expectBodyCount(page, 2);
 });

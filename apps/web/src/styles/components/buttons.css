@@ -87,6 +87,7 @@
     .row-rollback,
     .row-more,
     .param-expose,
+    .param-create-close,
     .command-tile-pin,
     .assistant-head-action,
     .assembly-icon-button,
@@ -338,12 +339,6 @@ button.command-rail:hover:not(:disabled, [aria-disabled='true'], .active),
 .plane-chip:not([aria-pressed='true']):not(:hover):not(:focus-visible),
 .in-place-option-choice:not([aria-checked='true']):not(:hover):not(
     :focus-visible
-  ),
-.history-find-related:not([aria-pressed='true']):not(:hover):not(
-    :focus-visible
-  ),
-.history-find-problems:not([aria-pressed='true']):not(:hover):not(
-    :focus-visible
   ) {
   background: transparent;
   border-color: transparent;
@@ -351,8 +346,6 @@ button.command-rail:hover:not(:disabled, [aria-disabled='true'], .active),
 
 .plane-chip:hover:not([aria-pressed='true']),
 .in-place-option-choice:hover:not([aria-checked='true']):not(:disabled),
-.history-find-related:hover:not([aria-pressed='true']):not(:disabled),
-.history-find-problems:hover:not([aria-pressed='true']):not(:disabled),
 .activity-log-chip:hover:not([aria-pressed='true']) {
   background: var(--color-surface-hover);
   border-color: var(--color-border-strong);

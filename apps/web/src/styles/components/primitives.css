@@ -94,7 +94,7 @@
    others each a different one. A button in the box rings itself. */
 :is(
   .object-filter,
-  .history-find,
+  .history-find-field,
   .settings-search,
   .activity-log-search,
   .keymap-filter,
@@ -111,7 +111,7 @@
 
 :is(
     .object-filter,
-    .history-find,
+    .history-find-field,
     .settings-search,
     .activity-log-search,
     .keymap-filter,

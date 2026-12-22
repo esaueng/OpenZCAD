@@ -3456,7 +3456,7 @@
   align-items: center;
   gap: 9px;
   width: 100%;
-  min-height: 28px;
+  min-height: 30px;
   padding: 0 8px;
   color: var(--color-text-muted);
   border: 1px solid transparent;

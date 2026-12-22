@@ -690,6 +690,15 @@
   }
 }
 
+/* Under 290px the bar's own name does not fit even so ("Search commands ·
+   ? shortc…"). It gives up the words it can spare (WorkspaceReadout) and
+   the badge comes back beside "Search · ?". */
+@container (max-width: 289px) {
+  .command-bar-lane:has(.workspace-hint-spare) .command-bar:not(.open) > kbd {
+    display: inline-flex;
+  }
+}
+
 .command-bar {
   position: relative;
   flex: 1;
@@ -1104,28 +1113,14 @@
   animation: none;
 }
 
-/* The list is a popover, not a field: where the bar has narrowed for the
-   ruler it keeps the 520px it has at every wider window, centred on the
-   bar. That bar is centred on the window (the lanes mirror), so at the
-   1012px windows and up where the cap applies the list still clears both
-   edges; on a phone the bar is the lane and the list stays its width. */
+/* In use, a bar that had narrowed for the ruler and the cube takes back the
+   520px it has at every wider window, as far as the lane has room: the list
+   stood on it as a second, wider box, clear of a bar that could not reach
+   its edges. The lane is over the cube meanwhile (below), and both are where
+   they were the moment the bar closes. */
 @media (min-width: 1012px) {
-  @container (max-width: 519px) {
-    /* Wider than the bar, the list cannot be its top edge: it stands clear
-       of it as a popover, and the bar keeps its own corners and focus. */
-    .command-bar-float {
-      left: calc(50% - 260px);
-      right: calc(50% - 260px);
-      bottom: calc(100% + 8px);
-      border-bottom: var(--border-thin);
-      border-radius: var(--radius-lg);
-    }
-
-    .command-bar-row .command-bar.open:has(> .command-bar-float) {
-      border-color: var(--color-accent);
-      border-radius: var(--radius-lg);
-      box-shadow: var(--shadow-2), var(--field-focus-ring);
-    }
+  .command-bar-lane > .command-bar-row:has(> .command-bar.open) {
+    width: min(max(var(--command-bar-w), 520px), 100%);
   }
 }
 
@@ -1289,14 +1284,29 @@
       var(--workspace-guidance-h, 0px) + 8px
   );
   --notice-start: var(--lane-inset);
-  /* The tour card starts where the lanes would without a left dock, and
-     with one it stands over the dock's column at the screen's edge instead
-     (296px, the card's width, at the default panel width). Past the dock,
-     in the band between the docks, it ran under the inspector and an
-     unpinned panel at 1280px with both docks in use. */
-  --tour-left: calc(
+  /* The tour card starts where the lanes would without a left dock. With
+     one, and too narrow a band beside it, it stands over the dock's column
+     at the screen's edge (296px, the card's width, at the default panel
+     width): in the band it ran under the inspector and an unpinned panel at
+     1280px with both docks in use. */
+  --tour-over-dock: calc(
     var(--lane-start) -
       min(var(--left-dock-w, 0px), var(--lane-start) - var(--island-gap))
+  );
+  /* Where the band takes the card and the right lane's side by side, it
+     stands on the stage: over the dock it lay across the Objects list, far
+     from the model it asks to be clicked. The room is a length, positive or
+     not, so times a large number it picks one place or the other. */
+  --tour-left: max(
+    var(--tour-over-dock),
+    min(
+      var(--lane-inset),
+      (
+          100% - var(--lane-inset) - var(--lane-end) - var(--panel-lane-w) -
+            296px - var(--island-gap) * 2
+        ) *
+        999
+    )
   );
   --notice-end: var(--lane-right);
 }
@@ -1694,10 +1704,41 @@
   box-shadow: var(--shadow-2);
 }
 
+/* As Build's instrument rail does with a mouse and the room: undo and redo
+   on an island of their own over the view controls. */
+@media (pointer: fine) and (min-height: 601px) {
+  .workspace.column-layout .view-mode-bar:has(> .view-mode-group) {
+    gap: 6px;
+    padding: 0;
+    background: none;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
+
+  .workspace.column-layout .view-mode-bar > .view-mode-group {
+    width: var(--rail-w);
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+    padding: 3px 0;
+    background: var(--color-surface);
+    border: var(--border-thin);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--surface-rim), var(--shadow-2);
+  }
+
+  .workspace.column-layout .view-mode-bar > .view-mode-group-break {
+    display: none;
+  }
+}
+
 /* Keep the lazy fallback in the same right-hand slot as the loaded rail.
-   Its eight 30px controls, divider, gaps and padding occupy 273px. */
+   Its ten 30px controls, divider, gaps and padding occupy 347px. */
 .workspace.column-layout .view-tools-loading {
-  min-height: 273px;
+  min-height: 347px;
   justify-content: center;
 }
 
@@ -1921,6 +1962,18 @@
 @media (max-width: 759px) {
   .app-shell > .topbar {
     grid-template-columns: minmax(0, 1fr) auto auto;
+  }
+}
+
+/* A name that needs more than an equal flank takes it from the empty bar
+   beside the switch, which then centres on what is left (TopBar.tsx). */
+@media (min-width: 960px) {
+  .app-shell > .topbar[data-mode-place='free'] {
+    grid-template-columns: minmax(0, auto) minmax(min-content, 1fr) auto;
+  }
+
+  .topbar[data-mode-place='free'] > .mode-switch {
+    justify-self: center;
   }
 }
 
@@ -2814,7 +2867,7 @@ button.command-rail.is-suggested {
   justify-content: space-between;
   gap: 6px;
   padding: 3px 4px 0 9px;
-  color: var(--color-text-subtle);
+  color: var(--color-text);
   font-family: var(--font-ui);
   font-size: var(--fs-sm);
   font-weight: var(--fw-medium);
@@ -2918,7 +2971,7 @@ button.command-rail.is-suggested {
 /* Painted by the shared segmented control (primitives.css). */
 .command-flyout-filter {
   display: grid;
-  grid-template-columns: 1fr auto;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
 /* A block, not the segment's flex row, so a long count ellipsizes. */
@@ -3109,8 +3162,10 @@ button.command-rail.is-suggested {
 }
 
 /* A row is the tool's button and its pin. The pin shows on hover and
-   focus, and stays, filled, while the tool is pinned. */
+   focus, over the row's own end, so a hint has the whole width until then,
+   and stays, filled, while the tool is pinned. */
 .command-tile-row {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 2px;
@@ -3118,6 +3173,15 @@ button.command-rail.is-suggested {
 
 .command-tile-pin {
   opacity: 0;
+}
+
+.command-tile-row:not(.is-pinned) .command-tile-pin:not(:hover) {
+  background: var(--color-surface-hover);
+}
+
+.command-tile-row:not(.is-pinned) .command-tile-pin {
+  position: absolute;
+  right: 2px;
 }
 
 .command-tile-row:hover .command-tile-pin,
@@ -3134,8 +3198,11 @@ button.command-rail.is-suggested {
   fill: currentColor;
 }
 
+/* No hover to show it by: the pin stands in a column of its own. */
 @media (hover: none) {
-  .command-tile-pin {
+  .command-tile-row .command-tile-pin.command-tile-pin {
+    position: static;
+    background: none;
     opacity: 1;
   }
 }
@@ -3330,6 +3397,16 @@ button.command-rail.is-suggested {
     .view-mode-bar
     .view-mode-section-toggle {
     display: none;
+  }
+
+  /* Undo and redo need a tall phone over that sheet: the touch bar's two
+     columns take them as a row of their own (touch-targets.css). */
+  @media (pointer: fine), (max-height: 759px) {
+    .workspace.column-layout:has(.tweak-flyouts.is-open)
+      .view-mode-bar
+      > :is(.view-mode-group[aria-label='Edit'], .view-mode-group-break) {
+      display: none;
+    }
   }
 
   .tweak-flyouts {
@@ -4456,7 +4533,7 @@ button.model-panel-grip[aria-expanded='true'] {
   padding-block: 1px;
 }
 
-.model-panel.is-compact .param-row input {
+.model-panel.is-compact :is(.param-row, .param-clearance) input {
   height: 24px;
 }
 
@@ -6501,6 +6578,14 @@ button.model-panel-grip[aria-expanded='true'] {
     .workspace-hint-text {
       margin-right: 72px;
     }
+  }
+}
+
+/* 208px of line is a 289px bar: too short for "Search commands · ?
+   shortcuts" even without the badge (the row's container query above). */
+@container workspace-hint (max-width: 208px) {
+  .workspace-hint-spare {
+    display: none;
   }
 }
 
