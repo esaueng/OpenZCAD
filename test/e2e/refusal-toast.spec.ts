@@ -5,7 +5,8 @@ import {
   pickPlanarFace,
   revealModelPanel,
   stubApi,
-  test
+  test,
+  type SeedPanelLayout
 } from './openzcad-fixtures';
 import { STATUS_LIFETIME_MS } from '../../apps/web/src/lib/statusLifetime';
 
@@ -16,8 +17,12 @@ import { STATUS_LIFETIME_MS } from '../../apps/web/src/lib/statusLifetime';
  * plane pick says its step, and a section cut keeps its line.
  */
 
-async function openDemo(page: Page, size = { width: 1440, height: 900 }) {
-  await stubApi(page);
+async function openDemo(
+  page: Page,
+  size = { width: 1440, height: 900 },
+  panelLayout?: SeedPanelLayout
+) {
+  await stubApi(page, panelLayout ? { panelLayout } : {});
   await page.setViewportSize(size);
   await page.goto('/');
   await page
@@ -90,6 +95,48 @@ test(
     ).toBeVisible();
   }
 );
+
+test('a line reads whole at 1280px, clear of the cube, in a sketch too', async ({
+  page
+}) => {
+  test.setTimeout(180_000);
+  // Both docks leave the narrowest lane a laptop has: the refusal lost its
+  // "not changed" there, 130 of its 196px shown.
+  await openDemo(
+    page,
+    { width: 1280, height: 720 },
+    { left: [['bodies']], right: [['parameters']] }
+  );
+  const wholeAndClear = async () => {
+    const line = toast(page).locator('.workspace-toast-body > span').first();
+    await expect
+      .poll(() =>
+        line.evaluate(
+          (element) =>
+            element.scrollWidth <= element.clientWidth + 1 &&
+            element.scrollHeight <= element.clientHeight + 1
+        )
+      )
+      .toBe(true);
+    const card = (await toast(page)
+      .locator('.workspace-toast-pill')
+      .boundingBox())!;
+    const cube = (await page.locator('.viewer-rail-stack').boundingBox())!;
+    expect(card.x + card.width).toBeLessThanOrEqual(cube.x);
+  };
+  await refuseFilletRadius(page, modelPanel(page, 'Parameters'));
+  await wholeAndClear();
+
+  await page.getByRole('button', { name: /^Sketch \(S\)/ }).click();
+  await page
+    .locator('.sketch-plane-prompt')
+    .getByRole('button', { name: /^Top/ })
+    .click();
+  // The relations' rail moves the cube 50px in.
+  await expect(page.locator('.sketch-relations')).toBeVisible();
+  await expect(toast(page)).toContainText('Sketching on the XY plane');
+  await wholeAndClear();
+});
 
 test(
   'Sketch’s plane pick says its step, with its ⓘ',

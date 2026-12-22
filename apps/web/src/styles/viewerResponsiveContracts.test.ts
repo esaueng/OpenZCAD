@@ -317,7 +317,7 @@ describe('the notice lane beside the cube (#2608)', () => {
     // 248px, and "Parameter Depth was not changed." lost its last words.
     const css = sheet('quiet-stage.css');
     const at = css.search(
-      /\.viewer-area :is\(\.workspace-toast, \.toast\) \{\s*--notice-end:\s*max\(\s*var\(--lane-right\),\s*calc\(var\(--command-card-clear\) \+ var\(--right-dock-w, 0px\)\)\s*\)/
+      /\.viewer-area :is\(\.workspace-toast, \.toast\) \{\s*--notice-end:\s*max\(\s*var\(--lane-right\),\s*calc\(\s*var\(--lane-end\) - var\(--right-peek-w, 0px\) \+ var\(--cube-size\) \+ 12px\s*\)\s*\)/
     );
     expect(at).toBeGreaterThan(-1);
     const query = css.lastIndexOf('@media', at);

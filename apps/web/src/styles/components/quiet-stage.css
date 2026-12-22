@@ -1554,13 +1554,15 @@
 
 /* The bar's own cap keeps 44px from the cube, room a line of text needs
    more: at 1280px it left the status 248px and cut most of them. A toast
-   ends where a command's card does, 12px from the cube. The import card,
-   taller and with a bar of its own, keeps the wider berth. */
+   ends 12px from the cube, as a command's card does. From the cube's own
+   edge here (`.viewer-rail-stack`), not the workspace's: a sketch's second
+   rail moves the cube inward. The import card, taller and with a bar of its
+   own, keeps the wider berth. */
 @media (min-width: 961px) {
   .viewer-area :is(.workspace-toast, .toast) {
     --notice-end: max(
       var(--lane-right),
-      calc(var(--command-card-clear) + var(--right-dock-w, 0px))
+      calc(var(--lane-end) - var(--right-peek-w, 0px) + var(--cube-size) + 12px)
     );
   }
 }
