@@ -155,7 +155,7 @@
     <main>
       <p><a href="/">← Back to OpenZCAD</a></p>
       <h1>Privacy policy</h1>
-      <p class="muted">Effective December 17, 2026</p>
+      <p class="muted">Effective December 22, 2026</p>
 
       <section class="summary" aria-labelledby="summary">
         <h2 id="summary" style="border-top: 0; margin-top: 12px">In short</h2>
@@ -216,7 +216,7 @@
           <li><a href="#processors">Who else processes your data</a></li>
           <li><a href="#retention">How long we keep data</a></li>
           <li><a href="#deletion">Deleting data and your rights</a></li>
-          <li><a href="#desktop">The macOS desktop app</a></li>
+          <li><a href="#desktop">The macOS, iPhone and iPad apps</a></li>
           <li><a href="#security">Security</a></li>
           <li><a href="#self-hosted">Self-hosted deployments</a></li>
           <li><a href="#transfers">International transfers</a></li>
@@ -230,9 +230,12 @@
       <p>
         OpenZCAD is a browser-based CAD application. This policy covers the
         hosted OpenZCAD service at <a href="https://zcad.app">zcad.app</a> and
-        the OpenZCAD desktop app for macOS when it is connected to that service.
-        The service is operated by Esau Engineering LLC (“we”, “us”). Contact us
-        by email at <a href="mailto:help@zcad.app">help@zcad.app</a>.
+        <a href="https://beta.zcad.app">beta.zcad.app</a>, and the OpenZCAD apps
+        for macOS, iPhone and iPad when they are connected to that service.
+        zcad.app and beta.zcad.app are separate: each has its own accounts,
+        projects, settings and privacy choices, even if you use the same email
+        address. The service is operated by Esau Engineering LLC (“we”, “us”).
+        Contact us by email at <a href="mailto:help@zcad.app">help@zcad.app</a>.
       </p>
       <p>
         This policy is governed by the laws of the State of Michigan, United
@@ -285,7 +288,10 @@
           <strong>Sessions.</strong> A random session token in a cookie; we
           store only a hash of it. A session lasts 30 days unless you sign out
           first. Using it extends it, but never beyond 90 days after you signed
-          in.
+          in. The macOS, iPhone and iPad apps use sign-in tokens instead of a
+          cookie, and we store only hashes of them. An app can stay signed in
+          for as long as it connects at least once every 30 days; the 90-day
+          limit does not apply to it.
         </li>
         <li>
           <strong>Abuse protection.</strong> The sign-in form uses Cloudflare
@@ -557,16 +563,16 @@
           hosted browser app contributes one count when a loaded page first
           becomes visible. The request has an empty body and sends no sign-in
           cookie or referrer. With Cloud features off, Do Not Track or Global
-          Privacy Control enabled, or in the desktop app, this browser count is
-          skipped. Beta and stable have separate totals.
+          Privacy Control enabled, or in the desktop, iPhone or iPad app, this
+          browser count is skipped. Beta and stable have separate totals.
         </li>
         <li>
           <strong>Optional usage analytics</strong> (off unless you turn them on
           in Settings → Privacy &amp; data): fixed event names with fixed value
           ranges, such as which kind of feature was used and size and timing
           ranges. The choice applies to that browser only. Do Not Track and
-          Global Privacy Control turn them off, the desktop app never sends
-          them, and turning them off stops sending immediately.
+          Global Privacy Control turn them off, the desktop, iPhone and iPad
+          apps never send them, and turning them off stops sending immediately.
         </li>
         <li>
           <strong>Cloud account statistics</strong> (off unless you allow them):
@@ -611,8 +617,10 @@
       <h2 id="email">12. Emails we send</h2>
       <p>
         We send sign-in codes to your address, and invitation emails to the
-        people you invite. We send no marketing email. Emails are sent through
-        Cloudflare’s email service.
+        people you invite. We also email account holders about significant
+        changes to our terms, and before the price of a paid plan changes. We
+        send no marketing email. Emails are sent through Cloudflare’s email
+        service.
       </p>
 
       <h2 id="payments">13. Payments</h2>
@@ -727,6 +735,13 @@
             </td>
           </tr>
           <tr>
+            <td>App Attest key records (iPhone and iPad)</td>
+            <td>
+              Kept without a set expiry; see
+              <a href="#desktop">The macOS, iPhone and iPad apps</a>
+            </td>
+          </tr>
+          <tr>
             <td>Invitations and share links</td>
             <td>
               Kept for the life of the project or until the relevant account is
@@ -781,7 +796,8 @@
       <h2 id="deletion">16. Deleting data and your rights</h2>
       <p>
         Signed in, open Settings → Privacy &amp; data → Delete cloud data. Each
-        choice asks you to confirm.
+        choice asks you to confirm. Deleting data at zcad.app does not delete
+        anything at beta.zcad.app, or the other way round.
       </p>
       <ul>
         <li>
@@ -822,14 +838,29 @@
         <a href="mailto:help@zcad.app">help@zcad.app</a>.
       </p>
 
-      <h2 id="desktop">17. The macOS desktop app</h2>
+      <h2 id="desktop">17. The macOS, iPhone and iPad apps</h2>
       <p>
-        The desktop app works on projects on your Mac. When you sign in, it
-        connects to the hosted service at zcad.app, and this policy applies. You
-        approve the sign-in in your browser; the app keeps its sign-in
-        credential and, if you set up encryption, its device keys in the macOS
-        Keychain, and the app’s web view never receives the private key bytes.
-        The desktop app never sends optional usage analytics.
+        The apps work on projects on your device. Unless you turn Cloud features
+        off, they contact zcad.app even while you are signed out, for example
+        each time they start, to check the service and its sign-in options. They
+        send your projects and account data only after you sign in. This policy
+        applies either way. The apps never send optional usage analytics.
+      </p>
+      <p>
+        On a Mac, you approve the sign-in in your browser; the app keeps its
+        sign-in credential and, if you set up encryption, its device keys in the
+        macOS Keychain, and the app’s web view never receives the private key
+        bytes.
+      </p>
+      <p>
+        On an iPhone or iPad, the app keeps its sign-in credential in the
+        device’s Keychain. If you set up encryption, its device keys are stored
+        as they are in a browser. To show that a sign-in comes from the genuine
+        app, your device asks Apple’s App Attest service to certify a key made
+        for that install. We store the key’s ID and public key, a use counter,
+        and when it was created and last used, and link the key to your
+        sign-ins. We keep this record without a set expiry: deleting your
+        profile removes its link to your account, not the record.
       </p>
 
       <h2 id="security">18. Security</h2>

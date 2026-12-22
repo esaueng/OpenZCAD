@@ -18,8 +18,8 @@ Michigan, United States (one sentence in section 1, the only place to edit).
 
 ## Placeholders
 
-None left. The effective date (December 17, 2026, for Stripe as the payment
-processor for paid plans) is at the top of the page;
+None left. The effective date (December 22, 2026, for the beta service, the
+iPhone and iPad app and emails about our terms) is at the top of the page;
 update it whenever the policy changes.
 `apps/web/src/lib/privacyPolicyPlaceholders.test.ts` ("FILL IN BEFORE MERGE")
 fails in `pnpm test:web` while any placeholder in square brackets and capitals
@@ -41,6 +41,11 @@ without a new commitment. Review these before merge:
   which need no script, are unaffected.
 - Signed-out assistant counters: "kept without a set expiry". The code has no
   deletion path for them.
+- App Attest key records (iPhone and iPad): "kept without a set expiry". The
+  code has no deletion path for them, and deleting a profile leaves them.
+- Emails about terms and prices (section 12): the app sends neither. They
+  match the promises in the website's Terms. Send them through Cloudflare's
+  email service, to the accounts of both channels, or change that section.
 - Glimpse retains Basic and Optional daily aggregates for up to 90 UTC days.
 - Server logs: "for as long as Cloudflare's Workers Logs keep them for our
   account". The plan's window is not in the code.

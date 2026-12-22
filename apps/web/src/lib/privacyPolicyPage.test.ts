@@ -92,7 +92,7 @@ describe('privacy policy page', () => {
     expect(document.querySelector('h1')?.textContent?.trim()).toBe(
       'Privacy policy'
     );
-    expect(pageText()).toContain('Effective December 17, 2026');
+    expect(pageText()).toContain('Effective December 22, 2026');
     // The security policy refuses analytics the edge could inject, and the
     // page says so instead of saying it allows them.
     expect(pageText()).toContain('blocks every other third-party script');
@@ -232,6 +232,29 @@ describe('privacy policy page', () => {
     );
     expect(history?.detail).toContain('Up to 12 earlier turns');
     expect(sectionText('assistant')).toContain('up to 12 earlier turns');
+  });
+
+  it('covers both hosted channels and the native apps', () => {
+    renderPolicy();
+    const scope = sectionText('who-we-are');
+    for (const covered of ['zcad.app', 'beta.zcad.app', 'macOS', 'iPhone'])
+      expect(scope).toContain(covered);
+    // Nothing deletes an App Attest key record, and the policy says so. When
+    // that changes, update sections 15 and 17 with it.
+    const auth = readFileSync(
+      resolve(REPO_ROOT, 'apps/web/worker/auth.ts'),
+      'utf8'
+    );
+    const deletion = readFileSync(
+      resolve(REPO_ROOT, 'apps/web/worker/accountDeletion.ts'),
+      'utf8'
+    );
+    expect(auth).toContain('INSERT INTO ios_app_attest_keys');
+    expect(auth + deletion).not.toMatch(/DELETE FROM ios_app_attest_keys/);
+    expect(sectionText('desktop')).toContain(
+      'We keep this record without a set expiry'
+    );
+    expect(sectionText('retention')).toContain('App Attest key records');
   });
 
   it('matches the official deployment configuration', () => {
