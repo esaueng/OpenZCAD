@@ -46201,6 +46201,8 @@ export function App() {
                     />
                   ) : null,
                 onOpen: openCompactPanel,
+                editing:
+                  inPlaceEditing !== null || extrudeEditFeatureId !== null,
                 warningCount: modelingLocked ? 0 : diagnostics.length,
                 onStageCovered: requestClearStage
               },

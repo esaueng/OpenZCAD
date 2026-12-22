@@ -400,6 +400,11 @@ export interface CompactPanels {
   content: ReactNode;
   /** Opens a panel, or shuts the sheet with null. */
   onOpen(panel: CompactPanelId | null): void;
+  /**
+   * A feature is being edited in place, its row on its way to the sheet: a
+   * panel it was opened from comes back once the edit is over.
+   */
+  editing?: boolean;
   /** Warnings on the model; the header's count opens Diagnostics. */
   warningCount: number;
   /**
