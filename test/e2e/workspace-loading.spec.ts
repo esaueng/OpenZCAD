@@ -106,3 +106,94 @@ for (const width of [1440, 390]) {
     }
   });
 }
+
+// The top bar, the docks and the readout are one chunk of their own, out of
+// the entry. They must come with the workspace, never after it.
+for (const width of [1440, 390]) {
+  test(`a late workspace frame holds the reveal, then arrives whole at ${width}px`, async ({
+    page
+  }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await stubApi(page, { panelLayout: MODEL_ONLY, commandFoldClosed: true });
+    const errors: string[] = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    // What the first revealed frame holds, read in the page: a poll from
+    // here would see the frame after it too.
+    await page.addInitScript(() => {
+      const watch = () => {
+        if (document.querySelector('.workspace-reveal.is-ready')) {
+          (window as { __firstFrame?: string[] }).__firstFrame = [
+            '.app-shell > .topbar',
+            '.workspace-toast',
+            '.panel-dock-layer',
+            '.viewer-host canvas'
+          ].filter((part) => document.querySelector(part) !== null);
+          return;
+        }
+        requestAnimationFrame(watch);
+      };
+      watch();
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route('**/assets/workspaceParts-*.js', async (route) => {
+      await gate;
+      await route.continue();
+    });
+    try {
+      await page.goto('/');
+      await page.getByLabel('Project name').fill('Late frame');
+      const viewport = page.waitForResponse(/\/assets\/ViewerShell-[^/]+\.js$/);
+      await page.getByRole('button', { name: 'New project' }).click();
+      await viewport;
+      const startup = page.getByRole('status', { name: 'Restoring workspace' });
+      await expect(startup).toContainText('Loading tools and panels');
+      // The viewport is here but waits: its first frame is fitted between
+      // the top bar and the docks.
+      await expect(page.locator('.viewer-host canvas')).toHaveCount(0);
+      await expect(page.locator('.workspace-reveal')).toHaveAttribute('inert');
+      release();
+      await expect(startup).toHaveCount(0);
+      expect(
+        await page.evaluate(
+          () => (window as { __firstFrame?: string[] }).__firstFrame
+        )
+      ).toEqual([
+        '.app-shell > .topbar',
+        '.workspace-toast',
+        '.panel-dock-layer',
+        '.viewer-host canvas'
+      ]);
+      await expect(page.locator('.error-page')).toHaveCount(0);
+      expect(errors).toEqual([]);
+    } finally {
+      release();
+    }
+  });
+}
+
+test('a workspace frame that cannot load says so and recovers on reload', async ({
+  page
+}) => {
+  await stubApi(page, { panelLayout: MODEL_ONLY, commandFoldClosed: true });
+  let blocked = true;
+  await page.route('**/assets/workspaceParts-*.js', (route) =>
+    blocked ? route.abort('internetdisconnected') : route.continue()
+  );
+  await page.goto('/');
+  await page.getByLabel('Project name').fill('Missing frame');
+  await page.getByRole('button', { name: 'New project' }).click();
+  // The page's own card, not a workspace with no way out of it.
+  await expect(
+    page.getByRole('heading', { name: 'Part of OpenZCAD could not load' })
+  ).toBeVisible();
+  const reload = page.getByRole('button', { name: 'Reload workspace' });
+  await expect(reload).toBeFocused();
+  blocked = false;
+  await reload.click();
+  await expect(page.locator('.app-shell > .topbar')).toBeVisible();
+  await expect(page.locator('.viewer-host canvas')).toBeVisible();
+  await expect(page.locator('.error-page')).toHaveCount(0);
+});

@@ -825,6 +825,16 @@ export default defineConfig(async ({ command, isPreview, mode }) => {
             ) {
               return 'sketching';
             }
+            // The in-place commands' specs, read on every render of App. This
+            // was a preloaded `tools` chunk of rolldown's own making until the
+            // edit seed moved to a lazy chunk, when it folded all 126 kB into
+            // the entry instead. Named, the split no longer turns on who else
+            // imports them. Keep a name that sorts after `model` and
+            // `sketching`: named chunks claim their dependencies in name
+            // order, and as `in-place-tools` it took most of `model` along.
+            if (id.endsWith('/apps/web/src/lib/inPlace/tools.ts')) {
+              return 'tools';
+            }
             return undefined;
           }
         }
