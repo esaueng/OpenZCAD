@@ -11,6 +11,11 @@ import { createProjectDocument } from '@openzcad/document-core';
 import { toUserId } from '@openzcad/shared';
 import { describeProject } from '../lib/projectProperties';
 import { DEMO_DEFINITIONS } from '../lib/demoDefinitions';
+import { LIBRARY_EMPTY_STORAGE_KEY } from '../lib/libraryLayout';
+import {
+  ACCOUNT_SHAPE_HINT_STORAGE_KEY,
+  rememberAccountShape
+} from '../lib/accountShapeHint';
 import {
   CUTE_PART_ADJECTIVES,
   CUTE_PART_ANIMALS,
@@ -18,7 +23,15 @@ import {
 } from '../lib/cutePartName';
 import type { ComponentProps } from 'react';
 import { StrictMode } from 'react';
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import {
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  vi,
+  onTestFinished
+} from 'vitest';
 import {
   PROJECT_STORAGE_FORMAT_E2EE_V1,
   toProjectId,
@@ -29,6 +42,7 @@ import {
   formatLastEdited,
   formatRecoveryDate,
   LibrarySelectionBar,
+  LibraryTileMenu,
   StartScreen
 } from './StartScreen';
 import { localStorageEncryptedProjectPins } from '../lib/e2ee/encryptedProjectPins';
@@ -36,7 +50,9 @@ import { useAccountStorageUsage } from './StorageUsagePanel';
 
 // The selection bar loads on demand; the library warms it once idle. Load it
 // up front so a selection here draws it in the same render, as warmed.
-beforeAll(() => LibrarySelectionBar.preload());
+beforeAll(() =>
+  Promise.all([LibrarySelectionBar.preload(), LibraryTileMenu.preload()])
+);
 
 // An encrypted project's properties check the assistant consent against the
 // account; nothing here signs in, so the check would reach for a server.
@@ -846,7 +862,83 @@ describe('StartScreen library discovery', () => {
       sessionStorage.clear();
     }
   );
+  it('counts a search in its field and says what the other shelves hold', () => {
+    renderStartScreen({
+      projects: [
+        { ...localProject, projectId: toProjectId('p_a'), name: 'Bracket' },
+        { ...localProject, projectId: toProjectId('p_b'), name: 'Lid' },
+        {
+          ...localProject,
+          projectId: toProjectId('p_c'),
+          name: 'Old bracket',
+          organization: { status: 'archived', pinned: false, sortOrder: 0 }
+        }
+      ]
+    });
+    const field = screen.getByLabelText('Search projects');
+    fireEvent.change(field, { target: { value: 'lid' } });
+    expect(screen.getByText('1 of 2')).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Show' })).toBeNull();
+    // The tabs beside it keep their place while it is typed in.
+    expect(screen.getByRole('group', { name: 'Show projects' })).toBeVisible();
+
+    fireEvent.change(field, { target: { value: 'old' } });
+    expect(screen.getByText('1 match in Archive')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Show' }));
+    expect(screen.getByRole('tab', { name: /^Archive/ })).toHaveAttribute(
+      'aria-selected',
+      'true'
+    );
+    expect(field).toHaveValue('old');
+    expect(screen.getByText('Old bracket')).toBeVisible();
+  });
+
+  it('goes to the search on / and Ctrl+K, but not while typing', () => {
+    renderStartScreen({
+      projects: [
+        { ...localProject, projectId: toProjectId('p_a'), name: 'Bracket' }
+      ]
+    });
+    const field = screen.getByLabelText('Search projects');
+    const name = screen.getByLabelText('Project name');
+    name.focus();
+    fireEvent.keyDown(name, { key: '/' });
+    expect(name).toHaveFocus();
+    fireEvent.keyDown(name, { key: 'k', ctrlKey: true });
+    expect(field).toHaveFocus();
+    field.blur();
+    fireEvent.keyDown(document.body, { key: '/' });
+    expect(field).toHaveFocus();
+  });
+
+  // The first visit flashed ten placeholder projects, then moved the page
+  // about as the empty library took their place.
+  it('draws a first visit as the empty library from its first frame', () => {
+    localStorage.setItem(LIBRARY_EMPTY_STORAGE_KEY, '1');
+    onTestFinished(() => localStorage.removeItem(LIBRARY_EMPTY_STORAGE_KEY));
+    const { container } = renderStartScreen({
+      projects: [],
+      signedIn: false,
+      accountProjectListReached: false,
+      loading: true,
+      busy: true
+    });
+    expect(container.querySelector('.start-screen')).toHaveClass('is-fresh');
+    expect(container.querySelector('.start-tile-placeholder')).toBeNull();
+    // The box, and nothing in it: that the library is empty is not known yet.
+    expect(
+      container.querySelector('.start-empty.is-pending')
+    ).toBeEmptyDOMElement();
+    expect(screen.queryByText('No projects yet')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Search projects')).toBeNull();
+  });
+
   it('keeps unknown parts and account state out of the first-run layout', () => {
+    // Signed in here before: the account's projects may be on their way.
+    rememberAccountShape({ signedIn: true });
+    onTestFinished(() =>
+      localStorage.removeItem(ACCOUNT_SHAPE_HINT_STORAGE_KEY)
+    );
     const { container } = renderStartScreen({
       projects: [],
       signedIn: false,

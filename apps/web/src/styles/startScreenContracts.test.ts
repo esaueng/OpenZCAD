@@ -445,7 +445,9 @@ describe('start screen folder navigation', () => {
   it('keeps Projects lit on the narrow strip, where no folder row shows', () => {
     const narrow = css
       .split(/@media\s*\(max-width:\s*900px\)/)
-      .find((chunk) => /\.start-folders\s*\{\s*display:\s*none/.test(chunk));
+      .find((chunk) =>
+        /\.start-folders-list\s*\{\s*display:\s*none/.test(chunk)
+      );
     expect(narrow).toBeDefined();
     // The shared hover rules (here and in buttons.css) exclude only
     // .is-active and outrank a bare .is-parent, so hover keeps the wash at

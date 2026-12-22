@@ -11,7 +11,9 @@
 .start-screen[data-shell='compact'] {
   --compact-target: 44px;
   grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: auto auto auto minmax(max-content, 1fr) auto auto;
+  /* The account card takes what a short library leaves, at its top: given
+     to the shelf it opened a hole over the examples. */
+  grid-template-rows: auto auto auto max-content auto 1fr;
   grid-template-areas:
     'head'
     'shelves'
@@ -95,6 +97,9 @@
   z-index: 5;
   height: env(safe-area-inset-top);
   background: var(--color-bg);
+  /* Overlaps the shelves below: at a fraction of a pixel the cards showed
+     through the seam. */
+  box-shadow: 0 1px 0 var(--color-bg);
   pointer-events: none;
 }
 
@@ -164,7 +169,15 @@
 /* The field draws no border or ring of its own, so this is its only focus
    mark; the tint alone was about 1.3:1. */
 .compact-library-search:focus-within {
-  box-shadow: 0 0 0 2px var(--color-accent);
+  /* Inside the field: the pinned shelves below cut a ring drawn round it. */
+  box-shadow: inset 0 0 0 2px var(--color-accent);
+}
+
+.compact-library-search-count {
+  flex: none;
+  color: var(--color-text-muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
 }
 
 .compact-library-search input {
@@ -222,9 +235,12 @@
   white-space: nowrap;
 }
 
-/* Painted as the segment's detail (primitives.css). */
+/* Painted as the segment's detail (primitives.css). Centred beside the
+   larger word it read as raised: the pixel puts both on one baseline. */
 .compact-segment-count {
+  padding-top: 1px;
   font-size: 13px;
+  font-variant-numeric: tabular-nums;
 }
 
 /* A card dragged over Archive or Trash: the segment it would go to lights
@@ -267,27 +283,14 @@
   outline-offset: 2px;
 }
 
-/* Folders: a row of chips under the launch, when there are any. */
+/* Folders are cards on the shelf, and New folder is in the ⋯ sheet. */
 .start-screen[data-shell='compact'] .start-library {
-  padding: var(--sp-2) max(var(--sp-3), env(safe-area-inset-right)) 0
-    max(var(--sp-3), env(safe-area-inset-left));
+  display: none;
 }
 
-.start-screen[data-shell='compact'] .start-folders-head {
-  min-height: var(--compact-target);
-}
-
-.start-screen[data-shell='compact'] .start-folders-new,
-.start-screen[data-shell='compact'] .start-folder-link,
 .start-screen[data-shell='compact'] .start-crumb {
   min-width: var(--compact-target);
   min-height: var(--compact-target);
-}
-
-.start-screen[data-shell='compact'] .start-folders-list {
-  display: flex;
-  gap: var(--sp-1);
-  overflow-x: auto;
 }
 
 .start-screen[data-shell='compact'] .start-stage {
@@ -486,6 +489,29 @@
   margin: 0;
 }
 
+/* A folder's card: the row's clip (below) cuts its tab off, which left one
+   square corner and nothing to say it is a folder. Whole corners, and a
+   folder by its count. */
+.start-screen[data-shell='compact'] .start-tile-folder,
+.start-screen[data-shell='compact'] .start-tile-folder .start-folder-thumb {
+  border-top-left-radius: var(--radius-lg);
+}
+
+.start-screen[data-shell='compact'] .start-tile-folder::before {
+  display: none;
+}
+
+.start-folder-glyph {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: var(--color-text-muted);
+}
+
+.start-folder-glyph + .start-tile-when {
+  flex: 1;
+}
+
 /* An empty shelf on a phone is a few lines on the page, not a dashed
    drop zone: nothing is dropped onto a phone's library, and the box took
    a third of the first screen (4 Dec 2026 review). */
@@ -494,6 +520,17 @@
   padding: var(--sp-4) var(--sp-3);
   background: none;
   border: 0;
+}
+
+/* As tall as "No projects yet" with its button, which takes its place. */
+.start-screen[data-shell='compact'] .start-empty.is-pending {
+  min-height: 164px;
+}
+
+@media (min-width: 600px) and (min-height: 600px) {
+  .start-screen[data-shell='compact'] .start-empty.is-pending {
+    min-height: 194px;
+  }
 }
 
 /* A phone picks a project by a held press, so a tile's checkbox shows only

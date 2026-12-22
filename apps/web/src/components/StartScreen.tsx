@@ -2,7 +2,7 @@ import { ProjectImportButton } from './ProjectImportButton';
 import { TileName } from './TileName';
 import { LibraryListHead } from './LibraryListHead';
 import { noticeName } from '../lib/noticeName';
-import { LibraryTileMenu, type LibraryMenuItem } from './LibraryTileMenu';
+import type { LibraryMenuItem } from './LibraryTileMenu';
 import type { LibraryActionSheet } from './compact/CompactLibrary';
 import { labelWithKey, useKeymap } from '../lib/keymap';
 import {
@@ -91,7 +91,9 @@ import {
 import { generateCutePartName } from '../lib/cutePartName';
 import { projectNameProblem, sameNamedProject } from '../lib/projectNameHints';
 import {
+  readLibraryEmpty,
   readLibraryLayout,
+  saveLibraryEmpty,
   saveLibraryLayout,
   type LibraryLayout
 } from '../lib/libraryLayout';
@@ -121,6 +123,9 @@ import {
   projectNeedsUpdate
 } from '../lib/projectShelf';
 import { syncRunTotals, type SyncEntry } from '../lib/syncRun';
+import { isTypingTarget } from '../lib/exactEntryShortcut';
+import { loadAccountShapeHint } from '../lib/accountShapeHint';
+import { useMediaQuery } from '../hooks/useMediaQuery';
 import { useMigrationLockedProjects } from '../lib/migrationStatus';
 import { encryptedPinProblem, encryptionHeldHere } from '../lib/api';
 import { pinProblemText, useEncryptedPins } from './encryptedPinsState';
@@ -187,6 +192,11 @@ export const LibrarySelectionBar = preloadableSlot(
     default: (await import('./LibrarySelectionBar')).LibrarySelectionBar
   })
 );
+
+/** Warmed with the selection bar: a tile's ⋯ menu, opened by a gesture. */
+export const LibraryTileMenu = preloadableSlot('Actions', async () => ({
+  default: (await import('./LibraryTileMenu')).LibraryTileMenu
+}));
 
 interface StartScreenProps {
   projects: ProjectSummary[];
@@ -274,6 +284,8 @@ interface StartScreenProps {
    */
   recoveryCopies?: RecoveryCopies;
   signedIn: boolean;
+  /** False once this server is known to offer no sign-in. */
+  signInAvailable?: boolean;
   /**
    * Sign-in itself could not be reached. The footer then says the cloud is
    * unavailable and offers Retry, instead of a Sign in that leads to a page
@@ -898,6 +910,7 @@ export function StartScreen({
   conflictedProjectIds,
   recoveryCopies = NO_RECOVERY_COPIES,
   signedIn,
+  signInAvailable = true,
   cloudUnavailable = false,
   onRetryCloud,
   onRetryAccountListing,
@@ -950,8 +963,10 @@ export function StartScreen({
   // nothing speculative, and there it loads on the first selection.
   useEffect(() => {
     if (LibrarySelectionBar.isLoaded() || prefersSavingData()) return;
-    const warm = () =>
+    const warm = () => {
       void LibrarySelectionBar.preload().catch(() => undefined);
+      void LibraryTileMenu.preload().catch(() => undefined);
+    };
     if (typeof window.requestIdleCallback === 'function') {
       const idle = window.requestIdleCallback(warm, { timeout: 5_000 });
       return () => window.cancelIdleCallback(idle);
@@ -1075,6 +1090,19 @@ export function StartScreen({
     readExamplesCollapsed
   );
   const [previousLayout] = useState(readLibraryLayout);
+  // The library was empty when last read, or this is a first visit, and
+  // nobody was signed in: drawn as the empty library it is about to be.
+  // Placeholders for ten projects flashed there and the page rearranged
+  // itself.
+  const [expectEmpty] = useState(
+    () =>
+      !loadAccountShapeHint().signedIn &&
+      (readLibraryEmpty() ?? (!previousLayout && !hasSeenWelcome()))
+  );
+  // One column (start-screen.css): the launch form and the empty shelf stand
+  // in the same view, and the examples under every shelf.
+  const narrow = useMediaQuery('(max-width: 900px)');
+  const roomy = useMediaQuery('(min-width: 600px) and (min-height: 600px)');
   // The tile whose menu is open, by its tile id: a project's, or a folder's
   // `folderKey`. Its move page lists the folders a project can go to.
   const [openMenu, setOpenMenu] = useState<string | null>(null);
@@ -1581,13 +1609,25 @@ export function StartScreen({
   // A recovery copy also answers to its original's current name, which is
   // what "Show … with its recovery copies" searches for: the copy keeps the
   // name it was given even after the original is renamed.
+  const matchesSearch = (project: ProjectSummary) => {
+    if (project.name.toLowerCase().includes(search)) return true;
+    const original = recoveryCopyOf(project);
+    return Boolean(original?.toLowerCase().includes(search));
+  };
   const searchedProjects = search
-    ? filteredProjects.filter((project) => {
-        if (project.name.toLowerCase().includes(search)) return true;
-        const original = recoveryCopyOf(project);
-        return Boolean(original?.toLowerCase().includes(search));
-      })
+    ? filteredProjects.filter(matchesSearch)
     : filteredProjects;
+  // A search answers for the shelf in view; what it finds on the others is
+  // said under it, with the way there, rather than left as "no match".
+  const matchesElsewhere = !search
+    ? []
+    : SHELVES.flatMap((entry) => {
+        const found = shelves[entry.status].filter(matchesSearch).length;
+        const here = entry.status === shelf;
+        // The rest of this shelf, past the open folder or the filter.
+        const count = here ? found - searchedProjects.length : found;
+        return count > 0 ? [{ ...entry, count, here }] : [];
+      });
   // "Last edited" in Trash is by when each was deleted, the date shown there.
   const editedAt = (project: ProjectSummary) =>
     (shelf === 'deleted' && projectOrganization(project).deletedAt) ||
@@ -2051,6 +2091,11 @@ export function StartScreen({
   }
 
   /** Opens a tile's menu from its ⋯, or at the pointer that right-clicked. */
+  /** For a menu that waited on its chunk, after the effect that would. */
+  function focusOpenMenu(tileId: string) {
+    focusTileMenuItem(tileRefs.current.get(tileId), menuFocusEnd.current);
+  }
+
   function openTileMenu(
     tileId: string,
     {
@@ -2129,6 +2174,38 @@ export function StartScreen({
     setOpenMenu(null);
     setSelected(new Set());
   }
+
+  // "/" or Ctrl/⌘K goes to the search, as it does in the workspace; a page
+  // or a dialog over the library keeps its own keys.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const slash =
+        event.key === '/' && !event.ctrlKey && !event.metaKey && !event.altKey;
+      const find =
+        event.key.toLowerCase() === 'k' &&
+        (event.ctrlKey || event.metaKey) &&
+        !event.shiftKey &&
+        !event.altKey;
+      if (!(slash || find) || event.defaultPrevented) return;
+      const target = event.target instanceof HTMLElement ? event.target : null;
+      if (slash && isTypingTarget(target)) return;
+      if (
+        globalThis.document.querySelector(
+          '[role="dialog"], [role="alertdialog"], [role="menu"]'
+        )
+      )
+        return;
+      const field = screenRef.current?.querySelector<HTMLInputElement>(
+        '.start-search input, .compact-library-search input'
+      );
+      if (!field) return;
+      event.preventDefault();
+      field.focus();
+      field.select();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   // ── Selection ──────────────────────────────────────────────────────────
 
@@ -2903,6 +2980,11 @@ export function StartScreen({
               // the newest edit as well wrapped to two or three lines. The
               // empty folder's drop hint sits on its cover.
               <small className="start-tile-meta">
+                {/* A phone's rows are clipped for their swipe, which cuts a
+                    folder's tab: there the glyph says what the card is. */}
+                {compact && (
+                  <Folder className="start-folder-glyph" aria-hidden="true" />
+                )}
                 <span
                   className="start-tile-when"
                   title={
@@ -2981,6 +3063,7 @@ export function StartScreen({
             label={`Actions for folder ${folder.name}`}
             items={folderMenuItems(folder)}
             point={menuPoint}
+            onPlaced={() => focusOpenMenu(key)}
             onClose={() => closeMenu(key)}
           />
         )}
@@ -3084,6 +3167,11 @@ export function StartScreen({
           : `Deletes in ${daysLeft} ${daysLeft === 1 ? 'day' : 'days'}`}
       </small>
     );
+    // A search looks through the folders: its results say which one.
+    const inFolder =
+      search && shelf === 'active' && !openFolder
+        ? folderByProject.get(project.projectId)
+        : undefined;
     // Trash dates a project by when it was deleted, which is what its
     // "Deletes in" counts from.
     const shownDate = (trashed && organization.deletedAt) || project.updatedAt;
@@ -3196,7 +3284,13 @@ export function StartScreen({
                   <CloudOff size={11} aria-hidden="true" />
                 </span>
               )}
+              {inFolder && layout !== 'list' && (
+                <span className="start-tile-in-folder" title={inFolder.name}>
+                  in {inFolder.name}
+                </span>
+              )}
               <time
+                hidden={Boolean(inFolder) && layout !== 'list'}
                 dateTime={shownDate}
                 title={`${trashed ? 'Deleted' : 'Last edited'} ${formatLastEditedExact(shownDate)} · ${
                   project.revisionCount
@@ -3241,6 +3335,11 @@ export function StartScreen({
             the list's Status column. */}
         <span className="start-tile-flags">
           {layout === 'list' && purge}
+          {layout === 'list' && inFolder && (
+            <span className="start-tile-in-folder" title={inFolder.name}>
+              in {inFolder.name}
+            </span>
+          )}
           {syncEntry && !trashed ? (
             <span
               className={`start-tile-badge is-sync-${syncEntry.state}`}
@@ -3544,6 +3643,7 @@ export function StartScreen({
                 : projectMenuItems(project)
             }
             point={menuPoint}
+            onPlaced={() => focusOpenMenu(project.projectId)}
             onClose={() => closeMenu(project.projectId)}
           />
         )}
@@ -3625,7 +3725,7 @@ export function StartScreen({
   // shelf's segment already carries the count, and the tab took a row.
   const showFilters =
     filterable &&
-    (loading || shelfProjects.length > 0) &&
+    ((loading && !expectEmpty) || shelfProjects.length > 0) &&
     ((!openFolder && !compact) || shownFilters.length > 1);
   // Pinned projects and folders head the shelf as their own group when the
   // whole shelf is on screen. Partitioned by the flag, not sliced by count: a
@@ -3705,7 +3805,16 @@ export function StartScreen({
     0
   );
 
+  const searchCount =
+    search && !loading && shelfProjects.length > 0 ? (
+      <>
+        {matchingProjects.length} of {filteredProjects.length}
+        <span className="visually-hidden"> match</span>
+      </>
+    ) : null;
+
   const { all, pinned, shared, attention, local } = filterCounts;
+  const libraryEmpty = userProjects.length === 0;
   const footerPositions = shelfGroups
     .flatMap((group) => group.items)
     .flatMap((item, index) =>
@@ -3720,6 +3829,7 @@ export function StartScreen({
   );
   useEffect(() => {
     if (loading) return;
+    saveLibraryEmpty(libraryEmpty);
     saveLibraryLayout({
       all,
       pinned,
@@ -3731,6 +3841,7 @@ export function StartScreen({
     });
   }, [
     loading,
+    libraryEmpty,
     filterable,
     activeFilter,
     search,
@@ -3808,7 +3919,7 @@ export function StartScreen({
 
   // With nothing saved yet the demos are the most useful thing on the page,
   // so they take the stage as full cards instead of a list in the column.
-  const fresh = !loading && userProjects.length === 0;
+  const fresh = userProjects.length === 0 && (!loading || expectEmpty);
   const showExamples = fresh || !examplesCollapsed;
   // An empty Projects shelf is not an empty library when every project was
   // archived or trashed: the shelf says where they went instead of
@@ -3837,6 +3948,19 @@ export function StartScreen({
     !sharedSegment &&
     shelfProjects.length === 0 &&
     partsElsewhere === null;
+
+  // Shared is a place of its own in the compact library: empty, it says the
+  // same whether or not Projects beside it holds any.
+  const shelfEmpty =
+    shelfProjects.length === 0 ||
+    (sharedSegment && !search && filteredProjects.length === 0);
+
+  // In one column the form above already creates a project.
+  const promptCreates = firstProjectPrompt && (compact || !narrow);
+  // The examples are a way to start: beside a wide shelf they stay put, but
+  // under another shelf in one column they read as part of it.
+  const examplesHere =
+    !(compact || narrow) || (shelf === 'active' && !sharedSegment);
 
   const cloud = describeCloud();
 
@@ -3969,13 +4093,17 @@ export function StartScreen({
         tone: 'idle',
         Icon: CloudOff,
         text: 'On this device only',
-        title:
-          'Projects stay on this device. Sign in to keep them across devices.',
-        action: {
-          text: 'Sign in',
-          label: 'Sign in',
-          run: onSignIn ?? onOpenSettings
-        }
+        ...(signInAvailable
+          ? {
+              title:
+                'Projects stay on this device. Sign in to keep them across devices.',
+              action: {
+                text: 'Sign in',
+                label: 'Sign in',
+                run: onSignIn ?? onOpenSettings
+              }
+            }
+          : { title: 'Projects stay on this device.' })
       };
     }
     if (!accountProjectListReached && accountListingPending) {
@@ -4098,6 +4226,13 @@ export function StartScreen({
             }}
             query={query}
             onQuery={setQuery}
+            searchCount={searchCount}
+            {...(shelf === 'active' &&
+              !openFolder &&
+              !loading &&
+              shelfProjects.length > 0 && {
+                onNewFolder: newEmptyFolder
+              })}
             layout={layout}
             onLayout={selectLayout}
             onOpenSettings={onOpenSettings}
@@ -4161,7 +4296,7 @@ export function StartScreen({
                 // One primary on the page: while the empty shelf offers
                 // "Create a project", that is it, and this steps
                 // down beside it rather than compete.
-                className={`${firstProjectPrompt ? 'secondary' : 'primary'} start-launch-create`}
+                className={`${promptCreates || (loading && fresh && !narrow) ? 'secondary' : 'primary'} start-launch-create`}
                 disabled={!canCreate}
               >
                 <Plus size={14} aria-hidden="true" />
@@ -4487,10 +4622,11 @@ export function StartScreen({
               {/* The filters carry the count once they show; the note keeps
                   the empty, loading and search states. On a phone the
                   shelf's segment carries the count and the empty shelf says
-                  it is empty, so the note speaks only while loading,
-                  searching or in a folder. */}
-              {!(showFilters && !search) &&
-                (!compact || loading || Boolean(search) || openFolder) && (
+                  it is empty, so the note speaks only while loading or in a
+                  folder. What a search found is counted in its field: here
+                  the count pushed the tabs along as it was typed. */}
+              {!showFilters &&
+                (!compact || (loading && !expectEmpty) || openFolder) && (
                   <span className="start-section-note">
                     {loading
                       ? 'Loading projects…'
@@ -4500,13 +4636,9 @@ export function StartScreen({
                           ? shelf === 'active' && partsElsewhere
                             ? 'none on this shelf'
                             : shelfLabel.empty
-                          : search
-                            ? `${matchingProjects.length} of ${filteredProjects.length} match`
-                            : `${baseProjects.length} ${
-                                baseProjects.length === 1
-                                  ? 'project'
-                                  : 'projects'
-                              }`}
+                          : `${baseProjects.length} ${
+                              baseProjects.length === 1 ? 'project' : 'projects'
+                            }`}
                   </span>
                 )}
             </div>
@@ -4560,103 +4692,110 @@ export function StartScreen({
 
             {/* A phone's search, order and layout are the head's and its
                 ⋯ sheet's (CompactLibrary). */}
-            {!compact && (loading || userProjects.length > 0) && (
-              <div className="start-toolbar-tools">
-                <div className="start-search">
-                  <Search size={13} aria-hidden="true" />
-                  <input
-                    value={query}
-                    type="text"
-                    aria-label="Search projects"
-                    // Short enough for a phone's half-width field, which
-                    // cut "Search projects…" to "Search proje"; the label
-                    // still says what it searches.
-                    placeholder="Search…"
-                    onChange={(event) => setQuery(event.target.value)}
-                    onKeyDown={(event) => {
-                      if (event.key === 'Escape' && query) {
-                        // Escape belongs to the field while it has a query;
-                        // swallowing it stops the app's Escape ladder from also
-                        // reacting to a keystroke the user aimed here.
-                        event.stopPropagation();
-                        setQuery('');
-                      }
-                    }}
-                  />
-                  {query && (
+            {!compact &&
+              ((loading && !expectEmpty) || userProjects.length > 0) && (
+                <div className="start-toolbar-tools">
+                  <div className="start-search">
+                    <Search size={13} aria-hidden="true" />
+                    <input
+                      value={query}
+                      type="text"
+                      aria-label="Search projects"
+                      // Short enough for a phone's half-width field, which
+                      // cut "Search projects…" to "Search proje"; the label
+                      // still says what it searches.
+                      placeholder="Search…"
+                      title="Search projects (/)"
+                      onChange={(event) => setQuery(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Escape' && query) {
+                          // Escape belongs to the field while it has a query;
+                          // swallowing it stops the app's Escape ladder from also
+                          // reacting to a keystroke the user aimed here.
+                          event.stopPropagation();
+                          setQuery('');
+                        }
+                      }}
+                    />
+                    {searchCount && (
+                      <span className="start-search-count" role="status">
+                        {searchCount}
+                      </span>
+                    )}
+                    {query && (
+                      <button
+                        type="button"
+                        className="start-search-clear"
+                        aria-label="Clear search"
+                        onClick={() => setQuery('')}
+                      >
+                        <X size={12} aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
+
+                  {layoutCounts.all > 1 || (loading && !previousLayout) ? (
+                    <label className="start-sort">
+                      <span className="visually-hidden">Sort projects</span>
+                      <select
+                        value={sort}
+                        disabled={loading}
+                        onChange={(event) =>
+                          setSort(event.target.value as ShelfSort)
+                        }
+                      >
+                        <option value="custom">Custom order</option>
+                        <option value="edited">Last edited</option>
+                        <option value="name">Name</option>
+                        <option value="size">Size</option>
+                      </select>
+                    </label>
+                  ) : (
+                    // Its room, held: with one project there is nothing to
+                    // sort, and without the slot the search jumped 128px
+                    // between Projects and Archive.
+                    <span className="start-sort is-reserved" aria-hidden="true">
+                      <select
+                        tabIndex={-1}
+                        disabled
+                        value={sort}
+                        onChange={() => {}}
+                      >
+                        <option value="custom">Custom order</option>
+                        <option value="edited">Last edited</option>
+                        <option value="name">Name</option>
+                        <option value="size">Size</option>
+                      </select>
+                    </span>
+                  )}
+                  <div
+                    className="start-layout oz-segmented"
+                    role="group"
+                    aria-label="Layout"
+                  >
                     <button
                       type="button"
-                      className="start-search-clear"
-                      aria-label="Clear search"
-                      onClick={() => setQuery('')}
+                      className="start-layout-button oz-segment"
+                      aria-label="Grid"
+                      aria-pressed={layout === 'grid'}
+                      title="Grid"
+                      onClick={() => selectLayout('grid')}
                     >
-                      <X size={12} aria-hidden="true" />
+                      <LayoutGrid size={14} aria-hidden="true" />
                     </button>
-                  )}
-                </div>
-
-                {layoutCounts.all > 1 || (loading && !previousLayout) ? (
-                  <label className="start-sort">
-                    <span className="visually-hidden">Sort projects</span>
-                    <select
-                      value={sort}
-                      disabled={loading}
-                      onChange={(event) =>
-                        setSort(event.target.value as ShelfSort)
-                      }
+                    <button
+                      type="button"
+                      className="start-layout-button oz-segment"
+                      aria-label="List"
+                      aria-pressed={layout === 'list'}
+                      title="List"
+                      onClick={() => selectLayout('list')}
                     >
-                      <option value="custom">Custom order</option>
-                      <option value="edited">Last edited</option>
-                      <option value="name">Name</option>
-                      <option value="size">Size</option>
-                    </select>
-                  </label>
-                ) : (
-                  // Its room, held: with one project there is nothing to
-                  // sort, and without the slot the search jumped 128px
-                  // between Projects and Archive.
-                  <span className="start-sort is-reserved" aria-hidden="true">
-                    <select
-                      tabIndex={-1}
-                      disabled
-                      value={sort}
-                      onChange={() => {}}
-                    >
-                      <option value="custom">Custom order</option>
-                      <option value="edited">Last edited</option>
-                      <option value="name">Name</option>
-                      <option value="size">Size</option>
-                    </select>
-                  </span>
-                )}
-                <div
-                  className="start-layout oz-segmented"
-                  role="group"
-                  aria-label="Layout"
-                >
-                  <button
-                    type="button"
-                    className="start-layout-button oz-segment"
-                    aria-label="Grid"
-                    aria-pressed={layout === 'grid'}
-                    title="Grid"
-                    onClick={() => selectLayout('grid')}
-                  >
-                    <LayoutGrid size={14} aria-hidden="true" />
-                  </button>
-                  <button
-                    type="button"
-                    className="start-layout-button oz-segment"
-                    aria-label="List"
-                    aria-pressed={layout === 'list'}
-                    title="List"
-                    onClick={() => selectLayout('list')}
-                  >
-                    <List size={14} aria-hidden="true" />
-                  </button>
+                      <List size={14} aria-hidden="true" />
+                    </button>
+                  </div>
                 </div>
-              </div>
-            )}
+              )}
           </div>
 
           <div className="start-body">
@@ -4688,7 +4827,11 @@ export function StartScreen({
                 Loading your projects and account…
               </div>
             )}
-            {loading && userProjects.length === 0 && (
+            {loading && fresh && (
+              // The empty shelf's box, before it can say it is empty.
+              <div className="start-empty is-pending" aria-hidden="true" />
+            )}
+            {loading && !fresh && userProjects.length === 0 && (
               <>
                 {loadingGroups.map((group, groupIndex) => (
                   <Fragment key={group.label ?? 'all'}>
@@ -4817,6 +4960,7 @@ export function StartScreen({
 
             {!loading &&
               !search &&
+              !sharedSegment &&
               activeFilter !== 'all' &&
               shelfProjects.length > 0 &&
               matchingProjects.length === 0 && (
@@ -4828,7 +4972,7 @@ export function StartScreen({
                 </p>
               )}
 
-            {!loading && shelfProjects.length === 0 && (
+            {!loading && shelfEmpty && (
               <div className="start-empty" role="status">
                 <span className="start-empty-mark" aria-hidden="true">
                   <BrandMark />
@@ -4841,8 +4985,11 @@ export function StartScreen({
                       <strong>
                         {cloudUnavailable
                           ? 'Cloud unavailable'
-                          : 'Sign in to see shared projects'}
+                          : 'Nothing shared yet'}
                       </strong>
+                      {!cloudUnavailable && signInAvailable && (
+                        <span>Sign in to see projects shared with you.</span>
+                      )}
                       {cloud.action && (
                         <div className="start-empty-actions">
                           <button
@@ -4866,20 +5013,22 @@ export function StartScreen({
                 ) : firstProjectPrompt ? (
                   <>
                     <strong>No projects yet</strong>
-                    {compact ? null : (
+                    {compact && !roomy ? null : (
                       <span>Start fresh, or try a demo below.</span>
                     )}
-                    <div className="start-empty-actions">
-                      <button
-                        type="button"
-                        className="primary"
-                        disabled={!canCreate}
-                        onClick={createPart}
-                      >
-                        <Plus size={16} aria-hidden="true" />
-                        Create a project
-                      </button>
-                    </div>
+                    {promptCreates && (
+                      <div className="start-empty-actions">
+                        <button
+                          type="button"
+                          className="primary"
+                          disabled={!canCreate}
+                          onClick={createPart}
+                        >
+                          <Plus size={16} aria-hidden="true" />
+                          Create a project
+                        </button>
+                      </div>
+                    )}
                   </>
                 ) : shelf === 'archived' ? (
                   <>
@@ -4913,6 +5062,27 @@ export function StartScreen({
                   </button>
                 </p>
               )}
+
+            {!loading &&
+              matchesElsewhere.map((entry) => (
+                <p
+                  key={entry.status}
+                  className="start-no-matches start-matches-elsewhere"
+                >
+                  {`${entry.count} ${entry.count === 1 ? 'match' : 'matches'} ${
+                    entry.here ? 'in the rest of' : 'in'
+                  } ${entry.label}`}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      selectShelf(entry.status);
+                      setFilter('all');
+                    }}
+                  >
+                    Show
+                  </button>
+                </p>
+              ))}
           </div>
         </section>
         {selecting && (
@@ -4957,6 +5127,7 @@ export function StartScreen({
       </div>
 
       <section
+        hidden={!examplesHere}
         className={showExamples ? 'start-learn' : 'start-learn is-collapsed'}
         aria-labelledby="start-demos-title"
       >
@@ -5351,7 +5522,9 @@ export function StartScreen({
                 {...((onOpenAccountSettings ?? onSignIn) && {
                   onOpenAccountSettings: onOpenAccountSettings ?? onSignIn
                 })}
+                signInAvailable={signInAvailable}
                 {...(onSignIn &&
+                  signInAvailable &&
                   // Inline under a readout that already offers Sign in,
                   // a second one would only repeat it.
                   !(

@@ -120,10 +120,10 @@
      ground. */
   --color-stage-ink: #ebedef;
   --color-stage-ink-muted: #9ba2ab;
-  /* Part cards are rendered on a near-black stage and stored that way. On
-     the dark palette `lighten` lets that stage take the card's own surface;
-     on the light one it would wash the part out, so the picture stays as
-     captured there. */
+  /* Part cards are drawn without a ground (partThumbnail.ts). Ones stored
+     before Dec 2026 carry a near-black stage: on the dark palette `lighten`
+     lets it take the card's own surface; on the light one that would wash
+     the part out, so those stay dark there until they are redrawn. */
   --thumbnail-blend: lighten;
   /* HUD cards that paint their own dark ground over the stage (orientation
      widget, pick lists, callouts, value chips) keep light text in every
@@ -226,8 +226,13 @@
 
   /* ── Borders (composed) ───────────────────────────────── */
   /* One quiet rim for raised surfaces in either theme. */
-  --surface-rim: inset 0 1px 0 color-mix(in srgb, var(--color-text) 4%, transparent);
-  --warning-wash: color-mix(in srgb, var(--color-warning) 10%, var(--color-surface));
+  --surface-rim: inset 0 1px 0
+    color-mix(in srgb, var(--color-text) 4%, transparent);
+  --warning-wash: color-mix(
+    in srgb,
+    var(--color-warning) 10%,
+    var(--color-surface)
+  );
   --border-thin: 1px solid var(--color-border);
   --border-strong: 1px solid var(--color-border-strong);
 
@@ -242,8 +247,8 @@
      surfaces use softer elevations below so stacked panels do not form
      dark slabs. */
   --shadow-1: 0 3px 10px rgba(0, 0, 0, 0.22), 0 1px 2px rgba(0, 0, 0, 0.18);
-  --shadow-2: 0 8px 24px rgba(0, 0, 0, 0.30), 0 2px 5px rgba(0, 0, 0, 0.2);
-  --shadow-3: 0 16px 40px rgba(0, 0, 0, 0.40), 0 4px 10px rgba(0, 0, 0, 0.24);
+  --shadow-2: 0 8px 24px rgba(0, 0, 0, 0.3), 0 2px 5px rgba(0, 0, 0, 0.2);
+  --shadow-3: 0 16px 40px rgba(0, 0, 0, 0.4), 0 4px 10px rgba(0, 0, 0, 0.24);
   --shadow-popover: var(--shadow-2);
 
   /* ── Layout dimensions ────────────────────────────────── */

@@ -781,7 +781,12 @@ import {
   type CadBinaryExportFormat,
   type DesktopMenuCommand
 } from './lib/desktopBridge';
-import { isIosShell, nativeSignIn, NativeShellError } from './lib/nativeShell';
+import {
+  isIosShell,
+  nativeSessionAvailable,
+  nativeSignIn,
+  NativeShellError
+} from './lib/nativeShell';
 import { oneTapAppApprovalFromSearch } from './lib/appSignInApproval';
 import {
   meshProducerAtClick,
@@ -1189,6 +1194,7 @@ import {
   type RaisedNotice
 } from './lib/libraryStatusToast';
 import { noticeName } from './lib/noticeName';
+import { signInOffered } from './lib/signInAvailability';
 import { useConfirm } from './components/ConfirmDialog';
 import {
   describeFailure as describePlainFailure,
@@ -43022,6 +43028,11 @@ export function App() {
           conflictedProjectIds={conflictedProjectIds}
           recoveryCopies={recoveryCopies}
           signedIn={Boolean(session)}
+          signInAvailable={signInOffered(
+            authConfig,
+            authConfigStatus,
+            isDesktopApp() || nativeSessionAvailable() || isIosShell()
+          )}
           cloudUnavailable={
             cloudFunctionsEnabled &&
             (authConfigStatus === 'unavailable' || sessionUnavailable)

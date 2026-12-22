@@ -8,10 +8,24 @@ import {
 } from '@testing-library/react';
 import { toProjectId, type ProjectSummary } from '@openzcad/shared';
 import type { ComponentProps } from 'react';
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { LibrarySelectionBar, StartScreen } from './StartScreen';
+import {
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  vi,
+  onTestFinished
+} from 'vitest';
+import {
+  LibrarySelectionBar,
+  LibraryTileMenu,
+  StartScreen
+} from './StartScreen';
 
-beforeAll(() => LibrarySelectionBar.preload());
+beforeAll(() =>
+  Promise.all([LibrarySelectionBar.preload(), LibraryTileMenu.preload()])
+);
 
 vi.mock('./assistant/AssistantConsentSummary', () => ({
   AssistantConsentSummary: () => 'Checked elsewhere'
@@ -630,13 +644,39 @@ describe('the compact library', () => {
     await renderCompact({ projects: [], onSignIn });
     fireEvent.click(screen.getByRole('button', { name: 'Shared' }));
     const prompt = screen
-      .getByText('Sign in to see shared projects')
+      .getByText('Sign in to see projects shared with you.')
       .closest('[role="status"]')!;
     fireEvent.click(
       within(prompt as HTMLElement).getByRole('button', { name: 'Sign in' })
     );
     expect(onSignIn).toHaveBeenCalledOnce();
-    expect(screen.queryByText('Nothing shared yet')).toBeNull();
+  });
+
+  it('offers no sign-in where the server has none', async () => {
+    await renderCompact({ projects: [], signInAvailable: false });
+    expect(screen.getByText('On this device only')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Shared' }));
+    expect(screen.getByText('Nothing shared yet')).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Sign in' })).toBeNull();
+    expect(screen.queryByText(/Sign in to/)).toBeNull();
+  });
+
+  it('says the same on an empty Shared beside a full Projects', async () => {
+    await renderCompact({ projects: [bracket] });
+    fireEvent.click(screen.getByRole('button', { name: 'Shared' }));
+    expect(screen.getByText('Nothing shared yet')).toBeVisible();
+    expect(screen.queryByText(/Show all projects/)).toBeNull();
+  });
+
+  it('makes a folder from the library options', async () => {
+    await renderCompact();
+    fireEvent.click(screen.getByRole('button', { name: 'Library options' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'New folder' }));
+    expect(screen.queryByRole('menu')).toBeNull();
+    const field = screen.getByRole('textbox', { name: 'Folder name' });
+    expect(field).toHaveFocus();
+    fireEvent.keyDown(field, { key: 'Escape' });
+    expect(screen.queryByRole('button', { name: /^Open folder/ })).toBeNull();
   });
 
   it('offers retry instead of sign-in when Shared cannot reach the cloud', async () => {
@@ -645,7 +685,7 @@ describe('the compact library', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Shared' }));
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     expect(onRetryCloud).toHaveBeenCalledOnce();
-    expect(screen.queryByText('Sign in to see shared projects')).toBeNull();
+    expect(screen.queryByText(/Sign in to see/)).toBeNull();
   });
 
   it("says what Shared holds on an empty library, not Projects' first-run prompt", async () => {
@@ -668,6 +708,18 @@ describe('the compact library', () => {
   });
 
   it('keeps each empty shelf to its title, with Trash still saying when it deletes', async () => {
+    // A phone's width: a tablet has room for the hint.
+    const { matchMedia } = window;
+    window.matchMedia = (query) =>
+      ({
+        ...matchMedia.call(window, query),
+        matches: false,
+        addEventListener() {},
+        removeEventListener() {}
+      }) as MediaQueryList;
+    onTestFinished(() => {
+      window.matchMedia = matchMedia;
+    });
     await renderCompact({ projects: [] });
     expect(screen.getByText('No projects yet')).toBeVisible();
     expect(screen.queryByText(/Start fresh/)).toBeNull();

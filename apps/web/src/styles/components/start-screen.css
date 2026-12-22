@@ -1295,6 +1295,21 @@
   color: var(--color-text-subtle);
 }
 
+/* Before the clear button, over the field's own end. */
+.start-search-count {
+  position: absolute;
+  right: 32px;
+  color: var(--color-text-subtle);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.start-search:has(.start-search-count) input {
+  padding-right: 88px;
+}
+
 .start-search-clear {
   position: absolute;
   right: 5px;
@@ -1318,6 +1333,20 @@
   margin: 0;
   color: var(--color-text-subtle);
   font-size: var(--fs-sm);
+}
+
+/* After the rows a search did find, a line of its own. */
+.start-tile-grid + .start-matches-elsewhere {
+  margin-top: var(--sp-3);
+}
+
+.start-tile-in-folder {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--color-text-subtle);
+  font-size: var(--fs-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .start-no-matches button {
@@ -2292,6 +2321,7 @@
     }
 
     .start-search > svg,
+    .start-search-count,
     .start-search-clear {
       z-index: 4;
     }
@@ -2312,7 +2342,7 @@
     .start-search:has(input:not(:placeholder-shown)) input {
       z-index: 3;
       width: var(--start-search-open);
-      padding-right: 26px;
+      padding-right: 88px;
       cursor: text;
     }
 
@@ -2416,6 +2446,15 @@
     margin-left: 0;
     width: 100%;
   }
+
+  /* In use, the search takes the sort's place: beside it the field had room
+     for a letter or two once the count was in it. */
+  .start-toolbar-tools:has(
+      .start-search input:is(:focus, :not(:placeholder-shown))
+    )
+    .start-sort {
+    display: none;
+  }
 }
 
 @media (max-width: 680px) {
@@ -2429,8 +2468,33 @@
   .start-tile-grid.is-list .start-folder-rename-field,
   .start-tile-grid.is-list .start-tile-open {
     grid-template-columns: 44px minmax(0, 1fr);
+    align-content: center;
+    row-gap: 2px;
     /* Touch screens keep all three row actions in sight. */
     padding-right: 112px;
+  }
+
+  /* One line under the name: a folder's count fell to a third row, below
+     its picture. */
+  .start-tile-grid.is-list .start-tile-meta {
+    display: flex;
+    grid-column: 2;
+    order: 3;
+    align-items: baseline;
+    justify-content: start;
+    gap: 5px;
+    min-width: 0;
+  }
+
+  .start-tile-grid.is-list .start-tile-meta > .start-tile-when {
+    flex: 0 1 auto;
+  }
+
+  /* The name's field stands across both lines. */
+  .start-tile-grid.is-list
+    .start-tile-open:has(.start-folder-rename-slot)
+    .start-tile-meta {
+    visibility: hidden;
   }
 
   .start-tile-grid.is-list .start-tile-thumb {
@@ -2452,9 +2516,15 @@
     display: none;
   }
 
-  /* A folder's count is its only line under the name. */
+  /* A folder's count follows its date. */
   .start-tile-grid.is-list .start-tile-folder .start-tile-rev {
     display: inline;
+    color: inherit;
+    font: inherit;
+  }
+
+  .start-tile-grid.is-list .start-tile-folder .start-tile-rev::before {
+    content: '· ';
   }
 }
 
@@ -2779,6 +2849,15 @@
   min-height: 220px;
 }
 
+/* The first visit before the library has answered: the box alone. */
+.start-empty.is-pending {
+  align-content: center;
+}
+
+.start-learn[hidden] {
+  display: none;
+}
+
 @media (min-width: 901px) {
   .start-screen.is-fresh {
     grid-template-rows: auto auto auto auto minmax(0, 1fr);
@@ -2826,14 +2905,17 @@
     /* The shelf never shrinks below its content here: the page scrolls as
        a whole, and a track that could collapse would let the shelf spill
        over the demos beneath it. */
-    grid-template-rows: auto auto auto auto minmax(max-content, 1fr) auto;
+    grid-template-rows: auto auto auto max-content auto 1fr;
+    /* Projects first: the account line and About close the page, as they do
+       in the compact library. What is spare goes under them, not into a
+       hole above the examples. */
     grid-template-areas:
       'brand'
-      'account'
       'launch'
       'library'
       'body'
-      'learn';
+      'learn'
+      'account';
     overflow-x: hidden;
     overflow-y: auto;
   }
@@ -2854,6 +2936,9 @@
   }
 
   .start-library {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
     padding: var(--sp-3) var(--sp-3) 0;
   }
 
@@ -3491,9 +3576,20 @@
 
 @media (max-width: 900px) {
   /* The narrow shelf strip has no room for a list; folders stay on the
-     shelf as tiles. */
+     shelf as tiles, and New folder at the strip's end. */
   .start-folders {
+    margin: 0;
+  }
+
+  .start-folders-head > .start-eyebrow,
+  .start-folders-hint,
+  .start-folders-list {
     display: none;
+  }
+
+  .start-folders-new {
+    width: 30px;
+    height: 30px;
   }
 
   /* The strip sits inside the screen the shelf scrolls with, so the
@@ -3543,8 +3639,9 @@
   }
 
   .start-column-foot {
+    align-self: start;
     margin: 0;
-    padding: var(--sp-3) var(--sp-3) 0;
+    padding: var(--sp-3);
     border-top: 0;
   }
 }

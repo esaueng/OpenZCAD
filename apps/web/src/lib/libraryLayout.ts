@@ -13,6 +13,9 @@ export interface LibraryLayout {
 }
 
 const STORAGE_KEY = 'openzcad.library.layout.v1';
+/** Whether the library was empty when last read. Kept past the tab: it is
+ * what a new tab's first frame is drawn from. */
+export const LIBRARY_EMPTY_STORAGE_KEY = 'openzcad.library.empty.v1';
 const isCount = (value: unknown): value is number =>
   typeof value === 'number' &&
   Number.isInteger(value) &&
@@ -88,5 +91,23 @@ export function saveLibraryLayout(layout: LibraryLayout) {
     sessionStorage.setItem(STORAGE_KEY, JSON.stringify(layout));
   } catch {
     // Storage is optional. First visits use the ordinary placeholder layout.
+  }
+}
+
+export function saveLibraryEmpty(empty: boolean) {
+  try {
+    localStorage.setItem(LIBRARY_EMPTY_STORAGE_KEY, empty ? '1' : '0');
+  } catch {
+    // As above.
+  }
+}
+
+/** What the last read found; null when nothing has been read here yet. */
+export function readLibraryEmpty(): boolean | null {
+  try {
+    const value = localStorage.getItem(LIBRARY_EMPTY_STORAGE_KEY);
+    return value === '1' ? true : value === '0' ? false : null;
+  } catch {
+    return null;
   }
 }

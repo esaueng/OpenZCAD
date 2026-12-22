@@ -8,11 +8,17 @@ import {
 import { toProjectId, type ProjectSummary } from '@openzcad/shared';
 import type { ComponentProps } from 'react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { LibrarySelectionBar, StartScreen } from './StartScreen';
+import {
+  LibrarySelectionBar,
+  LibraryTileMenu,
+  StartScreen
+} from './StartScreen';
 import { WELCOME_SEEN_STORAGE_KEY } from '../lib/welcome';
 
 // The selection bar loads on demand; load it so a pick draws it at once.
-beforeAll(() => LibrarySelectionBar.preload());
+beforeAll(() =>
+  Promise.all([LibrarySelectionBar.preload(), LibraryTileMenu.preload()])
+);
 
 vi.mock('./assistant/AssistantConsentSummary', () => ({
   AssistantConsentSummary: () => 'Checked elsewhere'

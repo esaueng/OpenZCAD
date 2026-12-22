@@ -1,5 +1,6 @@
 import {
   Check,
+  FolderPlus,
   LayoutGrid,
   List,
   MoreHorizontal,
@@ -90,6 +91,10 @@ export interface CompactLibraryProps {
   onShelf(shelf: CompactShelf): void;
   query: string;
   onQuery(query: string): void;
+  /** "2 of 7", at the end of the field while something is searched for. */
+  searchCount?: ReactNode;
+  /** New folder in the ⋯ sheet; absent where a folder cannot be made. */
+  onNewFolder?(): void;
   layout: 'grid' | 'list';
   onLayout(layout: 'grid' | 'list'): void;
   onOpenSettings(): void;
@@ -398,6 +403,7 @@ function LibraryOptionsSheet({
   sort,
   sortable,
   onSort,
+  onNewFolder,
   showImport,
   canImport,
   onImport,
@@ -408,6 +414,7 @@ function LibraryOptionsSheet({
   sort: CompactLibrarySort;
   sortable: boolean;
   onSort(sort: CompactLibrarySort): void;
+  onNewFolder?(): void;
   showImport: boolean;
   canImport: boolean;
   onImport(): void;
@@ -527,11 +534,31 @@ function LibraryOptionsSheet({
               )}
             </div>
           ) : null}
-          {showImport ? (
+          {onNewFolder ? (
             <button
               type="button"
               role="menuitem"
               className="compact-action-sheet-item is-section"
+              onClick={() => {
+                // Closed first: the new folder's name field takes the focus
+                // the sheet hands back.
+                onClose();
+                onNewFolder();
+              }}
+            >
+              <span className="compact-action-sheet-icon" aria-hidden="true">
+                <FolderPlus />
+              </span>
+              <span className="compact-action-sheet-label">
+                <span>New folder</span>
+              </span>
+            </button>
+          ) : null}
+          {showImport ? (
+            <button
+              type="button"
+              role="menuitem"
+              className={`compact-action-sheet-item${onNewFolder ? '' : ' is-section'}`}
               disabled={!canImport}
               onClick={() => {
                 onImport();
@@ -588,6 +615,8 @@ export default function CompactLibrary({
   onShelf,
   query,
   onQuery,
+  searchCount = null,
+  onNewFolder,
   layout,
   onLayout,
   onOpenSettings,
@@ -664,6 +693,11 @@ export default function CompactLibrary({
               }
             }}
           />
+          {searchCount ? (
+            <span className="compact-library-search-count" role="status">
+              {searchCount}
+            </span>
+          ) : null}
           {query ? (
             <button
               type="button"
@@ -689,6 +723,7 @@ export default function CompactLibrary({
             sort={sort}
             sortable={sortable}
             onSort={onSort}
+            {...(onNewFolder && { onNewFolder })}
             canImport={Boolean(onImport) && !importDisabled}
             showImport={Boolean(onImport)}
             // Opened in the row's own click, so the picker counts as the

@@ -22,16 +22,21 @@ export function LibraryTileMenu({
   label,
   items,
   point,
+  onPlaced,
   onClose
 }: {
   label: string;
   items: readonly LibraryMenuItem[];
   /** Where a right-click opened it; from the ⋯ button otherwise. */
   point?: { x: number; y: number } | null;
+  /** Standing where it stays: the moment for focus to enter it. */
+  onPlaced?(): void;
   /** Puts it away with focus back on the tile's ⋯. */
   onClose(): void;
 }) {
   const ref = useRef<HTMLDivElement | null>(null);
+  const placed = useRef(onPlaced);
+  placed.current = onPlaced;
 
   // Clear of its opener and inside what the shelf shows, including after a
   // resize or a scroll, before focus moves into an item.
@@ -67,6 +72,7 @@ export function LibraryTileMenu({
       menu.style.top = `${at.top - origin.top - tile.clientTop}px`;
     };
     place();
+    placed.current?.();
     const observer =
       typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(place);
     observer?.observe(menu);
