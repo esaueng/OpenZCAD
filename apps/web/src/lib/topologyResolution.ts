@@ -67,6 +67,7 @@ export function topologyResolutionMessage(
 interface Identified {
   topologyId: string;
   hash: number;
+  formerHash?: number;
   reference?: TopologyReferenceV5;
 }
 
@@ -172,7 +173,27 @@ function resolve<T extends Identified>(
       via: 'hash'
     };
   }
-  return { ok: false, reason: byHash.length === 0 ? 'not-found' : 'ambiguous' };
+  if (byHash.length > 1) {
+    return { ok: false, reason: 'ambiguous' };
+  }
+  // Last, and only once nothing carries the stored hash today: the one face
+  // that carried it before a kernel update changed how a partial revolve's
+  // axis corner is counted (`FaceTopology.formerHash`). The surface did not
+  // move, so this is a hash answer.
+  const former = matchesOf(
+    entries,
+    (entry) =>
+      entry.formerHash !== undefined && entry.formerHash === identity.hash
+  );
+  if (former.length === 1) {
+    return {
+      ok: true,
+      entry: former[0]!.entry,
+      index: former[0]!.index,
+      via: 'hash'
+    };
+  }
+  return { ok: false, reason: former.length === 0 ? 'not-found' : 'ambiguous' };
 }
 
 export function resolveFace(

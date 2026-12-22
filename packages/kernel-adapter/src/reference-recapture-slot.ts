@@ -35,14 +35,21 @@ import type {
   TopologyResolutionResult
 } from './topology-lineage';
 
-/** How a stored legacy hash was computed, so a re-capture keeps its scheme. */
-export type FingerprintScheme = 'witness' | 'fingerprint' | 'legacy';
+/**
+ * How a stored legacy hash was computed, so a re-capture keeps its scheme.
+ * The `former` ones are a face's identities from before remus#2906
+ * (`legacy-axis-corner.ts`): a hole placed from the vertex mean they were
+ * taken at must keep one, or it would be measured from today's mean.
+ */
+export type FingerprintScheme =
+  'witness' | 'fingerprint' | 'legacy' | 'former' | 'former-legacy';
 
 /** What a fingerprint map can measure about the handles it holds. */
 export interface FingerprintProbe {
   readonly kind: 'face' | 'edge';
   witnessOf(handle: number): FaceWitnessV1 | EdgeWitnessV1;
-  hashOf(scheme: FingerprintScheme, handle: number): number;
+  /** Undefined when the handle has no hash of that scheme. */
+  hashOf(scheme: FingerprintScheme, handle: number): number | undefined;
 }
 
 export interface ReferenceRecaptureHooks {

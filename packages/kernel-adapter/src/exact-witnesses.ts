@@ -45,6 +45,7 @@ import {
   syncReadMemoFor
 } from './exact-sync-memo';
 import { referenceRecaptureHooks } from './reference-recapture-slot';
+import { formerAxisCornerMean } from './legacy-axis-corner';
 
 /** Chord tolerance for identity sampling; mirrors the display default. */
 export { MEASUREMENT_DEFLECTION };
@@ -201,7 +202,9 @@ export function edgeHandlesByFingerprint(
             ? topologyHashOfWitness('edge', edgeWitnessOf(kernel, handle))
             : scheme === 'fingerprint'
               ? edgeFingerprint(kernel, handle)
-              : legacyEdgeFingerprint(kernel, handle)
+              : scheme === 'legacy'
+                ? legacyEdgeFingerprint(kernel, handle)
+                : undefined
       })
     : result;
 }
@@ -551,9 +554,51 @@ export function registerSolidWitnesses(
   syncReadMemoFor(kernel)?.registerSolid(solid);
 }
 
+/**
+ * What a face at the axis of a partial revolve was identified by before
+ * remus#2906 (`legacy-axis-corner.ts`), or null for any other face: the hash
+ * then published and stored, and the vertex mean it was taken at.
+ */
+export function formerFaceIdentity(
+  kernel: RemusKernel,
+  face: number
+): { hash: number; center: Vec3 } | null {
+  const center = formerAxisCornerMean(kernel, face);
+  return (
+    center && {
+      hash: topologyHashOfWitness('face', {
+        ...faceWitnessOf(kernel, face),
+        centroid: quantizedPoint(center)
+      }),
+      center
+    }
+  );
+}
+
+/**
+ * The vertex mean `hash` was recorded at, when `hash` is an identity this
+ * face had only before remus#2906; null when it names the face as it is now.
+ * A position stored from that mean is still measured from there.
+ */
+export function faceCenterRecordedWith(
+  kernel: RemusKernel,
+  face: number,
+  hash: number
+): Vec3 | null {
+  const former = formerFaceIdentity(kernel, face);
+  return former &&
+    (former.hash === hash ||
+      legacyFaceFingerprint(kernel, face, former.center) === hash)
+    ? former.center
+    : null;
+}
+
 /** The pre-ADR-011 Remus face scheme, kept only for persisted references. */
-export function legacyFaceFingerprint(kernel: RemusKernel, face: number): number {
-  const centroid = faceVertexCentroid(kernel, face);
+export function legacyFaceFingerprint(
+  kernel: RemusKernel,
+  face: number,
+  centroid: Vec3 | null = faceVertexCentroid(kernel, face)
+): number {
   const signature = [
     surfaceTypeOf(kernel, face),
     quantizeEdgeCoordinate(
@@ -575,11 +620,24 @@ export function legacyFaceFingerprint(kernel: RemusKernel, face: number): number
   return unsigned === 0 ? 1 : unsigned;
 }
 
+function formerHashOf(
+  kernel: RemusKernel,
+  face: number,
+  scheme: 'former' | 'former-legacy'
+): number | undefined {
+  const former = formerFaceIdentity(kernel, face);
+  if (!former) return undefined;
+  return scheme === 'former'
+    ? former.hash
+    : legacyFaceFingerprint(kernel, face, former.center);
+}
+
 export function faceHandlesByFingerprint(
   kernel: RemusKernel,
   solid: number
 ): Map<number, number[]> {
   const result = new Map<number, number[]>();
+  const former = new Map<number, number[]>();
   for (const face of kernel.getSolidFaces(solid)) {
     const hash = faceFingerprint(kernel, face);
     registerHandle(result, hash, face);
@@ -587,6 +645,20 @@ export function faceHandlesByFingerprint(
     if (legacy !== hash) {
       registerHandle(result, legacy, face);
     }
+    const identity = formerFaceIdentity(kernel, face);
+    if (identity) {
+      registerHandle(former, identity.hash, face);
+      registerHandle(
+        former,
+        legacyFaceFingerprint(kernel, face, identity.center),
+        face
+      );
+    }
+  }
+  // A former identity answers only where no current one does. Two faces that
+  // share one stay ambiguous, as any other shared hash does.
+  for (const [hash, faces] of former) {
+    if (!result.has(hash)) result.set(hash, faces);
   }
   const hooks = referenceRecaptureHooks();
   return hooks
@@ -598,7 +670,9 @@ export function faceHandlesByFingerprint(
             ? topologyHashOfWitness('face', faceWitnessOf(kernel, handle))
             : scheme === 'fingerprint'
               ? faceFingerprint(kernel, handle)
-              : legacyFaceFingerprint(kernel, handle)
+              : scheme === 'legacy'
+                ? legacyFaceFingerprint(kernel, handle)
+                : formerHashOf(kernel, handle, scheme)
       })
     : result;
 }

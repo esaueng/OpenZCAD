@@ -232,7 +232,9 @@ function witnessHash(entity: {
 const SCHEMES: readonly FingerprintScheme[] = [
   'witness',
   'fingerprint',
-  'legacy'
+  'legacy',
+  'former',
+  'former-legacy'
 ];
 
 /** A Map whose `get` reports to a callback: what the legacy resolvers call. */
@@ -1024,12 +1026,12 @@ class TranslatingSession implements ReferenceRecaptureHooks {
         return direct;
       }
       const handle = match.candidate.handle;
-      this.succeedTopology(
-        key,
-        probe.hashOf(source.scheme, handle),
-        source,
-        match.candidate
-      );
+      const value = probe.hashOf(source.scheme, handle);
+      if (value === undefined) {
+        this.fail(key, 'unresolved');
+        return direct;
+      }
+      this.succeedTopology(key, value, source, match.candidate);
       return [handle];
     });
   }

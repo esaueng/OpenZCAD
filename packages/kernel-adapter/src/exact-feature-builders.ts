@@ -228,7 +228,11 @@ import {
   type StepTranslationKey,
   stepImportEmptyReason
 } from './kernel-step-import';
-import { MEASUREMENT_DEFLECTION, edgeWitnessOf } from './exact-witnesses';
+import {
+  MEASUREMENT_DEFLECTION,
+  edgeWitnessOf,
+  faceCenterRecordedWith
+} from './exact-witnesses';
 import { reportBlendOrientation } from './blend-orientation';
 import { isBlendFace } from './exact-brep';
 import { priorBlendFaceTest } from './exact-prior-blend';
@@ -2940,7 +2944,8 @@ export function holeToolSpecFor(
         ? geometry.outerCentroid!
         : data.positionAnchor === 'centroid'
           ? geometry.centroid!
-          : geometry.center;
+          : (faceCenterRecordedWith(kernel, faces[0]!, data.faceHash) ??
+            geometry.center);
     entries = [
       {
         pointId: null,

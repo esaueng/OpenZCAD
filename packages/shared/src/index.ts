@@ -4630,6 +4630,13 @@ export interface BoundingBox {
 export interface FaceTopology {
   topologyId: string;
   hash: number;
+  /**
+   * What `hash` was for this same face before remus#2906 gave a partial
+   * revolve one corner on its axis instead of one per ring. Derived for
+   * lookup only: a stored hash that no current face carries may still name
+   * the one face that carried it then. Never store it.
+   */
+  formerHash?: number;
   reference?: FaceTopologyReferenceV5;
   triangleStart: number;
   triangleCount: number;

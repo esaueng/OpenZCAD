@@ -424,6 +424,7 @@ import {
   MEASUREMENT_DEFLECTION,
   edgeWitnessOf,
   faceWitnessOf,
+  formerFaceIdentity,
   registerSolidWitnesses
 } from './exact-witnesses';
 import {
@@ -7300,9 +7301,11 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
             ...(verifiedReference ? { reference: verifiedReference } : {})
           });
           const digest = digests?.[index];
+          const former = formerFaceIdentity(kernel, handle);
           const publishedFace: FaceTopology = {
             topologyId: `face:${hash}`,
             hash,
+            ...(former ? { formerHash: former.hash } : {}),
             reference: verifiedReference,
             triangleStart: (indexOffset + start) / 3,
             triangleCount: (end - start) / 3,
