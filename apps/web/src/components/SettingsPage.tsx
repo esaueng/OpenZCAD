@@ -104,10 +104,16 @@ import {
   compactSettingMatches,
   settingsFoldForQuery,
   settingsFoldOfSetting,
+  settingsSearchMatches,
   visibleSettingsSections,
   type SettingRowContext,
   type SettingsSectionId
 } from '../lib/settingsSections';
+import {
+  clearFoundSetting,
+  focusFoundSetting,
+  revealSetting
+} from '../lib/settingsReveal';
 import {
   loadSettingsViewState,
   updateSettingsViewState
@@ -120,7 +126,10 @@ import {
 import { KeymapEditor } from './KeymapEditor';
 import { RelationGlyphFilter } from './RelationGlyphFilter';
 import { resolveKeymap } from '../lib/keymap';
-import { platformShortcutLabel } from '../lib/platformShortcut';
+import {
+  platformShortcutLabel,
+  referenceKeyShown
+} from '../lib/platformShortcut';
 import {
   Group,
   Meter,
@@ -340,39 +349,6 @@ function preferencesNote(
 }
 
 /**
- * Brings a found setting into view: opens the closed group (`MoreGroups`)
- * named `fold`, and any group around the row, then scrolls to the row named
- * `title`, or to the group when there is no row.
- */
-function revealSetting(
-  content: HTMLElement | null,
-  fold: string | null,
-  title: string | null,
-  scroll = true
-) {
-  if (!content) return;
-  const group = fold
-    ? [
-        ...content.querySelectorAll<HTMLDetailsElement>('details.settings-more')
-      ].find((element) => element.dataset.fold === fold)
-    : undefined;
-  if (group) group.open = true;
-  const row = title
-    ? [...content.querySelectorAll<HTMLElement>('.setting-title')]
-        .find((element) => element.textContent?.trim() === title)
-        ?.closest<HTMLElement>('.setting-row')
-    : undefined;
-  for (
-    let around = row?.parentElement?.closest('details');
-    around;
-    around = around.parentElement?.closest('details')
-  ) {
-    around.open = true;
-  }
-  if (scroll) (row ?? group)?.scrollIntoView?.({ block: 'center' });
-}
-
-/**
  * The keyboard reference without its remappable items, which the keymap
  * editor lists with their live keys: what is left keeps one meaning always.
  */
@@ -436,7 +412,7 @@ function ControlReferenceGroupCard({
             <dt>
               <span className="settings-control-keys">
                 {item.keys.map((key) => (
-                  <kbd key={key}>{key}</kbd>
+                  <kbd key={key}>{referenceKeyShown(key)}</kbd>
                 ))}
               </span>
             </dt>
@@ -1060,6 +1036,7 @@ export function SettingsPage({
   const pageRef = useRef<HTMLDivElement>(null);
   const brandRef = useRef<HTMLButtonElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
   const scrollTopRef = useRef(
     initialSection === undefined ? initialViewState.scrollTop : 0
   );
@@ -1072,9 +1049,14 @@ export function SettingsPage({
 
   activeRef.current = active;
   queryRef.current = query;
+  /** A desktop search result pressed in the column, until the next search. */
+  const [picked, setPicked] = useState<{ id: SectionId; title: string } | null>(
+    null
+  );
   const changeQuery = (nextQuery: string) => {
     queryRef.current = nextQuery;
     setQuery(nextQuery);
+    setPicked(null);
     updateSettingsViewState({ query: nextQuery });
   };
 
@@ -1362,8 +1344,17 @@ export function SettingsPage({
     ]
   );
 
-  // A search that matches somewhere other than the open section should take the
-  // user there, otherwise the match stays invisible behind the current section.
+  // What the desktop column lists for a search, and which section it opens.
+  const searchMatches = useMemo(
+    () =>
+      compact ? [] : settingsSearchMatches(visibleSections, query, rowContext),
+    [compact, query, rowContext, visibleSections]
+  );
+  // A search opens the section that answers it best, unless the open one
+  // does as well: staying on any section that mentioned the word left "snap"
+  // on Controls' key reference, with Sketching's snap settings unseen. Only a
+  // new search moves the page; a section then picked from the column stays.
+  const searchedRef = useRef(query);
   useEffect(() => {
     const first = visibleSections[0];
     if (!first) {
@@ -1374,10 +1365,19 @@ export function SettingsPage({
     if (active === 'encryption' && encryptionAvailable === null) {
       return;
     }
-    if (!visibleSections.some((section) => section.id === active)) {
-      setActive(first.id);
-    }
-  }, [active, encryptionAvailable, visibleSections]);
+    const searched = searchedRef.current !== query;
+    searchedRef.current = query;
+    const shown = visibleSections.some((section) => section.id === active);
+    if (shown && !(searched && searchMatches.length > 0)) return;
+    const rankOf = (id: SectionId) =>
+      searchMatches.find((match) => match.id === id)?.rank ?? -1;
+    const best = searchMatches.reduce<(typeof searchMatches)[number] | null>(
+      (found, match) => (!found || match.rank > found.rank ? match : found),
+      null
+    );
+    if (!shown) setActive(best?.id ?? first.id);
+    else if (best && best.rank > rankOf(active)) setActive(best.id);
+  }, [active, encryptionAvailable, query, searchMatches, visibleSections]);
 
   useEffect(() => {
     if (session) {
@@ -1471,19 +1471,28 @@ export function SettingsPage({
     if (!found || compactMode !== 'section') return;
     compactFoundRef.current = null;
     scrollRestoreRef.current = null;
-    revealSetting(contentRef.current, found.fold, found.title);
+    const content = contentRef.current;
+    if (!revealSetting(content, found)) return;
+    // The search is gone with the result list, so its mark goes too.
+    const timer = window.setTimeout(() => clearFoundSetting(content), 1600);
+    return () => window.clearTimeout(timer);
   }, [active, compactMode]);
-  // Desktop filters sections, not rows, so a match inside the open
-  // section's closed group would stay hidden: open the group and bring the
-  // match into view. A group the user then shuts stays shut until the
-  // search lands somewhere else.
+  // Desktop: the open section shows what the search found in it. A row's own
+  // name first, opening the closed group it sits in, then the first row that
+  // says the words. A group the user then shuts stays shut until the search
+  // lands somewhere else.
   const activeMeta = visibleSections.find((section) => section.id === active);
-  const desktopFound =
-    !compact && activeMeta
-      ? settingsFoldForQuery(activeMeta, query, rowContext)
-      : null;
-  const desktopFoundFold = desktopFound?.fold ?? null;
-  const desktopFoundTitle = desktopFound?.title ?? null;
+  const pickedTitle = picked?.id === active ? picked.title : null;
+  const desktopTitle =
+    pickedTitle ??
+    searchMatches.find((match) => match.id === active)?.titles[0] ??
+    null;
+  const desktopFold =
+    compact || !activeMeta
+      ? null
+      : pickedTitle !== null
+        ? settingsFoldOfSetting(activeMeta, pickedTitle)
+        : (settingsFoldForQuery(activeMeta, query, rowContext)?.fold ?? null);
   // The view Settings opened on (a reload restoring a search) keeps the
   // scroll it saved, so its group only opens again. Any change of section
   // or search after that reveals as usual.
@@ -1495,18 +1504,22 @@ export function SettingsPage({
   const restoring =
     openedView !== null &&
     openedView.active === active &&
-    openedView.query === query;
+    openedView.query === query &&
+    picked === null;
   useLayoutEffect(() => {
     if (!restoring) openedViewRef.current = null;
-    if (!desktopFoundFold) return;
+    if (compact) return;
+    if (!query.trim()) {
+      clearFoundSetting(contentRef.current);
+      return;
+    }
     if (!restoring) scrollRestoreRef.current = null;
     revealSetting(
       contentRef.current,
-      desktopFoundFold,
-      desktopFoundTitle,
+      { fold: desktopFold, title: desktopTitle, words: query },
       !restoring
     );
-  }, [active, desktopFoundFold, desktopFoundTitle, restoring]);
+  }, [active, compact, desktopFold, desktopTitle, picked, query, restoring]);
 
   useLayoutEffect(() => {
     const target = compactFocusRef.current;
@@ -1683,7 +1696,21 @@ export function SettingsPage({
               OpenZCAD <ChannelTag />
             </button>
           </div>
-          <nav>
+          <nav
+            onKeyDown={(event) => {
+              // With a search in the head, the arrows walk its results.
+              if (compact || !query.trim()) return;
+              if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+              event.preventDefault();
+              const items = [...event.currentTarget.querySelectorAll('button')];
+              const at = items.indexOf(
+                document.activeElement as HTMLButtonElement
+              );
+              const next = items[at + (event.key === 'ArrowDown' ? 1 : -1)];
+              if (next) next.focus();
+              else if (event.key === 'ArrowUp') searchRef.current?.focus();
+            }}
+          >
             {visibleSections.map((section, index) => (
               <Fragment key={section.id}>
                 {section.group !== visibleSections[index - 1]?.group &&
@@ -1701,11 +1728,14 @@ export function SettingsPage({
                   data-section={compact ? section.id : undefined}
                   aria-current={navCurrent === section.id ? 'page' : undefined}
                   title={section.detail}
-                  onClick={() =>
-                    compact
-                      ? openCompactSection(section.id)
-                      : setActive(section.id)
-                  }
+                  onClick={() => {
+                    if (compact) {
+                      openCompactSection(section.id);
+                      return;
+                    }
+                    setPicked(null);
+                    setActive(section.id);
+                  }}
                 >
                   {SECTION_ICONS[section.id]}
                   <span>{SECTION_NAV_LABELS[section.id] ?? section.label}</span>
@@ -1717,6 +1747,23 @@ export function SettingsPage({
                     />
                   ) : null}
                 </button>
+                {searchMatches
+                  .find((match) => match.id === section.id)
+                  ?.titles.map((title) => (
+                    <button
+                      key={title}
+                      type="button"
+                      className="settings-nav-match"
+                      aria-label={`${title}, ${section.label}`}
+                      title={title}
+                      onClick={() => {
+                        setPicked({ id: section.id, title });
+                        setActive(section.id);
+                      }}
+                    >
+                      <span>{title}</span>
+                    </button>
+                  ))}
               </Fragment>
             ))}
             {visibleSections.length === 0 && (
@@ -1790,6 +1837,7 @@ export function SettingsPage({
           <label className="settings-search">
             <Search size={14} aria-hidden="true" />
             <input
+              ref={searchRef}
               value={query}
               placeholder="Find a setting"
               aria-label="Find a setting"
@@ -1801,6 +1849,24 @@ export function SettingsPage({
                 if (event.key === 'Escape' && query) {
                   event.stopPropagation();
                   changeQuery('');
+                  return;
+                }
+                if (!query.trim()) return;
+                if (event.key === 'Enter') {
+                  // The first result: opened on the phone, and on the
+                  // desktop, where it already shows, its control takes focus.
+                  const first = compactResults[0];
+                  if (first)
+                    openCompactSection(
+                      first.section.id,
+                      first.title ?? undefined
+                    );
+                  else focusFoundSetting(contentRef.current);
+                } else if (event.key === 'ArrowDown' && !compact) {
+                  event.preventDefault();
+                  pageRef.current
+                    ?.querySelector<HTMLElement>('.settings-nav nav button')
+                    ?.focus();
                 }
               }}
             />

@@ -1375,7 +1375,8 @@
 .settings-page[data-shell='compact'] .settings-content {
   grid-column: 1;
   grid-row: 2;
-  padding: var(--sp-3) max(var(--sp-3), env(safe-area-inset-right))
+  --settings-top: var(--sp-3);
+  padding: var(--settings-top) max(var(--sp-3), env(safe-area-inset-right))
     calc(var(--sp-5) + env(safe-area-inset-bottom))
     max(var(--sp-3), env(safe-area-inset-left));
   scrollbar-gutter: auto;

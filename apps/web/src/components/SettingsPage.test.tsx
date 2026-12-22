@@ -1958,7 +1958,9 @@ describe('settings advanced section', () => {
       'aria-current',
       'page'
     );
-    expect(screen.getByText('Kernel version')).toBeInTheDocument();
+    expect(
+      screen.getByText('Kernel version', { selector: '.setting-title' })
+    ).toBeInTheDocument();
   });
 
   /**
@@ -3413,8 +3415,55 @@ describe('settings search inside a closed group', () => {
       'page'
     );
     expect(fold('3D mouse and key reference')?.open).toBe(true);
-    const row = screen.getByText('Dead zone').closest('.setting-row');
+    const row = screen
+      .getByText('Dead zone', { selector: '.setting-title' })
+      .closest('.setting-row');
     expect(scrolled).toContain(row);
+    // Marked for as long as the search stands.
+    expect(row).toHaveAttribute('data-found');
+    await user.clear(screen.getByLabelText('Find a setting'));
+    expect(row).not.toHaveAttribute('data-found');
+  });
+
+  it('opens the section that has the setting, not one whose keys name it', async () => {
+    // "snap" stayed on the open Controls page, where a few key references
+    // say it, with Sketching's snap settings never shown.
+    const user = userEvent.setup();
+    renderSettings(null, { initialSection: 'controls' });
+    const search = screen.getByLabelText('Find a setting');
+    await user.type(search, 'snap');
+
+    expect(screen.getByRole('button', { name: 'Sketching' })).toHaveAttribute(
+      'aria-current',
+      'page'
+    );
+    const found = document.querySelector('[data-found]');
+    expect(found?.querySelector('.setting-title')).toHaveTextContent(/snap/i);
+    // Its rows are listed under the section, each one press away.
+    const nav = screen.getByRole('complementary', {
+      name: 'Settings sections'
+    });
+    const matches = [
+      ...nav.querySelectorAll<HTMLButtonElement>('.settings-nav-match')
+    ];
+    expect(matches.length).toBeGreaterThan(1);
+    const last = matches[matches.length - 1]!;
+    await user.click(last);
+    expect(document.querySelector('[data-found]')?.textContent).toContain(
+      last.title
+    );
+
+    // The arrows walk the results from the field and back to it.
+    search.focus();
+    await user.keyboard('{ArrowDown}');
+    expect(nav.querySelector('nav button')).toHaveFocus();
+    await user.keyboard('{ArrowUp}');
+    expect(search).toHaveFocus();
+    // Enter goes to the found setting's own control.
+    await user.keyboard('{Enter}');
+    expect(document.querySelector('[data-found]')).toContainElement(
+      document.activeElement as HTMLElement
+    );
   });
 
   it('opens the fold for its own words, such as the 3D mouse’s maker', async () => {
@@ -3428,16 +3477,19 @@ describe('settings search inside a closed group', () => {
 
   it('leaves the fold shut when the match is in plain view', async () => {
     const user = userEvent.setup();
-    renderSettings();
+    renderSettings(null, { initialSection: 'general' });
 
     // A remappable command: the keymap editor above the fold lists it.
-    await user.type(screen.getByLabelText('Find a setting'), 'fillet');
+    await user.type(screen.getByLabelText('Find a setting'), 'Toggle the grid');
 
     expect(screen.getByRole('button', { name: 'Controls' })).toHaveAttribute(
       'aria-current',
       'page'
     );
     expect(fold('3D mouse and key reference')?.open).toBe(false);
+    expect(
+      document.querySelector('[data-keymap-command="view-grid"]')
+    ).toHaveAttribute('data-found');
   });
 
   it('finds a closed group by its own title, and opens it', async () => {

@@ -167,6 +167,19 @@
   color: var(--color-accent);
 }
 
+/* What a search found in the section above it, one press from its row. */
+.settings-nav nav button.settings-nav-match {
+  min-height: 26px;
+  display: block;
+  /* Under the section's label, past its icon column. */
+  padding: 3px var(--sp-2) 3px calc(20px + var(--sp-2) * 2);
+  font-size: var(--fs-sm);
+}
+
+.settings-nav nav button.settings-nav-match span {
+  display: block;
+}
+
 /* The sidebar's group labels: quiet captions over each run of sections, and a
    plain rule before Advanced, which closes the list without a heading. */
 .settings-nav-group {
@@ -236,7 +249,9 @@
   /* A page long enough to scroll would otherwise lose the scrollbar's width
      and shift its centred column sideways against the pages that do not. */
   scrollbar-gutter: stable;
-  padding: var(--sp-5) var(--settings-inline) 64px;
+  /* Also how far a bar inside sticks past it, to the scroller's edge. */
+  --settings-top: var(--sp-5);
+  padding: var(--settings-top) var(--settings-inline) 64px;
 }
 
 /* Every page starts at the same left edge, beside the sections, whichever
@@ -328,6 +343,15 @@
   gap: var(--sp-4);
   padding: 10px var(--sp-4);
   border-bottom: var(--border-thin);
+}
+
+/* The row a search found, for as long as the search stands. */
+:is(.setting-row, [data-keymap-command]) {
+  transition: background-color var(--dur-base) var(--ease-out);
+}
+
+:is(.setting-row, [data-keymap-command])[data-found] {
+  background: var(--color-accent-dim);
 }
 
 /* The download's progress and what it left out, under its rows. */
@@ -1341,7 +1365,8 @@
   }
 
   .settings-content {
-    padding: var(--sp-4) var(--settings-inline);
+    --settings-top: var(--sp-4);
+    padding: var(--settings-top) var(--settings-inline);
   }
 
   .setting-row {
@@ -1438,7 +1463,8 @@
     padding: var(--sp-1) 2px;
   }
 
-  .settings-nav-group {
+  .settings-nav-group,
+  .settings-nav nav button.settings-nav-match {
     display: none;
   }
 
@@ -1474,7 +1500,8 @@
   }
 
   .settings-content {
-    padding: var(--sp-3) var(--settings-inline);
+    --settings-top: var(--sp-3);
+    padding: var(--settings-top) var(--settings-inline);
   }
 
   /* Build identifiers can be wider than their labels. Compact readouts need

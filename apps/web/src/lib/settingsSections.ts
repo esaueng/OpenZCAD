@@ -836,3 +836,70 @@ export function compactSettingMatches(
     return byName || (byWords && !anyRow) ? [{ section, title: null }] : [];
   });
 }
+
+/** Words that only name a key or the command it runs, not a setting. */
+const KEY_REFERENCE_WORDS = new Set<string>([
+  ...REMAPPABLE_REFERENCE_SEARCH_TERMS,
+  ...FIXED_REFERENCE_SEARCH_TERMS,
+  ...KEYMAP_COMMANDS.map((command) => command.label)
+]);
+
+/** How many of a section's matches the desktop column lists under it. */
+const LISTED_MATCHES = 5;
+
+/** What a desktop search found in one section. */
+export interface SettingsSearchMatch {
+  id: SettingsSectionId;
+  /**
+   * How well the section answers: 2 by its own name or a row's or a closed
+   * group's, 1 by its other words, 0 only by the key reference it holds.
+   */
+  rank: 0 | 1 | 2;
+  /**
+   * The rows to list under the section: settings by name, or, in Controls
+   * when no setting's name matches, the commands whose keys it edits.
+   */
+  titles: string[];
+}
+
+/**
+ * Desktop search results, one per section in the page's own order. Every
+ * section that matches stays in the column; the rank says which one to open:
+ * "snap" leads to Sketching's five snap settings, not to Controls for the
+ * snap key in its reference.
+ */
+export function settingsSearchMatches(
+  sections: readonly SettingsSectionMeta[],
+  query: string,
+  context: SettingRowContext
+): SettingsSearchMatch[] {
+  const wanted = query.trim().toLowerCase();
+  if (!wanted) return [];
+  const has = (text: string) => text.toLowerCase().includes(wanted);
+  return sections.map((section) => {
+    // A row in plain view before one a closed group holds.
+    const folded = (title: string) =>
+      Number(settingsFoldOfSetting(section, title) !== null);
+    const rows = shownSettingTitles(section, context)
+      .filter(has)
+      .sort((left, right) => folded(left) - folded(right));
+    const byName =
+      has(section.label) ||
+      rows.length > 0 ||
+      drawnFolds(section, context).some((fold) => has(fold.title));
+    const byWords =
+      has(section.detail) ||
+      allSearchTerms(section, context).some(
+        (term) => has(term) && !KEY_REFERENCE_WORDS.has(term)
+      );
+    const titles =
+      rows.length > 0 || section.id !== 'controls'
+        ? rows
+        : KEYMAP_COMMANDS.map((command) => command.label).filter(has);
+    return {
+      id: section.id,
+      rank: byName ? 2 : byWords ? 1 : 0,
+      titles: titles.slice(0, LISTED_MATCHES)
+    };
+  });
+}
