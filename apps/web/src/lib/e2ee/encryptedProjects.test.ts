@@ -779,6 +779,43 @@ it.each<[string, (f: Awaited<ReturnType<typeof openingShelf>>) => unknown]>([
   expect(f.load).toHaveBeenCalledOnce();
 });
 
+// The reopening asks who is signed in first. Another account can sign in and
+// open its own store before that answer arrives.
+it("leaves another account's store open when the shelf's reopening is answered late", async () => {
+  const f = await openingShelf();
+  const session = (userId: string) =>
+    new Response(JSON.stringify({ userId, email: null }));
+  let answer: ((response: Response) => void) | undefined;
+  f.fetcher.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        answer = resolve;
+      })
+  );
+  const listed = f.listing.catch(() => null);
+  f.events.encryptionStateChanged(f.userId);
+  f.settle();
+  await vi.waitFor(() => expect(answer).toBeDefined());
+
+  const keySession = await import('./keySession');
+  keySession.announceKeySessionChange();
+  keySession.allowKeySession(keySession.getKeySessionRevision());
+  f.fetcher.mockImplementation(async () => session('other'));
+  // Still loading their account when the late answer arrives.
+  f.load.mockImplementationOnce(() => new Promise(() => undefined));
+  void f.page.encryptedProjectStore();
+  await vi.waitFor(() => expect(f.load).toHaveBeenCalledTimes(2));
+  const theirContext = f.load.mock.calls[1]![0];
+  expect(theirContext).toMatchObject({ userId: 'other' });
+  expect(theirContext.isCurrent!()).toBe(true);
+
+  answer!(session(f.userId));
+  await listed;
+  expect(theirContext.isCurrent!()).toBe(true);
+  expect(f.load).toHaveBeenCalledTimes(2);
+  expect(f.onEntry).not.toHaveBeenCalled();
+});
+
 it('does not retry or publish progressive shelf data after locking', async () => {
   const f = await fixture();
   const stores = await import('./encryptedProjectStore');

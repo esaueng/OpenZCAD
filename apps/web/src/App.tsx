@@ -584,7 +584,7 @@ import {
   STALE_CHUNK_MESSAGE,
   type ReloadPrompt
 } from './lib/staleChunk';
-import { lockAccountsExcept } from './lib/e2ee/unlockedKeys';
+import { lockAccountsExcept, unlockedAccount } from './lib/e2ee/unlockedKeys';
 import {
   allowKeySession,
   announceKeySessionChange,
@@ -11377,8 +11377,15 @@ export function App() {
           );
           if (!kept) return;
           // Names verified while the thumbnails were prepared were applied to
-          // the shelf this replaces, so they are applied again here.
-          setProjects(kept.projects(withVerified(merged)));
+          // the shelf this replaces, so they are applied again here, unless
+          // the account has locked since.
+          setProjects(
+            kept.projects(
+              activeSession && unlockedAccount(activeSession.userId)
+                ? withVerified(merged)
+                : merged
+            )
+          );
           setCloudProjectIds(kept.cloudProjectIds());
           setAccountProjectListReached(listed.remoteReached);
           setCloudAvailable(canUseCloud);

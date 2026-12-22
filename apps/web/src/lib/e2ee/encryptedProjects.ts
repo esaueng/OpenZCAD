@@ -1057,7 +1057,9 @@ export async function encryptedProjectShelf(
   const reopen = async () =>
     (
       await openedForSession((userId) => {
-        if (userId !== view.userId) throw locked();
+        // Answered late, this must not retire the store of an account that
+        // signed in meanwhile.
+        if (userId !== view.userId || !isCurrent()) throw locked();
       })
     ).store;
   let store = await view.store.catch((error: unknown) => {
