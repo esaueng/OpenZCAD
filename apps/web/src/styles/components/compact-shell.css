@@ -2093,9 +2093,10 @@
   min-height: var(--compact-target);
 }
 
-/* Backspace stands as a fifth column beside the digits, the four rows
-   tall, rather than a 44px row of its own under them: the pad is a row
-   shorter and keeps that much more of the model in view (space review). */
+/* What works on the value stands as a fifth column beside the digits rather
+   than a row of its own under them: the pad is a row shorter and keeps that
+   much more of the model in view (space review). Backspace is two rows of
+   it, and what takes the value ends it, where the thumb is. */
 .app-shell[data-shell='compact'] .numeric-keypad .keypad-grid {
   grid-template-columns: repeat(4, minmax(0, 1fr)) minmax(
       var(--compact-target),
@@ -2103,21 +2104,45 @@
     );
 }
 
-.app-shell[data-shell='compact'] .numeric-keypad .keypad-key.is-backspace {
-  grid-column: 5;
-  grid-row: 1 / span 4;
-}
-
-/* With another value to type, the column is shared with Next. */
 .app-shell[data-shell='compact']
   .numeric-keypad
-  .keypad-key.is-backspace:not(:last-child) {
+  .keypad-grid
+  > :is(.is-backspace, .is-next, .keypad-commit) {
+  grid-column: 5;
+  grid-row: 3 / span 2;
+  width: auto;
+  height: auto;
+}
+
+.app-shell[data-shell='compact']
+  .numeric-keypad
+  .keypad-grid
+  > .keypad-key.is-backspace {
   grid-row: 1 / span 2;
 }
 
-.app-shell[data-shell='compact'] .numeric-keypad .keypad-key.is-next {
-  grid-column: 5;
-  grid-row: 3 / span 2;
+/* With the system's keyboard up, or on an iPad's stage, the confirm stands by
+   the value, and Backspace has the column. */
+.app-shell[data-shell='compact']
+  .numeric-keypad
+  .keypad-grid
+  > .is-backspace:last-child {
+  grid-row: 1 / span 4;
+}
+
+.app-shell[data-shell='compact']
+  .numeric-keypad
+  .keypad-grid
+  > .is-next:has(+ .keypad-commit) {
+  grid-row: 3;
+}
+
+.app-shell[data-shell='compact']
+  .numeric-keypad
+  .keypad-grid
+  > .is-next
+  + .keypad-commit {
+  grid-row: 4;
 }
 
 /* Held landscape the units stand beside the keys rather than over them, so
@@ -2149,10 +2174,10 @@
   }
 }
 
-/* The command's Done, just above, is the one filled confirm: this tick only
-   puts the keypad away. */
+/* The command's Done, just above, is the one filled confirm: this only puts
+   the keypad away. */
 .app-shell[data-shell='compact']
-  .numeric-keypad[data-command-value]
+  .numeric-keypad[data-under-done]
   .keypad-commit:not(:disabled) {
   background: var(--color-surface);
   color: var(--color-text);

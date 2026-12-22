@@ -2554,6 +2554,65 @@ describe('the keypad in the compact sheet', () => {
     }
   }
 
+  it('ends the pad with its confirm, which under a Done only puts it away', () => {
+    // Two ticks 40px apart, one by the value and one saying Done, looked like
+    // the same button (iphone-29).
+    const mount = (host: HTMLElement) => {
+      const onCommit = vi.fn();
+      document.body.append(host);
+      const slot = host.querySelector<HTMLElement>('.slot') ?? host;
+      render(
+        <CompactOverlayHostContext.Provider value={slot}>
+          <NumericKeypad
+            request={{
+              kind: 'offset',
+              label: 'Height',
+              initial: '5',
+              unitKind: 'length'
+            }}
+            units="mm"
+            scope={{}}
+            anchorRef={{ current: null }}
+            onPreview={vi.fn()}
+            onCommit={onCommit}
+            onCancel={() => undefined}
+          />
+        </CompactOverlayHostContext.Provider>
+      );
+      return onCommit;
+    };
+    const apply = () => screen.getAllByRole('button', { name: 'Apply height' });
+    const page = document.createElement('div');
+    const row = document.createElement('div');
+    row.className = 'in-place-command';
+    row.innerHTML = '<div class="slot"></div>';
+    for (const [host, picture] of [
+      [page, '.lucide-check'],
+      [row, '.lucide-chevron-down']
+    ] as const) {
+      const onCommit = mount(host);
+      try {
+        expect(apply()).toHaveLength(1);
+        expect(apply()[0]!.closest('.keypad-grid')).not.toBeNull();
+        expect(apply()[0]!.querySelector(picture)).not.toBeNull();
+        // With the keys folded it stands by the value.
+        const keys = screen.getByRole('button', { name: 'Keypad' });
+        fireEvent.click(keys);
+        expect(apply()).toHaveLength(1);
+        expect(apply()[0]!.closest('.keypad-value-row')).not.toBeNull();
+        fireEvent.click(keys);
+        fireEvent.click(apply()[0]!);
+        expect(onCommit).toHaveBeenCalledTimes(1);
+        // A hardware keyboard's way to the same place.
+        fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' });
+        expect(onCommit).toHaveBeenCalledTimes(2);
+      } finally {
+        cleanup();
+        host.remove();
+      }
+    }
+  });
+
   it('keeps the sheet where it was scrolled when a key refocuses the field', () => {
     // The pad scrolls in the sheet under the tray row: a refocus that
     // scrolled the field into view moved the keys from under the finger,
