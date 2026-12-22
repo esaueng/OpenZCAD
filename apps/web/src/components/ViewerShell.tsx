@@ -1,4 +1,5 @@
 import type { ParameterPreviewBody } from '../lib/parameterVisualPreview';
+import type { PmiFacePick } from '../lib/pmi/pmiSelection';
 import type {
   FeatureId,
   ProjectDocument,
@@ -864,12 +865,19 @@ export function ViewerShell({
       !settings.sectionView &&
       measurementAnnotations.length === 0
   );
-  // D07: the selected face, for Objects' PMI rows (a click keeps its point).
+  // D07: the selected face, for Objects' PMI rows, with the point a click on
+  // it left. Only a selection is ever offered there: a face that Measure, a
+  // sketch plane or a running command took was clicked but not selected.
   // Loaded on demand: none of the PMI code is in an eagerly loaded chunk.
+  const clickedPmiFace = useRef<PmiFacePick | null>(null);
   useEffect(() => {
+    const clicked = clickedPmiFace.current;
     const face =
       selectedTopology?.kind === 'face' && selectedTopology.hash !== undefined
-        ? { bodyId: selectedTopology.bodyId, hash: selectedTopology.hash }
+        ? clicked?.bodyId === selectedTopology.bodyId &&
+          clicked.hash === selectedTopology.hash
+          ? clicked
+          : { bodyId: selectedTopology.bodyId, hash: selectedTopology.hash }
         : null;
     void import('../lib/pmi/pmiSelection').then((store) =>
       store.setPmiFace(face)
@@ -1211,9 +1219,16 @@ export function ViewerShell({
                 z: detail.point.z
               }
             };
-            void import('../lib/pmi/pmiSelection').then((store) =>
-              store.setPmiFace(face)
-            );
+            clickedPmiFace.current = face;
+            // Clicked again, the selected face takes the newer point.
+            if (
+              selectedTopology?.kind === 'face' &&
+              selectedTopology.bodyId === face.bodyId &&
+              selectedTopology.hash === face.hash
+            )
+              void import('../lib/pmi/pmiSelection').then((store) =>
+                store.setPmiFace(face)
+              );
           }
           onSelectTopology(selection, additive, detail);
         }}
