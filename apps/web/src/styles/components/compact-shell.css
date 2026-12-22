@@ -110,6 +110,16 @@
     > .compact-tabs {
     display: none;
   }
+
+  /* The tabs were also the sheet's foot over the home indicator: without
+     them the grid showed in a strip under the pad. */
+  .app-shell[data-shell='compact']:has(.compact-keypad-host > .numeric-keypad)
+    .compact-sheet {
+    box-shadow:
+      0 var(--shell-safe-bottom) 0 var(--color-surface),
+      var(--surface-rim),
+      var(--shadow-3);
+  }
 }
 
 /* With the on-screen keyboard up as well, about 190px are left: the field

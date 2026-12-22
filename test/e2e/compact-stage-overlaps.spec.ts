@@ -927,4 +927,53 @@ test.describe('the compact stage over a running Extrude (iPhone review)', () => 
     });
   }
 
+  test('puts an empty stage’s starters away while a phone’s sheet is up', async ({
+    page
+  }) => {
+    test.setTimeout(120_000);
+    await openCompact(page, 'light', null, { width: 375, height: 667 });
+    const starters = page.locator('.stage-empty');
+    await expect(starters).toBeVisible();
+    const tabs = page.locator('.compact-tabs');
+    for (const panel of ['History', 'Parameters']) {
+      await tabs.getByRole('button', { name: panel, exact: true }).tap();
+      await expect(page.locator('.compact-sheet-title')).toHaveText(panel);
+      await expect(starters).toBeHidden();
+    }
+    await page.getByRole('button', { name: 'Close sheet' }).tap();
+    await expect(starters).toBeVisible();
+  });
+
+  test('fills the home indicator’s strip under a landscape keypad', async ({
+    page,
+    browserName
+  }) => {
+    test.skip(
+      browserName !== 'chromium',
+      'safe-area insets are emulated over CDP'
+    );
+    test.setTimeout(240_000);
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send('Emulation.setSafeAreaInsetsOverride', {
+      insets: { left: 59, right: 59, top: 0, bottom: 21 }
+    });
+    await openCompact(page, 'light', null, { width: 852, height: 393 });
+    await sheet(page)
+      .getByRole('group', { name: 'Build tray' })
+      .getByRole('button', { name: 'Box', exact: true })
+      .tap();
+    await page.locator('.handle-value-chip').filter({ hasText: 'Width' }).tap();
+    await expect(page.locator('.numeric-keypad')).toBeVisible();
+    await waitForSheetToSettle(page);
+    // The tabs, which painted it, are away: the grid showed there.
+    const strip = await sheet(page).evaluate((element) => {
+      const box = element.getBoundingClientRect();
+      return {
+        below: window.innerHeight - box.bottom,
+        shadow: getComputedStyle(element).boxShadow
+      };
+    });
+    expect(strip.below).toBeGreaterThan(0);
+    expect(strip.shadow).toContain(` 0px ${strip.below}px 0px 0px`);
+  });
 });
