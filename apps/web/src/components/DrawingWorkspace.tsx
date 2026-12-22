@@ -196,6 +196,7 @@ import {
   sectionLineOnPage,
   SHEET_STROKE_ORDER,
   type ComposedView,
+  fitAtSheetScale,
   fitViewsToSheet,
   differingViewScale,
   viewPaperPerModelUnit,
@@ -8904,10 +8905,24 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     return { scale: fitted.scale, scaled, moves };
   };
 
+  /** {@link fittedLayout} with oversized views back at the sheet's scale. */
+  const returnedLayout = (target: DrawingSheet, autoScale: boolean) =>
+    fitAtSheetScale(target, document.units, (next) =>
+      fittedLayout(next, autoScale)
+    );
+  const ownScaleNames = (views: readonly DrawingView[]) =>
+    listNames(
+      views.map((view) => configuredViewLabel(view, configurationNames))
+    );
+
   const fitViews = (autoScale = false) => {
     if (!sheet) return;
     const label = autoScale ? 'Auto scale' : 'Fit views to sheet';
-    const layout = fittedLayout(sheet, autoScale);
+    // A view too large at a scale of its own fits no paper scale: it goes
+    // back to the sheet's, and the notice says so.
+    const direct = fittedLayout(sheet, autoScale);
+    const returned = direct ? null : returnedLayout(sheet, autoScale);
+    const layout = direct ?? returned?.fitted;
     if (!layout) {
       refuse(
         sheet.views.length === 0
@@ -8917,7 +8932,15 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       return;
     }
     const { scale, scaled, moves } = layout;
+    const back = returned?.returned ?? [];
     const commands = [
+      ...back.map((view) =>
+        commandFactories.updateDrawingView({
+          sheetId: sheet.sheetId,
+          viewId: view.viewId,
+          scale: null
+        })
+      ),
       ...(scaled
         ? [
             commandFactories.updateDrawingSheet({
@@ -8930,13 +8953,15 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     ];
     if (run(composeCommands(label, commands)))
       props.onStatus(
-        autoScale
-          ? scaled
-            ? `Scaled the views to ${formatDrawingScale(scale)}, the largest scale that fits the sheet.`
-            : `${formatDrawingScale(scale)} is already the largest scale that fits the sheet.`
-          : scaled
-            ? `Fitted the views to the sheet at ${formatDrawingScale(scale)}.`
-            : 'Fitted the views to the sheet.'
+        back.length > 0
+          ? `${ownScaleNames(back)} ${back.length === 1 ? 'is' : 'are'} back at the sheet’s scale, ${formatDrawingScale(scale)}, to fit the paper.`
+          : autoScale
+            ? scaled
+              ? `Scaled the views to ${formatDrawingScale(scale)}, the largest scale that fits the sheet.`
+              : `${formatDrawingScale(scale)} is already the largest scale that fits the sheet.`
+            : scaled
+              ? `Fitted the views to the sheet at ${formatDrawingScale(scale)}.`
+              : 'Fitted the views to the sheet.'
       );
   };
 
@@ -8952,6 +8977,11 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     const name = `${DRAWING_PAPER_LABELS[paper.size]} ${paper.orientation}`;
     const layout =
       sheet.views.length > 0 ? fittedLayout({ ...sheet, paper }, false) : null;
+    // Its scale is the person's: a change of paper names the view instead.
+    const tooLarge =
+      layout || sheet.views.length === 0
+        ? null
+        : returnedLayout({ ...sheet, paper }, false)?.returned;
     const commands = [
       commandFactories.updateDrawingSheet({
         sheetId: sheet.sheetId,
@@ -8963,11 +8993,13 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     if (!run(composeCommands(`Paper ${name}`, commands))) return;
     if (sheet.views.length === 0) return;
     props.onStatus(
-      !layout
-        ? `Changed the paper to ${name}. These views do not fit it at any scale; pick a larger paper.`
-        : layout.scaled
-          ? `Changed the paper to ${name} and fitted the views at ${formatDrawingScale(layout.scale)}.`
-          : `Changed the paper to ${name} and fitted the views to it.`
+      tooLarge
+        ? `Changed the paper to ${name}. ${ownScaleNames(tooLarge)} ${tooLarge.length === 1 ? 'is' : 'are'} too large for it at ${tooLarge.length === 1 ? 'its' : 'their'} own scale; Fit views returns ${tooLarge.length === 1 ? 'it' : 'them'} to the sheet’s.`
+        : !layout
+          ? `Changed the paper to ${name}. These views do not fit it at any scale; pick a larger paper.`
+          : layout.scaled
+            ? `Changed the paper to ${name} and fitted the views at ${formatDrawingScale(layout.scale)}.`
+            : `Changed the paper to ${name} and fitted the views to it.`
     );
   };
   // Edges a tool can pick, kept while the drawn views and model are the same

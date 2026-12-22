@@ -3483,6 +3483,58 @@ describe('DrawingWorkspace QA fixes', () => {
     expect(screen.queryByRole('status')).toBeNull();
   });
 
+  it('fits a view too large at its own scale by returning it to the sheet’s', async () => {
+    // Isometric at 20:1 fits no paper at any sheet scale, so Fit views, the
+    // way out the banner offers, only said to pick a larger paper.
+    const sheet = starter(fingerprint());
+    const iso = sheet.views.find((view) => view.orientation === 'iso')!;
+    iso.scale = { numerator: 20, denominator: 1 };
+    const onCommand = vi.fn((_command: AnyCommand) => true);
+    const onStatus = vi.fn();
+    const before = withSheets([sheet]);
+    const shared = {
+      bodies: { [bodyId]: cube() },
+      geometryPending: false,
+      defaultBodyIds: [bodyId],
+      requestTessellation: displayTessellation({ [bodyId]: cube() }),
+      editDisabledReason: null,
+      onCommand,
+      onStatus
+    };
+    render(<DrawingWorkspace document={before} {...shared} />);
+    const canvas = screen.getByRole('application', { name: 'Sheet Sheet 1' });
+    await waitFor(() =>
+      expect(
+        canvas.querySelectorAll('.drawing-view.is-placeholder')
+      ).toHaveLength(0)
+    );
+    // A smaller paper names the view; its scale is the person's to give up.
+    await userEvent.selectOptions(screen.getByLabelText('Paper'), 'A4');
+    expect(onStatus).toHaveBeenLastCalledWith(
+      'Changed the paper to A4 landscape. The Isometric view is too large for it at its own scale; Fit views returns it to the sheet’s.'
+    );
+    onCommand.mockClear();
+
+    await userEvent.click(
+      within(screen.getByRole('status')).getByRole('button', {
+        name: 'Fit views'
+      })
+    );
+    // One command, so one undo gives the view its scale back.
+    expect(onCommand).toHaveBeenCalledTimes(1);
+    const command = onCommand.mock.calls[0]![0];
+    command.validate(before);
+    const fitted = command.apply(before).drawings!.sheets[0]!;
+    expect(
+      fitted.views.find((view) => view.viewId === iso.viewId)!.scale
+    ).toBeUndefined();
+    expect(onStatus).toHaveBeenLastCalledWith(
+      expect.stringMatching(
+        /^The Isometric view is back at the sheet’s scale, \d+:\d+, to fit the paper\.$/
+      )
+    );
+  });
+
   it('warns, without blocking export, when a detail prints over a neighbour (#2105)', async () => {
     // An enlarged detail across Isometric is on the paper, so nothing said
     // so and every export printed the two outlines through each other.

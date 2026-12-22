@@ -37,6 +37,7 @@ import {
   composeSheetPage,
   fitText,
   autoScaleSheet,
+  fitAtSheetScale,
   fitViewsToSheet,
   overlappingViews,
   sheetSafeText,
@@ -1284,6 +1285,48 @@ describe('D01 sheet page and export', () => {
     );
     expect(issues(onA4)).toEqual([null, null, null, null]);
     expect(autoScaleSheet({ ...created, views: [] }, extents, 'mm')).toBe(null);
+  });
+});
+
+describe('fitting a view too large at its own scale', () => {
+  const extent = { minU: -60, minV: -50, maxU: 60, maxV: 50 };
+  const front = view('front', [], { centerMm: { x: 100, y: 200 } });
+  const iso = view('iso', [], {
+    viewId: 'dvw_iso' as DrawingViewId,
+    centerMm: { x: 290, y: 200 }
+  });
+  const fit = (drawing: DrawingSheet) =>
+    fitViewsToSheet(
+      drawing,
+      new Map(drawing.views.map((entry) => [entry.viewId, extent])),
+      'mm'
+    );
+
+  it('returns the most enlarged views to the sheet scale, only as many as it takes', () => {
+    // Isometric at 5:1 is 600 mm across; no sheet scale changes that.
+    const drawing = sheet(
+      [],
+      [
+        { ...front, scale: { numerator: 1, denominator: 2 } },
+        { ...iso, scale: { numerator: 5, denominator: 1 } }
+      ]
+    );
+    expect(fit(drawing)).toBe(null);
+    const result = fitAtSheetScale(drawing, 'mm', fit)!;
+    expect(result.returned.map((entry) => entry.viewId)).toEqual([iso.viewId]);
+    expect(result.fitted.scale).toEqual(fit(result.sheet)!.scale);
+    // The other keeps the scale it was given.
+    expect(result.sheet.views.map((entry) => entry.scale)).toEqual([
+      { numerator: 1, denominator: 2 },
+      undefined
+    ]);
+    expect(drawing.views[1]!.scale).toEqual({ numerator: 5, denominator: 1 });
+  });
+
+  it('is null when no view has a scale of its own to return', () => {
+    expect(fitAtSheetScale(sheet([], [front, iso]), 'mm', () => null)).toBe(
+      null
+    );
   });
 });
 
