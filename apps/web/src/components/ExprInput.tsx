@@ -91,6 +91,16 @@ export function ExprInput({
     converting && storedSuffix && label.endsWith(storedSuffix)
       ? label.slice(0, -storedSuffix.length)
       : label;
+  // Drawn in the field's end where the touch layouts have the room and no
+  // desktop habit to say it (compact-shell.css), unless the label has it.
+  const unit =
+    converting || shownLabel.endsWith(')') || !quantity
+      ? undefined
+      : quantity.dimension === 'length'
+        ? stored && displayLengthName(stored)
+        : quantity.dimension === 'angle'
+          ? '°'
+          : undefined;
   const text =
     converting && stored !== undefined
       ? (typed ?? shownLengthText(value, stored, shown))
@@ -160,7 +170,7 @@ export function ExprInput({
           <span className="expr-unit"> ({displayLengthName(shown)})</span>
         )}
       </label>
-      <div className="expr-input-row">
+      <div className="expr-input-row" data-unit={unit}>
         <input
           ref={inputRef}
           id={id}

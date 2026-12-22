@@ -32,6 +32,32 @@ describe('ExprInput', () => {
     expect(input).not.toHaveAttribute('aria-invalid');
   });
 
+  it('names the unit of what is typed, unless its label has it', () => {
+    const unitOf = (label: string, quantity?: object) => {
+      const { container, unmount } = render(
+        <ExprInput
+          label={label}
+          value="12"
+          scope={{}}
+          quantity={quantity as never}
+          onChange={vi.fn()}
+        />
+      );
+      const unit = container
+        .querySelector('.expr-input-row')!
+        .getAttribute('data-unit');
+      unmount();
+      return unit;
+    };
+    const length = { documentUnits: 'mm', dimension: 'length' };
+    expect(unitOf('Height', length)).toBe('mm');
+    expect(unitOf('Height', { ...length, documentUnits: 'inch' })).toBe('in');
+    expect(unitOf('Angle', { ...length, dimension: 'angle' })).toBe('°');
+    expect(unitOf('Height (mm)', length)).toBeNull();
+    expect(unitOf('Count', { ...length, dimension: 'number' })).toBeNull();
+    expect(unitOf('Count')).toBeNull();
+  });
+
   it('still flags a blank required field', () => {
     render(<ExprInput label="Radius" value="" scope={{}} onChange={vi.fn()} />);
     expect(screen.getByText('required')).toHaveClass('expr-preview', 'error');
