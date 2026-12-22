@@ -103,6 +103,8 @@ export function ContextMenu({
     };
   }, [closing, onClose]);
 
+  const hasIcons = menu.items.some((item) => Boolean(item.icon));
+
   return (
     <div
       ref={ref}
@@ -137,9 +139,7 @@ export function ContextMenu({
               onClose();
             }}
           >
-            {item.icon && (
-              <span className="context-menu-icon">{item.icon}</span>
-            )}
+            {hasIcons && <span className="context-menu-icon">{item.icon}</span>}
             <span className="context-menu-label">
               <span className="context-menu-action-label">{item.label}</span>
               {item.detail && (

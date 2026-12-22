@@ -34,6 +34,30 @@ describe('ContextMenu', () => {
     expect(onSelect).toHaveBeenCalledWith('delete');
   });
 
+  it('holds the glyph column for a row with none, only where another has one', () => {
+    const items = [
+      { id: 'edit', label: 'Edit' },
+      { id: 'delete', label: 'Delete' }
+    ];
+    const slots = () => document.querySelectorAll('.context-menu-icon').length;
+    const props = { onSelect: () => {}, onClose: () => {} };
+    const { rerender } = render(
+      <ContextMenu menu={{ x: 10, y: 10, items }} {...props} />
+    );
+    expect(slots()).toBe(0);
+    rerender(
+      <ContextMenu
+        menu={{
+          x: 10,
+          y: 10,
+          items: [{ ...items[0]!, icon: <svg /> }, items[1]!]
+        }}
+        {...props}
+      />
+    );
+    expect(slots()).toBe(2);
+  });
+
   it('marks an item that opens another menu', () => {
     render(
       <ContextMenu
