@@ -99,6 +99,11 @@ for (const width of [1440, 390]) {
     await expect(page.locator('.breadcrumb')).toContainText(
       'New blank project'
     );
+    // The tab and the page are both named after the project.
+    await expect(page).toHaveTitle('New blank project · OpenZCAD');
+    await expect(
+      page.getByRole('heading', { level: 1, name: 'New blank project' })
+    ).toBeVisible();
     await expect(
       page.getByRole('combobox', { name: 'Search commands' })
     ).toBeVisible();

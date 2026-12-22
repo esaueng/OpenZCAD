@@ -4341,7 +4341,7 @@ export function StartScreen({
         )}
       </nav>
 
-      <div className="start-stage">
+      <main className="start-stage">
         <section
           id="start-shelf-panel"
           className="start-section"
@@ -4863,7 +4863,7 @@ export function StartScreen({
             onDeleteForever={deleteSelectedForever}
           />
         )}
-      </div>
+      </main>
 
       <section
         className={showExamples ? 'start-learn' : 'start-learn is-collapsed'}

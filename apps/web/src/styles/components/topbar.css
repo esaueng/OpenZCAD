@@ -94,6 +94,13 @@
   white-space: nowrap;
 }
 
+/* The page's heading, for assistive technology alone: the name inside keeps
+   its own box, so the row lays out as it did without one. */
+.breadcrumb h1 {
+  display: contents;
+  font: inherit;
+}
+
 .breadcrumb strong {
   color: var(--color-text);
   font-weight: var(--fw-medium);

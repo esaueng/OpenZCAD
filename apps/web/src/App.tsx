@@ -2651,6 +2651,7 @@ import type { SyncEntry } from './lib/syncRun';
 import { useGeometryWorker } from './hooks/useGeometryWorker';
 import { useProjectView } from './hooks/useProjectView';
 import { useAppSettingsSync } from './hooks/useAppSettingsSync';
+import { pageTitle, usePageTitle } from './hooks/usePageTitle';
 import {
   useDirectEditCommit,
   type DirectEditFallback,
@@ -42673,6 +42674,16 @@ export function App() {
     projects
       .map((project) => project.projectId)
       .filter((projectId) => hasUnresolvedConflict(projectId))
+  );
+
+  usePageTitle(
+    sharePage
+      ? null
+      : pageTitle({
+          projectName: doc?.name ?? null,
+          privateName: encryptedProjectOpen || Boolean(assistantHeldEncrypted),
+          settingsOpen
+        })
   );
 
   // Keep invitation dismissal reachable while its document loads. Until it

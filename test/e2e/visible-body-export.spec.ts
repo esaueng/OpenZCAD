@@ -139,7 +139,7 @@ test('STEP and every mesh format export only visible result bodies through hide,
   });
   await page.setViewportSize({ width: 1440, height: 1000 });
   await createProject(page, document.name);
-  await expect(page).toHaveTitle('OpenZCAD');
+  await expect(page).toHaveTitle(`${document.name} · OpenZCAD`);
   await expect(page).toHaveURL(/^http:\/\/127\.0\.0\.1:\d+\/$/);
   await expect(page.getByRole('region', { name: '3D viewport' })).toBeVisible();
   await expect(page.locator('vite-error-overlay')).toHaveCount(0);

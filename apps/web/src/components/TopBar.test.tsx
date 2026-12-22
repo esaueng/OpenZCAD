@@ -1341,6 +1341,15 @@ describe('TopBar project title', () => {
     ).toBeInTheDocument();
   });
 
+  it('heads the page with the project’s name', () => {
+    renderTopBar();
+    expect(
+      screen.getByRole('heading', { level: 1, name: 'Plate' })
+    ).toContainElement(
+      screen.getByRole('button', { name: 'Rename project Plate' })
+    );
+  });
+
   it('returns focus to the title after a rename is committed', () => {
     const { onRenameProject } = renderTopBar();
     fireEvent.click(titleButton());

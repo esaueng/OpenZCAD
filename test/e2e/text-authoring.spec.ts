@@ -263,7 +263,7 @@ for (const [units, mmPerUnit] of [
       name: `QA typed text units ${units}`,
       units
     });
-    await expect(page).toHaveTitle('OpenZCAD');
+    await expect(page).toHaveTitle(`QA typed text units ${units} · OpenZCAD`);
     await expect(page.locator('vite-error-overlay')).toHaveCount(0);
     await page.keyboard.press('t');
     const card = page.getByRole('form', { name: 'Place text' });
