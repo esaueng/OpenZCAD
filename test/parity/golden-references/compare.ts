@@ -2,6 +2,7 @@
  * Compares a replay with its pinned result and says, in the terms of the
  * project, what a mismatch means. Pure: no kernel, no files.
  */
+import type { Pin } from './pins';
 import type { Landing, ReferenceResult, ReplayResult } from './replay';
 
 /** Relative tolerance on a final body volume, as in the STEP corpus. */
@@ -15,6 +16,8 @@ export const VOLUME_RTOL = 1e-6;
  */
 const SIZE_RTOL = 1e-4;
 const POINT_TOLERANCE = 0.02;
+/** On a datum point, document units: it is computed, not sampled. */
+const DATUM_TOLERANCE = 1e-6;
 
 const within = (a: number, b: number, tolerance: number) =>
   Math.abs(a - b) <= tolerance;
@@ -71,12 +74,43 @@ function referenceProblem(
   return null;
 }
 
-function missingHashes(expected: number[], actual: number[]): number[] {
-  const count = (hashes: number[], hash: number) =>
-    hashes.filter((other) => other === hash).length;
-  return [...new Set(expected)].filter(
-    (hash) => count(expected, hash) !== count(actual, hash)
+type PlainHashes = ReplayResult['hashes'][string];
+
+/** Hashes that `hashes` holds more often than `others` does. */
+function surplus(hashes: number[], others: number[]): number[] {
+  const count = (list: number[], hash: number) =>
+    list.filter((other) => other === hash).length;
+  return [...new Set(hashes)].filter(
+    (hash) => count(hashes, hash) > count(others, hash)
   );
+}
+
+/**
+ * Both directions fail: a pinned hash that is gone is a lost pick, and a hash
+ * the table does not hold is one nothing would notice losing.
+ */
+function hashProblems(
+  body: string,
+  expected: PlainHashes | undefined,
+  actual: PlainHashes | undefined
+): string[] {
+  if (!expected) return [`body ${body}: its hashes are not pinned`];
+  if (!actual)
+    return [`body ${body}: is gone, and with it every hash it was saved with`];
+  return (['faces', 'edges'] as const).flatMap((kind) => {
+    const now = actual[kind];
+    const gone = surplus(expected[kind], now);
+    const unpinned = surplus(now, expected[kind]);
+    if (gone.length > 0)
+      return [
+        `body ${body}: ${gone.length} of ${expected[kind].length} ${kind} no longer answer to the hash they were saved with (${gone.join(', ')}), so any pick stored as one of these hashes is lost`
+      ];
+    return unpinned.length > 0
+      ? [
+          `body ${body}: ${unpinned.length} of ${now.length} ${kind} answer to a hash that is not pinned (${unpinned.join(', ')})`
+        ]
+      : [];
+  });
 }
 
 function listProblem(
@@ -111,17 +145,10 @@ export function replayProblems(
     );
     if (problem) problems.push(`stored reference ${holder}: ${problem}`);
   }
-  for (const [body, saved] of Object.entries(expected.hashes))
-    for (const kind of ['faces', 'edges'] as const) {
-      const missing = missingHashes(
-        saved[kind],
-        actual.hashes[body]?.[kind] ?? []
-      );
-      if (missing.length > 0)
-        problems.push(
-          `body ${body}: ${missing.length} of ${saved[kind].length} ${kind} no longer answer to the hash they were saved with (${missing.join(', ')}), so any pick stored as one of these hashes is lost`
-        );
-    }
+  for (const body of keysOf(expected.hashes, actual.hashes))
+    problems.push(
+      ...hashProblems(body, expected.hashes[body], actual.hashes[body])
+    );
   for (const body of keysOf(expected.volumes, actual.volumes)) {
     const [from, to] = [expected.volumes[body], actual.volumes[body]];
     if (from === undefined || to === undefined)
@@ -129,7 +156,48 @@ export function replayProblems(
     else if (!within(from, to, VOLUME_RTOL * Math.abs(from)))
       problems.push(`body ${body}: volume ${to}, was ${from}`);
   }
+  const [placed, now] = [expected.datums ?? {}, actual.datums ?? {}];
+  for (const datum of keysOf(placed, now)) {
+    const [from, to] = [placed[datum], now[datum]];
+    if (!from || !to)
+      problems.push(`datum ${datum}: ${to ? 'is not pinned' : 'is gone'}`);
+    else if (
+      !from.every((value, axis) => within(value, to[axis]!, DATUM_TOLERANCE))
+    )
+      problems.push(
+        `datum ${datum}: MOVED to (${to.join(', ')}); it was at (${from.join(', ')})`
+      );
+  }
   return problems;
+}
+
+const PIN_KEYS = ['document', 'hashOnly', 'kernel', 'saved'];
+const HASH_ONLY_KEYS = ['references', 'repairs', 'volumes', 'warnings'];
+
+/**
+ * What a table entry lacks or holds beyond its shape. Without this, a field
+ * nobody reads could stand in for one that was dropped.
+ */
+export function pinProblems(pin: Pin): string[] {
+  const shape = (what: string, value: object, keys: string[]) =>
+    listProblem(
+      `${what} fields`,
+      [...keys].sort(),
+      Object.keys(value)
+        .filter((key) => what === 'pin' || key !== 'datums')
+        .sort()
+    );
+  const incomplete = [
+    ...shape('pin', pin, PIN_KEYS),
+    ...(pin.saved
+      ? shape('pin.saved', pin.saved, [...HASH_ONLY_KEYS, 'hashes'])
+      : []),
+    ...(pin.hashOnly ? shape('pin.hashOnly', pin.hashOnly, HASH_ONLY_KEYS) : [])
+  ];
+  if (incomplete.length > 0) return incomplete;
+  return Object.entries(pin.saved.hashes).flatMap(([body, hashes]) =>
+    shape(`pin.saved.hashes ${body}`, hashes, ['edges', 'faces'])
+  );
 }
 
 /** The failure a person reads in the kernel update's CI run. */

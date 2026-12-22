@@ -10,6 +10,7 @@
  */
 import { createHash } from 'node:crypto';
 
+import { CommandManager } from '@openzcad/command-system';
 import {
   listConversionReferenceSites,
   normalizeDocument,
@@ -26,6 +27,7 @@ import {
   type ProjectDocument
 } from '@openzcad/shared';
 
+import { topologyReferenceRepairCommand } from '../../../apps/web/src/lib/topologyReferenceRepairs';
 import {
   claimReferenceRecapture,
   referenceRecaptureFeature,
@@ -77,6 +79,14 @@ export interface ReplayResult {
    * the first feature that holds a reference.
    */
   hashes: Record<string, { faces: number[]; edges: number[] }>;
+  /** Where each datum point was built, by feature. Absent without any. */
+  datums?: Record<string, Point>;
+}
+
+export interface Replay {
+  result: ReplayResult;
+  /** The state the app would read its reference repairs from. */
+  derived: DerivedState;
 }
 
 /** The document exactly as stored, opened the way the app opens it. */
@@ -448,11 +458,13 @@ function plainBodies(document: ProjectDocument): BodyId[] {
   );
 }
 
+const featureName = (document: ProjectDocument, featureId: string): string =>
+  Object.values(document.nodes).find(
+    (node) => node.kind === 'feature' && node.featureId === featureId
+  )?.name ?? featureId;
+
 function repairsOf(document: ProjectDocument, derived: DerivedState): string[] {
-  const nameOf = (featureId: string) =>
-    Object.values(document.nodes).find(
-      (node) => node.kind === 'feature' && node.featureId === featureId
-    )?.name ?? featureId;
+  const nameOf = (featureId: string) => featureName(document, featureId);
   return [
     ...(derived.referenceRepairs ?? []).map(
       (repair) => `edge references ${nameOf(repair.featureId)}`
@@ -466,16 +478,68 @@ function repairsOf(document: ProjectDocument, derived: DerivedState): string[] {
   ].sort();
 }
 
+const holderOf = (site: TopologySite) => `${site.subject} ${site.field}`;
+const hashOf = (site: TopologySite) =>
+  site.kind === 'topology' ? site.reference.currentHash : site.hash;
+
+/**
+ * The document after the app has stored the repairs `derived` proposes, with
+ * the app's own command. A repair the command does not take stays unapplied,
+ * so the next rebuild proposes it again.
+ */
+export function applyRepairs(
+  document: ProjectDocument,
+  derived: DerivedState
+): ProjectDocument {
+  const command = topologyReferenceRepairCommand(document, derived);
+  return command ? new CommandManager(document).normalize(command) : document;
+}
+
+/**
+ * What a rebuild of the repaired document must give, from the pinned result
+ * of the document before: the same warnings, volumes and landings, every
+ * repaired hash now resolving by its lineage, and nothing left to repair.
+ */
+export function expectedAfterRepairs(
+  document: ProjectDocument,
+  repaired: ProjectDocument,
+  expected: ReplayResult
+): ReplayResult {
+  const after = storedReferences(repaired);
+  return {
+    ...expected,
+    repairs: [],
+    references: Object.fromEntries(
+      storedReferences(document).flatMap((site) => {
+        const pinned = expected.references[holderOf(site)];
+        if (!pinned) return [];
+        const now = after.find(
+          (other) =>
+            other.nodeId === site.nodeId && hashOf(other) === hashOf(site)
+        );
+        return [
+          [
+            holderOf(now ?? site),
+            site.kind === 'hash' && now?.kind === 'topology'
+              ? { ...pinned, how: 'lineage' }
+              : pinned
+          ]
+        ];
+      })
+    )
+  };
+}
+
 /** Rebuilds `document` on a fresh adapter and reports what it found. */
 export async function replayProject(
   document: ProjectDocument
-): Promise<ReplayResult> {
+): Promise<Replay> {
   const claim = claimReferenceRecapture();
   if (!claim) throw new Error('Another build holds the re-capture slot.');
   const adapter = await createExactKernelAdapter();
   try {
     const sites = storedReferences(document).map((site) => ({
-      holder: `${site.subject} ${site.field}`,
+      holder: holderOf(site),
       keys: siteKeys(document, site)
     }));
     const recorder = new LookupRecorder(
@@ -490,7 +554,13 @@ export async function replayProject(
     const built = document.bodyOrder.filter(
       (bodyId) => derived.bodyRepresentations[bodyId]
     );
-    return {
+    const datums = Object.entries(derived.datumPoints ?? {}).map(
+      ([featureId, { x, y, z }]): [string, Point] => [
+        `${featureName(document, featureId)} (${featureId})`,
+        roundedPoint([x, y, z])
+      ]
+    );
+    const result: ReplayResult = {
       warnings: [...derived.warnings],
       repairs: repairsOf(document, derived),
       references: Object.fromEntries(
@@ -527,8 +597,10 @@ export async function replayProject(
               }
             ];
           })
-      )
+      ),
+      ...(datums.length > 0 ? { datums: Object.fromEntries(datums) } : {})
     };
+    return { result, derived };
   } finally {
     adapter.dispose();
     claim.release();

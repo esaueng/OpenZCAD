@@ -9,6 +9,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import {
+  addDatumPoint,
   addPrimitiveFeature,
   addSketchFeature,
   booleanBodies,
@@ -569,6 +570,48 @@ export const RECIPES: Record<string, Recipe> = {
       targetBodyId: last(document),
       ...edgePick([only(corner, 'corner of the second column, second row')]),
       size: 2
+    }).document;
+  },
+
+  /** Design family F5: a datum on a corner that only the pattern made. */
+  'grid-pattern-vertex-datum': async (sync) => {
+    let document = addPrimitiveFeature(start('Grid datum'), {
+      name: 'Block',
+      primitiveKind: 'box',
+      dimensions: { width: 10, height: 8, depth: 4 }
+    });
+    document = patternBody(document, {
+      name: 'Grid pattern',
+      targetBodyId: last(document),
+      patternKind: 'grid',
+      count: 3,
+      axis: 'x',
+      spacing: 15,
+      axis2: 'y',
+      count2: 3,
+      spacing2: 12
+    }).document;
+    const { edges } = await topologyOf(sync, document);
+    // The third column, second row starts at (30, 12).
+    const edge = only(
+      edges.filter((candidate) =>
+        endsOf(candidate).every((end) => near(end[0]!, 30) && near(end[1]!, 12))
+      ),
+      'corner of the third column, second row'
+    );
+    if (!edge.reference) throw new Error('The corner has no lineage name.');
+    return addDatumPoint(document, {
+      name: 'Cell corner',
+      definition: {
+        kind: 'offset',
+        from: {
+          type: 'edge-vertex',
+          bodyId: last(document),
+          edgeReference: edge.reference,
+          end: 1
+        },
+        offset: { x: 0, y: 0, z: 0 }
+      }
     }).document;
   },
 

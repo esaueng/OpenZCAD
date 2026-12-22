@@ -11,22 +11,43 @@
  *
  * Adding writes projects and pins that do not exist yet and never touches one
  * that does. Re-blessing rewrites the pins of the projects it names, never a
- * project. `OPENZCAD_WRITE_PARITY_BASELINES` does neither, so rerecording the
+ * project. CI refuses both. `OPENZCAD_WRITE_PARITY_BASELINES` does neither, so rerecording the
  * STEP corpus cannot accept a lost reference by the way. See `README.md`.
  */
-import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { withoutDerivedProjection } from '@openzcad/document-core';
 import { createExactKernelAdapter } from '@openzcad/kernel-adapter/exact';
-import type { ProjectDocument } from '@openzcad/shared';
+import type { DerivedState, ProjectDocument } from '@openzcad/shared';
 import { afterAll, describe, expect, it } from 'vitest';
 
 import { RECIPES } from './golden-references/authoring';
-import { failureText, replayProblems } from './golden-references/compare';
 import {
+  failureText,
+  pinProblems,
+  replayProblems
+} from './golden-references/compare';
+import {
+  readPins,
+  updatePins,
+  writerModes,
+  type Pin,
+  type Pins
+} from './golden-references/pins';
+import {
+  applyRepairs,
   documentDigest,
+  expectedAfterRepairs,
   hashOnlyVariant,
   openStoredProject,
   replayProject,
@@ -34,28 +55,13 @@ import {
   type ReplayResult
 } from './golden-references/replay';
 
-interface Pin {
-  /** Digest of the stored document these results belong to. */
-  document: string;
-  /** The kernel that produced these results. */
-  kernel: string;
-  saved: ReplayResult;
-  /** The document without lineage references, when it stores any. */
-  hashOnly: ReplayResult | null;
-}
-
 const HERE = join(dirname(fileURLToPath(import.meta.url)), 'golden-references');
 const PROJECTS = join(HERE, 'projects');
 const PINS = join(HERE, 'expected.json');
 
-const ADD = process.env.OPENZCAD_ADD_GOLDEN_PROJECTS === '1';
-const REBLESS = (process.env.OPENZCAD_REBLESS_GOLDEN_REFERENCES ?? '')
-  .split(',')
-  .filter(Boolean);
+const { add: ADD, rebless: REBLESS } = writerModes(process.env);
 
-const pins: Record<string, Pin> = existsSync(PINS)
-  ? (JSON.parse(readFileSync(PINS, 'utf8')) as Record<string, Pin>)
-  : {};
+const pins = readPins(PINS);
 const stored = readdirSync(PROJECTS)
   .filter((file) => file.endsWith('.json'))
   .map((file) => file.slice(0, -'.json'.length));
@@ -93,28 +99,47 @@ async function addProject(key: string): Promise<void> {
   );
 }
 
-/** The pins, one short array per line so a diff shows what moved. */
-const printPins = () =>
-  `${JSON.stringify(
-    Object.fromEntries(
-      Object.entries(pins).sort(([a], [b]) => (a < b ? -1 : 1))
-    ),
-    null,
-    2
-  ).replace(/\[[-\d.e,\s]+\]/g, (list) =>
-    list.replace(/\s+/g, ' ').replace('[ ', '[').replace(' ]', ']')
-  )}\n`;
-
 const check = (title: string, expected: ReplayResult, actual: ReplayResult) => {
   const problems = replayProblems(expected, actual);
   if (problems.length > 0) expect.fail(failureText(title, problems));
 };
 
+/** What differs once the app has stored the repairs `derived` proposes. */
+async function problemsAfterRepairs(
+  document: ProjectDocument,
+  derived: DerivedState,
+  expected: ReplayResult
+): Promise<string[]> {
+  const repaired = applyRepairs(document, derived);
+  const { result } = await replayProject(repaired);
+  return replayProblems(
+    expectedAfterRepairs(document, repaired, expected),
+    result
+  );
+}
+
+/** Holds a project to its pins, then once more with its repairs applied. */
+async function checkReplay(
+  title: string,
+  document: ProjectDocument,
+  expected: ReplayResult
+): Promise<void> {
+  const { result, derived } = await replayProject(document);
+  check(title, expected, result);
+  if (result.repairs.length === 0) return;
+  const problems = await problemsAfterRepairs(document, derived, expected);
+  if (problems.length > 0)
+    expect.fail(failureText(`${title}, with its repairs applied`, problems));
+}
+
+const bareHashResult = (pin: Pin): ReplayResult => ({
+  ...pin.hashOnly!,
+  hashes: pin.saved.hashes
+});
+
 describe('golden references', () => {
-  let changed = false;
-  afterAll(() => {
-    if (changed) writeFileSync(PINS, printPins());
-  });
+  const changes: Pins = {};
+  afterAll(() => updatePins(PINS, pins, changes));
 
   it('re-blesses only projects that exist', () => {
     expect(REBLESS.filter((key) => !pins[key])).toEqual([]);
@@ -143,6 +168,127 @@ describe('golden references', () => {
     ]);
   });
 
+  it('fails on a repair that would break the project it is stored in', async () => {
+    const key = 'imported-plate-hole';
+    const document = hashOnlyVariant(
+      openStoredProject(readFileSync(projectPath(key), 'utf8'))
+    )!;
+    const { derived } = await replayProject(document);
+    const [repair] = derived.faceReferenceRepairs!;
+    const broken: DerivedState = {
+      ...derived,
+      faceReferenceRepairs: [
+        {
+          ...repair!,
+          faceReference: {
+            ...repair!.faceReference,
+            lineageName: `${repair!.faceReference.lineageName}.gone`
+          }
+        }
+      ]
+    };
+    expect(
+      await problemsAfterRepairs(document, broken, bareHashResult(pins[key]!))
+    ).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/Hole .* LOST \(lineage-not-found\)/)
+      ])
+    );
+    // A repair the app would not take is still proposed by the next rebuild.
+    expect(
+      await problemsAfterRepairs(
+        document,
+        { ...derived, faceReferenceRepairs: [] },
+        bareHashResult(pins[key]!)
+      )
+    ).toEqual([expect.stringMatching(/^proposed repairs: expected none/)]);
+  });
+
+  it('fails on a table with entries missing or unknown', () => {
+    const pin = pins['revolve-corner-60-thicken']!;
+    const { saved } = pin;
+    const [body] = Object.keys(saved.hashes);
+    const against = (edit: (table: ReplayResult) => void) => {
+      const table = structuredClone(saved);
+      edit(table);
+      return replayProblems(table, saved);
+    };
+    expect(against(() => undefined)).toEqual([]);
+    expect(against((table) => (table.hashes = {}))).toEqual([
+      expect.stringMatching(/its hashes are not pinned/)
+    ]);
+    expect(against((table) => table.hashes[body!]!.faces.pop())).toEqual([
+      expect.stringMatching(/1 of 5 faces answer to a hash that is not pinned/)
+    ]);
+    expect(
+      against((table) => (table.hashes.Gone = { faces: [], edges: [] }))
+    ).toEqual([expect.stringMatching(/body Gone: is gone/)]);
+
+    const shaped = (edit: (copy: Record<string, unknown>) => void) => {
+      const copy = structuredClone(pin) as unknown as Record<string, unknown>;
+      edit(copy);
+      return pinProblems(copy as unknown as Pin);
+    };
+    expect(shaped(() => undefined)).toEqual([]);
+    expect(shaped((copy) => delete copy.hashOnly)).toHaveLength(1);
+    expect(shaped((copy) => (copy.note = ''))).toHaveLength(1);
+    expect(
+      shaped((copy) => delete (copy.saved as Partial<ReplayResult>).hashes)
+    ).toHaveLength(1);
+  });
+
+  it('fails on a datum that moved or is not pinned', () => {
+    const { saved } = pins['grid-pattern-vertex-datum']!;
+    const [datum] = Object.keys(saved.datums!);
+    const moved = structuredClone(saved);
+    moved.datums![datum!]![0] += 1e-3;
+    expect(replayProblems(saved, moved)).toEqual([
+      expect.stringMatching(/datum Cell corner .* MOVED/)
+    ]);
+    const { datums: _datums, ...rest } = saved;
+    expect(replayProblems(rest, saved)).toEqual([
+      expect.stringMatching(/datum Cell corner .* is not pinned/)
+    ]);
+    expect(replayProblems(saved, rest)).toEqual([
+      expect.stringMatching(/datum Cell corner .* is gone/)
+    ]);
+  });
+
+  it('refuses to write in CI', () => {
+    const rebless = { OPENZCAD_REBLESS_GOLDEN_REFERENCES: 'a, b' };
+    expect(writerModes(rebless)).toEqual({ add: false, rebless: ['a', 'b'] });
+    expect(writerModes({ CI: 'true' })).toEqual({ add: false, rebless: [] });
+    for (const mode of [rebless, { OPENZCAD_ADD_GOLDEN_PROJECTS: '1' }])
+      expect(() => writerModes({ CI: 'true', ...mode })).toThrow(
+        /read-only in CI/
+      );
+  });
+
+  it('keeps what another run wrote to the table meanwhile', async () => {
+    const folder = mkdtempSync(join(tmpdir(), 'golden-references-'));
+    try {
+      const path = join(folder, 'expected.json');
+      const pin = pins['revolve-corner-60-thicken']!;
+      const by = (kernel: string): Pin => ({ ...pin, kernel });
+      const start: Pins = { a: by('old'), b: by('old'), c: by('old') };
+      writeFileSync(path, JSON.stringify(start));
+      // Both runs read `start`; each re-blesses its own project.
+      await Promise.all([
+        updatePins(path, start, { a: by('first') }),
+        updatePins(path, start, { b: by('second') })
+      ]);
+      const both = { a: by('first'), b: by('second'), c: by('old') };
+      expect(readPins(path)).toEqual(both);
+      await expect(
+        updatePins(path, start, { a: by('third'), c: by('third') })
+      ).rejects.toThrow(/Another run changed the pins of a meanwhile/);
+      expect(readPins(path)).toEqual(both);
+      expect(readdirSync(folder)).toEqual(['expected.json']);
+    } finally {
+      rmSync(folder, { recursive: true });
+    }
+  });
+
   describe.each(keys)('%s', (key) => {
     let document: ProjectDocument | undefined;
     let pin: Pin | undefined = pins[key];
@@ -168,26 +314,26 @@ describe('golden references', () => {
       document = openStoredProject(text);
       if (ADD ? !pin : REBLESS.includes(key)) {
         const variant = hashOnlyVariant(document);
-        pin = pins[key] = {
-          document: digest,
-          kernel: kernelVersion(),
-          saved: await replayProject(document),
-          hashOnly: variant && {
-            ...(await replayProject(variant)),
-            hashes: {}
-          }
-        };
-        changed = true;
+        const { result: saved } = await replayProject(document);
+        let hashOnly: Pin['hashOnly'] = null;
+        if (variant) {
+          const { hashes, ...rest } = (await replayProject(variant)).result;
+          expect(hashes).toEqual(saved.hashes);
+          hashOnly = rest;
+        }
+        pin = { document: digest, kernel: kernelVersion(), saved, hashOnly };
+        changes[key] = pin;
       }
       if (!pin)
         expect.fail(
           `Stored project "${key}" has no pinned results; record them with OPENZCAD_ADD_GOLDEN_PROJECTS=1.`
         );
+      expect(pinProblems(pin)).toEqual([]);
     });
 
     it('keeps every stored reference', async (context) => {
       if (!pin || !document) return context.skip('see the failure above');
-      check(key, pin.saved, await replayProject(document));
+      await checkReplay(key, document, pin.saved);
     });
 
     it('keeps every reference saved as a bare hash', async (context) => {
@@ -196,10 +342,10 @@ describe('golden references', () => {
       expect(variant === null).toBe(pin.hashOnly === null);
       if (!variant || !pin.hashOnly)
         return context.skip('stores no lineage to begin with');
-      check(
+      await checkReplay(
         `${key}, references without lineage`,
-        pin.hashOnly,
-        await replayProject(variant)
+        variant,
+        bareHashResult(pin)
       );
     });
   });

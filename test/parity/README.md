@@ -68,11 +68,18 @@ For each project the suite compares:
   area or length, centroid and carrier, never the hash. A reference that
   silently lands on another face fails as `MOVED`;
 - the face and edge hashes of the plain bodies, those built before the first
-  feature that holds a reference: each must still be found as often as it was;
-- the volume of each final body, to 1e-6 relative.
+  feature that holds a reference: each must still be found as often as it was,
+  and one the table does not hold fails too, so coverage cannot shrink unseen;
+- the volume of each final body, to 1e-6 relative, and the position of each
+  datum point.
 
 A project that stores lineage references is replayed a second time without
 them, as an older project would have been saved.
+
+When a rebuild proposes reference repairs, the suite stores them with the
+command the app uses and rebuilds the repaired document on a fresh kernel. It
+must give the same warnings, landings and volumes, find every repaired
+reference by its lineage, and propose nothing more.
 
 ### When it fails
 
@@ -81,13 +88,21 @@ already exist. It is not a stale baseline, and turning a kernel update green
 by re-blessing it needs the maintainer's decision. The kernel change needs a
 fix, an opt-in, or a migration that carries the old references over.
 
+Warnings are compared word for word, because users read them and they carry no
+stable id. When only the wording of a warning changed, and no reference is
+`LOST` or `MOVED`, re-blessing that project in the same pull request is
+routine.
+
 ```bash
-# After that decision only: rewrite the pins of the projects named.
+# Rewrite the pins of the projects named.
 OPENZCAD_REBLESS_GOLDEN_REFERENCES=<project>[,<project>] \
   pnpm test:parity-corpus golden-references
 ```
 
-Re-blessing never writes a project. `OPENZCAD_WRITE_PARITY_BASELINES` does not
+Re-blessing never writes a project, and only the named entries of
+`expected.json` change; if another run changed one of them meanwhile, nothing
+is written. Both this and adding a project are refused when `CI` is set.
+`OPENZCAD_WRITE_PARITY_BASELINES` does not
 re-bless these pins, so rerecording the STEP corpus cannot accept a loss.
 
 ### Adding a project
