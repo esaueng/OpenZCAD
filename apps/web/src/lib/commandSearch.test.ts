@@ -107,3 +107,57 @@ describe('command search', () => {
     expect(loadRecentCommands(null)).toEqual([]);
   });
 });
+
+describe('other names and slips', () => {
+  const commands = [
+    cmd('tool-extrude', 'Extrude', { description: 'Raise a sketch region' }),
+    cmd('tool-fillet', 'Fillet', { description: 'Pick edges to soften' }),
+    cmd('tool-hole', 'Hole'),
+    cmd('tool-box', 'Box'),
+    cmd('view-fit', 'Fit view', { group: 'View' })
+  ];
+  const found = (query: string) =>
+    rankedCommands(commands, query).map((command) => command.id);
+
+  it.each([
+    ['round', 'tool-fillet'],
+    ['radius', 'tool-fillet'],
+    ['drill', 'tool-hole'],
+    ['cube', 'tool-box'],
+    ['zoom', 'view-fit']
+  ])('%s finds what else it is called', (query, id) => {
+    expect(found(query)).toEqual([id]);
+  });
+
+  it.each([
+    ['filet', 'tool-fillet'],
+    ['fillett', 'tool-fillet'],
+    ['fillte', 'tool-fillet'],
+    ['extrde', 'tool-extrude'],
+    ['wxtrude', 'tool-extrude'],
+    ['exrtu', 'tool-extrude']
+  ])('%s finds the name it is one slip from', (query, id) => {
+    expect(found(query)).toEqual([id]);
+  });
+
+  it('looks for a slip only when nothing matches as typed, and never in short words', () => {
+    expect(
+      rankedCommands([cmd('a', 'Shell'), cmd('b', 'Shelf')], 'shell').map(
+        (command) => command.id
+      )
+    ).toEqual(['a']);
+    expect(found('bax')).toEqual([]);
+    expect(found('zzqx')).toEqual([]);
+  });
+
+  it('ranks a name over what a command says of itself', () => {
+    const edge = [
+      cmd('a', 'Fillet', { description: 'Pick edges to soften' }),
+      cmd('b', 'Edge break')
+    ];
+    expect(rankedCommands(edge, 'edge').map((c) => c.id)).toEqual(['b']);
+    expect(rankedCommands([edge[0]!], 'edge').map((c) => c.id)).toEqual(['a']);
+    // Only at the start of a word: "dges" is no search.
+    expect(rankedCommands([edge[0]!], 'dges')).toEqual([]);
+  });
+});

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Check, CircleHelp, Paperclip, X } from 'lucide-react';
+import { EXPRESSION_FIELD_PROPS } from '../lib/typedNumber';
 import {
   platformShortcutLabel,
   type PlatformShortcutCopy
@@ -153,8 +154,10 @@ function completionOf(typed: string, command: PaletteCommand | undefined) {
  * What a search that found nothing says: where to look instead, rather than
  * a dead end (I20).
  */
-export function noMatchMessage(typed: string): string {
+export function noMatchMessage(typed: string, touchOnly = false): string {
   const words = typed.trim();
+  if (touchOnly)
+    return `No command matches “${words}”. Clear it to see what you can do, or try “help”.`;
   return `No command matches “${words}”. Clear it and press ↓ to list all, or search “help”.`;
 }
 
@@ -404,7 +407,7 @@ export function CommandBar({
                 ? ''
                 : browsing
                   ? 'Nothing runs here now. Type to search every command.'
-                  : noMatchMessage(typed)}
+                  : noMatchMessage(typed, touchOnly)}
             </p>
             {hasRows && (
               <div
@@ -576,8 +579,8 @@ export function CommandBar({
             className="command-bar-input"
             value={query}
             placeholder={placeholder()}
-            spellCheck={false}
-            autoComplete="off"
+            {...EXPRESSION_FIELD_PROPS}
+            enterKeyHint="search"
             role="combobox"
             aria-label="Search commands"
             // ARIA names the modifiers Meta and Control.

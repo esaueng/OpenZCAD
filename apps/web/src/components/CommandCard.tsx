@@ -833,15 +833,21 @@ export function CommandCard({
                     <button
                       type="button"
                       className="oz-segment"
-                      aria-pressed={drawerFilter === 'fits'}
-                      onClick={() => onDrawerFilterChange('fits')}
+                      // A search looks through every tool, whatever was
+                      // chosen here: it is All while there is one, and
+                      // choosing this ends the search.
+                      aria-pressed={drawerFilter === 'fits' && !searching}
+                      onClick={() => {
+                        if (searching) setQuery('');
+                        onDrawerFilterChange('fits');
+                      }}
                     >
                       {fitsLabel}
                     </button>
                     <button
                       type="button"
                       className="oz-segment"
-                      aria-pressed={drawerFilter === 'all'}
+                      aria-pressed={drawerFilter === 'all' || searching}
                       onClick={() => onDrawerFilterChange('all')}
                     >
                       All {TOOL_COUNT}
