@@ -582,7 +582,31 @@ test(
       await expect(activate('Blade A 2')).toBeFocused();
       await expect(canvas).toHaveAttribute('data-e2e-rendered-bodies', '3');
 
+      // The active part's row offers nothing to activate: over "Not joined"
+      // the word read "Not Active". Another part's row still does.
       const xField = placement.getByRole('spinbutton', { name: 'X' });
+      await xField.focus();
+      const offered = async (part: string) => {
+        const row = activate(part).locator('..');
+        await row.hover({ position: { x: 20, y: 10 } });
+        // Once its fade is over: at the start of it either answer reads 0.
+        return row.evaluate(async (element) => {
+          await new Promise((done) =>
+            requestAnimationFrame(() => requestAnimationFrame(done))
+          );
+          await Promise.all(
+            element
+              .getAnimations({ subtree: true })
+              .map((each) => each.finished)
+          );
+          return getComputedStyle(
+            element.querySelector('.assembly-row-text-action')!
+          ).opacity;
+        });
+      };
+      expect(await offered('Blade A 2')).toBe('0');
+      expect(await offered('Blade A')).toBe('1');
+
       await xField.fill('45');
       const before = await canvas.screenshot();
       await xField.press('Enter');

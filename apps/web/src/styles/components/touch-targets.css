@@ -728,6 +728,10 @@
     width: 44px;
     height: 44px;
   }
+
+  .assembly-row-line {
+    --row-pin-w: 46px;
+  }
 }
 
 /* The sketch relations, in two columns: thirteen of them in one would be
