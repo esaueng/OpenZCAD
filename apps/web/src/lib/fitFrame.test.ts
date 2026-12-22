@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  compactSheetStands,
   compactSideSheetRect,
   cornersClearOfStage,
   cornersOffCanvas,
@@ -1225,6 +1226,21 @@ describe('the compact stage', () => {
     const phone = compact([736, 414], 349);
     phone.add('compact-sheet', [368, 52, 736, 349], { 'data-detent': 'half' });
     expect(compactSideSheetRect(phone.canvas)?.left).toBe(368);
+  });
+
+  it('tells a sheet standing over the stage from one at rest or shut', () => {
+    const { canvas, add } = compact([393, 852], 760);
+    expect(compactSheetStands(canvas)).toBe(false);
+    const sheet = add('compact-sheet', [0, 700, 393, 760], {
+      'data-detent': 'peek'
+    });
+    expect(compactSheetStands(canvas)).toBe(false);
+    for (const detent of ['half', 'full']) {
+      sheet.dataset.detent = detent;
+      expect(compactSheetStands(canvas)).toBe(true);
+    }
+    sheet.hidden = true;
+    expect(compactSheetStands(canvas)).toBe(false);
   });
 
   it('counts a model under a bar of the shell as covered', () => {
