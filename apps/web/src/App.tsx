@@ -584,7 +584,7 @@ import {
   STALE_CHUNK_MESSAGE,
   type ReloadPrompt
 } from './lib/staleChunk';
-import { lockAccountsExcept } from './lib/e2ee/unlockedKeys';
+import { lockAccountsExcept, unlockedAccount } from './lib/e2ee/unlockedKeys';
 import {
   allowKeySession,
   announceKeySessionChange,
@@ -11251,12 +11251,14 @@ export function App() {
             lastSyncedVersionPromise
           ]);
         if (!isCurrent()) return;
-        const merged = (listed?.projects ?? []).map((project) =>
-          withVerifiedShelfMetadata(
-            project,
-            verifiedMetadata.get(project.projectId)
-          )
-        );
+        const withVerified = (projects: ProjectSummary[]) =>
+          projects.map((project) =>
+            withVerifiedShelfMetadata(
+              project,
+              verifiedMetadata.get(project.projectId)
+            )
+          );
+        const merged = withVerified(listed?.projects ?? []);
         const rememberedRemote = rememberedRemoteResult.document;
         const accountOwnsStartupProject = Boolean(
           startupProjectId && listed?.cloudProjectIds.has(startupProjectId)
@@ -11374,7 +11376,16 @@ export function App() {
             activeSession?.userId ?? null
           );
           if (!kept) return;
-          setProjects(kept.projects(merged));
+          // Names verified while the thumbnails were prepared were applied to
+          // the shelf this replaces, so they are applied again here, unless
+          // the account has locked since.
+          setProjects(
+            kept.projects(
+              activeSession && unlockedAccount(activeSession.userId)
+                ? withVerified(merged)
+                : merged
+            )
+          );
           setCloudProjectIds(kept.cloudProjectIds());
           setAccountProjectListReached(listed.remoteReached);
           setCloudAvailable(canUseCloud);
