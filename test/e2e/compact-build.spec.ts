@@ -439,7 +439,7 @@ test.describe('Build in the compact workspace', () => {
       Object.defineProperty(window, 'visualViewport', { value: viewport });
     });
     const size = { width: 393, height: 852 };
-    await openCompact(page, size);
+    await openCompact(page, size, null);
     const shell = page.locator('.app-shell');
     // A pinch on the chrome must not zoom the page; the canvas has its own.
     await expect(shell).toHaveCSS('touch-action', 'pan-x pan-y');

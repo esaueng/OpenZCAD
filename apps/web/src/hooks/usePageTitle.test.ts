@@ -30,10 +30,12 @@ describe('the page title', () => {
   });
 
   it('leaves a page that names itself alone', () => {
-    const { rerender } = renderHook(
-      ({ title }: { title: string | null }) => usePageTitle(title),
-      { initialProps: { title: 'Bracket · OpenZCAD' as string | null } }
-    );
+    const initialProps: { title: string | null } = {
+      title: 'Bracket · OpenZCAD'
+    };
+    const { rerender } = renderHook(({ title }) => usePageTitle(title), {
+      initialProps
+    });
     expect(document.title).toBe('Bracket · OpenZCAD');
     document.title = 'Shared model · OpenZCAD';
     rerender({ title: null });
