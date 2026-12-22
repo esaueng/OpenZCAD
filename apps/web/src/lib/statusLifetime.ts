@@ -10,7 +10,8 @@ export const STATUS_LIFETIME_MS = 8000;
 
 /**
  * The same on a touch workspace, where the line stands over the model: long
- * enough for its few words. A warning keeps the full time.
+ * enough for its few words. A warning keeps the full time, and so does a
+ * line with a button on it.
  */
 export const TOUCH_STATUS_LIFETIME_MS = 4000;
 

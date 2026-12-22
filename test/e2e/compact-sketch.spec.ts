@@ -111,7 +111,7 @@ async function tapPlane(page: Page, points: [number, number][]) {
   for (const point of screen) {
     const onCanvas = await page.evaluate(
       ({ x, y }) =>
-        document.elementFromPoint(x, y)?.closest('.viewer-host') !== null,
+        Boolean(document.elementFromPoint(x, y)?.closest('.viewer-host')),
       point
     );
     expect(onCanvas, `(${point.x}, ${point.y}) is on the canvas`).toBe(true);
@@ -317,7 +317,7 @@ test.describe('the compact sketch', () => {
         await tapPlane(page, [
           [-25, 0],
           [25, 0],
-          [32, 14]
+          [22, 14]
         ]);
         await tapTool(page, 'Select');
         let count = await expectMoreThan(page, 1);

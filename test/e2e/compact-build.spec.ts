@@ -228,8 +228,9 @@ async function projected(
 }
 
 /**
- * Every value chip drawn on the stage stands clear of the sheet beside it,
- * held landscape: none under it, where it could be neither read nor tapped.
+ * Every value chip drawn on the stage stands clear of the sheet, held
+ * landscape: over its row at peek, beside it once it is raised. None is under
+ * it, where it could be neither read nor tapped.
  */
 async function expectChipsBesideSideSheet(page: Page) {
   await expect
@@ -252,9 +253,10 @@ async function expectChipsBesideSideSheet(page: Page) {
           return chips.length === 0
             ? ['no chip drawn']
             : chips
-                .filter(
-                  (chip) => chip.getBoundingClientRect().right > sheet.left
-                )
+                .filter((chip) => {
+                  const box = chip.getBoundingClientRect();
+                  return box.right > sheet.left && box.bottom > sheet.top;
+                })
                 .map((chip) => chip.textContent?.trim() ?? '');
         }),
       { timeout: 20_000 }
@@ -1129,9 +1131,10 @@ test.describe('Build in the compact workspace', () => {
       await expect(sheet(page)).toHaveAttribute('data-detent', 'peek');
       await waitForSheetToSettle(page);
       await waitForStillViewport(page);
-      // The arrow itself, what a drag takes, stands beside the sheet: not
-      // only its value. Raised to half, the sheet stands the stage's whole
-      // height, and still nothing of it is over the arrow.
+      // The arrow itself, what a drag takes, is clear of the sheet: not
+      // only its value. At peek the sheet is a row the stage goes on over;
+      // raised to half it stands the stage's whole height, with the arrow
+      // beside it.
       for (const detent of ['peek', 'half']) {
         if (detent === 'half') {
           const grabber = sheet(page).getByRole('slider', {
@@ -1144,9 +1147,10 @@ test.describe('Build in the compact workspace', () => {
           await waitForStillViewport(page);
         }
         const at = await pushPullHandle(page);
-        expect(at.x, `${detent}: ${JSON.stringify(at)}`).toBeLessThan(
-          at.sheetLeft
-        );
+        if (detent === 'half')
+          expect(at.x, `${detent}: ${JSON.stringify(at)}`).toBeLessThan(
+            at.sheetLeft
+          );
         expect(at.covered, `${detent}: ${JSON.stringify(at)}`).toBe(false);
         await expectChipsBesideSideSheet(page);
       }

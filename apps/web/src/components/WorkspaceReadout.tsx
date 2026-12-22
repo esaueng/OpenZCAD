@@ -424,8 +424,11 @@ export function WorkspaceReadout({
   // page could not draw — a viewer frame holding the main thread — does not
   // use it up (lib/statusLifetime).
   const [expiredAt, setExpiredAt] = useState<number | null>(null);
+  // A line with a button keeps the full time: by keyboard or by a screen
+  // reader its Undo takes longer to reach than its words do to read.
+  const offersAction = Boolean(onUndo) || statusAction !== null;
   const lifetime =
-    compactShell && !statusRefusal && tone !== 'warning'
+    compactShell && !statusRefusal && tone !== 'warning' && !offersAction
       ? TOUCH_STATUS_LIFETIME_MS
       : STATUS_LIFETIME_MS;
   useEffect(() => {

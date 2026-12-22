@@ -64,6 +64,23 @@ function reachable(control: Locator) {
   });
 }
 
+/**
+ * Whether the notice is on top at its centre. Beside a running command it
+ * takes no press (the model under it does), so the press is asked for first.
+ */
+function drawnOnTop(notice: Locator) {
+  return notice.evaluate((element: HTMLElement) => {
+    element.style.pointerEvents = 'auto';
+    const box = element.getBoundingClientRect();
+    const hit = document.elementFromPoint(
+      box.x + box.width / 2,
+      box.y + box.height / 2
+    );
+    element.style.pointerEvents = '';
+    return hit !== null && element.contains(hit);
+  });
+}
+
 async function shot(page: Page, name: string) {
   await test.info().attach(name, {
     body: await page.screenshot(),
@@ -642,14 +659,25 @@ for (const { width, height } of [
     // stage, shows on the stage rather than under the top bar's mode
     // switch (preview review).
     const box = page.getByRole('group', { name: 'Box command' });
-    await box.getByRole('button', { name: /^Cancel/ }).tap();
-    await page.keyboard.press('b');
+    // B follows at once: a command started later retires the notice instead.
+    await box.getByRole('button', { name: /^Cancel/ }).evaluate(
+      (cancel: HTMLElement) =>
+        new Promise<void>((resolve) => {
+          cancel.click();
+          requestAnimationFrame(() => {
+            document.body.dispatchEvent(
+              new KeyboardEvent('keydown', { key: 'b', bubbles: true })
+            );
+            resolve();
+          });
+        })
+    );
     await expect(box).toBeVisible();
     const said = page.locator(
       '.workspace-toast:not(.hidden) .workspace-toast-body'
     );
     await expect(said).toContainText('Box canceled');
-    await expect.poll(() => reachable(said)).toBe(true);
+    await expect.poll(() => drawnOnTop(said)).toBe(true);
     const top = (await page.locator('.topbar').boundingBox())!;
     expect((await said.boundingBox())!.y).toBeGreaterThanOrEqual(
       top.y + top.height

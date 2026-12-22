@@ -9,7 +9,8 @@ import { STATUS_MIN_DWELL_MS } from '../hooks/usePacedStatus';
 import { EditRefusal } from './EditRefusal';
 import {
   STATUS_CLOCK_STEP_MS,
-  STATUS_LIFETIME_MS
+  STATUS_LIFETIME_MS,
+  TOUCH_STATUS_LIFETIME_MS
 } from '../lib/statusLifetime';
 import {
   keepMessage,
@@ -1195,6 +1196,56 @@ describe('WorkspaceReadout', () => {
       screen.getByRole('group', { name: 'Workspace status' })
     ).toHaveTextContent('sync');
   });
+
+  it.each([
+    ['its words alone go sooner', undefined, null],
+    ['with an Undo it keeps its full time', vi.fn(), null],
+    [
+      'with a remedy it keeps its full time',
+      undefined,
+      { id: 'take-over', label: 'Take over', run: vi.fn() }
+    ]
+  ])(
+    'clears a compact status off the model in time: %s',
+    (_, onUndo, action) => {
+      // Cut to four seconds with its Undo on it, the line left while the Tab
+      // key was still on its way there.
+      vi.useFakeTimers();
+      try {
+        render(
+          <CompactCommandRowContext.Provider
+            value={{ host: null, report() {} }}
+          >
+            <WorkspaceReadout
+              status="Added box."
+              statusAt={Date.now()}
+              tone="ready"
+              onOpenLog={vi.fn()}
+              onUndo={onUndo}
+              statusAction={action}
+              {...SUMMARY}
+              prompt={null}
+              searchBar={null}
+            />
+          </CompactCommandRowContext.Provider>
+        );
+        const line = screen.getByRole('contentinfo');
+        act(() => {
+          vi.advanceTimersByTime(
+            TOUCH_STATUS_LIFETIME_MS + STATUS_CLOCK_STEP_MS
+          );
+        });
+        if (onUndo || action) expect(line).not.toHaveClass('hidden');
+        else expect(line).toHaveClass('hidden');
+        act(() => {
+          vi.advanceTimersByTime(STATUS_LIFETIME_MS);
+        });
+        expect(line).toHaveClass('hidden');
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+  );
 
   it("keeps the compact status as text on the sheet's layer at full height", async () => {
     // #2299 draws the footer on the notice host while the sheet is at full;
