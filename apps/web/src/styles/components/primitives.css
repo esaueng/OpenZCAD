@@ -144,6 +144,8 @@ input[role='spinbutton'][aria-invalid='true'],
   min-width: 100%;
   color: var(--color-warning);
   font-size: var(--fs-xs);
+  /* It may stand inside the field's own label, whose weight is the name's. */
+  font-weight: 400;
   line-height: 1.35;
   overflow-wrap: anywhere;
   white-space: normal;
@@ -166,6 +168,7 @@ input[role='spinbutton'][aria-invalid='true'],
     .motion-number,
     .analysis-field,
     .sketch-palette-number,
+    .transform-stamps,
     .rail-section-panel
   )
   > .typed-refusal {

@@ -8,7 +8,8 @@ import {
 import {
   EXPRESSION_FIELD_PROPS,
   numberKeyboard,
-  readTypedNumber
+  readTypedNumber,
+  type TypedNumber
 } from '../../lib/typedNumber';
 import { useTypedRefusal, type TypedRefusal } from '../typedRefusal';
 
@@ -95,6 +96,27 @@ export function NumberInput({
   );
 }
 
+/** `typed`, refused with the range it must be in when it is outside it. */
+function withinBounds(
+  typed: TypedNumber,
+  { min, max }: Pick<NumberAttributes, 'min' | 'max'>
+): TypedNumber {
+  if (
+    !typed.ok ||
+    (typed.value >= (min ?? -Infinity) && typed.value <= (max ?? Infinity))
+  )
+    return typed;
+  return {
+    ok: false,
+    reason:
+      min === undefined
+        ? `Enter ${max} or less.`
+        : max === undefined
+          ? `Enter ${min} or more.`
+          : `Enter ${min} to ${max}.`
+  };
+}
+
 /** The refusal's marks, or the caller's own while there is none. */
 function withRefusal(
   { inputProps }: TypedRefusal,
@@ -116,9 +138,11 @@ interface NumberEntryProps extends Omit<NumberAttributes, 'onBlur'> {
  * A number applied as it is typed. The entry stays in the field while it is
  * on its way to one ("-", "1," before "1,5"): bound straight to the value, a
  * lone "-" read as 0 and rewrote the field, so typing -5 produced 05. One it
- * cannot read is explained once the user stops at it, on Enter or on leaving
- * the field, and stays there to be corrected; what was applied on the way to
- * it (1.23, before `1,234`) is taken back.
+ * cannot read, or outside the bounds, is explained once the user stops at
+ * it, on Enter or on leaving the field, and stays there to be corrected;
+ * what was applied on the way to it (1.23, before `1,234`) is taken back.
+ * Neither outlives the value it was typed over: one set from elsewhere (the
+ * Move gizmo, another selection) replaces it.
  */
 export function LiveNumberInput({
   value,
@@ -137,15 +161,38 @@ export function LiveNumberInput({
   const [draft, setDraft] = useState<string | null>(null);
   /** The value the entry in progress began at. */
   const before = useRef(value);
+  /** The values handed on and not yet seen back as `value`, oldest first. */
+  const sent = useRef<number[]>([]);
   const own = useTypedRefusal();
   const refusal = shared ?? own;
-  /** Whether the entry could not be read; says why. */
+  const { refuse } = refusal;
+  const read = (text: string) =>
+    withinBounds(readTypedNumber(text, { whole }), { min, max });
+  /** The value as it stands once everything handed on is back. */
+  const standing = () => sent.current.at(-1) ?? value;
+  const send = (next: number) => {
+    if (tidy(next) !== tidy(standing())) sent.current.push(next);
+    onValue(next);
+  };
+  useEffect(() => {
+    const at = sent.current.findIndex((next) => tidy(next) === tidy(value));
+    if (at >= 0) {
+      sent.current.splice(0, at + 1);
+      return;
+    }
+    // Not this field's own: an entry kept over it would be written back on
+    // the next blur, and undo a drag without a word.
+    sent.current = [];
+    setDraft(null);
+    refuse(null);
+  }, [value, refuse]);
+  /** Whether the entry could not be taken; says why. */
   const refused = () => {
     if (draft === null || draft.trim() === '') return false;
-    const typed = readTypedNumber(draft, { whole });
+    const typed = read(draft);
     if (typed.ok) return false;
-    refusal.refuse(typed.reason);
-    if (value !== before.current) onValue(before.current);
+    refuse(typed.reason);
+    if (tidy(standing()) !== tidy(before.current)) send(before.current);
     return true;
   };
   return (
@@ -161,14 +208,9 @@ export function LiveNumberInput({
         onText={(text) => {
           if (draft === null) before.current = value;
           setDraft(text);
-          refusal.refuse(null);
-          const typed = readTypedNumber(text, { whole });
-          if (
-            typed.ok &&
-            typed.value >= (min ?? -Infinity) &&
-            typed.value <= (max ?? Infinity)
-          )
-            onValue(typed.value);
+          refuse(null);
+          const typed = read(text);
+          if (typed.ok) send(typed.value);
         }}
         onKeyDown={(event) => {
           onKeyDown?.(event);
@@ -176,11 +218,13 @@ export function LiveNumberInput({
             // An emptied or half-typed field holds no value of its own;
             // Enter would apply the last one, which it no longer shows.
             if (refused() || draft?.trim() === '') event.preventDefault();
+            // Applied: a later entry that is refused goes back to this one.
+            else before.current = standing();
           } else if (event.key === 'Escape' && refusal.reason !== null) {
             // The entry is given up first; the next Escape is the card's.
             event.preventDefault();
             event.stopPropagation();
-            refusal.refuse(null);
+            refuse(null);
             setDraft(null);
           }
         }}

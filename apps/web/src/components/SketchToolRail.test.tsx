@@ -437,12 +437,18 @@ describe('SketchToolRail', () => {
     expect(commits.at(-1)).toBe(0.5);
     expect(commits).not.toContain(0);
 
-    // An out-of-range entry stays a draft; leaving the field shows the
-    // spacing still in force.
+    // An out-of-range entry stays a draft. Leaving the field says why it is
+    // not the spacing, which is the last one entered; Escape shows it again.
+    await user.keyboard('{Enter}');
     await user.clear(field);
     await user.type(field, '0');
     expect(commits.at(-1)).toBe(0.5);
     await user.tab();
+    expect(field).toHaveValue('0');
+    expect(field).toHaveAccessibleDescription('Enter 0.001 to 10000.');
+    expect(commits.at(-1)).toBe(0.5);
+    await user.click(field);
+    await user.keyboard('{Escape}');
     expect(field).toHaveValue('0.5');
   });
 

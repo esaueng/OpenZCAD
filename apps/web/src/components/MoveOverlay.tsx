@@ -290,18 +290,22 @@ export function MoveOverlay({
   // How far it has gone, said in the bar once it has: the gizmo's own label
   // went back to the bare axis on release, and the distance was then to be
   // read only behind Options.
-  const moved = [
-    ...MOVE_AXES.filter((axis) => fieldValue(values.translation[axis])).map(
-      (axis) =>
-        `${axis.toUpperCase()} ${formatNumber(values.translation[axis])} ${unitText}`
-    ),
-    ...(hideRotation
-      ? []
-      : MOVE_AXES.filter((axis) => fieldValue(values.rotationDeg[axis])).map(
-          (axis) =>
-            `${formatNumber(values.rotationDeg[axis])}° about ${axis.toUpperCase()}`
-        ))
-  ].join(' · ');
+  const movedText = ({ translation, rotationDeg }: MoveOverlayValues) =>
+    [
+      ...MOVE_AXES.filter((axis) => fieldValue(translation[axis])).map(
+        (axis) =>
+          `${axis.toUpperCase()} ${formatNumber(translation[axis])} ${unitText}`
+      ),
+      ...(hideRotation
+        ? []
+        : MOVE_AXES.filter((axis) => fieldValue(rotationDeg[axis])).map(
+            (axis) =>
+              `${formatNumber(rotationDeg[axis])}° about ${axis.toUpperCase()}`
+          ))
+    ].join(' · ') ||
+    `${hideRotation ? 'drag the arrows' : 'drag the arrows or rings'} · Shift moves freely`;
+  const moved = movedText(values);
+  const settled = movedText(committedValues);
   const setValue = (
     group: 'translation' | 'rotationDeg',
     axis: (typeof MOVE_AXES)[number],
@@ -391,8 +395,13 @@ export function MoveOverlay({
                 : 'A copy of '
               : ''}
             <span className="move-target-name">{bodyName}</span> ·{' '}
-            {moved ||
-              `${hideRotation ? 'drag the arrows' : 'drag the arrows or rings'} · Shift moves freely`}
+            {/* The line is announced as it changes. A drag changes it with
+                every movement, so the numbers on their way are drawn only,
+                and the one it settles at is said. */}
+            <span className={moved === settled ? undefined : 'visually-hidden'}>
+              {settled}
+            </span>
+            {moved === settled ? null : <span aria-hidden="true">{moved}</span>}
           </>
         )}
       </span>
@@ -574,8 +583,12 @@ export function MoveOverlay({
         const refused = event.currentTarget.querySelector<HTMLElement>(
           'input[aria-invalid="true"]'
         );
-        if (refused) refused.focus();
-        else if (canApply) onConfirm();
+        if (refused) {
+          // Closed Options draw nothing, so a field in them takes no focus:
+          // Done did nothing, with no word of why.
+          if (optionsRef.current) optionsRef.current.open = true;
+          refused.focus();
+        } else if (canApply) onConfirm();
       }}
     >
       {tray ? (
