@@ -144,7 +144,7 @@ test('repairs legacy topology in Tweak and keeps parameter edits through reload'
   await radius.fill('-1');
   await radius.press('Enter');
   await expect(page.getByRole('alert')).toContainText('No change applied');
-  await expect(radius).toHaveValue('19');
+  await expect(radius).toHaveValue('-1');
   expect((await savedProject(page))?.version).toBe(before?.version);
   await radius.fill('20');
   await radius.press('Enter');

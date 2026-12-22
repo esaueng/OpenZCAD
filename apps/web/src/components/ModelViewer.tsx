@@ -641,6 +641,7 @@ import {
 } from '../lib/sketch/valueResolver';
 import { reducesMotion } from '../lib/reducedMotion';
 import { traceFaceDrag } from '../lib/faceDragTrace';
+import { numberKeyboard, readTypedNumber } from '../lib/typedNumber';
 import { releaseFocusOutside } from '../lib/viewportFocus';
 import {
   IMAGE_UNSELECTED_STYLE,
@@ -17621,7 +17622,9 @@ export function ModelViewer({
                 // jump the instant it is clicked.
                 input.style.width = `${Math.ceil(valueButton.getBoundingClientRect().width)}px`;
                 input.value = String(shownRounded);
-                input.inputMode = 'decimal';
+                input.inputMode = numberKeyboard({ min: 0 });
+                input.enterKeyHint = 'done';
+                input.autocomplete = 'off';
                 input.setAttribute(
                   'aria-label',
                   `${dimension} in ${viewerShownUnits}`
@@ -17630,28 +17633,54 @@ export function ModelViewer({
                 input.focus();
                 input.select();
                 let done = false;
+                const reason = document.createElement('small');
+                reason.className = 'callout-refusal';
+                reason.id = `${body.bodyId}-${axis}-callout-refusal`;
+                reason.setAttribute('role', 'alert');
+                const refuse = (message: string) => {
+                  reason.textContent = message;
+                  input.setAttribute('aria-invalid', 'true');
+                  input.setAttribute('aria-describedby', reason.id);
+                  if (!reason.isConnected) pill.appendChild(reason);
+                };
                 const finish = (commit: boolean) => {
                   if (done) {
                     return;
                   }
+                  const text = input.value.trim();
+                  // Emptied or untouched, there is nothing to change.
+                  if (commit && text !== '' && text !== String(shownRounded)) {
+                    // Read by the shared reader, never as much of the text
+                    // as parses: "32,5" used to build a 32 mm body.
+                    const typed = readTypedNumber(text);
+                    if (!typed.ok) {
+                      refuse(typed.reason);
+                      return;
+                    }
+                    if (!(typed.value > 0)) {
+                      refuse(`${dimension} must be more than 0.`);
+                      return;
+                    }
+                    if (Math.abs(typed.value - shownRounded) > 1e-9) {
+                      done = true;
+                      pill.replaceChildren(valueButton);
+                      // Back into the stored unit.
+                      onResizePrimitiveFaceRef.current({
+                        bodyId,
+                        axis,
+                        value: typed.value / calloutScale
+                      });
+                      return;
+                    }
+                  }
                   done = true;
                   pill.replaceChildren(valueButton);
-                  const typed = Number.parseFloat(input.value);
-                  // Back into the stored unit; an untouched value is no edit.
-                  const next = typed / calloutScale;
-                  if (
-                    commit &&
-                    Number.isFinite(next) &&
-                    next > 0 &&
-                    Math.abs(typed - shownRounded) > 1e-9
-                  ) {
-                    onResizePrimitiveFaceRef.current({
-                      bodyId,
-                      axis,
-                      value: next
-                    });
-                  }
                 };
+                input.addEventListener('input', () => {
+                  reason.remove();
+                  input.removeAttribute('aria-invalid');
+                  input.removeAttribute('aria-describedby');
+                });
                 input.addEventListener('keydown', (keyEvent) => {
                   keyEvent.stopPropagation();
                   if (keyEvent.key === 'Enter') {

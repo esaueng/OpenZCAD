@@ -41,6 +41,12 @@ import {
   type UnitSystem
 } from '@openzcad/shared';
 import {
+  EXPRESSION_FIELD_PROPS,
+  numberKeyboard,
+  readTypedNumber
+} from '../../lib/typedNumber';
+import { useTypedRefusal } from '../typedRefusal';
+import {
   removeAssemblyComponent,
   toggleComponentGrounded,
   toggleJointPlayback,
@@ -129,27 +135,34 @@ function NumberField({
   // Whether that draft was typed while frames were replacing the value,
   // so a frame (or the sweep ending) does not replace it (#2957).
   const held = useRef(false);
+  const refusal = useTypedRefusal();
+  const { refuse } = refusal;
   useEffect(() => {
     if (edited.current && held.current) return;
     // A value from outside replaces whatever was typed over the old one.
     edited.current = false;
     held.current = false;
     setDraft(String(shown));
-  }, [shown]);
-  const commit = () => {
+    refuse(null);
+  }, [shown, refuse]);
+  const commit = (leaving = false) => {
     if (!edited.current) return;
+    // A refused draft is still the user's: it stays in the field until it is
+    // corrected or given up. Left during a sweep, it is given up: the field
+    // goes back to showing the frames.
+    const typed = draft.trim() === '' ? null : readTypedNumber(draft);
+    if (typed && !typed.ok && !(leaving && held.current)) {
+      refuse(typed.reason);
+      return;
+    }
+    refuse(null);
     edited.current = false;
     const duringSweep = held.current;
     held.current = false;
-    const parsed = Number(draft.trim());
     // Typed over a sweep, the shown value is only the frame it reached, so
     // a draft that happens to match it is still the value to save.
-    if (
-      draft.trim() !== '' &&
-      Number.isFinite(parsed) &&
-      (duringSweep || parsed !== shown)
-    )
-      onCommit(parsed, duringSweep);
+    if (typed?.ok && (duringSweep || typed.value !== shown))
+      onCommit(typed.value, duringSweep);
     // A refused value (AS09: a loop that cannot reach it) leaves the shown
     // value unchanged, so put it back; an accepted one re-renders over it.
     setDraft(String(shown));
@@ -164,7 +177,9 @@ function NumberField({
     >
       <input
         type="text"
-        inputMode="decimal"
+        inputMode={numberKeyboard({})}
+        {...EXPRESSION_FIELD_PROPS}
+        {...refusal.inputProps}
         aria-label={label}
         value={draft}
         disabled={disabled}
@@ -173,20 +188,29 @@ function NumberField({
           // is replaced, however many keystrokes come after the sweep ends.
           held.current = (edited.current && held.current) || holdDraft;
           edited.current = true;
+          refuse(null);
           setDraft(event.target.value);
           onEdit?.();
         }}
-        onBlur={commit}
+        onBlur={() => commit(true)}
         onKeyDown={(event) => {
           if (event.key === 'Enter') {
             event.preventDefault();
             commit();
+          } else if (event.key === 'Escape' && refusal.reason !== null) {
+            event.preventDefault();
+            event.stopPropagation();
+            edited.current = false;
+            held.current = false;
+            refuse(null);
+            setDraft(String(shown));
           }
         }}
       />
       {unit ? (
         <span className="assembly-unit">{unitSymbol(unit, lengthUnit)}</span>
       ) : null}
+      {refusal.note}
     </span>
   );
 }

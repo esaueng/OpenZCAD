@@ -139,17 +139,15 @@ describe('JointToolCard', () => {
     touched.unmount();
 
     // A touch-only device, wherever the card is drawn.
-    const matchMedia = vi
-      .spyOn(window, 'matchMedia')
-      .mockImplementation(
-        (query: string) =>
-          ({
-            matches: query === '(hover: none) and (pointer: coarse)',
-            media: query,
-            addEventListener: () => {},
-            removeEventListener: () => {}
-          }) as unknown as MediaQueryList
-      );
+    const matchMedia = vi.spyOn(window, 'matchMedia').mockImplementation(
+      (query: string) =>
+        ({
+          matches: query === '(hover: none) and (pointer: coarse)',
+          media: query,
+          addEventListener: () => {},
+          removeEventListener: () => {}
+        }) as unknown as MediaQueryList
+    );
     try {
       render(<JointToolCard document={live()} />);
       expect(
@@ -158,5 +156,46 @@ describe('JointToolCard', () => {
     } finally {
       matchMedia.mockRestore();
     }
+  });
+
+  it('takes a limit below zero and with a comma, and keeps one it cannot read', () => {
+    const { a, b, live } = scissorsManager({ components: true });
+    act(() => assemblyRuntime.openJointTool());
+    for (const [componentId, bodyId, frame] of [
+      ['comp_b', b, AWAY],
+      ['comp_a', a, PIVOT]
+    ] as const)
+      act(() =>
+        assemblyRuntime.pickJointFrame({
+          componentId,
+          bodyId,
+          frame,
+          source: { kind: 'plane', label: 'Face' }
+        })
+      );
+    render(<JointToolCard document={live()} />);
+    fireEvent.click(screen.getByRole('button', { name: /Slider/ }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Distance' }));
+    const lower = () =>
+      document.querySelectorAll<HTMLInputElement>('.assembly-number input')[0]!;
+    // An iPhone's decimal pad has no minus.
+    expect(lower()).toHaveAttribute('inputmode', 'text');
+    fireEvent.change(lower(), { target: { value: '-3,5' } });
+    fireEvent.blur(lower());
+    expect(getAssemblyRuntime().jointTool?.limits?.[0]).toMatchObject({
+      min: -3.5
+    });
+    expect(lower()).toHaveValue('-3.5');
+
+    fireEvent.change(lower(), { target: { value: '1,234' } });
+    fireEvent.blur(lower());
+    expect(lower()).toHaveValue('1,234');
+    expect(lower()).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      '1,234 could mean 1.234 or 1234. Type one of those.'
+    );
+    fireEvent.keyDown(lower(), { key: 'Escape' });
+    expect(lower()).toHaveValue('-3.5');
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 });

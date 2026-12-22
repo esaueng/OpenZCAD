@@ -915,6 +915,40 @@ describe('InPlaceCommandBar', () => {
     expect(field).toHaveValue('20');
   });
 
+  it('says why an entry left in the field was not taken, and asks for a keyboard with a minus where one is valid', () => {
+    const onValueRestore = vi.fn();
+    render(
+      <InPlaceCommandBar
+        title="Box"
+        hint="Drag a size"
+        canFinish
+        values={[
+          { id: 'x', label: 'X', text: '10', suffix: 'mm', value: 10, step: 1 },
+          { id: 'w', label: 'Width', text: '20', value: 20, step: 1, min: 0 }
+        ]}
+        onValueCommit={() => false}
+        onValueRestore={onValueRestore}
+        onDone={vi.fn()}
+        onCancel={vi.fn()}
+      />
+    );
+    const field = screen.getByRole('textbox', { name: 'X' });
+    // An iPhone's decimal pad has no minus.
+    expect(field).toHaveAttribute('inputmode', 'text');
+    expect(screen.getByRole('textbox', { name: 'Width' })).toHaveAttribute(
+      'inputmode',
+      'decimal'
+    );
+    fireEvent.focus(field);
+    fireEvent.change(field, { target: { value: '1,234' } });
+    fireEvent.blur(field);
+    expect(field).toHaveValue('10');
+    expect(onValueRestore).toHaveBeenLastCalledWith(
+      'x',
+      'X was not applied: 1,234 could mean 1.234 or 1234. Type one of those. It is still 10 mm.'
+    );
+  });
+
   describe('a value shown rounded', () => {
     // #2190: a helical sweep stored at 1.001 turns shows "1". Typing 1 over
     // it read as the held value entered again and was dropped, while 1.0

@@ -1,0 +1,97 @@
+import { describe, expect, it } from 'vitest';
+import {
+  evaluateExpression,
+  type FieldQuantity
+} from '@openzcad/document-core';
+import { previewExpression } from './model';
+import {
+  parameterRefusalText,
+  plainExpressionReason,
+  typedValueReason
+} from './valueRefusal';
+
+/** The evaluator's own message for `text`, so the wording follows it. */
+function thrownBy(text: string): string {
+  try {
+    evaluateExpression(text, { width: 10 });
+  } catch (error) {
+    return (error as Error).message;
+  }
+  throw new Error(`${text} evaluated`);
+}
+
+describe('plainExpressionReason', () => {
+  it.each([
+    ['4 +', 'Finish the expression, for example 4 + 2.'],
+    ['height', 'No parameter called height.'],
+    ['Width', 'No parameter called Width. Did you mean width?'],
+    ['foo(2)', 'No function called foo.'],
+    ['2 $ 3', '“$” cannot be used in a value.'],
+    ['(2 + 3 4', 'Close the bracket.'],
+    ['2 3', 'This does not read as a value. Use +, −, * or / between numbers.'],
+    ['1 / 0', 'This has no result. Check for a division by zero.']
+  ])('%s', (text, expected) => {
+    expect(plainExpressionReason(thrownBy(text), ['width'])).toBe(expected);
+  });
+
+  it('passes a message it does not know through', () => {
+    expect(plainExpressionReason('Unlock it first.')).toBe('Unlock it first.');
+  });
+});
+
+describe('typedValueReason', () => {
+  it('names both readings of an unclear comma, not the evaluator’s tokens', () => {
+    expect(typedValueReason('1,234', 'Unexpected trailing tokens')).toBe(
+      '1,234 could mean 1.234 or 1234. Type one of those.'
+    );
+  });
+
+  it('is what every expression field shows', () => {
+    const quantity: FieldQuantity = {
+      documentUnits: 'mm',
+      dimension: 'length'
+    };
+    expect(previewExpression('1,234', {}, quantity)).toMatchObject({
+      ok: false,
+      text: '1,234 could mean 1.234 or 1234. Type one of those.'
+    });
+  });
+});
+
+describe('parameterRefusalText', () => {
+  const row = { label: 'Width', typed: '0', names: ['width'] };
+
+  it('drops the name the row already shows', () => {
+    expect(
+      parameterRefusalText(`Parameter "width": ${thrownBy('4 +')}`, row)
+    ).toBe('Finish the expression, for example 4 + 2.');
+  });
+
+  it('says a size of zero or less is no size', () => {
+    const message = 'Feature "Base plate": Box dimensions must be positive.';
+    expect(parameterRefusalText(message, row)).toBe(
+      'Width must be more than 0.'
+    );
+    // A wall thicker than the box it is taken from.
+    expect(parameterRefusalText(message, { ...row, typed: '90' })).toBe(
+      '“Base plate” would have no size at this value.'
+    );
+  });
+
+  it('says which feature lost what it was picked on', () => {
+    expect(
+      parameterRefusalText(
+        'Feature "Wall break": The selected edge lineage no longer exists.',
+        { ...row, typed: '90' }
+      )
+    ).toBe('“Wall break” no longer finds what it was picked on at this value.');
+  });
+
+  it('leaves a refusal that already reads as a sentence', () => {
+    for (const text of [
+      'width must be at least 12 mm.',
+      'Feature "Shell": The wall is thicker than the body.'
+    ])
+      expect(parameterRefusalText(text, row)).toBe(text);
+  });
+});

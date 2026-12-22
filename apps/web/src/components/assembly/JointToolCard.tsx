@@ -10,6 +10,12 @@ import {
   type ProjectDocument
 } from '@openzcad/shared';
 import {
+  EXPRESSION_FIELD_PROPS,
+  numberKeyboard,
+  readTypedNumber
+} from '../../lib/typedNumber';
+import { useTypedRefusal } from '../typedRefusal';
+import {
   assemblyRuntime,
   useAssemblyRuntime,
   type AssemblyFramePick,
@@ -368,29 +374,51 @@ function LimitInput({
   onChange(value: number): void;
 }) {
   const [draft, setDraft] = useState(String(value));
-  useEffect(() => setDraft(String(value)), [value]);
+  const refusal = useTypedRefusal();
+  const { refuse } = refusal;
+  useEffect(() => {
+    setDraft(String(value));
+    refuse(null);
+  }, [value, refuse]);
   const commit = () => {
-    const parsed = Number(draft.trim());
-    if (draft.trim() !== '' && Number.isFinite(parsed) && parsed !== value)
-      onChange(parsed);
-    else setDraft(String(value));
+    // Emptied, the field goes back to what it held.
+    const typed = draft.trim() === '' ? null : readTypedNumber(draft);
+    if (typed && !typed.ok) {
+      refusal.refuse(typed.reason);
+      return;
+    }
+    refusal.refuse(null);
+    setDraft(String(typed?.value ?? value));
+    if (typed && typed.value !== value) onChange(typed.value);
   };
   return (
     <span className="assembly-number">
       <input
         type="text"
-        inputMode="decimal"
+        inputMode={numberKeyboard({})}
+        {...EXPRESSION_FIELD_PROPS}
+        {...refusal.inputProps}
         aria-label={label}
         value={draft}
-        onChange={(event) => setDraft(event.target.value)}
+        onChange={(event) => {
+          refusal.refuse(null);
+          setDraft(event.target.value);
+        }}
         onBlur={commit}
         onKeyDown={(event) => {
           if (event.key === 'Enter') {
             event.preventDefault();
             commit();
+          } else if (event.key === 'Escape' && refusal.reason !== null) {
+            // The first Escape gives the entry up; the next one is the card's.
+            event.preventDefault();
+            event.stopPropagation();
+            refusal.refuse(null);
+            setDraft(String(value));
           }
         }}
       />
+      {refusal.note}
     </span>
   );
 }

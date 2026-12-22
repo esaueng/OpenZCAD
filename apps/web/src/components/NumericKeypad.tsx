@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { createPortal } from 'react-dom';
 import type { UnitSystem } from '@openzcad/shared';
+import { EXPRESSION_FIELD_PROPS } from '../lib/typedNumber';
 import {
   appendKeypadKey,
   convertDimensionInput,
@@ -1578,8 +1579,7 @@ function NumericKeypadControl({
           value={value}
           aria-invalid={unreadable || (state === 'refused' && !choosingRim)}
           aria-describedby={describedBy}
-          spellCheck={false}
-          enterKeyHint="done"
+          {...EXPRESSION_FIELD_PROPS}
           onChange={(event) => previewIfValid(event.target.value)}
         />
         <span className="keypad-expr-preview" aria-live="polite">

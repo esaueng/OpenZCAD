@@ -148,7 +148,7 @@ describe('in-place Extrude bar', () => {
     ['a preview refusal', { note: 'This cut did not produce a valid body.' }],
     [
       'a keypad refusal',
-      { entryRefusal: 'Distance: Unexpected end of expression.' }
+      { entryRefusal: 'Distance: Finish the expression, for example 4 + 2.' }
     ],
     ['a commit lock', { disabled: true }],
     ['a held drag', { onShowFullModel: undefined }]
@@ -288,7 +288,7 @@ describe('in-place Extrude bar', () => {
     update({
       onRefusedValue,
       valueRefusal: refusal,
-      entryRefusal: 'Distance: Unexpected end of expression.'
+      entryRefusal: 'Distance: Finish the expression, for example 4 + 2.'
     });
     expect(last()).toBeNull();
     update({ onRefusedValue, valueRefusal: refusal });
@@ -348,10 +348,10 @@ describe('in-place Extrude bar', () => {
     act(() => commandRef.current?.setValue('draftAngle', '40'));
     update({
       valueRefusal: refusal,
-      entryRefusal: 'Draft angle: Unexpected end of expression.'
+      entryRefusal: 'Draft angle: Finish the expression, for example 4 + 2.'
     });
     expect(status).toHaveTextContent(
-      /^Draft angle: Unexpected end of expression\.$/
+      /^Draft angle: Finish the expression, for example 4 \+ 2\.$/
     );
     update({ valueRefusal: refusal, note: 'This cut did not build.' });
     expect(status).toHaveTextContent(/^This cut did not build\.$/);
@@ -839,12 +839,12 @@ describe('in-place Extrude bar', () => {
 
   it('holds Done while the open keypad holds an entry that does not evaluate', () => {
     const { distanceSetterRef, commandRef, onSubmit } = setup({
-      entryRefusal: 'Distance: Unexpected end of expression.'
+      entryRefusal: 'Distance: Finish the expression, for example 4 + 2.'
     });
     act(() => distanceSetterRef.current?.(10));
     expect(screen.getByRole('button', { name: 'Done' })).toBeDisabled();
     expect(
-      screen.getByText('Distance: Unexpected end of expression.')
+      screen.getByText('Distance: Finish the expression, for example 4 + 2.')
     ).toBeVisible();
     // Nor does Enter create the last valid value behind it.
     expect(commandRef.current?.submit()).toBe(false);

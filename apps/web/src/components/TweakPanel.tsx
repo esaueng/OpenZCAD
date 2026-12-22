@@ -192,6 +192,7 @@ export function TweakPanel({
       ? exactExport.unavailableReason
       : exportTitle('STEP');
   const table = parameterTable(parameters);
+  const names = parameters.map((parameter) => parameter.name);
   return (
     <PartsListIdProvider>
       <div className="tweak-rail" role="toolbar" aria-label="Tweak tools">
@@ -393,6 +394,7 @@ export function TweakPanel({
                       onViewDetails={onViewActivityLog}
                       onPreview={onPreviewParameter}
                       table={table}
+                      names={names}
                     />
                     {parameter.description &&
                       parameterDisplayName(

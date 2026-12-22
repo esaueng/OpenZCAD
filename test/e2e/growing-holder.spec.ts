@@ -346,7 +346,7 @@ test('offers and grows the arm height on a holder whose arms are solid', async (
   await expect(page.getByRole('alert')).toHaveText(
     'holder_height must be at least 21.3 mm. No change applied.View details'
   );
-  await expect(height).toHaveValue('32');
+  await expect(height).toHaveValue('1');
   await page.getByRole('button', { name: 'Build', exact: true }).click();
   await expect(page.getByRole('contentinfo')).toContainText('warnings0');
   await expectBodyCount(page, 1);

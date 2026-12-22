@@ -131,7 +131,7 @@ describe('TweakPanel mesh export', () => {
 });
 
 describe('TweakPanel refusals', () => {
-  it('keeps the restored value valid while explaining the rejected edit', async () => {
+  it('keeps what was typed while explaining the rejected edit', async () => {
     const user = userEvent.setup();
     render(
       <TweakPanel
@@ -139,7 +139,9 @@ describe('TweakPanel refusals', () => {
         parameterValues={{ width: 80 }}
         canExport
         exportScope={null}
-        onSetParameter={async () => 'Unknown identifier abc.'}
+        onSetParameter={async () =>
+          'Parameter "width": Unknown identifier "abc" in expression.'
+        }
         onViewActivityLog={vi.fn()}
         onExportStep={vi.fn()}
         onOpenMeshExport={vi.fn()}
@@ -154,11 +156,11 @@ describe('TweakPanel refusals', () => {
     await user.type(field, 'abc{Enter}');
     await waitFor(() =>
       expect(screen.getByRole('alert')).toHaveTextContent(
-        'Unknown identifier abc. No change applied.'
+        'No parameter called abc. No change applied.'
       )
     );
-    expect(field).toHaveValue('80');
-    expect(field).not.toHaveAttribute('aria-invalid', 'true');
+    expect(field).toHaveValue('abc');
+    expect(field).toHaveAttribute('aria-invalid', 'true');
     expect(screen.getByText('Model units: mm')).toBeVisible();
   });
   function parameter(name: string, expression: string): ParameterNode {

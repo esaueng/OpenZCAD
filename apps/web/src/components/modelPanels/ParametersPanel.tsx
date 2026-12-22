@@ -75,6 +75,7 @@ export function ParametersPanel({
   rowFrame
 }: ParametersPanelProps) {
   const table = parameterTable(parameters);
+  const names = parameters.map((parameter) => parameter.name);
   return (
     <>
       <div className="param-list">
@@ -109,11 +110,12 @@ export function ParametersPanel({
             bodies={bodies}
             onConfigureToggle={onConfigureToggle}
             table={table}
+            names={names}
             {...(rowFrame ? { frame: rowFrame } : {})}
           />
         ))}
         <AddParameterRow
-          existingNames={parameters.map((parameter) => parameter.name)}
+          existingNames={names}
           onSet={onSetParameter}
           {...(onParameterAddRefused
             ? { onRefused: onParameterAddRefused }

@@ -18,6 +18,12 @@ import { useLengthReadout } from '../lib/displayUnits';
 import { formatNumber } from '../lib/model';
 import { parameterDisplayName } from '../lib/parameterDisplayName';
 import {
+  EXPRESSION_FIELD_PROPS,
+  readTypedExpression,
+  typedExpressionText
+} from '../lib/typedNumber';
+import { parameterRefusalText } from '../lib/valueRefusal';
+import {
   SAVE_REPRODUCTION_HINT,
   SAVE_REPRODUCTION_LABEL
 } from '../lib/selectionCalloutView';
@@ -121,6 +127,8 @@ interface ParameterRowProps extends ToggleBindingProps {
    * clears, rather than piling up beside the edits that went through.
    */
   table?: string;
+  /** Every parameter's name, for a refusal to offer the one meant. */
+  names?: readonly string[];
   /**
    * F05: sets what the parameter measures (null: unitless). Absent hides the
    * picker: Tweak turns values, it does not retype them. The promise answers
@@ -209,6 +217,11 @@ export function parameterTypeHint(
   };
 }
 
+/** A reason with the full stop the sentence after it needs. */
+function sentence(text: string): string {
+  return /[.!?…]$/.test(text) ? text : `${text}.`;
+}
+
 export function ParameterRow({
   readableName = false,
   onSetQuantity,
@@ -229,6 +242,7 @@ export function ParameterRow({
   bodies = [],
   onConfigureToggle,
   table,
+  names,
   frame: Frame
 }: ParameterRowProps) {
   const displayName = parameterDisplayName(
@@ -310,7 +324,7 @@ export function ParameterRow({
     try {
       const refusal = await onRename?.(parameter.name, newName);
       if (refusal) {
-        setRenameError(`${refusal} No change applied.`);
+        setRenameError(`${sentence(refusal)} No change applied.`);
         keepRenaming();
         return;
       }
@@ -349,18 +363,41 @@ export function ParameterRow({
   if (table !== syncedTable || parameter.quantity !== syncedQuantity) {
     setSyncedTable(table);
     setSyncedQuantity(parameter.quantity);
+    // The draft a refusal kept goes with it, unless it is being corrected.
+    if (error && !editing) setExpression(parameter.expression);
     setError(null);
     // A type choice still in flight answers the old table: drop its reply.
     ++quantitySubmission.current;
   }
 
+  // Enter blurs the field to commit it; refused, the caret goes back to what
+  // was typed so it can be corrected without another click.
+  const refocusExpression = useRef(false);
+  const expressionRef = useRef<HTMLInputElement | null>(null);
+  /** The value did not go in: it stays in the field, with the reason. */
+  function refuse(message: string, detailsAvailable: boolean) {
+    setError({ message, detailsAvailable });
+    if (refocusExpression.current && document.activeElement === document.body)
+      expressionRef.current?.focus();
+    refocusExpression.current = false;
+  }
+
   async function commit() {
+    // Left as it was refused: it still says so.
+    if (!changedByUser.current && error) return;
     if (!changedByUser.current) {
       setExpression(parameter.expression);
       onPreview?.(parameter.name, null);
       return;
     }
-    const trimmed = expression.trim();
+    const reading = readTypedExpression(expression);
+    if (!reading.ok) {
+      changedByUser.current = false;
+      onPreview?.(parameter.name, null);
+      refuse(reading.reason, false);
+      return;
+    }
+    const trimmed = reading.text.trim();
     if (!trimmed || trimmed === parameter.expression) {
       changedByUser.current = false;
       setExpression(parameter.expression);
@@ -376,20 +413,19 @@ export function ParameterRow({
       const refusal = await onSet(parameter.name, trimmed);
       if (token !== submission.current) return;
       if (refusal) {
-        setError({ message: refusal, detailsAvailable: true });
-        setExpression(latestParameter.current.expression);
+        refuse(refusal, true);
+      } else if (trimmed !== expression.trim()) {
+        // Written as the document has it ("32,5" is 32.5 there).
+        setExpression(trimmed);
       }
     } catch {
       if (token !== submission.current) return;
-      setError({
-        message: 'The parameter could not be updated.',
-        detailsAvailable: false
-      });
-      setExpression(latestParameter.current.expression);
+      refuse('The parameter could not be updated.', false);
     } finally {
       if (token === submission.current) {
         setPending(false);
         submittingExpression.current = null;
+        refocusExpression.current = false;
       }
     }
   }
@@ -459,7 +495,7 @@ export function ParameterRow({
           ref={nameEditorRef}
           className="param-name-editor mono"
           value={nameDraft}
-          spellCheck={false}
+          {...EXPRESSION_FIELD_PROPS}
           autoFocus
           aria-label={`Rename parameter ${parameter.name}`}
           aria-invalid={renameError ? true : undefined}
@@ -540,12 +576,13 @@ export function ParameterRow({
         </button>
       ) : (
         <input
+          ref={expressionRef}
           className="param-expression mono"
           value={expression}
           // Where the cell is still too narrow, the whole expression is
           // one hover away.
           title={expression}
-          spellCheck={false}
+          {...EXPRESSION_FIELD_PROPS}
           aria-label={`Expression for ${parameter.name}`}
           aria-invalid={
             error && expression !== parameter.expression ? true : undefined
@@ -561,7 +598,10 @@ export function ParameterRow({
             setError(null);
             setPending(false);
             setExpression(event.target.value);
-            onPreview?.(parameter.name, event.target.value);
+            onPreview?.(
+              parameter.name,
+              typedExpressionText(event.target.value)
+            );
           }}
           onFocus={() => {
             changedByUser.current = false;
@@ -573,6 +613,7 @@ export function ParameterRow({
           }}
           onKeyDown={(event) => {
             if (event.key === 'Enter') {
+              refocusExpression.current = true;
               event.currentTarget.blur();
             }
             if (event.key === 'Escape') {
@@ -748,30 +789,37 @@ export function ParameterRow({
           ) : error ? (
             <>
               <span>
-                {error.message.replace(
-                  `Parameter "${parameter.name}"`,
-                  `Parameter “${displayName}”`
+                {sentence(
+                  parameterRefusalText(error.message, {
+                    label: displayName,
+                    typed: expression,
+                    ...(names ? { names } : {})
+                  })
                 )}{' '}
                 No change applied.
               </span>
-              {error.detailsAvailable && onViewDetails ? (
-                <button
-                  type="button"
-                  className="activity-log-link"
-                  onClick={onViewDetails}
-                >
-                  View details
-                </button>
-              ) : null}
-              {error.detailsAvailable && saveReproduction ? (
-                <button
-                  type="button"
-                  className="activity-log-link"
-                  title={SAVE_REPRODUCTION_HINT}
-                  onClick={saveReproduction}
-                >
-                  {SAVE_REPRODUCTION_LABEL}
-                </button>
+              {error.detailsAvailable && (onViewDetails || saveReproduction) ? (
+                <span className="parameter-feedback-actions">
+                  {error.detailsAvailable && onViewDetails ? (
+                    <button
+                      type="button"
+                      className="activity-log-link"
+                      onClick={onViewDetails}
+                    >
+                      View details
+                    </button>
+                  ) : null}
+                  {error.detailsAvailable && saveReproduction ? (
+                    <button
+                      type="button"
+                      className="activity-log-link"
+                      title={SAVE_REPRODUCTION_HINT}
+                      onClick={saveReproduction}
+                    >
+                      {SAVE_REPRODUCTION_LABEL}
+                    </button>
+                  ) : null}
+                </span>
               ) : null}
             </>
           ) : pending ? (
@@ -966,10 +1014,15 @@ export function AddParameterRow({
 
   async function submit() {
     const trimmedName = name.trim();
-    const trimmedExpression = expression.trim();
+    const reading = readTypedExpression(expression);
+    const trimmedExpression = (reading.ok ? reading.text : expression).trim();
     if (!trimmedName) return;
     const toggle = type === 'toggle' && onConfigureToggle;
     if (!toggle && !trimmedExpression) return;
+    if (!toggle && !reading.ok) {
+      setError(`${reading.reason} Not added.`);
+      return;
+    }
     if (existingNames.includes(trimmedName)) {
       const message = `${trimmedName} already exists. Change it in its own row.`;
       setError(message);
@@ -989,7 +1042,15 @@ export function AddParameterRow({
       if (submitted !== edits.current) return;
       // A refused add keeps what was typed, so it can be corrected.
       if (refusal) {
-        setError(`${refusal} Not added.`);
+        setError(
+          `${sentence(
+            parameterRefusalText(refusal, {
+              label: trimmedName,
+              typed: trimmedExpression,
+              names: existingNames
+            })
+          )} Not added.`
+        );
         return;
       }
     }
@@ -1025,7 +1086,8 @@ export function AddParameterRow({
           className="mono"
           placeholder={type === 'toggle' ? 'show_text' : 'name'}
           value={name}
-          spellCheck={false}
+          {...EXPRESSION_FIELD_PROPS}
+          enterKeyHint="next"
           aria-label="New parameter name"
           aria-invalid={error ? true : undefined}
           aria-describedby={error ? feedbackId : undefined}
@@ -1041,7 +1103,7 @@ export function AddParameterRow({
             className="mono"
             placeholder="expression"
             value={expression}
-            spellCheck={false}
+            {...EXPRESSION_FIELD_PROPS}
             aria-label="New parameter expression"
             aria-invalid={error ? true : undefined}
             aria-describedby={error ? feedbackId : undefined}

@@ -165,10 +165,6 @@
   scroll-margin-block: 8px;
 }
 
-.parameter-feedback .activity-log-link {
-  padding-inline: 0;
-}
-
 /* Tweak shows neither the curation toggle nor delete: the row gives both
    slots back to the name and the expression. */
 .tweak-panel .param-row {

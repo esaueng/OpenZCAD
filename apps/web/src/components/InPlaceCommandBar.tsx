@@ -43,6 +43,12 @@ import {
 import { previewExpression } from '../lib/model';
 import { trayState, trayStep } from '../lib/compactTray';
 import { tapWording } from '../lib/touchWording';
+import { TOUCH_ONLY_QUERY, useMediaQuery } from '../hooks/useMediaQuery';
+import {
+  EXPRESSION_FIELD_PROPS,
+  numberKeyboard,
+  typedExpressionText
+} from '../lib/typedNumber';
 import {
   KEYPAD_HANDOFF_ATTRIBUTE,
   lowerCompactSheet,
@@ -305,9 +311,10 @@ export interface InPlaceCommandBarProps {
   onValueCommit?(valueId: string, text: string): boolean;
   /**
    * A refused entry given up: its field is back to the value held (Escape,
-   * leaving the field, or that value entered again).
+   * leaving the field, or that value entered again). `dropped` says why, for
+   * an entry lost by leaving the field, whose own reason goes with it.
    */
-  onValueRestore?(valueId: string): void;
+  onValueRestore?(valueId: string, dropped?: string): void;
   /** A value scrubbed on its label, before the release commits it. */
   onValuePreview?(valueId: string, value: number): void;
   /**
@@ -1243,6 +1250,11 @@ function bounded(field: InPlaceOptionValue, value: number): number {
   return Math.round(next * 1e6) / 1e6;
 }
 
+/** A reason under the last field of a scrolled sheet starts off screen. */
+function bringIntoView(node: HTMLElement | null) {
+  node?.scrollIntoView?.({ block: 'nearest' });
+}
+
 /**
  * One named number, or a point's coordinates side by side, typed in place.
  * Its name scrubs: dragged sideways it steps the value (Shift ten at a
@@ -1264,7 +1276,7 @@ function ValueRow({
   fields: readonly InPlaceOptionValue[];
   locked: boolean;
   onCommit(valueId: string, text: string): boolean;
-  onRestore: ((valueId: string) => void) | undefined;
+  onRestore: ((valueId: string, dropped?: string) => void) | undefined;
   onPreview: ((valueId: string, value: number) => void) | undefined;
   scope: Record<string, number>;
   pendingEntries?: PendingEntries;
@@ -1388,7 +1400,7 @@ function ValueField({
   label: string;
   locked: boolean;
   onCommit(valueId: string, text: string): boolean;
-  onRestore: ((valueId: string) => void) | undefined;
+  onRestore: ((valueId: string, dropped?: string) => void) | undefined;
   scope: Record<string, number>;
   pendingEntries?: PendingEntries;
   /** The row's line saying why {@link InPlaceOptionValue.invalid}. */
@@ -1397,6 +1409,7 @@ function ValueField({
   // The text being typed, while the field has focus; else what is held.
   const [draft, setDraft] = useState<string | null>(null);
   const [refused, setRefused] = useState(false);
+  const touchOnly = useMediaQuery(TOUCH_ONLY_QUERY);
   const errorId = useId();
   const noteId = useId();
   const wrapperRef = useRef<HTMLSpanElement>(null);
@@ -1420,7 +1433,6 @@ function ValueField({
   const holdsAlready = (text: string) =>
     text.trim() === field.text.trim() && !(field.rounded && typed.current);
   const shown = draft ?? field.text;
-  const number = Number(shown);
   const suffix = field.suffix ? ` ${field.suffix}` : '';
   // A refused name no parameter defines yet is offered for definition in
   // place, as an expression field offers it; anything else that does not
@@ -1433,18 +1445,22 @@ function ValueField({
     definition !== null,
     undefinedName !== null
   );
-  const unreadable =
-    refused && !Number.isFinite(number)
-      ? previewExpression(shown, scope)
-      : null;
-  const rule =
-    Number.isFinite(number) && field.min !== undefined && number < field.min
-      ? `${label} must be at least ${field.min}${suffix}.`
-      : Number.isFinite(number) && field.max !== undefined && number > field.max
-        ? `${label} must be at most ${field.max}${suffix}.`
-        : unreadable && !unreadable.ok
-          ? `${label} was not applied: ${unreadable.text.replace(/\.$/, '')}.`
-          : `${label} was not applied.`;
+  /** Why `text` is refused, in the field's own words. */
+  const refusalOf = (text: string): string => {
+    const number = Number(typedExpressionText(text));
+    if (Number.isFinite(number)) {
+      if (field.min !== undefined && number < field.min)
+        return `${label} must be at least ${field.min}${suffix}.`;
+      if (field.max !== undefined && number > field.max)
+        return `${label} must be at most ${field.max}${suffix}.`;
+      return `${label} was not applied.`;
+    }
+    const preview = previewExpression(text, scope);
+    return preview.ok
+      ? `${label} was not applied.`
+      : `${label} was not applied: ${preview.text.replace(/\.$/, '')}.`;
+  };
+  const rule = refused ? refusalOf(shown) : '';
   const commit = (text: string): boolean => {
     if (holdsAlready(text)) {
       // The held value entered again stands: a refusal left by an entry
@@ -1547,9 +1563,8 @@ function ValueField({
         ref={inputRef}
         id={id}
         type="text"
-        inputMode="decimal"
-        spellCheck={false}
-        autoComplete="off"
+        inputMode={numberKeyboard(field)}
+        {...EXPRESSION_FIELD_PROPS}
         aria-label={spokenValueName(label)}
         aria-invalid={refused || field.invalid !== undefined || undefined}
         aria-describedby={
@@ -1596,9 +1611,15 @@ function ValueField({
             return;
           }
           // A refused entry is dropped on leaving, not kept half-applied:
-          // the field shows the held value again, and its refusal goes.
+          // the field shows the held value again, and its refusal goes. That
+          // is said on the way out, since the reason leaves with the field:
+          // a tap away from a comma it could not read put the old value back
+          // without a word.
           if (draft !== null && !dropOnBlur.current && !commit(draft)) {
-            onRestore?.(field.id);
+            onRestore?.(
+              field.id,
+              `${refusalOf(draft)} It is still ${field.text}${suffix}.`
+            );
           }
           dropOnBlur.current = false;
           markTyped(false);
@@ -1664,14 +1685,22 @@ function ValueField({
             }}
           />
           <span id={errorId}>
-            Until then Done waits; Esc restores {field.text}
-            {suffix}.
+            {touchOnly
+              ? 'Until then Done waits.'
+              : `Until then Done waits; Esc restores ${field.text}${suffix}.`}
           </span>
         </span>
       ) : refused ? (
-        <span id={errorId} className="in-place-param-error" role="alert">
-          {rule} Correct it or press Esc to restore {field.text}
-          {suffix}.
+        <span
+          ref={bringIntoView}
+          id={errorId}
+          className="in-place-param-error"
+          role="alert"
+        >
+          {rule}{' '}
+          {touchOnly
+            ? `Correct it, or leave the field to keep ${field.text}${suffix}.`
+            : `Correct it or press Esc to restore ${field.text}${suffix}.`}
         </span>
       ) : null}
     </span>
