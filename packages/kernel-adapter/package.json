@@ -27,7 +27,7 @@
     "@openzcad/io-stl": "workspace:*",
     "@openzcad/shared": "workspace:*",
     "fflate": "0.8.3",
-    "remus-wasm": "github:esaueng/remus#ba18f14113fc8da5d837e5f32a492b36d6a4631c&path:/crates/wasm/pkg",
-    "remus-wasm-io": "github:esaueng/remus#ba18f14113fc8da5d837e5f32a492b36d6a4631c&path:/crates/wasm-io/pkg"
+    "remus-wasm": "github:esaueng/remus#9c863f17ab2aaa8354e03c270e7ec2cce0e01918&path:/crates/wasm/pkg",
+    "remus-wasm-io": "github:esaueng/remus#9c863f17ab2aaa8354e03c270e7ec2cce0e01918&path:/crates/wasm-io/pkg"
   }
 }
