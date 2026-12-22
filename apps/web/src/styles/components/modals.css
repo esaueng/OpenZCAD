@@ -2135,10 +2135,6 @@
   background: var(--color-bg);
 }
 
-.sharing-invite:focus-within {
-  border-color: var(--color-accent);
-}
-
 .sharing-invite input {
   flex: 1;
   min-width: 0;
@@ -2148,19 +2144,6 @@
   background: transparent;
   color: var(--color-text);
   font-size: var(--fs-sm);
-}
-
-.sharing-invite input:focus {
-  outline: none;
-  box-shadow: none;
-  border: none;
-}
-
-/* Borderless by design, but never without a focus mark: the rule above
-   removed all three, so a keyboard user could not see the field they had
-   tabbed into. */
-.sharing-invite input:focus-visible {
-  box-shadow: inset 0 -2px 0 var(--color-accent);
 }
 
 .sharing-invite select,
@@ -2756,11 +2739,6 @@ label.sharing-link-mode-option.is-checked {
 
 .share-link-switch:checked::after {
   transform: translateX(12px);
-}
-
-.share-link-switch:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 2px;
 }
 
 .share-link-switch:disabled {

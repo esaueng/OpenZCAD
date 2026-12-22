@@ -2846,10 +2846,6 @@ button.command-rail.is-suggested {
   border-radius: var(--radius-md);
 }
 
-.command-flyout-search:focus-within {
-  border-color: var(--color-accent);
-}
-
 .command-flyout-search svg {
   flex: 0 0 auto;
 }
@@ -3659,6 +3655,7 @@ button.command-rail.is-suggested {
    A full column's grip stays faint until it is hovered, so a column that
    fills the dock reads as one edge. */
 .panel-column-foot {
+  --focus-ring-inset: -2px;
   position: absolute;
   z-index: var(--z-inspector-float);
   height: 8px;
@@ -4162,6 +4159,8 @@ button.command-rail.is-suggested {
 }
 
 .model-panel-header {
+  /* Its panel clips, and the header's buttons fill its height. */
+  --focus-ring-inset: -2px;
   flex: 0 0 auto;
   height: 28px;
   box-sizing: border-box;
@@ -6329,11 +6328,6 @@ button.model-panel-grip[aria-expanded='true'] {
     margin-left: 8px;
     margin-right: 0;
   }
-}
-
-.in-place-command:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 2px;
 }
 
 @media (max-width: 360px) {

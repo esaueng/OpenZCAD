@@ -486,11 +486,6 @@
   opacity: var(--opacity-disabled);
 }
 
-.rail-section-switch:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 2px;
-}
-
 /* The state sits beside the title as plain coloured text: which geometry is
    on screen is the first thing the panel answers. Its box is as wide as the
    widest label and its text keeps to the right edge, so a label change never
@@ -697,10 +692,6 @@
      "6 . 5" and drew a slashed zero. */
   font-family: var(--font-ui);
   font-variant-numeric: tabular-nums;
-}
-
-.rail-section-value:focus-within {
-  border-color: var(--color-accent);
 }
 
 .rail-section-value input {
@@ -1868,14 +1859,6 @@
   color: var(--color-text);
   font: inherit;
   text-align: right;
-}
-
-.analysis-number input:focus {
-  outline: none;
-}
-
-.analysis-number:focus-within {
-  border-color: var(--color-accent);
 }
 
 .analysis-unit {

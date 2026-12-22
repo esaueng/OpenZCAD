@@ -212,17 +212,6 @@
   }
 }
 
-.compact-icon-button:focus-visible,
-.compact-tab:focus-visible,
-.compact-float-button:focus-visible,
-.compact-selection-chip:focus-visible,
-.compact-analysis-chip:focus-visible,
-.compact-menu-row:focus-visible,
-.compact-sheet-grabber:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 2px;
-}
-
 .compact-icon-button[aria-expanded='true'] {
   background: var(--color-accent-dim);
   color: var(--color-accent);
@@ -262,12 +251,6 @@
   font-size: 15px;
   font-weight: var(--fw-semibold);
   cursor: pointer;
-}
-
-.compact-mode-button:focus-visible,
-.compact-mode-item:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 2px;
 }
 
 .compact-mode-chevron {
@@ -1284,8 +1267,6 @@
   color: var(--color-text-dim);
 }
 
-.compact-tray-button:focus-visible,
-.compact-tool-tile:focus-visible,
 .compact-search-input:focus-visible {
   outline: 2px solid var(--color-accent);
   outline-offset: 2px;
@@ -2275,11 +2256,7 @@
   cursor: not-allowed;
 }
 
-.compact-tray-button:focus-visible,
-.compact-round-button:focus-visible,
-.compact-choice:focus-visible,
-.compact-param-value:focus-visible,
-.compact-switch:focus-visible {
+.compact-param-value:focus-visible {
   outline: 2px solid var(--color-accent);
   outline-offset: 2px;
 }
@@ -2861,12 +2838,6 @@
   cursor: pointer;
 }
 
-.compact-finish-button:focus-visible,
-.compact-relation-chip:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 2px;
-}
-
 /* The tools scroll; Finish spline before them and All sketch tools after
    them stay put. */
 .compact-tray.is-sketch {
@@ -3196,15 +3167,6 @@
   }
 }
 
-.compact-warning-badge:focus-visible,
-.compact-row-main:focus-visible,
-.compact-row-action:focus-visible,
-.compact-verb:focus-visible,
-.compact-action-sheet-item:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 2px;
-}
-
 .compact-warning-count {
   font-size: 15px;
   font-weight: var(--fw-semibold);
@@ -3232,11 +3194,6 @@
   .compact-refusal-chip:hover {
     background: var(--color-surface-hover);
   }
-}
-
-.compact-refusal-chip:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 2px;
 }
 
 .compact-refusal-text {
@@ -3771,11 +3728,6 @@
   }
 }
 
-.compact-row-refused.is-reopen:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 2px;
-}
-
 /* A failed pick an earlier failure explains, as the regular History's
    badge: it names that step and shows it. Quieter than a failure of its
    own, at a finger's target height. */
@@ -3802,11 +3754,6 @@
     color: var(--color-error-text);
     background: var(--color-surface-hover);
   }
-}
-
-.compact-row-blocked:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 2px;
 }
 
 /* On a narrow phone the badge keeps only its step number (#N): with the
@@ -4186,6 +4133,23 @@
 }
 
 .compact-verb {
+/* Two buttons of one width read as a pair only if both are buttons: Cancel
+   keeps a face here, where the desktop's narrower one is bare. */
+[data-shell='compact']
+  :is(
+    .confirm-dialog-actions,
+    .delete-feature-actions,
+    .unapplied-card-actions,
+    .save-revision-actions,
+    .export-dialog-actions,
+    .history-text-buttons,
+    .project-properties-actions,
+    .shapr-import-actions
+  )
+  > .secondary:not(.danger, :hover:not(:disabled), :focus-visible) {
+  background: var(--color-surface-2);
+}
+
   min-height: 64px;
   display: flex;
   flex-direction: column;
@@ -4730,11 +4694,6 @@
   cursor: not-allowed;
 }
 
-.compact-draw-new-sheet:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 2px;
-}
-
 .app-shell[data-shell='compact'] .drawing-stage {
   gap: var(--sp-2);
   padding: var(--sp-2) max(var(--sp-2), env(safe-area-inset-right))
@@ -4810,12 +4769,6 @@
 .compact-draw-run-button.is-done {
   background: var(--color-accent);
   color: var(--color-on-accent);
-}
-
-.compact-draw-run-button:focus-visible,
-.compact-draw-chip:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 2px;
 }
 
 /* A page: tiles first, then the regular panel's sections, at thumb size. */

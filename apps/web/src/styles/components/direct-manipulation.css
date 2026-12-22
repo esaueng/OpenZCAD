@@ -187,11 +187,6 @@
   cursor: help;
 }
 
-.tool-card-badge:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 2px;
-}
-
 .tool-card-copy small {
   color: var(--color-text-muted);
   font-size: var(--fs-xs);
@@ -1559,11 +1554,6 @@
   color: var(--color-on-accent);
   background: var(--color-accent);
   border-color: var(--color-accent);
-}
-
-.text-style-toggles .toggle:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 1px;
 }
 
 /* The text card composes before anything is placed; its hint (what to do

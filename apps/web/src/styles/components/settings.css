@@ -116,11 +116,6 @@
   border-radius: var(--radius-md);
 }
 
-.settings-search:focus-within {
-  border-color: var(--color-accent);
-  box-shadow: 0 0 0 2px var(--color-accent-dim);
-}
-
 .settings-search input {
   min-width: 0;
   flex: 1;
@@ -131,6 +126,8 @@
 }
 
 .settings-nav nav {
+  /* It scrolls, and each row fills it: a ring outside a row lost both ends. */
+  --focus-ring-inset: -2px;
   min-height: 0;
   display: grid;
   align-content: start;
@@ -1785,11 +1782,6 @@
   background: var(--color-bg);
   border: var(--border-thin);
   border-radius: var(--radius-md);
-}
-
-.activity-log-search:focus-within {
-  border-color: var(--color-accent);
-  box-shadow: 0 0 0 2px var(--color-accent-dim);
 }
 
 .activity-log-search input {

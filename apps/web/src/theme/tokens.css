@@ -243,6 +243,16 @@
      dark slabs. */
   --shadow-1: 0 3px 10px rgba(0, 0, 0, 0.22), 0 1px 2px rgba(0, 0, 0, 0.18);
   --shadow-2: 0 8px 24px rgba(0, 0, 0, 0.30), 0 2px 5px rgba(0, 0, 0, 0.2);
+  /* ── Focus ────────────────────────────────────────────── */
+  /* One ring for every control, in the accent, just clear of its edge. A
+     host whose box clips (a scrolling list, a panel's header) sets
+     --focus-ring-inset: -2px on itself, and the ring is drawn inside each
+     control instead of being cut. A field's own border is its ring: it turns
+     accent and takes one more pixel outside. */
+  --focus-ring: 2px solid var(--color-accent);
+  --focus-ring-offset: 1px;
+  --field-focus-ring: 0 0 0 1px var(--color-accent);
+
   --shadow-3: 0 16px 40px rgba(0, 0, 0, 0.40), 0 4px 10px rgba(0, 0, 0, 0.24);
   --shadow-popover: var(--shadow-2);
 
@@ -489,6 +499,9 @@ kbd {
   min-width: 16px;
   padding: 1px 5px;
   color: var(--color-text-muted);
+  /* Rounder and roomier controls stand their ring one pixel further off. */
+  --focus-ring-offset: 2px;
+
   background: var(--color-surface-2);
   border: var(--border-thin);
   border-bottom-width: 2px;
@@ -578,8 +591,8 @@ select:focus-visible,
 summary:focus-visible,
 textarea:focus-visible,
 [tabindex]:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 1px;
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-ring-inset, var(--focus-ring-offset));
 }
 
 /* Checkboxes and radios keep their native glyph (themed by color-scheme and
@@ -605,7 +618,7 @@ select:focus,
 textarea:focus {
   outline: none;
   border-color: var(--color-accent);
-  box-shadow: 0 0 0 2px var(--color-accent-dim);
+  box-shadow: var(--field-focus-ring);
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -109,6 +109,10 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  /* A face for the hover, press and focus ring to be drawn on, clear of the
+     first letter; the margin keeps the name where it stood. */
+  padding-inline: 5px;
+  margin-inline: -5px;
   color: var(--color-text);
 }
 
@@ -163,7 +167,8 @@
 }
 
 .project-title-input:focus {
-  box-shadow: 0 0 0 2px var(--color-accent-dim);
+  border-color: var(--color-accent);
+  box-shadow: var(--field-focus-ring);
 }
 
 /* The document unit beside the name. It names what every typed value

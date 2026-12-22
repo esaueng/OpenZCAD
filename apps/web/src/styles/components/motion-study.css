@@ -307,10 +307,6 @@
   background: var(--color-surface-2);
 }
 
-.motion-number:focus-within {
-  border-color: var(--color-accent);
-}
-
 .motion-number-input {
   width: 44px;
   height: 22px;
