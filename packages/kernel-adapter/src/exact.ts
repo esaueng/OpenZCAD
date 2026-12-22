@@ -345,6 +345,7 @@ import {
   blendRegionKeyOfHashes,
   boreAxisMeasurement,
   measureOwnedFaceGeometry,
+  publishableFaceGeometry,
   withFaceGeometryMemo
 } from './exact-measure';
 import { referenceRecaptureHooks } from './reference-recapture-slot';
@@ -7305,20 +7306,23 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
             reference: verifiedReference,
             triangleStart: (indexOffset + start) / 3,
             triangleCount: (end - start) / 3,
-            geometry: measureOwnedFaceGeometry(
-              kernel,
-              solid,
-              handle,
-              (region) => blendRegionMembersByHandle.set(handle, region.faces),
-              digest === undefined
-                ? undefined
-                : (geometry) =>
-                    this.previewFaceGeometry.rememberSource(
-                      digest,
-                      witness,
-                      geometry
-                    ),
-              publicationAxisTest
+            geometry: publishableFaceGeometry(() =>
+              measureOwnedFaceGeometry(
+                kernel,
+                solid,
+                handle,
+                (region) =>
+                  blendRegionMembersByHandle.set(handle, region.faces),
+                digest === undefined
+                  ? undefined
+                  : (geometry) =>
+                      this.previewFaceGeometry.rememberSource(
+                        digest,
+                        witness,
+                        geometry
+                      ),
+                publicationAxisTest
+              )
             )
           };
           faceTopologyByHandle.set(handle, publishedFace);
@@ -7329,10 +7333,9 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           solid,
           bounds,
           { positions, indices: meshIndices, faceOffsets },
-          faceHandles.map(
-            (handle) =>
-              faceTopologyByHandle.get(handle)?.geometry?.surfaceType ?? ''
-          ),
+          // Read from the kernel, not the published geometry, which a face
+          // the kernel would not measure does not have.
+          faceHandles.map((handle) => surfaceTypeOf(kernel, handle)),
           meshTessellation,
           !draftDisplay,
           millimetre
@@ -7341,10 +7344,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         // solid-volume.ts); this solid's own display mesh screens for it.
         if (
           faceHandles.some(
-            (handle) =>
-              faceTopologyByHandle
-                .get(handle)
-                ?.geometry?.surfaceType.toLowerCase() === 'torus'
+            (handle) => surfaceTypeOf(kernel, handle).toLowerCase() === 'torus'
           )
         ) {
           displayMeshVolume = meshSignedVolume(positions, meshIndices);
