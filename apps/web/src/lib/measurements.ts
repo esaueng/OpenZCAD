@@ -2379,12 +2379,16 @@ function checkedRevisionOf(measurement: Measurement): number {
  * over a model that no longer has that geometry (a suppressed body, say) put
  * witness lines over empty space. A reopened project never has it to draw,
  * so dropping it here is what makes the two agree (#2359).
+ *
+ * `quality` is the row's own except for a face the kernel refuses to measure
+ * ({@link unmeasuredQuality}), whose kept number is stored but not shown.
  */
 function unmeasuredRow(
   measurement: Measurement,
   status: 'stale' | 'unresolved',
   reason: TopologyResolutionReason | undefined,
-  checkedRevision: number
+  checkedRevision: number,
+  quality: MeasurementQuality = measurement.quality
 ): Measurement {
   const {
     annotation: _annotation,
@@ -2394,10 +2398,38 @@ function unmeasuredRow(
   } = measurement;
   return {
     ...rest,
+    quality,
     status,
     ...(reason ? { reason } : {}),
     checkedRevision
   };
+}
+
+/**
+ * The quality of a row whose targets were found but could not be measured.
+ * A face reading (its area, or a cylinder's diameter and area) becomes
+ * `unavailable` when its face is there but was published with no geometry:
+ * the kernel refuses to measure it, so a number kept from an earlier kernel
+ * may never have been right. Every other row keeps its quality.
+ */
+function unmeasuredQuality(
+  measurement: Measurement,
+  bodies: readonly DerivedBodyRepresentation[]
+): MeasurementQuality {
+  const target = measurement.targets[0];
+  if (
+    (measurement.kind !== 'face-area' && measurement.kind !== 'diameter') ||
+    target?.kind !== 'face'
+  ) {
+    return measurement.quality;
+  }
+  const found = resolveFace(
+    bodies.find((candidate) => candidate.bodyId === target.bodyId),
+    selectionForTarget(target)
+  );
+  return found.ok && !found.entry.geometry
+    ? 'unavailable'
+    : measurement.quality;
 }
 
 /** Whether `measurement` already is {@link unmeasuredRow}'s answer. */
@@ -2405,9 +2437,11 @@ function isUnmeasuredRow(
   measurement: Measurement,
   status: 'stale' | 'unresolved',
   reason: TopologyResolutionReason | undefined,
-  checkedRevision: number
+  checkedRevision: number,
+  quality: MeasurementQuality = measurement.quality
 ): boolean {
   return (
+    measurement.quality === quality &&
     measurement.status === status &&
     measurement.reason === reason &&
     checkedRevisionOf(measurement) === checkedRevision &&
@@ -2506,11 +2540,20 @@ export function refreshMeasurements(
       // go on to demote itself against a body list it was never meant to be
       // judged by. `sourceRevision` does not: it names the model the retained
       // number was read from.
-      if (isUnmeasuredRow(measurement, status, failure, sourceRevision)) {
+      const quality = unmeasuredQuality(resolvable, bodies);
+      if (
+        isUnmeasuredRow(measurement, status, failure, sourceRevision, quality)
+      ) {
         return measurement;
       }
       changed = true;
-      return unmeasuredRow(measurement, status, failure, sourceRevision);
+      return unmeasuredRow(
+        measurement,
+        status,
+        failure,
+        sourceRevision,
+        quality
+      );
     }
     const resolved = targets as MeasurementTarget[];
     let refreshed: Measurement | null = null;
@@ -2578,13 +2621,22 @@ export function refreshMeasurements(
       // number.
       return retainRowState(measurement, refreshed);
     }
-    if (isUnmeasuredRow(measurement, 'stale', undefined, sourceRevision)) {
+    const quality = unmeasuredQuality(resolvable, bodies);
+    if (
+      isUnmeasuredRow(measurement, 'stale', undefined, sourceRevision, quality)
+    ) {
       return measurement;
     }
     changed = true;
     // Every target resolved, yet no measurement could be rebuilt from them —
     // the topology is present but no longer supports this kind of figure.
-    return unmeasuredRow(measurement, 'stale', undefined, sourceRevision);
+    return unmeasuredRow(
+      measurement,
+      'stale',
+      undefined,
+      sourceRevision,
+      quality
+    );
   });
   return changed ? refreshedList : (list as Measurement[]);
 }
@@ -2694,6 +2746,9 @@ export function formatMeasurement(
 ): FormattedMeasurement {
   const { result } = measurement;
   const quality = measurementQualityLabel(measurement.quality);
+  if (measurement.quality === 'unavailable') {
+    return { value: quality, detail: "This face can't be measured", quality };
+  }
   if (measurement.kind === 'body' && result.components) {
     const components = [
       result.components.x,
@@ -2874,6 +2929,7 @@ export function measurementToViewportAnnotation(
   if (
     !measurement.visible ||
     !measurement.annotation ||
+    measurement.quality === 'unavailable' ||
     measurement.status === 'unresolved'
   ) {
     return null;
@@ -2946,18 +3002,21 @@ export function measurementsToCsv(
       entry.sourceUnit,
       options.unit
     );
-    const components = entry.result.components;
+    // An unavailable row's stored number is not a reading of its face.
+    const { components, secondary } =
+      entry.quality === 'unavailable'
+        ? { components: undefined, secondary: undefined }
+        : entry.result;
     const component = (value: number | undefined) =>
       value === undefined
         ? ''
         : convertedValue(value, 'length', entry.sourceUnit, options.unit);
-    const secondary = entry.result.secondary;
     return [
       asRadius ? 'radius' : entry.kind,
       entry.label,
       entry.targets[0]?.label ?? '',
       entry.targets[1]?.label ?? '',
-      value,
+      entry.quality === 'unavailable' ? '' : value,
       resultUnit,
       component(components?.x),
       component(components?.y),

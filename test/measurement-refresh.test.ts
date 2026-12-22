@@ -12,6 +12,7 @@ import {
   createSmartMeasurement,
   formatMeasurement,
   measurementsToCsv,
+  measurementsToText,
   measurementTargetFromSelection,
   measurementToViewportAnnotation,
   refreshMeasurements,
@@ -611,5 +612,171 @@ describe('a kept row whose target goes away', () => {
     expect(
       measurementToViewportAnnotation(restored!, DISPLAY, false)
     ).not.toBeNull();
+  });
+});
+
+describe('a kept face reading the kernel now refuses to measure', () => {
+  const REVISION = 2;
+  type PublishedFace = Parameters<typeof bodyWith>[0][number];
+
+  function cylinderFace(hash: number) {
+    return {
+      ...planarFace(hash, 10),
+      geometry: {
+        surfaceType: 'cylinder',
+        area: 169.18,
+        diameter: 7.25,
+        radius: 3.625,
+        center: { x: 5, y: 5, z: 10 },
+        axis: { x: 0, y: 0, z: 1 }
+      }
+    };
+  }
+
+  /** The same face, published as a refused one is: found, but unmeasured. */
+  function unmeasured(face: PublishedFace): PublishedFace {
+    const { geometry: _geometry, ...rest } = face;
+    return rest;
+  }
+
+  function kept(face: PublishedFace): Measurement {
+    return createSmartMeasurement(
+      bodyWith([face]),
+      { bodyId: BODY_ID, kind: 'face', hash: face.hash },
+      { x: 5, y: 5, z: 10 },
+      1,
+      'mm'
+    )!;
+  }
+
+  function csvRow(row: Measurement): Record<string, string> {
+    const [header, cells] = measurementsToCsv([row], DISPLAY)
+      .split('\n')
+      .map((line) => line.split(','));
+    return Object.fromEntries(
+      header!.map((name, index) => [name, cells![index]!])
+    );
+  }
+
+  function reopened(row: Measurement): Measurement {
+    const record = buildMeasurementRecord(
+      'p',
+      [row],
+      DISPLAY,
+      '2026-12-22T00:00:00.000Z'
+    );
+    return parseStoredMeasurements(JSON.parse(JSON.stringify(record)))!
+      .measurements[0]!;
+  }
+
+  it.each([
+    ['face-area', planarFace(21, 10), 'smart'],
+    ['face-area', planarFace(21, 10), 'pick'],
+    ['diameter', cylinderFace(21), 'smart']
+  ] as const)(
+    'shows, copies and exports no number for its %s',
+    (kind, face, semantic) => {
+      const measured = kept(face);
+      const row: Measurement =
+        semantic === 'pick'
+          ? {
+              ...measured,
+              targets: [{ ...measured.targets[0]!, semantic: 'pick' }]
+            }
+          : measured;
+      expect(row.kind).toBe(kind);
+      const body = bodyWith([unmeasured(face)]);
+      const refreshed = refreshMeasurements([row], [body], REVISION, {
+        force: true
+      });
+      const hidden = refreshed[0]!;
+
+      expect(formatMeasurement(hidden, DISPLAY)).toEqual({
+        value: 'Unavailable',
+        detail: "This face can't be measured",
+        quality: 'Unavailable'
+      });
+      expect(measurementsToText([hidden], DISPLAY).split('\t')).toEqual([
+        row.label,
+        'Unavailable',
+        "This face can't be measured",
+        'Unavailable',
+        'stale',
+        ''
+      ]);
+      expect(csvRow(hidden)).toMatchObject({
+        value: '',
+        secondary_value: '',
+        quality: 'unavailable',
+        status: 'stale'
+      });
+      expect(
+        measurementToViewportAnnotation(
+          { ...hidden, annotation: row.annotation },
+          DISPLAY,
+          false
+        )
+      ).toBeNull();
+
+      // The number and its receipt stay in the saved record, still hidden.
+      expect(hidden).toMatchObject({
+        status: 'stale',
+        result: row.result,
+        sourceRevision: 1,
+        checkedRevision: REVISION
+      });
+      expect(reopened(hidden)).toEqual(hidden);
+      expect(
+        refreshMeasurements(refreshed, [body], REVISION, { force: true })
+      ).toBe(refreshed);
+
+      // A later kernel measures the face again.
+      const [back] = refreshMeasurements(
+        [reopened(hidden)],
+        [bodyWith([face])],
+        3,
+        { force: true }
+      );
+      expect(back).toMatchObject({
+        status: 'current',
+        quality: row.quality,
+        result: row.result,
+        sourceRevision: 3
+      });
+    }
+  );
+
+  it('hides the number of a row already kept as stale at this revision', () => {
+    const face = planarFace(21, 10);
+    const { annotation: _annotation, ...row } = kept(face);
+    const [hidden] = refreshMeasurements(
+      [{ ...row, status: 'stale' }],
+      [bodyWith([unmeasured(face)])],
+      1,
+      { force: true }
+    );
+    expect(formatMeasurement(hidden!, DISPLAY).value).toBe('Unavailable');
+  });
+
+  it('keeps the number of an ordinary stale or unresolved row', () => {
+    const face = planarFace(21, 10);
+    const row = kept(face);
+    const shown = formatMeasurement(row, DISPLAY);
+    const flat = { ...face, geometry: { ...face.geometry, area: 0 } };
+    const [stale] = refreshMeasurements([row], [bodyWith([flat])], REVISION, {
+      force: true
+    });
+    const [gone] = refreshMeasurements([row], [bodyWith([])], REVISION, {
+      force: true
+    });
+    expect([stale!.status, gone!.status]).toEqual(['stale', 'unresolved']);
+    for (const other of [stale!, gone!]) {
+      expect(formatMeasurement(other, DISPLAY)).toEqual(shown);
+      expect(csvRow(other)).toMatchObject({
+        value: '100',
+        source_revision: '1',
+        checked_revision: '2'
+      });
+    }
   });
 });
