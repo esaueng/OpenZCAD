@@ -460,7 +460,7 @@ test.describe('the compact sketch', () => {
 
         // The selection chip opens the pick's page with the same actions.
         await sheet(page)
-          .getByRole('button', { name: 'Back', exact: true })
+          .getByRole('button', { name: 'Close sheet', exact: true })
           .tap();
         await page
           .getByRole('button', { name: `Selection: ${all} entities` })
@@ -470,7 +470,7 @@ test.describe('the compact sketch', () => {
         ).toBeVisible();
         await expectLargeTargets(page);
         await sheet(page)
-          .getByRole('button', { name: 'Back', exact: true })
+          .getByRole('button', { name: 'Close sheet', exact: true })
           .tap();
 
         // Finish, then Extrude the circle's region from Build's tray.
@@ -588,12 +588,12 @@ test.describe('the compact sketch', () => {
         return scope.getByRole('button', { name, exact: true });
       };
       const back = async () => {
-        const backButton = sheet(page).getByRole('button', {
-          name: 'Back',
+        const close = sheet(page).getByRole('button', {
+          name: 'Close sheet',
           exact: true
         });
-        if ((await backButton.count()) > 0 && (await backButton.isVisible())) {
-          await backButton.tap();
+        if ((await close.count()) > 0 && (await close.isVisible())) {
+          await close.tap();
         }
         const closeTypes = sketchTools(page).getByRole('button', {
           name: 'Back to the sketch tools'
@@ -660,6 +660,10 @@ test.describe('the compact sketch', () => {
       await tapTool(page, 'Select');
       const drawn = await expectMoreThan(page, 0);
       await openAllSketchTools(page);
+      await sheet(page)
+        .getByRole('group', { name: 'Sketch tools page' })
+        .getByRole('button', { name: 'Settings', exact: true })
+        .tap();
       const issues = sheet(page).locator('.sketch-workflow-problems');
       const summary = issues.locator('summary');
       await summary.scrollIntoViewIfNeeded();
@@ -670,7 +674,7 @@ test.describe('the compact sketch', () => {
       await expect(issues.locator('li button').first()).toBeVisible();
       await expectLargeTargets(page);
       await sheet(page)
-        .getByRole('button', { name: 'Back', exact: true })
+        .getByRole('button', { name: 'Close sheet', exact: true })
         .tap();
 
       // Fit spline, from the Curve tile's types: the row comes back with
@@ -851,13 +855,17 @@ test.describe('the compact sketch', () => {
     await expectEntities(page, drawn * 2);
     const chip = page.getByRole('button', { name: /^Selection: / });
     await expect(chip).toHaveAccessibleName(`Selection: ${drawn} entities`);
-    await sheet(page).getByRole('button', { name: 'Back', exact: true }).tap();
+    await sheet(page)
+      .getByRole('button', { name: 'Close sheet', exact: true })
+      .tap();
     await page.getByRole('button', { name: 'Undo', exact: true }).tap();
     await expectEntities(page, drawn);
     await expect(chip).toHaveCount(0);
     await openAllSketchTools(page);
     await expect(await pageControl(page, 'Copy')).toBeDisabled();
-    await sheet(page).getByRole('button', { name: 'Back', exact: true }).tap();
+    await sheet(page)
+      .getByRole('button', { name: 'Close sheet', exact: true })
+      .tap();
 
     // Enter on All sketch tools opens its page; it does not finish the
     // spline being placed.
@@ -884,7 +892,9 @@ test.describe('the compact sketch', () => {
       sheet(page).getByRole('heading', { name: 'Sketch', exact: true })
     ).toBeVisible();
     expect(await entityCount(page)).toBe(drawn);
-    await sheet(page).getByRole('button', { name: 'Back', exact: true }).tap();
+    await sheet(page)
+      .getByRole('button', { name: 'Close sheet', exact: true })
+      .tap();
     await expect(finishSpline).toBeVisible();
     await finishSpline.tap();
     await expectEntities(page, drawn + 1);
@@ -938,7 +948,9 @@ test.describe('the compact sketch', () => {
     await offset.scrollIntoViewIfNeeded();
     await offset.tap();
     await expect(offset).toHaveAttribute('aria-pressed', 'false');
-    await sheet(page).getByRole('button', { name: 'Back', exact: true }).tap();
+    await sheet(page)
+      .getByRole('button', { name: 'Close sheet', exact: true })
+      .tap();
 
     // A text draft outlives its card closing, and Text brings it back.
     await tapTool(page, 'Text');

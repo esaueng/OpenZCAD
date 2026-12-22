@@ -10,6 +10,7 @@ import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import type { SketchObjectData } from '@openzcad/shared';
+import { CompactCommandRowContext } from './compact/compactSlots';
 import { SketchEntityEditor } from './SketchEntityEditor';
 import { styleFromToggles } from './TextObjectFields';
 import { newSketchTextDraft } from '../lib/interaction/machine';
@@ -48,6 +49,77 @@ async function applyEdit(
   expect(onApply).toHaveBeenCalledTimes(1);
   return onApply.mock.calls[0]![0] as SketchObjectData;
 }
+
+describe('SketchEntityEditor on a touch layout', () => {
+  const LINE: SketchObjectData = {
+    objectKind: 'line',
+    x1: 10,
+    y1: 0,
+    x2: 40,
+    y2: 40
+  };
+
+  function renderTouch(
+    data: SketchObjectData,
+    extra: Partial<Parameters<typeof SketchEntityEditor>[0]> = {}
+  ) {
+    const props = {
+      onApply: vi.fn(),
+      onDelete: vi.fn(),
+      onClose: vi.fn(),
+      onCopy: vi.fn(),
+      onLength: vi.fn(),
+      ...extra
+    };
+    const { container } = render(
+      <CompactCommandRowContext.Provider value={{ host: null, report() {} }}>
+        <SketchEntityEditor data={data} scope={{}} {...props} />
+      </CompactCommandRowContext.Provider>
+    );
+    const placed = () =>
+      container.querySelector<HTMLDetailsElement>('.sketch-entity-placed');
+    return { props, placed };
+  }
+
+  it('leads a line with its length and angle, its ends folded under them', async () => {
+    const { props, placed } = renderTouch(LINE);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: 'Length 50 mm' }));
+    expect(props.onLength).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('53.13°')).toBeInTheDocument();
+    expect(placed()).not.toBeNull();
+    expect(placed()!.open).toBe(false);
+    expect(placed()).toContainElement(screen.getByLabelText('Start X'));
+  });
+
+  it('keeps a size over the coordinates, and Apply for a change', async () => {
+    const { props, placed } = renderTouch({
+      objectKind: 'circle',
+      radius: 5,
+      centerX: 1,
+      centerY: 2
+    });
+    const user = userEvent.setup();
+    const radius = screen.getByLabelText('Radius');
+    expect(placed()).not.toContainElement(radius);
+    expect(placed()).toContainElement(screen.getByLabelText('Center X'));
+    // Nothing to apply yet, and the row is the actions'.
+    expect(screen.queryByRole('button', { name: 'Apply' })).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Copy' }));
+    expect(props.onCopy).toHaveBeenCalledTimes(1);
+    await user.clear(radius);
+    await user.type(radius, '8');
+    await user.click(screen.getByRole('button', { name: 'Apply' }));
+    expect(props.onApply).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ radius: 8, centerX: 1 })
+    );
+  });
+
+  it('opens a point on its coordinates: it has nothing else', () => {
+    const { placed } = renderTouch({ objectKind: 'point', x: 3, y: 4 });
+    expect(placed()!.open).toBe(true);
+  });
+});
 
 describe('SketchEntityEditor', () => {
   it('shows dragged coordinates at working precision and writes back the exact ones untouched', async () => {

@@ -29996,6 +29996,7 @@ export function App() {
       selectedSketchEntity && interaction.mode === 'sketch'
         ? {
             kind: selectedSketchEntity.data.objectKind,
+            held: selectedEntityConstraints.map(({ kind }) => kind),
             fitting: [
               ...constraintToolsForObject(
                 selectedSketchEntity.data.objectKind
@@ -30007,7 +30008,7 @@ export function App() {
             ]
           }
         : null,
-    [selectedSketchEntity, interaction.mode]
+    [selectedSketchEntity, selectedEntityConstraints, interaction.mode]
   );
 
   /** The sketch the open session edits, once it has one. */
@@ -44697,6 +44698,8 @@ export function App() {
         void handleUpdateSketchEntity(data);
       }}
       onDelete={handleDeleteSketchEntity}
+      onCopy={() => void handleSketchClipboardKey('c')}
+      onLength={startSmartDimension}
       onConvertToEdges={() => void handleConvertLegacySketchObject()}
       promotionSource={selectedPromotion?.sourceData.objectKind}
       onReleaseShapeConstraints={

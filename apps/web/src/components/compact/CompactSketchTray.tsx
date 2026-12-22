@@ -4,7 +4,6 @@ import {
   ClipboardPaste,
   Construction,
   Copy,
-  Layers3,
   LayoutGrid,
   Link2,
   Play,
@@ -46,6 +45,7 @@ import {
 } from '../../lib/sketch/edits';
 import { DEFAULT_SKETCH_OFFSET_OPTIONS } from '../../lib/sketch/offset';
 import { OWN_ENTER_ATTRIBUTE } from '../../lib/exactEntryShortcut';
+import { extrudeGlyph } from '../../lib/toolIcons';
 import { CONSTRAINT_ICONS } from '../constraintIcons';
 import {
   CIRCLE_MODES,
@@ -113,6 +113,8 @@ export interface CompactSketchTrayProps {
   relationSelection: {
     kind: string;
     fitting: readonly SketchConstraintToolKind[];
+    /** The kinds of constraint that already hold it. */
+    held?: readonly string[];
   } | null;
   /** A spline is being placed. */
   splineInProgress: boolean;
@@ -385,6 +387,18 @@ function ActionRow({
   );
 }
 
+/**
+ * A held relation offers nothing a second time, and neither does the one it
+ * rules out: a horizontal line was offered Horizontal and Vertical.
+ */
+const DONE_WHEN_HELD: Partial<
+  Record<SketchConstraintToolKind, readonly string[]>
+> = {
+  horizontal: ['horizontal', 'vertical'],
+  vertical: ['horizontal', 'vertical'],
+  lock: ['lock']
+};
+
 /** The relations that fit the pick, plus the one armed. */
 export function contextualRelations(
   selection: CompactSketchTrayProps['relationSelection'],
@@ -393,8 +407,12 @@ export function contextualRelations(
 ): SketchConstraintToolKind[] {
   const fitting =
     selection && canConstrain
-      ? CONSTRAINT_TOOL_SPECS.filter(({ kind }) =>
-          selection.fitting.includes(kind)
+      ? CONSTRAINT_TOOL_SPECS.filter(
+          ({ kind }) =>
+            selection.fitting.includes(kind) &&
+            !DONE_WHEN_HELD[kind]?.some((held) =>
+              selection.held?.includes(held)
+            )
         ).map(({ kind }) => kind)
       : [];
   if (pending && !fitting.includes(pending.kind)) fitting.push(pending.kind);
@@ -769,12 +787,17 @@ export function CompactSketchTray(props: CompactSketchTrayProps) {
       </TrayPage>
       <TrayPage page={SKETCH_SELECTION_PAGE} onStageCovered={onStageCovered}>
         <div className="compact-sketch-page">
+          {/* What was picked first, then what else can be done with it. */}
+          {props.entityEditor}
           <ul className="compact-menu" aria-label="Selection actions">
-            <ClipboardRows {...props} />
+            <ClipboardRows
+              {...props}
+              // One entity's card has its own Copy, beside Delete.
+              copied={
+                props.entityEditor !== null && props.selectedObjectCount <= 1
+              }
+            />
           </ul>
-          {props.entityEditor ? (
-            <div className="compact-sheet-card">{props.entityEditor}</div>
-          ) : null}
         </div>
       </TrayPage>
       <TrayPage page={TEXT_PAGE} onStageCovered={onStageCovered}>
@@ -813,8 +836,13 @@ export function sketchSelectAllReason({
 }
 
 /** Select all, Copy and Paste: the keyboard's Ctrl+A, C and V by touch. */
-function ClipboardRows(props: CompactSketchTrayProps) {
-  const { selectedObjectCount, onSelectAll, onCopy, onPaste } = props;
+function ClipboardRows(
+  props: CompactSketchTrayProps & {
+    /** Copy stands elsewhere on the page. */
+    copied?: boolean;
+  }
+) {
+  const { copied, selectedObjectCount, onSelectAll, onCopy, onPaste } = props;
   return (
     <>
       <ActionRow
@@ -823,14 +851,16 @@ function ClipboardRows(props: CompactSketchTrayProps) {
         disabledReason={sketchSelectAllReason(props)}
         onPress={onSelectAll}
       />
-      <ActionRow
-        label="Copy"
-        icon={<Copy size={18} />}
-        disabledReason={
-          selectedObjectCount > 0 ? null : 'Pick what to copy first.'
-        }
-        onPress={onCopy}
-      />
+      {copied ? null : (
+        <ActionRow
+          label="Copy"
+          icon={<Copy size={18} />}
+          disabledReason={
+            selectedObjectCount > 0 ? null : 'Pick what to copy first.'
+          }
+          onPress={onCopy}
+        />
+      )}
       <ActionRow
         label="Paste"
         icon={<ClipboardPaste size={18} />}
@@ -840,10 +870,19 @@ function ClipboardRows(props: CompactSketchTrayProps) {
   );
 }
 
+/** The tools page's segments. */
+const TOOLS_PARTS = [
+  { part: 'modify', label: 'Modify' },
+  { part: 'constraints', label: 'Constraints' },
+  { part: 'settings', label: 'Settings' }
+] as const;
+
 /**
- * All sketch tools: the modify tools (with an armed tool's options), the
- * sketch's own actions, the selection's actions, every relation and the
- * palette, in one page.
+ * All sketch tools, in three segments: the modify tools (with an armed
+ * tool's options) with the sketch's and the selection's actions; every
+ * relation and the constraints there are; and the plane, display and
+ * snapping. In one scroll they ran 3,500px, a snap switch between a relation
+ * and a dimension.
  */
 function SketchToolsPage(props: CompactSketchTrayProps & { onDone(): void }) {
   const {
@@ -860,6 +899,13 @@ function SketchToolsPage(props: CompactSketchTrayProps & { onDone(): void }) {
     workflow,
     onDone
   } = props;
+  // It opens on what is under way: a relation collecting its picks, or a
+  // constraint whose geometry was being looked at on the canvas.
+  const [part, setPart] = useState<(typeof TOOLS_PARTS)[number]['part']>(
+    pendingConstraint || palette.inspectedConstraintId
+      ? 'constraints'
+      : 'modify'
+  );
   const constraintCount = palette.constraints.length;
   const editReason = canConstrain ? null : 'Draw an entity first.';
   const pickEdit = (kind: SketchEditToolKind, hint: string) => {
@@ -888,137 +934,160 @@ function SketchToolsPage(props: CompactSketchTrayProps & { onDone(): void }) {
   };
   return (
     <>
-      <section className="compact-sketch-section" aria-label="Modify">
-        <h3 className="compact-sketch-heading">Modify</h3>
-        {/* All tools' tiles, an icon over its name: one tile style for
+      <div
+        className="compact-sketch-parts oz-segmented"
+        role="group"
+        aria-label="Sketch tools page"
+      >
+        {TOOLS_PARTS.map((entry) => (
+          <button
+            key={entry.part}
+            type="button"
+            className={`oz-segment${part === entry.part ? ' is-active' : ''}`}
+            aria-pressed={part === entry.part}
+            onClick={() => setPart(entry.part)}
+          >
+            {entry.label}
+          </button>
+        ))}
+      </div>
+      {part === 'modify' ? (
+        <>
+          <section className="compact-sketch-section" aria-label="Modify">
+            {/* All tools' tiles, an icon over its name: one tile style for
             every tool page on the phone. */}
-        <ul className="compact-tool-grid">
-          {SKETCH_EDIT_TOOL_SPECS.map(({ kind, label, hint }) => {
-            const Icon = EDIT_TOOL_ICONS[kind];
-            const armed = pendingEdit?.kind === kind;
-            return (
-              <li key={kind}>
+            <ul className="compact-tool-grid">
+              {SKETCH_EDIT_TOOL_SPECS.map(({ kind, label, hint }) => {
+                const Icon = EDIT_TOOL_ICONS[kind];
+                const armed = pendingEdit?.kind === kind;
+                return (
+                  <li key={kind}>
+                    <button
+                      type="button"
+                      className={`compact-tool-tile${armed ? ' active' : ''}`}
+                      aria-label={label}
+                      aria-pressed={armed}
+                      disabled={!canConstrain}
+                      title={editReason ?? hint}
+                      onClick={() => pickEdit(kind, hint)}
+                    >
+                      <span className="compact-tool-icon" aria-hidden="true">
+                        <Icon size={22} />
+                      </span>
+                      <span className="compact-tool-label" aria-hidden="true">
+                        {label}
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+            <ModifyOptions
+              pendingEdit={pendingEdit}
+              modifyOptions={modifyOptions}
+              onModifyOptions={props.onModifyOptions}
+            />
+          </section>
+          <ul className="compact-menu" aria-label="Sketch actions">
+            <ActionRow
+              label="Construction"
+              icon={<Construction size={18} />}
+              pressed={construction}
+              onPress={() => props.onConstruction(!construction)}
+            />
+            <ActionRow
+              label="Dimension"
+              icon={<Ruler size={18} />}
+              disabledReason={editReason}
+              onPress={() => {
+                props.onDimension();
+                onDone();
+              }}
+            />
+            <ActionRow
+              label="Solve"
+              icon={<Play size={18} />}
+              disabledReason={
+                !canConstrain || constraintCount === 0
+                  ? 'Add a constraint first.'
+                  : solving
+                    ? 'Solving…'
+                    : null
+              }
+              onPress={props.onSolve}
+            />
+            <ActionRow
+              label="Diagnostics"
+              icon={<ScanSearch size={18} />}
+              onPress={() => {
+                onDone();
+                props.onDiagnostics();
+              }}
+            />
+            <ActionRow
+              label="Extrude"
+              icon={extrudeGlyph}
+              disabledReason={
+                !canExtrude
+                  ? 'Close a profile before extruding.'
+                  : solving
+                    ? 'Solving…'
+                    : null
+              }
+              onPress={() => {
+                onDone();
+                props.onExtrude();
+              }}
+            />
+          </ul>
+          <ul className="compact-menu" aria-label="Selection actions">
+            <ClipboardRows {...props} />
+          </ul>
+        </>
+      ) : null}
+      {part === 'constraints' ? (
+        <section className="compact-sketch-section" aria-label="All relations">
+          <div className="compact-choice-grid">
+            {CONSTRAINT_TOOL_SPECS.map(({ kind, label, hint }) => {
+              const Icon = CONSTRAINT_ICONS[kind];
+              const armed = pendingConstraint?.kind === kind;
+              const fits =
+                !relationSelection || relationSelection.fitting.includes(kind);
+              return (
                 <button
+                  key={kind}
                   type="button"
-                  className={`compact-tool-tile${armed ? ' active' : ''}`}
+                  className="compact-choice"
                   aria-label={label}
                   aria-pressed={armed}
-                  disabled={!canConstrain}
+                  disabled={!canConstrain && !armed}
                   title={editReason ?? hint}
-                  onClick={() => pickEdit(kind, hint)}
+                  onClick={() => {
+                    if (relationSelection && fits && !armed) {
+                      props.onSelectionConstraintTool(kind);
+                    } else {
+                      props.onConstraintTool(armed ? null : kind);
+                    }
+                    onDone();
+                  }}
                 >
-                  <span className="compact-tool-icon" aria-hidden="true">
-                    <Icon size={22} />
-                  </span>
-                  <span className="compact-tool-label" aria-hidden="true">
-                    {label}
-                  </span>
+                  <Icon size={22} aria-hidden="true" />
+                  <span aria-hidden="true">{label}</span>
                 </button>
-              </li>
-            );
-          })}
-        </ul>
-        <ModifyOptions
-          pendingEdit={pendingEdit}
-          modifyOptions={modifyOptions}
-          onModifyOptions={props.onModifyOptions}
-        />
-      </section>
-      <ul className="compact-menu" aria-label="Sketch actions">
-        <ActionRow
-          label="Construction"
-          icon={<Construction size={18} />}
-          pressed={construction}
-          onPress={() => props.onConstruction(!construction)}
-        />
-        <ActionRow
-          label="Dimension"
-          icon={<Ruler size={18} />}
-          disabledReason={editReason}
-          onPress={() => {
-            props.onDimension();
-            onDone();
-          }}
-        />
-        <ActionRow
-          label="Solve"
-          icon={<Play size={18} />}
-          disabledReason={
-            !canConstrain || constraintCount === 0
-              ? 'Add a constraint first.'
-              : solving
-                ? 'Solving…'
-                : null
-          }
-          onPress={props.onSolve}
-        />
-        <ActionRow
-          label="Diagnostics"
-          icon={<ScanSearch size={18} />}
-          onPress={() => {
-            onDone();
-            props.onDiagnostics();
-          }}
-        />
-        <ActionRow
-          label="Extrude"
-          icon={<Layers3 size={18} />}
-          disabledReason={
-            !canExtrude
-              ? 'Close a profile before extruding.'
-              : solving
-                ? 'Solving…'
-                : null
-          }
-          onPress={() => {
-            onDone();
-            props.onExtrude();
-          }}
-        />
-      </ul>
-      <ul className="compact-menu" aria-label="Selection actions">
-        <ClipboardRows {...props} />
-      </ul>
-      <section className="compact-sketch-section" aria-label="All relations">
-        <h3 className="compact-sketch-heading">Relations</h3>
-        <div className="compact-choice-grid">
-          {CONSTRAINT_TOOL_SPECS.map(({ kind, label, hint }) => {
-            const Icon = CONSTRAINT_ICONS[kind];
-            const armed = pendingConstraint?.kind === kind;
-            const fits =
-              !relationSelection || relationSelection.fitting.includes(kind);
-            return (
-              <button
-                key={kind}
-                type="button"
-                className="compact-choice"
-                aria-label={label}
-                aria-pressed={armed}
-                disabled={!canConstrain && !armed}
-                title={editReason ?? hint}
-                onClick={() => {
-                  if (relationSelection && fits && !armed) {
-                    props.onSelectionConstraintTool(kind);
-                  } else {
-                    props.onConstraintTool(armed ? null : kind);
-                  }
-                  onDone();
-                }}
-              >
-                <Icon size={22} aria-hidden="true" />
-                <span aria-hidden="true">{label}</span>
-              </button>
-            );
-          })}
-        </div>
-      </section>
-      <section
-        className="sketch-palette compact-sketch-palette"
-        aria-label="Sketch palette"
-      >
-        {workflow}
-        <SketchPaletteContent {...palette} keyboardHelp={false} />
-      </section>
+              );
+            })}
+          </div>
+        </section>
+      ) : null}
+      {part === 'modify' ? null : (
+        <section
+          className="sketch-palette compact-sketch-palette"
+          aria-label="Sketch palette"
+        >
+          {part === 'settings' ? workflow : null}
+          <SketchPaletteContent {...palette} part={part} keyboardHelp={false} />
+        </section>
+      )}
     </>
   );
 }

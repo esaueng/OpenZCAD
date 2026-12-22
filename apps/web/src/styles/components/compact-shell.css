@@ -3007,6 +3007,103 @@
   gap: var(--sp-2);
 }
 
+.compact-sketch-parts {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+/* The picked entity is the page, not a card in it: the sheet's head names
+   it and closes it. A shape's own size leads the side that was picked. */
+.compact-sketch-page > .sketch-entity-dock {
+  position: static;
+  width: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+}
+
+.compact-sketch-page :is(.sketch-entity-editor, .sketch-entity-constraints) {
+  padding: 0 var(--sp-2);
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.compact-sketch-page .sketch-entity-dock > .sketch-entity-editor + form {
+  order: -1;
+}
+
+.compact-sketch-page .sketch-entity-editor > header {
+  display: none;
+}
+
+.compact-sketch-page .sketch-entity-editor footer {
+  margin-top: var(--sp-2);
+}
+
+.compact-sketch-page .sketch-entity-editor footer > button {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding-inline: var(--sp-2);
+  justify-content: center;
+}
+
+/* A line's length is a row that opens the keypad; its angle is read. */
+.sketch-entity-measure > :is(button, p) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  box-sizing: border-box;
+  width: 100%;
+  min-height: var(--compact-target);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-text);
+  font-size: var(--fs-base);
+  font-variant-numeric: tabular-nums;
+}
+
+.sketch-entity-measure > button > span:last-child {
+  color: var(--color-accent);
+}
+
+.sketch-entity-measure > p > span:last-child {
+  color: var(--color-text-muted);
+}
+
+.sketch-entity-placed > summary {
+  display: flex;
+  align-items: center;
+  min-height: var(--compact-target);
+  color: var(--color-text-muted);
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+
+/* As a flex row it lost the browser's own triangle, and read as a heading
+   over nothing. */
+.sketch-entity-placed > summary::after {
+  content: '';
+  width: 7px;
+  height: 7px;
+  margin: -3px 2px 0 auto;
+  border: solid currentcolor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+}
+
+.sketch-entity-placed[open] > summary::after {
+  margin-top: 4px;
+  transform: rotate(-135deg);
+}
+
 .compact-sketch-heading {
   margin: 0;
   font-size: var(--fs-sm);
