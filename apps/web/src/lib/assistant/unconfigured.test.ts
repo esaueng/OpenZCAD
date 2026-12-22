@@ -14,6 +14,18 @@ describe('unconfiguredAssistantMessage', () => {
     );
   });
 
+  it('does not send anyone to sign in where the server has no sign-in', () => {
+    const message = unconfiguredAssistantMessage({
+      provider: 'openrouter',
+      signedIn: false,
+      signInOffered: false,
+      dev: false
+    });
+    expect(message).toBe(
+      'The assistant is not available on this server. Verified recipes still work.'
+    );
+  });
+
   it('tells a signed-in user the deployment has no provider', () => {
     expect(
       unconfiguredAssistantMessage({

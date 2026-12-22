@@ -1366,6 +1366,20 @@ describe('an assistant with no provider', () => {
     );
   });
 
+  it('offers no Sign in where the server has none', async () => {
+    vi.stubEnv('DEV', false);
+    const unavailable =
+      'The assistant is not available on this server. Verified recipes still work.';
+    const props = { effectiveAssistant: unconfigured, onSignIn: vi.fn() };
+    await renderPanel({ ...props, signInOffered: false });
+    expect(screen.getByText(unavailable)).toBeVisible();
+    expect(screen.queryByText(/sign in/i)).toBeNull();
+    cleanup();
+    await renderPanel(props);
+    expect(screen.getByRole('button', { name: 'Sign in' })).toBeVisible();
+    expect(screen.queryByText(unavailable)).toBeNull();
+  });
+
   it('tells a signed-in user the deployment has no provider', async () => {
     vi.stubEnv('DEV', false);
     await renderPanel({ effectiveAssistant: unconfigured, signedIn: true });

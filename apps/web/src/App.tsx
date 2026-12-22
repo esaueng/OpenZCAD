@@ -1430,7 +1430,7 @@ import type { ModelPanelSource } from './components/modelPanels/modelPanelProps'
 import { useBuildToolNavigation } from './hooks/useBuildToolNavigation';
 import { parameterDisplayName } from './lib/parameterDisplayName';
 import { parametersMeasuringLength } from './lib/parameterUnit';
-import { SETTINGS_COMMANDS, settingsCommandId } from './lib/settingsCommands';
+import { settingsCommandId, settingsCommandsFor } from './lib/settingsCommands';
 import { featurePaletteLabel, withDistinctLabels } from './lib/paletteLabels';
 import { DISPLAY_MODE_LABELS, DISPLAY_MODE_ORDER } from './lib/displayMode';
 import { ContextMenu, type ContextMenuState } from './components/ContextMenu';
@@ -2917,7 +2917,10 @@ import {
   loadSettingsViewState,
   updateSettingsViewState
 } from './lib/settingsViewState';
-import { rememberAccountShape } from './lib/accountShapeHint';
+import {
+  loadAccountShapeHint,
+  rememberAccountShape
+} from './lib/accountShapeHint';
 import type { SettingsSectionId } from './lib/settingsSections';
 import {
   clampAssistantWidth,
@@ -43043,6 +43046,12 @@ export function App() {
       .filter((projectId) => hasUnresolvedConflict(projectId))
   );
 
+  const signInAvailable = signInOffered(
+    authConfig,
+    authConfigStatus,
+    isDesktopApp() || nativeSessionAvailable() || isIosShell()
+  );
+
   usePageTitle(
     sharePage
       ? null
@@ -43319,11 +43328,7 @@ export function App() {
           conflictedProjectIds={conflictedProjectIds}
           recoveryCopies={recoveryCopies}
           signedIn={Boolean(session)}
-          signInAvailable={signInOffered(
-            authConfig,
-            authConfigStatus,
-            isDesktopApp() || nativeSessionAvailable() || isIosShell()
-          )}
+          signInAvailable={signInAvailable}
           cloudUnavailable={
             cloudFunctionsEnabled &&
             (authConfigStatus === 'unavailable' || sessionUnavailable)
@@ -44433,7 +44438,13 @@ export function App() {
         ]
       : []),
     // Last, so "open" and the like find the other commands first.
-    ...SETTINGS_COMMANDS.map(({ id, label }): PaletteCommand => ({
+    ...settingsCommandsFor({
+      assistant: cloudFunctionsEnabled,
+      encryption:
+        cloudFunctionsEnabled &&
+        Boolean(session) &&
+        (encryptedProjectOpen || loadAccountShapeHint().encryption)
+    }).map(({ id, label }): PaletteCommand => ({
       id: settingsCommandId(id),
       label: `Open settings: ${label}`,
       group: 'Settings',
@@ -48415,6 +48426,7 @@ export function App() {
             <AssistantPanel
               effectiveAssistant={accountSettings?.effectiveAssistant}
               signedIn={Boolean(session)}
+              signInOffered={signInAvailable}
               onSignIn={
                 session || accountResolving || settingsSessionUnavailable
                   ? null
