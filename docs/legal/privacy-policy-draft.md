@@ -468,7 +468,9 @@ cloud data. Each choice asks you to type your email address to confirm.
   lose access, and the projects' share links and invitations stop working.
   Collaborator access to retained end-to-end encrypted projects stays in place,
   although deleting your encryption key records means your account cannot
-  reopen those cloud copies. Because the account ID is computed from your email address,
+  reopen those cloud copies. Their share links stop working. If you had turned
+  Project sharing off, we keep that one setting, so their collaborators stay
+  blocked. Because the account ID is computed from your email address,
   signing in again with the same address reconnects you to those projects.
   To remove them too, use the next option.
 - **Delete all cloud data.** Your profile and every project you own.
