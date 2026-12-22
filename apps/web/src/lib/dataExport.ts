@@ -547,15 +547,16 @@ export async function createDataExport(
   return (await buildDataExport(options)).archive;
 }
 
+/** What the download holds, or null when the person dismissed the save. */
 export async function downloadAllData(
   options: DataExportOptions
-): Promise<DataExportSummary> {
+): Promise<DataExportSummary | null> {
   const { archive, summary } = await buildDataExport(options);
   if (!options.isCurrent())
     throw new Error('Your account changed. Start the download again.');
-  downloadBackupFile(
+  const saved = await downloadBackupFile(
     `openzcad-data-${new Date().toISOString().slice(0, 10)}.zip`,
     archive
   );
-  return summary;
+  return saved === 'cancelled' ? null : summary;
 }

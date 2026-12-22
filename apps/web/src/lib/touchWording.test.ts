@@ -78,7 +78,10 @@ describe('statusLead', () => {
       'Sketching on the XY plane · Finish sketch when done.',
       'Sketching on the XY plane'
     ],
-    ['Section view on: XY plane · drag it', 'Section view on: XY plane · drag it'],
+    [
+      'Section view on: XY plane · drag it',
+      'Section view on: XY plane · drag it'
+    ],
     // One clause has nothing to leave out, however long.
     [
       'Sketching on the selected face of Mounting Bracket',
@@ -88,5 +91,20 @@ describe('statusLead', () => {
     const shown = statusLead(text);
     expect(shown.lead).toBe(lead);
     expect(shown.lead + shown.rest).toBe(text);
+  });
+
+  it('never cuts inside the project’s own name', () => {
+    const text = 'Exported complete project Fixture plate · rev 2.';
+    expect(statusLead(text, 'Fixture plate · rev 2')).toEqual({
+      lead: text,
+      rest: ''
+    });
+    // The advice after it is still what gives way.
+    expect(
+      statusLead(
+        `${text.slice(0, -1)} · Saved to Files`,
+        'Fixture plate · rev 2'
+      )
+    ).toEqual({ lead: text.slice(0, -1), rest: ' · Saved to Files' });
   });
 });

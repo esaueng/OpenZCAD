@@ -7,6 +7,7 @@ import {
 import { DeviceListPinConflict } from '../../lib/e2ee/deviceStore';
 import { E2eeApiError } from '../../lib/e2ee/e2eeApi';
 import { PasskeyError } from '../../lib/e2ee/passkeys';
+import { saveFile } from '../../lib/saveFile';
 
 export interface RunOptions {
   /** A reload that announces a state change only when it found one. */
@@ -82,7 +83,11 @@ export function formatDate(value: number | string): string {
   });
 }
 
-/** Saves a recovery key as a text file the user keeps offline. */
+/**
+ * Saves a recovery key as a text file the user keeps offline: through the
+ * shared saver, whose file outlives the click. WebKit reads it only after,
+ * and one withdrawn at once could be the one file that never arrived.
+ */
 export function downloadRecoveryKey(formatted: string): void {
   const blob = new Blob(
     [
@@ -90,10 +95,5 @@ export function downloadRecoveryKey(formatted: string): void {
     ],
     { type: 'text/plain' }
   );
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = 'openzcad-recovery-key.txt';
-  link.click();
-  URL.revokeObjectURL(url);
+  void saveFile('openzcad-recovery-key.txt', blob);
 }

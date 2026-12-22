@@ -83,6 +83,47 @@ describe('exportProjectBackup', () => {
     });
   });
 
+  // An iPad's share sheet dismissed: the card said the project was exported.
+  it('says nothing was saved when the person dismisses the save', async () => {
+    saveFile.mockResolvedValue('cancelled');
+    const setStatus = vi.fn();
+    const { progress, sink: progressSink } = sink();
+    await exportProjectBackup(
+      { setStatus, measurementRecord: () => undefined },
+      {
+        snapshot: snapshot(),
+        inAccount: false,
+        localOnly: false,
+        fileName: 'Bracket.openzcad',
+        sink: progressSink,
+        analyticsStarted: null
+      }
+    );
+    expect(setStatus.mock.calls).toEqual([['Project export cancelled.']]);
+    expect(progress.finish.mock.calls).toEqual([
+      [{ tone: 'cancelled', message: 'nothing was written' }]
+    ]);
+  });
+
+  it('names the demo as its title does', async () => {
+    const setStatus = vi.fn();
+    const { sink: progressSink } = sink();
+    await exportProjectBackup(
+      { setStatus, measurementRecord: () => undefined },
+      {
+        snapshot: { ...snapshot(), name: 'Demo · Mounting Bracket' },
+        inAccount: false,
+        localOnly: false,
+        fileName: 'Mounting Bracket.openzcad',
+        sink: progressSink,
+        analyticsStarted: null
+      }
+    );
+    expect(setStatus.mock.calls[0]![0]).toMatch(
+      /^Exported complete project Mounting Bracket\./
+    );
+  });
+
   it('says a device-only export leaves out what only the account holds', async () => {
     const setStatus = vi.fn();
     const { progress, sink: progressSink } = sink();

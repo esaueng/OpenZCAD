@@ -58,16 +58,25 @@ const STATUS_LINE_CHARS = 36;
  * A status as a phone's one line shows it: what happened, without the
  * advice after it where both do not fit ("Demo ready · Try Tweak to change a
  * value" shows "Demo ready"). `rest` is what is left out, for assistive
- * tech: the line is still read whole.
+ * tech: the line is still read whole. A project's own name may hold the
+ * separator ("Demo · Mounting Bracket", "Fixture · rev 2") and is never cut
+ * at it.
  */
-export function statusLead(text: string): { lead: string; rest: string } {
-  const parts = text.split(' · ');
+export function statusLead(
+  text: string,
+  projectName = ''
+): { lead: string; rest: string } {
+  const whole = projectName.includes(' · ')
+    ? text.replaceAll(projectName, projectName.replaceAll(' · ', '\0·\0'))
+    : text;
+  const parts = whole.split(' · ');
   let kept = parts.length;
   while (
     kept > 1 &&
     parts.slice(0, kept).join(' · ').length > STATUS_LINE_CHARS
   )
     kept -= 1;
-  const lead = parts.slice(0, kept).join(' · ');
-  return { lead, rest: text.slice(lead.length) };
+  // The stand-in is as long as the separator, so the cut is where it was.
+  const cut = parts.slice(0, kept).join(' · ').length;
+  return { lead: text.slice(0, cut), rest: text.slice(cut) };
 }
