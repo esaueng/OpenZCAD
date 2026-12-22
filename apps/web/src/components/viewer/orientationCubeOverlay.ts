@@ -79,14 +79,6 @@ function facetKey(facet: CubeFacet): string {
   return `${facet.kind}:${facet.index}`;
 }
 
-function sameFacet(
-  a: CubeFacet | null,
-  kind: CubeFacet['kind'],
-  index: number
-) {
-  return a?.kind === kind && a.index === index;
-}
-
 /** Triangles built on the CPU each frame, drawn in one call. */
 class Batch {
   readonly geometry = new THREE.BufferGeometry();
