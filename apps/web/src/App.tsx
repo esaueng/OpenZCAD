@@ -915,11 +915,23 @@ import {
   useProjectOwnership
 } from './lib/projectOwnership';
 import type { LinkCommentsAccess } from './lib/e2ee/shareComments';
-import { WorkspaceEmptyState } from './components/WorkspaceEmptyState';
 import {
+  HistoryTextHost,
+  PanelDock,
+  PanelResizer,
+  PanelsHiddenPill,
+  PartsList,
+  PartsRailButtons,
+  TopBar,
+  ViewModeRail,
+  ViewOptionsMenu,
   ViewportDockExtras,
-  WorkspaceReadout
-} from './components/WorkspaceReadout';
+  WorkspaceEmptyState,
+  WorkspaceReadout,
+  inPlaceEditSeed,
+  inPlaceFeatureUpdate,
+  preloadWorkspaceParts
+} from './components/WorkspaceChrome';
 import { sectionLabel, sectionName } from './lib/sectionPlaneLabels';
 import { StatusActivityLog } from './components/StatusActivityLog';
 import { recordActivity } from './lib/activityLog';
@@ -927,7 +939,6 @@ import {
   WORKSPACE_MODE_OPTIONS,
   knownDeviceOnlyProject
 } from './lib/topBarPresentation';
-import { PanelResizer } from './components/PanelResizer';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { PatternProgressSlot } from './components/PatternProgressSlot';
 import { rebuildInDisposableWorker } from './lib/disposableRebuild';
@@ -935,10 +946,7 @@ import { MotionStudyTimelineSlot } from './components/assembly/MotionStudyTimeli
 import { createLazyPanel } from './components/LazyPanel';
 import type { ModelPanel as ModelPanelComponent } from './components/modelPanels/ModelPanel';
 import type * as ModelPanelModule from './components/modelPanels/ModelPanel';
-import {
-  PanelDock,
-  type PanelDockHandle
-} from './components/modelPanels/PanelDock';
+import type { PanelDockHandle } from './components/modelPanels/PanelDock';
 import type {
   PanelControls,
   PanelDockControls,
@@ -950,21 +958,11 @@ import {
   RAIL_PANEL_ORDER
 } from './components/modelPanels/panelMeta';
 import type { ObjectFolderActions } from './components/modelPanels/ObjectsPanel';
-import {
-  PanelsHiddenPill,
-  ViewOptionsMenu
-} from './components/modelPanels/ViewOptionsMenu';
 import { Tooltip } from './components/Tooltip';
 import type { FeatureHistoryPanel as FeatureHistoryComponent } from './components/FeatureHistoryPanel';
 import type { TweakPanel as TweakPanelComponent } from './components/TweakPanel';
 import type { ViewModeBar as ViewModeBarComponent } from './components/ViewModeBar';
-import { TopBar } from './components/TopBar';
 import { SketchTextCardFallback } from './components/SketchTextCardFallback';
-import {
-  PartsList,
-  PartsRailButtons,
-  ViewModeRail
-} from './components/ViewModeRail';
 import { StartScreen } from './components/StartScreen';
 import type { SharePageState } from './components/SharePage';
 import { StartupScreen } from './components/StartupScreen';
@@ -1813,10 +1811,13 @@ const ExtrudeCommand = preloadableSlot(
   { pending: <WorkspacePending /> }
 );
 
+// The viewport loads with the workspace's chrome and never mounts before it:
+// its first frame is fitted between the top bar and the docks.
 const LazyViewerShell = preloadableLazy(() =>
-  import('./components/ViewerShell').then((module) => ({
-    default: module.ViewerShell
-  }))
+  Promise.all([
+    import('./components/ViewerShell'),
+    preloadWorkspaceParts()
+  ]).then(([module]) => ({ default: module.ViewerShell }))
 );
 const ViewModeBar = createLazyPanel<
   ComponentProps<typeof ViewModeBarComponent>
@@ -2201,6 +2202,7 @@ function loadSketchStart(): Promise<void> {
   ));
 }
 const FIRST_USE_SURFACES = [
+  { preload: preloadWorkspaceParts },
   { preload: loadSketchStart },
   LazySettingsPage,
   LazyMoveOverlay,
@@ -2640,15 +2642,13 @@ import {
   inPlaceEditOperandRefusal,
   inPlaceEditRestDocument,
   inPlaceEditOwnRefusal,
-  inPlaceEditSeed,
   inPlaceEditSourceSketchIds,
   inPlaceEditUnbuiltTarget,
-  inPlaceFeatureUpdate,
   inPlaceToolForFeature,
   recheckedCurvePicks,
-  featureEditsInPlace,
-  type InPlaceEditSeed
-} from './lib/inPlace/edit';
+  featureEditsInPlace
+} from './lib/inPlace/editedFeature';
+import type { InPlaceEditSeed } from './lib/inPlace/edit';
 import { PreviewRebuilds } from './lib/previewRebuilds';
 import {
   blendPreviewSelectionKey,
@@ -2904,7 +2904,6 @@ import {
   useObjectsView,
   type HistorySettled
 } from './components/modelPanels/panelViews';
-import { HistoryTextHost } from './components/modelPanels/HistoryTextHost';
 import { patchApplyReport } from './lib/checkedPatchCommit';
 import {
   loadSettingsViewState,

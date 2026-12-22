@@ -5,10 +5,10 @@ import type {
   FeatureId,
   FeatureNode
 } from '@openzcad/shared';
+import { inPlaceToolForFeature } from './editedFeature';
 import {
   inPlaceEditSeed,
   inPlaceFeatureUpdate,
-  inPlaceToolForFeature,
   type InPlaceEditContext
 } from './edit';
 import {
