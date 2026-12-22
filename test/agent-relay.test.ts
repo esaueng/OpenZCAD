@@ -811,11 +811,14 @@ describe('agent relay session end', () => {
     const checkStarted = new Promise<void>((resolve) => (checking = resolve));
     let answer!: () => void;
     const answered = new Promise<void>((resolve) => (answer = resolve));
+    let paired = false;
     const relays = new RelayNamespaces({
       DB: {
         prepare: () => ({
           bind: () => ({
             first: async () => {
+              // The claim's own check answers at once.
+              if (!paired) return { live: 1 };
               checking();
               await answered;
               return { live: 1 };
@@ -829,6 +832,7 @@ describe('agent relay session end', () => {
       table: 'auth_sessions',
       tokenHash: 'a'.repeat(64)
     });
+    paired = true;
     const account = relays.account('user_a');
     const spy = vi
       .spyOn(account, 'reserve')
@@ -1032,6 +1036,66 @@ describe('agent relay budgets', () => {
     vi.setSystemTime(Date.UTC(2027, 0, 1));
     await relays.account('user_a').alarm();
     expect(context.values.size).toBe(0);
+  });
+
+  it('forgets an erased account, whatever its ending session still reports', async () => {
+    const relays = new RelayNamespaces();
+    const slot = slotId(45);
+    const { shim, tab } = await pair(relays, slot);
+    await deliver(relays, slot, shim, frame(4096));
+    const account = relays.account('user_a');
+    expect(await account.usageNow()).toMatchObject({ sessions: 1 });
+
+    await account.erase('user_a');
+    const context = relays.accountContexts.get('user_a')!;
+    expect(context.values.size).toBe(0);
+    expect(context.alarm()).toBeNull();
+
+    // The open session's next reservation ends it as signed out, not as out
+    // of allowance. That, its refund and its release store nothing, and its
+    // slot owes no retry.
+    const large = AGENT_RELAY_MAX_FRAME_BYTES;
+    await deliver(relays, slot, shim, frame(large));
+    expect(tab.closed).toBeNull();
+    await deliver(relays, slot, shim, frame(large));
+    expect(tab.closed).toEqual({
+      code: AGENT_RELAY_CLOSE.sessionEnded,
+      reason: 'session-ended'
+    });
+    expect(context.values.size).toBe(0);
+    expect(context.alarm()).toBeNull();
+    expect(relays.relayContexts.get(slot)!.values.has('refunds')).toBe(false);
+    await account.erase('user_a');
+
+    // The same account can connect an agent again after signing in.
+    await pair(relays, slotId(46));
+    expect(await account.usageNow()).toMatchObject({ sessions: 1 });
+  });
+
+  it('starts no record for a claim whose sign-in ended on the way', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    let live = true;
+    const relays = new RelayNamespaces({
+      DB: {
+        prepare: () => ({
+          bind: () => ({ first: async () => (live ? { live: 1 } : null) })
+        })
+      }
+    });
+    const credential = {
+      table: 'auth_sessions' as const,
+      tokenHash: 'a'.repeat(64)
+    };
+    const slot = slotId(47);
+    await openShim(relays, slot);
+    live = false;
+    const refused = await claim(relays, slot, 'user_a', FREE, credential);
+    expect(refused.status).toBe(503);
+    expect(relays.accountContexts.get('user_a')!.values.size).toBe(0);
+    live = true;
+    expect((await claim(relays, slot, 'user_a', FREE, credential)).status).toBe(
+      101
+    );
   });
 });
 
