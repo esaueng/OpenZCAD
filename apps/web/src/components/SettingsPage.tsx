@@ -2863,10 +2863,13 @@ export function SettingsPage({
                 <ShieldCheck size={14} aria-hidden="true" />
                 <span>
                   Raw STEP files and meshes are never sent.
-                  <MoreText summary="What is sent">
-                    The assistant receives feature history, model summaries,
-                    your selection, and attachments you choose to send.
-                  </MoreText>
+                  {/* The built-in assistant's data card says this itself. */}
+                  {assistantPersonalRowsShown(settings.assistant) ? (
+                    <MoreText summary="What is sent">
+                      The assistant receives feature history, model summaries,
+                      your selection, and attachments you choose to send.
+                    </MoreText>
+                  ) : null}
                 </span>
               </div>
             </Section>

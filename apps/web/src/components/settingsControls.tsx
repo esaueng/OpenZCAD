@@ -1,4 +1,5 @@
 import { useId, useState, type ReactNode } from 'react';
+import { MoreText } from './MoreText';
 
 /**
  * The building blocks every Settings page is made of, so each page reads the
@@ -82,10 +83,7 @@ export function SettingRow({
         <strong className="setting-title">{title}</strong>
         {hint ? <small>{hint}</small> : null}
         {details ? (
-          <details className="setting-details">
-            <summary>{details.summary}</summary>
-            <div>{details.body}</div>
-          </details>
+          <MoreText summary={details.summary}>{details.body}</MoreText>
         ) : null}
       </div>
       {children === undefined ? null : (

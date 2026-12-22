@@ -31,16 +31,15 @@ const SOURCES: readonly ActivitySource[] = [
   'error'
 ];
 
+// One 24-hour clock to the millisecond: put on by hand, the fraction landed
+// after a 12-hour locale's AM.
 const timeFormatter = new Intl.DateTimeFormat(undefined, {
   hour: '2-digit',
   minute: '2-digit',
-  second: '2-digit'
+  second: '2-digit',
+  fractionalSecondDigits: 3,
+  hourCycle: 'h23'
 });
-
-function clockTime(timestamp: number): string {
-  const millis = String(new Date(timestamp).getMilliseconds()).padStart(3, '0');
-  return `${timeFormatter.format(timestamp)}.${millis}`;
-}
 
 /** Seconds since the log started, to a tenth: how far apart things were. */
 function elapsed(timestamp: number, startedAt: number): string {
@@ -319,7 +318,7 @@ function ActivityLogRow({
     >
       <i className={entry.level} aria-hidden="true" />
       <time dateTime={date.toISOString()} title={date.toString()}>
-        {clockTime(entry.timestamp)}
+        {timeFormatter.format(entry.timestamp)}
       </time>
       <span className="activity-log-copy">
         <span className="activity-log-message">{entry.message}</span>
