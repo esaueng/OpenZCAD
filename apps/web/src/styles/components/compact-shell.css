@@ -3174,6 +3174,15 @@
   display: none;
 }
 
+/* With the heading's name gone its state leads the row, and the switch ends
+   it, as every switch in the sheet does. The room the state keeps on the
+   desktop, so its words never move the name, only pushed it inwards here. */
+.compact-tray-page .rail-section-state {
+  min-width: 0;
+  margin-right: auto;
+  font-size: var(--fs-sm);
+}
+
 /* Every control in a page takes a thumb. */
 .compact-tray-page button,
 .compact-tray-page select,
@@ -3181,19 +3190,21 @@
   min-height: var(--compact-target);
 }
 
-/* The cut's slider: a thumb-high strip around its thin track, and a
-   thumb a finger can find. */
-.compact-tray-page .rail-section-slider {
+/* The cut's slider, on its page and in the palette's bar: a thumb-high strip
+   around its thin track, and a thumb a finger can find. */
+:is(.compact-tray-page, .inspect-section-bar) .rail-section-slider {
   height: var(--compact-target);
 }
 
-.compact-tray-page .rail-section-slider::-webkit-slider-thumb {
+:is(.compact-tray-page, .inspect-section-bar)
+  .rail-section-slider::-webkit-slider-thumb {
   width: 22px;
   height: 22px;
   margin-top: -9px;
 }
 
-.compact-tray-page .rail-section-slider::-moz-range-thumb {
+:is(.compact-tray-page, .inspect-section-bar)
+  .rail-section-slider::-moz-range-thumb {
   width: 22px;
   height: 22px;
 }
