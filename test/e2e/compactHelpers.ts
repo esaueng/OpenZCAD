@@ -137,7 +137,9 @@ export async function openCompactSearch(
  * or something stands over, is not reachable.
  */
 export async function expectReachable(control: Locator) {
-  await expect(control).toBeInViewport({ ratio: 1 });
+  // Whole, but for the rounding of a box placed on a fraction of a pixel (a
+  // value's chip on the model: 0.999999).
+  await expect(control).toBeInViewport({ ratio: 0.9999 });
   await expect
     .poll(() =>
       control.evaluate((element) => {

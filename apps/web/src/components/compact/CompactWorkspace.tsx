@@ -383,7 +383,7 @@ export default function CompactWorkspace({
     pendingLower.current = false;
     const current = stateRef.current;
     if (
-      current.detent !== 'half' ||
+      current.detent === 'peek' ||
       current.stack.length > 0 ||
       current.restDetent !== undefined
     ) {
@@ -424,11 +424,12 @@ export default function CompactWorkspace({
   }, [dispatch]);
 
   // A running tool's Options closed from its row: the room they asked for
-  // goes with them, so a sheet at half over the row alone comes back to
-  // peek (the iPhone review: closing them left the row over blank space).
-  // A page over the row, a temporary raise (the keypad) and a pull to full
-  // keep their heights; Options handed over to the keypad wait for it,
-  // and a refusal's going lets a lowering it held up go ahead.
+  // goes with them, so a sheet standing over the row alone comes back to
+  // peek (the iPhone review: closing them left the row over blank space),
+  // from full too: a size typed there left the whole screen blank, with the
+  // model it had changed behind it. A page over the row and a temporary
+  // raise (the keypad) keep their heights; Options handed over to the keypad
+  // wait for it, and a refusal's going lets a lowering it held up go ahead.
   useEffect(() => {
     const chrome = chromeRef.current;
     if (!chrome) return;
@@ -1377,15 +1378,16 @@ export default function CompactWorkspace({
 
   // A shared link's visitor sees only the modes the link opens, as on the
   // top bar; with one, there is nothing to switch.
-  const modes = sketch && !tablet
-    ? // A sketch takes over a phone's shell: Finish, not a mode, leaves it.
-      // A tablet has the room, and keeps the switch where it stands.
-      []
-    : shareLink
-      ? WORKSPACE_MODE_OPTIONS.filter(
-          ({ mode }) => modeLockedReason(mode) === null
-        )
-      : WORKSPACE_MODE_OPTIONS;
+  const modes =
+    sketch && !tablet
+      ? // A sketch takes over a phone's shell: Finish, not a mode, leaves it.
+        // A tablet has the room, and keeps the switch where it stands.
+        []
+      : shareLink
+        ? WORKSPACE_MODE_OPTIONS.filter(
+            ({ mode }) => modeLockedReason(mode) === null
+          )
+        : WORKSPACE_MODE_OPTIONS;
   const historyButtons = (
     <div className="compact-history" role="group" aria-label="History">
       <button
@@ -1681,7 +1683,9 @@ export default function CompactWorkspace({
                       >
                         <Icon size={20} aria-hidden="true" />
                         <span className="compact-mode-item-text">
-                          <span className="compact-mode-item-label">{label}</span>
+                          <span className="compact-mode-item-label">
+                            {label}
+                          </span>
                           <span className="compact-mode-item-hint">
                             {reason ?? line}
                           </span>
@@ -1828,9 +1832,7 @@ export default function CompactWorkspace({
                 }`}
                 hidden={commandRowPresent || cardShown}
               >
-                {build ? (
-                  <BuildMeasurePage measure={build.measure} />
-                ) : null}
+                {build ? <BuildMeasurePage measure={build.measure} /> : null}
                 {build ? (
                   commandRowPresent || cardShown ? null : (
                     <ContextTray

@@ -637,6 +637,13 @@
   text-align: start;
 }
 
+/* With an analysis on the controls take a second row, where the chip has
+   only Fit beside it. */
+.compact-stage-controls:has(> .compact-analysis-chip)
+  > .compact-selection-chip {
+  max-width: min(220px, 100% - var(--compact-target) - var(--sp-2));
+}
+
 /* A long name wraps between words onto a second line, never cut mid-word. */
 .compact-selection-chip .compact-selection-text {
   display: -webkit-box;
@@ -2911,8 +2918,8 @@
     .compact-tray:has(.compact-tray-caption),
     .compact-tray-row:has(.compact-tray-caption),
     :is(.compact-tray-verbs, .compact-tray-tools, .compact-sketch-tools):has(
-        .compact-tray-caption
-      ) {
+      .compact-tray-caption
+    ) {
       gap: 3px;
     }
 

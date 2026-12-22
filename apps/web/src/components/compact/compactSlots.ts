@@ -126,9 +126,9 @@ export function raiseCompactSheet(
 /**
  * Tells the compact sheet holding `from` that the room it was raised for
  * has gone (a running tool's Options closed from its row): a sheet standing
- * at half over its tray row alone comes back down to peek, rather than
- * staying up over blank space. A page open over the row, or a person's
- * pull to full, keeps its height. Outside a sheet it goes nowhere.
+ * over its tray row alone comes back down to peek, rather than staying up
+ * over blank space. A page open over the row keeps its height. Outside a
+ * sheet it goes nowhere.
  *
  * A keypad or a refusal still in the sheet keeps the room until it goes:
  * the lowering waits for it. Its `reason`:
