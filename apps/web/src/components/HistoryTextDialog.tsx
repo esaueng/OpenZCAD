@@ -223,14 +223,38 @@ export default function HistoryTextDialog({
   }
 
   /** A selection leaves with whole ids, as Copy's text does. */
-  function copySelection(event: ClipboardEvent<HTMLTextAreaElement>) {
-    const { selectionStart, selectionEnd, value } = event.currentTarget;
-    if (selectionStart === selectionEnd) return;
-    event.preventDefault();
-    event.clipboardData.setData(
+  function giveSelection(
+    field: HTMLTextAreaElement,
+    transfer: DataTransfer
+  ): boolean {
+    const { selectionStart, selectionEnd, value } = field;
+    if (selectionStart === selectionEnd) return false;
+    transfer.setData(
       'text/plain',
       ids.expand(value.slice(selectionStart, selectionEnd))
     );
+    return true;
+  }
+
+  function copySelection(event: ClipboardEvent<HTMLTextAreaElement>) {
+    if (giveSelection(event.currentTarget, event.clipboardData)) {
+      event.preventDefault();
+    }
+  }
+
+  /**
+   * Cut as Copy, then the selection goes. The browser's own cut would put
+   * the short ids drawn here on the clipboard, and a step pasted back after
+   * an Apply, or into another project, would have lost the ids it had.
+   */
+  function cutSelection(event: ClipboardEvent<HTMLTextAreaElement>) {
+    const field = event.currentTarget;
+    if (field.readOnly || !giveSelection(field, event.clipboardData)) return;
+    event.preventDefault();
+    // The editing command, so the field's own undo brings the cut back.
+    if (field.ownerDocument.execCommand?.('delete')) return;
+    field.setRangeText('');
+    field.dispatchEvent(new Event('input', { bubbles: true }));
   }
 
   async function copy() {
@@ -325,6 +349,10 @@ export default function HistoryTextDialog({
             className="history-text-body"
             value={shown}
             onCopy={copySelection}
+            onCut={cutSelection}
+            onDragStart={(event) => {
+              giveSelection(event.currentTarget, event.dataTransfer);
+            }}
             readOnly={!editable || applying}
             spellCheck={false}
             autoCapitalize="off"

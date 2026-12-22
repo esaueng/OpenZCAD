@@ -615,7 +615,7 @@ describe('the compact tray', () => {
   });
 
   it('asks for the model above the sheet once a page has risen', async () => {
-    const onStageCovered = vi.fn();
+    const onStageCovered = vi.fn<RequestClearStage>(() => () => {});
     const giveBacks = () =>
       onStageCovered.mock.calls.filter(([options]) => options?.giveBack);
     render(

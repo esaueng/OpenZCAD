@@ -112,7 +112,8 @@
     justify-items: center;
   }
 
-  .app-shell[data-shell='compact'] .stage-empty:not(.is-incoming)
+  .app-shell[data-shell='compact']
+    .stage-empty:not(.is-incoming)
     > .stage-empty-line {
     display: none;
   }
@@ -404,8 +405,8 @@
    there alone the row stands over it. */
 @media (max-width: 999px) {
   .app-shell[data-tablet]:has(
-    .compact-sheet[data-detent='peek'] .sketch-plane-prompt
-  ) {
+      .compact-sheet[data-detent='peek'] .sketch-plane-prompt
+    ) {
     --stage-row-bottom: calc(
       var(--compact-sheet-h, 0px) + var(--tablet-gap) * 2
     );
@@ -603,11 +604,12 @@
 }
 
 /* The workspace runs on under the home indicator, which the row stands
-   over, unless a sheet docked below it ends it there. */
+   over, unless a sheet docked below it ends it there. It clears the tray's
+   pill too, which a pick's ten verbs carry to it on an upright iPad. */
 .app-shell[data-tablet] .workspace.column-layout .viewport-scale-indicator {
   bottom: calc(
     var(--stage-row-bottom) - var(--tablet-foot, 0px) + var(--compact-target) +
-      var(--sp-2) + var(--tablet-scale-lift, var(--shell-safe-bottom))
+      var(--sp-2) * 2 + var(--tablet-scale-lift, var(--shell-safe-bottom))
   );
   left: var(--tablet-rail);
 }

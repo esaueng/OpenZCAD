@@ -23,6 +23,13 @@ describe('sheetSide', () => {
     );
   });
 
+  it('reads an iPad’s short page, hanging from the top, as a side', () => {
+    // A picked face's page. Read as one along the foot, it had the model
+    // lifted over its top, off the screen.
+    expect(sheetSide(rect(798, 76, 1182, 507), ipad)).toBe('right');
+    expect(sheetSide(rect(12, 76, 396, 240), ipad)).toBe('left');
+  });
+
   it('reads one along the foot as none, centred or across', () => {
     expect(sheetSide(rect(453, 738, 741, 802), ipad)).toBeNull();
     expect(sheetSide(rect(0, 436, 393, 760), rect(0, 0, 393, 760))).toBeNull();

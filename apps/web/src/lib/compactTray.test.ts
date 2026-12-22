@@ -10,12 +10,7 @@ import {
   trayStep,
   trayTools
 } from './compactTray';
-import {
-  TOOL_GROUPS,
-  TOOL_META,
-  type ToolAvailability,
-  type ToolId
-} from './tools';
+import { TOOL_GROUPS, TOOL_META, type ToolAvailability } from './tools';
 
 const ALL_TOOLS = TOOL_GROUPS.flatMap((group) => group.tools);
 

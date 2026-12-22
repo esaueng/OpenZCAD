@@ -59,6 +59,10 @@ const TOUCH_DRAG_SLOP_PX = 10;
  * a usable slider and its three buttons over two lines.
  */
 const SECTION_BAR_MIN_WIDTH = 232;
+/** The section bar's width over a landscape phone's strip of stage. */
+const STRIP_SECTION_BAR_WIDTH = 320;
+/** A room lower than this is such a strip, not an upright phone's stage. */
+const STRIP_ROOM_HEIGHT = 240;
 /** How far one arrow key moves the palette, as a share of its room. */
 const KEY_STEP = 0.05;
 
@@ -280,8 +284,16 @@ export function InspectPalette({
               room.right - (at.left + at.width + PALETTE_GAP)
             );
         const upright = at.orientation === 'vertical';
-        const width =
-          (upright || at.folded) && side >= SECTION_BAR_MIN_WIDTH
+        // A phone held sideways has a strip of stage with the model in its
+        // middle: the bar over the row takes the strip's leading end, where
+        // the scale bar was, instead of standing on the cut it moves.
+        const strip =
+          at.inRow &&
+          room.right - room.left > STRIP_SECTION_BAR_WIDTH &&
+          room.bottom - room.top < STRIP_ROOM_HEIGHT;
+        const width = strip
+          ? STRIP_SECTION_BAR_WIDTH
+          : (upright || at.folded) && side >= SECTION_BAR_MIN_WIDTH
             ? side
             : room.right - room.left;
         bar.style.maxWidth = `${Math.floor(width)}px`;
@@ -300,6 +312,7 @@ export function InspectPalette({
           room,
           stage.cube
         );
+        if (strip) placed.left = room.left;
         const placedRect = {
           left: placed.left,
           top: placed.top,

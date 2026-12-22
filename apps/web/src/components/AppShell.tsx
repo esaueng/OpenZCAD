@@ -21,6 +21,7 @@ import {
 import { useMediaQuery } from '../hooks/useMediaQuery';
 import { markDocumentCompact } from '../lib/compactDocument';
 import { watchShellKeyboard } from '../lib/keyboardInset';
+import { WorkspacePending } from './WorkspaceLoading';
 import {
   CompactAnalysisSlotContext,
   CompactCommandRowContext,
@@ -437,7 +438,10 @@ function CompactAppShell({
                     </div>
                     {assistant}
                   </main>
-                  <Suspense fallback={null}>
+                  {/* The opening screen waits for the bars: the first view is
+                      framed clear of them, and with a model ready before
+                      they had loaded it opened under the tray. */}
+                  <Suspense fallback={<WorkspacePending />}>
                     <LazyCompactWorkspace
                       tablet={tablet}
                       tabletLayout={layout === 'tablet'}

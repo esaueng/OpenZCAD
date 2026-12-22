@@ -356,6 +356,34 @@ describe('HistoryTextDialog', () => {
     expect(onClose).toHaveBeenCalledTimes(2);
   });
 
+  it('cuts and drags a selection out with whole ids', () => {
+    const document = block('40 mm');
+    const { container } = render(
+      <HistoryTextDialog
+        document={document}
+        onApply={vi.fn()}
+        onClose={vi.fn()}
+      />
+    );
+    expect(container).toBeTruthy();
+    const field = textArea();
+    const short = field.value;
+    const whole = printHistory(document);
+    expect(short).not.toBe(whole);
+    const taken: string[] = [];
+    const transfer = {
+      setData: (_type: string, value: string) => taken.push(value)
+    };
+    field.setSelectionRange(0, short.length);
+    fireEvent.dragStart(field, { dataTransfer: transfer });
+    fireEvent.cut(field, { clipboardData: transfer });
+    expect(taken).toEqual([whole, whole]);
+    expect(textArea()).toHaveValue('');
+    // Pasted back, it is the text it was, with nothing to apply.
+    type(taken[1]!);
+    expect(textArea()).toHaveValue(short);
+  });
+
   it('says so when copying is refused', async () => {
     const user = userEvent.setup();
     Object.defineProperty(navigator, 'clipboard', {

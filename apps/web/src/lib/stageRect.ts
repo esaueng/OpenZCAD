@@ -17,19 +17,26 @@ const SIDE_MAX_WIDTH_FRACTION = 0.75;
 
 /**
  * The side of `stage` a sheet stands at: most of its height and not most of
- * its width (a phone's sheet held landscape, an iPad's inspector). Null for
- * one along its foot, however far from the edges a centred tray starts, and
- * for one that covers it. The side is where the sheet's middle is: half the
- * screen wide (736 × 414), it starts exactly at the stage's middle.
+ * its width (a phone's sheet held landscape, an iPad's inspector). An iPad's
+ * is as tall as what it holds, so one hanging from the stage's top counts
+ * whatever its height: a picked face's page took just over half, read as a
+ * sheet along the foot, and the model was lifted off the top of the screen
+ * to clear it. Null for one along the foot, however far from the edges a
+ * centred tray starts, and for one that covers the stage. The side is where
+ * the sheet's middle is: half the screen wide (736 × 414), it starts exactly
+ * at the stage's middle.
  */
 export function sheetSide(sheet: Rect, stage: Rect): 'left' | 'right' | null {
   const width =
     Math.min(sheet.right, stage.right) - Math.max(sheet.left, stage.left);
   const height =
     Math.min(sheet.bottom, stage.bottom) - Math.max(sheet.top, stage.top);
+  const hangs = sheet.top - stage.top < stage.bottom - sheet.bottom;
   if (
     !(width > 0) ||
-    height < (stage.bottom - stage.top) * SIDE_MIN_HEIGHT_FRACTION ||
+    !(height > 0) ||
+    (!hangs &&
+      height < (stage.bottom - stage.top) * SIDE_MIN_HEIGHT_FRACTION) ||
     width > (stage.right - stage.left) * SIDE_MAX_WIDTH_FRACTION
   ) {
     return null;

@@ -890,7 +890,7 @@ describe('ModelViewer compact stage', () => {
       stage.rerender({
         ...props,
         viewRequest: { view: 'top', nonce: 1, requestedAt: clock }
-      } as ModelViewerProps);
+      });
       settle();
       expect(stage.glides).toHaveBeenCalledTimes(1);
       const [pose] = stage.glides.mock.calls[0]!;

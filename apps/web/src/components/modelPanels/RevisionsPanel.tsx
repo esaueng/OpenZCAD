@@ -298,7 +298,8 @@ export function RevisionsPanel({
   // Under a finger in the regular layout a row has one More button; the
   // sheet opens its rows instead.
   const coarsePointer = useMediaQuery('(pointer: coarse)');
-  const actionsInMenu = coarsePointer && !useInCompactShell();
+  const inCompactShell = useInCompactShell();
+  const actionsInMenu = coarsePointer && !inCompactShell;
   if (visibleCheckpoints.length === 0) {
     return (
       <p className="muted sidebar-hint">
