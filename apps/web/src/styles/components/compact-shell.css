@@ -4464,12 +4464,6 @@
   justify-content: center;
 }
 
-/* An animation's name and length stand in the middle of its 44 px row,
-   not on the baseline at its top. */
-.compact-assemble-page .assembly-study-select {
-  align-items: center;
-}
-
 /* Shown, not hover-revealed: there is no hover on a touch screen. */
 .compact-assemble-page :is(.assembly-row-action, .motion-track-remove) {
   opacity: 1;
@@ -4537,6 +4531,19 @@
 .compact-assemble-page .motion-timeline-transport {
   gap: var(--sp-1);
   padding: 0 0 var(--sp-2);
+}
+
+/* What it is recording, on a line of its own under the transport: between
+   the transport and Key and Close, it pushed those two to a second row. */
+.compact-assemble-page
+  :is(
+    .motion-timeline-recording,
+    .motion-timeline-hint,
+    .motion-timeline-note
+  ) {
+  order: 1;
+  flex: 1 1 100%;
+  margin-left: var(--sp-1);
 }
 
 .compact-assemble-page .motion-key-editor {

@@ -1357,13 +1357,22 @@ describe('MotionStudyTimeline', () => {
     const recording = () =>
       document.querySelector('.motion-timeline-recording')?.textContent;
     expect(recording()).toBe(
-      'Recording keys at 2.00 s · move a part to set it, then Play'
+      'Move a part to set where it ends · recording at 2.00 s'
     );
+    // With one key there is nothing to play yet: the clock ran over a model
+    // that stood still (J52).
+    const play = screen.getByRole('button', { name: 'Play' });
+    expect(play).toHaveAttribute('aria-disabled', 'true');
+    expect(play).toHaveAttribute('title', 'Move a part to set where it ends');
+    fireEvent.click(play);
+    fireEvent.keyDown(screen.getByTestId('motion-ruler'), { key: ' ' });
+    expect(start).not.toHaveBeenCalled();
     act(() => {
       assemblyRuntime.setOverride('j_pivot', [40]);
       assemblyRuntime.commitOverrides();
     });
     expect(recording()).toBe('Recording keys at 2.00 s');
+    expect(play).toHaveAttribute('aria-disabled', 'false');
     fireEvent.click(screen.getByRole('button', { name: 'Play' }));
     expect(start).toHaveBeenCalledWith('study_1', 1, 0);
   });

@@ -128,6 +128,8 @@ function JointToolForm({
       <li
         className={`assembly-step${active ? ' is-active' : ''}${pick ? ' is-done' : ''}`}
         aria-current={active ? 'step' : undefined}
+        // Where focus goes when the tool opens (AssemblyPanel).
+        tabIndex={-1}
       >
         <span className="assembly-step-index">{index}</span>
         <span className="assembly-step-text">

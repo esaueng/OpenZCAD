@@ -121,7 +121,10 @@ describe('Set up motion card', () => {
       (commands[0]?.payload as { joint: { id: string } }).joint.id
     );
     expect(screen.queryByRole('region', { name: 'Set up motion' })).toBeNull();
-    expect(screen.getByRole('button', { name: 'Make it move' })).toBeEnabled();
+    // Back to the panel. The one free part moves now, so nothing is left to
+    // make move.
+    expect(screen.getByRole('button', { name: 'Joint' })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: 'Make it move' })).toBeNull();
     expect(status.at(-1)).toBe(
       'Blade B slide is ready. Space plays it; Esc stops.'
     );

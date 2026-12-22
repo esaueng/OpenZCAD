@@ -35,11 +35,11 @@
 .assembly-study-select {
   display: flex;
   flex: 1;
-  align-items: baseline;
+  align-items: center;
   gap: var(--sp-2);
   min-width: 0;
   min-height: 26px;
-  padding: 0 6px;
+  padding: 0 var(--sp-2);
   border: 0;
   background: transparent;
   color: var(--color-text);
@@ -68,7 +68,7 @@
   flex: 1;
   min-width: 0;
   height: 24px;
-  padding: 0 6px;
+  padding: 0 7px;
   border: 1px solid var(--color-accent-border);
   border-radius: var(--radius-md);
   background: var(--color-surface-2);
@@ -141,6 +141,17 @@
   box-shadow: var(--shadow-1);
 }
 
+/* On a wide stage it is centred on the command bar's own axis: as much room
+   is left at its right as the sidebar takes at its left. */
+@media (min-width: 1360px) {
+  .motion-timeline-floating {
+    right: max(
+      var(--lane-right, var(--island-gap)),
+      calc(var(--island-gap) * 2 + var(--assembly-sidebar-w, 0px))
+    );
+  }
+}
+
 /* The notice lane stands on the floating timeline, not on its tracks: a
    toast at the lane's usual foot covered the first track (I7). The
    timeline measures its own height (MotionStudyTimeline). */
@@ -150,6 +161,12 @@
       var(--workspace-guidance-h, 0px) + 8px + var(--motion-timeline-h, 0px) +
       8px
   );
+}
+
+/* And on View's player, one row of controls tall: a toast covered its
+   slider. The compact shell keeps its notices at the top of the stage. */
+.app-shell:not([data-shell='compact']) .viewer-area:has(.assembly-player) {
+  --lane-base: calc(var(--island-gap) * 3 + var(--command-bar-h) + 46px);
 }
 
 .motion-timeline-transport {
@@ -189,8 +206,13 @@
   color: var(--color-on-accent);
 }
 
-.motion-play:hover {
+.motion-play:not([aria-disabled='true']):hover {
   background: var(--color-accent-hi);
+}
+
+.motion-play[aria-disabled='true'] {
+  opacity: var(--opacity-disabled);
+  cursor: not-allowed;
 }
 
 .motion-time {
@@ -270,16 +292,22 @@
   margin-left: auto;
 }
 
-/* Until the study first moves: what to do next. */
+/* Until the study first moves: what to do next. It gives way before the
+   actions at the row's end do. */
 .motion-timeline-recording {
-  display: inline-flex;
+  display: flex;
+  flex: 1 1 120px;
   align-items: center;
   gap: 6px;
   min-width: 0;
   margin-left: 6px;
-  overflow: hidden;
   color: var(--color-text-muted);
   font-size: var(--fs-xs);
+}
+
+.motion-recording-text {
+  min-width: 0;
+  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -506,6 +534,12 @@
   white-space: nowrap;
 }
 
+/* The end's own label stands before it: centred, the playhead parked there
+   while recording struck it through at the panel's edge. */
+.motion-tick-end > .motion-tick-label {
+  transform: translateX(calc(-100% - var(--sp-1)));
+}
+
 .motion-playhead {
   position: absolute;
   top: 0;
@@ -706,6 +740,23 @@
 .assembly-player-toggle[aria-pressed='true'] {
   color: var(--color-on-accent);
   background: var(--color-accent);
+}
+
+/* Its controls take a finger's size, and the notices above it the room. */
+@media (pointer: coarse) {
+  .assembly-player > button {
+    width: 44px;
+    height: 44px;
+  }
+
+  .assembly-player-slider,
+  .assembly-player-study {
+    height: 44px;
+  }
+
+  .app-shell:not([data-shell='compact']) .viewer-area:has(.assembly-player) {
+    --lane-base: calc(var(--island-gap) * 3 + var(--command-bar-h) + 60px);
+  }
 }
 
 @media (max-width: 620px) {

@@ -1,5 +1,6 @@
 import {
   Suspense,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -225,8 +226,27 @@ export function AssemblyPanel(props: AssemblyPanelProps) {
   const setup = useAssemblyRuntime((s) => s.motionSetup !== null);
   const gearMesh = useAssemblyRuntime((s) => s.gearMesh !== null);
   const hasParts = (document.assembly?.components.length ?? 0) > 0;
+  // Add joint takes the panel over, and the button that opened it with it:
+  // focus goes to its first step, and back to Joint once it closes, rather
+  // than to <body>.
+  const panelRef = useRef<HTMLElement | null>(null);
+  const toolWasOpen = useRef(tool);
+  useEffect(() => {
+    if (toolWasOpen.current === tool) return;
+    toolWasOpen.current = tool;
+    const panel = panelRef.current;
+    const page = panel?.ownerDocument;
+    if (!panel || page?.activeElement !== page?.body) return;
+    panel
+      .querySelector<HTMLElement>(
+        tool
+          ? '.assembly-step[aria-current]'
+          : '.assembly-panel-header .assembly-tool-button'
+      )
+      ?.focus({ preventScroll: true });
+  }, [tool]);
   return (
-    <aside className="assembly-panel" aria-label="Assembly">
+    <aside ref={panelRef} className="assembly-panel" aria-label="Assembly">
       {tool ? (
         <JointToolCard
           document={props.displayDocument ?? document}
@@ -328,6 +348,7 @@ function AssemblyLists({
   >(null);
   const [renaming, setRenaming] = useState<MenuTarget | null>(null);
   const focusNewInstance = useRef<string | null>(null);
+  const addJoint = useRef<HTMLButtonElement | null>(null);
   const candidates = useMemo(
     () => assemblyCandidateBodies(document),
     [document]
@@ -487,6 +508,13 @@ function AssemblyLists({
     if (playingJointId === jointId) assemblyRuntime.stop();
     if (!removeAssemblyJoint(app, jointId)) return;
     if (selectedJointId === jointId) assemblyRuntime.selectJoint(null);
+    // The control pressed went with the joint: focus moves on instead of
+    // falling to <body>.
+    requestAnimationFrame(() => {
+      const button = addJoint.current;
+      if (button?.ownerDocument.activeElement === button?.ownerDocument.body)
+        button?.focus({ preventScroll: true });
+    });
     const message = `Deleted ${joint.name}.`;
     if (onAnnounce) onAnnounce(message, { undo: true });
     else onStatus(message);
@@ -510,37 +538,16 @@ function AssemblyLists({
           >
             {chip.label}
           </span>
-          {/* The actions wrap below the title and status as one group, so a
-              warning never pushes them past the sidebar's edge (#2374). */}
-          <div className="assembly-panel-actions">
-            {/* With no joints yet, the Joints section offers Set up motion. */}
-            {set.joints.length > 0 ? (
-              <button
-                type="button"
-                className="assembly-tool-button"
-                title={motionUnavailable ?? 'Make another part slide or turn'}
-                aria-disabled={motionUnavailable !== null}
-                onClick={() =>
-                  motionUnavailable
-                    ? onStatus(motionUnavailable)
-                    : startMotionSetup()
-                }
-              >
-                <MoveVertical size={13} aria-hidden="true" />
-                Make it move
-              </button>
-            ) : null}
-            <button
-              type="button"
-              className="assembly-tool-button"
-              title="Join two parts (J)"
-              disabled={set.components.length < 2}
-              onClick={openJointTool}
-            >
-              <Link2 size={13} aria-hidden="true" />
-              Joint
-            </button>
-          </div>
+          <button
+            type="button"
+            className="assembly-tool-button"
+            title="Join two parts (J)"
+            disabled={set.components.length < 2}
+            onClick={openJointTool}
+          >
+            <Link2 size={13} aria-hidden="true" />
+            Joint
+          </button>
         </header>
       )}
       {solution.grounded === 0 && firstComponent && shows('parts') ? (
@@ -843,14 +850,33 @@ function AssemblyLists({
           shown={shows('joints')}
           action={
             set.components.length >= 2 ? (
-              <button
-                type="button"
-                className="assembly-link-button"
-                onClick={openJointTool}
-              >
-                <Plus size={12} aria-hidden="true" />
-                Add
-              </button>
+              <span className="assembly-section-actions">
+                {/* Only while a part can still move. With no joints yet the
+                    section below offers it as Set up motion, and a compact
+                    page keeps its own. */}
+                {!sections &&
+                set.joints.length > 0 &&
+                motionUnavailable === null ? (
+                  <button
+                    type="button"
+                    className="assembly-link-button"
+                    title="Make another part slide or turn"
+                    onClick={startMotionSetup}
+                  >
+                    <MoveVertical size={12} aria-hidden="true" />
+                    Make it move
+                  </button>
+                ) : null}
+                <button
+                  ref={addJoint}
+                  type="button"
+                  className="assembly-link-button"
+                  onClick={openJointTool}
+                >
+                  <Plus size={12} aria-hidden="true" />
+                  Add
+                </button>
+              </span>
             ) : null
           }
         >
