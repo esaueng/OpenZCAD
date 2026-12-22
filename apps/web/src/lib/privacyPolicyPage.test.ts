@@ -257,6 +257,48 @@ describe('privacy policy page', () => {
     expect(sectionText('retention')).toContain('App Attest key records');
   });
 
+  it('names every cookie the server sets and how long it lasts', () => {
+    renderPolicy();
+    const cookies = sectionText('cookies');
+    const worker = ['auth.ts', 'sessionCredentials.ts']
+      .map((file) =>
+        readFileSync(resolve(REPO_ROOT, 'apps/web/worker', file), 'utf8')
+      )
+      .join('\n');
+    const names = new Set(worker.match(/__Host-\w+/g));
+    // Testers on beta only: set for whoever holds a secret token
+    // (docs/qa/temporary-turnstile-capability.md), never by signing in.
+    expect(names.delete('__Host-openzcad_qa_turnstile')).toBe(true);
+    expect(names).toContain(SESSION_COOKIE_NAME);
+    expect(names.size).toBe(2);
+    for (const name of names) expect(cookies).toContain(name);
+    const knownDeviceSeconds = sourceConstant(
+      'apps/web/worker/auth.ts',
+      'KNOWN_DEVICE_MAX_AGE_SECONDS'
+    );
+    expect(cookies).toContain(
+      `lasts ${knownDeviceSeconds / 86_400} days and stays after you sign out or delete your account`
+    );
+  });
+
+  it('covers comments, connected agents and device use', () => {
+    renderPolicy();
+    expect(sectionText('projects')).toContain('measurements, comments');
+    const encrypted = sectionText('encrypted-projects');
+    expect(encrypted).toContain('measurements, comments');
+    expect(encrypted).toContain('first and last day each device was recorded');
+    expect(sectionText('sharing')).toContain(
+      'without an account, under a name'
+    );
+    expect(sectionText('assistant')).toContain('Your own AI agent');
+    // Deleting only the profile keeps the account's comments.
+    expect(sectionText('deletion')).toContain('Comments you wrote stay');
+    // Nothing erases `resolved_by_name` on other people's threads.
+    expect(sectionText('deletion')).toContain(
+      'your name stays on threads others started'
+    );
+  });
+
   it('matches the official deployment configuration', () => {
     renderPolicy();
     const official = wranglerConfig(resolve(REPO_ROOT, 'wrangler.jsonc'));

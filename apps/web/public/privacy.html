@@ -328,12 +328,12 @@
       <p>
         Unless a project is end-to-end encrypted, its document, name,
         parameters, sketches and text, feature history, saved revisions,
-        imported files, meshes, thumbnails, measurements and workspace view
-        state are stored in readable form. Cloudflare encrypts stored data at
-        rest, which protects against lost disks but not against us, anyone who
-        gains control of our Cloudflare account or server code, Cloudflare staff
-        with access, or legal demands. The server reads these projects to check
-        and convert them, merge live edits, serve share links and name the
+        imported files, meshes, thumbnails, measurements, comments and workspace
+        view state are stored in readable form. Cloudflare encrypts stored data
+        at rest, which protects against lost disks but not against us, anyone
+        who gains control of our Cloudflare account or server code, Cloudflare
+        staff with access, or legal demands. The server reads these projects to
+        check and convert them, merge live edits, serve share links and name the
         project in invitation emails.
       </p>
       <h3>End-to-end encrypted projects</h3>
@@ -364,9 +364,9 @@
       <p>
         For an encrypted project, the server stores only encrypted data for the
         project document and every saved version, its name, save-state names and
-        reasons, imported files and meshes, thumbnails, measurements, workspace
-        view state, archived exports and share-link snapshots. Invitation emails
-        for encrypted projects do not name the project.
+        reasons, imported files and meshes, thumbnails, measurements, comments,
+        workspace view state, archived exports and share-link snapshots.
+        Invitation emails for encrypted projects do not name the project.
       </p>
       <h3>What the server still sees</h3>
       <ul>
@@ -382,16 +382,21 @@
           which account and which device signed each saved version, and which
           encryption key generation it uses;
         </li>
+        <li>
+          which members wrote comments, from which device and when, and when a
+          share link’s visitors commented;
+        </li>
         <li>presence (active or idle) during live editing;</li>
         <li>
-          your device list: device labels, their public keys, and when devices
-          and unlock methods were added or removed;
+          your device list: device labels, their public keys, when devices and
+          unlock methods were added or removed, and the first and last day each
+          device was recorded using your encryption keys;
         </li>
         <li>your contacts list: whose keys you have verified, and when;</li>
         <li>
           the format fields of each encrypted item (its kind, size, format and
           schema version), your shelf state, and whether you allowed the
-          assistant on a project.
+          assistant or your own AI agent on a project.
         </li>
       </ul>
       <h3>What encryption does not protect against</h3>
@@ -405,6 +410,11 @@
           The AI assistant, which must send what it reads to an AI provider in
           readable form; it asks first (see
           <a href="#assistant">The AI assistant</a>).
+        </li>
+        <li>
+          An AI agent that you, or another member who can edit the project,
+          connect to it. It passes what it reads to the AI model it uses (see
+          <a href="#own-agent">Your own AI agent</a>).
         </li>
         <li>
           Copies a member made before being removed; removal protects only later
@@ -460,6 +470,16 @@
           project. Anyone who has the full link can. Visitors’ browsers trust a
           link only while its owner has confirmed sharing within the last 30
           days, and you can revoke it at any time.
+        </li>
+        <li>
+          <strong>Comments.</strong> Members can comment on a project. If you
+          let a share link take comments, its visitors can too, without an
+          account, under a name they type. We store each comment, the name on
+          it, when it was made, and who marked a thread resolved and when. On an
+          encrypted project, the text, any name a visitor types and who resolved
+          a thread are encrypted. Members can read every comment. Visitors of a
+          link that takes comments can read those made through it and, on a
+          standard project, may see the others as well.
         </li>
       </ul>
 
@@ -545,6 +565,19 @@
         counters for usage limits. What has been sent to a provider cannot be
         recalled.
       </p>
+      <p id="own-agent">
+        <strong>Your own AI agent.</strong> Separately, you can connect an AI
+        agent that runs on your computer to a project you can edit. It can then
+        read the whole project, your selection and a picture of the view, and
+        passes what it reads to the AI model it uses, under that provider’s
+        terms, not ours. On an encrypted project, it can read nothing until you
+        allow it for that project. The connection runs through our server
+        end-to-end encrypted, so we cannot read it. We see which account
+        connected, the network address that opened the connection, and the time
+        and size of its messages. We count how much data your connections use
+        each month. The count is cleared after the month ends, not when you
+        delete your account.
+      </p>
 
       <h2 id="analytics">10. Analytics</h2>
       <p>
@@ -593,10 +626,16 @@
 
       <h2 id="cookies">11. Cookies and browser storage</h2>
       <p>
-        The app sets one cookie, <code>__Host-openzcad_session</code>, when you
-        sign in. It keeps you signed in, is sent only to our server over HTTPS,
-        cannot be read by the page’s scripts, and expires after 30 days or when
-        you sign out. We use no advertising or cross-site tracking cookies.
+        The app sets two cookies when you sign in.
+        <code>__Host-openzcad_session</code> keeps you signed in. It lasts 30
+        days, extended as you use the app to at most 90 days after you signed
+        in, and is removed when you sign out.
+        <code>__Host-openzcad_known_device</code> holds a random ID that marks
+        this browser as one you have signed in from, so you can still get a
+        sign-in code when codes to your address are being limited. It lasts 180
+        days and stays after you sign out or delete your account. Both are sent
+        only to our server over HTTPS and cannot be read by the page’s scripts.
+        We use no advertising or cross-site tracking cookies.
       </p>
       <p>
         The app loads no third-party scripts except Cloudflare Turnstile on the
@@ -814,12 +853,17 @@
           projects’ share links and invitations stop working. Collaborator
           access to retained end-to-end encrypted projects stays in place,
           although deleting your encryption key records means your account
-          cannot reopen those cloud copies.
+          cannot reopen those cloud copies. Comments you wrote stay, with your
+          name on them, and your name stays on threads you marked resolved.
         </li>
         <li>
           <strong>Delete all cloud data:</strong> your profile and every project
           you own. Collaborators lose access to your projects, and your
-          memberships, invitations and share links are removed.
+          memberships, invitations and share links are removed, along with the
+          comments you wrote as a member of other people’s projects. In their
+          unencrypted projects, your name stays on threads others started and
+          you marked resolved. Comments you made through someone else’s share
+          link stay.
         </li>
       </ul>
       <p>
