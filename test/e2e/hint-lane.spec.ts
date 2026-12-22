@@ -22,6 +22,13 @@ const SIZES = [
   { width: 1024, height: 768 }
 ] as const;
 
+/** Draw's step chip is about the view in hand: pick one on the sheet. */
+const pickFrontView = (page: Page) =>
+  page
+    .getByRole('application', { name: /^Sheet / })
+    .getByRole('button', { name: 'Front view', exact: true })
+    .click({ timeout: 30_000 });
+
 const hint = (page: Page) =>
   page.locator('.command-bar-lane > .workspace-hint');
 
@@ -197,7 +204,13 @@ for (const size of SIZES) {
         page.getByRole('group', { name: 'Workspace status' })
       ).not.toContainText('Drag a view');
 
+      // Drawn, the sheet rests too: the chip is about the view in hand.
       await start.click();
+      await expect(
+        page.getByRole('application', { name: /^Sheet / })
+      ).toBeVisible({ timeout: 30_000 });
+      await expect(hint(page)).toHaveCount(0, { timeout: 20_000 });
+      await pickFrontView(page);
       await expectStep(
         page,
         'Drag to place a view',
@@ -302,7 +315,8 @@ test('Draw reads the sheet on screen, not any sheet', async ({ page }) => {
   await switchMode(page, 'Draw');
   const drawings = page.getByRole('region', { name: 'Drawings' });
   await page.getByRole('button', { name: 'New drawing sheet' }).click();
-  // The step chip's words (U13 owner decision 7).
+  await pickFrontView(page);
+  // The step chip's words (U13 owner decision 7), about the view picked.
   const drag = 'Drag to place a view';
   const resting = 'Search commands · ? shortcuts';
   await expect(hint(page)).toHaveText(drag, { timeout: 30_000 });
@@ -322,6 +336,7 @@ test('Draw reads the sheet on screen, not any sheet', async ({ page }) => {
 
   // The drawn sheet still says it; the empty one still does not.
   await drawings.getByRole('tab', { name: 'Sheet 1' }).click();
+  await pickFrontView(page);
   await expect(hint(page)).toHaveText(drag, { timeout: 20_000 });
   await drawings.getByRole('tab', { name: 'Sheet 2' }).click();
   await expect(hint(page)).toHaveText(resting, { timeout: 20_000 });
@@ -344,6 +359,7 @@ test(
     await page
       .getByRole('button', { name: 'New drawing sheet' })
       .click({ timeout: 30_000 });
+    await pickFrontView(page);
     const line =
       'Drag a view to place it · arrow keys nudge it · Update redraws a stale sheet';
     await expect(hint(page).locator('.oz-step-chip')).toHaveText(
@@ -381,6 +397,7 @@ test.describe('on a 320 × 568 touch phone', () => {
       await page
         .getByRole('button', { name: 'New drawing sheet' })
         .click({ timeout: 30_000 });
+      await pickFrontView(page);
       await expect(hint(page).locator('.oz-step-chip')).toHaveText(
         'Drag to place a view',
         { timeout: 30_000 }

@@ -490,9 +490,12 @@ for (const colorScheme of ['light', 'dark'] as const) {
         ).toBeVisible({ timeout: 10_000 });
         for (const width of [1440, 1280, 1000, 768, 390, 320]) {
           await page.setViewportSize({ width, height: 812 });
-          await reachable(
-            drawing.getByRole('button', { name: 'Export PDF', exact: true })
-          );
+          const exportPdf = drawing.getByRole('button', {
+            name: 'Export PDF',
+            exact: true
+          });
+          await exportPdf.scrollIntoViewIfNeeded();
+          await reachable(exportPdf);
           await expect
             .poll(async () => {
               const rail = await drawing
@@ -514,9 +517,8 @@ for (const colorScheme of ['light', 'dark'] as const) {
               .click();
             await expect(properties).toBeVisible();
             await capture(page, testInfo, `drawing-properties-${width}`);
-            await reachable(
-              drawing.getByRole('button', { name: 'Export PDF', exact: true })
-            );
+            await exportPdf.scrollIntoViewIfNeeded();
+            await reachable(exportPdf);
             await drawing
               .getByRole('button', { name: 'Hide properties', exact: true })
               .click();
@@ -525,9 +527,15 @@ for (const colorScheme of ['light', 'dark'] as const) {
           const tools = drawing.getByRole('toolbar', {
             name: 'Annotation tools'
           });
+          // On a phone the tools and the actions are a row each, read
+          // sideways, so the sheet keeps the height they took wrapped.
           for (const tool of await tools.getByRole('button').all()) {
+            await tool.scrollIntoViewIfNeeded();
             await reachable(tool);
           }
+          expect(
+            (await drawing.locator('.drawing-canvas').boundingBox())!.height
+          ).toBeGreaterThan(200);
           await tools
             .getByRole('button', { name: 'Note', exact: true })
             .click();

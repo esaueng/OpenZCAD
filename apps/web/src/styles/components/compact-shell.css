@@ -2984,6 +2984,39 @@
   color: var(--color-on-accent);
 }
 
+/* View's motion player, across the row: one bar, its controls a thumb
+   wide, however long the animation's name. */
+.compact-stage-tray > .assembly-player {
+  position: static;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 480px;
+  margin-inline: auto;
+  padding: var(--sp-1) var(--sp-1) var(--sp-1) 14px;
+  transform: none;
+  pointer-events: auto;
+}
+
+.compact-stage-tray > .assembly-player > button {
+  flex: none;
+  width: var(--compact-target);
+  height: var(--compact-target);
+}
+
+.compact-stage-tray > .assembly-player > button > svg {
+  width: 18px;
+  height: 18px;
+}
+
+.compact-stage-tray .assembly-player-slider {
+  flex: 1 1 80px;
+  height: var(--compact-target);
+}
+
+.compact-stage-tray .assembly-player-study {
+  height: var(--compact-target);
+}
+
 /* A sketch's notices ("Sketching on the XY plane") stand at the stage's
    top, as every status does; the scale bar steps out while the relations
    row stands where it was. */
@@ -4464,12 +4497,6 @@
   justify-content: center;
 }
 
-/* An animation's name and length stand in the middle of its 44 px row,
-   not on the baseline at its top. */
-.compact-assemble-page .assembly-study-select {
-  align-items: center;
-}
-
 /* Shown, not hover-revealed: there is no hover on a touch screen. */
 .compact-assemble-page :is(.assembly-row-action, .motion-track-remove) {
   opacity: 1;
@@ -4537,6 +4564,19 @@
 .compact-assemble-page .motion-timeline-transport {
   gap: var(--sp-1);
   padding: 0 0 var(--sp-2);
+}
+
+/* What it is recording, on a line of its own under the transport: between
+   the transport and Key and Close, it pushed those two to a second row. */
+.compact-assemble-page
+  :is(
+    .motion-timeline-recording,
+    .motion-timeline-hint,
+    .motion-timeline-note
+  ) {
+  order: 1;
+  flex: 1 1 100%;
+  margin-left: var(--sp-1);
 }
 
 .compact-assemble-page .motion-key-editor {
@@ -4705,6 +4745,11 @@
 .app-shell[data-shell='compact'] .drawing-canvas-area {
   flex-direction: column;
   padding: calc(var(--compact-target) + var(--sp-2)) 0 0;
+}
+
+/* No tool rail here: the tools are in the tray. */
+.app-shell[data-shell='compact'] .drawing-canvas-area > * {
+  --draw-rail-w: 0px;
 }
 
 .compact-draw-zoom {

@@ -1,4 +1,11 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within
+} from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { commandFactories } from '@openzcad/command-system';
 import {
@@ -1175,18 +1182,37 @@ describe('AssemblyPanel (one left sidebar)', () => {
     });
   });
 
-  it('says why Make it move has nothing to set up when every part is fixed or joined (I55)', () => {
-    const fixture = scissorsManager({ joint: true });
-    const { onStatus } = renderPanel(fixture);
-    const reason =
-      'Every part is fixed or already moves on a joint. Open a joint to change its motion.';
-    const motion = screen.getByRole('button', { name: 'Make it move' });
-    expect(motion).toHaveAttribute('aria-disabled', 'true');
-    expect(motion).toHaveAttribute('title', reason);
-    fireEvent.click(motion);
-    expect(onStatus).toHaveBeenCalledWith(reason);
-    // It never opens a card that starts in an error.
-    expect(getAssemblyRuntime().motionSetup).toBeNull();
+  it('offers Make it move only while a part can still move (I55)', () => {
+    // Every part is fixed or already moves on a joint: the button could only
+    // say so, and its card would start in an error.
+    renderPanel(scissorsManager({ joint: true }));
+    expect(screen.queryByRole('button', { name: 'Make it move' })).toBeNull();
+  });
+
+  it('keeps the keyboard in the panel through Add joint and Delete joint (J3)', async () => {
+    const { rerender } = renderPanel(scissorsManager({ joint: true }));
+    const add = screen.getByRole('button', { name: 'Joint' });
+    add.focus();
+    fireEvent.click(add);
+    expect(document.activeElement).toHaveAttribute('aria-current', 'step');
+    expect(document.activeElement).toHaveTextContent('Moving part');
+    const cancel = screen.getByRole('button', { name: 'Cancel' });
+    cancel.focus();
+    fireEvent.click(cancel);
+    expect(screen.getByRole('button', { name: 'Joint' })).toHaveFocus();
+
+    fireEvent.click(screen.getByRole('button', { name: /^Pivot/ }));
+    rerender();
+    const remove = within(screen.getByLabelText('Pivot details')).getByRole(
+      'button',
+      { name: 'Delete joint' }
+    );
+    remove.focus();
+    fireEvent.click(remove);
+    rerender();
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Add' })).toHaveFocus()
+    );
   });
 
   it('deletes a joint from its details or the Delete key, with Undo (I2)', () => {

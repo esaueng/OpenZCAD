@@ -663,6 +663,7 @@ import {
   controlOwnsEnter,
   enterSkipsExactEntry,
   exactEntryShortcut,
+  fieldOwnsUndo,
   inPlaceTypedEntryKey,
   isTypingTarget
 } from './lib/exactEntryShortcut';
@@ -9413,6 +9414,7 @@ export function App() {
   /** The sheet the Draw workspace has on screen; null while it is closed. */
   const [drawingActiveSheetId, setDrawingActiveSheetId] =
     useState<DrawingSheetId | null>(null);
+  const [drawingViewPicked, setDrawingViewPicked] = useState(false);
   /**
    * Draw's tools while it is open (U12): what each can do now, and the
    * handler its key and toolbar run, which its command-bar row runs too.
@@ -41839,9 +41841,16 @@ export function App() {
       // A chord without Ctrl or Alt is typing while a field has focus, so a
       // global command bound to a bare key waits for the field to let go;
       // a function key types nothing and still runs.
+      const bound = chord && keymap.commandFor(chord, ['global'])?.id;
       const global =
-        chord && (!typing || chordLeavesTypingAlone(chord, event))
-          ? keymap.commandFor(chord, ['global'])?.id
+        chord &&
+        (!typing ||
+          chordLeavesTypingAlone(chord, event) ||
+          // Undo is the field's while it is being typed in, and the
+          // document's once Enter has put the value in.
+          ((bound === 'edit-undo' || bound === 'edit-redo') &&
+            !fieldOwnsUndo(target)))
+          ? bound
           : undefined;
       // Over the full compact sheet only a global command goes on, through
       // the same branches below as anywhere else, in the same order. So a
@@ -42112,7 +42121,7 @@ export function App() {
         // Inside a text field the shortcut belongs to the field: undoing
         // the document while the user is retyping an expression would
         // rewind modeling work and leave the half-typed text in place.
-        if (typing) return;
+        if (fieldOwnsUndo(target)) return;
         // Tweak mode locks modeling, not parameters: the undo/redo handlers
         // decide — they allow a parameter-only top entry and keep the
         // refusal for anything that would revert modeling work.
@@ -44534,6 +44543,7 @@ export function App() {
     geometryReady: displayedGeometryComplete,
     drawingMode,
     drawingHasViews,
+    drawingViewPicked,
     readingHints,
     viewModeHint,
     panelModeHint: tweakMode || assembleMode ? panelModeHint : null,
@@ -45869,6 +45879,7 @@ export function App() {
         ) : viewMode ? (
           <LazyCompactModeTray
             mode="view"
+            player={{ projectId: doc.projectId, assembly: doc.assembly }}
             measure={{
               on: measuring,
               toggle: toggleMeasure,
@@ -45947,7 +45958,6 @@ export function App() {
             exactExport={shownExactExportControls}
             onExportStep={() => void handleExportStep()}
             onOpenMeshExport={openMeshExport}
-            onViewActivityLog={openActivityLog}
             onStageCovered={requestClearStage}
           />
         )}
@@ -46479,6 +46489,7 @@ export function App() {
             }
             view={viewportGeometry}
             assemblyOwnRowParts={componentRows.own}
+            assemblyAtRest={(viewMode || tweakMode) && !measuring}
             // #2365: the kept results were taken on the project's geometry;
             // none is drawn over a previewed version's.
             measurementAnnotations={viewportMeasurementAnnotations(
@@ -47281,7 +47292,7 @@ export function App() {
                       }
                     />
                   )}
-                  {viewMode && (
+                  {viewMode && !compactModeTray && (
                     <AssemblyPlayer
                       projectId={doc.projectId}
                       assembly={doc.assembly}
@@ -48416,6 +48427,7 @@ export function App() {
                 pointerNavigation={appSettings.viewport.pointerNavigation}
                 onAssistantSource={handleDrawingAssistantSource}
                 onActiveSheetChange={setDrawingActiveSheetId}
+                onViewPickedChange={setDrawingViewPicked}
                 previewAnnotations={shownDrawingPreview}
                 onToolBridge={setDrawingTools}
                 readCameraPose={() => projectViewSnapshot()?.camera ?? null}

@@ -1301,7 +1301,9 @@ describe('DrawingWorkspace: pinned rows read, key, fail and keep their own row',
     await within(canvas).findByText('Front · Narrow — Not built');
     expect(
       within(canvas)
-        .getByText(/^Front · Narrow — Failed — Narrow: its values can't be applied — /)
+        .getByText(
+          /^Front · Narrow — Failed — Narrow: its values can't be applied — /
+        )
         .tagName.toLowerCase()
     ).toBe('title');
     // Nor is a sheet whose export that holds back called up to date.
@@ -2307,7 +2309,8 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
     );
     await waitFor(() =>
       expect(onStatus).toHaveBeenCalledWith(
-        narrowFailure('draw the view from it')
+        narrowFailure('draw the view from it'),
+        { tone: 'warning' }
       )
     );
     // Neither the view's row nor a fence to its failed build is saved: the
@@ -2998,11 +3001,11 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
       );
       // The dimension is whole, and the check says nothing of it until the
       // view is drawn.
-      expect(document.querySelector('.drawing-sheet-item.is-broken')).toBeNull();
-      expect(screen.queryByText(/Not checked ·/)).toBeNull();
       expect(
-        screen.queryByText(/does not measure anything/)
+        document.querySelector('.drawing-sheet-item.is-broken')
       ).toBeNull();
+      expect(screen.queryByText(/Not checked ·/)).toBeNull();
+      expect(screen.queryByText(/does not measure anything/)).toBeNull();
       expect(screen.queryByText(/x = 70/)).toBeNull();
       await act(async () => {
         release();
@@ -3015,7 +3018,9 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
           screen.queryByRole('list', { name: 'Views not checked' })
         ).toBeNull()
       );
-      expect(document.querySelector('.drawing-sheet-item.is-broken')).toBeNull();
+      expect(
+        document.querySelector('.drawing-sheet-item.is-broken')
+      ).toBeNull();
       expect(screen.queryByText(/Not checked ·/)).toBeNull();
       expect(screen.queryByText(/x = 70/)).toBeNull();
     });
@@ -4382,7 +4387,9 @@ describe('DrawingWorkspace: pinned rows read one answer per row', () => {
       "Failed — Narrow: sketch Profile can't be solved — over-constrained.";
     await within(canvas).findByText('Front · Narrow — Not built');
     expect(
-      within(canvas).getByText(`Front · Narrow — ${reason}`).tagName.toLowerCase()
+      within(canvas)
+        .getByText(`Front · Narrow — ${reason}`)
+        .tagName.toLowerCase()
     ).toBe('title');
     expect(canvas.querySelectorAll('.drawing-view.is-not-built')).toHaveLength(
       1
@@ -4415,7 +4422,9 @@ describe('DrawingWorkspace: pinned rows read one answer per row', () => {
       </Profiler>
     );
     const canvas = screen.getByRole('application', { name: 'Sheet Sheet 1' });
-    await within(canvas).findByText('Front · Narrow — Geometry worker restarted.');
+    await within(canvas).findByText(
+      'Front · Narrow — Geometry worker restarted.'
+    );
     expect(within(canvas).queryByText(/Not built/)).toBeNull();
     const settledRenders = renders;
     await act(async () => {
@@ -4445,7 +4454,9 @@ describe('DrawingWorkspace: pinned rows read one answer per row', () => {
       workspace(document, { requestDrawRow, workerSpawns: 0 })
     );
     const canvas = screen.getByRole('application', { name: 'Sheet Sheet 1' });
-    await within(canvas).findByText('Front · Narrow — Geometry worker restarted.');
+    await within(canvas).findByText(
+      'Front · Narrow — Geometry worker restarted.'
+    );
     // The worker comes back on its own: a respawn, and no edit.
     down = false;
     view.rerender(workspace(document, { requestDrawRow, workerSpawns: 1 }));
@@ -4472,7 +4483,9 @@ describe('DrawingWorkspace: pinned rows read one answer per row', () => {
       workspace(document, { requestDrawRow, workerSpawns: 0 })
     );
     const canvas = screen.getByRole('application', { name: 'Sheet Sheet 1' });
-    await within(canvas).findByText('Front · Narrow — Geometry worker restarted.');
+    await within(canvas).findByText(
+      'Front · Narrow — Geometry worker restarted.'
+    );
     await userEvent.click(
       within(canvas).getByRole('button', { name: 'Front · Narrow view' })
     );

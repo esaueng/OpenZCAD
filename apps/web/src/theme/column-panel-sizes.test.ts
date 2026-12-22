@@ -72,10 +72,12 @@ describe('column and panel sizes', () => {
     expect(rule(css, '.history-marker')['pointer-events']).toBe('none');
   });
 
-  it('sets the rail subscripts at the mini size', () => {
+  it('sets the rail subscript at the mini size', () => {
     const css = sheet('quiet-stage.css');
     expect(rule(css, '.rail-count')['font-size']).toBe('var(--fs-mini)');
-    expect(rule(css, '.tweak-rail-badge')['font-size']).toBe('var(--fs-mini)');
+    // The mesh export's "3D" badge is gone: the two exports have glyphs of
+    // their own.
+    expect(css).not.toContain('.tweak-rail-badge');
   });
 
   it('lays the measurement row actions out as a row of 24px buttons', () => {

@@ -537,6 +537,12 @@
     padding: 0;
   }
 
+  /* View's and Tweak's panels clip where the header begins: its button's
+     44 px and the rule beneath it. */
+  :is(.view-flyouts, .tweak-flyouts) .model-panel-header {
+    height: 45px;
+  }
+
   .model-panel-action,
   button.model-panel-grip,
   .model-panel-header > .history-find-toggle {

@@ -19,7 +19,8 @@ import {
   expect,
   expectBodyCount,
   stubApi,
-  test
+  test,
+  waitForStillViewport
 } from './openzcad-fixtures';
 
 /**
@@ -789,33 +790,18 @@ test(
     await expect(joints).toContainText(/\d\.\d\d in/);
     await expect(joints).not.toContainText(' mm');
 
-    const motion = panel(page).getByRole('button', {
-      name: 'Make it move',
-      exact: true
-    });
-    await expect(motion).toHaveAttribute('aria-disabled', 'true');
-    // It stays focusable so the reason can be read and heard: pressing it
-    // says why instead of opening a card that starts in an error.
-    await motion.focus();
-    await page.keyboard.press('Enter');
+    // Every part is fixed or already moves on a joint: there is nothing to
+    // set up, so nothing offers to.
     await expect(
-      panel(page).getByRole('region', { name: 'Set up motion' })
+      panel(page).getByRole('button', { name: 'Make it move', exact: true })
     ).toHaveCount(0);
-    await expect(
-      page
-        .getByText('Every part is fixed or already moves on a joint', {
-          exact: false
-        })
-        .first()
-    ).toBeVisible();
   }
 );
 
 // #2374: with both ends of a joint fixed, the header's "1 can’t move"
-// warning squeezed "Make it move" to three lines and pushed the Joint button
-// about 28 px past the 304px sidebar's right edge, its label cut and part of
-// it unclickable. The header's actions now wrap below the title and warning
-// instead, whole, at every width that draws the sidebar.
+// warning pushed the Joint button about 28 px past the 304px sidebar's right
+// edge, its label cut and part of it unclickable. The header is one row at
+// every width that draws the sidebar: the title, the warning, Joint whole.
 for (const [width, height] of [
   [1440, 900],
   [1280, 800],
@@ -845,24 +831,23 @@ for (const [width, height] of [
       ).toBeVisible({ timeout: 30_000 });
       const header = sidebar.locator('.assembly-panel-header');
       const joint = header.getByRole('button', { name: 'Joint', exact: true });
-      const motion = header.getByRole('button', {
-        name: 'Make it move',
-        exact: true
-      });
       await expect(joint).toBeEnabled();
       const outer = (await sidebar.boundingBox())!;
-      for (const button of [joint, motion]) {
-        const box = (await button.boundingBox())!;
-        expect(box.x).toBeGreaterThanOrEqual(outer.x);
-        expect(box.x + box.width).toBeLessThanOrEqual(outer.x + outer.width);
-        expect(box.y).toBeGreaterThanOrEqual(outer.y);
-        expect(box.y + box.height).toBeLessThanOrEqual(outer.y + outer.height);
-        // Each label stays on one line rather than being squeezed.
-        expect(box.height).toBeLessThan(32);
-      }
+      const box = (await joint.boundingBox())!;
+      expect(box.x).toBeGreaterThanOrEqual(outer.x);
+      expect(box.x + box.width).toBeLessThanOrEqual(outer.x + outer.width);
+      expect(box.y).toBeGreaterThanOrEqual(outer.y);
+      expect(box.y + box.height).toBeLessThanOrEqual(outer.y + outer.height);
+      // Its label stays on one line, beside the title rather than under it.
+      expect(box.height).toBeLessThan(32);
+      const title = (await header
+        .getByRole('heading', { name: 'Assembly' })
+        .boundingBox())!;
+      expect(
+        Math.abs(box.y + box.height / 2 - (title.y + title.height / 2))
+      ).toBeLessThan(2);
       // The whole Joint button takes the pointer: its far edge is the
       // button, not the stage beneath a clipped sidebar.
-      const box = (await joint.boundingBox())!;
       const hit = await page.evaluate(
         ([x, y]) =>
           document.elementFromPoint(x!, y!)?.closest('button')?.textContent,
@@ -872,3 +857,60 @@ for (const [width, height] of [
     }
   );
 }
+
+// View and Tweak drew every part where it was modelled, so an assembly
+// jumped apart on the way to them and back on the way to Assemble.
+test('View and Tweak show the pose Assemble shows', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const document = blades('Saved pose', true);
+  const assembly = document.assembly!;
+  await openDocument(page, {
+    ...document,
+    assembly: {
+      ...assembly,
+      joints: assembly.joints.map((joint) => ({ ...joint, values: [30] }))
+    }
+  });
+  const parts = async () => {
+    await waitForStillViewport(page);
+    return page.locator('.viewer-host canvas').evaluate(
+      (element) =>
+        new Promise<number[]>((resolve) => {
+          element.dispatchEvent(
+            new CustomEvent('openzcad:e2e-bodies-in-view', {
+              detail: {
+                resolve: ({
+                  screen
+                }: {
+                  screen: Record<'left' | 'top' | 'right' | 'bottom', number>;
+                }) =>
+                  resolve([
+                    screen.left,
+                    screen.top,
+                    screen.right,
+                    screen.bottom
+                  ])
+              }
+            })
+          );
+        })
+    );
+  };
+  const furthest = (a: number[], b: number[]) =>
+    Math.max(...a.map((value, index) => Math.abs(value - b[index]!)));
+  const mode = (name: string) =>
+    page.getByRole('button', { name, exact: true }).click();
+
+  const modelled = await parts();
+  await assemble(page);
+  await expect(panel(page)).toContainText('30.0°');
+  const assembled = await parts();
+  expect(furthest(assembled, modelled)).toBeGreaterThan(20);
+  for (const name of ['View', 'Tweak']) {
+    await mode(name);
+    expect(furthest(await parts(), assembled), name).toBeLessThan(1);
+  }
+  // Build edits each part where it is modelled.
+  await mode('Build');
+  expect(furthest(await parts(), modelled)).toBeLessThan(1);
+});

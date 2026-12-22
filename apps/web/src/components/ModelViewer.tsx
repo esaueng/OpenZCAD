@@ -615,6 +615,8 @@ import {
 } from './viewer/touchNavigation';
 import {
   assemblyRenderBodies,
+  pickedAssemblyBody,
+  posedPositions,
   type AssemblyViewModel
 } from '../lib/assembly/assemblyView';
 import { useAssemblyRuntime } from '../lib/assembly/assemblyRuntime';
@@ -1442,7 +1444,10 @@ export interface CommentPin {
   label: string;
   /** What a screen reader hears for the pin. */
   description: string;
+  /** Where it sits on the model as modelled. */
   point: Vector3;
+  /** The body it is on, whose pose an assembly's pin follows. */
+  bodyId?: string;
   resolved?: boolean;
   active?: boolean;
 }
@@ -3550,8 +3555,19 @@ export function ModelViewer({
     [assemblySelectedBodyKey]
   );
   const topologyPickListRef = useRef<TopologyPickList | null>(null);
-  const onSelectTopologyRef = useRef(onSelectTopology);
-  onSelectTopologyRef.current = onSelectTopology;
+  // At rest a part's further occurrences are drawn here alone: a pick on
+  // one is on the body they share.
+  const onModel = (selection: TopologySelection): TopologySelection => {
+    const bodyId = pickedAssemblyBody(assemblyView, selection.bodyId);
+    return bodyId === selection.bodyId ? selection : { ...selection, bodyId };
+  };
+  const selectTopology: typeof onSelectTopology = (
+    selection,
+    additive,
+    detail
+  ) => onSelectTopology(selection && onModel(selection), additive, detail);
+  const onSelectTopologyRef = useRef(selectTopology);
+  onSelectTopologyRef.current = selectTopology;
   const facePickOnlyRef = useRef(facePickOnly);
   facePickOnlyRef.current = facePickOnly;
   const sectionPlanePickRef = useRef(sectionPlanePick);
@@ -3564,8 +3580,10 @@ export function ModelViewer({
   facePickOverEdgesRef.current = facePickOverEdges;
   const topologyPicksHeldRef = useRef(topologyPicksHeld);
   topologyPicksHeldRef.current = topologyPicksHeld;
-  const onSelectEdgeChainRef = useRef(onSelectEdgeChain);
-  onSelectEdgeChainRef.current = onSelectEdgeChain;
+  const selectEdgeChain: typeof onSelectEdgeChain = (selections) =>
+    onSelectEdgeChain(selections.map(onModel));
+  const onSelectEdgeChainRef = useRef(selectEdgeChain);
+  onSelectEdgeChainRef.current = selectEdgeChain;
   // Read per pick rather than rebuilding the scene: changing the filter must
   // not dispose the drag rigs mid-gesture.
   const selectionFilterRef = useRef(selectionFilter);
@@ -3928,7 +3946,12 @@ export function ModelViewer({
   const commentPinFactoryRef = useRef<(() => HTMLDivElement) | null>(null);
   /** L08 comment pins, each placed at its point every frame. */
   const commentPinsRef = useRef<
-    { id: string; element: HTMLDivElement; origin: THREE.Vector3 }[]
+    {
+      id: string;
+      element: HTMLDivElement;
+      bodyId: string | undefined;
+      origin: THREE.Vector3;
+    }[]
   >([]);
   const planePickerOffsetRef = useRef(planePickerOffset);
   planePickerOffsetRef.current = planePickerOffset;
@@ -6552,11 +6575,14 @@ export function ModelViewer({
       const width = canvasWidth();
       const height = canvasHeight();
       for (const pin of pins) {
-        if (isBehindCamera(pin.origin, camera)) {
+        const pose = pin.bodyId && assemblyViewport.poseOf(pin.bodyId);
+        const point = pin.origin.clone();
+        if (pose) point.applyMatrix4(new THREE.Matrix4().fromArray(pose));
+        if (isBehindCamera(point, camera)) {
           pin.element.hidden = true;
           continue;
         }
-        const ndc = pin.origin.clone().project(camera);
+        const ndc = point.project(camera);
         const x = ((ndc.x + 1) / 2) * width;
         const y = ((1 - ndc.y) / 2) * height;
         if (x < 0 || y < 0 || x > width || y > height) {
@@ -14629,7 +14655,9 @@ export function ModelViewer({
           );
           return;
         }
-        const liveBodies = bodiesRef.current.filter((body) => !body.consumed);
+        const liveBodies = bodiesRef.current.filter(
+          (body) => !body.consumed && !assemblyViewport.drawsCopy(body.bodyId)
+        );
         const filter = selectionFilterRef.current;
         const onTopology = onBoxSelectTopologyRef.current;
         // A Face or Edge filter says what the sweep is for; every other
@@ -14650,7 +14678,10 @@ export function ModelViewer({
               topologyInBox(
                 liveBodies.map((body) => ({
                   bodyId: body.bodyId,
-                  positions: body.mesh.vertices,
+                  positions: posedPositions(
+                    body.mesh.vertices,
+                    assemblyViewport.poseOf(body.bodyId)
+                  ),
                   indices: body.mesh.indices,
                   topology: body.topology,
                   // A translucent appearance draws without depth writes.
@@ -14681,8 +14712,12 @@ export function ModelViewer({
             liveBodies.map((body) => ({
               bodyId: body.bodyId,
               // Kernel meshes are already world-space, so no placement is
-              // applied here either — see createObjectForBody.
-              positions: body.mesh.vertices,
+              // applied here either — see createObjectForBody. Only an
+              // assembly's pose is.
+              positions: posedPositions(
+                body.mesh.vertices,
+                assemblyViewport.poseOf(body.bodyId)
+              ),
               indices: body.mesh.indices
             })),
             rect,
@@ -19948,6 +19983,7 @@ export function ModelViewer({
       return {
         id: pin.id,
         element,
+        bodyId: pin.bodyId,
         origin: new THREE.Vector3(pin.point.x, pin.point.y, pin.point.z)
       };
     });

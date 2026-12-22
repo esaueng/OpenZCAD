@@ -1852,35 +1852,66 @@
   background: var(--color-on-accent);
 }
 
-.view-flyouts {
+/* View's and Tweak's panels hang from the top of the stage, where Build docks
+   its panels and Assemble keeps its own. Centred on their rail they stood at
+   a different height for every model, and an edit that added a row moved
+   every row under the pointer. The rail itself stays centred, so their top is
+   counted back from its middle, which is the stage's (--stage-middle). */
+.view-flyouts,
+.tweak-flyouts {
   position: absolute;
-  top: 50%;
+  top: calc(50% - (100dvh - var(--stage-top) - var(--island-gap)) / 2);
   left: calc(100% + var(--island-gap));
+  /* At most the room between this rail and the view bar on the right: a
+     fixed 300px put Hide (and Show only) past a 320px window's edge. */
+  width: min(300px, calc(100vw - var(--rail-w) * 2 - var(--island-gap) * 4));
   display: flex;
   flex-direction: column;
-  transform: translateY(-50%);
+  gap: var(--island-gap);
+  /* Clear of the notices over the search bar. */
+  max-height: calc(100dvh - var(--stage-top) - var(--lane-base, 52px) - 44px);
   pointer-events: none;
 }
 
-.view-flyouts > * {
+.view-flyouts > *,
+.tweak-flyouts > * {
   pointer-events: auto;
 }
 
+/* The dock's own panel surface: one kind of panel in every mode. */
 .view-flyouts > .view-mode-rail,
-.tweak-flyouts > .view-mode-rail {
+.tweak-flyouts > .view-mode-rail,
+.tweak-flyouts > .tweak-panel {
+  flex: 0 1 auto;
+  width: auto;
+  min-width: 0;
+  min-height: 0;
+  background: var(--color-surface);
+  border: var(--border-thin);
   border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-2);
+  box-shadow: var(--surface-rim), var(--shadow-2);
   animation: oz-fade var(--dur-fast) var(--ease-out);
 }
 
-/* In Tweak the list stands above the parameter table, and both share the
-   rail's centre line. */
-.tweak-flyouts {
-  gap: var(--island-gap);
+/* The dock's header too, inset where its grip would be. */
+:is(.view-flyouts, .tweak-flyouts) .model-panel-header {
+  padding-left: 9px;
 }
 
+.view-flyouts > .view-mode-rail {
+  max-height: 100%;
+}
+
+/* View's notice is one line at this width, as Show all is. */
+.view-flyouts .view-mode-rail-foot {
+  min-height: calc(var(--lh-tight) * var(--fs-xs) + 13px);
+}
+
+/* In Tweak the list stands above the parameter table, which alone gives up
+   height in a short window: shared, the squeeze cut the part's name in half
+   and a refusal's extra line moved the table. */
 .tweak-flyouts > .view-mode-rail {
-  width: auto;
+  flex-shrink: 0;
   max-height: 40vh;
 }
 
@@ -1925,7 +1956,6 @@
 
   .workspace.column-layout:has(.measurement-dock) .view-flyouts {
     top: 0;
-    transform: none;
   }
 
   /* Across a phone's foot the workbench is where the cube stands, and the
@@ -1970,6 +2000,12 @@
       var(--island-gap) * 2 + var(--command-bar-h) + var(--status-row-h) +
         var(--cube-size) + 4px
     );
+  }
+
+  /* The list spans the stage here: a long one leaves the model its lower
+     half, to see what a row hides and to turn it. */
+  .view-flyouts > .view-mode-rail {
+    max-height: 40vh;
   }
 
   /* There is no second column on a phone: the right lane, when something
@@ -3240,55 +3276,11 @@ button.command-rail.is-suggested {
   cursor: default;
 }
 
-/* The two exports share a glyph; the mesh one wears a badge, at the same
-   mini size as the parts count. */
-.tweak-rail-badge {
-  position: absolute;
-  right: -1px;
-  bottom: -1px;
-  padding: 0 2px;
-  color: var(--color-text-muted);
-  background: var(--color-surface);
-  border-radius: var(--radius-sm);
-  font-family: var(--font-mono);
-  font-size: var(--fs-mini);
-  line-height: 13px;
-  letter-spacing: 0.04em;
-}
-
-/* The parameter table beside the rail, its own island. The rail is short
-   and stands at the stage's middle, so the table centres on it too rather
-   than hanging from its top; View's parts island keeps the top-left. */
-.tweak-flyouts {
-  position: absolute;
-  top: 50%;
-  left: calc(100% + var(--island-gap));
-  /* At most the room between this rail and the view bar on the right: a
-     fixed 300px put Hide (and Show only) past a 320px window's edge. */
-  width: min(300px, calc(100vw - var(--rail-w) * 2 - var(--island-gap) * 4));
-  display: flex;
-  flex-direction: column;
-  max-height: calc(100dvh - var(--stage-top) - var(--lane-base, 52px) - 44px);
-  transform: translateY(calc(-50% - 8px));
-  pointer-events: none;
-}
-
-.tweak-flyouts > * {
-  pointer-events: auto;
-}
-
+/* The parameter table beside the rail: its rows scroll, not the panel. */
 .tweak-flyouts > .tweak-panel {
-  flex: 0 1 auto;
-  min-width: 0;
-  min-height: 0;
   max-height: 100%;
   overflow: clip;
   scrollbar-width: none;
-  background: var(--color-surface);
-  border: var(--border-thin);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--surface-rim), var(--shadow-2);
-  animation: oz-fade var(--dur-fast) var(--ease-out);
 }
 
 .tweak-panel-heading,
@@ -3351,7 +3343,6 @@ button.command-rail.is-suggested {
     width: calc(100vw - var(--island-gap) * 2);
     max-height: min(440px, 46dvh);
     gap: 0;
-    transform: none;
   }
 
   .tweak-flyouts.is-open {
@@ -3441,11 +3432,6 @@ button.command-rail.is-suggested {
   .tweak-flyouts > .tweak-panel::-webkit-scrollbar {
     display: block;
     width: 4px;
-  }
-
-  .tweak-panel-heading .model-panel-action {
-    min-width: 44px;
-    min-height: 44px;
   }
 }
 

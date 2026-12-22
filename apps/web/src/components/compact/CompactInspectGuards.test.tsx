@@ -210,7 +210,6 @@ function tweakProps(): CompactTweakTrayProps {
     exportScope: null,
     onExportStep: vi.fn(),
     onOpenMeshExport: vi.fn(),
-    onViewActivityLog: vi.fn(),
     onStageCovered: vi.fn()
   };
 }

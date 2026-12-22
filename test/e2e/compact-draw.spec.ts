@@ -775,12 +775,12 @@ test.describe('Draw in the compact sheet', () => {
     await settled(page);
 
     // The annotation list's empty line points at the tools above it, not
-    // at the regular sheet's left.
+    // at the regular workspace's rail.
     await openPage(page, 'Annotate');
     await expect(
       sheet(page).getByText(/^Pick a dimension tool above\./)
     ).toBeVisible();
-    await expect(sheet(page).getByText(/sheet's left/)).toHaveCount(0);
+    await expect(sheet(page).getByText(/tool rail/)).toHaveCount(0);
     await back(page);
 
     // Add view selects the new view: its settings, above the list, come

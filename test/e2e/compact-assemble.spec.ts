@@ -465,16 +465,26 @@ test.describe('Assemble in the compact sheet', () => {
         await expect(playhead).toHaveText(end);
         await expect(next).toBeDisabled();
         await expectTidy(page);
-        await tapInSheet(keys.last());
-        await expect(keys.last()).toHaveAttribute('aria-pressed', 'true');
-        await tapInSheet(timeline.getByRole('button', { name: 'Delete key' }));
-        await expect(keys).toHaveCount(1);
         // Play and pause it.
         await tapInSheet(
           timeline.getByRole('button', { name: 'Play', exact: true })
         );
         await tapInSheet(
           timeline.getByRole('button', { name: 'Pause', exact: true })
+        );
+        await expectTidy(page);
+        await tapInSheet(keys.last());
+        await expect(keys.last()).toHaveAttribute('aria-pressed', 'true');
+        await tapInSheet(timeline.getByRole('button', { name: 'Delete key' }));
+        await expect(keys).toHaveCount(1);
+        // One key has nothing to play, and says what would give it some.
+        const playStudy = timeline.getByRole('button', {
+          name: 'Play',
+          exact: true
+        });
+        await expect(playStudy).toHaveAttribute('aria-disabled', 'true');
+        await expect(timeline).toContainText(
+          'Move a part to set where it ends'
         );
         await expectTidy(page);
         // Leaving the page closes the animation.

@@ -17,11 +17,13 @@ import {
   Maximize,
   Moon,
   MousePointer2,
+  PencilRuler,
   Plus,
   RefreshCw,
   Ruler,
   Scaling,
-  Scissors,
+  ScanSearch,
+  SquareSplitVertical,
   Diff,
   Table2,
   Sun,
@@ -454,6 +456,7 @@ import type { DrawingAssistantSource } from '../lib/drawing/assistantContext';
 import { drawingAssistantSource } from '../lib/drawing/assistantSource';
 import { drawingBodyReplacements } from '../lib/drawing/bodySuccessors';
 import { viewLabelBaselineMm } from '../lib/drawing/viewLabelPlacement';
+import { carriedViewIds, keepViewOnPaper } from '../lib/drawing/keepOnPaper';
 import {
   buildFailures,
   sheetRowErrorMessage,
@@ -656,6 +659,10 @@ export interface DrawingWorkspaceProps {
    * workspace's own state.
    */
   onActiveSheetChange?: (sheetId: DrawingSheetId | null) => void;
+  /**
+   * Whether a view is picked on it: what the stage's step chip speaks to.
+   */
+  onViewPickedChange?: (picked: boolean) => void;
   /**
    * An assistant proposal's annotations for one sheet, drawn in place of
    * the sheet's own while the proposal is previewed.
@@ -1059,6 +1066,9 @@ let retainedProjections: {
   selectedSheetId?: DrawingSheetId;
   cache: Map<string, ViewState>;
   kept: Map<DrawingSheetId, KeptDrawing[]>;
+  /** Each sheet's zoom and pan, by the workspace's `zoomKey`. */
+  zooms: Map<string, SheetZoom>;
+  selectedViewId: DrawingViewId | null;
 } | null = null;
 
 /**
@@ -1243,7 +1253,9 @@ function retainedFor(projectId: string) {
     retainedProjections = {
       projectId,
       cache: new Map(),
-      kept: new Map()
+      kept: new Map(),
+      zooms: new Map(),
+      selectedViewId: null
     };
   return retainedProjections;
 }
@@ -2777,7 +2789,7 @@ function AnnotationList(props: {
         <p className="drawing-hint">
           {props.compact
             ? 'Pick a dimension tool above.'
-            : "Pick a dimension tool on the sheet's left."}{' '}
+            : 'Pick a dimension tool from the tool rail.'}{' '}
           Values come from the model and refresh on Update.
         </p>
       )}
@@ -3004,15 +3016,87 @@ function AnnotationPreview(props: {
   );
 }
 
-/** What Auto-dimension would add, shown on the sheet until Apply or Cancel. */
-function AutoDimensionPreview(props: {
+/** What Auto-dimension adds, in words. */
+function autoDimensionCount(plan: AutoDimensionPlan): string {
+  const count = plan.annotations.length;
+  return count === 0
+    ? 'Nothing it can add.'
+    : `Adds ${count} ${count === 1 ? 'dimension' : 'dimensions'}, shown on the sheet.`;
+}
+
+/**
+ * The step in hand over the top of the sheet, with the one way out of it
+ * every tool shares: Cancel, and its key.
+ */
+function ToolHint(props: { children: ReactNode; onCancel: () => void }) {
+  return (
+    <div className="drawing-tool-hint" role="status">
+      <span>{props.children}</span>
+      <ToolHintCancel onCancel={props.onCancel} />
+    </div>
+  );
+}
+
+function ToolHintCancel(props: { onCancel: () => void }) {
+  return (
+    <button
+      type="button"
+      className="drawing-tool-hint-cancel"
+      onClick={props.onCancel}
+    >
+      Cancel <kbd>Esc</kbd>
+    </button>
+  );
+}
+
+/**
+ * Auto-dimension's Apply and Cancel, in the place a running tool's step
+ * stands: beside the dimensions they decide on. At the end of the
+ * properties panel both were under its fold. Focus comes here from the
+ * button that started it, which the preview takes away.
+ */
+function AutoDimensionHint(props: {
   plan: AutoDimensionPlan;
-  audit: DrawingAudit;
   onApply: () => void;
   onCancel: () => void;
 }) {
+  const empty = props.plan.annotations.length === 0;
+  const hintRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    hintRef.current
+      ?.querySelector<HTMLButtonElement>('button:not(:disabled)')
+      ?.focus();
+  }, []);
+  return (
+    <div
+      ref={hintRef}
+      className="drawing-tool-hint"
+      role="group"
+      aria-label="Auto-dimension preview"
+    >
+      <span>{autoDimensionCount(props.plan)}</span>
+      <button
+        type="button"
+        className="primary drawing-tool-hint-apply"
+        disabled={empty}
+        onClick={props.onApply}
+      >
+        Apply
+      </button>
+      <ToolHintCancel onCancel={props.onCancel} />
+    </div>
+  );
+}
+
+/**
+ * What the previewed dimensions rest on and what is left for the user,
+ * beside the check that names the missing ones; nothing when all is plain.
+ */
+function AutoDimensionNotes(props: {
+  plan: AutoDimensionPlan;
+  audit: DrawingAudit;
+}) {
   const { plan, audit } = props;
-  const count = plan.annotations.length;
   // The check already lists what no dimension can state yet; only what
   // Auto-dimension leaves for other reasons is listed here.
   const unmeasurable = new Set(audit.unmeasurable.map((f) => f.message));
@@ -3021,17 +3105,19 @@ function AutoDimensionPreview(props: {
   const raw = plan.annotations.filter(
     (annotation) => annotation.provenance?.basis === 'geometry'
   ).length;
+  if (
+    plan.onHiddenLines === 0 &&
+    raw === 0 &&
+    !plan.sectionAdvice &&
+    plan.skipped.length === 0
+  )
+    return null;
   return (
     <div
       className="drawing-auto-preview"
       role="group"
-      aria-label="Auto-dimension preview"
+      aria-label="Auto-dimension notes"
     >
-      <p className="drawing-annotation-value">
-        {count === 0
-          ? 'Nothing it can add.'
-          : `Adds ${count} ${count === 1 ? 'dimension' : 'dimensions'}, shown on the sheet.`}
-      </p>
       {plan.onHiddenLines > 0 && (
         <p className="drawing-hint">
           {plan.onHiddenLines === 1
@@ -3065,19 +3151,6 @@ function AutoDimensionPreview(props: {
           />
         </>
       )}
-      <div className="drawing-auto-actions">
-        <button
-          type="button"
-          className="primary"
-          disabled={count === 0}
-          onClick={props.onApply}
-        >
-          Apply
-        </button>
-        <button type="button" className="secondary" onClick={props.onCancel}>
-          Cancel
-        </button>
-      </div>
     </div>
   );
 }
@@ -3110,8 +3183,8 @@ function FindingList(props: {
  * D06: whether the sheet's dimensions state every size and position the
  * check can read, once. Read from the current model, so only a ready sheet
  * reports; a repeated or unchecked dimension selects on click.
- * Auto-dimension (slice C) previews what it would add here, and adds it as
- * one command on Apply.
+ * Auto-dimension (slice C) starts here; what it would add, Apply and Cancel
+ * stand over the sheet, and what it leaves out is noted here.
  */
 function DimensionCheck(props: {
   sheet: DrawingSheet;
@@ -3122,8 +3195,6 @@ function DimensionCheck(props: {
   autoDisabledReason: string | null;
   autoPlan: AutoDimensionPlan | null;
   onAuto: () => void;
-  onApplyAuto: () => void;
-  onCancelAuto: () => void;
 }) {
   const { sheet, audit } = props;
   if (sheet.views.length === 0) return null;
@@ -3173,12 +3244,7 @@ function DimensionCheck(props: {
               : `${audit.stated} of ${audit.required} stated`}
           </p>
           {props.autoPlan ? (
-            <AutoDimensionPreview
-              plan={props.autoPlan}
-              audit={audit}
-              onApply={props.onApplyAuto}
-              onCancel={props.onCancelAuto}
-            />
+            <AutoDimensionNotes plan={props.autoPlan} audit={audit} />
           ) : (
             <button
               type="button"
@@ -4834,16 +4900,68 @@ function DrawingToolRail(props: {
       aria-label="Annotation tools"
       aria-orientation="vertical"
     >
-      <button
-        type="button"
-        className={`drawing-rail-button${selectPressed ? ' active' : ''}`}
-        aria-label="Select"
-        aria-pressed={selectPressed}
-        title="Select and move views and annotations (Esc)"
-        onClick={() => props.onTool(null)}
-      >
-        <MousePointer2 size={16} aria-hidden="true" />
-      </button>
+      {/* Select and the view tools first: a view comes before its dimensions,
+          and last in the column they stood below its fold on a laptop. */}
+      <div className="drawing-rail-group">
+        <button
+          type="button"
+          className={`drawing-rail-button${selectPressed ? ' active' : ''}`}
+          aria-label="Select"
+          aria-pressed={selectPressed}
+          title="Select and move views and annotations (Esc)"
+          onClick={() => props.onTool(null)}
+        >
+          <MousePointer2 size={16} aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          className={`drawing-rail-button${section.active ? ' active' : ''}`}
+          aria-label="Section view"
+          aria-pressed={section.active}
+          aria-keyshortcuts={SECTION_TOOL_KEY}
+          disabled={!section.usable}
+          title={
+            section.usable
+              ? `Section view: draw a line across a view (${SECTION_TOOL_KEY})`
+              : section.disabledReason
+          }
+          onClick={section.onToggle}
+        >
+          <SquareSplitVertical size={16} aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          className={`drawing-rail-button${detail.active ? ' active' : ''}`}
+          aria-label="Detail view"
+          aria-pressed={detail.active}
+          aria-keyshortcuts={DETAIL_TOOL_KEY}
+          disabled={!detail.usable}
+          title={
+            detail.usable
+              ? `Detail view: drag a circle from its centre (${DETAIL_TOOL_KEY})`
+              : detail.disabledReason
+          }
+          onClick={detail.onToggle}
+        >
+          <ScanSearch size={16} aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          className={`drawing-rail-button${auxiliary.active ? ' active' : ''}`}
+          aria-label="Auxiliary view"
+          aria-pressed={auxiliary.active}
+          aria-keyshortcuts={AUXILIARY_TOOL_KEY}
+          disabled={!auxiliary.usable}
+          title={
+            auxiliary.usable
+              ? `Auxiliary view: pick an inclined edge, then a side (${AUXILIARY_TOOL_KEY})`
+              : auxiliary.disabledReason
+          }
+          onClick={auxiliary.onToggle}
+        >
+          <SquareArrowOutUpRight size={16} aria-hidden="true" />
+        </button>
+      </div>
       {groups.map((group) => (
         <div key={group[0]} className="drawing-rail-group">
           {group.map((kind) => {
@@ -4873,56 +4991,6 @@ function DrawingToolRail(props: {
           })}
         </div>
       ))}
-      <div className="drawing-rail-group">
-        <button
-          type="button"
-          className={`drawing-rail-button${section.active ? ' active' : ''}`}
-          aria-label="Section view"
-          aria-pressed={section.active}
-          aria-keyshortcuts={SECTION_TOOL_KEY}
-          disabled={!section.usable}
-          title={
-            section.usable
-              ? `Section view: draw a line across a view (${SECTION_TOOL_KEY})`
-              : section.disabledReason
-          }
-          onClick={section.onToggle}
-        >
-          <Scissors size={16} aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          className={`drawing-rail-button${detail.active ? ' active' : ''}`}
-          aria-label="Detail view"
-          aria-pressed={detail.active}
-          aria-keyshortcuts={DETAIL_TOOL_KEY}
-          disabled={!detail.usable}
-          title={
-            detail.usable
-              ? `Detail view: drag a circle from its centre (${DETAIL_TOOL_KEY})`
-              : detail.disabledReason
-          }
-          onClick={detail.onToggle}
-        >
-          <ZoomIn size={16} aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          className={`drawing-rail-button${auxiliary.active ? ' active' : ''}`}
-          aria-label="Auxiliary view"
-          aria-pressed={auxiliary.active}
-          aria-keyshortcuts={AUXILIARY_TOOL_KEY}
-          disabled={!auxiliary.usable}
-          title={
-            auxiliary.usable
-              ? `Auxiliary view: pick an inclined edge, then a side (${AUXILIARY_TOOL_KEY})`
-              : auxiliary.disabledReason
-          }
-          onClick={auxiliary.onToggle}
-        >
-          <SquareArrowOutUpRight size={16} aria-hidden="true" />
-        </button>
-      </div>
     </div>
   );
 }
@@ -5112,8 +5180,8 @@ function SheetFormatFields(props: {
               )
             }
           >
-            <option value="decimal">Decimal degrees</option>
-            <option value="dms">Degrees, minutes, seconds</option>
+            <option value="decimal">Decimal</option>
+            <option value="dms">Deg, min, sec</option>
           </select>
         </label>
         <label className="drawing-field">
@@ -5250,9 +5318,7 @@ function ViewScaleField({
           }}
         >
           {inherited && (
-            <option value="">
-              Sheet scale ({formatDrawingScale(inherited)})
-            </option>
+            <option value="">Sheet ({formatDrawingScale(inherited)})</option>
           )}
           {DRAWING_SCALE_PRESETS.map((preset) => (
             <option
@@ -5402,11 +5468,24 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     onActiveSheetChange(shownSheetId);
     return () => onActiveSheetChange(null);
   }, [onActiveSheetChange, shownSheetId]);
+  // The picked view and each sheet's zoom outlast a visit to another mode,
+  // as the open sheet does: Draw unmounts there, and coming back put the
+  // sheet back to 100 % with nothing picked.
   const [selectedViewId, setSelectedViewId] = useState<DrawingViewId | null>(
-    null
+    () => retainedFor(document.projectId).selectedViewId
   );
+  useEffect(() => {
+    retainedFor(document.projectId).selectedViewId = selectedViewId;
+  }, [document.projectId, selectedViewId]);
   const selectedView =
     sheet?.views.find((view) => view.viewId === selectedViewId) ?? null;
+  const { onViewPickedChange } = props;
+  const viewPicked = selectedView !== null;
+  useEffect(() => {
+    if (!onViewPickedChange) return;
+    onViewPickedChange(viewPicked);
+    return () => onViewPickedChange(false);
+  }, [onViewPickedChange, viewPicked]);
   // "New view" offers the first orientation the sheet does not show yet
   // (review I65); a pick holds until the sheet's views change.
   const addKey = sheet
@@ -5540,8 +5619,8 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     canvasRef.current = element;
     setCanvasElement(element);
   }, []);
-  // Sheet zoom, kept per sheet and paper: another sheet, or a new paper
-  // size or orientation, starts fitted again.
+  // Sheet zoom, kept per sheet and paper: a new sheet, or a new paper size
+  // or orientation, starts fitted; one zoomed before comes back as it was.
   const zoomKey = sheet
     ? `${sheet.sheetId}|${sheet.paper.size}|${sheet.paper.orientation}`
     : '';
@@ -5553,7 +5632,8 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   const sheetZoom: SheetZoom | null = zoomPaper
     ? zoomEntry?.key === zoomKey
       ? zoomEntry.zoom
-      : fitSheetZoom(zoomPaper)
+      : (retainedFor(document.projectId).zooms.get(zoomKey) ??
+        fitSheetZoom(zoomPaper))
     : null;
   // Handlers read the latest zoom between renders: several wheel events or
   // pinch moves can arrive before React renders the first.
@@ -5561,6 +5641,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   zoomRef.current = sheetZoom;
   const setSheetZoom = (next: SheetZoom) => {
     zoomRef.current = next;
+    retainedFor(document.projectId).zooms.set(zoomKey, next);
     setZoomEntry({ key: zoomKey, zoom: next });
   };
   const canvasRect = () => {
@@ -7590,12 +7671,23 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
             : kind === 'note' || kind === 'parts-list'
               ? 'Notes are unavailable.'
               : 'Add a view to dimension it.';
-  const chooseTool = (next: AnnotationTool | null) => {
-    setTool(next && pinnedTool(next));
+  /** One thing at a time: a tool that starts ends the others, and a
+   *  previewed Auto-dimension, so one Escape always means the step shown. */
+  const endTools = () => {
+    setTool(null);
     setSectionTool(null);
     setDetailTool(null);
     setAuxiliaryTool(null);
+    setAutoPlan(null);
     setHover(null);
+  };
+  const endAutoDimension = () => {
+    setAutoPlan(null);
+    canvasRef.current?.focus();
+  };
+  const chooseTool = (next: AnnotationTool | null) => {
+    endTools();
+    if (next) setTool(pinnedTool(next));
     if (next) {
       setPropertiesOpen(false);
       props.onStatus(
@@ -7615,11 +7707,9 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   shortcutRef.current = (event: KeyboardEvent) => {
     if (!sheet || !drawingShortcutTarget(event, workspaceRef.current)) return;
     if (event.key === 'Escape') {
-      if (sectionTool || detailTool || auxiliaryTool) chooseTool(null);
-      else if (shownAutoPlan) setAutoPlan(null);
-      else if (tool) {
-        chooseTool(null);
-      } else if (selectedViewId || selectedAnnotationId) {
+      if (tool || sectionTool || detailTool || auxiliaryTool) chooseTool(null);
+      else if (shownAutoPlan) endAutoDimension();
+      else if (selectedViewId || selectedAnnotationId) {
         setSelectedViewId(null);
         setSelectedAnnotationId(null);
       } else return;
@@ -7683,8 +7773,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
           : null;
   const startAutoDimension = () => {
     if (!sheet || !shownSheet || autoDisabledReason) return;
-    setTool(null);
-    setHover(null);
+    endTools();
     const plan = planAutoDimensions(
       shownSheet,
       drawnViews,
@@ -7715,7 +7804,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         )
       )
     ) {
-      setAutoPlan(null);
+      endAutoDimension();
       props.onStatus(
         `Added ${annotations.length} ${annotations.length === 1 ? 'dimension' : 'dimensions'}.`
       );
@@ -8011,9 +8100,36 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       );
       return;
     }
-    if (run(commandFactories.addDrawingSheet({ sheet: created })))
+    if (run(commandFactories.addDrawingSheet({ sheet: created }))) {
       setSelectedSheetId(created.sheetId);
+      handFocusTo('sheet');
+    }
   };
+
+  // The button that made a sheet or deleted a view goes with what it acted
+  // on, and focus fell to the page. It goes to what is next: the sheet's
+  // tab, or the views left. Where focus still stands somewhere, it stays.
+  const focusNext = useRef<{
+    to: 'sheet' | 'views';
+    from: Element | null;
+  } | null>(null);
+  const handFocusTo = (to: 'sheet' | 'views') => {
+    focusNext.current = { to, from: globalThis.document.activeElement };
+  };
+  useEffect(() => {
+    const next = focusNext.current;
+    const active = globalThis.document.activeElement;
+    // Until the edit is drawn, the button still stands.
+    if (!next || (active && active === next.from && active.isConnected)) return;
+    focusNext.current = null;
+    if (active && active !== globalThis.document.body) return;
+    const find = (selector: string) =>
+      workspaceRef.current?.querySelector<HTMLElement>(selector);
+    (next.to === 'sheet'
+      ? find('.drawing-sheet-tab.active, .drawing-empty button')
+      : (find('.drawing-view-list button') ?? find('[data-views-heading]'))
+    )?.focus();
+  });
 
   /** Says what a delete removed, offering Undo where the host can. */
   const announceUndoable = (message: string) =>
@@ -8092,6 +8208,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     const message = deletedSheetSummary(target);
     if (!run(commandFactories.deleteDrawingSheet({ sheetId }))) return;
     if (selectedSheetId === sheetId) setSelectedSheetId(null);
+    handFocusTo('sheet');
     announceUndoable(message);
   };
 
@@ -8105,6 +8222,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     )
       return;
     if (selectedViewId === viewId) setSelectedViewId(null);
+    handFocusTo('views');
     announceUndoable(message);
   };
 
@@ -8124,21 +8242,53 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     );
   };
 
-  const moveView = (
+  /** Where a view may go: its outline, and those it carries, on the paper. */
+  const heldOnPaper = (
     viewId: DrawingViewId,
     centerMm: { x: number; y: number }
+  ): ReturnType<typeof keepViewOnPaper> => {
+    const boxOf = (view: DrawingView) => {
+      const extent = viewExtents.get(view.viewId);
+      return sheet && extent
+        ? viewPageBox(view, extent, sheet, document.units)
+        : null;
+    };
+    const view = sheet?.views.find((entry) => entry.viewId === viewId);
+    const own = view ? boxOf(view) : null;
+    if (!sheet || !view || !own) return { centerMm, stopped: null };
+    const carried = carriedViewIds(sheet.views, viewId);
+    return keepViewOnPaper(
+      sheet,
+      own,
+      sheet.views.flatMap((entry) =>
+        carried.has(entry.viewId) ? (boxOf(entry) ?? []) : []
+      ),
+      view.centerMm,
+      centerMm
+    );
+  };
+
+  const moveView = (
+    viewId: DrawingViewId,
+    requested: { x: number; y: number }
   ) => {
     if (!sheet) return;
-    run(
-      commandFactories.updateDrawingView({
-        sheetId: sheet.sheetId,
-        viewId,
-        centerMm: {
-          x: Math.round(centerMm.x * 10) / 10,
-          y: Math.round(centerMm.y * 10) / 10
-        }
-      })
-    );
+    const { centerMm, stopped } = heldOnPaper(viewId, requested);
+    const rounded = {
+      x: Math.round(centerMm.x * 10) / 10,
+      y: Math.round(centerMm.y * 10) / 10
+    };
+    if (
+      run(
+        commandFactories.updateDrawingView({
+          sheetId: sheet.sheetId,
+          viewId,
+          centerMm: rounded
+        })
+      ) &&
+      stopped
+    )
+      props.onStatus(`Moved to ${rounded[stopped]} mm, the edge of the sheet.`);
   };
 
   /** D01 (v171): the frame the 3D camera sees now, or null. */
@@ -8405,10 +8555,10 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     if (!drag) return;
     setDrag({
       ...drag,
-      current: {
+      current: heldOnPaper(drag.viewId, {
         x: drag.origin.x + (event.clientX - drag.start.x) / drag.pxPerMm,
         y: drag.origin.y - (event.clientY - drag.start.y) / drag.pxPerMm
-      }
+      }).centerMm
     });
   };
   const onViewPointerUp = () => {
@@ -9260,10 +9410,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       refuse(auxiliaryDisabledReason);
       return;
     }
-    setTool(null);
-    setSectionTool(null);
-    setDetailTool(null);
-    setHover(null);
+    endTools();
     setPropertiesOpen(false);
     setAuxiliaryTool({ edge: null, pointer: null });
     props.onStatus('Auxiliary view placement started.', { immediate: true });
@@ -9397,10 +9544,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       refuse(detailDisabledReason);
       return;
     }
-    setTool(null);
-    setSectionTool(null);
-    setAuxiliaryTool(null);
-    setHover(null);
+    endTools();
     setPropertiesOpen(false);
     setDetailTool({ drag: null, region: null, pointer: null });
     props.onStatus('Detail view placement started.', { immediate: true });
@@ -9529,10 +9673,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       refuse(sectionDisabledReason);
       return;
     }
-    setTool(null);
-    setDetailTool(null);
-    setAuxiliaryTool(null);
-    setHover(null);
+    endTools();
     setPropertiesOpen(false);
     setSectionTool({ drag: null, line: null, pointer: null });
     props.onStatus('Section view placement started.', { immediate: true });
@@ -10139,6 +10280,12 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       >
         {compactTray(null, null)}
         <div className="drawing-empty">
+          <PencilRuler
+            className="drawing-empty-mark"
+            size={40}
+            strokeWidth={1.5}
+            aria-hidden="true"
+          />
           <h2>Drawings</h2>
           <p>Front, top, side and isometric views, ready for PDF or SVG.</p>
           {/* On the phone the tray's New sheet, in thumb reach, is the one
@@ -10387,6 +10534,9 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     status.kind === 'pending' && props.rebuildProgress
       ? props.rebuildProgress
       : null;
+  const viewsOffPaper = [...placements.values()].some(
+    (issue) => issue === 'off-page' || issue === 'partly-off-page'
+  );
   // Not blocking export by itself, so never a live status: the sheet's
   // status chip and the export refusal stay the only ones.
   const syncLabel =
@@ -10398,7 +10548,9 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
           exportReason === 'Drawing the views…' ||
           exportReason === WAITING_ROW_REASON
         ? 'Drawing the views…'
-        : 'Drawing up to date';
+        : viewsOffPaper
+          ? 'Views off the paper'
+          : 'Drawing up to date';
   // #2382: an Update would mark the drawing of a failed feature's input
   // current, so none is offered until the feature builds.
   const canUpdate =
@@ -11115,7 +11267,9 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   );
   const viewsSection = (
     <div className="drawing-panel-section">
-      <h3>Views · {sheet.views.length}</h3>
+      <h3 data-views-heading="" tabIndex={-1}>
+        Views · {sheet.views.length}
+      </h3>
       <SheetBodies
         key={sheet.sheetId}
         names={sheetBodyIds(sheet).map(
@@ -11297,8 +11451,6 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       autoDisabledReason={autoDisabledReason}
       autoPlan={shownAutoPlan}
       onAuto={startAutoDimension}
-      onApplyAuto={applyAutoDimension}
-      onCancelAuto={() => setAutoPlan(null)}
     />
   );
   const sheetFormat = (
@@ -11448,11 +11600,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   // what it placed and ends the tool, which otherwise waits for the next
   // dimension.
   const finishPlacement = () => {
-    setTool(null);
-    setSectionTool(null);
-    setDetailTool(null);
-    setAuxiliaryTool(null);
-    setHover(null);
+    endTools();
     props.onStatus('Placement finished.', { immediate: true });
   };
   // Done keeps what the run placed, so it waits for the sheet to take
@@ -11477,43 +11625,58 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   });
   const compactRun: CompactDrawRun | null = !compact
     ? null
-    : tool
+    : shownAutoPlan
       ? {
-          label: ANNOTATION_TOOL_LABELS[tool.kind],
-          icon: annotationToolIcon(tool.kind, 22),
-          step: annotationToolStep(tool),
-          hint: pointerWords(annotationToolHint(tool)),
-          onCancel: () => chooseTool(null),
-          canFinish: placed,
-          onDone: finishPlacement
+          // The proposal is on the sheet: the page folds to show it, with
+          // Cancel and Done (its Apply) in the row.
+          label: 'Auto-dimension',
+          icon: <Ruler size={22} aria-hidden="true" />,
+          step:
+            shownAutoPlan.annotations.length === 0
+              ? 'Nothing to add'
+              : `Adds ${shownAutoPlan.annotations.length}`,
+          hint: autoDimensionCount(shownAutoPlan),
+          onCancel: () => endAutoDimension(),
+          canFinish: shownAutoPlan.annotations.length > 0,
+          onDone: applyAutoDimension
         }
-      : sectionTool
-        ? viewRun(
-            'Section view',
-            <Scissors size={22} aria-hidden="true" />,
-            viewToolStep('section', {
-              picked: sectionTool.line !== null,
-              freeSection: sectionTool.line?.axis === 'free'
-            }),
-            sectionHint
-          )
-        : detailTool
+      : tool
+        ? {
+            label: ANNOTATION_TOOL_LABELS[tool.kind],
+            icon: annotationToolIcon(tool.kind, 22),
+            step: annotationToolStep(tool),
+            hint: pointerWords(annotationToolHint(tool)),
+            onCancel: () => chooseTool(null),
+            canFinish: placed,
+            onDone: finishPlacement
+          }
+        : sectionTool
           ? viewRun(
-              'Detail view',
-              <ZoomIn size={22} aria-hidden="true" />,
-              viewToolStep('detail', { picked: detailTool.region !== null }),
-              detailHint
+              'Section view',
+              <SquareSplitVertical size={22} aria-hidden="true" />,
+              viewToolStep('section', {
+                picked: sectionTool.line !== null,
+                freeSection: sectionTool.line?.axis === 'free'
+              }),
+              sectionHint
             )
-          : auxiliaryTool
+          : detailTool
             ? viewRun(
-                'Auxiliary view',
-                <SquareArrowOutUpRight size={22} aria-hidden="true" />,
-                viewToolStep('auxiliary', {
-                  picked: auxiliaryTool.edge !== null
-                }),
-                auxiliaryHint
+                'Detail view',
+                <ScanSearch size={22} aria-hidden="true" />,
+                viewToolStep('detail', { picked: detailTool.region !== null }),
+                detailHint
               )
-            : null;
+            : auxiliaryTool
+              ? viewRun(
+                  'Auxiliary view',
+                  <SquareArrowOutUpRight size={22} aria-hidden="true" />,
+                  viewToolStep('auxiliary', {
+                    picked: auxiliaryTool.edge !== null
+                  }),
+                  auxiliaryHint
+                )
+              : null;
   const compactSheet: CompactDrawSheet | null = !compact
     ? null
     : {
@@ -11652,6 +11815,89 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     </>
   );
 
+  const banner =
+    status.kind === 'missing' ? (
+      <div className="drawing-banner is-missing" role="status">
+        <span>{message}</span>
+      </div>
+    ) : substituting && !compact ? (
+      <div className="drawing-banner is-substituting" role="status">
+        <span>{exportReason ?? substitutingSaid}</span>
+        <button
+          type="button"
+          className="secondary"
+          onClick={() => setRowSubstitute(null)}
+        >
+          Cancel
+        </button>
+      </div>
+    ) : exportBlocked && !compact ? (
+      <div className="drawing-banner is-blocked" role="status">
+        <span>{exportReason}</span>
+        {viewsOffPaper && (
+          <button
+            type="button"
+            className="secondary"
+            disabled={!editable}
+            title={editDisabledReason ?? undefined}
+            onClick={() => fitViews()}
+          >
+            Fit views
+          </button>
+        )}
+        {exportReason === partRowReason && partRowMismatches[0]?.offer && (
+          <button
+            type="button"
+            className="secondary"
+            disabled={!editable}
+            title={
+              editDisabledReason ??
+              'Sets the view’s Configuration, as its panel does. Views made from it follow.'
+            }
+            onClick={() => drawInPartRow(partRowMismatches[0]!)}
+          >
+            {`Draw this view in ${partRowMismatches[0].offer.rowName}`}
+          </button>
+        )}
+        {substitutable.length > 0 && (
+          <button
+            type="button"
+            className="secondary"
+            onClick={offerSubstitution}
+          >
+            Export using the active configuration…
+          </button>
+        )}
+        {brokenCount > 0 && (
+          <button
+            type="button"
+            className="secondary"
+            disabled={!canDeleteBroken}
+            title={
+              editDisabledReason ??
+              'Delete all broken dimensions and notes on this sheet. Undo restores them together.'
+            }
+            onClick={deleteBrokenAnnotations}
+          >
+            <Trash2 size={13} aria-hidden="true" /> Delete all broken
+          </button>
+        )}
+      </div>
+    ) : heldUpdateNotice && !compact ? (
+      <div className="drawing-banner is-blocked" role="status">
+        <span>{heldUpdateNotice}</span>
+      </div>
+    ) : null;
+  const stepHint = tool
+    ? annotationToolHint(tool)
+    : sectionTool
+      ? sectionHint
+      : detailTool
+        ? detailHint
+        : auxiliaryTool
+          ? auxiliaryHint
+          : null;
+
   return (
     <section
       ref={workspaceRef}
@@ -11707,7 +11953,9 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
                 {propertiesOpen ? 'Hide properties' : 'Properties'}
               </button>
               {syncLabel && (
-                <span className="drawing-sync">
+                <span
+                  className={`drawing-sync${viewsOffPaper ? ' is-warning' : ''}`}
+                >
                   <span className="drawing-sync-dot" aria-hidden="true" />
                   {syncLabel}
                 </span>
@@ -11879,67 +12127,6 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
             </div>
           </div>
         )}
-        {status.kind === 'missing' ? (
-          <div className="drawing-banner is-missing" role="status">
-            <span>{message}</span>
-          </div>
-        ) : substituting && !compact ? (
-          <div className="drawing-banner is-substituting" role="status">
-            <span>{exportReason ?? substitutingSaid}</span>
-            <button
-              type="button"
-              className="secondary"
-              onClick={() => setRowSubstitute(null)}
-            >
-              Cancel
-            </button>
-          </div>
-        ) : exportBlocked && !compact ? (
-          <div className="drawing-banner is-blocked" role="status">
-            <span>{exportReason}</span>
-            {exportReason === partRowReason && partRowMismatches[0]?.offer && (
-              <button
-                type="button"
-                className="secondary"
-                disabled={!editable}
-                title={
-                  editDisabledReason ??
-                  'Sets the view’s Configuration, as its panel does. Views made from it follow.'
-                }
-                onClick={() => drawInPartRow(partRowMismatches[0]!)}
-              >
-                {`Draw this view in ${partRowMismatches[0].offer.rowName}`}
-              </button>
-            )}
-            {substitutable.length > 0 && (
-              <button
-                type="button"
-                className="secondary"
-                onClick={offerSubstitution}
-              >
-                Export using the active configuration…
-              </button>
-            )}
-            {brokenCount > 0 && (
-              <button
-                type="button"
-                className="secondary"
-                disabled={!canDeleteBroken}
-                title={
-                  editDisabledReason ??
-                  'Delete all broken dimensions and notes on this sheet. Undo restores them together.'
-                }
-                onClick={deleteBrokenAnnotations}
-              >
-                <Trash2 size={13} aria-hidden="true" /> Delete all broken
-              </button>
-            )}
-          </div>
-        ) : heldUpdateNotice && !compact ? (
-          <div className="drawing-banner is-blocked" role="status">
-            <span>{heldUpdateNotice}</span>
-          </div>
-        ) : null}
         {rowOffer && (
           <RowOverrideDialog
             offer={rowOffer}
@@ -11947,6 +12134,21 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
           />
         )}
         <div className="drawing-canvas-area">
+          {/* What stands over the sheet: a refusal, then the step in hand.
+              In one column, so neither covers the other. */}
+          <div className="drawing-stage-notes">
+            {banner}
+            {!compact && stepHint !== null && (
+              <ToolHint onCancel={() => chooseTool(null)}>{stepHint}</ToolHint>
+            )}
+            {!compact && shownAutoPlan && (
+              <AutoDimensionHint
+                plan={shownAutoPlan}
+                onApply={applyAutoDimension}
+                onCancel={() => endAutoDimension()}
+              />
+            )}
+          </div>
           <svg
             ref={attachCanvas}
             className={`drawing-canvas${zoom.zoom > 1 ? ' is-zoomed' : ''}${ghost ? ' is-ghost' : ''}`}
@@ -12079,6 +12281,13 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
               const name = configuredViewLabel(view, configurationNames);
               const scale = differingViewScale(view, shownSheet);
               const label = scale ? `${name} (${scale})` : name;
+              // Drawn, these print their own name: "SECTION A-A" does not
+              // need "Section A-A" over it. A configuration's row is not in
+              // that caption, so a view named by one keeps its label.
+              const captioned =
+                ready &&
+                (view.section || view.detail || view.auxiliary) &&
+                !configurationNames.get(view.viewId);
               const notBuilt =
                 state?.state === 'error' && state.notBuilt === true;
               const shownLabel =
@@ -12092,9 +12301,10 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
                         ? `${label} — update to draw`
                         : label;
               // #2439: clear of an approximate section's printed note.
+              // Its descenders clear the outline a pick or the pointer draws.
               const labelBaseline = viewLabelBaselineMm({
                 box,
-                pad,
+                pad: pad + 0.4 * labelSizeMm,
                 sizeMm: labelSizeMm,
                 widthMm: textWidthMm(shownLabel, labelSizeMm),
                 texts: page?.texts ?? [],
@@ -12128,14 +12338,16 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
                   {/* Editor-only: view names (and drawing/error status) are an
                       overlay for picking views. composeSheetPage never draws
                       them, so PDF and SVG exports carry no view labels. */}
-                  <text
-                    className="drawing-view-label"
-                    x={box.x}
-                    y={paper.height - labelBaseline}
-                    fontSize={labelSizeMm}
-                  >
-                    {shownLabel}
-                  </text>
+                  {!captioned && (
+                    <text
+                      className="drawing-view-label"
+                      x={box.x}
+                      y={paper.height - labelBaseline}
+                      fontSize={labelSizeMm}
+                    >
+                      {shownLabel}
+                    </text>
+                  )}
                   <rect
                     className="drawing-view-hit"
                     role="button"
@@ -12501,54 +12713,6 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
                   onToggle: () => runToolAction('drawing-auxiliary-view')
                 }}
               />
-              {auxiliaryTool && (
-                <div className="drawing-tool-hint" role="status">
-                  <span>{auxiliaryHint}</span>
-                  <button
-                    type="button"
-                    className="drawing-tool-hint-cancel"
-                    onClick={() => chooseTool(null)}
-                  >
-                    Cancel
-                  </button>
-                </div>
-              )}
-              {detailTool && (
-                <div className="drawing-tool-hint" role="status">
-                  <span>{detailHint}</span>
-                  <button
-                    type="button"
-                    className="drawing-tool-hint-cancel"
-                    onClick={() => chooseTool(null)}
-                  >
-                    Cancel
-                  </button>
-                </div>
-              )}
-              {sectionTool && (
-                <div className="drawing-tool-hint" role="status">
-                  <span>{sectionHint}</span>
-                  <button
-                    type="button"
-                    className="drawing-tool-hint-cancel"
-                    onClick={() => chooseTool(null)}
-                  >
-                    Cancel
-                  </button>
-                </div>
-              )}
-              {tool && (
-                <div className="drawing-tool-hint" role="status">
-                  <span>{annotationToolHint(tool)}</span>
-                  <button
-                    type="button"
-                    className="drawing-tool-hint-cancel"
-                    onClick={() => chooseTool(null)}
-                  >
-                    Cancel <kbd>Esc</kbd>
-                  </button>
-                </div>
-              )}
             </>
           )}
         </div>

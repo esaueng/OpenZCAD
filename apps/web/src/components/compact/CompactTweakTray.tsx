@@ -1,7 +1,8 @@
 import {
   Check,
   Download,
-  History,
+  FileAxis3d,
+  FileBox,
   Minus,
   Plus,
   SlidersHorizontal,
@@ -16,6 +17,7 @@ import { parameterUnit } from '../../lib/parameterUnit';
 import { parameterRefusalText } from '../../lib/valueRefusal';
 import { NumericKeypad, type KeypadRequest } from '../NumericKeypad';
 import { useCompactTray } from './compactSlots';
+import { ExportRow } from './ExportRow';
 import {
   TrayPage,
   TrayRow,
@@ -63,7 +65,6 @@ export interface CompactTweakTrayProps {
   exactExport?: ExactExportControls | null;
   onExportStep(): void;
   onOpenMeshExport(): void;
-  onViewActivityLog(): void;
   onStageCovered?(): void;
 }
 
@@ -440,53 +441,22 @@ function ExportPage(props: CompactTweakTrayProps) {
   return (
     <>
       <ul className="compact-menu" aria-label="Export">
-        <li>
-          <button
-            type="button"
-            className="compact-menu-row"
-            aria-label={`Export STEP — ${stepScope ?? 'all bodies'}`}
-            disabled={!canExportStep}
-            onClick={props.onExportStep}
-          >
-            <span className="compact-menu-icon" aria-hidden="true">
-              <Download size={18} />
-            </span>
-            <span className="compact-menu-label" aria-hidden="true">
-              STEP
-            </span>
-          </button>
-        </li>
-        <li>
-          <button
-            type="button"
-            className="compact-menu-row"
-            aria-label={`Export mesh… — ${MESH_FORMATS}`}
-            disabled={!canExport}
-            onClick={props.onOpenMeshExport}
-          >
-            <span className="compact-menu-icon" aria-hidden="true">
-              <Download size={18} />
-            </span>
-            <span className="compact-menu-label" aria-hidden="true">
-              Mesh
-            </span>
-          </button>
-        </li>
-        <li>
-          <button
-            type="button"
-            className="compact-menu-row"
-            aria-label="Activity log"
-            onClick={props.onViewActivityLog}
-          >
-            <span className="compact-menu-icon" aria-hidden="true">
-              <History size={18} />
-            </span>
-            <span className="compact-menu-label" aria-hidden="true">
-              Activity
-            </span>
-          </button>
-        </li>
+        <ExportRow
+          name={`Export STEP — ${stepScope ?? 'all bodies'}`}
+          word="STEP"
+          use="Exact solid, for other CAD"
+          icon={<FileBox size={18} />}
+          disabled={!canExportStep}
+          onExport={props.onExportStep}
+        />
+        <ExportRow
+          name={`Export mesh… — ${MESH_FORMATS}`}
+          word="Mesh"
+          use="STL or 3MF, for printing"
+          icon={<FileAxis3d size={18} />}
+          disabled={!canExport}
+          onExport={props.onOpenMeshExport}
+        />
       </ul>
       {reason ? <p className="compact-page-note">{reason}</p> : null}
     </>

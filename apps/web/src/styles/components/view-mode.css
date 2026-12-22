@@ -113,23 +113,6 @@
   gap: 0;
 }
 
-.tweak-panel-heading {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding-right: var(--sp-2);
-  border-bottom: var(--border-thin);
-  background: var(--color-surface);
-}
-
-.tweak-panel-heading .sidebar-label {
-  border-bottom: 0;
-  flex: 1;
-}
-
 .tweak-panel-intro {
   margin: 10px 12px 2px;
   font-size: var(--fs-xs);
@@ -405,30 +388,6 @@
   border-radius: var(--radius-md);
 }
 
-.view-mode-rail-head {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  padding: 7px 6px 7px 10px;
-  border-bottom: var(--border-thin);
-}
-
-.view-mode-rail-head h2 {
-  margin: 0;
-  color: var(--color-text-subtle);
-  font-family: var(--font-ui);
-  font-size: var(--fs-mini);
-  font-weight: var(--fw-medium);
-  letter-spacing: var(--ls-eyebrow);
-  text-transform: var(--tt-eyebrow);
-}
-
-.view-mode-rail-count {
-  color: var(--color-text-subtle);
-  font-family: var(--font-mono);
-  font-size: var(--fs-mini);
-}
-
 .view-mode-rail-list {
   min-height: 0;
   overflow-y: auto;
@@ -443,6 +402,8 @@
 }
 
 .view-mode-rail-row {
+  --row-surface: var(--color-surface);
+  position: relative;
   display: flex;
   align-items: center;
   gap: 1px;
@@ -450,10 +411,12 @@
 }
 
 .view-mode-rail-row:not(.selected):hover {
-  background: var(--color-surface-hover);
+  --row-surface: var(--color-surface-hover);
+  background: var(--row-surface);
 }
 
 .view-mode-rail-row.selected {
+  --row-surface: var(--color-accent);
   color: var(--color-on-accent);
   background: var(--color-accent);
 }
@@ -493,6 +456,37 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* Over the row's end rather than in it: at rest they are not shown, and the
+   room kept for them cut names the list had width for. In play they fade the
+   name out beneath them. */
+.view-mode-rail-actions {
+  flex: 0 0 auto;
+  display: flex;
+  gap: 1px;
+}
+
+@media (hover: hover) {
+  [data-rail-flyouts] .view-mode-rail-actions {
+    position: absolute;
+    inset: 0 0 0 auto;
+    align-items: center;
+    padding-left: 20px;
+    border-radius: inherit;
+    pointer-events: none;
+  }
+
+  [data-rail-flyouts] .view-mode-rail-action {
+    pointer-events: auto;
+  }
+
+  [data-rail-flyouts]
+    .view-mode-rail-row:is(:hover, .selected, .hidden-body)
+    > .view-mode-rail-actions,
+  [data-rail-flyouts] .view-mode-rail-actions:focus-within {
+    background: linear-gradient(to right, transparent, var(--row-surface) 20px);
+  }
 }
 
 .view-mode-rail-action {
