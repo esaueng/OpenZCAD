@@ -4707,6 +4707,11 @@
   padding: calc(var(--compact-target) + var(--sp-2)) 0 0;
 }
 
+/* No tool rail here: the tools are in the tray. */
+.app-shell[data-shell='compact'] .drawing-canvas-area > * {
+  --draw-rail-w: 0px;
+}
+
 .compact-draw-zoom {
   position: absolute;
   top: 0;

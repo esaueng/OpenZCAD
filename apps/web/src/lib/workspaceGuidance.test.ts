@@ -170,6 +170,7 @@ describe('composeWorkspaceGuidance with a saved version open (#2424)', () => {
     geometryReady: true,
     drawingMode: false,
     drawingHasViews: false,
+    drawingViewPicked: false,
     readingHints: false,
     viewModeHint: VIEW_AT_REST_GUIDANCE,
     panelModeHint: null,
@@ -255,10 +256,18 @@ describe('composeWorkspaceGuidance with a saved version open (#2424)', () => {
         build({
           drawingMode: true,
           drawingHasViews: true,
+          drawingViewPicked: true,
           geometryReady: false
         })
       )
     ).toEqual(DRAW_PLACE_VIEW_GUIDANCE);
+    // At rest on a drawn sheet no step is in hand, so no chip (decision 7);
+    // the line stays for assistive tech, as View's does.
+    expect(
+      composeWorkspaceGuidance(
+        build({ drawingMode: true, drawingHasViews: true })
+      )
+    ).toEqual({ text: DRAW_PLACE_VIEW_GUIDANCE.text, chip: null });
     expect(composeWorkspaceGuidance(build({ drawingMode: true }))).toEqual(
       idle
     );

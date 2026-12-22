@@ -9414,6 +9414,7 @@ export function App() {
   /** The sheet the Draw workspace has on screen; null while it is closed. */
   const [drawingActiveSheetId, setDrawingActiveSheetId] =
     useState<DrawingSheetId | null>(null);
+  const [drawingViewPicked, setDrawingViewPicked] = useState(false);
   /**
    * Draw's tools while it is open (U12): what each can do now, and the
    * handler its key and toolbar run, which its command-bar row runs too.
@@ -44523,6 +44524,7 @@ export function App() {
     geometryReady: displayedGeometryComplete,
     drawingMode,
     drawingHasViews,
+    drawingViewPicked,
     readingHints,
     viewModeHint,
     panelModeHint: tweakMode || assembleMode ? panelModeHint : null,
@@ -48405,6 +48407,7 @@ export function App() {
                 pointerNavigation={appSettings.viewport.pointerNavigation}
                 onAssistantSource={handleDrawingAssistantSource}
                 onActiveSheetChange={setDrawingActiveSheetId}
+                onViewPickedChange={setDrawingViewPicked}
                 previewAnnotations={shownDrawingPreview}
                 onToolBridge={setDrawingTools}
                 readCameraPose={() => projectViewSnapshot()?.camera ?? null}
