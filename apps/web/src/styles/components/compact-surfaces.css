@@ -1208,6 +1208,33 @@
   white-space: nowrap;
 }
 
+/* A change that saved is confirmed by its own switch; the head only echoes
+   it, beside the title and gone in two seconds. On a line of its own it
+   pushed the whole page down 33px under the finger, and stayed. */
+.settings-page[data-shell='compact']
+  .settings-head
+  .settings-save-message[data-tone='saved'] {
+  order: 1;
+  /* All the room the title leaves: shared evenly with it, "Saved on this
+     device." was cut on a phone. */
+  flex: 100 1 0;
+  overflow: hidden;
+  color: var(--color-text-muted);
+  font-size: var(--fs-xs);
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  /* The wait is a delay, not part of the fade: reduced motion shortens every
+     animation to nothing, and the line would never have been seen. */
+  animation: settings-saved var(--dur-slow) var(--ease-out) 2s forwards;
+}
+
+@keyframes settings-saved {
+  to {
+    opacity: 0;
+  }
+}
+
 .settings-page[data-shell='compact'] .settings-search {
   order: 3;
   flex: 1 0 100%;
@@ -1392,6 +1419,61 @@
    header holds, so the header goes and the first group starts the page. */
 .settings-page.is-compact-section .settings-section > header {
   display: none;
+}
+
+/* ── Settings on an iPad: the sections beside the open one ──
+   As iPadOS draws its own. The phone's push list, stretched to 1194px, put
+   each row's chevron a screen away from its name and asked for Back between
+   any two sections. */
+.settings-page[data-shell='compact'].is-split .settings-layout {
+  grid-template-columns: calc(280px + var(--sp-3)) minmax(0, 1fr);
+}
+
+.settings-page[data-shell='compact'].is-split .settings-head {
+  grid-column: 1 / -1;
+  padding-inline: max(20px, env(safe-area-inset-left))
+    max(20px, env(safe-area-inset-right));
+}
+
+.settings-page[data-shell='compact'].is-split .settings-search {
+  order: 1;
+  flex: 0 0 300px;
+}
+
+.settings-page[data-shell='compact'].is-split
+  .settings-head
+  .settings-save-message:not(:empty) {
+  order: 0;
+  flex: 1 1 0;
+  text-align: right;
+}
+
+.settings-page[data-shell='compact'].is-split .settings-nav {
+  display: flex;
+  padding: var(--sp-2) 0 env(safe-area-inset-bottom)
+    max(var(--sp-3), env(safe-area-inset-left));
+}
+
+.settings-page[data-shell='compact'].is-split .settings-nav nav button {
+  grid-template-columns: 24px minmax(0, 1fr);
+  min-height: var(--compact-target);
+  padding-inline: var(--sp-2);
+}
+
+.settings-page[data-shell='compact'].is-split .settings-nav-group {
+  padding-inline: var(--sp-2);
+}
+
+.settings-page[data-shell='compact'].is-split .settings-content {
+  grid-column: 2;
+  display: block;
+  padding-inline: var(--sp-5) max(var(--sp-5), env(safe-area-inset-right));
+}
+
+.settings-page[data-shell='compact'].is-split .settings-content > * {
+  width: 100%;
+  max-width: 760px;
+  margin-inline: auto;
 }
 
 .settings-page[data-shell='compact'] .setting-row {
