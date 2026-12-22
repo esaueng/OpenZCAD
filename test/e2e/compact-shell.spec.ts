@@ -698,10 +698,10 @@ test.describe('the compact workspace frame', () => {
     await page.keyboard.press('Enter');
     await expect(more).toHaveAttribute('aria-expanded', 'true');
     await expect(status).not.toContainText('Sketch 01 started.');
-    await expect(status).toContainText('Enter finishes');
+    await expect(status).toContainText('tap the first point to close');
     await page.keyboard.press('Escape');
     await expect(more).toHaveAttribute('aria-expanded', 'false');
-    await expect(status).toContainText('Enter finishes');
+    await expect(status).toContainText('tap the first point to close');
 
     // Focus on nothing in particular, Enter still finishes it through the
     // points placed.

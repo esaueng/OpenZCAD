@@ -586,7 +586,7 @@ test('the compact workspace reopens a set-aside refusal from History and its hea
   await openCompactSearch(page);
   await page.getByRole('combobox', { name: 'Search commands' }).fill('History');
   await page
-    .getByRole('option', { name: /^History/ })
+    .getByRole('option', { name: /^History(?! as text)/ })
     .first()
     .click();
   const reopen = sheet.getByRole('button', {

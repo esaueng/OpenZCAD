@@ -18,7 +18,9 @@ describe('DiagnosticsPanel', () => {
     // An independent panel can be opened from the rail with nothing in it.
     expect(diagnosticCount([])).toBe(0);
     const { container } = render(<DiagnosticsPanel warnings={[]} />);
-    expect(container.querySelectorAll('.diagnostic-row')).toHaveLength(1);
+    // A line of its own, not a warning's row.
+    expect(container.querySelectorAll('.diagnostic-note')).toHaveLength(1);
+    expect(container.querySelector('.diagnostic-row')).toBeNull();
     expect(screen.getByText('No warnings in this model.')).toBeVisible();
   });
 

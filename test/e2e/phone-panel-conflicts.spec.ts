@@ -1467,7 +1467,7 @@ test(
     // History asked for by touch (the Options cover its rail button here).
     await page.getByRole('combobox', { name: 'Search commands' }).tap();
     await page.keyboard.type('History');
-    await page.getByRole('option', { name: /^History/ }).tap();
+    await page.getByRole('option', { name: /^History(?! as text)/ }).tap();
     await expect(rail).toHaveAttribute('aria-pressed', 'true');
     await expect(history).toBeVisible();
     await expect(options).not.toHaveAttribute('open', '');

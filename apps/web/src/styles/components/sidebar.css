@@ -702,7 +702,7 @@
   overflow-y: auto;
 }
 
-.diagnostic-row {
+:is(.diagnostic-row, .diagnostic-note) {
   display: flex;
   gap: 7px;
   align-items: flex-start;
@@ -712,27 +712,27 @@
   line-height: 1.45;
 }
 
-.diagnostic-row svg {
+:is(.diagnostic-row, .diagnostic-note) svg {
   flex: 0 0 auto;
   margin-top: 2px;
 }
 
 /* Nothing wrong, and what is only worth knowing: in the panel's own greys,
    beside a warning's amber. */
-.diagnostic-row:is(.is-clear, .is-note) {
+.diagnostic-note {
   color: var(--color-text-muted);
 }
 
-.diagnostic-row.is-clear > svg {
+.diagnostic-note.is-clear > svg {
   color: var(--color-success);
 }
 
-.diagnostic-row.is-note strong {
+.diagnostic-note strong {
   color: var(--color-text);
   font-weight: 500;
 }
 
-.diagnostic-row > span {
+:is(.diagnostic-row, .diagnostic-note) > span {
   flex: 1 1 auto;
   min-width: 0;
   overflow-wrap: anywhere;
@@ -740,7 +740,7 @@
 
 /* The row's own height is its text's; the button is centred on its first
    line. */
-.diagnostic-row > button {
+.diagnostic-note > button {
   flex: 0 0 auto;
   min-height: 24px;
   margin: -4px 0;
@@ -750,7 +750,7 @@
   border-radius: var(--radius-sm);
 }
 
-.diagnostic-row > button:hover {
+.diagnostic-note > button:hover {
   background: var(--color-surface-hover);
 }
 

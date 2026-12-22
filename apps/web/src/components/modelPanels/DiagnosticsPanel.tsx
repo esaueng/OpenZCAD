@@ -29,7 +29,7 @@ export function DiagnosticsPanel({
   return (
     <>
       {warnings.length === 0 && (
-        <p className="diagnostic-row is-clear">
+        <p className="diagnostic-note is-clear">
           <Check size={12} aria-hidden="true" />
           {/* With a note under it, "no warnings" would read as denying it. */}
           <span>
@@ -51,7 +51,7 @@ export function DiagnosticsPanel({
         </p>
       ))}
       {fragile.map((step) => (
-        <div key={step.featureId} className="diagnostic-row is-note">
+        <div key={step.featureId} className="diagnostic-note">
           <Info size={12} aria-hidden="true" />
           <span>
             <strong>{step.featureName}</strong> may need a new pick if earlier

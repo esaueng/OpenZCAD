@@ -4547,7 +4547,7 @@ button.model-panel-grip[aria-expanded='true'] {
   padding-block: 0;
 }
 
-.model-panel.is-compact .diagnostic-row {
+.model-panel.is-compact :is(.diagnostic-row, .diagnostic-note) {
   margin-bottom: 3px;
 }
 
