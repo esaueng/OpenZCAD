@@ -236,9 +236,7 @@ for (const size of SIZES) {
       await page.getByRole('button', { name: /^Sketch \(S\)/ }).click();
       const chooser = page.locator('.sketch-plane-prompt');
       await expect(chooser).toContainText('Pick a sketch plane');
-      await expect(chooser).toContainText(
-        'Click a plane or flat face, or choose one here.'
-      );
+      await expect(chooser).not.toContainText('flat face');
       // The toast under it said "Sketch: pick a plane or a planar face to
       // draw on." a second time; the lane neither repeats it nor runs ahead
       // to the drawing keys, which mean nothing before a plane is chosen.

@@ -910,6 +910,9 @@ test('Edit Subtract takes back an operand it removed, so its roles reverse in th
     /Base · Post/,
     /Tool · Block/
   ]);
+  // The open Options, then the edit.
+  await page.keyboard.press('Escape');
+  await expect(operands).toBeHidden();
   await page.keyboard.press('Escape');
   await expect(edit).toHaveCount(0);
 

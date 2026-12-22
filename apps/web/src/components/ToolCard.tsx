@@ -3,10 +3,6 @@ import type { ReactNode } from 'react';
 import { Anchor } from 'lucide-react';
 import type { OperationPhase, ToolCardModel } from '../lib/interaction/machine';
 import type { SelectionActionId } from '../lib/interaction/capabilities';
-import type {
-  SelectionCalloutVerb,
-  SelectionCalloutVerbId
-} from '../lib/selectionCallout';
 import { CARD_EYEBROWS } from '../lib/cardEyebrows';
 import {
   OPERATION_PHASE_LABELS as PHASE_LABELS,
@@ -37,7 +33,6 @@ function isBadgedPhase(
 interface ToolCardProps {
   model: ToolCardModel;
   children?: ReactNode;
-  cancelableWhileValidating?: boolean;
   onAction?(action: SelectionActionId): void;
   /** Opens the existing feature a refusal named, so the way out is a button. */
   onEditCulprit?(featureId: string): void;
@@ -56,18 +51,12 @@ interface ToolCardProps {
   onChooseRim?: (choice: 'chamfer' | 'draft') => void;
   keepLastValid?: { label: string; keep(): void };
   selectAllEdges?: { count: number; select(): void };
-  /**
-   * The pick's other tools (a region's Revolve, Sweep, Loft), which leave
-   * this operation for theirs with the same pick.
-   */
-  verbs?: readonly SelectionCalloutVerb[];
-  onVerb?(id: SelectionCalloutVerbId): void;
   onClose(): void;
 }
 
 /**
  * The card for the operation the current selection armed ("Offset Face",
- * "Fillet", the region Extrude editor, ...) with a one-line hint — the
+ * "Fillet", ...) with a one-line hint — the
  * viewport-native companion of the selection-first interaction machine. Its
  * header is every command card's (CardHeader); the phase rides in the
  * header's badge slot.
@@ -75,7 +64,6 @@ interface ToolCardProps {
 export function ToolCard({
   model,
   children,
-  cancelableWhileValidating = false,
   onAction,
   onEditCulprit,
   onViewDetails,
@@ -83,8 +71,6 @@ export function ToolCard({
   keepLastValid,
   onChooseRim,
   selectAllEdges,
-  verbs = [],
-  onVerb,
   onClose
 }: ToolCardProps) {
   const status = (
@@ -141,9 +127,7 @@ export function ToolCard({
         eyebrow={CARD_EYEBROWS[model.eyebrow]}
         status={status}
         closeLabel={`Dismiss ${model.title}`}
-        closeDisabled={
-          model.phase === 'validating' && !cancelableWhileValidating
-        }
+        closeDisabled={model.phase === 'validating'}
         onClose={onClose}
       />
       <div className="tool-card-body">
@@ -245,28 +229,6 @@ export function ToolCard({
                 All {selectAllEdges.count} edges
               </button>
             ) : null}
-          </div>
-        ) : null}
-        {verbs.length > 0 ? (
-          <div className="tool-card-verbs" role="group" aria-label="Or">
-            {verbs.map((verb) => (
-              <button
-                key={verb.id}
-                type="button"
-                className="tool-card-recovery"
-                title={verb.title}
-                // The verb rail's naming, so a pick's verbs are reached
-                // the same way wherever its card stands.
-                aria-label={`Selection: ${verb.label}`}
-                disabled={
-                  verb.disabled ||
-                  (model.phase === 'validating' && !cancelableWhileValidating)
-                }
-                onClick={() => onVerb?.(verb.id)}
-              >
-                {verb.label}
-              </button>
-            ))}
           </div>
         ) : null}
         {children}

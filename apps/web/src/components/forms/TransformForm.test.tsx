@@ -6,7 +6,10 @@ import { TransformForm } from './FeatureForms';
 
 const zero = { x: 0, y: 0, z: 0 };
 
-/** Visible label and accessible name of every input with a label, in order. */
+/**
+ * Visible row and label, and accessible name, of every input with a label, in
+ * order. A row is named by its legend, or by the name beside its fields.
+ */
 function fieldNames(root: HTMLElement) {
   return Array.from(root.querySelectorAll('input')).flatMap((input) => {
     // The Move card wraps each input in its label; an expression field's
@@ -16,8 +19,16 @@ function fieldNames(root: HTMLElement) {
       Array.from(root.querySelectorAll('label')).find(
         (candidate) => input.id !== '' && candidate.htmlFor === input.id
       );
+    const row =
+      input.closest('fieldset')?.querySelector('legend') ??
+      input.closest('.move-grid')?.querySelector('.move-grid-name');
     return label
-      ? [{ label: label.textContent, name: input.getAttribute('aria-label') }]
+      ? [
+          {
+            label: `${row?.textContent ?? ''} ${label.textContent}`,
+            name: input.getAttribute('aria-label')
+          }
+        ]
       : [];
   });
 }
@@ -36,7 +47,7 @@ describe('Move edit card labels (F19)', () => {
       />
     );
     const created = fieldNames(create).filter((field) =>
-      /^[dr][XYZ]$/.test(field.label ?? '')
+      /^(Move|Rotate) [XYZ]$/.test(field.label)
     );
     expect(created).toHaveLength(6);
     cleanup();
@@ -57,7 +68,7 @@ describe('Move edit card labels (F19)', () => {
       />
     );
     const edited = fieldNames(edit).filter((field) =>
-      /^[dr][XYZ]$/.test(field.label ?? '')
+      /^(Move|Rotate) [XYZ]$/.test(field.label)
     );
     expect(edited).toEqual(created);
     expect(screen.queryByText('Move X')).toBeNull();
@@ -179,9 +190,7 @@ describe('Move gizmo card copy (M10)', () => {
     );
     // Nothing to move yet: a plain Move cannot apply.
     expect(screen.getByRole('button', { name: 'Done' })).toBeDisabled();
-    fireEvent.click(
-      screen.getByRole('checkbox', { name: 'Keep original' })
-    );
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Keep original' }));
     expect(onCopy).toHaveBeenCalledWith(true);
     rerender(
       <MoveOverlay

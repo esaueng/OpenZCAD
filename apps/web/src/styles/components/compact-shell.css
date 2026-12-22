@@ -1407,6 +1407,9 @@
 .app-shell[data-shell='compact']
   .in-place-command.is-tray.refused
   > .in-place-command-hint {
+  /* The stage bar's basis is a width along its row; down this column the
+     same length was the hint's height. */
+  flex: none;
   position: static;
   width: auto;
   height: auto;
@@ -1437,6 +1440,13 @@
   justify-content: center;
   border-radius: 999px;
   font-size: var(--fs-sm);
+}
+
+/* Alone on its line under the reason, bare words read as more of it. */
+.app-shell[data-shell='compact']
+  .in-place-command.is-tray
+  > .in-place-command-try {
+  background: var(--color-surface-2);
 }
 
 .app-shell[data-shell='compact']

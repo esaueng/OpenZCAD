@@ -481,6 +481,12 @@ function stripDimensionPrefix(
 }
 
 /**
+ * What an Extrude's distance of zero is told, on the keypad and in the bar:
+ * it is no solid, whichever way it was entered.
+ */
+export const NONZERO_DISTANCE = 'Enter a distance other than 0';
+
+/**
  * The refusal of a radial size that is not a size: a Diameter or Radius of
  * zero or less. A wall's size is measured across it, so −12 is no diameter
  * (and the commit path refused it without a word, after the field had shown

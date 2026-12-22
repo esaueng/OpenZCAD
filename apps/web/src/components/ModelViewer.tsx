@@ -383,6 +383,7 @@ import {
   compactStageObstacleRects,
   INSPECT_PALETTE_PLACED_EVENT
 } from '../lib/inspectPalette';
+import { openCommandOptionsRects } from '../lib/inPlace/optionsFold';
 import { faceLift } from '../lib/faceDepthBehind';
 import { faceTotalSpan } from '../lib/opposingPlaneSpan';
 import { roundShownLength, setLiveDiameter } from '../lib/liveLabels';
@@ -5143,6 +5144,8 @@ export function ModelViewer({
       INSPECT_PALETTE_PLACED_EVENT,
       onPalettePlaced
     );
+    // A command's Options open over its value chips (`toggle` only captures).
+    shellElement?.addEventListener('toggle', onPalettePlaced, true);
     const areaObserver = new MutationObserver(watchPanelLayer);
     if (viewerArea) areaObserver.observe(viewerArea, { childList: true });
     watchPanelLayer();
@@ -6746,7 +6749,10 @@ export function ModelViewer({
         .filter((element) => !element.matches(RIGHT_LANE_MODEL_PANELS))
         .map((element) => element.getBoundingClientRect())
         .filter((rect) => rect.width > 0 && rect.height > 0)
-        .concat(compactStageObstacleRects(renderer.domElement));
+        .concat(
+          compactStageObstacleRects(renderer.domElement),
+          openCommandOptionsRects(renderer.domElement)
+        );
       const topbarBottom =
         otherPanels.length > 0
           ? (renderer.domElement.ownerDocument
@@ -10473,7 +10479,10 @@ export function ModelViewer({
         )
         .map(({ rect }) => rect)
         .filter((rect) => rect.width > 0 && rect.height > 0)
-        .concat(compactStageObstacleRects(renderer.domElement));
+        .concat(
+          compactStageObstacleRects(renderer.domElement),
+          openCommandOptionsRects(renderer.domElement)
+        );
       const pills = [chip, radiusLabelChip]
         .filter((element) => !element.hidden)
         .map((element) => element.getBoundingClientRect());
@@ -16816,6 +16825,7 @@ export function ModelViewer({
         INSPECT_PALETTE_PLACED_EVENT,
         onPalettePlaced
       );
+      shellElement?.removeEventListener('toggle', onPalettePlaced, true);
       stopWatchingTheme();
       document.fonts?.removeEventListener?.('loadingdone', onCubeFontsLoaded);
       // The SVG paints the cube again for as long as it outlives this canvas.
@@ -19652,12 +19662,11 @@ export function ModelViewer({
     };
   }, [offsetSetTicks, ticksShown]);
 
-  // The picked regions' Extrude card opens at the head of the right lane,
-  // over the stage's right third, and a profile there — where Finish sketch
-  // tends to leave one — had its arrow and preview drawn under the card.
-  // Once the card is laid out, glide the view sideways (no orbit, no zoom)
-  // just far enough to put the regions and their arrows in the stage the
-  // panels leave clear. Once per pick or explicit panel request: value
+  // A profile at the stage's right, where Finish sketch tends to leave one,
+  // had its arrow and preview drawn under the panels docked there. Once
+  // they are laid out, glide the view sideways (no orbit, no zoom) just far
+  // enough to put the regions and their arrows in the stage the panels leave
+  // clear. Once per pick or explicit panel request: value
   // changes and later orbits keep the key. Ending the command never pans.
   const regionClearanceKey = regionHandle
     ? [
@@ -19733,7 +19742,7 @@ export function ModelViewer({
         const screen = span(target);
         const reach = span(arrows);
         // The value chip hangs right of the armed arrow's pin, and swaps to
-        // its left only when the card would cover it; keep its own side
+        // its left only when a panel would cover it; keep its own side
         // clear so it stays where it reads, not under the tool fold.
         const pin = regionRigRef.current?.group.position
           .clone()
@@ -19754,7 +19763,7 @@ export function ModelViewer({
           measurePickFrame(canvas),
           reach.left <= reach.right ? reach : screen
         );
-        // Only away from the card: a pick under the column or the tool fold
+        // Only away from the right: a pick under the column or the tool fold
         // on the left was never under it, and stays where the user put it.
         if (shift > -1 || !(bounds.width > 0)) {
           return;
@@ -20039,7 +20048,15 @@ export function ModelViewer({
           element.setAttribute('aria-label', `Use the ${candidate.label}`);
           element.tabIndex = 0;
           element.dataset.testid = `axis-pick-${candidate.id}`;
-          const pick = () => onPickAxisRef.current?.(candidate.id);
+          const pick = () => {
+            onPickAxisRef.current?.(candidate.id);
+            // The tag has done its one job. Left focused, it took the Enter
+            // meant for the command's Done and picked the same line again.
+            element
+              .closest('.app-shell')
+              ?.querySelector<HTMLElement>('.in-place-command')
+              ?.focus({ preventScroll: true });
+          };
           const hover = (id: string | null) => {
             axisPickerRigRef.current?.setHover(id);
             context.requestRender();

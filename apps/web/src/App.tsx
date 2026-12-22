@@ -1111,10 +1111,7 @@ const MESH_EXPORT_FILE_INFO: Record<
     binaryFormat: 'ply'
   }
 };
-import {
-  MoveInstruction,
-  ProfileQuickAction
-} from './components/DirectModelingOverlays';
+import { ProfileQuickAction } from './components/DirectModelingOverlays';
 import {
   SELECTION_FILTERS,
   SELECTION_FILTER_LABELS
@@ -3039,6 +3036,14 @@ const E2E_SLOW_FRAME_MS =
     ? window.__openzcadE2ESlowFrameMs
     : undefined;
 
+/** What a tool switch opens, kept whole while an unapplied Move is asked about. */
+interface ToolSwitchRequest {
+  tool: ToolId | 'measure' | 'history' | 'selection';
+  historyFeature?: HistoryEditorRequest;
+  clearHistorySelection?: boolean;
+  moveSelection?: MoveSelectionRequest;
+}
+
 /** How long the model panels wait before calling the model "preparing". */
 const PANEL_PENDING_DELAY_MS = 400;
 /** How long a rebuild runs before the tool palette reads it as waiting. */
@@ -4720,12 +4725,8 @@ export function App() {
   selectedProfilesRef.current = selectedProfiles;
   const [movePreview, setMovePreview] = useState<MovePreview | null>(null);
   /** The entire tool/editor transition waiting on an unapplied Move. */
-  const [pendingToolSwitch, setPendingToolSwitch] = useState<{
-    tool: ToolId | 'measure' | 'history' | 'selection';
-    historyFeature?: HistoryEditorRequest;
-    clearHistorySelection?: boolean;
-    moveSelection?: MoveSelectionRequest;
-  } | null>(null);
+  const [pendingToolSwitch, setPendingToolSwitch] =
+    useState<ToolSwitchRequest | null>(null);
   const pendingToolSwitchRef = useRef(pendingToolSwitch);
   pendingToolSwitchRef.current = pendingToolSwitch;
   /**
@@ -6247,8 +6248,6 @@ export function App() {
       ) => void)
     | null
   >(null);
-  /** The Move banner's copy of the live drag snap, fed by the Move panel. */
-  const moveSnapSetterRef = useRef<((snap: MoveSnap) => void) | null>(null);
   /** Cancels the viewport's captured pointer session on keyboard Escape. */
   const cancelDirectManipulationRef = useRef<(() => boolean) | null>(null);
   /** Ends a running in-place command quietly (it is set once that exists). */
@@ -16626,15 +16625,42 @@ export function App() {
     completeToolSwitch(request, choice === 'apply');
   }
 
-  function completeToolSwitch(
-    request: {
-      tool: ToolId | 'measure' | 'history' | 'selection';
-      historyFeature?: HistoryEditorRequest;
-      clearHistorySelection?: boolean;
-      moveSelection?: MoveSelectionRequest;
-    },
-    applyMove = false
-  ) {
+  function completeToolSwitch(request: ToolSwitchRequest, applyMove = false) {
+    inPlaceRef.current.takeDropped();
+    runToolSwitch(request, applyMove);
+    // The switch ended a command with work in it: a shortcut pressed by
+    // mistake is taken back from the toast, its picks and values as they were.
+    const dropped = inPlaceRef.current.takeDropped();
+    if (!dropped) return;
+    announce(
+      `${dropped.title} canceled · ${dropped.picks > 1 ? `${dropped.picks} picks` : 'its values were'} dropped`,
+      {
+        label: 'Undo',
+        run: () => {
+          if (interactionRef.current.mode === 'sketch') {
+            setStatus(
+              `Finish the sketch before going back to ${dropped.title}.`,
+              { refusal: true }
+            );
+            return;
+          }
+          const clear = () => {
+            cancelPanel();
+            setMeasuring(false);
+            clearMeasurementPicks();
+          };
+          if (!inPlaceRef.current.resume(dropped, clear)) {
+            setStatus(
+              `${dropped.title} can’t be brought back: the model has changed since.`,
+              { refusal: true }
+            );
+          }
+        }
+      }
+    );
+  }
+
+  function runToolSwitch(request: ToolSwitchRequest, applyMove: boolean) {
     if (request.tool === 'selection') {
       const pick = request.moveSelection;
       const current = pick
@@ -33649,6 +33675,10 @@ export function App() {
         valueId === 'draftAngle' || valueId === 'backDraftAngle'
           ? 'angle'
           : 'length',
+      // Zero is a distance only where it says a direction, not a size.
+      nonZero:
+        valueId === 'distance' &&
+        (regionExtrudeState?.extent ?? 'blind') === 'blind',
       baseline: value,
       baselineRaw: text,
       ...(at ? { fixedClientAnchor: at } : {})
@@ -35409,9 +35439,18 @@ export function App() {
 
   function handleHoverRegion(region: RegionPickData | null) {
     if (region) {
-      // A running command's bar already names what to pick next; a hover
-      // notice under it would only linger after the pick.
-      if (!inPlace.active)
+      // A running command's bar, or an armed sketch tool's step, already
+      // names what to pick next; a hover notice under it would only linger
+      // after the pick.
+      if (
+        !inPlace.active &&
+        !(
+          interaction.mode === 'sketch' &&
+          (interaction.session.pendingEdit ||
+            interaction.session.pendingConstraint ||
+            sketchEditValueOpen)
+        )
+      )
         setStatus('Closed sketch profile — click to select.');
       return;
     }
@@ -38867,7 +38906,7 @@ export function App() {
       (interaction.mode === 'face' &&
         (interaction.op === 'offset-face' || interaction.op === 'edit-fillet')))
       ? {
-          label: `Keep ${formatDocumentLength(doc, keepValue)}`,
+          label: `Use ${formatDocumentLength(doc, keepValue)}`,
           keep: () => {
             if (interaction.mode === 'edges' || interaction.mode === 'face') {
               if (
@@ -38889,7 +38928,7 @@ export function App() {
 
   /**
    * A refused face offset's limit sentence in the document's display unit
-   * ("past -6.4 mm"), signed like the Keep beside it: the adapter states the
+   * ("past -6.4 mm"), signed like the Use beside it: the adapter states the
    * limit without a unit, since it does not know the unit the document is
    * shown in.
    */
@@ -44481,8 +44520,10 @@ export function App() {
   // The column's header already names the sketch and carries Finish, so the
   // card would say the same thing twice over the viewport. Only the card is
   // dropped: the entity editor, keypad and rail render in the same branch
-  // and must stay.
-  const hideSketchToolCard = interaction.mode === 'sketch';
+  // and must stay. A region's Extrude is its bar's in the same way: one
+  // command, said once, with nothing in the corner over the model.
+  const hideToolCard =
+    interaction.mode === 'sketch' || interaction.mode === 'region';
 
   // View mode writes its own hints rather than filtering the build chain below.
   // Selecting a cylinder still arms the radius interaction even with its handle
@@ -45430,7 +45471,7 @@ export function App() {
   const commandCard = modelingLocked ? null : measurementDock ? (
     measurementDock
   ) : contextualToolCard ? (
-    hideSketchToolCard || calloutOperationModel ? null : (
+    hideToolCard || calloutOperationModel ? null : (
       <ToolCard
         model={contextualToolCard}
         selectAllEdges={
@@ -45452,17 +45493,6 @@ export function App() {
               }
             : undefined
         }
-        cancelableWhileValidating={interaction.mode === 'region'}
-        // A region's other profile tools, which take the same pick.
-        verbs={
-          interaction.mode === 'region' && tool === null
-            ? selectionCalloutVerbs({
-                kind: selectedProfiles.length > 1 ? 'regions' : 'region',
-                availability: shownAvailability
-              }).filter((verb) => verb.id !== 'tool:extrude')
-            : undefined
-        }
-        onVerb={(id) => launchTool(id.slice('tool:'.length) as ToolId)}
         onAction={handleSelectionAction}
         onEditCulprit={handleEditCulpritFeature}
         onViewDetails={openActivityLog}
@@ -45474,7 +45504,6 @@ export function App() {
         // Never up in sketch mode (the column header names the
         // sketch), so a close is always a clear.
         onClose={() => {
-          if (cancelPendingRegionExtrusion()) return;
           if (interaction.mode !== 'idle' && interaction.phase === 'dragging') {
             cancelDirectManipulationRef.current?.();
             if (interaction.mode === 'edges') {
@@ -47756,15 +47785,6 @@ export function App() {
                   <PenLine size={14} aria-hidden="true" />
                   Edit sketch
                 </button>
-              ) : movePreview ? (
-                // The Move panel anchors in the right lane (`command` below);
-                // its instruction stays over the model it describes.
-                <MoveInstruction
-                  units={doc.units}
-                  snap={moveSnap}
-                  hideRotation={movePreview.target === 'sketch'}
-                  liveSnapRef={moveSnapSetterRef}
-                />
               ) : null
             }
             projection={projection}
@@ -48621,7 +48641,8 @@ export function App() {
             // (preview check and re-check of #2546).
             muted={statusMuted({
               cardUp:
-                (contextualToolCard !== null && !hideSketchToolCard) ||
+                (contextualToolCard !== null &&
+                  interaction.mode !== 'sketch') ||
                 sketchPlaneCardShown,
               cardShowsError: Boolean(contextualToolCard?.error),
               entry: statusEntry
@@ -49025,6 +49046,27 @@ export function App() {
                     extrudeHiddenBySection ? turnSectionViewOff : undefined
                   }
                   key={`extrude-${interaction.target.sketchId}`}
+                  // The other profile tools, which take the same pick.
+                  switches={
+                    tool === null
+                      ? selectionCalloutVerbs({
+                          kind:
+                            selectedProfiles.length > 1 ? 'regions' : 'region',
+                          availability: shownAvailability
+                        })
+                          .filter((verb) => verb.id !== 'tool:extrude')
+                          .map((verb) => ({
+                            id: verb.id,
+                            label: verb.label,
+                            disabledReason: verb.disabled
+                              ? (verb.title ?? 'Not available for this pick')
+                              : undefined
+                          }))
+                      : []
+                  }
+                  onSwitch={(id) =>
+                    launchTool(id.slice('tool:'.length) as ToolId)
+                  }
                   initial={{
                     name: 'Extrude',
                     sketchId: interaction.target.sketchId as SketchId,
@@ -49267,7 +49309,6 @@ export function App() {
                     })
                   }
                   liveValuesRef={moveValuesSetterRef}
-                  liveSnapRef={moveSnapSetterRef}
                 />
               ) : null
             }

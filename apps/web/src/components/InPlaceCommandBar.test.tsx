@@ -75,9 +75,9 @@ describe('InPlaceCommandBar', () => {
     expect(container.querySelector('.in-place-command-hint')).toHaveTextContent(
       /^Drag the arrow$/
     );
-    expect(
-      screen.getByText('Technical details').closest('details')
-    ).toHaveTextContent('Its display mesh has gaps.');
+    expect(screen.getByText('Details').closest('details')).toHaveTextContent(
+      'Its display mesh has gaps.'
+    );
   });
 
   it('lists Boolean operands by role and removes the named tool pick', () => {
@@ -109,6 +109,33 @@ describe('InPlaceCommandBar', () => {
     expect(second).toHaveTextContent('Tool · Boss');
     fireEvent.click(list.getByRole('button', { name: 'Remove 2 Tool · Boss' }));
     expect(remove).toHaveBeenCalledExactlyOnceWith(tool);
+  });
+
+  it('swaps the Base and first Tool in one press, once there are two', () => {
+    const body = (id: string) => ({
+      bodyId: toBodyId(id),
+      min: { x: 0, y: 0, z: 0 },
+      max: { x: 10, y: 10, z: 10 }
+    });
+    const swap = vi.fn();
+    const command = (bodies: ReturnType<typeof body>[]) => (
+      <InPlaceCommandBar
+        title="Subtract"
+        hint="Cut Peg from Block · pick more"
+        canFinish
+        booleanOperands={{ bodies, name: (id) => id, remove: vi.fn(), swap }}
+        onDone={vi.fn()}
+        onCancel={vi.fn()}
+      />
+    );
+    const { rerender } = render(command([body('Block')]));
+    screen.getByLabelText('Subtract options').closest('details')!.open = true;
+    expect(
+      screen.queryByRole('button', { name: 'Swap base and tool' })
+    ).toBeNull();
+    rerender(command([body('Block'), body('Peg')]));
+    fireEvent.click(screen.getByRole('button', { name: 'Swap base and tool' }));
+    expect(swap).toHaveBeenCalledOnce();
   });
 
   it('shows a refused re-pick whole, naming what reads the moved operand (M11)', () => {
@@ -257,9 +284,7 @@ describe('InPlaceCommandBar', () => {
         />
       );
       expect(screen.getByRole('status').textContent).toBe(sentence);
-      const disclosure = screen
-        .getByText('Technical details')
-        .closest('details');
+      const disclosure = screen.getByText('Why?').closest('details');
       expect(disclosure).toHaveProperty('open', false);
       expect(disclosure?.textContent).toContain(diagnostic);
     }
@@ -284,14 +309,14 @@ describe('InPlaceCommandBar', () => {
     expect(screen.getByRole('status').textContent).toBe(
       "Draft angle: A face next to this one is curved, and re-trimming a curved face to fit isn't supported yet. Try faces that only meet flat faces."
     );
-    expect(
-      screen.getByText('Technical details').closest('details')?.textContent
-    ).toContain(diagnostic);
+    expect(screen.getByText('Why?').closest('details')?.textContent).toContain(
+      diagnostic
+    );
   });
 
   // M11 (D2): a Split plane picked as two edges that give none is refused
   // by its own code, before any rebuild: its sentence is the product's own,
-  // shown as written under the Plane input, with no Technical details.
+  // shown as written under the Plane input, with no Why? of its own.
   it.each(Object.entries(SPLIT_EDGE_PLANE_SENTENCES))(
     'shows the %s edge-plane refusal as written, after Plane',
     (_code, sentence) => {
@@ -307,14 +332,14 @@ describe('InPlaceCommandBar', () => {
         />
       );
       expect(screen.getByRole('status').textContent).toBe(`Plane: ${sentence}`);
-      expect(screen.queryByText('Technical details')).toBeNull();
+      expect(screen.queryByText('Why?')).toBeNull();
       expect(screen.getByRole('button', { name: /Done/ })).toBeDisabled();
     }
   );
 
   // M11 (D4): a Mirror of several bodies names the body it could not
   // mirror, and says to take it out, around whatever the kernel's sentence
-  // translates to; neither is left to Technical details.
+  // translates to; neither is left to its Why?.
   it.each([
     [
       'an untyped',
@@ -399,7 +424,7 @@ describe('InPlaceCommandBar', () => {
     expect(screen.getByRole('status').textContent).toBe(
       'Fillet could not be created on 1 selected edge with radius 30 mm. Try a smaller radius: radius 15 mm builds here.'
     );
-    expect(screen.queryByText('Technical details')).toBeNull();
+    expect(screen.queryByText('Why?')).toBeNull();
   });
 
   it('explains a body-removing cut and preserves its diagnostic behind details', () => {
@@ -417,7 +442,7 @@ describe('InPlaceCommandBar', () => {
     expect(screen.getByRole('status').textContent).toContain(
       'This cut would remove the entire target body'
     );
-    const disclosure = screen.getByText('Technical details').closest('details');
+    const disclosure = screen.getByText('Why?').closest('details');
     expect(disclosure).toHaveProperty('open', false);
     expect(disclosure?.textContent).toContain(diagnostic);
   });
@@ -737,6 +762,52 @@ describe('InPlaceCommandBar', () => {
     expect(status.closest('.in-place-command')?.className).toContain('refused');
     fireEvent.click(screen.getByRole('button', { name: /Cancel/ }));
     expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  // One Escape with Options open used to cancel the command itself.
+  it('closes open Options on Escape, and leaves the next to cancel', () => {
+    const escaped = vi.fn();
+    window.addEventListener('keydown', escaped);
+    const { container } = render(
+      <InPlaceCommandBar
+        title="Hole"
+        hint="Drag the diameter"
+        canFinish
+        options={[
+          {
+            id: 'depth',
+            label: 'Depth',
+            value: 'through',
+            choices: [
+              { value: 'through', label: 'Through all' },
+              { value: 'blind', label: 'Blind' }
+            ]
+          }
+        ]}
+        onOption={vi.fn()}
+        onPreciseValues={vi.fn()}
+        onDone={vi.fn()}
+        onCancel={vi.fn()}
+      />
+    );
+    // Its numbers are in Options: the bar offers them once.
+    expect(
+      screen.queryByRole('button', { name: 'Precise values…' })
+    ).toBeNull();
+    const details = container.querySelector('details')!;
+    act(() => {
+      details.open = true;
+      details.dispatchEvent(new Event('toggle'));
+    });
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(details.open).toBe(false);
+    expect(escaped).not.toHaveBeenCalled();
+    act(() => {
+      details.dispatchEvent(new Event('toggle'));
+    });
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(escaped).toHaveBeenCalledOnce();
+    window.removeEventListener('keydown', escaped);
   });
 
   it('offers rare choices behind Options and reports a pick', () => {
@@ -1818,10 +1889,10 @@ describe('a typed Options value that does not evaluate', () => {
   // the bar. A panel asked for there folds them, and only them; their
   // summary opens them again as they were. An entry still being typed in
   // them keeps them open: folding would take its focus and end it.
-  it('folds its Options for a panel, keeping the refusal, its Technical details and an entry in progress', () => {
+  it('folds its Options for a panel, keeping the refusal, its Why? and an entry in progress', () => {
     const onValueCommit = vi.fn(() => true);
     const onCancel = vi.fn();
-    // Kernel words, so the refusal also carries its Technical details.
+    // Kernel words, so the refusal also carries its Why?.
     const refusal =
       'Remus draft refused: the draft moves a corner of curved face 139; re-trimming a curved neighbour against the taper is not implemented';
     const { container } = render(

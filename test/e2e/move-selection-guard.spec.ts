@@ -596,7 +596,7 @@ test('a manual Sketch-filter profile pick settles the body Move before taking it
   const canvas = page.locator('.viewer-host canvas');
   const move = page.getByRole('form', { name: 'Move controls' });
   const ask = page.getByRole('alertdialog', { name: 'Apply the Move first?' });
-  const profileCard = page.getByRole('region', { name: 'Extrude operation' });
+  const profileBar = page.getByRole('group', { name: 'Extrude command' });
   const inspector = page.getByRole('region', { name: 'Feature inspector' });
   const moveRows = page.locator('.feature-row', { hasText: /^Move/ });
   const maxCards = await watchCardCount(page);
@@ -609,20 +609,20 @@ test('a manual Sketch-filter profile pick settles the body Move before taking it
 
   await pickProfile();
   await expect(ask).toBeVisible();
-  await expect(profileCard).toHaveCount(0);
+  await expect(profileBar).toHaveCount(0);
   await ask.getByRole('button', { name: 'Cancel' }).click();
   await expect(move.getByLabel('Move X in mm')).toHaveValue('5');
   await expect(move.locator('.move-target-name')).toHaveText(target);
   await expect(canvas).toHaveAttribute('data-e2e-selected-bodies', bodyId);
   await expect(canvas).toHaveAttribute('data-e2e-move-gizmo-x', /.+/);
-  await expect(profileCard).toHaveCount(0);
+  await expect(profileBar).toHaveCount(0);
   await expect(inspector).toHaveCount(0);
   await expect(moveRows).toHaveCount(0);
 
   await pickProfile();
   await ask.getByRole('button', { name: 'Discard' }).click();
   await expect(move).toHaveCount(0);
-  await expect(profileCard).toBeVisible();
+  await expect(profileBar).toBeVisible();
   await expect(canvas).not.toHaveAttribute('data-e2e-selected-bodies', /.+/);
   await revealModelPanel(page, 'History');
   await expect(moveRows).toHaveCount(0);
@@ -634,7 +634,7 @@ test('a manual Sketch-filter profile pick settles the body Move before taking it
   await ask.getByRole('button', { name: 'Apply' }).click();
   await expect(ask).toHaveCount(0);
   await expect(move).toHaveCount(0);
-  await expect(profileCard).toBeVisible();
+  await expect(profileBar).toBeVisible();
   await revealModelPanel(page, 'History');
   await expect(moveRows).toHaveCount(1);
   await expect(page.locator('.feature-row')).toHaveCount(3);

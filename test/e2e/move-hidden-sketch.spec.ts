@@ -226,7 +226,7 @@ test('a pick on the hidden moving sketch preserves Cancel and never replays afte
   const projectId = await openPlate(page, 'Hidden Sketch Pick');
   const move = page.getByRole('form', { name: 'Move controls' });
   const ask = page.getByRole('alertdialog', { name: 'Apply the Move first?' });
-  const profileCard = page.getByRole('region', { name: 'Extrude operation' });
+  const profileBar = page.getByRole('group', { name: 'Extrude command' });
   const status = page.getByRole('contentinfo');
   const canvas = page.locator('.viewer-host canvas');
 
@@ -242,7 +242,7 @@ test('a pick on the hidden moving sketch preserves Cancel and never replays afte
   await start();
   await pickMovingProfile(page);
   await expect(ask).toBeVisible();
-  await expect(profileCard).toHaveCount(0);
+  await expect(profileBar).toHaveCount(0);
   await ask.getByRole('button', { name: 'Cancel' }).click();
   await expect(ask).toHaveCount(0);
   await expect(move.getByLabel('Move X in mm')).toHaveValue('20');
@@ -253,7 +253,7 @@ test('a pick on the hidden moving sketch preserves Cancel and never replays afte
   await ask.getByRole('button', { name: 'Discard' }).click();
   await expect(ask).toHaveCount(0);
   await expect(move).toHaveCount(0);
-  await expect(profileCard).toHaveCount(0);
+  await expect(profileBar).toHaveCount(0);
   await expect(status).toContainText(
     'Move discarded · the sketch is hidden again'
   );
@@ -270,7 +270,7 @@ test('a pick on the hidden moving sketch preserves Cancel and never replays afte
   await ask.getByRole('button', { name: 'Apply' }).click();
   await expect(ask).toHaveCount(0);
   await expect(move).toHaveCount(0);
-  await expect(profileCard).toHaveCount(0);
+  await expect(profileBar).toHaveCount(0);
   await expect(status).toContainText(
     'pick the sketch profile again where it is now'
   );
@@ -298,7 +298,7 @@ test('a zero-valued hidden sketch Move closes without arming its newly hidden pr
     page.getByRole('alertdialog', { name: 'Apply the Move first?' })
   ).toHaveCount(0);
   await expect(
-    page.getByRole('region', { name: 'Extrude operation' })
+    page.getByRole('group', { name: 'Extrude command' })
   ).toHaveCount(0);
   await expect(page.getByRole('contentinfo')).toContainText(
     'Move closed · the sketch is hidden again'

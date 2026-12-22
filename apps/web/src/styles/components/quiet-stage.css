@@ -1665,14 +1665,6 @@
   visibility: hidden;
 }
 
-/* The Move instruction shares the viewport's overlay slot with the
-   revert-sketch pill and starts where it does, under the top islands. At
-   the focused sketch's 14px it sat beneath the mode switch, which covered
-   its title. */
-.workspace.column-layout .extrude-instruction {
-  top: var(--stage-top);
-}
-
 /* Everything that floats in the palette slot (direct-mode strips such as
    the plane picker) starts under the top islands, as does the measurement
    dock. */
@@ -3144,25 +3136,6 @@ button.command-rail.is-suggested {
   color: var(--color-text-muted);
   opacity: 1;
   cursor: default;
-}
-
-.in-place-command-state {
-  color: var(--color-text-muted);
-  font-size: var(--fs-xs);
-  white-space: nowrap;
-  padding: 2px 6px;
-  border: 1px solid var(--color-border);
-  border-radius: 999px;
-  background: var(--color-surface-2);
-}
-
-.in-place-command.refused .in-place-command-state {
-  color: var(--color-warning);
-}
-
-/* Nothing previewed yet: the pill keeps its place, unseen. */
-.in-place-command-state:empty {
-  visibility: hidden;
 }
 
 /* ── The Tweak rail ───────────────────────────────────────── */
@@ -5404,33 +5377,61 @@ button.model-panel-grip[aria-expanded='true'] {
      wherever the centred card already clears it. */
   left: calc(-1 * var(--command-card-shift, 0px));
   display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  /* Where the card is too narrow for one row, Cancel and Done wrap to the
-     right, under where they stand on a wide one. */
-  justify-content: flex-end;
-  gap: 8px;
-  max-width: min(
+  flex-direction: column;
+  gap: 4px;
+  box-sizing: border-box;
+  /* One width for every command and every step of it: sized by its words,
+     the bar changed width as they did, and Done moved with its edge. */
+  width: min(
     var(--command-card-w, max(calc(var(--command-bar-w) + 120px), 520px)),
+    640px,
     100%
   );
-  padding: 4px 4px 4px 12px;
+  padding: 6px 6px 6px 12px;
   color: var(--color-text);
   background: var(--color-surface);
   border: var(--border-thin);
-  border-radius: var(--radius-md);
-  box-shadow: var(--surface-rim), var(--shadow-1);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--surface-rim), var(--shadow-2);
   font-size: var(--fs-xs);
 }
 
+/* Its row fits itself to the bar's own width (below). Not in the compact
+   sheet's tray, whose keypad is laid out against the screen from inside it. */
+.in-place-command:not(.is-tray) {
+  container: in-place-command / inline-size;
+}
+
+/* The bar takes the focus so Enter and a typed size reach the command; it is
+   no control of its own, and ringed in the accent it read as a text field.
+   Its edge answers instead, and its buttons keep the full ring. */
+.in-place-command:focus-visible {
+  border-color: var(--color-border-strong);
+  outline: none;
+}
+
+/* What the command says, over the buttons: a line that needs a second row
+   grows the bar upward from its foot, and Done stays where it was. */
+.in-place-command-line {
+  display: flex;
+  align-items: baseline;
+  gap: 2px 8px;
+  min-height: 20px;
+  padding-right: 6px;
+}
+
 .in-place-command-title {
-  flex: 1 1 auto;
+  flex: 0 1 auto;
+  max-width: 45%;
+  overflow: hidden;
+  font-size: var(--fs-sm);
   font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .in-place-command-hint {
-  order: 1;
-  flex: 1 0 100%;
+  flex: 1 1 0;
   min-width: 0;
   overflow: hidden;
   color: var(--color-text-muted);
@@ -5439,8 +5440,51 @@ button.model-panel-grip[aria-expanded='true'] {
   line-height: var(--lh-normal);
 }
 
-.in-place-command.refused .in-place-command-hint {
+/* Quiet facts at the line's end (a Move's snap), before the state. */
+.in-place-command-note {
+  flex: none;
+  color: var(--color-text-subtle);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* The state ends the line, over Done, where its coming and going moves
+   nothing. A refusal's opens it: "Not built" is what the reason explains. */
+.in-place-command-state {
+  order: 1;
+  flex: none;
+  color: var(--color-text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.in-place-command-state::before {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 6px;
+  background: var(--color-preview);
+  border-radius: 50%;
+  vertical-align: 1px;
+}
+
+.in-place-command-state:empty {
+  display: none;
+}
+
+.in-place-command.refused .in-place-command-line {
+  flex-wrap: wrap;
+}
+
+.in-place-command.refused .in-place-command-state {
+  order: 0;
   color: var(--color-warning);
+  font-weight: 600;
+}
+
+.in-place-command.refused .in-place-command-state::before {
+  background: currentcolor;
 }
 
 /* A refusal's recovery is at its end ("… Try a smaller radius: radius 11.8
@@ -5449,8 +5493,10 @@ button.model-panel-grip[aria-expanded='true'] {
    lane measures the bar), and More opens the rest of a longer one. */
 .in-place-command.refused .in-place-command-hint {
   display: -webkit-box;
+  flex: 1 1 24ch;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;
+  color: var(--color-text);
   line-height: 1.35;
   white-space: normal;
   overflow-wrap: anywhere;
@@ -5463,18 +5509,64 @@ button.model-panel-grip[aria-expanded='true'] {
   overflow-y: auto;
 }
 
+/* The ways out of what the line says, beside it: a size that builds, Why?,
+   the rest of a long reason. Drawn as a refused edit draws them elsewhere
+   (edit-control.css): the size outlined, Why? underlined. */
+.in-place-command-ways {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.in-place-command-ways > .in-place-command-cancel {
+  min-height: 24px;
+  padding: 0 8px;
+  background: var(--color-surface);
+  border-color: var(--color-border);
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-xs);
+}
+
+.in-place-command-ways > .in-place-command-options > summary {
+  min-height: 24px;
+  color: var(--color-text);
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+/* Everything pressed, on one row that never wraps: what the command offers
+   from the left, Cancel and Done held at the right. */
+.in-place-command-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+/* Bare at rest, the first button's glyph stands on the title's edge. */
+.in-place-command-actions > :first-child:not(.in-place-command-finish) {
+  margin-left: -8px;
+}
+
+.in-place-command-finish {
+  display: flex;
+  flex: none;
+  gap: 4px;
+  margin-left: auto;
+}
+
 /* A note about what is on screen (a section view hiding part of the edit):
    its own full row, under the hint, beside a refusal as much as a preview. */
 .in-place-command-notice {
-  order: 2;
-  flex: 1 0 100%;
   min-width: 0;
 }
 
 .in-place-command-more {
   flex: none;
-  align-self: center;
-  min-height: 28px;
+  min-height: 24px;
   padding: 0 6px;
   color: var(--color-text-muted);
   background: transparent;
@@ -5506,6 +5598,7 @@ button.model-panel-grip[aria-expanded='true'] {
   font: inherit;
   font-size: var(--fs-sm);
   font-weight: var(--fw-semibold);
+  white-space: nowrap;
   cursor: pointer;
 }
 
@@ -5548,6 +5641,25 @@ button.model-panel-grip[aria-expanded='true'] {
   border-color: transparent;
 }
 
+/* Between two docks on a laptop the bar is 380px: the key caps go first
+   (Esc and Enter are the same everywhere), then a Move's toggles keep their
+   glyphs, and the row stays one row. */
+@container in-place-command (max-width: 560px) {
+  .in-place-command-actions:has(.move-two-points) kbd {
+    display: none;
+  }
+}
+
+@container in-place-command (max-width: 480px) {
+  .in-place-command-actions kbd {
+    display: none;
+  }
+
+  .in-place-command-actions > :is(.move-two-points, .move-pivot-toggle) > span {
+    display: none;
+  }
+}
+
 @media (max-width: 520px) {
   .command-bar-lane:has(.in-place-command) {
     left: var(--island-gap);
@@ -5562,77 +5674,11 @@ button.model-panel-grip[aria-expanded='true'] {
     --notice-bar-end: var(--island-gap);
   }
 
+  /* The phone's lane runs edge to edge under a lifted cube: the card fills
+     it, unmoved. */
   .in-place-command {
-    /* The phone's lane runs edge to edge under a lifted cube: the card
-       fills it, unmoved. */
     left: 0;
     width: 100%;
-    max-width: 100%;
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-  }
-
-  .in-place-command-title {
-    max-width: none;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .in-place-command-hint {
-    grid-column: 1 / -1;
-    grid-row: 4;
-    order: initial;
-  }
-
-  .in-place-command-state {
-    justify-self: end;
-  }
-
-  .in-place-command > .in-place-command-parameters {
-    grid-column: 1 / -1;
-    grid-row: 2;
-  }
-
-  .in-place-command
-    > :is(.in-place-command-precise, .in-place-command-recovery) {
-    grid-column: 1;
-    grid-row: 2;
-  }
-
-  .in-place-command:has(
-      > :is(.in-place-command-precise, .in-place-command-recovery)
-    )
-    > .in-place-command-parameters {
-    grid-column: 2;
-  }
-
-  .in-place-command:has(> .in-place-command-precise)
-    > .in-place-command-recovery {
-    grid-column: 1 / -1;
-    grid-row: 5;
-  }
-
-  .in-place-command > .in-place-command-notice {
-    grid-column: 1 / -1;
-    grid-row: 6;
-  }
-
-  .in-place-command
-    > .in-place-command-cancel:not(
-      .in-place-command-precise,
-      .in-place-command-recovery
-    ),
-  .in-place-command > .in-place-command-done {
-    grid-row: 3;
-  }
-
-  .in-place-command-cancel,
-  .in-place-command-done {
-    justify-content: center;
-    flex: 1 1 auto;
-    gap: 4px;
-    padding-inline: 5px;
   }
 }
 
@@ -5675,12 +5721,13 @@ button.model-panel-grip[aria-expanded='true'] {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 28px;
-  min-height: 28px;
-  gap: 5px;
-  padding-inline: 6px;
+  min-width: 30px;
+  min-height: 30px;
+  gap: 6px;
+  padding-inline: 8px;
   list-style: none;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
+  font-size: var(--fs-sm);
   cursor: pointer;
 }
 
@@ -5713,17 +5760,11 @@ button.model-panel-grip[aria-expanded='true'] {
   padding: 10px;
 }
 
-/* A Move's Options hold its exact numbers: three fields a row wants the
-   bar's whole width, and a short window scrolls them rather than running
-   off the top of the stage. */
+/* A Move's Options hold its exact numbers, a row to each of Move, Rotate
+   and Pivot: the bar's whole width keeps them that short, and a short
+   window scrolls them rather than running off the top of the stage. */
 .in-place-command-options-panel.move-options {
-  width: min(340px, 100%);
-}
-
-.move-command .in-place-command-hint {
-  /* The body's name and the whole instruction, rings and Shift included:
-     it is the only place the step is said. */
-  max-width: 52ch;
+  width: 100%;
 }
 
 /* What the Move turns, named in its hint: the body (or sketch) itself. */
@@ -5790,7 +5831,9 @@ button.model-panel-grip[aria-expanded='true'] {
    choice, names in a column on the left, controls on the right, so a
    gear's dozen numbers fit beside the model rather than over it. */
 .in-place-command-options-panel.in-place-params {
-  width: min(360px, calc(100vw - 32px));
+  /* The bar's own width: a narrower sheet stood taller, over more of the
+     model and of the command's own values on it. */
+  width: 100%;
   padding: 8px 10px 10px;
   font-size: var(--fs-sm);
 }
@@ -5805,6 +5848,20 @@ button.model-panel-grip[aria-expanded='true'] {
   font-size: var(--fs-mini);
   font-variant-numeric: tabular-nums;
   line-height: 1.45;
+}
+
+/* The way out of this command into another for the same pick: under the
+   command's own settings, past a rule, since it leaves them. */
+.in-place-params-switch {
+  align-items: center;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--color-border);
+}
+
+.in-place-params-switch > span {
+  margin-right: auto;
+  color: var(--color-text-muted);
 }
 
 .in-place-params-section + .in-place-params-section {
@@ -5887,7 +5944,7 @@ button.model-panel-grip[aria-expanded='true'] {
 }
 
 .in-place-params-section.is-boxed .in-place-param-row {
-  grid-template-columns: 60px minmax(0, 1fr);
+  grid-template-columns: 88px minmax(0, 1fr);
 }
 
 /* On the darker group, fields lift to the panel's tone to stay visible. */
@@ -5907,9 +5964,10 @@ button.model-panel-grip[aria-expanded='true'] {
 }
 
 /* A compact section: choices keep a whole row; each number is one box,
-   named inside it, two to a row. */
+   named inside it, as many to a row as fit whole: a Box's three sizes
+   share one. */
 .in-place-params-grid.is-compact {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
 }
 
 .in-place-params-grid.is-compact > * {
@@ -5966,7 +6024,7 @@ button.model-panel-grip[aria-expanded='true'] {
 }
 
 /* A number typed on the keypad (an Extrude's) sits as the typed ones do:
-   one box, named inside it, two to a row. */
+   one box, named inside it. */
 .in-place-params-grid.is-compact > .in-place-param-row.is-keypad {
   display: flex;
   grid-column: auto;
@@ -6061,9 +6119,11 @@ button.model-panel-grip[aria-expanded='true'] {
 }
 
 .in-place-param-segments > .in-place-option-choice {
-  flex: 1 1 auto;
+  /* Never narrower than its words: shrunk, the last one ran under the
+     track's rounded end instead of turning the row into a menu. */
+  flex: 1 0 auto;
   min-height: 22px;
-  padding: 0 6px;
+  padding: 0 8px;
   background: transparent;
   border-color: transparent;
   font-size: var(--fs-xs);
@@ -6344,6 +6404,9 @@ button.model-panel-grip[aria-expanded='true'] {
 .workspace-hint.is-selection,
 .workspace-notice {
   position: static;
+  /* Over nothing here: the line's own layer drew the pick's card across an
+     open Why?, which stands over it. */
+  z-index: auto;
   width: 100%;
   max-width: var(--command-bar-w);
   align-self: center;

@@ -147,7 +147,7 @@ export function trayState(state: {
   building?: boolean;
 }): string | null {
   if (state.locked || state.queued) return 'Applying';
-  if (state.refused) return 'Needs attention';
+  if (state.refused) return 'Not built';
   if (state.building) return 'Checking';
   return null;
 }
@@ -163,6 +163,9 @@ export function trayStep(hint: string, said?: string): string {
   // arrows…" beside its Options button, "Auto") gives its step from after
   // that lead: the row read "Auto · Auto" (the iPhone review).
   if (said) {
+    // "Auto: Cut · Plate": what it came to is the news.
+    const lead = `${said.trim()}: `;
+    if (hint.startsWith(lead)) return trayStep(hint.slice(lead.length));
     const segments = hint.split(' · ');
     while (
       segments.length > 1 &&

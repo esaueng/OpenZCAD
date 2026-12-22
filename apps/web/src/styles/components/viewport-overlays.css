@@ -292,12 +292,36 @@
 
 /* ── Move/Rotate overlay ─────────────────────────────────── */
 
+/* Its Options: each named row takes the width, the short choices after them
+   share one. */
+.move-options {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 16px;
+}
+
+.move-options > .field {
+  margin: 0;
+}
+
 /* Name and body picker: the two things the retired Move form carried that the
    gizmo did not (WF-07). They sit above the axis grids, matching the order the
    feature forms use — identity first, then values. */
 .move-name,
 .move-target {
-  margin-bottom: 10px;
+  display: grid;
+  flex: 1 0 100%;
+  grid-template-columns: 48px minmax(0, 1fr);
+  align-items: center;
+  gap: 6px;
+}
+
+.move-name > span,
+.move-target > span {
+  color: var(--color-text-muted);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-regular);
 }
 
 .move-name input,
@@ -310,76 +334,88 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-top: 8px;
 }
 
 .transform-stamps input {
   width: 5em;
 }
 
-/* M10: the pivot handle's toggle rests bare like Cancel and stays lit while
-   the gizmo places the pivot. */
+/* M10: Move by two points and the pivot handle rest bare like Cancel and
+   stay lit while they hold the gizmo. */
+.move-two-points,
 .move-pivot-toggle {
   display: inline-flex;
+  flex: none;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
+  min-height: 30px;
+  padding: 0 8px;
+  color: var(--color-text);
   background: transparent;
-  border-color: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  font: inherit;
+  font-size: var(--fs-sm);
+  white-space: nowrap;
+  cursor: pointer;
 }
 
-.move-pivot-toggle:hover {
+:is(.move-two-points, .move-pivot-toggle):hover:not([aria-pressed='true']) {
   background: var(--color-surface-hover);
   border-color: var(--color-border-strong);
 }
 
-.move-pivot-toggle[aria-pressed='true'] {
-  color: var(--color-bg);
-  background: var(--color-accent);
-  border-color: var(--color-accent);
-}
-
-/* M10: Move by two points rests bare like Cancel and stays lit while it
-   picks. */
-.move-two-points {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  background: transparent;
-  border-color: transparent;
-}
-
-.move-two-points:hover {
-  background: var(--color-surface-hover);
-  border-color: var(--color-border-strong);
-}
-
-.move-two-points[aria-pressed='true'] {
-  color: var(--color-bg);
+:is(.move-two-points, .move-pivot-toggle)[aria-pressed='true'] {
+  color: var(--color-on-accent);
   background: var(--color-accent);
   border-color: var(--color-accent);
 }
 
 .move-pivot-reset {
-  justify-self: start;
-  margin-top: 6px;
+  min-height: 26px;
+  margin-left: auto;
+  padding: 0 8px;
+  color: var(--color-text);
+  background: var(--color-surface);
+  border: var(--border-thin);
+  border-radius: var(--radius-sm);
+  font: inherit;
+  font-size: var(--fs-xs);
+  order: 1;
+  cursor: pointer;
 }
 
+.move-pivot-reset:hover {
+  background: var(--color-surface-hover);
+  border-color: var(--color-border-strong);
+}
+
+/* One row to a group: its name, then X, Y and Z, each named inside its
+   field. Stacked over their fields the nine names stood 300px high, over
+   the body they move. */
 .move-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  flex: 1 0 100%;
+  grid-template-columns: 48px repeat(3, minmax(0, 1fr));
+  align-items: center;
   gap: 6px;
-  margin-bottom: 8px;
+}
+
+.move-grid-name {
+  color: var(--color-text-muted);
+  font-size: var(--fs-xs);
 }
 
 .move-grid label {
-  display: grid;
-  gap: 3px;
+  position: relative;
+  display: block;
 }
 
 .move-grid .extrude-distance-input input {
   width: 100%;
   min-width: 0;
   padding-right: 28px;
+  padding-left: 28px;
 }
 
 .move-grid .extrude-distance-input b {
@@ -387,12 +423,18 @@
 }
 
 .move-axis {
+  position: absolute;
+  z-index: 1;
+  top: 0;
+  bottom: 0;
+  left: 8px;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   font-family: var(--font-mono);
   font-size: var(--fs-mini);
   color: var(--color-text-subtle);
+  pointer-events: none;
 }
 
 /* The axis colour ties a field to its gizmo arrow, so it stays — as a swatch

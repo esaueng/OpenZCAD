@@ -226,8 +226,23 @@ describe('a refusal in the command strip (F014)', () => {
     expect(rules(css, '.in-place-command-hint').join('\n')).toMatch(
       /white-space:\s*normal/
     );
-    expect(rules(css, '.in-place-command-hint').join('\n')).toMatch(
-      /flex:\s*1 0 100%/
+  });
+
+  // The bar was one wrapping row: a long hint, or a third tool beside
+  // Options, dropped Done to a second row, at another place on screen.
+  it('keeps the buttons on a row of their own, Done at its end', () => {
+    expect(rules(css, '.in-place-command').join('\n')).toMatch(
+      /flex-direction:\s*column/
+    );
+    const actions = rules(css, '.in-place-command-actions').join('\n');
+    expect(actions).toMatch(/display:\s*flex/);
+    expect(actions).not.toMatch(/flex-wrap/);
+    expect(rules(css, '.in-place-command-finish').join('\n')).toMatch(
+      /margin-left:\s*auto/
+    );
+    // One width for every step, so its end does not travel with the words.
+    expect(rules(css, '.in-place-command').join('\n')).toMatch(
+      /(^|\s)width:\s*min\(/
     );
   });
 });

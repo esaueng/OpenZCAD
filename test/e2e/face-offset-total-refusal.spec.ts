@@ -108,13 +108,13 @@ test(
         'Total: the size this face sets, 24 mm before this edit · moves the face −9 mm'
     );
     await expect(
-      keypad.getByRole('button', { name: 'Keep Total 17.61 mm' })
+      keypad.getByRole('button', { name: 'Use Total 17.61 mm' })
     ).toBeVisible();
     await expect(field).toHaveAttribute('aria-invalid', 'true');
     await expect(apply).toBeDisabled();
     // The offset wording the kernel used is not what the keypad says.
     await expect(keypad).not.toContainText('smaller offset');
-    await expect(keypad).not.toContainText(/Keep −/);
+    await expect(keypad).not.toContainText(/(Keep|Use) −/);
     await keypad.getByRole('button', { name: 'Why?' }).click();
     await expect(
       page.getByText(

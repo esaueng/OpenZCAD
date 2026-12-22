@@ -8,7 +8,13 @@ import type {
   ProfileOperationData,
   ProjectDocument
 } from '@openzcad/shared';
-import { Check, MoreHorizontal, SlidersHorizontal, X } from 'lucide-react';
+import {
+  ArrowUpDown,
+  Check,
+  MoreHorizontal,
+  SlidersHorizontal,
+  X
+} from 'lucide-react';
 import {
   useCallback,
   useEffect,
@@ -31,6 +37,7 @@ import type { InPlacePanelSectionView } from '../lib/inPlace/panel';
 import { booleanOperandRole, type BodyPick } from '../lib/inPlace/tools';
 import { spokenValueName } from '../lib/inPlace/chipNames';
 import { ENTRY_PENDING_ATTRIBUTE } from '../lib/inPlace/optionsFold';
+import { useOptionsEscape } from '../lib/inPlace/optionsEscape';
 import {
   blendSizesWithUnit,
   quotedBlendSizes,
@@ -68,6 +75,8 @@ import {
  * The only chrome an in-place command has: its name, the one-line step it
  * is waiting on, and Cancel / Done. It takes the guidance row above the
  * command bar, so the next step is read in the same place every hint is.
+ * The line stands over the buttons and the bar grows upward, so however much
+ * the line has to say, Done stays where it is.
  *
  * The bar itself has no field. Inputs are picked in the model and numbers
  * live on handle chips; behind `options` sits the command's parameter
@@ -283,6 +292,14 @@ export interface InPlaceCommandBarProps {
    */
   actions?: readonly { id: string; label: string }[];
   onAction?(actionId: string): void;
+  /** The pick's other tools, which leave this command for theirs with it. */
+  switches?: readonly {
+    id: string;
+    label: string;
+    /** Why it cannot take the pick now; the button is greyed and says so. */
+    disabledReason?: string | undefined;
+  }[];
+  onSwitch?(id: string): void;
   /**
    * The picks a command holds, by name, in pick order (a fillet's edges),
    * each with a remove button, as the card's list had them. The list keeps
@@ -298,6 +315,8 @@ export interface InPlaceCommandBarProps {
     bodies: readonly BodyPick[];
     name(id: BodyPick['bodyId']): string | undefined;
     remove(body: BodyPick): void;
+    /** Puts the first Tool in the Base's place, and the Base in its. */
+    swap?(): void;
     /**
      * M11: whether the viewport labels each operand Base or Tool, and the
      * switch that hides or shows those labels for this command.
@@ -379,6 +398,8 @@ export function InPlaceCommandBar({
   ignoreRepeatedEnter = false,
   actions = [],
   onAction,
+  switches = [],
+  onSwitch,
   picks: listedPicks = null,
   onRemovePick,
   booleanOperands,
@@ -521,6 +542,7 @@ export function InPlaceCommandBar({
   const optionsRef = useRef<HTMLDetailsElement>(null);
   const optionsId = useId();
   const [optionsOpen, setOptionsOpen] = useState(false);
+  useOptionsEscape(optionsRef, optionsOpen);
   // A refusal needs the room to be read: it raises the sheet from peek.
   useEffect(() => {
     if (tray && refusal) raiseCompactSheet(commandRef.current, 'half');
@@ -676,84 +698,16 @@ export function InPlaceCommandBar({
     event.stopPropagation();
   }
 
-  return (
-    <div
-      ref={commandRef}
-      className={`in-place-command${refusal ? ' refused' : ''}${
-        tray ? ' is-tray' : ''
-      }`}
-      role="group"
-      tabIndex={-1}
-      aria-label={`${title} command`}
-      aria-describedby={hintId}
-      onKeyDown={(event) => {
-        if (event.key !== 'Enter' || event.target !== event.currentTarget)
-          return;
-        event.preventDefault();
-        event.stopPropagation();
-        // An Enter that revealed the model can still be held after the
-        // button disappears and focus returns here.
-        if (event.repeat && (ignoreRepeatedEnter || recoveryEnterHeld.current))
-          return;
-        recoveryEnterHeld.current = false;
-        if (canFinish && !locked) onDone();
-        else if (previewPending && !locked && !refusal) setQueued(true);
-      }}
-      onKeyUp={(event) => {
-        if (event.key !== 'Enter' || !recoveryEnterHeld.current) return;
-        recoveryEnterHeld.current = false;
-        event.stopPropagation();
-      }}
-    >
-      {tray ? (
-        <div className="compact-tray-row">
-          {icon ? (
-            <span className="compact-tray-tool" aria-hidden="true">
-              {icon}
-            </span>
-          ) : null}
-          <span className="oz-step-chip compact-step-chip" aria-hidden="true">
-            {step}
-          </span>
-          {hasOptions ? (
-            <button
-              type="button"
-              className="compact-tray-button compact-tray-options"
-              aria-label={optionsName}
-              aria-expanded={optionsOpen}
-              aria-controls={optionsId}
-              title={operationLabel ?? 'Options'}
-              onClick={() => {
-                const details = optionsRef.current;
-                if (details) details.open = !details.open;
-              }}
-            >
-              {operationLabel ?? (
-                <SlidersHorizontal size={20} aria-hidden="true" />
-              )}
-            </button>
-          ) : null}
-          {cancelButton}
-          {doneButton}
-        </div>
-      ) : null}
-      {tray ? (
-        // The keypad, when a value's chip opens it: under the pinned row.
-        <div
-          ref={keypadSlot}
-          className="compact-keypad-host"
-          {...{ [SHEET_OVERLAY_ATTRIBUTE]: '' }}
-        />
-      ) : null}
+  const line = (
+    <>
       <span className="in-place-command-title">{title}</span>
       <span className="in-place-command-state">
         {/* Empty, and unseen, until there is something to preview: the
-            pill said "Preview" over a card with nothing picked yet. It keeps
-            its place, so the buttons after it do not move when it fills. */}
+            pill said "Preview" over a card with nothing picked yet. */}
         {locked || queued
           ? 'Applying…'
           : refusal
-            ? 'Needs attention'
+            ? 'Not built'
             : building
               ? buildingFor >= PREVIEW_ELAPSED_AFTER_S
                 ? `Checking… ${buildingFor} s`
@@ -774,6 +728,12 @@ export function InPlaceCommandBar({
           ? pointerWords(shown)
           : (shownRecovery?.hint ?? pointerWords(hint))}
       </span>
+    </>
+  );
+  // What the line can be answered with, beside it: the rest of a long
+  // refusal, a size that builds, and why.
+  const ways = (
+    <>
       {shown && (clamped || expanded) ? (
         <button
           type="button"
@@ -788,7 +748,7 @@ export function InPlaceCommandBar({
       {smaller && onTrySize ? (
         <button
           type="button"
-          className="in-place-command-cancel"
+          className="in-place-command-cancel in-place-command-try"
           disabled={locked}
           onClick={() => onTrySize(smaller.dimension, smaller.size)}
         >
@@ -805,25 +765,13 @@ export function InPlaceCommandBar({
       ) : null}
       {technical && (
         <details className="in-place-command-options">
-          <summary>Technical details</summary>
+          {/* A refusal's cause is asked for in one word wherever it is said
+              (EditRefusal, the keypad); a preview's note is a detail. */}
+          <summary>{refusal ? 'Why?' : 'Details'}</summary>
           <div className="in-place-command-options-panel oz-popover">
             <p>{technical}</p>
           </div>
         </details>
-      )}
-      {onPreciseValues && (
-        <button
-          type="button"
-          className="in-place-command-cancel in-place-command-precise"
-          data-testid={
-            preciseValue ? `command-handle-${preciseValue.id}` : undefined
-          }
-          aria-label={preciseValue?.label}
-          onClick={onPreciseValues}
-          disabled={locked}
-        >
-          {preciseValue?.text ?? 'Precise values…'}
-        </button>
       )}
       {shownRecovery && (
         <button
@@ -845,6 +793,32 @@ export function InPlaceCommandBar({
           onClick={shownRecovery.onActivate}
         >
           {shownRecovery.label}
+        </button>
+      )}
+    </>
+  );
+  const hasWays =
+    Boolean(shown && (clamped || expanded)) ||
+    Boolean(smaller && onTrySize) ||
+    Boolean(technical) ||
+    shownRecovery !== undefined;
+  const tools = (
+    <>
+      {/* A measurement of the command's own (a sketch fillet's radius) is
+          typed from the bar. The bare way into the keypad is the tray's:
+          here Options, where a command has them, hold the same numbers. */}
+      {onPreciseValues && (tray || preciseValue || !hasOptions) && (
+        <button
+          type="button"
+          className="in-place-command-cancel in-place-command-precise"
+          data-testid={
+            preciseValue ? `command-handle-${preciseValue.id}` : undefined
+          }
+          aria-label={preciseValue?.label}
+          onClick={onPreciseValues}
+          disabled={locked}
+        >
+          {preciseValue?.text ?? 'Precise values…'}
         </button>
       )}
       {hasOptions ? (
@@ -881,7 +855,9 @@ export function InPlaceCommandBar({
             ) : (
               <MoreHorizontal size={14} aria-hidden="true" />
             )}
-            <span>{operationLabel ?? 'Options'}</span>
+            {/* Always the same word: named for the operation chosen, the
+                button read as three different ones. The line says which. */}
+            <span>Options</span>
           </summary>
           <div className="in-place-command-options-panel oz-popover in-place-params">
             {profileOptions && (
@@ -922,6 +898,20 @@ export function InPlaceCommandBar({
                         ) : null}
                         <span className="edge-pick-entity">{item.name}</span>
                       </span>
+                      {index === 0 &&
+                      booleanOperands?.swap &&
+                      picks.items.length > 1 ? (
+                        <button
+                          type="button"
+                          className="edge-pick-remove edge-pick-swap"
+                          aria-label="Swap base and tool"
+                          title="Swap base and tool"
+                          disabled={locked}
+                          onClick={booleanOperands.swap}
+                        >
+                          <ArrowUpDown size={12} aria-hidden="true" />
+                        </button>
+                      ) : null}
                       <button
                         type="button"
                         className="edge-pick-remove"
@@ -1049,11 +1039,129 @@ export function InPlaceCommandBar({
                 ))}
               </div>
             ) : null}
+            {switches.length > 0 ? (
+              <div
+                className="in-place-option in-place-params-actions in-place-params-switch"
+                role="group"
+                aria-label="Switch to"
+              >
+                <span aria-hidden="true">Switch to</span>
+                {switches.map((other) => (
+                  <button
+                    key={other.id}
+                    type="button"
+                    className="secondary"
+                    aria-label={`Switch to ${other.label}`}
+                    title={other.disabledReason}
+                    // Open while Done's check runs, as Cancel is: leaving
+                    // for another tool ends it.
+                    disabled={other.disabledReason !== undefined}
+                    onClick={() => onSwitch?.(other.id)}
+                  >
+                    {other.label}
+                  </button>
+                ))}
+              </div>
+            ) : null}
           </div>
         </details>
       ) : null}
-      {tray ? null : cancelButton}
-      {tray ? null : doneButton}
+    </>
+  );
+
+  return (
+    <div
+      ref={commandRef}
+      className={`in-place-command${refusal ? ' refused' : ''}${
+        tray ? ' is-tray' : ''
+      }`}
+      role="group"
+      tabIndex={-1}
+      aria-label={`${title} command`}
+      aria-describedby={hintId}
+      aria-busy={locked || undefined}
+      onKeyDown={(event) => {
+        if (event.key !== 'Enter' || event.target !== event.currentTarget)
+          return;
+        event.preventDefault();
+        event.stopPropagation();
+        // An Enter that revealed the model can still be held after the
+        // button disappears and focus returns here.
+        if (event.repeat && (ignoreRepeatedEnter || recoveryEnterHeld.current))
+          return;
+        recoveryEnterHeld.current = false;
+        if (canFinish && !locked) onDone();
+        else if (previewPending && !locked && !refusal) setQueued(true);
+      }}
+      onKeyUp={(event) => {
+        if (event.key !== 'Enter' || !recoveryEnterHeld.current) return;
+        recoveryEnterHeld.current = false;
+        event.stopPropagation();
+      }}
+    >
+      {tray ? (
+        <div className="compact-tray-row">
+          {icon ? (
+            <span className="compact-tray-tool" aria-hidden="true">
+              {icon}
+            </span>
+          ) : null}
+          <span className="oz-step-chip compact-step-chip" aria-hidden="true">
+            {step}
+          </span>
+          {hasOptions ? (
+            <button
+              type="button"
+              className="compact-tray-button compact-tray-options"
+              aria-label={optionsName}
+              aria-expanded={optionsOpen}
+              aria-controls={optionsId}
+              title={operationLabel ?? 'Options'}
+              onClick={() => {
+                const details = optionsRef.current;
+                if (details) details.open = !details.open;
+              }}
+            >
+              {operationLabel ?? (
+                <SlidersHorizontal size={20} aria-hidden="true" />
+              )}
+            </button>
+          ) : null}
+          {cancelButton}
+          {doneButton}
+        </div>
+      ) : null}
+      {tray ? (
+        // The keypad, when a value's chip opens it: under the pinned row.
+        <div
+          ref={keypadSlot}
+          className="compact-keypad-host"
+          {...{ [SHEET_OVERLAY_ATTRIBUTE]: '' }}
+        />
+      ) : null}
+      {tray ? (
+        <>
+          {line}
+          {ways}
+          {tools}
+        </>
+      ) : (
+        <>
+          <div className="in-place-command-line">
+            {line}
+            {hasWays ? (
+              <span className="in-place-command-ways">{ways}</span>
+            ) : null}
+          </div>
+          <div className="in-place-command-actions">
+            {tools}
+            <span className="in-place-command-finish">
+              {cancelButton}
+              {doneButton}
+            </span>
+          </div>
+        </>
+      )}
       {notice ? <div className="in-place-command-notice">{notice}</div> : null}
       {aside}
     </div>

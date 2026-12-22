@@ -72,9 +72,9 @@ describe('the step chip', () => {
       'Arrows'
     );
     expect(trayStep('New body · Through all', 'New body')).toBe('Through all');
-    // A lead that differs from it stays the step.
-    expect(trayStep('Preview: Add · Body 1 · Drag the arrows', 'Add')).toBe(
-      'Preview'
+    // What Auto came to is the step's news.
+    expect(trayStep('Auto: Add · Body 1 · Drag the arrows', 'Auto')).toBe(
+      'Add'
     );
     // A hint that is only the lead keeps it: the chip is never empty.
     expect(trayStep('Auto', 'Auto')).toBe('Auto');
@@ -84,9 +84,7 @@ describe('the step chip', () => {
   it('says the state over the step while one stands', () => {
     expect(trayState({ locked: true })).toBe('Applying');
     expect(trayState({ queued: true, refused: true })).toBe('Applying');
-    expect(trayState({ refused: true, building: true })).toBe(
-      'Needs attention'
-    );
+    expect(trayState({ refused: true, building: true })).toBe('Not built');
     expect(trayState({ building: true })).toBe('Checking');
     expect(trayState({})).toBeNull();
   });

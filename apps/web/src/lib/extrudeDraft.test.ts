@@ -27,7 +27,7 @@ describe('extrude draft rules', () => {
   it('waits on a zero distance silently until it is edited', () => {
     expect(extrudeDraftRefusal(draft({}), ctx, false)).toBe('');
     expect(extrudeDraftRefusal(draft({}), ctx, true)).toMatch(
-      /Distance cannot be zero/
+      /Enter a distance other than 0/
     );
     expect(extrudeDraftValue(draft({ distance: 'thickness' }), ctx)).toEqual(
       expect.objectContaining({ distance: 'thickness', backDistance: 0 })

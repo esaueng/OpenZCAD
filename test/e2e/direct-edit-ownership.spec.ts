@@ -402,8 +402,10 @@ test(
     test.setTimeout(120_000);
     const canvas = await refusedGearDrag(page);
     // The preview built 13 but release validation refused it: there is no
-    // "Keep 13 mm" for a value that cannot be built (#1596).
-    await expect(page.getByRole('button', { name: /^Keep \d/ })).toHaveCount(0);
+    // "Use 13 mm" for a value that cannot be built (#1596).
+    await expect(
+      page.getByRole('button', { name: /^(Keep|Use) \d/ })
+    ).toHaveCount(0);
 
     // The refusal's own row, out of the guidance (U13 owner decision 7).
     const why = page
@@ -712,8 +714,6 @@ test(
         new CustomEvent('openzcad:e2e-select-profile', { detail: { index: 0 } })
       )
     );
-    const operation = page.getByRole('region', { name: 'Extrude operation' });
-    await expect(operation).toBeVisible();
     const bar = extrudeBar(page);
     await expect(bar).toBeVisible();
     await chooseInPlaceOption(page, 'Extrude', 'Operation', 'Cut');
@@ -722,7 +722,6 @@ test(
       'Finish or cancel the edit in progress'
     );
     await expect(bar).toBeVisible();
-    await expect(operation).toBeVisible();
     await expect(page.locator('.workspace-notice .edit-refusal')).toHaveCount(
       0
     );

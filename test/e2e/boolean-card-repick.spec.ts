@@ -339,7 +339,11 @@ test(
     );
     await expect(done).toBeDisabled();
 
-    // Escape: nothing written, the cut and its offset as they were.
+    // Escape: the open Options first, with the edit kept.
+    await page.keyboard.press('Escape');
+    await expect(operands).toBeHidden();
+    await expect(edit).toBeVisible();
+    // Then the edit: nothing written, the cut and its offset as they were.
     await page.keyboard.press('Escape');
     await expect(edit).toHaveCount(0);
     await expect(page.locator('.feature-row-main')).toHaveCount(5);
