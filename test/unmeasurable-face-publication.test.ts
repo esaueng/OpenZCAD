@@ -28,6 +28,13 @@ import {
   type FaceTopology,
   type ProjectDocument
 } from '@openzcad/shared';
+import {
+  formatMeasurement,
+  measurementsToCsv,
+  measurementsToText,
+  refreshMeasurements,
+  type Measurement
+} from '../apps/web/src/lib/measurements';
 import { cancelledBuildRefusal } from '../packages/kernel-adapter/src/exact-cancellation';
 import { RemusKernel } from '../packages/kernel-adapter/src/remus-runtime';
 
@@ -259,6 +266,54 @@ describe('a face the kernel refuses to measure', () => {
     const body = derived.bodyRepresentations[moved.bodyId];
     expect(areasOf(body, 'torus')).toEqual([369.464]);
     expect(facesOf(body).every((face) => face.geometry)).toBe(true);
+  }, 60_000);
+
+  it('hides an area saved for it under the hash an older kernel gave it', async () => {
+    const model = torusInBlock();
+    const derived = await adapter.syncDocument(model.after);
+    const body = derived.bodyRepresentations[model.bodyId]!;
+    // The row Remus 2026.3.33 saved: its hash for this face, its wrong area.
+    const hash = 1487550861;
+    expect(facesOf(body).map((face) => face.hash)).not.toContain(hash);
+    const saved: Measurement = {
+      id: 'area:torus',
+      kind: 'face-area',
+      label: 'Torus face',
+      targets: [
+        {
+          bodyId: model.bodyId,
+          bodyName: body.name,
+          kind: 'face',
+          topologyId: `face:${hash}`,
+          hash,
+          label: 'Torus face',
+          semantic: 'face-center',
+          quality: 'exact-kernel'
+        }
+      ],
+      result: { value: 169.18292498432876, dimension: 'area' },
+      quality: 'exact-kernel',
+      status: 'current',
+      sourceRevision: model.after.version,
+      sourceUnit: 'mm',
+      visible: true
+    };
+    const [row] = refreshMeasurements([saved], [body], model.after.version, {
+      force: true
+    });
+    expect(row).toMatchObject({
+      status: 'unresolved',
+      reason: 'not-found',
+      result: saved.result
+    });
+    const display = {
+      unit: 'mm',
+      precision: 2,
+      radialDisplay: 'diameter'
+    } as const;
+    expect(formatMeasurement(row!, display).value).toBe('Unavailable');
+    expect(measurementsToText([row!], display)).not.toContain('169.18');
+    expect(measurementsToCsv([row!], display)).not.toContain('169.18');
   }, 60_000);
 
   it('is shown by a geometry preview too', async () => {

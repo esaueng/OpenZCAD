@@ -758,6 +758,105 @@ describe('a kept face reading the kernel now refuses to measure', () => {
     expect(formatMeasurement(hidden!, DISPLAY).value).toBe('Unavailable');
   });
 
+  it.each([
+    ['face-area', planarFace(21, 10), 'not-found'],
+    ['diameter', cylinderFace(21), 'not-found'],
+    ['face-area', planarFace(21, 10), 'ambiguous']
+  ] as const)(
+    'shows no number for a lost %s its refused face may have given (%#)',
+    (kind, face, reason) => {
+      const row = kept(face);
+      expect(row.kind).toBe(kind);
+      // Another kernel gave the refused face another hash, or the row's own
+      // hash now names two faces.
+      const others =
+        reason === 'ambiguous'
+          ? [face, { ...face, topologyId: 'face:twin' }]
+          : [planarFace(22, 0)];
+      const body = bodyWith([...others, unmeasured(planarFace(23, 10))]);
+      const refreshed = refreshMeasurements([row], [body], REVISION, {
+        force: true
+      });
+      const hidden = refreshed[0]!;
+
+      const detail =
+        'This face could not be matched after the update — re-pick it.';
+      expect(formatMeasurement(hidden, DISPLAY)).toEqual({
+        value: 'Unavailable',
+        detail,
+        quality: 'Unavailable'
+      });
+      expect(measurementsToText([hidden], DISPLAY).split('\t')).toEqual([
+        row.label,
+        'Unavailable',
+        detail,
+        'Unavailable',
+        'unresolved',
+        ''
+      ]);
+      expect(csvRow(hidden)).toMatchObject({
+        value: '',
+        secondary_value: '',
+        quality: 'unavailable',
+        status: 'unresolved'
+      });
+      expect(hidden).toMatchObject({
+        status: 'unresolved',
+        reason,
+        result: row.result,
+        sourceRevision: 1,
+        checkedRevision: REVISION
+      });
+      expect(reopened(hidden)).toEqual(hidden);
+      expect(
+        refreshMeasurements(refreshed, [body], REVISION, { force: true })
+      ).toBe(refreshed);
+
+      const [back] = refreshMeasurements([hidden], [bodyWith([face])], 3, {
+        force: true
+      });
+      expect(back).toMatchObject({
+        status: 'current',
+        quality: row.quality,
+        result: row.result
+      });
+      // Its body going away is then the reason given, not the match.
+      const [gone] = refreshMeasurements([hidden], [], 3, { force: true });
+      expect(formatMeasurement(gone!, DISPLAY)).toMatchObject({
+        value: 'Unavailable',
+        detail: 'The body this measured is no longer in the model.'
+      });
+    }
+  );
+
+  it('keeps a lost number no refused face can have given', () => {
+    const row = kept(planarFace(21, 10));
+    const refused = bodyWith([unmeasured(planarFace(23, 10))]);
+    const elsewhere = { ...refused, bodyId: 'body-2' as BodyId };
+    const edge = createSmartMeasurement(
+      bodyWith([], [straightEdge(11, 10)]),
+      { bodyId: BODY_ID, kind: 'edge', hash: 11 },
+      undefined,
+      1,
+      'mm'
+    )!;
+    for (const [lost, bodies, reason] of [
+      [row, [bodyWith([planarFace(22, 0)])], 'not-found'],
+      [row, [bodyWith([planarFace(22, 0)]), elsewhere], 'not-found'],
+      [row, [elsewhere], 'body-missing'],
+      [edge, [refused], 'not-found']
+    ] as const) {
+      const [other] = refreshMeasurements([lost], bodies, REVISION, {
+        force: true
+      });
+      expect(other).toMatchObject({ status: 'unresolved', reason });
+      expect(formatMeasurement(other!, DISPLAY)).toEqual(
+        formatMeasurement(lost, DISPLAY)
+      );
+      expect(csvRow(other!).value).toBe(String(lost.result.value));
+    }
+  });
+
   it('keeps the number of an ordinary stale or unresolved row', () => {
     const face = planarFace(21, 10);
     const row = kept(face);

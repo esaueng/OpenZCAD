@@ -2380,8 +2380,8 @@ function checkedRevisionOf(measurement: Measurement): number {
  * witness lines over empty space. A reopened project never has it to draw,
  * so dropping it here is what makes the two agree (#2359).
  *
- * `quality` is the row's own except for a face the kernel refuses to measure
- * ({@link unmeasuredQuality}), whose kept number is stored but not shown.
+ * `quality` is the row's own except where the kept number may be a refused
+ * face's ({@link unmeasuredQuality}): that one is stored but not shown.
  */
 function unmeasuredRow(
   measurement: Measurement,
@@ -2406,11 +2406,14 @@ function unmeasuredRow(
 }
 
 /**
- * The quality of a row whose targets were found but could not be measured.
- * A face reading (its area, or a cylinder's diameter and area) becomes
- * `unavailable` when its face is there but was published with no geometry:
- * the kernel refuses to measure it, so a number kept from an earlier kernel
- * may never have been right. Every other row keeps its quality.
+ * The quality of a row that could not be re-measured. A face reading (its
+ * area, or a cylinder's diameter and area) becomes `unavailable` when its
+ * face was published with no geometry: the kernel refuses to measure it, so
+ * a number kept from an earlier kernel may never have been right.
+ *
+ * So does one whose face no longer resolves on a body that has such a face.
+ * A kernel update can change a face's hash (ADR-011), and nothing then says
+ * the lost face was not the refused one. Every other row keeps its quality.
  */
 function unmeasuredQuality(
   measurement: Measurement,
@@ -2423,11 +2426,10 @@ function unmeasuredQuality(
   ) {
     return measurement.quality;
   }
-  const found = resolveFace(
-    bodies.find((candidate) => candidate.bodyId === target.bodyId),
-    selectionForTarget(target)
-  );
-  return found.ok && !found.entry.geometry
+  const body = bodies.find((candidate) => candidate.bodyId === target.bodyId);
+  const found = resolveFace(body, selectionForTarget(target));
+  const possible = found.ok ? [found.entry] : (body?.topology?.faces ?? []);
+  return possible.some((face) => !face.geometry)
     ? 'unavailable'
     : measurement.quality;
 }
@@ -2739,6 +2741,19 @@ export function measurementQualityLabel(quality: MeasurementQuality): string {
   }
 }
 
+/** Why an unavailable row shows no number. */
+function unavailableDetail(reason: TopologyResolutionReason | undefined) {
+  switch (reason) {
+    case undefined:
+      return "This face can't be measured";
+    case 'body-missing':
+      return topologyResolutionMessage(reason);
+    case 'not-found':
+    case 'ambiguous':
+      return 'This face could not be matched after the update — re-pick it.';
+  }
+}
+
 export function formatMeasurement(
   measurement: Measurement,
   options: MeasurementDisplayOptions,
@@ -2747,7 +2762,11 @@ export function formatMeasurement(
   const { result } = measurement;
   const quality = measurementQualityLabel(measurement.quality);
   if (measurement.quality === 'unavailable') {
-    return { value: quality, detail: "This face can't be measured", quality };
+    return {
+      value: quality,
+      detail: unavailableDetail(measurement.reason),
+      quality
+    };
   }
   if (measurement.kind === 'body' && result.components) {
     const components = [
