@@ -12,6 +12,8 @@ export const TOAST_EXIT_MS = 120;
 export interface ToastAction {
   label: string;
   run(): void;
+  /** The offer has left the screen, pressed or not. */
+  gone?(): void;
 }
 
 export interface ToastModel {

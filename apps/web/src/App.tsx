@@ -1207,6 +1207,7 @@ import { noticeName } from './lib/noticeName';
 import { signInOffered } from './lib/signInAvailability';
 import { noteProjectUsed, runStartImport } from './lib/startImportDiscard';
 import { droppedCommandNotice } from './lib/droppedCommandNotice';
+import { handOnRelease, keepDroppedPicture } from './lib/unplacedPicture';
 import { commandBarOpenAfterToggle } from './lib/assistantToggle';
 import { useConfirm } from './components/ConfirmDialog';
 import {
@@ -4895,6 +4896,8 @@ export function App() {
   // The status line is the log; a toast is the notice. Only actions whose
   // outcome is otherwise invisible in the viewport raise one.
   const [toast, setToast] = useState<ToastModel | null>(null);
+  const toastOfferGone = toast?.action?.gone;
+  useEffect(() => () => toastOfferGone?.(), [toastOfferGone]);
   // Every destructive confirm in the app shell (library deletes, demo reset,
   // settings reset) asks in-page; see ConfirmDialog for why never natively.
   const { confirm: confirmInPage, dialog: confirmDialog } = useConfirm();
@@ -16630,18 +16633,30 @@ export function App() {
     const dropped = inPlaceRef.current.takeDropped();
     if (!dropped) return;
     const manager = managerRef.current;
+    const picture = dropped.session.slots.image
+      ? keepDroppedPicture(
+          pendingReferenceImageRef,
+          droppedReferenceImageRef,
+          releaseReferenceImageBytes
+        )
+      : null;
     announce(
       ...droppedCommandNotice(dropped, {
         canEdit: ensureCanEdit,
         sketching: () => interactionRef.current.mode === 'sketch',
-        resume: () =>
-          managerRef.current === manager &&
-          inPlaceRef.current.resume(dropped, () => {
-            cancelPanel();
-            setMeasuring(false);
-            clearMeasurementPicks();
-          }),
-        refuse: (message) => setStatus(message, { refusal: true })
+        resume: () => {
+          const resumed =
+            managerRef.current === manager &&
+            inPlaceRef.current.resume(dropped, () => {
+              cancelPanel();
+              setMeasuring(false);
+              clearMeasurementPicks();
+            });
+          if (resumed) picture?.restore();
+          return resumed;
+        },
+        refuse: (message) => setStatus(message, { refusal: true }),
+        ...(picture ? { gone: picture.letGo } : {})
       })
     );
   }
@@ -18622,6 +18637,8 @@ export function App() {
   const referenceImageReleasesRef = useRef<Promise<void>>(Promise.resolve());
   /** The picture an in-place Image is placing, until Done or Cancel. */
   const pendingReferenceImageRef = useRef<PreparedReferenceImage | null>(null);
+  /** The picture of an Image another tool took over from, until its Undo goes. */
+  const droppedReferenceImageRef = useRef<PreparedReferenceImage | null>(null);
 
   /**
    * The plane of the selected face, when an image can lie on it: associative
@@ -18720,24 +18737,20 @@ export function App() {
 
   /**
    * Lets one picture's stored bytes go, in order with every other release,
-   * unless a record or the picture being placed still reads them; the
-   * picture being placed, when it is the same file, takes over the duty to
-   * release them instead.
+   * unless a record, the picture being placed or one an Undo can bring back
+   * still reads them; such a picture, when it is the same file, takes over
+   * the duty to release them instead.
    */
   function releaseReferenceImageBytes(prepared: PreparedReferenceImage) {
-    const checksum = prepared.image.source.checksumSha256;
     referenceImageReleasesRef.current = referenceImageReleasesRef.current
       .then(async () => {
-        const pending = pendingReferenceImageRef.current;
-        if (pending?.image.source.checksumSha256 === checksum) {
-          if (prepared.bytesCreated && !pending.bytesCreated) {
-            pendingReferenceImageRef.current = {
-              ...pending,
-              bytesCreated: true
-            };
-          }
+        if (
+          handOnRelease(prepared, [
+            pendingReferenceImageRef,
+            droppedReferenceImageRef
+          ])
+        )
           return;
-        }
         const { discardReferenceImageBytes } =
           await import('./lib/referenceImageInsert');
         await discardReferenceImageBytes(prepared, [

@@ -17,6 +17,8 @@ export function droppedCommandNotice(
     /** False once the model is not the one the command was started on. */
     resume(): boolean;
     refuse(message: string): void;
+    /** The way back is no longer offered: what was kept for it can go. */
+    gone?(): void;
   }
 ): [message: string, action: ToastAction] {
   return [
@@ -31,7 +33,8 @@ export function droppedCommandNotice(
           host.refuse(
             `${title} can’t be brought back: the model has changed since.`
           );
-      }
+      },
+      ...(host.gone ? { gone: host.gone } : {})
     }
   ];
 }
