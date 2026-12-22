@@ -640,7 +640,11 @@ async function openHeldReleaseUnion(page: Page) {
     window.__heldChecks = [];
     const send = Worker.prototype.postMessage;
     Worker.prototype.postMessage = function (message, transfer) {
-      const posted = message as { type?: string; requestId?: string } | null;
+      const posted = message as {
+        type?: string;
+        requestId?: string;
+        document?: { projectId: string; version: number };
+      } | null;
       const forward = () =>
         send.call(this, message, transfer as StructuredSerializeOptions);
       if (posted?.type === 'sync' && !posted.requestId)
@@ -658,24 +662,35 @@ async function openHeldReleaseUnion(page: Page) {
         posted?.type === 'sync' &&
         posted.requestId !== undefined
       ) {
-        window.__heldChecks!.push(forward);
         // The app replaces a worker that leaves a check unannounced for
         // 15 s, and refuses the check with it. A slow machine can take
-        // longer than that to drag behind this one, so say what a worker
-        // busy with it would have said: that it is rebuilding.
-        if (window.__heldChecks!.length === 1)
-          setTimeout(() =>
-            this.dispatchEvent(
-              new MessageEvent('message', {
-                data: {
-                  type: 'state',
-                  phase: 'rebuilding',
-                  stale: true,
-                  requestId: posted.requestId
-                }
-              })
-            )
+        // longer than that to drag behind this one, so while it is held say
+        // what a worker busy with it would: that it is rebuilding. Letting
+        // it go says what a worker taking it up would: that it is starting,
+        // which gives the real worker the usual 15 s to answer for itself.
+        const announce = (phase: 'starting' | 'rebuilding') =>
+          this.dispatchEvent(
+            new MessageEvent('message', {
+              data: {
+                type: 'state',
+                phase,
+                projectId: posted.document?.projectId,
+                version: posted.document?.version,
+                stale: true,
+                requestId: posted.requestId
+              }
+            })
           );
+        const busy = window.__heldChecks!.length
+          ? undefined
+          : setTimeout(() => announce('rebuilding'));
+        window.__heldChecks!.push(() => {
+          if (busy !== undefined) {
+            clearTimeout(busy);
+            announce('starting');
+          }
+          forward();
+        });
         return;
       }
       return forward();
