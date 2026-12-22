@@ -138,6 +138,8 @@ export interface KeypadHold {
   x: number;
   y: number;
   side: KeypadPlacement['side'] | 'sheet';
+  /** The value whose chip it stands over, however many Tabs ago. */
+  valueId?: string;
 }
 
 /** What Tab leaves behind: the entry to commit, or null to leave the value as it was. */
@@ -843,6 +845,19 @@ function NumericKeypadControl({
       if (chip) chip.dataset.editing = '';
       covered = chip;
     };
+    // The field is the chip while it stands in its place: the chip under it,
+    // moved on by the live preview, showed a letter beside the field. Stepped
+    // here by Tab, it still stands over the first value's chip, and its own
+    // value's shows what is typed where that value is.
+    const standsOver = held ? heldAt?.valueId : request.commandValueId;
+    const coverChipUnder = () => {
+      const host = root.parentElement;
+      coverChip(
+        host && placed?.side === 'over' && (!held || standsOver)
+          ? valueChipOf(host, standsOver)
+          : null
+      );
+    };
     const place = (placement: KeypadPlacement) => {
       sheetArea?.style.removeProperty('--keypad-sheet-h');
       const host = root.parentElement;
@@ -853,14 +868,8 @@ function NumericKeypadControl({
       root.style.top = `${y}px`;
       root.dataset.placement = placement.side;
       setPlacement(placement.side);
-      // The field is the chip while it stands in its place: the chip under
-      // it, moved on by the live preview, showed a letter beside the field.
-      coverChip(
-        host && placement.side === 'over'
-          ? valueChipOf(host, request.commandValueId)
-          : null
-      );
       placed = { ...placement, y };
+      coverChipUnder();
       placedFor = host ? hostSize(host) : null;
     };
     const measure = (host: HTMLElement) => {
@@ -1031,6 +1040,10 @@ function NumericKeypadControl({
       ?.closest('.viewer-area')
       ?.querySelector<HTMLElement>('.command-bar-lane');
     if (lane) observer?.observe(lane);
+    // A value typed here can have the viewport draw another's chip anew, the
+    // covered one's included.
+    const redrawn = new MutationObserver(coverChipUnder);
+    if (host) redrawn.observe(host, { childList: true, subtree: true });
     window.addEventListener('resize', reposition);
     // The phone sheet rides above the on-screen keyboard, which shrinks the
     // visual viewport rather than the layout one; a placed control keeps
@@ -1057,6 +1070,7 @@ function NumericKeypadControl({
     });
     return () => {
       observer?.disconnect();
+      redrawn.disconnect();
       window.removeEventListener('resize', reposition);
       stopKeyboardInset();
       coverChip(null);
@@ -1358,7 +1372,13 @@ function NumericKeypadControl({
     const at: KeypadHold = {
       x: box.left,
       y: box.top,
-      side: (root.dataset.placement as KeypadHold['side'] | undefined) ?? 'over'
+      side:
+        (root.dataset.placement as KeypadHold['side'] | undefined) ?? 'over',
+      // A place in the phone's sheet was never taken up on the stage.
+      valueId:
+        request.heldAt && request.heldAt.side !== 'sheet'
+          ? request.heldAt.valueId
+          : request.commandValueId
     };
     const untouched =
       untouchedPrefill.current &&

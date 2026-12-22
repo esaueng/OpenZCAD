@@ -17,6 +17,7 @@ import {
 import { useTypedRefusal } from '../typedRefusal';
 import {
   assemblyRuntime,
+  getAssemblyRuntime,
   useAssemblyRuntime,
   type AssemblyFramePick,
   type AssemblyJointToolState
@@ -41,6 +42,17 @@ export interface JointToolCardProps {
    */
   touch?: boolean;
 }
+
+/** How a card keeps the labels of its fields that hold text they refused. */
+type ChangeRefused = (
+  change: (labels: readonly string[]) => readonly string[]
+) => void;
+
+/** On the tool, not the card: Enter creates the joint from outside it. */
+const changeRefusedLimits: ChangeRefused = (change) =>
+  assemblyRuntime.updateJointTool({
+    refusedLimits: change(getAssemblyRuntime().jointTool?.refusedLimits ?? [])
+  });
 
 /**
  * The Joint tool (AS02): pick the part that moves, then its target, choose
@@ -101,7 +113,9 @@ function JointToolForm({
         ? 'A picked part has a stale source. Re-pick a live part.'
         : jointAddError(set, tool.parent.componentId, tool.child.componentId)
       : null;
-  const canCreate = tool.step === 'review' && refusal === null;
+  // Its field shows what was typed, not the number Create would save.
+  const refusedLimit = tool.refusedLimits?.[0];
+  const canCreate = tool.step === 'review' && refusal === null && !refusedLimit;
   const units = ASSEMBLY_JOINT_DOFS[tool.kind];
   const componentName = (pick: AssemblyFramePick | null) =>
     pick
@@ -302,6 +316,7 @@ function JointToolForm({
                     <LimitInput
                       label={`${label} minimum`}
                       value={limit.min}
+                      onRefused={changeRefusedLimits}
                       onChange={(min) =>
                         setLimit(dof, { min, max: Math.max(min, limit.max) })
                       }
@@ -310,6 +325,7 @@ function JointToolForm({
                     <LimitInput
                       label={`${label} maximum`}
                       value={limit.max}
+                      onRefused={changeRefusedLimits}
                       onChange={(max) =>
                         setLimit(dof, { min: Math.min(max, limit.min), max })
                       }
@@ -356,7 +372,9 @@ function JointToolForm({
           type="button"
           className="primary"
           disabled={!canCreate}
-          title="Create (Enter)"
+          title={
+            refusedLimit ? `Correct “${refusedLimit}” first` : 'Create (Enter)'
+          }
           onClick={() => assemblyRuntime.createJoint()}
         >
           Create
@@ -366,18 +384,33 @@ function JointToolForm({
   );
 }
 
-function LimitInput({
+/**
+ * One end of a joint's range, here and in Make it move. Text it cannot read
+ * stays in the field with the reason, and the card hears of it: its Create
+ * would otherwise save the number from before, which nothing shows.
+ */
+export function LimitInput({
   label,
   value,
-  onChange
+  onChange,
+  onRefused
 }: {
   label: string;
   value: number;
   onChange(value: number): void;
+  /** Stable: a change of it reports the field again. */
+  onRefused: ChangeRefused;
 }) {
   const [draft, setDraft] = useState(String(value));
   const refusal = useTypedRefusal();
   const { refuse } = refusal;
+  const refused = refusal.reason !== null;
+  useEffect(() => {
+    if (!refused) return;
+    onRefused((labels) => [...labels, label]);
+    return () =>
+      onRefused((labels) => labels.filter((other) => other !== label));
+  }, [refused, label, onRefused]);
   useEffect(() => {
     setDraft(String(value));
     refuse(null);

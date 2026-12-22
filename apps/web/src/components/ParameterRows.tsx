@@ -27,7 +27,7 @@ import type {
 import { useLengthReadout } from '../lib/displayUnits';
 import { formatNumber } from '../lib/model';
 import { parameterDisplayName } from '../lib/parameterDisplayName';
-import { parameterUnit } from '../lib/parameterUnit';
+import { namesOwnUnit, parameterUnit } from '../lib/parameterUnit';
 import {
   EXPRESSION_FIELD_PROPS,
   readTypedExpression,
@@ -322,6 +322,8 @@ export function ParameterRow({
     message: string;
     detailsAvailable: boolean;
   } | null>(null);
+  /** The field still holds what was refused, not what the document does. */
+  const refused = error !== null && expression !== parameter.expression;
   const [renameError, setRenameError] = useState<string | null>(null);
   const feedbackRef = useRef<HTMLParagraphElement>(null);
   useLayoutEffect(() => {
@@ -486,15 +488,18 @@ export function ParameterRow({
     const token = ++quantitySubmission.current;
     // Choosing a type blurs the expression first, starting its commit; the
     // retype would supersede it with the stored expression. It carries the
-    // draft instead, and the expression commit's own answer is dropped.
+    // draft instead, and the expression commit's own answer is dropped. So
+    // does a refused draft: the type may be all that was wrong with it.
+    const typed =
+      changedByUser.current || refused ? readTypedExpression(expression) : null;
+    const text = typed?.ok ? typed.text.trim() : '';
     const draft =
       submittingExpression.current ??
-      (changedByUser.current &&
-      expression.trim() &&
-      expression.trim() !== parameter.expression
-        ? expression.trim()
-        : undefined);
-    if (draft !== undefined) {
+      (text && text !== parameter.expression ? text : undefined);
+    if (draft === undefined) {
+      // Nothing to carry: the reason goes, and what it was about with it.
+      setExpression(parameter.expression);
+    } else {
       ++submission.current;
       submittingExpression.current = null;
       changedByUser.current = false;
@@ -529,13 +534,19 @@ export function ParameterRow({
   const showValue =
     value === undefined || formattedValue !== parameter.expression.trim();
   // What the stored number is in, muted beside it: never in the field, whose
-  // text is the expression.
-  const unit = parameterUnit(parameter, units, measuresLength);
+  // text is the expression. A length shown converted keeps it too, since that
+  // is what a number typed here is read in, unless the text names its own.
+  const unit =
+    converted && namesOwnUnit(expression)
+      ? ''
+      : parameterUnit(parameter, units, measuresLength);
   const valueText = !showValue
     ? unit
-    : converted || value === undefined
+    : value === undefined
       ? formattedValue
-      : `${formattedValue}${unit === '°' ? '' : ' '}${unit}`.trim();
+      : converted
+        ? [unit, formattedValue].filter(Boolean).join(' = ')
+        : `${formattedValue}${unit === '°' ? '' : ' '}${unit}`.trim();
   const rowRef = useRef<HTMLDivElement | null>(null);
   const inMenu = actionsMenu && !Frame && Boolean(onExpose || onDelete);
   const startRename = () => {
@@ -740,11 +751,11 @@ export function ParameterRow({
           // one hover away.
           title={expression}
           {...EXPRESSION_FIELD_PROPS}
-          {...(editing ? {} : { [SETTLED_ATTRIBUTE]: '' })}
+          // Refused text is still the field's own to undo, wherever Enter
+          // left the caret.
+          {...(editing || refused ? {} : { [SETTLED_ATTRIBUTE]: '' })}
           aria-label={`Expression for ${parameter.name}`}
-          aria-invalid={
-            error && expression !== parameter.expression ? true : undefined
-          }
+          aria-invalid={refused || undefined}
           aria-describedby={
             error || pending || minimum !== undefined
               ? `parameter-feedback-${parameter.parameterId}`
@@ -806,13 +817,16 @@ export function ParameterRow({
           {Frame ? (
             <>
               <span className="param-value-text">
-                {showValue ? valueText : ''}
+                {!showValue ? '' : converted ? formattedValue : valueText}
               </span>
-              <span className="param-unit">{showValue ? '' : unit}</span>
+              <span className="param-unit">
+                {showValue && !converted ? '' : unit}
+              </span>
             </>
           ) : onSetQuantity ? (
-            // The unit is the picker's own label here.
-            showValue ? (
+            // The unit is the picker's own label here, so a value in another
+            // one goes after it.
+            showValue && !converted ? (
               formattedValue
             ) : (
               ''
@@ -880,6 +894,10 @@ export function ParameterRow({
               </Tooltip>
             </span>
           )}
+          {/* On one line: this narrow cell broke the value from its unit. */}
+          {onSetQuantity && !Frame && showValue && converted
+            ? formattedValue.replaceAll(' ', '\u00a0')
+            : ''}
         </span>
       )}
       {onExpose && !Frame && !inMenu && (
@@ -1178,6 +1196,7 @@ export function AddParameterRow({
   const open = opened || existingNames.length === 0;
   const openerRef = useRef<HTMLButtonElement | null>(null);
   const nameRef = useRef<HTMLInputElement | null>(null);
+  const expressionRef = useRef<HTMLInputElement | null>(null);
   /** The field or button that takes focus once the form opens or closes. */
   const focusNext = useRef<'name' | 'opener' | null>(null);
   useLayoutEffect(() => {
@@ -1260,6 +1279,10 @@ export function AddParameterRow({
     setBodyIds([]);
     setError(null);
   }
+
+  // Enter in the name moves on to the value it still needs; an on/off
+  // parameter, or a value already typed, leaves it nothing but to add.
+  const needsExpression = type === 'number' && !expression.trim();
 
   if (!open) {
     return (
@@ -1348,13 +1371,23 @@ export function AddParameterRow({
             placeholder={type === 'toggle' ? 'show_text' : 'width'}
             value={name}
             {...EXPRESSION_FIELD_PROPS}
-            enterKeyHint="next"
+            enterKeyHint={needsExpression ? 'next' : 'done'}
             aria-label="New parameter name"
             aria-invalid={error ? true : undefined}
             aria-describedby={error ? feedbackId : undefined}
             onChange={(event) => {
               edited();
               setName(event.target.value);
+            }}
+            onKeyDown={(event) => {
+              if (
+                event.key !== 'Enter' ||
+                event.nativeEvent.isComposing ||
+                !needsExpression
+              )
+                return;
+              event.preventDefault();
+              expressionRef.current?.focus();
             }}
           />
         </label>
@@ -1367,6 +1400,7 @@ export function AddParameterRow({
           <label className="param-create-field">
             <span>Expression</span>
             <input
+              ref={expressionRef}
               className="mono"
               placeholder="30"
               value={expression}

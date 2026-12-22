@@ -8280,10 +8280,19 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   ) => {
     if (!sheet) return;
     const { centerMm, stopped } = heldOnPaper(viewId, requested);
-    const rounded = {
+    const nearest = {
       x: Math.round(centerMm.x * 10) / 10,
       y: Math.round(centerMm.y * 10) / 10
     };
+    // To the tenth on the paper's side of its edge: half a tenth past it is
+    // off the paper, and the sheet is then not exported.
+    const held = heldOnPaper(viewId, nearest).centerMm;
+    const inward = (key: 'x' | 'y') => {
+      const past = nearest[key] - held[key];
+      if (Math.abs(past) < 0.001) return nearest[key];
+      return Math.round(nearest[key] * 10 - Math.sign(past)) / 10;
+    };
+    const rounded = { x: inward('x'), y: inward('y') };
     if (
       run(
         commandFactories.updateDrawingView({

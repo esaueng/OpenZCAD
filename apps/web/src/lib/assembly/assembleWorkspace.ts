@@ -83,6 +83,8 @@ export function jointFromToolState(
 ): { joint: AssemblyJoint } | { error: string } {
   if (!set || !tool.parent || !tool.child)
     return { error: 'Pick the moving part and its target first.' };
+  const refused = tool.refusedLimits?.[0];
+  if (refused) return { error: `Correct “${refused}” first.` };
   const refusal = jointAddError(
     set,
     tool.parent.componentId,

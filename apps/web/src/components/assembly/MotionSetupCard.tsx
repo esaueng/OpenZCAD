@@ -7,12 +7,6 @@ import {
   type ProjectDocument
 } from '@openzcad/shared';
 import {
-  EXPRESSION_FIELD_PROPS,
-  numberKeyboard,
-  readTypedNumber
-} from '../../lib/typedNumber';
-import { useTypedRefusal } from '../typedRefusal';
-import {
   createMotionFromSetup,
   type AssemblyExecute
 } from '../../lib/assembly/assembleWorkspace';
@@ -37,6 +31,7 @@ import {
   type MotionSetupMove
 } from '../../lib/assembly/motionSetup';
 import { JointKindIcon } from './JointKindIcon';
+import { LimitInput } from './JointToolCard';
 import { PlaybackControl } from './PlaybackControl';
 import { isLiveBody } from './useAssemblyModel';
 
@@ -117,6 +112,8 @@ function MotionSetupForm({
   );
   // Until the range is typed by hand, changing the move or axis resizes it.
   const [rangeEdited, setRangeEdited] = useState(false);
+  // Ends of the range that show text they refused, not what Create would save.
+  const [refusedEnds, setRefusedEnds] = useState<readonly string[]>([]);
   const result = useMemo(
     () =>
       context
@@ -293,17 +290,19 @@ function MotionSetupForm({
         </SetupStep>
         <SetupStep index={4} title="Range">
           <span className="assembly-limit-range">
-            <SetupNumber
+            <LimitInput
               label={draft.move === 'slide' ? 'Slide from' : 'Turn from'}
               value={draft.range.min}
+              onRefused={setRefusedEnds}
               onChange={(min) =>
                 setRange({ min, max: Math.max(min, draft.range.max) })
               }
             />
             <span className="assembly-muted">to</span>
-            <SetupNumber
+            <LimitInput
               label={draft.move === 'slide' ? 'Slide to' : 'Turn to'}
               value={draft.range.max}
+              onRefused={setRefusedEnds}
               onChange={(max) =>
                 setRange({ min: Math.min(max, draft.range.min), max })
               }
@@ -368,7 +367,12 @@ function MotionSetupForm({
         <button
           type="button"
           className="primary"
-          disabled={'error' in result}
+          disabled={'error' in result || refusedEnds.length > 0}
+          title={
+            refusedEnds.length > 0
+              ? `Correct “${refusedEnds[0]}” first`
+              : undefined
+          }
           onClick={create}
         >
           Create and play
@@ -395,66 +399,5 @@ function SetupStep({
         {children}
       </span>
     </li>
-  );
-}
-
-function SetupNumber({
-  label,
-  value,
-  onChange
-}: {
-  label: string;
-  value: number;
-  onChange(value: number): void;
-}) {
-  const [draft, setDraft] = useState(String(value));
-  const [shown, setShown] = useState(value);
-  const refusal = useTypedRefusal();
-  // A new value from outside (a reset) replaces what is typed.
-  if (shown !== value) {
-    setShown(value);
-    setDraft(String(value));
-    refusal.refuse(null);
-  }
-  const commit = () => {
-    // Emptied, the field goes back to what it held.
-    const typed = draft.trim() === '' ? null : readTypedNumber(draft);
-    if (typed && !typed.ok) {
-      refusal.refuse(typed.reason);
-      return;
-    }
-    refusal.refuse(null);
-    setDraft(String(typed?.value ?? value));
-    if (typed && typed.value !== value) onChange(typed.value);
-  };
-  return (
-    <span className="assembly-number">
-      <input
-        type="text"
-        inputMode={numberKeyboard({})}
-        {...EXPRESSION_FIELD_PROPS}
-        {...refusal.inputProps}
-        aria-label={label}
-        value={draft}
-        onChange={(event) => {
-          refusal.refuse(null);
-          setDraft(event.target.value);
-        }}
-        onBlur={commit}
-        onKeyDown={(event) => {
-          if (event.key === 'Enter') {
-            event.preventDefault();
-            commit();
-          } else if (event.key === 'Escape' && refusal.reason !== null) {
-            // The first Escape gives the entry up; the next one is the card's.
-            event.preventDefault();
-            event.stopPropagation();
-            refusal.refuse(null);
-            setDraft(String(value));
-          }
-        }}
-      />
-      {refusal.note}
-    </span>
   );
 }
