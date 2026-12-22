@@ -343,6 +343,12 @@
   .assistant-turn-time {
     opacity: 1;
   }
+
+  /* A reply came moments after what it answers, whose time already shows:
+     a second one, always there, touched the bubble above it. */
+  .assistant-turn.assistant .assistant-turn-time {
+    display: none;
+  }
 }
 
 /* The user's own words, in the bubble. */
@@ -1221,7 +1227,8 @@
 }
 
 .assistant-edit-catalog summary {
-  cursor: pointer;
+  display: flex;
+  align-items: center;
   color: var(--color-text-subtle);
   font-size: var(--fs-mini);
 }

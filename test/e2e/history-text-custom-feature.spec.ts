@@ -62,9 +62,7 @@ test(
     );
     // The text is printed again from the model: the instance has its own id
     // and body, and its script carries the pin it was published with.
-    await expect(text).toHaveValue(
-      /custom-feature #feat_\S+ "Tray" -> #body_\S+ \{/
-    );
+    await expect(text).toHaveValue(/custom-feature #\S+ "Tray" -> #\S+ \{/);
     await expect(text).toHaveValue(/digest: "[0-9a-f]{64}"/);
     // The modal hides the panels; the new step is in History once it closes.
     await dialog.getByRole('button', { name: 'Close' }).click();

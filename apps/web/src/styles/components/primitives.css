@@ -6,6 +6,87 @@
    the paint: track, item, hover, selection, focus and disabled.
    styles/primitivesContracts.test.ts fails when a host repaints one. */
 
+/* ── Fold ──────────────────────────────────────────────────
+   A group folded under one line opens from the chevron that ends the line,
+   in place of the browser's own triangle. The host sets the line's type and
+   size. */
+:is(
+    .shortcuts-more,
+    .settings-more,
+    .assistant-edit-catalog,
+    .error-page-details,
+    .failure-details,
+    .param-bindings,
+    .drawing-line-weights,
+    .convert-units-expressions,
+    .sketch-workflow-problems,
+    .assembly-tool-limits,
+    .data-download-omissions
+  )
+  > summary {
+  list-style: none;
+  cursor: pointer;
+}
+
+:is(
+    .shortcuts-more,
+    .settings-more,
+    .assistant-edit-catalog,
+    .error-page-details,
+    .failure-details,
+    .param-bindings,
+    .drawing-line-weights,
+    .convert-units-expressions,
+    .sketch-workflow-problems,
+    .assembly-tool-limits,
+    .data-download-omissions
+  )
+  > summary::-webkit-details-marker {
+  display: none;
+}
+
+:is(
+    .shortcuts-more,
+    .settings-more,
+    .assistant-edit-catalog,
+    .error-page-details,
+    .failure-details,
+    .param-bindings,
+    .drawing-line-weights,
+    .convert-units-expressions,
+    .sketch-workflow-problems,
+    .assembly-tool-limits,
+    .data-download-omissions
+  )
+  > summary::after {
+  content: '';
+  display: inline-block;
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-inline-start: var(--sp-2);
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: translateY(-2px) rotate(45deg);
+}
+
+:is(
+    .shortcuts-more,
+    .settings-more,
+    .assistant-edit-catalog,
+    .error-page-details,
+    .failure-details,
+    .param-bindings,
+    .drawing-line-weights,
+    .convert-units-expressions,
+    .sketch-workflow-problems,
+    .assembly-tool-limits,
+    .data-download-omissions
+  )[open]
+  > summary::after {
+  transform: translateY(1px) rotate(-135deg);
+}
+
 /* ── Field box ─────────────────────────────────────────────
    One box around a bare input or select and whatever stands beside it (a
    glass, a unit, a menu). The box is what looks like a field, so the box
@@ -16,6 +97,7 @@
   .history-find,
   .settings-search,
   .activity-log-search,
+  .keymap-filter,
   .command-flyout-search,
   .start-launch-field,
   .sharing-invite,
@@ -32,6 +114,7 @@
     .history-find,
     .settings-search,
     .activity-log-search,
+    .keymap-filter,
     .command-flyout-search,
     .start-launch-field,
     .sharing-invite,
@@ -425,8 +508,13 @@ input:disabled + .oz-switch {
   }
 }
 
-/* A field in a dialog takes a finger's height, as its buttons do. */
+/* A field in a dialog takes a finger's height, as its buttons do: the red
+   ones too, which stood at the mouse's height beside a taller Cancel. */
 @media (pointer: coarse) {
+  .oz-dialog-footer > button {
+    min-height: 44px;
+  }
+
   .oz-dialog
     :is(input:not([type='checkbox'], [type='radio'], [type='range']), select) {
     min-height: 44px;

@@ -2696,6 +2696,12 @@ button.command-rail.is-suggested {
   z-index: calc(var(--z-panel-float) + 9);
 }
 
+/* So does the assistant's conversation: at 1280px it grows up beside the
+   prompt line into the drawer's column, which lay across its first words. */
+:where(.workspace:has(.command-flyout)) .assistant-panel {
+  z-index: calc(var(--z-panel-float) + 9);
+}
+
 /* The simple list stands on the stage's foot, lifted until its own foot is
    level with the More tools button (--flyout-lift, measured in
    CommandCard), but never past the frame's top. */

@@ -216,6 +216,8 @@
   display: inline-grid;
   place-items: center;
   flex: 0 0 auto;
+  /* Held by a row with no glyph too, so the labels keep one edge. */
+  min-width: 14px;
 }
 
 .context-menu-label {

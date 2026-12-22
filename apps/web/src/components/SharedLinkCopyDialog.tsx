@@ -36,7 +36,7 @@ export function SharedLinkCopyDialog({
   return (
     <div className="modal-backdrop">
       <div
-        className="save-revision-dialog oz-dialog"
+        className="shared-copy-dialog oz-dialog"
         ref={ref}
         role="dialog"
         aria-modal="true"

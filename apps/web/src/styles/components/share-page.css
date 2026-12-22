@@ -129,14 +129,11 @@
 }
 
 /* The phone's reading sizes, as in the compact library. */
-:root[data-shell='compact'] {
-  .share-page-message {
-    font-size: 17px;
-  }
+:root[data-shell='compact'] .share-page-message {
+  font-size: 17px;
+}
 
-  .share-page-guidance,
-  .share-page-label,
-  .share-page-actions button {
-    font-size: 15px;
-  }
+:root[data-shell='compact']
+  :is(.share-page-guidance, .share-page-label, .share-page-actions button) {
+  font-size: 15px;
 }

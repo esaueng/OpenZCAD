@@ -300,7 +300,6 @@ describe('token reach', () => {
     // in capitals for its content, with the reason, or makes a sentence
     // start with one.
     const ALLOWED: Record<string, string> = {
-      'color-picker.css: .color-picker-hex': 'a hex value',
       'topbar.css: .channel-tag': 'the Dev build tag',
       'modals.css: .sharing-avatar': "a member's initials",
       'view-mode.css: .measurement-quality, .measurement-status':

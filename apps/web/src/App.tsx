@@ -19630,7 +19630,8 @@ export function App() {
       !(await confirmInPage({
         title: 'Reset settings on this device?',
         body: 'Every setting goes back to its default. Projects are not deleted.',
-        confirmLabel: 'Reset settings'
+        confirmLabel: 'Reset settings',
+        tone: 'reset'
       }))
     ) {
       return;
@@ -22249,7 +22250,8 @@ export function App() {
       !(await confirmInPage({
         title: `Reset the ${name} sample?`,
         body: 'Your changes to it are discarded. Save a copy first to keep them.',
-        confirmLabel: 'Reset sample'
+        confirmLabel: 'Reset sample',
+        tone: 'reset'
       }))
     ) {
       return null;
@@ -40075,6 +40077,8 @@ export function App() {
             announce(failure);
             return;
           }
+          // The dialog says it, as for Suppress.
+          setStatus('');
           setPendingResume({
             projectId: document.projectId,
             version: document.version,
@@ -40173,6 +40177,9 @@ export function App() {
           ...dependentIds,
           ...refused.dependents.map((dependent) => dependent.featureId)
         ]);
+        // The dialog says it: the refused status stood as a warning toast
+        // after Cancel, about the very thing just cancelled.
+        setStatus('');
         setPendingSuppression({
           projectId: document.projectId,
           featureId: source.featureId,
@@ -40289,6 +40296,7 @@ export function App() {
             announce(failure);
             return;
           }
+          setStatus('');
           setPendingResume({
             projectId: document.projectId,
             version: document.version,
@@ -41249,7 +41257,11 @@ export function App() {
         : null;
     const entries: Parameters<typeof openContextMenu>[2] = [
       {
-        item: { id: 'edit', label: 'Edit properties' },
+        item: {
+          id: 'edit',
+          label: 'Edit properties',
+          icon: <SlidersHorizontal size={13} aria-hidden="true" />
+        },
         run: () => {
           // In the compact workspace the edit form is the sheet's next page.
           if (compactShell) openCompactPanel(null);

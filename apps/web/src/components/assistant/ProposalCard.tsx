@@ -130,7 +130,7 @@ export function ProposalCard({
           {previewing && (
             <span className="assistant-live-pill">
               <Eye size={12} aria-hidden="true" />
-              in the viewport
+              In the viewport
             </span>
           )}
         </span>

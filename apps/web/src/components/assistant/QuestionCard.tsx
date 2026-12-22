@@ -154,7 +154,7 @@ export function QuestionCard({
                       onClick={() => answer(question.id, '')}
                     >
                       <Pencil size={12} aria-hidden="true" />
-                      change
+                      Change
                     </button>
                   )}
                 </p>
@@ -180,7 +180,7 @@ export function QuestionCard({
                       <input
                         value={drafts[question.id] ?? ''}
                         placeholder={
-                          question.unit ? `value in ${question.unit}` : 'answer'
+                          question.unit ? `Value in ${question.unit}` : 'Answer'
                         }
                         aria-label={question.prompt}
                         disabled={busy}
@@ -234,7 +234,7 @@ export function QuestionCard({
           </button>
           {!complete && answered > 0 && (
             <span className="assistant-action-hint">
-              the rest gets a sensible default
+              The rest gets a sensible default
             </span>
           )}
         </div>

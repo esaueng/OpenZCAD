@@ -1662,10 +1662,11 @@ export function ProjectSharingDialog({
                             // Named from the signed acceptance and statement
                             // only: the contact code Contacts shows, the role
                             // this account signed.
-                            const who =
+                            const named =
                               personalInfoVisible && acceptor.email
                                 ? acceptor.email
-                                : 'The person who accepted';
+                                : null;
+                            const who = named ?? 'The person who accepted';
                             const id = invitation.record.invitationId;
                             return (
                               <li key={id} className="sharing-confirm-row">
@@ -1675,7 +1676,8 @@ export function ProjectSharingDialog({
                                   aria-label={`Confirm ${who}`}
                                 >
                                   <p className="sharing-confirm-title">
-                                    {who} accepted your invitation to{' '}
+                                    {named ?? 'Someone'} accepted your
+                                    invitation to{' '}
                                     {projectName ?? 'this project'} as{' '}
                                     {ROLE_ARTICLES[statement.role]}. Add them?
                                   </p>

@@ -7,6 +7,7 @@ import {
   SETTINGS_SECTIONS,
   compactSettingMatches,
   settingsFoldForQuery,
+  settingsSearchMatches,
   visibleSettingsSections,
   type SettingRowContext
 } from './settingsSections';
@@ -316,5 +317,50 @@ describe('compact search results (iPhone audit #9)', () => {
     expect(results('Pencil', { ...context, pencilAvailable: false })).toEqual(
       []
     );
+  });
+});
+
+describe('desktop search results', () => {
+  const context: SettingRowContext = {
+    signedIn: false,
+    profileShown: false,
+    assistant: { credentialSource: 'deployment', provider: 'openrouter' }
+  };
+  const found = (query: string) =>
+    settingsSearchMatches(visibleSettingsSections({ query }), query, context);
+  const best = (query: string) =>
+    [...found(query)].sort((left, right) => right.rank - left.rank)[0]?.id;
+
+  it('ranks the section that has the setting over one whose keys say it', () => {
+    expect(best('snap')).toBe('sketching');
+    expect(found('snap').find((match) => match.id === 'controls')?.rank).toBe(
+      0
+    );
+  });
+
+  it('lists the rows it found, plain ones before those in a closed group', () => {
+    const sketching = found('snap').find((match) => match.id === 'sketching');
+    expect(sketching?.titles.length).toBeGreaterThan(1);
+    expect(sketching?.titles.every((title) => /snap/i.test(title))).toBe(true);
+    // Never more than the column can hold.
+    for (const query of ['a', 'e', 'view'])
+      for (const match of found(query))
+        expect(match.titles.length).toBeLessThanOrEqual(5);
+  });
+
+  it('names the commands when only their keys match in Controls', () => {
+    expect(
+      found('toggle the grid').find((match) => match.id === 'controls')?.titles
+    ).toEqual(['Toggle the grid']);
+  });
+
+  it('finds nothing for an empty search', () => {
+    expect(
+      settingsSearchMatches(
+        visibleSettingsSections({ query: '' }),
+        ' ',
+        context
+      )
+    ).toEqual([]);
   });
 });

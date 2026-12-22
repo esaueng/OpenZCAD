@@ -2108,7 +2108,7 @@ export function AssistantPanel({
                 aria-label="Stop the assistant"
                 title="Stop"
               >
-                stop
+                Stop
               </button>
             </div>
           </div>
@@ -2165,7 +2165,9 @@ export function AssistantPanel({
           </div>
         ) : (
           !configured &&
-          statusNotice && (
+          statusNotice &&
+          // The notice above says this too when it hands a question back.
+          !notice?.startsWith(statusNotice) && (
             <p className="assistant-notice" role="status">
               {statusNotice}
             </p>

@@ -1,8 +1,16 @@
-import { withoutDerivedProjection } from '@openzcad/document-core';
+import {
+  featureConsumedBodyIds,
+  featureReplacedInputBody,
+  findBodyNode,
+  listFeaturesInOrder,
+  withoutDerivedProjection
+} from '@openzcad/document-core';
 import { formatBytes } from './formatBytes';
 import {
   documentNodesWithHistory,
   importedSourceReferenceOf,
+  isFeatureManuallySuppressed,
+  isFeatureRollbackSuppressed,
   persistedDocumentBytes,
   type ProjectDocument,
   type ProjectSummary,
@@ -25,6 +33,32 @@ export interface ProjectProperties {
   parameters: number;
   savePoints: number;
   branchedFrom?: ProjectDocument['branchedFrom'];
+}
+
+/**
+ * The bodies the history leaves standing: what the viewport shows and an
+ * export of all bodies writes. Read from the history, because a saved
+ * document carries no built bodies; the ones a later step used up are part
+ * of how the model is made, and counting them called one bracket 12 bodies.
+ */
+function resultBodyCount(document: ProjectDocument): number {
+  const features = listFeaturesInOrder(document);
+  const gone = new Set(features.flatMap(featureConsumedBodyIds));
+  for (const feature of features) {
+    // A step that does not build leaves no result of its own, unless it
+    // hands its input body through under the result's id.
+    if (
+      isFeatureRollbackSuppressed(feature) ||
+      (isFeatureManuallySuppressed(feature) &&
+        featureReplacedInputBody(feature) === null)
+    ) {
+      for (const bodyId of document.bodyOrder) {
+        if (findBodyNode(document, bodyId)?.featureId === feature.featureId)
+          gone.add(bodyId);
+      }
+    }
+  }
+  return document.bodyOrder.filter((bodyId) => !gone.has(bodyId)).length;
 }
 
 /** Inspect saved data only: no geometry rebuild, source-blob reads or writes. */
@@ -60,7 +94,7 @@ export function describeProject(
       (sum, bytes) => sum + bytes,
       0
     ),
-    bodies: document.bodyOrder.length,
+    bodies: resultBodyCount(document),
     features: document.featureOrder.length,
     sketches: document.sketchOrder.length,
     parameters: document.parameterOrder.length,
