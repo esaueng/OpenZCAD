@@ -939,6 +939,33 @@ describe('WorkspaceReadout', () => {
     expect(hint.querySelector('.oz-step-chip')).toBeNull();
   });
 
+  it('offers the ⓘ only where it says more than the bar does', () => {
+    // At rest it opened a note with the bar's own words over the bar.
+    const view = (props: Partial<Parameters<typeof WorkspaceReadout>[0]>) => (
+      <WorkspaceReadout
+        status=""
+        tone="ready"
+        onOpenLog={vi.fn()}
+        {...SUMMARY}
+        prompt="Search commands · ? shortcuts"
+        promptResting
+        {...props}
+      />
+    );
+    const { rerender } = render(view({}));
+    expect(screen.queryByLabelText('Operation instructions')).toBeNull();
+    rerender(view({ instructionDetails: 'Offset is how far it moves.' }));
+    expect(screen.getByLabelText('Operation instructions')).toBeTruthy();
+    rerender(
+      view({
+        prompt: 'Pick a plane or a flat face to sketch on',
+        promptResting: false,
+        step: 'Pick a plane'
+      })
+    );
+    expect(screen.getByLabelText('Operation instructions')).toBeTruthy();
+  });
+
   it('folds the bar to its resting width only when it has nothing to say', () => {
     const lane = (container: HTMLElement) =>
       container.querySelector('.command-bar-lane');

@@ -72,13 +72,13 @@ test(
     // A centreline midway between the front view's top and bottom edges,
     // each picked away from its ends: made on the second pick.
     await tools
-      .getByRole('button', { name: 'Centreline', exact: true })
+      .getByRole('button', { name: 'Centerline', exact: true })
       .click();
     let front = await frontViewBox(canvas);
     await page.mouse.click(front.centreX, front.top);
     await page.mouse.click(front.centreX, front.bottom);
     await expect(
-      canvas.getByRole('button', { name: 'Centreline between lines' })
+      canvas.getByRole('button', { name: 'Centerline between lines' })
     ).toBeVisible();
 
     // Where the top and right edges' lines cross.
@@ -123,7 +123,7 @@ test(
       reopened.getByRole('button', { name: 'Intersection mark' })
     ).toBeVisible();
     await expect(
-      reopened.getByRole('button', { name: 'Centreline between lines' })
+      reopened.getByRole('button', { name: 'Centerline between lines' })
     ).toBeVisible();
     expect(errors).toEqual([]);
   }

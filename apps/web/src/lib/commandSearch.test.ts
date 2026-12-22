@@ -6,6 +6,7 @@ import {
   loadRecentCommands,
   rankedCommands,
   recordRecentCommand,
+  searchCommands,
   tokenScore,
   type SearchableCommand
 } from './commandSearch';
@@ -146,7 +147,8 @@ describe('other names and slips', () => {
     ['fillte', 'tool-fillet'],
     ['extrde', 'tool-extrude'],
     ['wxtrude', 'tool-extrude'],
-    ['exrtu', 'tool-extrude']
+    // The start of a name may hold the slip too, once enough is typed.
+    ['exrtud', 'tool-extrude']
   ])('%s finds the name it is one slip from', (query, id) => {
     expect(found(query)).toEqual([id]);
   });
@@ -159,6 +161,55 @@ describe('other names and slips', () => {
     ).toEqual(['a']);
     expect(found('bax')).toEqual([]);
     expect(found('zzqx')).toEqual([]);
+  });
+
+  // "share" listed the display mode alone, from "Shaded", and Enter changed
+  // the model's display; "print" started a point, "color" a coordinate system.
+  it('takes no everyday word for a slip of a name it only resembles', () => {
+    const names = [
+      cmd('display', 'Display mode: next (now Shaded + edges)'),
+      cmd('csys', 'Coordinate system'),
+      cmd('states', 'Named positions (now Shared)')
+    ];
+    for (const typed of ['share', 'shade', 'color', 'colour', 'coord'])
+      expect(searchCommands([names[0]!, names[1]!], typed).guessed, typed).toBe(
+        false
+      );
+    expect(rankedCommands([names[0]!], 'share')).toEqual([]);
+    expect(rankedCommands([names[1]!], 'color')).toEqual([]);
+    // What is in brackets is a state, not the name: never a slip's target.
+    expect(rankedCommands([names[2]!], 'sharde')).toEqual([]);
+    // As typed, it still matches there.
+    expect(rankedCommands([names[0]!], 'shaded')).toEqual([names[0]]);
+  });
+
+  it('says when what it found is a guess', () => {
+    expect(searchCommands(commands, 'filet')).toMatchObject({
+      guessed: true,
+      commands: [{ id: 'tool-fillet' }]
+    });
+    expect(searchCommands(commands, 'fillet').guessed).toBe(false);
+    expect(searchCommands(commands, 'zzqx')).toEqual({
+      guessed: false,
+      commands: []
+    });
+  });
+
+  it('finds sharing and a body’s color by the everyday words for them', () => {
+    const rows = [
+      cmd('project-share', 'Sign in to share', { group: 'File' }),
+      cmd('body-color', 'Body color…', { group: 'Edit' }),
+      cmd('file-export-mesh', 'Export STL, 3MF or OBJ…', { group: 'File' }),
+      cmd('display', 'Display mode: next (now Shaded + edges)'),
+      cmd('csys', 'Coordinate system'),
+      cmd('point', 'Point')
+    ];
+    const first = (query: string) => rankedCommands(rows, query)[0]?.id;
+    for (const word of ['share', 'invite', 'link'])
+      expect(first(word), word).toBe('project-share');
+    for (const word of ['color', 'colour', 'paint'])
+      expect(first(word), word).toBe('body-color');
+    expect(first('print')).toBe('file-export-mesh');
   });
 
   it('ranks a name over what a command says of itself', () => {

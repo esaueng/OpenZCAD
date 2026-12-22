@@ -384,7 +384,7 @@ describe('S07 arc tangency on the pinned kernel', () => {
     );
     expect(concentric).toEqual({
       error:
-        'Concentric curves cannot touch: move one off the other’s centre first.'
+        'Concentric curves cannot touch: move one off the other’s center first.'
     });
     expect(
       refusePick(manager.document, sketch(), 'tangent', [pick(l1!)], pick(l2!))

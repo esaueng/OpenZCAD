@@ -80,10 +80,15 @@ export const CAD_IMPORT_ACCEPT = [
   ...CAD_IMPORT_FORMATS.flatMap((format) => format.extensions)
 ].join(',');
 
-/** The menu's one-line format list: "STEP · IGES · STL · …". */
-export const CAD_IMPORT_FORMAT_LINE = CAD_IMPORT_FORMATS.map(
-  (format) => format.label
-).join(' · ');
+/**
+ * The menu's one-line format list, as much as its row holds: the common ones,
+ * and that there are more. All eight ran past it and ended "OBJ · G…"; the
+ * tooltip (`cadImportTitle`) names every one.
+ */
+export const CAD_IMPORT_FORMAT_LINE = [
+  ...CAD_IMPORT_FORMATS.slice(0, 4).map((format) => format.label),
+  'more'
+].join(' · ');
 
 const MESH_IMPORT_LABELS = ['STL', '3MF', 'OBJ', 'GLB', 'PLY'];
 

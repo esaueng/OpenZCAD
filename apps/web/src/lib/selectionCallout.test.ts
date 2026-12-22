@@ -414,7 +414,7 @@ describe('selectionCalloutVerbs', () => {
       })[1]
     ).toMatchObject({
       disabled: false,
-      title: 'Sketch text on this face, centred where you picked it'
+      title: 'Sketch text on this face, centered where you picked it'
     });
     // A face a rebuild cannot find again: Text says, as Sketch does, that
     // its sketch lands on a fixed plane.
@@ -428,7 +428,7 @@ describe('selectionCalloutVerbs', () => {
     )!;
     expect(unstableSketch.title).toBe(UNSTABLE_FACE_SKETCH_REASON);
     expect(unstable.find((verb) => verb.id === 'text-on-face')?.title).toBe(
-      `Sketch text on this face, centred where you picked it. ${UNSTABLE_FACE_SKETCH_REASON}`
+      `Sketch text on this face, centered where you picked it. ${UNSTABLE_FACE_SKETCH_REASON}`
     );
     // Not on a face no sketch can lie on.
     for (const faceSurface of ['cylindrical', 'conical', 'other'] as const) {

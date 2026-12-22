@@ -263,14 +263,14 @@ export function analysisNotes(kind: SurfaceAnalysisKind): string[] {
   switch (kind) {
     case 'draft':
       return [
-        'Exact at sample points; colours between are blended.',
+        'Exact at sample points; colors between are blended.',
         'Undercut is against this pull only, not a parting-line check.'
       ];
     case 'curvature':
       return [
-        'Exact at sample points; colours between are blended.',
+        'Exact at sample points; colors between are blended.',
         'One scale for all faces: one tight face mutes the rest.',
-        'Edges, apexes and poles are left grey.'
+        'Edges, apexes and poles are left gray.'
       ];
     case 'zebra':
       return [

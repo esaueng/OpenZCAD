@@ -2445,7 +2445,7 @@ export function toolCardFor(
                   : state.session.tool === 'polygon'
                     ? 'Place the center, then a vertex.'
                     : state.session.tool === 'slot'
-                      ? 'Place the two end centres, then a point for the radius.'
+                      ? 'Place the two end centers, then a point for the radius.'
                       : state.session.tool === 'point'
                         ? 'Click to place a point; it snaps to sketch geometry.'
                         : state.session.tool === 'ellipse'

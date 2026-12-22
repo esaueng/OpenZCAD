@@ -206,7 +206,7 @@ export const KEYBOARD_CONTROL_GROUPS = [
         id: 'normal-to-face',
         ...bound('view-normal-to-face'),
         action: 'Normal to selected face',
-        detail: 'Centres and frames an exact planar face head-on.'
+        detail: 'Centers and frames an exact planar face head-on.'
       },
       {
         id: 'toggle-grid',

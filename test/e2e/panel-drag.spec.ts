@@ -173,7 +173,14 @@ test('a drag past either rail makes a new column, the rail sliding over while it
 
   // Left: just past the verb rail, at the screen's edge.
   const verbBefore = await box(verbRail(page));
+  const bar = page.locator('.command-bar');
+  const cube = page.locator('.viewer-rail-stack');
   await pickUp(page, 'History');
+  const held = {
+    bar: await box(bar),
+    cube: await box(cube),
+    instruments: await box(instrumentRail(page))
+  };
   await page.mouse.move(160, 400, { steps: 12 });
   await expect(
     page.locator('.panel-column[data-side="left"] .panel-drop-slot')
@@ -181,6 +188,24 @@ test('a drag past either rail makes a new column, the rail sliding over while it
   await expect
     .poll(async () => (await box(verbRail(page))).x - verbBefore.x)
     .toBeCloseTo(step, 0);
+  // That rail alone: the search bar and the cube used to jump half a column
+  // with it, and back when the pointer left.
+  const settled = { x: 0, y: 0, width: 0, height: 0 };
+  await expect
+    .poll(async () => {
+      const now = await box(bar);
+      const still = now.x === settled.x && now.width === settled.width;
+      Object.assign(settled, now);
+      return still;
+    })
+    .toBe(true);
+  expect(settled.x).toBeCloseTo(held.bar.x, 0);
+  expect(settled.width).toBeCloseTo(held.bar.width, 0);
+  expect((await box(cube)).x).toBeCloseTo(held.cube.x, 0);
+  expect((await box(instrumentRail(page))).x).toBeCloseTo(
+    held.instruments.x,
+    0
+  );
   // Still the same target where the rail now stands: no flicker.
   await page.mouse.move(verbBefore.x + step + 20, 420, { steps: 4 });
   await expect(

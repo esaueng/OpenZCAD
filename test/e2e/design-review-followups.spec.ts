@@ -621,7 +621,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
           if (width === 1440) {
             const units = drawing
               .locator('.drawing-texts text')
-              .filter({ hasText: /^Millimetres$/ });
+              .filter({ hasText: /^Millimeters$/ });
             await expect(units).toHaveCSS('fill', 'rgb(0, 0, 0)');
             await drawing.locator('.drawing-title-hit').screenshot({
               path: testInfo.outputPath('drawing-title-block-1440.png')

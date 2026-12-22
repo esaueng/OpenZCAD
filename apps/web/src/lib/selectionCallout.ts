@@ -49,7 +49,7 @@ function textOnFaceVerb(
   sketch: SelectionCalloutVerb,
   note: string | undefined
 ): SelectionCalloutVerb {
-  const title = 'Sketch text on this face, centred where you picked it';
+  const title = 'Sketch text on this face, centered where you picked it';
   return {
     id: 'text-on-face',
     label: 'Text',

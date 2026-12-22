@@ -948,7 +948,7 @@ export const DRAWING_LINE_CLASS_LABELS: Readonly<
   border: 'Borders',
   dimension: 'Dimensions and notes',
   hatch: 'Section hatching',
-  chain: 'Centre and cutting-plane lines',
+  chain: 'Center and cutting-plane lines',
   cutting: 'Cutting-plane ends'
 };
 

@@ -1218,7 +1218,7 @@ export function collectSketchSnapTargets(
       return {
         ...target,
         compositeTarget: createSketchCompositeCenterTarget(helper.composite),
-        label: `${names.get(helper.composite.compositeId)!} · Centre`
+        label: `${names.get(helper.composite.compositeId)!} · Center`
       };
     const member = target.sourceId ? sides.get(target.sourceId) : undefined;
     if (!member) return target;

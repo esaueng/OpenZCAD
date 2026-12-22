@@ -180,13 +180,39 @@ function oneSlipFrom(typed: string, word: string): boolean {
 /** Shorter words are one slip from too many others. */
 const MIN_SLIP_LENGTH = 4;
 
+/**
+ * From this many letters on, the start of a name may hold the slip too
+ * ("exturd" for Extrude); a shorter word must be about as long as the name.
+ * Five letters are one slip from the start of half the list: "color" was
+ * taken for a coordinate system, "share" for the shaded display.
+ */
+const MIN_SLIP_START_LENGTH = 6;
+
+/** What a name says in brackets is its state now ("(now Shaded)"). */
+const STATE_IN_BRACKETS = /\([^)]*\)/g;
+
 function slipScore(command: SearchableCommand, token: string): number {
   if (token.length < MIN_SLIP_LENGTH) return 0;
-  return words(command.label.toLowerCase()).some(
-    (word) => word.length >= MIN_SLIP_LENGTH - 1 && oneSlipFrom(token, word)
+  return words(
+    command.label.toLowerCase().replace(STATE_IN_BRACKETS, ' ')
+  ).some(
+    (word) =>
+      word.length >= MIN_SLIP_LENGTH - 1 &&
+      (token.length >= MIN_SLIP_START_LENGTH ||
+        Math.abs(word.length - token.length) <= 1) &&
+      oneSlipFrom(token, word)
   )
     ? 0.25
     : 0;
+}
+
+export interface CommandSearch<T> {
+  commands: T[];
+  /**
+   * Nothing matched as typed: these are names one slip away. A guess, so
+   * the bar says so and leaves the choice to the hand.
+   */
+  guessed: boolean;
 }
 
 /**
@@ -195,14 +221,14 @@ function slipScore(command: SearchableCommand, token: string): number {
  * host's order. When any command matches by name, commands matched only by
  * their group drop out.
  */
-export function rankedCommands<T extends SearchableCommand>(
+export function searchCommands<T extends SearchableCommand>(
   commands: readonly T[],
   query: string,
   recentIds: readonly string[] = []
-): T[] {
+): CommandSearch<T> {
   const tokens = query.toLowerCase().split(/\s+/).filter(Boolean);
   if (tokens.length === 0) {
-    return [...commands];
+    return { commands: [...commands], guessed: false };
   }
   const recency = (id: string) => {
     const index = recentIds.indexOf(id);
@@ -239,16 +265,28 @@ export function rankedCommands<T extends SearchableCommand>(
         );
   const hasLabelMatch = ranked.some((entry) => entry.hasLabelMatch);
 
-  return ranked
-    .filter((entry) => !hasLabelMatch || entry.hasLabelMatch)
-    .sort(
-      (left, right) =>
-        right.score - left.score ||
-        left.offPick - right.offPick ||
-        left.recency - right.recency ||
-        left.sourceIndex - right.sourceIndex
-    )
-    .map(({ command }) => command);
+  return {
+    commands: ranked
+      .filter((entry) => !hasLabelMatch || entry.hasLabelMatch)
+      .sort(
+        (left, right) =>
+          right.score - left.score ||
+          left.offPick - right.offPick ||
+          left.recency - right.recency ||
+          left.sourceIndex - right.sourceIndex
+      )
+      .map(({ command }) => command),
+    guessed: exact.length === 0 && ranked.length > 0
+  };
+}
+
+/** `searchCommands` where a guess is listed like any other match. */
+export function rankedCommands<T extends SearchableCommand>(
+  commands: readonly T[],
+  query: string,
+  recentIds: readonly string[] = []
+): T[] {
+  return searchCommands(commands, query, recentIds).commands;
 }
 
 export interface BrowseEntry<T> {

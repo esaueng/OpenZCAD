@@ -728,7 +728,7 @@ export function BodyStats({
               <b>custom density</b>
               <span>
                 <input
-                  aria-label="Custom density in kilograms per cubic metre"
+                  aria-label="Custom density in kilograms per cubic meter"
                   inputMode={numberKeyboard({ min: 0 })}
                   {...EXPRESSION_FIELD_PROPS}
                   value={customDraft}

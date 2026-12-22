@@ -211,8 +211,11 @@
 .workspace-column-float {
   top: var(--stage-top);
   /* On the left dock's inner edge, as the instrument rail is on the right
-     dock's. */
-  left: calc(var(--island-gap) + var(--left-dock-w, 0px));
+     dock's, and past the new column a dragged panel would make there
+     (PanelDock). */
+  left: calc(
+    var(--island-gap) + var(--left-dock-w, 0px) + var(--left-rail-slide, 0px)
+  );
   bottom: var(--island-gap);
   width: min(var(--column-w), calc(100% - var(--island-gap) * 2));
 }
@@ -248,7 +251,9 @@
 .instrument-rail {
   position: absolute;
   top: var(--stage-top);
-  right: calc(var(--island-gap) + var(--right-dock-w, 0px));
+  right: calc(
+    var(--island-gap) + var(--right-dock-w, 0px) + var(--right-rail-slide, 0px)
+  );
   /* Over the right lane, so a panel the rail opens to its left lands on top
      of the inspector or an unpinned model panel rather than under them. */
   z-index: calc(var(--z-inspector-float) + 1);
@@ -692,9 +697,18 @@
 
 /* Under 290px the bar's own name does not fit even so ("Search commands ·
    ? shortc…"). It gives up the words it can spare (WorkspaceReadout) and
-   the badge comes back beside "Search · ?". */
-@container (max-width: 289px) {
+   the badge comes back beside "Search · ?", down to 200px, where the two
+   would run into each other. */
+@container (min-width: 200px) and (max-width: 289px) {
   .command-bar-lane:has(.workspace-hint-spare) .command-bar:not(.open) > kbd {
+    display: inline-flex;
+  }
+}
+
+/* So does the field's own placeholder, while a toast has the line: the badge
+   went out with every message at 1280px. */
+@container (min-width: 270px) and (max-width: 289px) {
+  .command-bar-lane.is-resting .command-bar:not(.open) > kbd {
     display: inline-flex;
   }
 }
@@ -1346,14 +1360,16 @@
   --lane-status: 0px;
 }
 
-/* The status row holds a 28px toast or the 58px activity pill. The hint
-   takes no row here: it reads inside the bar, or on the card over it, whose
+/* The status row holds a toast or the 58px activity pill. The hint takes
+   no row here: it reads inside the bar, or on the card over it, whose
    height is already in the lane's foot (--workspace-guidance-h). */
+/* A line longer than its lane wraps (workspace-column.css): the row is the
+   card's real height, and never less than one line's. */
 .viewer-area:has(.workspace-toast:not(.hidden)) .toast {
-  --lane-status: 40px;
+  --lane-status: max(40px, calc(var(--workspace-status-live-h, 28px) + 12px));
 }
 
-/* A refusal wraps (workspace-column.css) and publishes its real height
+/* A refusal publishes its height through its fade as well
    (WorkspaceReadout), plus the 12px row gap, as the pill below does. It
    keeps the class through its exit fade, still drawn and still wrapped, so
    the row holds until it has gone, not only while it is up (.hidden). The
@@ -1534,6 +1550,21 @@
 .viewer-area:has(> .panels-hidden-pill.is-on-stage):not(:has(.in-place-command))
   :is(.workspace-toast, .activity-lane, .toast) {
   --notice-least-w: 100vw;
+}
+
+/* The bar's own cap keeps 44px from the cube, room a line of text needs
+   more: at 1280px it left the status 248px and cut most of them. A toast
+   ends 12px from the cube, as a command's card does. From the cube's own
+   edge here (`.viewer-rail-stack`), not the workspace's: a sketch's second
+   rail moves the cube inward. The import card, taller and with a bar of its
+   own, keeps the wider berth. */
+@media (min-width: 961px) {
+  .viewer-area :is(.workspace-toast, .toast) {
+    --notice-end: max(
+      var(--lane-right),
+      calc(var(--lane-end) - var(--right-peek-w, 0px) + var(--cube-size) + 12px)
+    );
+  }
 }
 
 /* The status toast and the activity lane span that centred lane; the Undo
@@ -1954,6 +1985,17 @@
 }
 
 /* ── Narrow windows ──────────────────────────────────────── */
+
+/* On an iPad held upright equal flanks take more than the two islands need
+   and cut the project's name for it, which folded the modes' names away
+   (TopBar.tsx) with 300px of bar empty beside them: the modes stand between
+   the two, a little off the window's centre (view-mode.css gives them their
+   names without icons here). */
+@media (min-width: 760px) and (max-width: 879px) {
+  .app-shell > .topbar {
+    grid-template-columns: minmax(0, max-content) minmax(max-content, 1fr) auto;
+  }
+}
 
 /* Content-sized flanks: below 760px a centred mode switch leaves the
    project name under 160px, so the switch joins the actions on the right
@@ -2555,11 +2597,19 @@ button.command-rail svg {
   div.command-rail .command-more {
     grid-column: 1 / -1;
   }
+
+  /* An odd suggestion stands over Tools, on the rail's middle: at the row's
+     start the place beside it read as a missing icon. */
+  .command-rail-suggested > button.command-rail:last-child:nth-child(odd) {
+    grid-column: var(--tool-rail-last, 1 / -1);
+  }
 }
 
 @media (pointer: coarse) and (max-height: 540px) {
   .workspace.column-layout:has(.command-rail) {
     --tool-rail-columns: 3;
+    /* Three fill a row of three. */
+    --tool-rail-last: auto;
   }
 }
 
@@ -3168,8 +3218,9 @@ button.command-rail.is-suggested {
 }
 
 /* A row is the tool's button and its pin. The pin shows on hover and
-   focus, over the row's own end, so a hint has the whole width until then,
-   and stays, filled, while the tool is pinned. */
+   focus, at the row's own end, and stays, filled, while the tool is pinned.
+   A hint has the whole width until then, and ends before the pin while it
+   shows. */
 .command-tile-row {
   position: relative;
   display: flex;
@@ -3181,13 +3232,15 @@ button.command-rail.is-suggested {
   opacity: 0;
 }
 
-.command-tile-row:not(.is-pinned) .command-tile-pin:not(:hover) {
-  background: var(--color-surface-hover);
-}
-
 .command-tile-row:not(.is-pinned) .command-tile-pin {
   position: absolute;
   right: 2px;
+}
+
+@media (hover: hover) {
+  .command-tile-row:not(.is-pinned):is(:hover, :focus-within) .command-tile {
+    padding-right: 30px;
+  }
 }
 
 .command-tile-row:hover .command-tile-pin,
@@ -5548,7 +5601,10 @@ button.model-panel-grip[aria-expanded='true'] {
 :where(.workspace:not(.with-assistant))
   .viewer-area:has(.in-place-command):has(.workspace-toast:not(.hidden))
   .toast {
-  --lane-status: calc(var(--in-place-command-h, 38px) + 50px);
+  --lane-status: calc(
+    var(--in-place-command-h, 38px) +
+      max(50px, var(--workspace-status-live-h, 28px) + 22px)
+  );
 }
 
 /* The same 50px with the status row at a wrapped refusal's real height. */
@@ -6597,6 +6653,17 @@ button.model-panel-grip[aria-expanded='true'] {
   border-radius: var(--radius-sm);
   white-space: normal;
   overflow-wrap: anywhere;
+}
+
+/* On the bar's own edges, a gap above it: 8px in from the end it began 8px
+   left of a bar its own width. A phone places it between its rails
+   (phone-stage.css). */
+@media (min-width: 521px) {
+  .workspace-hint-help > p {
+    right: 0;
+    bottom: calc((var(--command-bar-h) + 24px) / 2 + 6px);
+    width: min(360px, 100%);
+  }
 }
 .workspace.with-assistant .workspace-hint-help,
 .command-bar-lane:has(.command-bar.open) > .workspace-hint-help {

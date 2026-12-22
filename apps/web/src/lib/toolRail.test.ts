@@ -4,6 +4,7 @@ import {
   DEFAULT_PINNED_TOOLS,
   drawerGroups,
   MAX_RECENT_TOOLS,
+  MAX_SUGGESTED_TOOLS,
   normalizeToolList,
   pinTool,
   railSections,
@@ -126,7 +127,9 @@ describe('tool rail suggestions', () => {
   it('follows what the document is ready for with nothing picked', () => {
     const profile = { ...READY, sketchCount: 1, closedProfileSketchCount: 1 };
     expect(suggestedTools(IDLE, profile, DEFAULT_PINNED_TOOLS)).toEqual([
-      'revolve'
+      'revolve',
+      'sphere',
+      'cone'
     ]);
     const twoBodies = { ...READY, liveBodyCount: 2 };
     expect(suggestedTools(IDLE, twoBodies, DEFAULT_PINNED_TOOLS)).toEqual([
@@ -134,6 +137,33 @@ describe('tool rail suggestions', () => {
       'chamfer',
       'shell'
     ]);
+  });
+
+  it('fills every place the rail holds for them, with nothing picked', () => {
+    // The rail keeps room for three. With one body only Chamfer and Shell
+    // were left past the pins, and the empty third looked like a missing
+    // icon above More.
+    for (const document of [
+      READY,
+      { ...READY, sketchCount: 1, closedProfileSketchCount: 0 },
+      { ...READY, sketchCount: 1, closedProfileSketchCount: 1 },
+      { ...READY, liveBodyCount: 1 },
+      {
+        ...READY,
+        liveBodyCount: 1,
+        sketchCount: 1,
+        closedProfileSketchCount: 1
+      },
+      { ...READY, liveBodyCount: 2 }
+    ]) {
+      expect(
+        suggestedTools(IDLE, document, DEFAULT_PINNED_TOOLS),
+        JSON.stringify(document)
+      ).toHaveLength(MAX_SUGGESTED_TOOLS);
+    }
+    expect(
+      suggestedTools(IDLE, { ...READY, liveBodyCount: 1 }, DEFAULT_PINNED_TOOLS)
+    ).toEqual(['chamfer', 'shell', 'mirror']);
   });
 
   it('never suggests a tool that cannot run', () => {

@@ -92,7 +92,7 @@ const ESCAPE_LABELS: Record<ReturnType<typeof escapeTarget>, string | null> = {
 const SKETCH_TOOL_SHORT: Record<string, string> = {
   select: 'Pick an entity',
   line: 'Click to start a line',
-  arc: 'Click the centre',
+  arc: 'Click the center',
   circle: 'Drag out the radius',
   rectangle: 'Drag corner to corner',
   slot: 'Pick the first center'
@@ -101,8 +101,8 @@ const SKETCH_TOOL_SHORT: Record<string, string> = {
 const SKETCH_TOOL_STEPS: Record<string, string> = {
   select: 'Click an entity to edit it, or pick a draw tool',
   line: 'Click to start a line, then click each point',
-  arc: 'Click the centre, then the start and end of the arc',
-  circle: 'Drag from the centre to set the radius',
+  arc: 'Click the center, then the start and end of the arc',
+  circle: 'Drag from the center to set the radius',
   rectangle: 'Click or drag from one corner to the other',
   slot: 'Pick the first center'
 };

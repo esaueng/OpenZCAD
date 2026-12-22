@@ -312,6 +312,22 @@ describe('the empty stage while a file comes in', () => {
 });
 
 describe('the notice lane beside the cube (#2608)', () => {
+  it('gives a line of text the room up to the cube, on the bar’s centre', () => {
+    // The card's lane keeps 44px from the cube; at 1280px that left a status
+    // 248px, and "Parameter Depth was not changed." lost its last words.
+    const css = sheet('quiet-stage.css');
+    const at = css.search(
+      /\.viewer-area :is\(\.workspace-toast, \.toast\) \{\s*--notice-end:\s*max\(\s*var\(--lane-right\),\s*calc\(\s*var\(--lane-end\) - var\(--right-peek-w, 0px\) \+ var\(--cube-size\) \+ 12px\s*\)\s*\)/
+    );
+    expect(at).toBeGreaterThan(-1);
+    const query = css.lastIndexOf('@media', at);
+    expect(css.slice(query, css.indexOf('{', query))).toBe(
+      '@media (min-width: 961px) '
+    );
+    // After the rule that works the lane out, whose specificity it shares.
+    expect(at).toBeGreaterThan(css.indexOf('--notice-centred-left: max('));
+  });
+
   it('ends the lane before the corner cube past 960px, keeping its centre', () => {
     // The import card, wider than the search bar, ran over the cube's
     // top-front-left corner at 1024 × 768. The lane's end takes the cube's

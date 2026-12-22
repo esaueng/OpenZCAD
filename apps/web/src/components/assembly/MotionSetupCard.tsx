@@ -284,8 +284,8 @@ function MotionSetupForm({
           </div>
           <span className="assembly-muted">
             {draft.move === 'slide'
-              ? 'Along the world axis, through the part’s centre.'
-              : 'About the world axis, through the part’s centre.'}
+              ? 'Along the world axis, through the part’s center.'
+              : 'About the world axis, through the part’s center.'}
           </span>
         </SetupStep>
         <SetupStep index={4} title="Range">

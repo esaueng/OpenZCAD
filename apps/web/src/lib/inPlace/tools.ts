@@ -5128,7 +5128,7 @@ const rib: InPlaceToolSpec = {
       id: 'side',
       label: 'Thickness',
       choices: [
-        { value: 'symmetric', label: 'Centred' },
+        { value: 'symmetric', label: 'Centered' },
         { value: 'first', label: 'One side' },
         { value: 'second', label: 'Other side' }
       ],

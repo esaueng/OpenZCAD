@@ -273,7 +273,7 @@ describe('S02-D composite centre snaps', () => {
     const named = collectSketchSnapTargets(f.objects, resolve, [f.composite]);
     expect(named).toHaveLength(ordinary.length);
     const centres = named.filter(
-      (target) => target.label === 'Rectangle 1 · Centre'
+      (target) => target.label === 'Rectangle 1 · Center'
     );
     expect(centres.length).toBeGreaterThan(0);
     // The diagonals' crossing, which outranks their midpoints, is named too.
@@ -289,7 +289,7 @@ describe('S02-D composite centre snaps', () => {
     expect(
       collectSketchSnapTargets(corner.objects, resolve, [
         corner.composite
-      ]).some((target) => target.label?.endsWith('· Centre'))
+      ]).some((target) => target.label?.endsWith('· Center'))
     ).toBe(false);
   });
 });

@@ -84,6 +84,8 @@ describe('Windows reserved device names (#2508)', () => {
     expect(exportFileStem('COM¹')).toBe('COM');
     expect(exportFileStem('Bracket')).toBe('Bracket');
     expect(exportFileStem('')).toBe('openzcad-part');
+    // An example downloads under the name the top bar shows.
+    expect(exportFileStem('Demo · Mounting Bracket')).toBe('Mounting-Bracket');
     for (const device of DEVICES) {
       expect(isWindowsReservedName(`${exportFileStem(device)}.3mf`)).toBe(
         false

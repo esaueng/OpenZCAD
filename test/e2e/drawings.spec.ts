@@ -32,7 +32,7 @@ function mode(page: Page, name: 'View' | 'Build' | 'Draw') {
 }
 
 async function viewCentreX(panel: Locator): Promise<number> {
-  return Number(await panel.getByLabel('Centre X (mm)').inputValue());
+  return Number(await panel.getByLabel('Center X (mm)').inputValue());
 }
 
 test('lays out, places, exports and fences a drawing sheet', { tag: '@ci-smoke' }, async ({
@@ -74,8 +74,8 @@ test('lays out, places, exports and fences a drawing sheet', { tag: '@ci-smoke' 
     name: 'Drawing properties'
   });
   await canvas.getByRole('button', { name: 'Front view' }).click();
-  await panel.getByLabel('Centre X (mm)').fill('120');
-  await panel.getByLabel('Centre X (mm)').press('Enter');
+  await panel.getByLabel('Center X (mm)').fill('120');
+  await panel.getByLabel('Center X (mm)').press('Enter');
   await expect.poll(() => viewCentreX(panel)).toBe(120);
   await canvas.focus();
   await page.keyboard.press('ArrowRight');

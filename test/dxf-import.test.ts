@@ -75,7 +75,7 @@ describe('DXF sketch import (D04)', () => {
       }
     ]);
     const result = importDxfSketch(text, 'mm');
-    expect(result.sourceUnit).toBe('millimetres');
+    expect(result.sourceUnit).toBe('millimeters');
     expect(result.dropped).toEqual({});
     expect(result.refused).toEqual({});
     expect(result.objects).toEqual([

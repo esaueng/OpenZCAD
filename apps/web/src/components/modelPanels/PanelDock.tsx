@@ -236,8 +236,9 @@ function titlesOf(entries: readonly PanelEntry[]): string {
  * while a pointer moves. A dragged panel lifts out of the layout (its column
  * keeps its place), shrinks to a chip beside the cursor and previews its
  * landing slot; hit-testing reads the lifted layout, never the preview. The
- * rail sliding over for a new column is the dock widths changing, which are
- * custom properties on `.workspace` rather than App state. Panel elements
+ * rail slides over for a new column by `--left-rail-slide` and
+ * `--right-rail-slide`, custom properties on `.workspace` rather than App
+ * state; the docks' own widths change on the drop. Panel elements
  * are reused while the App has not re-rendered, so a drag frame re-renders
  * no panel body. At a phone-width stage nothing draws here: the App shows
  * one panel in the phone lane instead.
@@ -420,8 +421,15 @@ export function PanelDock({
   const slotHosted = Boolean(
     slot && docked?.columns.some((column) => column.guest === slot.id)
   );
-  const leftWidth = docked ? docked.dockWidth.left : 0;
-  const rightWidth = docked ? docked.dockWidth.right : 0;
+  // While a panel is dragged the docks keep their resting widths too, so the
+  // bar, the notices, the ruler and the cube stand still until the drop: a new
+  // column hovered on the far side squeezed the bar onto the cube. Only the
+  // rail beside that column makes way, by the column's width.
+  const held = docked && resting && !resting.phone ? resting : docked;
+  const leftWidth = held ? held.dockWidth.left : 0;
+  const rightWidth = held ? held.dockWidth.right : 0;
+  const leftSlide = docked ? docked.dockWidth.left - leftWidth : 0;
+  const rightSlide = docked ? docked.dockWidth.right - rightWidth : 0;
   // A temporary panel sharing a docked column takes no width of its own.
   const slotWidth =
     resting &&
@@ -451,17 +459,21 @@ export function PanelDock({
     const workspace = layerRef.current?.closest<HTMLElement>('.workspace');
     workspace?.style.setProperty('--left-dock-w', `${leftWidth}px`);
     workspace?.style.setProperty('--right-dock-w', `${rightWidth}px`);
+    workspace?.style.setProperty('--left-rail-slide', `${leftSlide}px`);
+    workspace?.style.setProperty('--right-rail-slide', `${rightSlide}px`);
     workspace?.style.setProperty('--right-peek-w', `${peekWidth}px`);
     // Unmeasured, the stylesheet's own band (--lane-end) stands in.
     if (railBand === undefined) workspace?.style.removeProperty('--rail-band');
     else workspace?.style.setProperty('--rail-band', `${railBand}px`);
-  }, [leftWidth, rightWidth, peekWidth, railBand]);
+  }, [leftWidth, rightWidth, leftSlide, rightSlide, peekWidth, railBand]);
 
   useLayoutEffect(() => {
     const workspace = layerRef.current?.closest<HTMLElement>('.workspace');
     return () => {
       workspace?.style.removeProperty('--left-dock-w');
       workspace?.style.removeProperty('--right-dock-w');
+      workspace?.style.removeProperty('--left-rail-slide');
+      workspace?.style.removeProperty('--right-rail-slide');
       workspace?.style.removeProperty('--right-peek-w');
       workspace?.style.removeProperty('--rail-band');
     };

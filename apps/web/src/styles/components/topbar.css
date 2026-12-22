@@ -13,6 +13,16 @@
   color: var(--color-text-muted);
   background: var(--color-surface);
   border-bottom: var(--border-thin);
+  /* Labels, not text to copy: a drag from "Local only" lit every name on
+     the bar. */
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* What the bar opens is read, and typed in, as any other page is. */
+.topbar :is(input, .topbar-menu-panel) {
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .brand {
@@ -195,6 +205,9 @@
    theme) at medium weight rather than the subtle one, where 12px mono sat
    at the edge of legible. */
 .breadcrumb .mono {
+  /* Clear of the name button's own face and focus ring, which reach 5px past
+     the name. */
+  margin-left: 6px;
   font-size: var(--fs-xs);
   font-weight: var(--fw-medium);
   color: var(--color-text-muted);
@@ -498,7 +511,8 @@
 
 /* A shorter window cuts the File menu off between two rows, with nothing to
    say there were more: a shade at whichever edge has some, drawn by the
-   scroll position alone (as the workspace column does). */
+   scroll position alone (as the workspace column does). At the foot the
+   rows stand over it, so there they fade out themselves (below). */
 .file-menu > .topbar-menu-panel {
   background:
     linear-gradient(var(--color-surface) 30%, transparent) top / 100% 18px
@@ -510,6 +524,30 @@
     linear-gradient(transparent, var(--color-scroll-shade)) bottom / 100% 12px
       no-repeat scroll,
     var(--color-surface);
+}
+
+/* More below: the rows fade out at the panel's foot, and clear once the end
+   is reached (as the assembly sidebar's do). The shade alone, behind them,
+   went unseen at 1280 × 720, where the menu ended through the middle of a
+   row with Stored files past it. */
+@supports (animation-timeline: scroll()) {
+  .file-menu > .topbar-menu-panel::after {
+    content: '';
+    position: sticky;
+    bottom: -4px;
+    z-index: 1;
+    display: block;
+    height: 40px;
+    margin-top: -40px;
+    background: linear-gradient(to top, var(--color-surface) 15%, transparent);
+    opacity: 0;
+    pointer-events: none;
+    /* Through a property, as the dialog's footer sets it (primitives.css). */
+    --menu-scroll: scroll(nearest block);
+    animation: dialog-more linear both;
+    animation-timeline: var(--menu-scroll);
+    animation-range: calc(100% - 32px) 100%;
+  }
 }
 
 /* One line a row: the glyph, the action, and at the right edge what it takes

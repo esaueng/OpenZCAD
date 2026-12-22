@@ -14,6 +14,7 @@ import {
   browseCommands,
   loadRecentCommands,
   rankedCommands,
+  searchCommands,
   recordRecentCommand
 } from '../lib/commandSearch';
 import { ShortcutKeys } from './ShortcutKeys';
@@ -233,16 +234,18 @@ export function CommandBar({
   // The host rebuilds the command list every render; only rank it while
   // the list is up.
   const browsing = typed.trim().length === 0;
-  const entries = useMemo(() => {
+  const { entries, guessed } = useMemo(() => {
     if (!open || !searching) {
-      return [];
+      return { entries: [], guessed: false };
     }
-    return browsing
-      ? browseCommands(commands, recentIds)
-      : rankedCommands(commands, typed, recentIds).map((command) => ({
-          command,
-          recent: false
-        }));
+    if (browsing) {
+      return { entries: browseCommands(commands, recentIds), guessed: false };
+    }
+    const found = searchCommands(commands, typed, recentIds);
+    return {
+      entries: found.commands.map((command) => ({ command, recent: false })),
+      guessed: found.guessed
+    };
   }, [browsing, commands, open, recentIds, searching, typed]);
   const matches = useMemo(
     () => entries.map((entry) => entry.command),
@@ -259,12 +262,18 @@ export function CommandBar({
   // listed with its reason but is not the row Enter or Tab would take
   // (I24: a disabled Extrude was highlighted and ghost-completed).
   const firstEnabled = matches.findIndex((command) => !command.disabledReason);
-  const clampedIndex = Math.min(
-    activeIndex ?? (askRow ? askIndex : Math.max(firstEnabled, 0)),
-    Math.max(rowCount - 1, 0)
-  );
-  const activeCommand =
-    clampedIndex === askIndex ? undefined : matches[clampedIndex];
+  // A guess at a slip is offered, not chosen: "print" and Enter started a
+  // construction point. The first Enter or arrow takes the guess up, and the
+  // next Enter runs it.
+  const offered = guessed && !askRow && activeIndex === null;
+  const clampedIndex = offered
+    ? -1
+    : Math.min(
+        activeIndex ?? (askRow ? askIndex : Math.max(firstEnabled, 0)),
+        Math.max(rowCount - 1, 0)
+      );
+  const askActive = askRow && clampedIndex === askIndex;
+  const activeCommand = askActive ? undefined : matches[clampedIndex];
   const listShown = open && (commandMode || askRow);
   const hasRows = rowCount > 0;
   // Words matching no command list nothing, so "fil" looked like a search
@@ -405,14 +414,22 @@ export function CommandBar({
                 mounted with the list so the message lands in a live region
                 that already exists. */}
             <p
-              className={hasRows ? 'visually-hidden' : 'palette-empty'}
+              className={
+                guessed
+                  ? 'palette-guess'
+                  : hasRows
+                    ? 'visually-hidden'
+                    : 'palette-empty'
+              }
               role="status"
             >
-              {hasRows
-                ? ''
-                : browsing
-                  ? 'Nothing runs here now. Type to search every command.'
-                  : noMatchMessage(typed, touchOnly)}
+              {guessed
+                ? `No “${typed.trim()}”. Did you mean`
+                : hasRows
+                  ? ''
+                  : browsing
+                    ? 'Nothing runs here now. Type to search every command.'
+                    : noMatchMessage(typed, touchOnly)}
             </p>
             {hasRows && (
               <div
@@ -478,13 +495,13 @@ export function CommandBar({
                     type="button"
                     id={optionId(askIndex)}
                     role="option"
-                    aria-selected={clampedIndex === askIndex}
+                    aria-selected={askActive}
                     tabIndex={-1}
                     className={`palette-row palette-ask ${
-                      clampedIndex === askIndex ? 'active' : ''
+                      askActive ? 'active' : ''
                     }`}
                     onMouseMove={() => {
-                      if (clampedIndex !== askIndex) {
+                      if (!askActive) {
                         setActiveIndex(askIndex);
                       }
                     }}
@@ -499,7 +516,7 @@ export function CommandBar({
             )}
             {hasRows && (
               <p className="command-bar-keys" aria-hidden="true">
-                {clampedIndex === askIndex
+                {askActive
                   ? touchOnly
                     ? TOUCH_ASK
                     : KEYS_ASK
@@ -602,7 +619,9 @@ export function CommandBar({
             aria-describedby={askHintShown ? ASK_HINT_ID : undefined}
             aria-controls={listShown && hasRows ? LIST_ID : undefined}
             aria-activedescendant={
-              listShown && hasRows ? optionId(clampedIndex) : undefined
+              listShown && hasRows && !offered
+                ? optionId(clampedIndex)
+                : undefined
             }
             onFocus={(event) => {
               const from = event.relatedTarget;
@@ -687,6 +706,8 @@ export function CommandBar({
                 event.preventDefault();
                 if (activeCommand) {
                   runCommand(activeCommand);
+                } else if (offered) {
+                  setActiveIndex(Math.max(firstEnabled, 0));
                 } else if (question) {
                   // The ask row; or, with no provider, words that matched no
                   // command, which only the built-in recipes may still take.

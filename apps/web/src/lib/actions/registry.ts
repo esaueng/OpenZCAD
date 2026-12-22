@@ -103,6 +103,7 @@ export const COMPACT_ENTRIES: Readonly<
   'app-settings': 'overflow-menu',
   'app-help': 'overflow-menu',
   'app-about': 'overflow-menu',
+  'project-share': 'overflow-menu',
   'project-properties': 'overflow-menu',
   'project-history-text': 'overflow-menu',
   'project-convert-units': 'overflow-menu',
@@ -298,6 +299,7 @@ const COMMAND_BAR_ONLY: readonly (readonly [id: string, label: string])[] = [
   ['agent-connect-code', 'Connect an agent with a code'],
   ['project-rename', 'Rename project'],
   ['project-duplicate', 'Duplicate project'],
+  ['project-share', 'Share project…'],
   ['project-properties', 'Project properties…'],
   ['project-history-text', 'History as text'],
   ['project-convert-units', 'Convert stored units…'],
@@ -308,6 +310,7 @@ const COMMAND_BAR_ONLY: readonly (readonly [id: string, label: string])[] = [
   ['panel-parameters', 'Open Parameters'],
   ['panel-revisions', 'Open Revisions'],
   ['panel-diagnostics', 'Open Diagnostics'],
+  ['body-color', 'Body color…'],
   ['panel-comments', 'Open Comments']
 ];
 
@@ -340,9 +343,9 @@ export const DISPLAY_UNIT_ROWS: readonly (readonly [
   unit: string,
   label: string
 ])[] = [
-  ['mm', 'Show lengths in millimetres'],
-  ['cm', 'Show lengths in centimetres'],
-  ['m', 'Show lengths in metres'],
+  ['mm', 'Show lengths in millimeters'],
+  ['cm', 'Show lengths in centimeters'],
+  ['m', 'Show lengths in meters'],
   ['inch', 'Show lengths in inches']
 ];
 

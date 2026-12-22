@@ -691,8 +691,8 @@
 }
 
 .drawing-zoom-button:is(:disabled, [aria-disabled='true']) {
-  color: var(--color-text-subtle);
   cursor: default;
+  opacity: var(--opacity-disabled);
 }
 
 .drawing-zoom-level {

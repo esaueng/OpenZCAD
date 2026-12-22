@@ -61,8 +61,16 @@ describe('CAD import formats (#2381)', () => {
     expect(CAD_IMPORT_ACCEPT.split(',')).toEqual(
       expect.arrayContaining(['.igs', '.iges'])
     );
+    // The row holds the common ones and says there are more; the tooltip
+    // names every one.
+    const line = CAD_IMPORT_FORMAT_LINE.split(' · ');
+    expect(line.at(-1)).toBe('more');
+    expect(line.slice(0, -1)).toEqual(
+      CAD_IMPORT_FORMATS.slice(0, line.length - 1).map(({ label }) => label)
+    );
+    expect(line).toEqual(expect.arrayContaining(['STEP', 'IGES', 'STL']));
     for (const { label } of CAD_IMPORT_FORMATS) {
-      expect(CAD_IMPORT_FORMAT_LINE.split(' · ')).toContain(label);
+      expect(cadImportTitle({ shaprPair: false })).toContain(label);
     }
     expect(cadImportTitle({ shaprPair: false })).toBe(
       'Import STEP, IGES (exact B-rep solids), a mesh file (STL, 3MF, OBJ, GLB, PLY), or a DXF drawing'

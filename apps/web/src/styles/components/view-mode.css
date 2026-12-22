@@ -1233,15 +1233,6 @@
   }
 }
 
-/* Equal flanks would take more than the two islands beside it need there
-   (quiet-stage.css), and cut the project's name for it: the modes stand
-   between the two, a little off the window's centre. */
-@media (min-width: 721px) and (max-width: 879px) {
-  .app-shell > .topbar {
-    grid-template-columns: minmax(0, max-content) minmax(max-content, 1fr) auto;
-  }
-}
-
 /* Icons alone carry the modes below that, down to the phone bar that puts
    the labels under them (quiet-stage.css). The tooltip still names each. */
 @media (max-width: 720px) {

@@ -12656,7 +12656,7 @@ export function ModelViewer({
           rig.setInProgress([gesture.circleFirst, point], false);
           positionSketchDimLabel(
             event,
-            `${Math.round(Math.hypot(point.x - gesture.circleFirst.x, point.y - gesture.circleFirst.y) * 1000) / 1000} ${unitLabelRef.current} · centre 2 of 2`,
+            `${Math.round(Math.hypot(point.x - gesture.circleFirst.x, point.y - gesture.circleFirst.y) * 1000) / 1000} ${unitLabelRef.current} · center 2 of 2`,
             false
           );
           requestRender();

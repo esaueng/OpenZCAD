@@ -230,7 +230,7 @@ describe('D04 drawing DXF export', () => {
   it('reads back through a DXF reader: the lines import, the text and arrowheads are counted', async () => {
     const { page } = await drawn();
     const imported = importDxfSketch(sheetPageToDxf(page), 'mm');
-    expect(imported.sourceUnit).toBe('millimetres');
+    expect(imported.sourceUnit).toBe('millimeters');
     expect(imported.objects.length).toBeGreaterThan(20);
     expect(imported.dropped.TEXT).toBe(
       page.texts.filter((text) => text.text).length
