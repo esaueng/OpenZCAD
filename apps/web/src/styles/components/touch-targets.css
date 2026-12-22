@@ -156,6 +156,8 @@
   .palette-row,
   .assistant-suggestion,
   .assistant-verified-action,
+  .assistant-card button,
+  .assistant-link,
   .assistant-panel summary,
   .settings-head .settings-search {
     min-height: 44px;

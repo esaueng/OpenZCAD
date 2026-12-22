@@ -1544,14 +1544,10 @@
 }
 
 /* The assistant: the stage's whole height under the header, standing on the
-   prompt line, which stays at the foot while the conversation is up. */
+   prompt line, which stays at the foot while the conversation is up. Open
+   too: at the top, as the search alone is, the conversation covered it. */
 .app-shell[data-shell='compact'] .workspace.with-assistant .command-bar-lane {
   display: block;
-}
-
-.app-shell[data-shell='compact']
-  .workspace.with-assistant
-  .command-bar-lane:not(:has(.command-bar.open)) {
   position: fixed;
   inset: auto 0 var(--keyboard-inset, 0px);
   z-index: calc(var(--z-panel-float) + 4);
@@ -1561,7 +1557,9 @@
   background: var(--color-bg);
 }
 
-.app-shell[data-shell='compact'] .workspace.with-assistant .assistant-panel {
+.app-shell[data-shell='compact']
+  .workspace.with-assistant
+  :is(.assistant-panel, .command-bar.open .command-bar-float) {
   position: fixed;
   inset: calc(var(--compact-header-h) + env(safe-area-inset-top)) 0
     calc(
@@ -1578,10 +1576,20 @@
   clip-path: none;
 }
 
+/* The commands a word names take the conversation's place, not the field's,
+   and stand on the field as the conversation did. */
 .app-shell[data-shell='compact']
   .workspace.with-assistant:has(.command-bar.open.listing)
   .assistant-panel {
   display: none;
+}
+
+.app-shell[data-shell='compact']
+  .workspace.with-assistant
+  .command-bar-float
+  > .palette-list {
+  flex: 0 1 auto;
+  margin-top: auto;
 }
 
 .app-shell[data-shell='compact'] .assistant-panel :is(button, select) {
