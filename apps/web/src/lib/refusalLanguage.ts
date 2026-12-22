@@ -119,8 +119,7 @@ const CATEGORY_SENTENCES: Readonly<Record<string, string>> = {
   resource_limit:
     "This operation went past the exact kernel's budget for this kind of work.",
   quality_refused:
-    'The exact kernel could not build this exactly, and an approximate ' +
-    'result was declined.',
+    "An exact result can't be built here. Try a slightly different size or position.",
   nonconvergence:
     'The exact kernel could not settle where these surfaces meet.',
   tolerance_violation:

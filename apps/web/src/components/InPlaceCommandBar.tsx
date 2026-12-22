@@ -202,6 +202,8 @@ function profileOperationRows(input: ProfileOperationOptions) {
 
 export interface InPlaceCommandBarProps {
   title: string;
+  /** The command's own name, where `title` names the feature it edits. */
+  operation?: string;
   /** The effective operation shown on the shared Options disclosure. */
   operationLabel?: string;
   /** The solid profile tools share the operation disclosure and override controls. */
@@ -369,11 +371,60 @@ const PREVIEW_ELAPSED_AFTER_S = 2;
  * nothing to apply, applied (the request changed), or refused.
  */
 type EntryFlush = 'none' | 'applied' | 'refused';
+
+/**
+ * What the line leaves out, one press away beside it: a refusal's Why?,
+ * asked for in one word wherever it is said (EditRefusal, the keypad), or
+ * the note on a preview that built. Why? opens the explanation in plain
+ * words, whole where the line is cut short; the kernel's own text under it is
+ * named as what it is. Escape closes it before it cancels the command.
+ */
+function BarDetails({
+  explanation,
+  technical,
+  name
+}: {
+  /** The refusal in plain words, or null for a preview's note. */
+  explanation: string | null;
+  technical: string;
+  /** Shared with the bar's Options: one of the two is open at a time. */
+  name: string | undefined;
+}) {
+  const ref = useRef<HTMLDetailsElement>(null);
+  const [open, setOpen] = useState(false);
+  useOptionsEscape(ref, open);
+  return (
+    <details
+      ref={ref}
+      name={name}
+      className="in-place-command-options"
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+    >
+      <summary>{explanation === null ? 'Details' : 'Why?'}</summary>
+      <div className="in-place-command-options-panel oz-popover in-place-command-why">
+        {explanation === null ? (
+          <p>{technical}</p>
+        ) : (
+          <>
+            <p>{explanation}</p>
+            <p>The model is unchanged.</p>
+            <div className="in-place-command-technical">
+              <span>Technical details</span>
+              <p>{technical}</p>
+            </div>
+          </>
+        )}
+      </div>
+    </details>
+  );
+}
+
 /** The fields' entries in progress, which Done applies before finishing. */
 type PendingEntries = Set<() => EntryFlush>;
 
 export function InPlaceCommandBar({
   title,
+  operation,
   operationLabel: providedOperationLabel,
   profileOperation,
   icon = null,
@@ -493,7 +544,7 @@ export function InPlaceCommandBar({
     return () => window.clearInterval(timer);
   }, [building]);
   const refusalSummary = refusal
-    ? modelingRefusalSummary(refusal, title)
+    ? modelingRefusalSummary(refusal, operation ?? title)
     : null;
   // The rebuild's warning arrives as written: an adapter sentence, or the
   // kernel's own words ("Remus draft refused: … corner 139 …"). Only a plain
@@ -536,11 +587,19 @@ export function InPlaceCommandBar({
   // in one column under it.
   const tray = useCompactCommandTray();
   // The tray is the touch frame's (U12): its sentences are read, and its
-  // refusals shown, to a finger, which taps ("Tap the edges to fillet").
-  const pointerWords = (text: string) => (tray ? tapWording(text) : text);
+  // refusals shown, to a finger, which taps ("Tap the edges to fillet"). So
+  // are the regular bar's on a tablet with no mouse. Hints are written for a
+  // mouse ("click the value to type") and reworded here.
+  const touchOnly = useMediaQuery(TOUCH_ONLY_QUERY);
+  const pointerWords = (text: string) =>
+    tray || touchOnly ? tapWording(text) : text;
   const keypadSlot = useCompactKeypadSlot();
   const optionsRef = useRef<HTMLDetailsElement>(null);
   const optionsId = useId();
+  // Options and Why? open into the same space over the bar, so opening one
+  // closes the other. In the tray each has its own place in the sheet.
+  const foldName = useId();
+  const barFold = tray ? undefined : foldName;
   const [optionsOpen, setOptionsOpen] = useState(false);
   useOptionsEscape(optionsRef, optionsOpen);
   // A refusal needs the room to be read: it raises the sheet from peek.
@@ -764,14 +823,11 @@ export function InPlaceCommandBar({
         </button>
       ) : null}
       {technical && (
-        <details className="in-place-command-options">
-          {/* A refusal's cause is asked for in one word wherever it is said
-              (EditRefusal, the keypad); a preview's note is a detail. */}
-          <summary>{refusal ? 'Why?' : 'Details'}</summary>
-          <div className="in-place-command-options-panel oz-popover">
-            <p>{technical}</p>
-          </div>
-        </details>
+        <BarDetails
+          explanation={refusal && shown !== null ? pointerWords(shown) : null}
+          technical={technical}
+          name={barFold}
+        />
       )}
       {shownRecovery && (
         <button
@@ -825,6 +881,7 @@ export function InPlaceCommandBar({
         <details
           ref={optionsRef}
           id={optionsId}
+          name={barFold}
           className="in-place-command-options in-place-command-parameters"
           {...{ [TRAY_OPTIONS_ATTRIBUTE]: '' }}
           onToggle={(event) => {
@@ -1288,6 +1345,13 @@ function OptionRow({
           disabled={locked}
           onChange={(event) => onOption?.(option.id, event.target.value)}
         >
+          {/* Nothing chosen yet: a menu on its first entry would say it was,
+              and choosing that entry would change nothing. */}
+          {!option.choices.some((choice) => choice.value === option.value) && (
+            <option value={option.value} disabled hidden>
+              Choose…
+            </option>
+          )}
           {option.choices.map((choice) => (
             <option key={choice.value} value={choice.value} title={choice.tip}>
               {choice.label}

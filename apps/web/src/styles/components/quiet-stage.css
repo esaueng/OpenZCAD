@@ -5725,6 +5725,42 @@ button.model-panel-grip[aria-expanded='true'] {
   text-underline-offset: 2px;
 }
 
+/* Why? and a preview's Details answer over their own button at the line's
+   end (the bar's inset in from its edge), not at the far end of the bar,
+   where Options open. */
+.in-place-command-ways .in-place-command-why {
+  right: 12px;
+  left: auto;
+  width: max-content;
+  min-width: 0;
+  max-width: min(340px, 100% - 24px);
+}
+
+.in-place-command-why p {
+  margin: 0;
+  color: var(--color-text);
+  font-size: var(--fs-sm);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.in-place-command-why > p + p {
+  margin-top: 4px;
+  color: var(--color-text-muted);
+}
+
+/* The kernel's own words, for a report: under the explanation and quieter. */
+.in-place-command-technical {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: var(--border-thin);
+}
+
+.in-place-command-technical > :is(span, p) {
+  color: var(--color-text-muted);
+  font-size: var(--fs-xs);
+}
+
 /* Everything pressed, on one row that never wraps: what the command offers
    from the left, Cancel and Done held at the right. */
 .in-place-command-actions {
@@ -6297,8 +6333,11 @@ button.model-panel-grip[aria-expanded='true'] {
 /* Choices sit joined, as one control, and share the row's width. */
 .in-place-param-segments {
   display: flex;
-  /* One line only: a row too long for it becomes a menu (OptionRow). */
+  /* One line only: a row too long for it becomes a menu (OptionRow). Held to
+     the panel, or on a phone the track grew past the screen with its words
+     and never read as too long. */
   flex-wrap: nowrap;
+  max-width: 100%;
   overflow: hidden;
   gap: 2px;
   padding: 2px;

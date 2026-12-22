@@ -15233,7 +15233,10 @@ export function App() {
       sketchId: back.sketchId
     });
     sketchHistoryBoundaryRef.current = boundary;
-    setStatus(EXTRUDE_BACK_IN_SKETCH);
+    // Ended by another command (a Revolve from its Options), the sketch is
+    // only that command's ground: its bar speaks, not the Extrude it left.
+    if (tool === null && !inPlaceRef.current.active)
+      setStatus(EXTRUDE_BACK_IN_SKETCH);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runs on the mode change alone
   }, [interaction.mode]);
 
@@ -48850,6 +48853,7 @@ export function App() {
                       ? `Edit ${inPlace.editing.name}`
                       : inPlaceSpec.title
                   }
+                  operation={inPlaceSpec.title}
                   icon={inPlace.tool ? TOOL_META[inPlace.tool].icon : null}
                   hint={inPlace.hint}
                   previewDetail={inPlace.previewDetail}
