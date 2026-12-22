@@ -21049,10 +21049,17 @@ export function App() {
     if (!journaled && shelf.isShelfSealed(edit.accountId)) {
       const message = `Not stored ${hostWords().place}. Keep OpenZCAD open until your library syncs, or the change is lost.`;
       setStatus(message);
-      if (onStartScreenRef.current) {
-        announce(message, undefined, { tone: 'warning' });
-      }
+      if (onStartScreenRef.current) warnInLibrary(message);
     }
+  }
+
+  /** A warning about the library: it goes when a project opens. */
+  function warnInLibrary(message: string, repeatsStatusAt?: number) {
+    announce(message, undefined, {
+      tone: 'warning',
+      library: true,
+      repeatsStatusAt
+    });
   }
 
   /**
@@ -21063,9 +21070,7 @@ export function App() {
   function reportLibraryFailure(error: unknown, fallback: string) {
     const plain = describePlainFailure(error, { fallback, technical: true });
     setStatus(plain.message, plain.detail ? { detail: plain.detail } : {});
-    if (onStartScreenRef.current) {
-      announce(plain.message, undefined, { tone: 'warning', library: true });
-    }
+    if (onStartScreenRef.current) warnInLibrary(plain.message);
   }
 
   /** A pin or unpin, said with its way back. */
@@ -21127,10 +21132,8 @@ export function App() {
   async function handleRetryAccountListing() {
     const reached = await relistLibraryRef.current?.();
     if (reached === false) {
-      announce(
-        'Your account still could not be reached. Your projects remain saved on this device.',
-        undefined,
-        { tone: 'warning' }
+      warnInLibrary(
+        'Your account still could not be reached. Your projects remain saved on this device.'
       );
     }
   }
@@ -21153,7 +21156,7 @@ export function App() {
       // leave the account's under the old name.
       const message = `Your account could not be reached, so ${project.name} was not renamed. Try again once it is back.`;
       setStatus(message);
-      announce(message, undefined, { tone: 'warning' });
+      warnInLibrary(message);
       return false;
     }
     setBusy(true);
@@ -21162,7 +21165,7 @@ export function App() {
       return await renameInLibrary(
         {
           setStatus,
-          announce,
+          warn: warnInLibrary,
           reportLibraryFailure,
           setProjects,
           remoteVersions: remoteVersionsRef.current
@@ -23914,7 +23917,7 @@ export function App() {
         session,
         sessionNow: () => sessionRef.current,
         setStatus,
-        warn: (message) => announce(message, undefined, { tone: 'warning' }),
+        warn: warnInLibrary,
         importBackup: handleImportProject,
         chooseImportStorage,
         pending: pendingStartImportRef,
@@ -24456,9 +24459,7 @@ export function App() {
             `Project import failed. ${plain.message}`,
             plain.detail ? { detail: plain.detail } : {}
           );
-          if (onStartScreenRef.current) {
-            announce(plain.message, undefined, { tone: 'warning' });
-          }
+          if (onStartScreenRef.current) warnInLibrary(plain.message);
         }
         sink.finish({ tone: 'error', message: plain.message });
       } finally {

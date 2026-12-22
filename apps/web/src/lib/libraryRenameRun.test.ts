@@ -50,7 +50,7 @@ function host() {
   let projects: ProjectSummary[] = [PROJECT];
   const fake: LibraryRenameRunHost = {
     setStatus: vi.fn(),
-    announce: vi.fn(),
+    warn: vi.fn(),
     reportLibraryFailure: vi.fn(),
     setProjects: (next) => {
       projects = typeof next === 'function' ? next(projects) : next;
@@ -99,11 +99,7 @@ describe('renameInLibrary', () => {
     expect(fake.setStatus).toHaveBeenCalledWith('Open it to rename it.', {
       refusal: true
     });
-    expect(fake.announce).toHaveBeenCalledWith(
-      'Open it to rename it.',
-      undefined,
-      { tone: 'warning' }
-    );
+    expect(fake.warn).toHaveBeenCalledWith('Open it to rename it.');
     expect(projects()[0]!.name).toBe('Bracket');
   });
 
