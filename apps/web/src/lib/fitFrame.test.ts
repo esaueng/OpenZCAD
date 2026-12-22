@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  compactSheetCovers,
   compactSheetStands,
   compactSideSheetRect,
   cornersClearOfStage,
@@ -1241,6 +1242,21 @@ describe('the compact stage', () => {
     }
     sheet.hidden = true;
     expect(compactSheetStands(canvas)).toBe(false);
+  });
+
+  it('counts a sheet still gliding away as over the stage', () => {
+    const { canvas, add } = compact([393, 852], 760);
+    const sheet = add('compact-sheet', [0, 700, 393, 760], {
+      'data-detent': 'peek'
+    });
+    expect(compactSheetCovers(canvas)).toBe(false);
+    let playState = 'running';
+    sheet.getAnimations = () => [{ playState } as Animation];
+    expect(compactSheetCovers(canvas)).toBe(true);
+    playState = 'finished';
+    expect(compactSheetCovers(canvas)).toBe(false);
+    sheet.dataset.detent = 'half';
+    expect(compactSheetCovers(canvas)).toBe(true);
   });
 
   it('counts a model under a bar of the shell as covered', () => {

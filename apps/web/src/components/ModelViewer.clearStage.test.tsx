@@ -993,6 +993,61 @@ describe('ModelViewer compact stage', () => {
     }
   });
 
+  // Front, tapped over a part just fitted, turned about a target the fit had
+  // slid off the part's middle: it stood against the left edge, in view.
+  it('fits a named view of a part nobody has moved since it was fitted', () => {
+    layout.clear = true;
+    const props = viewerProps();
+    const stage = mount(props, true);
+    try {
+      stage.rerender({ ...props, fitSignal: 1 });
+      settle();
+      clock += 5;
+      const top = { view: 'top' as const, nonce: 1, requestedAt: clock };
+      stage.rerender({ ...props, fitSignal: 1, viewRequest: top });
+      settle();
+      const fitted = settled(stage.glides).at(-1)!;
+      // Placed by hand since, it keeps its zoom and turns about its target.
+      swipe(stage.view);
+      clock += 5;
+      const again = { view: 'top' as const, nonce: 2, requestedAt: clock };
+      stage.rerender({ ...props, fitSignal: 1, viewRequest: again });
+      settle();
+      const turned = settled(stage.glides).at(-1)!;
+      expect(turned.slice(0, 2)).not.toEqual(fitted.slice(0, 2));
+    } finally {
+      stage.view.unmount();
+    }
+  });
+
+  // Top, chosen on the phone's Display page, stayed small in the top half of
+  // the stage once the page had closed. Fit pressed there did the same.
+  it.each(['Fit', 'a named view'])(
+    'fits again once the sheet %s was asked for under has gone',
+    (asked) => {
+      const props = viewerProps();
+      const stage = mount(props, true);
+      try {
+        const since = openSheet(stage);
+        clock += 5;
+        stage.rerender(
+          asked === 'Fit'
+            ? { ...props, fitSignal: 1 }
+            : {
+                ...props,
+                viewRequest: { view: 'top', nonce: 1, requestedAt: clock }
+              }
+        );
+        settle();
+        stage.glides.mockClear();
+        closeSheet(stage, since);
+        expect(stage.glides).toHaveBeenCalledTimes(1);
+      } finally {
+        stage.view.unmount();
+      }
+    }
+  );
+
   // Fitted upright, the model stood in the middle fifth of a screen turned
   // to landscape; one the user had placed stays as placed.
   it('fits again a turned view that was a fit, and only that', () => {

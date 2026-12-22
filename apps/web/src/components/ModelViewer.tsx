@@ -421,6 +421,7 @@ import {
   type StageFit
 } from '../lib/heldView';
 import {
+  compactSheetCovers,
   compactSheetStands,
   compactSideSheetRect,
   cornersClearOfStage,
@@ -3298,6 +3299,20 @@ function noteFit(stage: StageCameraRef, canvas: HTMLElement) {
 }
 
 /**
+ * Records a fit the user asked for. Made beside a sheet standing over the
+ * compact stage, it is owed the room that sheet leaves: Top, chosen on a
+ * phone's Display page, stayed small in the top of the stage that page left.
+ */
+function noteAskedFit(stage: StageCameraRef, canvas: HTMLElement) {
+  noteFit(stage, canvas);
+  if (!compactSheetCovers(canvas)) return;
+  stage.current = {
+    ...stage.current,
+    held: { view: null, at: performance.now() }
+  };
+}
+
+/**
  * Keeps the compact stage's view before the app moves the camera for the
  * sheet standing over it, to give back once that has gone
  * (`lib/heldView.ts`). With no sheet up nothing would ask for it back, and
@@ -3415,8 +3430,9 @@ export function startRequestedView(
  * A view turns about the camera's target, which a fit beside a sheet or
  * above a tray slides off the model's middle: Top, tapped on a phone's cube
  * over a part fitted a moment before, cut a third of it off the screen. One
- * that was all in view is fitted from there; a close look at part of it
- * keeps its zoom, as everywhere.
+ * that was all in view is fitted from there, and so is any view of a part
+ * nobody has moved since it was fitted (`wasFit`): Front stood it against
+ * the left edge. A close look at part of it keeps its zoom, as everywhere.
  */
 function stageNamedView(
   context: Pick<
@@ -3425,7 +3441,8 @@ function stageNamedView(
   >,
   stage: StageCameraRef,
   view: CameraPose,
-  direction: THREE.Vector3
+  direction: THREE.Vector3,
+  wasFit: boolean
 ): CameraPose | null {
   const canvas = context.renderer.domElement;
   if (!canvas.closest('.app-shell[data-shell="compact"]')) return null;
@@ -3442,9 +3459,10 @@ function stageNamedView(
   const camera = context.camera.clone();
   camera.position.copy(view.position);
   camera.quaternion.copy(tweenOrientationFor(direction));
-  if (cornersClearOfStage(canvas, projectedCorners(box, camera))) return null;
+  if (!wasFit && cornersClearOfStage(canvas, projectedCorners(box, camera)))
+    return null;
   const fill = fitFill(canvas);
-  noteFit(stage, canvas);
+  noteAskedFit(stage, canvas);
   return computeFitPose(
     context.camera,
     targets,
@@ -20062,13 +20080,19 @@ export function ModelViewer({
   // A face re-armed by a commit (`movedFrom`) is watched too, so reopening
   // its value lifts it, but the sheet it is re-armed under only sets where
   // the sheet stood: the view is not moved off where a drag left its arrow.
+  //
+  // So are a running command's own handles, under the same rule: tapping a new
+  // box's Width brought the keypad up over the box, and the value was typed
+  // for a shape out of sight.
   const footClearanceKey =
     regionClearanceKey ??
     (offsetHandle
       ? `${offsetHandle.movedFrom ? 'rearmed' : 'picked'}|${
           offsetHandle.bodyId
         }|${offsetHandle.topologyId}`
-      : null);
+      : commandHandles.length > 0
+        ? `command|${commandHandles.map((handle) => handle.valueId).join(',')}`
+        : null);
   useEffect(() => {
     const context = contextRef.current;
     if (!context || !footClearanceKey) return;
@@ -20079,8 +20103,9 @@ export function ModelViewer({
     let frame = 0;
     let lastTop = Infinity;
     let stable = '';
-    // The first settled sheet a re-armed face sees is only where it stands.
-    let baselineOnly = footClearanceKey.startsWith('rearmed|');
+    // The first settled sheet a re-armed face or a command sees is only where
+    // it stands.
+    let baselineOnly = /^(rearmed|command)\|/.test(footClearanceKey);
     // Whether a hand took the camera (or held a handle) while the sheet
     // moved and settled: the camera's input count moved from where it stood
     // when the sheet started to (whatever the input was), or a handle drag
@@ -20097,11 +20122,13 @@ export function ModelViewer({
       stable = '';
       frame = requestAnimationFrame(check);
     };
+    const handleHeld = () =>
+      offsetDragActiveRef.current || commandDragRef.current !== null;
     function check() {
       if (
         context!.cameraGestureHeld() ||
         context!.cameraInputSerial() !== inputSerial ||
-        offsetDragActiveRef.current
+        handleHeld()
       ) {
         tookCamera = true;
       }
@@ -20124,9 +20151,7 @@ export function ModelViewer({
       // with the camera left to it while it rose.
       const risen = !baselineOnly && sheetRect.top < lastTop - 0.5;
       const handsOff =
-        !tookCamera &&
-        !context!.cameraGestureHeld() &&
-        !offsetDragActiveRef.current;
+        !tookCamera && !context!.cameraGestureHeld() && !handleHeld();
       lastTop = sheetRect.top;
       baselineOnly = false;
       tookCamera = false;
@@ -20140,7 +20165,8 @@ export function ModelViewer({
         ...regionFollowerRigsRef.current,
         offsetRigRef.current?.kind === 'offset-face'
           ? offsetRigRef.current
-          : null
+          : null,
+        ...[...commandRigsRef.current.values()].map((entry) => entry.rig)
       ].filter((rig): rig is DragRig => rig !== null);
       const handle = new THREE.Box3();
       for (const rig of rigs) handle.expandByObject(rig.group);
@@ -20162,10 +20188,14 @@ export function ModelViewer({
         reach.top = Math.min(reach.top, y);
         reach.bottom = Math.max(reach.bottom, y);
       }
-      const chip = offsetChipRef.current;
-      const chipRect =
-        chip && !chip.hidden ? chip.getBoundingClientRect() : null;
-      if (chipRect && chipRect.height > 0) {
+      const chips = [
+        offsetChipRef.current,
+        ...[...commandRigsRef.current.values()].map((entry) => entry.chip)
+      ];
+      for (const chip of chips) {
+        if (!chip || chip.hidden) continue;
+        const chipRect = chip.getBoundingClientRect();
+        if (!(chipRect.height > 0)) continue;
         reach.top = Math.min(reach.top, chipRect.top);
         reach.bottom = Math.max(reach.bottom, chipRect.bottom);
       }
@@ -21882,7 +21912,7 @@ export function ModelViewer({
       measureFitFrame(canvas),
       fill
     );
-    noteFit(stageCameraRef, canvas);
+    noteAskedFit(stageCameraRef, canvas);
     context.startCameraTween(
       pose,
       () => {
@@ -22262,6 +22292,8 @@ export function ModelViewer({
     if (!context || !viewRequest) {
       return;
     }
+    // Read before the request itself counts as the camera being asked for.
+    const wasFit = fitStands(stageCameraRef.current.fit, cameraUse(context));
     startRequestedView(
       context,
       viewRequest,
@@ -22269,7 +22301,7 @@ export function ModelViewer({
       sketchModeRef.current
         ? undefined
         : (view, direction) =>
-            stageNamedView(context, stageCameraRef, view, direction)
+            stageNamedView(context, stageCameraRef, view, direction, wasFit)
     );
   }, [viewRequest]);
 

@@ -118,10 +118,15 @@ export function TrayTrailing({ children }: { children: ReactNode }) {
 
 /** How long a sheet's change of height takes at most (its spring). */
 const SHEET_SETTLE_MS = 420;
+/** Between looks at one still moving after that: a busy phone is late. */
+const SHEET_LATE_MS = 100;
 
 /**
  * Runs `run` once the sheet around `from` has stopped moving: its height
- * transition ended, or the longest one has had time to. Returns a cancel.
+ * transition ended, or the longest one has had time to. One started late, as
+ * a tool's preview was built, was still on its way then, and the model was
+ * framed for the sliver of stage above it: that is waited for. Returns a
+ * cancel.
  */
 export function whenSheetSettles(
   from: Element | null,
@@ -137,7 +142,17 @@ export function whenSheetSettles(
       finish();
     }
   };
-  const timer = window.setTimeout(() => finish(), SHEET_SETTLE_MS);
+  const moving = () =>
+    (sheet?.getAnimations?.() ?? []).some(
+      (animation) =>
+        animation.playState === 'running' &&
+        (animation as CSSTransition).transitionProperty === 'height'
+    );
+  const look = () => {
+    if (moving()) timer = window.setTimeout(look, SHEET_LATE_MS);
+    else finish();
+  };
+  let timer = window.setTimeout(look, SHEET_SETTLE_MS);
   sheet?.addEventListener('transitionend', onEnd);
   function stop() {
     done = true;

@@ -108,6 +108,19 @@ export function compactSheetStands(canvas: HTMLElement): boolean {
 }
 
 /**
+ * Whether the stage measured now is not the one the sheet will leave: it
+ * stands over it, or is still gliding away. A named view closes the Display
+ * page it is chosen on, and is framed while that page is going.
+ */
+export function compactSheetCovers(canvas: HTMLElement): boolean {
+  if (compactSheetStands(canvas)) return true;
+  const sheet = compactShell(canvas)?.querySelector(COMPACT_SHEET);
+  return (sheet?.getAnimations?.() ?? []).some(
+    (animation) => animation.playState === 'running'
+  );
+}
+
+/**
  * Whether the modeling guide's card changes the clear stage on `canvas`: a
  * phone's across it, a wider stage's over its corner. The card asks for
  * the model to be framed clear of it only then; where it changes nothing
