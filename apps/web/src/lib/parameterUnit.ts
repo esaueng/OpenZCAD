@@ -33,7 +33,9 @@ interface Use {
  * Checked together rather than one at a time, as `suggestParameterQuantities`
  * does for typing a single one: `width / 2 - inset` takes two lengths, and
  * neither alone is one. Never claimed for a count. `holes * pitch` would be
- * an area if both were lengths, so neither of the two is labelled.
+ * an area if both were lengths, so neither of the two is labelled, and
+ * `holes * 12` is a length whichever of the two carries it, so it says
+ * nothing of `holes`: a name is only claimed where a count would not do.
  */
 export function parametersMeasuringLength(
   document: ProjectDocument
@@ -94,7 +96,50 @@ export function parametersMeasuringLength(
       settled = false;
     }
   }
-  return lengths;
+  return new Set(
+    [...lengths].filter((name) =>
+      uses.some(
+        (use) =>
+          use.parameter === null &&
+          use.names.includes(name) &&
+          !countWouldDo(use, name, lengths, scope, document.units)
+      )
+    )
+  );
+}
+
+/** A bare number in an expression, and whether it multiplies or divides. */
+interface Literal {
+  at: number;
+  text: string;
+  factor: boolean;
+}
+
+function bareNumbers(expression: string): Literal[] {
+  return [
+    ...expression.matchAll(/(?<![\w.])(?:\d+(?:\.\d*)?|\.\d+)(?![\w.'"°])/g)
+  ].map(({ 0: text, index: at }) => ({
+    at,
+    text,
+    factor:
+      /[*/^]$/.test(expression.slice(0, at).trimEnd()) ||
+      /^[*/^]/.test(expression.slice(at + text.length).trimStart())
+  }));
+}
+
+/** An expression with some of its bare numbers written as lengths. */
+function withLengths(
+  expression: string,
+  literals: readonly Literal[],
+  units: UnitSystem
+): string {
+  let text = '';
+  let end = 0;
+  for (const literal of literals) {
+    text += `${expression.slice(end, literal.at)}${literal.text} ${displayLengthName(units)}`;
+    end = literal.at + literal.text.length;
+  }
+  return text + expression.slice(end);
 }
 
 /**
@@ -103,19 +148,57 @@ export function parametersMeasuringLength(
  * does a 1: `(holes - 1) * 5` counts holes, it does not measure them.
  */
 function withLengthLiterals(expression: string, units: UnitSystem): string {
-  return expression.replace(
-    /(?<![\w.])(\d+(?:\.\d*)?|\.\d+)(?![\w.'"°])/g,
-    (literal, _number: string, at: number) => {
-      const before = expression.slice(0, at).trimEnd().at(-1);
-      const after = expression.slice(at + literal.length).trimStart()[0];
-      const factor = /[*/^]/;
-      return Number(literal) === 1 ||
-        (before && factor.test(before)) ||
-        (after && factor.test(after))
-        ? literal
-        : `${literal} ${displayLengthName(units)}`;
-    }
+  return withLengths(
+    expression,
+    bareNumbers(expression).filter(
+      (literal) => !literal.factor && Number(literal.text) !== 1
+    ),
+    units
   );
+}
+
+/**
+ * Whether a length field reads just as well with `name` a count, its length
+ * coming from a bare number or another name: `holes * 12` is 12 mm a hole.
+ * Each of those may be a number or a length, but a 1 only counts, and
+ * doubling or halving measures nothing: `wall * 2` is two walls.
+ */
+function countWouldDo(
+  use: Use,
+  name: string,
+  lengths: ReadonlySet<string>,
+  scope: Record<string, number>,
+  units: UnitSystem
+): boolean {
+  const others = [...new Set(use.names)].filter(
+    (other) => other !== name && lengths.has(other)
+  );
+  const literals = bareNumbers(use.expression).filter(({ text, factor }) => {
+    const value = Number(text);
+    return value !== 1 && !(factor && (value === 2 || value === 0.5));
+  });
+  const choices = others.length + literals.length;
+  // Too many readings to go through: no label rather than a guess.
+  if (choices > 8) return true;
+  const trial = { ...scope };
+  for (let reading = 0; reading < 2 ** choices; reading++) {
+    const measures = (index: number) => (reading & (1 << index)) !== 0;
+    const kinds: Record<string, ParameterKind> = {
+      ...parameterKindsOf(scope),
+      [name]: 'number'
+    };
+    others.forEach((other, index) => {
+      kinds[other] = measures(index) ? 'length' : 'number';
+    });
+    const text = withLengths(
+      use.expression,
+      literals.filter((_, index) => measures(others.length + index)),
+      units
+    );
+    if (lengthPower(text, withParameterKinds(trial, kinds), units) === 1)
+      return true;
+  }
+  return false;
 }
 
 /** Whether an expression gives a length (a bare number is one in a field). */
@@ -124,14 +207,31 @@ function reads(
   scope: Record<string, number>,
   documentUnits: UnitSystem
 ): boolean {
+  const power = lengthPower(expression, scope, documentUnits);
+  return power === 0 || power === 1;
+}
+
+/** The power of length an expression gives, or null where it gives none. */
+function lengthPower(
+  expression: string,
+  scope: Record<string, number>,
+  documentUnits: UnitSystem
+): number | null {
   try {
     const { length, angle } = getExpressionDimensions(expression, scope, {
       documentUnits
     });
-    return angle === 0 && (length === 0 || length === 1);
+    return angle === 0 ? length : null;
   } catch {
-    return false;
+    return null;
   }
+}
+
+/** Whether an expression writes a unit of its own: `2 in`, `gap + 5 mm`. */
+export function namesOwnUnit(expression: string): boolean {
+  return /(?<![\p{L}\p{N}_.])(?:\d+\.?\d*|\.\d+)\s*(?!e[-+]?\d)[\p{L}'"°]/iu.test(
+    expression
+  );
 }
 
 /**
