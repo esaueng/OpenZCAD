@@ -45868,6 +45868,7 @@ export function App() {
         ) : viewMode ? (
           <LazyCompactModeTray
             mode="view"
+            player={{ projectId: doc.projectId, assembly: doc.assembly }}
             measure={{
               on: measuring,
               toggle: toggleMeasure,
@@ -46477,6 +46478,7 @@ export function App() {
             }
             view={viewportGeometry}
             assemblyOwnRowParts={componentRows.own}
+            assemblyAtRest={(viewMode || tweakMode) && !measuring}
             // #2365: the kept results were taken on the project's geometry;
             // none is drawn over a previewed version's.
             measurementAnnotations={viewportMeasurementAnnotations(
@@ -47279,7 +47281,7 @@ export function App() {
                       }
                     />
                   )}
-                  {viewMode && (
+                  {viewMode && !compactModeTray && (
                     <AssemblyPlayer
                       projectId={doc.projectId}
                       assembly={doc.assembly}

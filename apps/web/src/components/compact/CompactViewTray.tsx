@@ -3,6 +3,7 @@ import { useEffect, useRef, type ComponentProps, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { AxisTriadIcon, DisplayModeIcon } from '../ViewerRailIcons';
 import { PartsList, PartsListModeProvider } from '../ViewModeRail';
+import { AssemblyPlayer } from '../assembly/AssemblyPlayer';
 import { useCompactTray } from './compactSlots';
 import {
   TrayPage,
@@ -33,6 +34,8 @@ export interface CompactViewTrayProps {
   display: CompactDisplayControls;
   views: CompactViewsControls;
   parts: ComponentProps<typeof PartsList>;
+  /** The open project's assembly, for its motion player. */
+  player?: { projectId: string } & ComponentProps<typeof AssemblyPlayer>;
   /** A page rose over the stage's foot: keep the model in view above it. */
   onStageCovered?(): void;
 }
@@ -132,7 +135,8 @@ function useSectionPickSheet(
  * the handler View's bar and rail run on the regular stage.
  */
 export function CompactViewTray(props: CompactViewTrayProps) {
-  const { measure, section, display, views, parts, onStageCovered } = props;
+  const { measure, section, display, views, parts, player, onStageCovered } =
+    props;
   const tray = useCompactTray();
   const page = tray?.page ?? null;
   useMeasurePage(measure);
@@ -184,6 +188,18 @@ export function CompactViewTray(props: CompactViewTrayProps) {
     <>
       <TrayRow label="View tools" items={items} page={page} />
       {sectionPickPrompt}
+      {/* On the stage over the undo pair, in the row the shell keeps clear of
+          its tray and the inspect palette. At the desktop's foot it lay under
+          the iPad's tray and across the iPhone's scale bar. */}
+      {player && tray?.stageHost
+        ? createPortal(
+            <AssemblyPlayer
+              key={player.projectId}
+              assembly={player.assembly}
+            />,
+            tray.stageHost
+          )
+        : null}
       <TrayPage page="measure" onStageCovered={onStageCovered}>
         {measure.dock}
       </TrayPage>

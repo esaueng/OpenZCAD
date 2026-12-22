@@ -100,6 +100,12 @@ export interface AssemblyViewModel {
   exploded: boolean;
   /** Offsets the matrices carry while exploded, by component (world). */
   explodeOffsets: Map<string, Vector3>;
+  /**
+   * View and Tweak: the saved pose alone (`restAssemblyView`). Parts are
+   * drawn where the assembly puts them, and nothing else of Assemble is:
+   * picks, drags and menus stay those of the model.
+   */
+  atRest?: true;
 }
 
 type ViewRuntime = Pick<
@@ -269,6 +275,54 @@ export function panelAssemblyView(
   return buildAssemblyView(document, runtime, (bodyId) =>
     isLiveAssemblyBody(document, bodyId)
   );
+}
+
+/**
+ * The assembly as saved, for a mode that only shows it. View and Tweak drew
+ * every part where it was modelled, so the same project stood open at 30° in
+ * Assemble and closed everywhere else, and jumped with each change of mode.
+ * Null when nothing is posed.
+ */
+export function restAssemblyView(
+  document: ProjectDocument,
+  parts: ReturnType<typeof assemblyViewParts>
+): AssemblyViewModel | null {
+  const view = buildAssemblyView(document, SAVED_VIEW, undefined, parts);
+  if (!view || view.matrices.size === 0) return null;
+  return { ...view, glyphs: [], otherBodyIds: [], atRest: true };
+}
+
+/**
+ * The body a pick at rest is on. A second occurrence of a part is drawn as
+ * a copy only the viewport knows; the model has its source body.
+ */
+export function pickedAssemblyBody(
+  view: Pick<AssemblyViewModel, 'atRest' | 'copiesByBody'> | null,
+  bodyId: BodyId
+): BodyId {
+  if (view?.atRest)
+    for (const [source, copies] of view.copiesByBody)
+      if (copies.includes(bodyId)) return source;
+  return bodyId;
+}
+
+/** A mesh's xyz run at a column-major pose; the same run without one. */
+export function posedPositions<T extends ArrayLike<number>>(
+  positions: T,
+  pose: readonly number[] | undefined
+): T | Float32Array {
+  if (!pose) return positions;
+  const placed = new Float32Array(positions.length);
+  for (let i = 0; i + 2 < positions.length; i += 3) {
+    const [x, y, z] = [positions[i]!, positions[i + 1]!, positions[i + 2]!];
+    for (let row = 0; row < 3; row += 1)
+      placed[i + row] =
+        pose[row]! * x +
+        pose[row + 4]! * y +
+        pose[row + 8]! * z +
+        pose[row + 12]!;
+  }
+  return placed;
 }
 
 export function buildAssemblyView(

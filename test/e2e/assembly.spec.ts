@@ -19,7 +19,8 @@ import {
   expect,
   expectBodyCount,
   stubApi,
-  test
+  test,
+  waitForStillViewport
 } from './openzcad-fixtures';
 
 /**
@@ -856,3 +857,60 @@ for (const [width, height] of [
     }
   );
 }
+
+// View and Tweak drew every part where it was modelled, so an assembly
+// jumped apart on the way to them and back on the way to Assemble.
+test('View and Tweak show the pose Assemble shows', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const document = blades('Saved pose', true);
+  const assembly = document.assembly!;
+  await openDocument(page, {
+    ...document,
+    assembly: {
+      ...assembly,
+      joints: assembly.joints.map((joint) => ({ ...joint, values: [30] }))
+    }
+  });
+  const parts = async () => {
+    await waitForStillViewport(page);
+    return page.locator('.viewer-host canvas').evaluate(
+      (element) =>
+        new Promise<number[]>((resolve) => {
+          element.dispatchEvent(
+            new CustomEvent('openzcad:e2e-bodies-in-view', {
+              detail: {
+                resolve: ({
+                  screen
+                }: {
+                  screen: Record<'left' | 'top' | 'right' | 'bottom', number>;
+                }) =>
+                  resolve([
+                    screen.left,
+                    screen.top,
+                    screen.right,
+                    screen.bottom
+                  ])
+              }
+            })
+          );
+        })
+    );
+  };
+  const furthest = (a: number[], b: number[]) =>
+    Math.max(...a.map((value, index) => Math.abs(value - b[index]!)));
+  const mode = (name: string) =>
+    page.getByRole('button', { name, exact: true }).click();
+
+  const modelled = await parts();
+  await assemble(page);
+  await expect(panel(page)).toContainText('30.0°');
+  const assembled = await parts();
+  expect(furthest(assembled, modelled)).toBeGreaterThan(20);
+  for (const name of ['View', 'Tweak']) {
+    await mode(name);
+    expect(furthest(await parts(), assembled), name).toBeLessThan(1);
+  }
+  // Build edits each part where it is modelled.
+  await mode('Build');
+  expect(furthest(await parts(), modelled)).toBeLessThan(1);
+});

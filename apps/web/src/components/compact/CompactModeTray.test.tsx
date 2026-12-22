@@ -10,6 +10,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   toEntityId,
   toParameterId,
+  type AssemblySet,
   type ParameterNode
 } from '@openzcad/shared';
 import { act } from 'react';
@@ -222,6 +223,34 @@ describe('the compact tray', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Back' }));
     await waitFor(() => expect(detent()).toBe('peek'));
     expect(screen.queryByRole('heading', { name: 'Views' })).toBeNull();
+  });
+
+  it("stands View's motion player on the stage's own row, over the undo pair", async () => {
+    // At the desktop's foot it lay under the iPad's tray and across the
+    // iPhone's scale bar and Loop could not be tapped.
+    const player = {
+      projectId: 'scissors',
+      assembly: {
+        components: [],
+        joints: [],
+        positions: [],
+        studies: [
+          {
+            id: 'study',
+            name: 'Snip',
+            durationS: 2,
+            playback: 'loop',
+            tracks: []
+          }
+        ]
+      } as unknown as AssemblySet
+    };
+    render(
+      shell('view', <CompactModeTray mode="view" {...viewProps({ player })} />)
+    );
+    const bar = await screen.findByRole('group', { name: 'Motion player' });
+    expect(bar.closest('.compact-stage-tray')).not.toBeNull();
+    expect(bar.closest('.compact-stage-controls')).not.toBeNull();
   });
 
   it('takes a raised tray back to peek when its page goes', async () => {

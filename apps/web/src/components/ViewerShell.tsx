@@ -184,6 +184,8 @@ interface ViewerShellProps {
    * (`AssemblyComponentRows.own`), not as a live body other parts share.
    */
   assemblyOwnRowParts?: AssemblyOwnRowParts;
+  /** Draw an assembly's parts at their saved pose (View, Tweak). */
+  assemblyAtRest?: boolean;
   sketches: SketchOverlay[];
   measurementAnnotations: MeasurementViewportAnnotation[];
   measurementCloudSync?: MeasurementCloudSyncState;
@@ -579,6 +581,7 @@ export function ViewerShell({
   projectId,
   view,
   assemblyOwnRowParts,
+  assemblyAtRest = false,
   sketches,
   measurementAnnotations,
   measurementCloudSync,
@@ -841,8 +844,18 @@ export function ViewerShell({
     onSectionOverlapNote?.(sectionOverlapText);
     return () => onSectionOverlapNote?.(null);
   }, [onSectionOverlapNote, sectionOverlapText]);
-  // Assemble's posed view of the same document; null outside Assemble.
-  const assemblyView = useAssemblyView(view.document, assemblyOwnRowParts);
+  // Assemble's posed view of the same document; View and Tweak draw its
+  // saved pose. Whatever is measured, sectioned or commented on is read
+  // where the parts were modelled, so they stand there meanwhile.
+  const assemblyView = useAssemblyView(
+    view.document,
+    assemblyOwnRowParts,
+    assemblyAtRest &&
+      !commentPlacing &&
+      !sectionPlanePick &&
+      !settings.sectionView &&
+      measurementAnnotations.length === 0
+  );
   // D07: the selected face, for Objects' PMI rows (a click keeps its point).
   // Loaded on demand: none of the PMI code is in an eagerly loaded chunk.
   useEffect(() => {

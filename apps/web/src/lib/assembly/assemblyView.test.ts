@@ -15,7 +15,11 @@ import {
   buildAssemblyView,
   MOTION_SETUP_PREVIEW_JOINT_ID,
   jointFromTool,
-  nextJointName
+  nextJointName,
+  assemblyViewParts,
+  pickedAssemblyBody,
+  posedPositions,
+  restAssemblyView
 } from './assemblyView';
 import { playbackFrame } from './assemblyPlayback';
 import type { AssemblyJointToolState } from './assemblyRuntime';
@@ -339,6 +343,64 @@ describe('assembly view model', () => {
       3000
     );
     expect(back?.overrides.get('joint_pivot')?.[0]).toBeCloseTo(0, 9);
+  });
+});
+
+describe('the assembly at rest, in View and Tweak', () => {
+  it('is the pose Assemble shows, with a copy picked as the body it draws', () => {
+    const { manager, a, b } = scissors();
+    const rest = () =>
+      restAssemblyView(
+        manager.document,
+        assemblyViewParts(manager.document, () => true)
+      )!;
+    manager.execute(
+      commandFactories.addAssemblyComponents({
+        components: [
+          {
+            componentId: 'comp_copy',
+            name: 'Blade A 2',
+            bodyId: a,
+            grounded: false,
+            placement: {
+              translation: { x: 40, y: 0, z: 0 },
+              rotation: { x: 0, y: 0, z: 0, w: 1 }
+            }
+          }
+        ]
+      })
+    );
+    const view = rest();
+    expect(view.matrices).toEqual(
+      buildAssemblyView(manager.document, runtime)!.matrices
+    );
+    // Nothing else of Assemble's is drawn: no glyphs, nothing dimmed.
+    expect(view.glyphs).toEqual([]);
+    expect(view.otherBodyIds).toEqual([]);
+
+    const copy = view.renderBodyByComponent.get('comp_copy')!;
+    expect(copy).not.toBe(a);
+    expect(pickedAssemblyBody(view, copy)).toBe(a);
+    expect(pickedAssemblyBody(view, b)).toBe(b);
+    // Assemble picks the occurrence itself.
+    expect(
+      pickedAssemblyBody(buildAssemblyView(manager.document, runtime), copy)
+    ).toBe(copy);
+    expect([
+      ...posedPositions([1, 2, 3, 0, 0, 0], view.matrices.get(copy))
+    ]).toEqual([41, 2, 3, 40, 0, 0]);
+    const own = [1, 2, 3];
+    expect(posedPositions(own, undefined)).toBe(own);
+  });
+
+  it('is nothing in a project without an assembly', () => {
+    const document = createProjectDocument('Part', toUserId('user_view'));
+    expect(
+      restAssemblyView(
+        document,
+        assemblyViewParts(document, () => true)
+      )
+    ).toBeNull();
   });
 });
 

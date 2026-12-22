@@ -732,6 +732,61 @@ test.describe('View and Tweak in the compact sheet', () => {
     }
   );
 
+  // At the desktop's foot the player lay under the tablet's tray, half its
+  // controls out of reach, and across the scale bar and the undo pair.
+  for (const size of [...SIZES, { width: 1194, height: 834 }])
+    test(`plays an assembly from View at ${size.width}×${size.height}`, async ({
+      page
+    }) => {
+      test.setTimeout(180_000);
+      await page.setViewportSize(size);
+      await stubAnonymousApi(page);
+      await page.addInitScript(
+        ([key, layout]) => localStorage.setItem(key!, layout!),
+        [LAYOUT_KEY, size.width > 1000 ? 'tablet' : 'compact']
+      );
+      await page.goto('/');
+      await page.getByRole('button', { name: /^Open demo: Scissors/ }).tap();
+      await expect(
+        page.locator('.app-shell[data-shell="compact"]')
+      ).toBeVisible({ timeout: 60_000 });
+      // A tablet's header has room for the modes themselves.
+      if (size.width > 1000)
+        await page.getByRole('button', { name: 'View', exact: true }).tap();
+      else await tapMode(page, 'View');
+      const player = page.getByRole('group', { name: 'Motion player' });
+      await settledControl(page, player);
+      await expect(page.locator('.assembly-player')).toHaveCount(1);
+      await expectTidy(page);
+      // Clear of the tray, the undo pair, Fit and the tool palette.
+      const box = (await player.boundingBox())!;
+      for (const other of [
+        '.compact-sheet',
+        '.compact-history',
+        '.compact-fit',
+        '.inspect-palette'
+      ]) {
+        const near = await page.locator(other).first().boundingBox();
+        if (!near) continue;
+        const across =
+          Math.min(box.x + box.width, near.x + near.width) -
+          Math.max(box.x, near.x);
+        const down =
+          Math.min(box.y + box.height, near.y + near.height) -
+          Math.max(box.y, near.y);
+        expect(Math.min(across, down), other).toBeLessThanOrEqual(0);
+      }
+      const loop = player.getByRole('button', { name: 'Loop' });
+      const looping = await loop.getAttribute('aria-pressed');
+      await loop.tap();
+      await expect(loop).not.toHaveAttribute('aria-pressed', looping!);
+      await player.getByRole('button', { name: 'Play', exact: true }).tap();
+      await expect(
+        player.getByRole('button', { name: 'Pause', exact: true })
+      ).toBeVisible();
+      await player.getByRole('button', { name: 'Stop' }).tap();
+    });
+
   test(
     'a view-only link’s visitor makes a copy from More',
     { tag: '@ci-smoke' },
