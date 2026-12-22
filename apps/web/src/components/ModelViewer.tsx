@@ -22221,6 +22221,8 @@ export function ModelViewer({
         ...context.bodyGroup.children,
         ...(parameterPreviewController.current?.group.children ?? [])
       ].filter((child) => child.visible);
+      // Whether they are a body still being made, in its value chips.
+      let making = false;
       const reached = visibleBox(targets);
       // Nothing to frame yet: still owed, looked at again as bodies arrive.
       if (reached.isEmpty()) {
@@ -22289,7 +22291,10 @@ export function ModelViewer({
             return object?.visible ? [object] : [];
           }
         );
-        if (made.length > 0) targets = made;
+        if (made.length > 0) {
+          targets = made;
+          making = true;
+        }
       } else {
         let turned = pending.rescue === true;
         if (verdict === 'drop') {
@@ -22332,7 +22337,7 @@ export function ModelViewer({
           holdStageView(context, stageCameraRef);
         }
       }
-      const stage = measureClearStageRequestFrame(canvas);
+      const stage = measureClearStageRequestFrame(canvas, { chips: making });
       if (!stage) return;
       const fill = fitFill(canvas);
       const pose = computeFitPose(

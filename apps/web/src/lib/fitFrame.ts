@@ -524,17 +524,19 @@ export function measureFitFrame(
  * into, keeping a side band down to a fifth of the width (beside a 1024 ×
  * 768 tablet's Tools drawer), and less the command bar's lane, as a
  * creation frame is (a reframe left a corner under the bar: review on
- * #1983). Undefined means the whole canvas.
+ * #1983). Undefined means the whole canvas. `chips` is a body still being
+ * made, which wears its value chips (`belowValueChip`).
  */
 export function measureClearStageRequestFrame(
-  canvas: HTMLElement
+  canvas: HTMLElement,
+  { chips = false }: { chips?: boolean } = {}
 ): NdcFrame | undefined {
   const frame = measureFitFrame(canvas, { request: true });
   const full = { minX: -1, maxX: 1, minY: -1, maxY: 1 };
   const cut = aboveCommandLane(canvas, frame ?? full);
   // The compact shell's stage never is the whole canvas (its bars stand over
   // it), and a tablet turned or narrowed can crop a model nothing covers.
-  if (compactShell(canvas)) return cut;
+  if (compactShell(canvas)) return chips ? belowValueChip(canvas, cut) : cut;
   return cut.minY === full.minY &&
     cut.maxY === full.maxY &&
     cut.minX === full.minX &&
@@ -739,6 +741,9 @@ export function measurePickFrame(canvas: HTMLElement): NdcFrame | undefined {
   );
 }
 
+/** A value chip, 28 px tall, and the arrow's tip under it. */
+const CREATION_CHIP_ROOM_PX = 48;
+
 /**
  * The stage a creation preview is kept in: what Fit frames into, less the
  * bottom lane too, where the command's own bar (its Done) and the search
@@ -746,10 +751,28 @@ export function measurePickFrame(canvas: HTMLElement): NdcFrame | undefined {
  * Always a frame, the whole canvas when nothing covers it.
  */
 export function measureCreationFrame(canvas: HTMLElement): NdcFrame {
-  return aboveCommandLane(
+  return belowValueChip(
     canvas,
-    measureFitFrame(canvas) ?? { minX: -1, maxX: 1, minY: -1, maxY: 1 }
+    aboveCommandLane(
+      canvas,
+      measureFitFrame(canvas) ?? { minX: -1, maxX: 1, minY: -1, maxY: 1 }
+    )
   );
+}
+
+/**
+ * `frame` short of the compact shell's header by a value chip. The height's
+ * chip stands over the top of what is being made, and there the bar is part
+ * of the stage: the chip ended up under its pills, where it cannot be read
+ * or tapped. Left as it is where that would take most of it.
+ */
+function belowValueChip(canvas: HTMLElement, frame: NdcFrame): NdcFrame {
+  const { height } = canvas.getBoundingClientRect();
+  if (!compactShell(canvas) || !(height > 0)) return frame;
+  const maxY = frame.maxY - (CREATION_CHIP_ROOM_PX / height) * 2;
+  return maxY - frame.minY >= (frame.maxY - frame.minY) / 3
+    ? { ...frame, maxY }
+    : frame;
 }
 
 /**

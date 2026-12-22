@@ -24,7 +24,8 @@ const PHONE = { width: 440, height: 956 };
 async function openCompact(
   page: Page,
   scheme: 'light' | 'dark',
-  document: ProjectDocument | null = null
+  document: ProjectDocument | null = null,
+  size = PHONE
 ) {
   await stubApi(page, { panelLayout: MODEL_ONLY });
   if (document) {
@@ -48,7 +49,7 @@ async function openCompact(
   }
   await preferCompact(page);
   await page.emulateMedia({ colorScheme: scheme });
-  await page.setViewportSize(PHONE);
+  await page.setViewportSize(size);
   await page.goto('/');
   await newCompactProject(page);
   await expectCompactWorkspace(page);
@@ -880,5 +881,50 @@ test.describe('the compact stage over a running Extrude (iPhone review)', () => 
       })
       .toBeGreaterThan(60);
   });
+
+  for (const size of [
+    { width: 375, height: 667 },
+    { width: 852, height: 393 }
+  ]) {
+    test(`keeps a new box's Height value under the header once it is typed, ${size.width}×${size.height}`, async ({
+      page
+    }) => {
+      test.setTimeout(240_000);
+      await openCompact(page, 'light', null, size);
+      await sheet(page)
+        .getByRole('group', { name: 'Build tray' })
+        .getByRole('button', { name: 'Box', exact: true })
+        .tap();
+      const height = page
+        .locator('.handle-value-chip')
+        .filter({ hasText: 'Height' });
+      await height.tap();
+      const keypad = page.locator('.numeric-keypad');
+      await expect(keypad).toBeVisible();
+      await waitForSheetToSettle(page);
+      for (const digit of ['9', '0']) {
+        await keypad.getByRole('button', { name: digit, exact: true }).tap();
+      }
+      await keypad.getByRole('button', { name: /^Apply/ }).tap();
+      await expect(keypad).toHaveCount(0);
+      await expect(height).toContainText('90');
+      await waitForSheetToSettle(page);
+      // The box is fitted again in the room the keypad leaves; its chip
+      // ended under the header's pills.
+      await expect
+        .poll(
+          async () => {
+            await waitForStillViewport(page);
+            const chip = (await height.boundingBox())!;
+            const header = (await page
+              .locator('.compact-header')
+              .boundingBox())!;
+            return chip.y - (header.y + header.height);
+          },
+          { timeout: 20_000 }
+        )
+        .toBeGreaterThanOrEqual(0);
+    });
+  }
 
 });
