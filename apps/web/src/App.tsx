@@ -295,6 +295,7 @@ import {
   TriangleRight,
   Undo2,
   Upload,
+  UserPlus,
   ZoomIn
 } from 'lucide-react';
 import {
@@ -1948,13 +1949,14 @@ function CompactActionSheet(props: ComponentProps<typeof ContextMenu>) {
  * frames later, so one tick is not enough. Gives up quietly after about a
  * second.
  */
-function focusInPanelWhenMounted(selector: string, frames = 60) {
+function focusInPanelWhenMounted(selector: string, press = false, frames = 60) {
   const field = document.querySelector<HTMLElement>(selector);
   if (field) {
     field.focus();
+    if (press && field.ariaExpanded !== 'true') field.click();
   } else if (frames > 0) {
     window.requestAnimationFrame(() =>
-      focusInPanelWhenMounted(selector, frames - 1)
+      focusInPanelWhenMounted(selector, press, frames - 1)
     );
   }
 }
@@ -43740,6 +43742,14 @@ export function App() {
     currentGeometrySnapshot !== null
       ? 'Wait for the model to finish updating'
       : exactExportStartReason;
+  // The top bar's own gates: never sharing from a share link.
+  const projectShare = projectSharingEntry({
+    sharingAvailable: cloudFunctionsEnabled && projectSharingPreferenceEnabled,
+    shareSession,
+    signedIn: Boolean(session),
+    onOpenSharing: () => setSharingOpen(true),
+    onSignIn: openSignIn
+  });
   // No two rows share a name: a repeated one is numbered.
   const paletteCommands = withDistinctLabels<PaletteCommand>([
     // Typed search reaches tools across modes, with the destination stated
@@ -44293,6 +44303,19 @@ export function App() {
               void handleDuplicateProject(openProjectSummary(current));
             }
           } satisfies PaletteCommand,
+          ...(projectShare
+            ? [
+                {
+                  id: 'project-share',
+                  // Signed out it leads to signing in, as the top bar's own
+                  // button does, and says so.
+                  label: session ? 'Share project…' : projectShare.label,
+                  group: 'File',
+                  icon: <UserPlus size={16} aria-hidden="true" />,
+                  run: projectShare.run
+                } satisfies PaletteCommand
+              ]
+            : []),
           {
             id: 'project-properties',
             label: 'Project properties…',
@@ -44370,7 +44393,26 @@ export function App() {
           {
             id: 'panel-diagnostics',
             ...panelRow('diagnostics', ['warnings', 'errors', 'problems'])
-          }
+          },
+          {
+            // The swatch on the body's row in Objects, by the word for it.
+            id: 'body-color',
+            label: 'Body color…',
+            group: 'Edit',
+            icon: <PANEL_ICONS.bodies size={16} aria-hidden="true" />,
+            disabledReason:
+              !selectedBody || selectedBody.consumed
+                ? 'Select a result body first'
+                : null,
+            run: () => {
+              if (!selectedBody) return;
+              const swatch = `[data-body-color="${CSS.escape(selectedBody.bodyId)}"]`;
+              showModelPanel('bodies');
+              void loadModelPanels()
+                .then(() => focusInPanelWhenMounted(swatch, true))
+                .catch(() => undefined);
+            }
+          } satisfies PaletteCommand
         ]
       : []),
     // Draw's tools by name (U12): its 22 annotation tools and its three
@@ -45814,15 +45856,7 @@ export function App() {
           onProperties: shareSession
             ? null
             : () => setProjectPropertiesOpen(true),
-          // The top bar's own gates: never sharing from a share link.
-          share: projectSharingEntry({
-            sharingAvailable:
-              cloudFunctionsEnabled && projectSharingPreferenceEnabled,
-            shareSession,
-            signedIn: Boolean(session),
-            onOpenSharing: () => setSharingOpen(true),
-            onSignIn: () => openSettingsAt('account')
-          }),
+          share: projectShare,
           onComments: projectCommentsOffered(shareSession)
             ? openComments
             : null,
@@ -46138,6 +46172,7 @@ export function App() {
                   command.group === 'File' &&
                   ![
                     'project-rename',
+                    'project-share',
                     'project-properties',
                     'project-history-text',
                     'project-convert-units'

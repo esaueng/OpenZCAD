@@ -937,6 +937,36 @@ describe('CommandBar pointer and empty states', () => {
     expect(exportStep.run).toHaveBeenCalledTimes(1);
   });
 
+  it('offers a guess at a slip without choosing it: the first Enter takes it up, the next runs it', async () => {
+    const user = userEvent.setup();
+    const fillet = command('tool-fillet', 'Fillet', 'Tool');
+    render(<Bar commands={[fillet, command('tool-box', 'Box', 'Tool')]} />);
+    await user.click(searchField());
+    await user.type(searchField(), 'filet');
+    expect(visibleLabels()).toEqual(['Fillet']);
+    expect(
+      screen.getByText('No “filet”. Did you mean', { selector: 'p' })
+    ).toHaveAttribute('role', 'status');
+    const row = screen.getByRole('option', { name: /Fillet/ });
+    expect(row).toHaveAttribute('aria-selected', 'false');
+    expect(searchField()).not.toHaveAttribute('aria-activedescendant');
+
+    await user.keyboard('{Enter}');
+    expect(fillet.run).not.toHaveBeenCalled();
+    expect(row).toHaveAttribute('aria-selected', 'true');
+    expect(searchField()).toHaveAttribute('aria-activedescendant', row.id);
+
+    await user.keyboard('{Enter}');
+    expect(fillet.run).toHaveBeenCalledTimes(1);
+
+    // As typed, it is a match like any other: one Enter.
+    await user.click(searchField());
+    await user.type(searchField(), 'fillet');
+    expect(screen.queryByText(/Did you mean/)).toBeNull();
+    await user.keyboard('{Enter}');
+    expect(fillet.run).toHaveBeenCalledTimes(2);
+  });
+
   it('says nothing matched outside the listbox, and drops the key row', async () => {
     render(<Bar commands={[command('fillet', 'Fillet', 'Modify')]} />);
     const search = searchField();

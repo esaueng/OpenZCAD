@@ -1499,6 +1499,15 @@
   text-align: center;
 }
 
+/* Over names one slip from what was typed: a guess, so it is said to be. */
+.palette-guess {
+  flex: none;
+  margin: 0;
+  padding: 8px 12px 2px;
+  color: var(--color-text-subtle);
+  font-size: var(--fs-mini);
+}
+
 .palette-row {
   min-height: 32px;
   display: flex;
