@@ -471,16 +471,18 @@ function assertVersion(loaded: LoadedProject, expected: number | undefined) {
 
 interface BodySummary {
   name: string;
-  volume: number;
+  /** Null for a solid the kernel refused to integrate. */
+  volume: number | null;
   bbox: [number, number, number, number, number, number];
   faceCount: number;
   consumed: boolean;
 }
 
 function bodySummary(body: DerivedBodyRepresentation): BodySummary {
+  const exact = requireExactBody(body);
   return {
     name: body.name,
-    volume: requireExactBody(body).volume,
+    volume: exact.volumeUnavailable ? null : exact.volume,
     bbox: [
       body.bbox.min.x,
       body.bbox.min.y,

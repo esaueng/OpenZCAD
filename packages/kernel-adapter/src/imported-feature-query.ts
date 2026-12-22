@@ -27,7 +27,7 @@ import {
   scale,
   subtract
 } from './exact-math';
-import { measureFaceGeometry } from './exact-measure';
+import { measureFaceGeometry, publishableFaceGeometry } from './exact-measure';
 import { edgeToFaceMapOf, surfaceTypeOf } from './exact-sync-memo';
 import {
   SolidFaceAdjacency,
@@ -500,7 +500,12 @@ export class RemusImportedFeatureQuery implements ExactFaceAdjacencyQuery {
 
   private readSurface(handle: number): ExactRecognitionFace['surface'] {
     const surfaceType = surfaceTypeOf(this.kernel, handle);
-    const geometry = measureFaceGeometry(this.kernel, handle);
+    // Only a plane's measurement is read below. A face the kernel refuses to
+    // measure is described like any face this query cannot read, so nothing
+    // is recognized from it.
+    const geometry = publishableFaceGeometry(() =>
+      measureFaceGeometry(this.kernel, handle)
+    );
     if (surfaceType === 'plane' && geometry?.normal) {
       const normal = normalized(geometry.normal);
       if (normal) {

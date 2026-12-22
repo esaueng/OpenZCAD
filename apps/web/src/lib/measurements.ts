@@ -454,6 +454,8 @@ export function measurementSelectionFailure(
   if (selection.kind === 'body') {
     if (body.meshReference)
       return 'Solid volume is unavailable for a mesh reference.';
+    if (body.volumeUnavailable)
+      return 'The kernel could not measure the volume of this body.';
     return null;
   }
   const found =
@@ -1225,7 +1227,12 @@ export function createSmartMeasurement(
     visible: true
   };
   if (selection.kind === 'body') {
-    if (body.meshReference || body.analysis === 'pending') return null;
+    if (
+      body.meshReference ||
+      body.analysis === 'pending' ||
+      body.volumeUnavailable
+    )
+      return null;
     const components = vector(
       body.bbox.max.x - body.bbox.min.x,
       body.bbox.max.y - body.bbox.min.y,

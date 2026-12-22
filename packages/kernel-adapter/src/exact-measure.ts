@@ -661,6 +661,47 @@ export function measureOwnedFaceGeometry(
   return geometry;
 }
 
+/**
+ * How the kernel words a face integral it refuses to answer: the display
+ * text of its `CheckError::IntegrationFailed`, for example "unresolved torus
+ * band: a hole winds a period" (esaueng/remus#2854).
+ */
+const FACE_INTEGRATION_REFUSAL = 'check: integration did not converge: ';
+
+/**
+ * Whether `error` is the kernel saying it cannot measure a face, rather than
+ * failing. The package gives this refusal no code, only its message, so it
+ * is matched on a plain `Error` whose text starts with the kernel's own
+ * wording for a failed integral. A stale or invalid handle, a freed kernel,
+ * a bad argument, a WASM trap (`WebAssembly.RuntimeError`) and a cancelled
+ * build all read differently and stay errors.
+ */
+export function isFaceMeasurementRefusal(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    error.name === 'Error' &&
+    error.message.startsWith(FACE_INTEGRATION_REFUSAL)
+  );
+}
+
+/**
+ * `measure()` for a face about to be published, or undefined where the
+ * kernel refuses to measure that face: a face with no measurement is drawn,
+ * picked and named as before, and must not cost the document its other
+ * faces and bodies. Only for publishing or describing a face. Whoever needs
+ * the measurement to decide something calls `measureFaceGeometry` and fails.
+ */
+export function publishableFaceGeometry(
+  measure: () => FaceGeometry | undefined
+): FaceGeometry | undefined {
+  try {
+    return measure();
+  } catch (error) {
+    if (isFaceMeasurementRefusal(error)) return undefined;
+    throw error;
+  }
+}
+
 export interface BlendCarrierSnapshot {
   surfaceClass: 'torus' | 'cylinder';
   radius: number;

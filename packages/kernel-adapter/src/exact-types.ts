@@ -219,6 +219,8 @@ export interface MeasuredShape {
   topology: BodyTopology;
   faceCount: number;
   volume: number;
+  /** The kernel refused a solid's volume: `volume` is a zero placeholder. */
+  volumeUnavailable?: true;
   valid: boolean;
   strictValid: boolean;
   meshClosure: TriangleMeshClosure | null;
