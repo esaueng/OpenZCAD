@@ -81,6 +81,8 @@ describe('the step chip', () => {
     // A hint that is only the lead keeps it: the chip is never empty.
     expect(trayStep('Auto', 'Auto')).toBe('Auto');
     expect(trayStep('Auto · Drag the arrows')).toBe('Auto');
+    // Beside another worded button, no article: four words with Done.
+    expect(trayStep('Pick a profile', 'Auto')).toBe('Pick profile');
   });
 
   it('says the state over the step while one stands', () => {

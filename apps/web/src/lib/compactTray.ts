@@ -205,7 +205,7 @@ export function trayStep(hint: string, said?: string): string {
   if (text === '') return 'Pick';
   // "Tap where the hinge goes" is a thing to place.
   const place = /^\w+ where the (\w+) goes\b/i.exec(text);
-  if (place) return shortStep('Place', [place[1]!]);
+  if (place) return shortStep('Place', [place[1]!], said);
   const [first = '', ...rest] = text.split(' ');
   const verb = LEADING_VERBS.has(first.toLowerCase()) ? capitalise(first) : '';
   const after = verb ? rest.join(' ') : text;
@@ -215,17 +215,21 @@ export function trayStep(hint: string, said?: string): string {
   const phrase = ` ${after.replace(/^X, Y, Z\b/, 'XYZ')}`
     .split(CLAUSE_BREAK)[0]!
     .trim();
-  return shortStep(verb, phrase.split(' ').filter(Boolean));
+  return shortStep(verb, phrase.split(' ').filter(Boolean), said);
 }
 
-/** `verb` and what it acts on, in the longest wording the chip holds. */
-function shortStep(verb: string, words: string[]): string {
+/**
+ * `verb` and what it acts on, in the longest wording the chip holds. Beside
+ * another worded button (`said`) its article goes too: a phone's tray keeps
+ * to four words, Done among them.
+ */
+function shortStep(verb: string, words: string[], said?: string): string {
   if (words.length === 0) return verb || 'Adjust';
   const named = words.filter((word) => word.toLowerCase() !== 'the');
   const bare = named.filter((word) => !/^an?$/i.test(word));
   const line = (parts: string[]) =>
     capitalise([verb, ...parts].filter(Boolean).join(' '));
-  const fits = [named, bare, bare.slice(-1)]
+  const fits = [...(said ? [] : [named]), bare, bare.slice(-1)]
     .map(line)
     .find(
       (wording) =>

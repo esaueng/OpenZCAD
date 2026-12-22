@@ -1508,9 +1508,9 @@
   color: var(--color-text-muted);
 }
 
-/* A running tool's row on a narrow phone, or beside the stage: the step
-   needs the room, and is what says what to do. The tool's icon gives it. */
-@media (max-width: 389px), (orientation: landscape) and (max-height: 500px) {
+/* A running tool's row on a phone, or beside the stage: the step needs the
+   room, and is what says what to do. The tool's icon gives it. */
+@media (max-width: 479px), (orientation: landscape) and (max-height: 500px) {
   .app-shell[data-shell='compact']
     .compact-command-row
     .compact-tray-row
@@ -2868,8 +2868,9 @@
 
   .compact-tray-caption {
     display: block;
-    /* The least a chip is: 56px with its padding, a short word's too. */
-    min-width: 48px;
+    /* The least a chip is: 48px with its padding, a short word's too. Any
+       wider and Draw's six ran past a 390px phone, Export fading out. */
+    min-width: 40px;
     max-width: 100%;
     overflow: hidden;
     text-overflow: ellipsis;

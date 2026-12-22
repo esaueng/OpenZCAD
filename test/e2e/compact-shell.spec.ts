@@ -272,7 +272,8 @@ test.describe('the compact workspace frame', () => {
           header.querySelector('.compact-quick-search')?.remove();
           const alerts = document.createElement('div');
           alerts.className = 'compact-alerts';
-          header.insertBefore(alerts, pill);
+          // Beside the mode pill, in the header's own group of controls.
+          pill!.before(alerts);
           const chip = document.createElement('button');
           chip.type = 'button';
           chip.className = 'compact-refusal-chip';
@@ -559,11 +560,14 @@ test.describe('the compact workspace frame', () => {
       await expectReachable(apply);
       await apply.click();
       await expect(keypad).toHaveCount(0);
-      await expect(options).toHaveAttribute('aria-expanded', 'true');
+      // The keypad took over from Options, so the sheet comes down to the
+      // tool's row and the new size is seen on the model; Options has it.
+      await expect(options).toHaveAttribute('aria-expanded', 'false');
+      await expect(sheet).toHaveAttribute('data-detent', 'peek');
+      await options.click();
       await expect(
         bar.getByRole('textbox', { name: 'Diameter', exact: true })
       ).toHaveValue('7');
-      await expect(sheet).toHaveAttribute('data-detent', 'full');
     }
   );
 

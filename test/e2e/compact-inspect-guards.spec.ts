@@ -192,6 +192,8 @@ test.describe('the inspection palette beside a running command', () => {
       // Accepting the keypad folds Options. The handle shows the draft.
       const handle = page.getByRole('button', { name: '7 mm', exact: true });
       await expect(handle).toBeVisible();
+      // Beside a pick's chip a phone's palette waits folded in the row.
+      await tool(page, 'Show inspection tools').tap();
       const measure = tool(page, 'Measure');
       await expect(measure).toHaveAttribute('aria-disabled', 'true');
       const target = (await measure.boundingBox())!;

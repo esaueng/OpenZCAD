@@ -664,14 +664,14 @@ test.describe('Build in the compact workspace', () => {
       await openCompact(page, portrait, null);
       await launchFromAllTools(page, 'Create', 'Box');
       // At rest as the audit found it: the preview checked, the sheet at
-      // peek, the palette upright at the stage's right.
+      // peek. The palette has since moved into the floating row.
       const done = toolRow(page).getByRole('button', { name: 'Done' });
       await expect(done).toBeEnabled({ timeout: 30_000 });
       await expect(sheet(page)).toHaveAttribute('data-detent', 'peek');
       await waitForSheetToSettle(page);
       await expect(page.locator('.inspect-palette')).toHaveAttribute(
-        'data-orientation',
-        'vertical'
+        'data-in-row',
+        ''
       );
       const covered = () =>
         page.evaluate(() => {

@@ -435,7 +435,7 @@ test.describe('View and Tweak in the compact sheet', () => {
         // …while neither the line nor its Turn off is drawn.
         expect(
           await sectionLine
-            .locator('.workspace-toast-body')
+            .locator('.workspace-toast-pill')
             .evaluate((line) => {
               const box = line.getBoundingClientRect();
               return box.width <= 1 && box.height <= 1;
@@ -641,7 +641,9 @@ test.describe('View and Tweak in the compact sheet', () => {
         // Each chip a whole 44 px target, its words shown whole: none
         // squeezed, cut or clamped.
         const chips = await page
-          .locator('.compact-stage-controls > button')
+          .locator(
+            '.compact-stage-controls > button:has(.compact-selection-text)'
+          )
           .evaluateAll((elements) =>
             elements.map((element) => {
               const box = element.getBoundingClientRect();

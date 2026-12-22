@@ -536,8 +536,11 @@ test(
       );
       expect(stage.left).toBe(0);
       expect(stage.top).toBe(0);
+      // The scene runs on under the sheet, to the screen's edge; the model
+      // is kept to the part of it in view (below).
+      expect(stage.right).toBe(size.width);
+      const inView = size.width > size.height ? sheet.left : size.width;
       if (size.width > size.height) {
-        expect(stage.right).toBeLessThanOrEqual(sheet.left);
         await expect(
           panelBar(page).getByRole('button', { name: 'History', exact: true })
         ).toHaveAttribute('aria-pressed', 'true');
@@ -554,9 +557,6 @@ test(
                 .map((label) => label.textContent)
             )
         ).toEqual([]);
-
-        expect(stage.right).toBe(size.width);
-        expect(stage.bottom).toBeLessThanOrEqual(sheet.top + 1);
       }
       await expect(pinned).toBeVisible();
       expect(overlaps(await box(pinned), sheet)).toBe(false);
@@ -575,7 +575,7 @@ test(
                 (size.width > size.height
                   ? (await box(panelBar(page))).right
                   : stage.left) &&
-              model.right <= stage.right &&
+              model.right <= inView &&
               model.top >=
                 (await box(page.locator('.compact-header'))).bottom &&
               model.bottom <= (await box(pinned)).top
