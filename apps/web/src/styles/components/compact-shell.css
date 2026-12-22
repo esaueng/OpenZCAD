@@ -1402,6 +1402,24 @@
 /* A running tool's Options, in a row of filled Cancel and Done. */
 .compact-tray-button.compact-tray-options {
   background: var(--color-surface-2);
+  font-size: var(--fs-sm);
+}
+
+.compact-tray-options:has(> .compact-tray-options-word) {
+  padding-inline: var(--sp-2) var(--sp-3);
+}
+
+/* "New body" between a step and Cancel and Done is more than a row under
+   390pt has, or the one beside the stage: the step was cut to "Drag arr…".
+   The icon stands alone there, as it does in every other command. */
+@media (max-width: 389px), (orientation: landscape) and (max-height: 500px) {
+  .compact-tray-options:has(> .compact-tray-options-word) {
+    padding-inline: 0;
+  }
+
+  .compact-tray-options-word {
+    display: none;
+  }
 }
 
 /* Every other tool, behind one button: the accent marks the way there. */
@@ -2851,6 +2869,65 @@
     transition:
       background-color var(--dur-fast) var(--ease-out),
       transform var(--dur-fast) var(--ease-out);
+  }
+
+  /* A row that scrolls says so with a chip cut in half at its end: broken
+     between two, it looked complete, and the fade fell on nothing. Each chip
+     takes the share that leaves the half one, where there are more than fit:
+     from seven verbs, or six on a phone narrower than 390pt, and a sketch's
+     eight tools. */
+  .compact-tray-verbs,
+  .compact-sketch-tools {
+    --tray-gap: var(--sp-1);
+    --tray-whole: 5;
+  }
+
+  .compact-sketch-tools {
+    --tray-whole: 6;
+  }
+
+  @media (max-width: 389px) {
+    .compact-tray-verbs,
+    .compact-sketch-tools {
+      --tray-gap: 3px;
+      --tray-whole: 5;
+    }
+
+    .compact-tray-verbs:has(> :nth-child(6))
+      > .compact-tray-button:has(> .compact-tray-caption) {
+      flex-basis: var(--tray-share);
+    }
+  }
+
+  @media (min-width: 430px) {
+    .compact-tray-verbs {
+      --tray-whole: 6;
+    }
+
+    .compact-sketch-tools {
+      --tray-whole: 7;
+    }
+  }
+
+  :is(.compact-tray-verbs, .compact-sketch-tools) {
+    /* Whole pixels, as a scroll stops on: a chip scrolled to is all there. */
+    --tray-share: round(
+      down,
+      (100% - var(--tray-whole) * var(--tray-gap)) / (var(--tray-whole) + 0.5),
+      1px
+    );
+  }
+
+  :is(.compact-tray-verbs:has(> :nth-child(7)), .compact-sketch-tools)
+    > .compact-tray-button:has(> .compact-tray-caption) {
+    flex-basis: var(--tray-share);
+  }
+
+  /* Eight tools, six and a half of them on a 390pt phone: 44px each. */
+  @media (min-width: 390px) {
+    .compact-sketch-tools .compact-tray-caption {
+      min-width: calc(var(--compact-target) - 8px);
+    }
   }
 
   /* A press sinks the chip a little, as a native button does: never
