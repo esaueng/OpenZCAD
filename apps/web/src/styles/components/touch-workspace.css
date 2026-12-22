@@ -511,6 +511,15 @@
     height: min(100%, var(--sheet-hug, 100%));
   }
 
+  /* The docked sheet is as wide as the screen; a pad is not: its keys were
+     160px across, a hand's travel from 1 to Backspace. */
+  .app-shell[data-shell='compact'][data-tablet]
+    .compact-keypad-host
+    > .numeric-keypad[data-placement] {
+    max-width: 480px;
+    margin-inline: auto;
+  }
+
   .app-shell[data-tablet]
     .compact-segments:not(:has(:nth-child(6)))
     > .compact-segment {
