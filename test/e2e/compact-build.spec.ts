@@ -468,6 +468,21 @@ test.describe('Build in the compact workspace', () => {
     await expect(page.locator('.compact-header')).toBeInViewport({ ratio: 1 });
     await keyboard(0);
     await expect.poll(() => bottom(shell)).toBe(size.height);
+
+    // The command search is fixed to the screen, not laid out in the shell:
+    // its list ends above the keyboard too, so its last row can be reached.
+    await sheet(page).getByRole('button', { name: 'Close sheet' }).tap();
+    await page.getByRole('button', { name: 'More', exact: true }).tap();
+    await sheet(page)
+      .getByRole('button', { name: 'Search', exact: true })
+      .tap();
+    const rows = page.locator('.command-bar-float .palette-row');
+    await expect(rows.first()).toBeVisible();
+    await keyboard(336);
+    await rows.last().evaluate((row) => row.scrollIntoView({ block: 'end' }));
+    await expect
+      .poll(() => bottom(rows.last()))
+      .toBeLessThanOrEqual(size.height - 336);
   });
 
   for (const size of SIZES) {

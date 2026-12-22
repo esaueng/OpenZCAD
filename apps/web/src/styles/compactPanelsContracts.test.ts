@@ -8,10 +8,13 @@ import { describe, expect, it } from 'vitest';
  * sizes happy-dom cannot lay out. `test/e2e/compact-panel-density.spec.ts`
  * measures the same in a browser.
  */
-const css = readFileSync(
-  join(resolve(__dirname), 'components', 'compact-shell.css'),
-  'utf8'
-).replace(/\/\*[\s\S]*?\*\//g, '');
+const sheet = (file: string) =>
+  readFileSync(join(resolve(__dirname), 'components', file), 'utf8').replace(
+    /\/\*[\s\S]*?\*\//g,
+    ''
+  );
+const css = sheet('compact-shell.css');
+const surfaces = sheet('compact-surfaces.css');
 
 /** The declarations of every rule whose selector list is exactly `selector`. */
 function rules(source: string, selector: string): string[] {
@@ -134,6 +137,44 @@ describe('compact landscape (N11)', () => {
 
   it('draws the phone’s 88px cube beside the side sheet', () => {
     expect(sideSheet).toMatch(/--cube-size:\s*88px/);
+  });
+});
+
+// Safari's keyboard covers the page rather than shortening it, and the shell
+// undoes the pan that would show what is under it (watchShellKeyboard): what
+// is fixed to the screen's foot has to end at the keyboard itself.
+describe('what is fixed to the screen over the on-screen keyboard', () => {
+  const declared = (source: string, selector: string, property: string) =>
+    new RegExp(`(?:^|;)\\s*${property}:([^;]*);`)
+      .exec(rules(source, selector).join(''))?.[1]
+      ?.replace(/\s+/g, ' ')
+      .trim() ?? '';
+  const foot = 'max(env(safe-area-inset-bottom), var(--keyboard-inset, 0px))';
+
+  it('ends the search’s rows above it', () => {
+    const shell = ".app-shell[data-shell='compact']";
+    expect(
+      declared(
+        surfaces,
+        `${shell} .command-bar.open .command-bar-float`,
+        'inset'
+      )
+    ).toContain(` ${foot} `);
+    expect(
+      declared(
+        surfaces,
+        `${shell} .command-bar-lane:has(.command-bar.open)`,
+        'padding'
+      )
+    ).toContain(` ${foot} `);
+  });
+
+  it('says a refused side count above the sheet, wherever that stands', () => {
+    expect(
+      declared(css, '.compact-sketch-types .sketch-type-sides-error', 'bottom')
+    ).toBe(
+      'calc( var(--shell-safe-bottom) + var(--keyboard-inset, 0px) + var(--compact-sheet-h, 0px) + var(--sp-2) )'
+    );
   });
 });
 

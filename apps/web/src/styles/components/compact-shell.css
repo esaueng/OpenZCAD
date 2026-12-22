@@ -3401,12 +3401,16 @@
   text-align: center;
 }
 
-/* A refused count is said above the tray, on the stage's side. */
+/* A refused count is said above the tray, on the stage's side: over the
+   on-screen keyboard too, which the count is typed on. */
 .compact-sketch-types .sketch-type-sides-error {
   position: fixed;
   top: auto;
   right: var(--sp-2);
-  bottom: calc(var(--compact-sheet-h, 0px) + var(--sp-2));
+  bottom: calc(
+    var(--shell-safe-bottom) + var(--keyboard-inset, 0px) +
+      var(--compact-sheet-h, 0px) + var(--sp-2)
+  );
   max-width: calc(100vw - var(--sp-2) * 2);
   white-space: normal;
 }
