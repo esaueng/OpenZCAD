@@ -394,7 +394,7 @@ test.describe('the compact sketch', () => {
         // Pick the slanted segment: the relations that fit it stand as
         // chips on the stage, and Horizontal holds it.
         await tapTool(page, 'Select');
-        await tapPlane(page, [[28.5, 7]]);
+        await tapPlane(page, [[23.5, 7]]);
         const relations = page.getByRole('toolbar', { name: 'Relations' });
         await expect(relations).toBeVisible({ timeout: 15_000 });
         // Only what applies to a line: no Radius, no Concentric.

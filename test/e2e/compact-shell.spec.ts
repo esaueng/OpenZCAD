@@ -610,6 +610,14 @@ test.describe('the compact workspace frame', () => {
     await tabTo(page, undo, 'Shift+Tab');
     await expect(sheet).toHaveAttribute('data-detent', 'full');
     await page.keyboard.press('Enter');
+    // The Undo ran: the stage's Redo, hidden under the full sheet, can now
+    // take it back, and is there to press once the sheet is lowered.
+    await expect(
+      page.locator('.compact-history button[aria-label="Redo"]')
+    ).toBeEnabled();
+    await page
+      .getByRole('button', { name: 'Close sheet', exact: true })
+      .click();
     await expect(
       page.getByRole('button', { name: 'Redo', exact: true })
     ).toBeEnabled();
