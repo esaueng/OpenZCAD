@@ -219,7 +219,16 @@ describe('following the conversation', () => {
     ask.getBoundingClientRect = () =>
       ({ top: 425 - thread.scrollTop }) as DOMRect;
     const scrollTo = vi.fn((options: ScrollToOptions) => {
-      thread.scrollTop = options.top!;
+      if (options.behavior === 'instant') {
+        thread.scrollTop = options.top!;
+        return;
+      }
+      // An animated scroll reports a frame part of the way there first.
+      const from = thread.scrollTop;
+      queueMicrotask(() => {
+        thread.scrollTop = (from + options.top!) / 2;
+        fireEvent.scroll(thread);
+      });
     });
     thread.scrollTo = scrollTo as unknown as typeof thread.scrollTo;
     return scrollTo;
@@ -277,6 +286,41 @@ describe('following the conversation', () => {
 
     // The reply is taller than the thread, so following stops at its ask.
     size.scrollHeight = 1000;
+    await act(async () => finishPreview({ ok: true }));
+    expect(screen.getByRole('button', { name: /Apply/ })).toBeInTheDocument();
+    expect(thread.scrollTop).toBe(411);
+  });
+
+  it('follows the reply that lands right after "Jump to latest"', async () => {
+    window.localStorage.clear();
+    let finishPreview!: (outcome: { ok: true }) => void;
+    const onPreview = vi.fn((proposal: CadPatchProposal | null) =>
+      proposal
+        ? new Promise<{ ok: true }>((resolve) => {
+            finishPreview = resolve;
+          })
+        : Promise.resolve({ ok: true as const })
+    );
+    await renderPanel({
+      document: allEdgeDocument(),
+      onPreview,
+      request: { id: 1, text: 'Fillet all edges' }
+    });
+    await screen.findByRole('button', { name: 'Stop the assistant' });
+    const thread =
+      window.document.querySelector<HTMLElement>('.assistant-thread')!;
+    const size = { scrollHeight: 690 };
+    layOut(thread, size);
+    thread.scrollTop = 100;
+    fireEvent.scroll(thread);
+
+    await act(async () =>
+      fireEvent.click(screen.getByRole('button', { name: 'Jump to latest' }))
+    );
+    expect(screen.queryByRole('button', { name: 'Jump to latest' })).toBeNull();
+    expect(thread.scrollTop).toBe(390);
+
+    size.scrollHeight = 720;
     await act(async () => finishPreview({ ok: true }));
     expect(screen.getByRole('button', { name: /Apply/ })).toBeInTheDocument();
     expect(thread.scrollTop).toBe(411);

@@ -994,17 +994,17 @@ export function AssistantPanel({
   }, [collapsed, entries, projectId, threadProjectId]);
 
   /**
-   * `'instant'`, not `'auto'`, for the pinning path.
+   * Always `'instant'`, for the jump button as well as the pinning.
    *
-   * The thread sets `scroll-behavior: smooth` for the jump button, and `'auto'`
-   * defers to exactly that — so pinning animated, and the scroll events its own
-   * intermediate frames fired read as "the user scrolled away", which switched
-   * pinning off and stranded the thread mid-conversation.
+   * The thread sets `scroll-behavior: smooth`, and `'auto'` defers to exactly
+   * that. An animated scroll fires scroll events from its intermediate frames,
+   * which read as "the user scrolled away": that switches pinning off and
+   * strands the thread mid-conversation when a reply lands meanwhile.
    */
-  const scrollToLatest = useCallback((behavior: ScrollBehavior = 'smooth') => {
+  const scrollToLatest = useCallback(() => {
     const thread = threadRef.current;
     if (thread) {
-      thread.scrollTo({ top: latestScrollTop(thread), behavior });
+      thread.scrollTo({ top: latestScrollTop(thread), behavior: 'instant' });
     }
   }, []);
 
@@ -1019,7 +1019,7 @@ export function AssistantPanel({
     }
     shownAskIdRef.current = latestAskId;
     if (!collapsed && !hidden && latestAskId !== null) {
-      scrollToLatest('instant');
+      scrollToLatest();
       setAtBottom(true);
     }
   }, [latestAskId, collapsed, hidden, scrollToLatest]);
@@ -1036,7 +1036,7 @@ export function AssistantPanel({
       return;
     }
     if (atBottomRef.current) {
-      scrollToLatest('instant');
+      scrollToLatest();
     }
   }, [
     collapsed,
@@ -1099,7 +1099,7 @@ export function AssistantPanel({
   // Reopening the stream lands at the newest turn, which stands on the prompt.
   useLayoutEffect(() => {
     if (!collapsed && !hidden) {
-      scrollToLatest('instant');
+      scrollToLatest();
       setAtBottom(true);
     }
   }, [collapsed, hidden, scrollToLatest]);
