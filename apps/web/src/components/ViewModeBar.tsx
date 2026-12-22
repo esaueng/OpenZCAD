@@ -292,7 +292,7 @@ export function ViewModeBar({
         </Tooltip>
         {viewsOpen && (
           <div
-            className="view-mode-views-panel"
+            className="view-mode-views-panel oz-popover oz-menu"
             data-rail-flyout=""
             id={panelId}
             role="group"

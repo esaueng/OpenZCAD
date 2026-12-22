@@ -83,6 +83,9 @@
   --color-selected-fill: rgba(141, 176, 255, 0.18);
   --color-selected-text: #c6d6ff;
   --color-on-accent: #0f1a33;
+  /* A switched-off switch's track: grey enough to be a control, 3:1 on every
+     surface, without the weight of the accent it becomes. */
+  --color-switch-off: #84848b;
   --color-warning: #f0ac4a;
   --color-error: #ef4444;
   /* Error TEXT on tinted chips: lighter than --color-error so it clears the
@@ -144,6 +147,16 @@
   /* The warning hue on the stage: the light theme deepens --color-warning
      to a brown that reads on chrome but turns muddy on the dark canvas. */
   --color-viewport-warning: #f59e0b;
+  /* The value chips and callouts drawn on the model keep one dark card and
+     one light one in both themes: they sit on the part, not on the chrome.
+     A host mixes in how much of the model shows through. */
+  --hud-bg: #101316;
+  --hud-bg-strong: #1a1e24;
+  --hud-ink: #eaf1ff;
+  --hud-ink-muted: #dbe3f5;
+  --hud-chip-bg: #fcfdff;
+  --hud-chip-ink: #1c2026;
+  --hud-chip-warning: #fff4dc;
   /* The fade at the edge of a scrolling list: black on the dark islands, a
      faint ink on the light ones, where black drew a heavy grey band. */
   --color-scroll-shade: rgba(0, 0, 0, 0.35);
@@ -184,6 +197,10 @@
   --fs-md: 15px;
   --fs-lg: 17px;
   --fs-xl: 22px;
+  /* Every dialog's title. A popover's or a panel's stays at --fs-md. */
+  --fs-dialog-title: 17px;
+  /* Under an icon on the compact tab bar, as iOS sets it. */
+  --fs-tab: 11px;
 
   --fw-regular: 400;
   --fw-normal: 400;
@@ -226,8 +243,23 @@
 
   /* ── Borders (composed) ───────────────────────────────── */
   /* One quiet rim for raised surfaces in either theme. */
-  --surface-rim: inset 0 1px 0 color-mix(in srgb, var(--color-text) 4%, transparent);
-  --warning-wash: color-mix(in srgb, var(--color-warning) 10%, var(--color-surface));
+  /* A field's edge at rest: every text field, menu and boxed value draws this
+     one, so a value reads as editable before the pointer reaches it. A field
+     is recessed (the page ground) and a menu raised like a button. */
+  --field-bg: var(--color-bg);
+  --field-border: 1px solid
+    color-mix(in srgb, var(--color-text) 16%, transparent);
+  /* The arrow of every drop-down (primitives.css). An image cannot read a
+     token, so its stroke repeats --color-text-muted for each theme
+     (systemTheme.test.ts holds them together). */
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%23b6b6bd' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 4.5 6 8l3.5-3.5'/%3E%3C/svg%3E");
+  --surface-rim: inset 0 1px 0
+    color-mix(in srgb, var(--color-text) 4%, transparent);
+  --warning-wash: color-mix(
+    in srgb,
+    var(--color-warning) 10%,
+    var(--color-surface)
+  );
   --border-thin: 1px solid var(--color-border);
   --border-strong: 1px solid var(--color-border-strong);
 
@@ -242,8 +274,8 @@
      surfaces use softer elevations below so stacked panels do not form
      dark slabs. */
   --shadow-1: 0 3px 10px rgba(0, 0, 0, 0.22), 0 1px 2px rgba(0, 0, 0, 0.18);
-  --shadow-2: 0 8px 24px rgba(0, 0, 0, 0.30), 0 2px 5px rgba(0, 0, 0, 0.2);
-  --shadow-3: 0 16px 40px rgba(0, 0, 0, 0.40), 0 4px 10px rgba(0, 0, 0, 0.24);
+  --shadow-2: 0 8px 24px rgba(0, 0, 0, 0.3), 0 2px 5px rgba(0, 0, 0, 0.2);
+  --shadow-3: 0 16px 40px rgba(0, 0, 0, 0.4), 0 4px 10px rgba(0, 0, 0, 0.24);
   --shadow-popover: var(--shadow-2);
 
   /* ── Layout dimensions ────────────────────────────────── */
@@ -281,6 +313,11 @@
   --dur-base: 200ms;
   --dur-slow: 350ms;
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  /* The compact shell's own: a sheet springs a little past its detent, and
+     its pages, tiles and trays leave fast and settle slowly. */
+  --dur-sheet: 320ms;
+  --ease-sheet: cubic-bezier(0.32, 1.25, 0.5, 1);
+  --ease-emphasized: cubic-bezier(0.2, 0.8, 0.2, 1);
 
   /* ── Z-index scale ────────────────────────────────────── */
   --z-viewer-overlay: 2;
@@ -314,6 +351,8 @@
      --z-modal it sat hidden under the start screen while still taking the
      page's input, so Empty trash looked frozen. */
   --z-confirm: 120;
+  /* A panel being dragged, over anything that could be under the pointer. */
+  --z-panel-drag: 1000;
 }
 
 /* ─────────────────────────────────────────────────────────────
@@ -348,6 +387,7 @@
   --color-border-strong: #c9c8c4;
   --color-text: #1d1d1f;
   --color-text-muted: #545359;
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%23545359' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 4.5 6 8l3.5-3.5'/%3E%3C/svg%3E");
   /*
     Measured against every surface in this theme, not just the lightest one
     (theme/contrast.test.ts): subtle text, accent, warning and success each
@@ -365,6 +405,7 @@
   --color-selected-fill: rgba(47, 107, 228, 0.14);
   --color-selected-text: #2152b8;
   --color-on-accent: #ffffff;
+  --color-switch-off: #808086;
   --color-warning: #955600;
   --color-error: #dc2626;
   --color-error-text: #b91c1c;
@@ -410,6 +451,7 @@
     --color-border-strong: #c9c8c4;
     --color-text: #1d1d1f;
     --color-text-muted: #545359;
+    --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%23545359' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 4.5 6 8l3.5-3.5'/%3E%3C/svg%3E");
     --color-text-subtle: #626167;
     --color-text-dim: #68686e;
     --color-accent: #2256bd;
@@ -419,6 +461,7 @@
     --color-selected-fill: rgba(47, 107, 228, 0.14);
     --color-selected-text: #2152b8;
     --color-on-accent: #ffffff;
+    --color-switch-off: #808086;
     --color-warning: #955600;
     --color-error: #dc2626;
     --color-error-text: #b91c1c;
@@ -479,6 +522,7 @@
   --fs-md: 17px;
   --fs-lg: 20px;
   --fs-xl: 24px;
+  --fs-dialog-title: 20px;
 
   /* Inherited from <body>, which resolved it with the regular size. */
   font-size: var(--fs-base);
@@ -540,6 +584,19 @@ body,
   -moz-osx-font-smoothing: grayscale;
 }
 
+/* Two weights: the browser's own bold asks for a 700 no face ships. */
+h1,
+h2,
+h3,
+h4,
+h5,
+h6,
+strong,
+b,
+th {
+  font-weight: var(--fw-semibold);
+}
+
 button {
   font-family: inherit;
   font-size: inherit;
@@ -593,11 +650,17 @@ textarea {
   font-size: inherit;
   color: var(--color-text);
   font-variant-numeric: tabular-nums;
-  background: var(--color-bg);
-  border: var(--border-thin);
-  border-radius: var(--radius-sm);
-  padding: 6px 8px;
+  background: var(--field-bg);
+  border: var(--field-border);
+  border-radius: var(--radius-md);
+  /* No block padding: one line centres itself in the box, and a touch
+     screen's larger text (touch.css) was cut in half by it. */
+  padding: 0 8px;
   height: 30px;
+}
+
+textarea {
+  padding-block: 6px;
 }
 
 input:where(:not([type='checkbox'], [type='radio'])):focus,

@@ -906,7 +906,7 @@ export function ViewerToolbar({
           </Tooltip>
           {viewsOpen && (
             <div
-              className="rail-views-panel"
+              className="rail-views-panel oz-popover oz-menu"
               data-rail-flyout=""
               id={panelId}
               role="group"

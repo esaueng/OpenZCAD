@@ -106,7 +106,7 @@ export function ContextMenu({
   return (
     <div
       ref={ref}
-      className={`context-menu${closing ? ' closing' : ''}`}
+      className={`context-menu oz-popover oz-menu${closing ? ' closing' : ''}`}
       role="menu"
       // The heading is the only statement of which body or face the generic
       // actions will touch, so it names the menu rather than being decoration.

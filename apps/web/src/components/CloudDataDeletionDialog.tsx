@@ -207,7 +207,7 @@ export function CloudDataDeletionDialog({
     >
       <div
         ref={dialogRef}
-        className="cloud-deletion-dialog"
+        className="cloud-deletion-dialog oz-dialog"
         role="dialog"
         aria-modal="true"
         aria-labelledby="cloud-deletion-title"
@@ -223,13 +223,11 @@ export function CloudDataDeletionDialog({
           }
         }}
       >
-        <header>
-          <TriangleAlert size={18} aria-hidden="true" />
-          <div>
-            <h2 id="cloud-deletion-title">{copy.title}</h2>
-            <p id="cloud-deletion-description">{copy.consequence}</p>
-          </div>
-        </header>
+        <h2 id="cloud-deletion-title">
+          <TriangleAlert size={16} aria-hidden="true" />
+          {copy.title}
+        </h2>
+        <p id="cloud-deletion-description">{copy.consequence}</p>
 
         {preview ? (
           <>
@@ -401,7 +399,7 @@ export function CloudDataDeletionDialog({
           </p>
         ) : null}
 
-        <div className="cloud-deletion-actions">
+        <div className="oz-dialog-footer">
           <button
             ref={cancelRef}
             type="button"

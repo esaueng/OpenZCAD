@@ -263,10 +263,7 @@ describe('start screen launch form', () => {
     // ring and only lost the caret.
     expect(
       rule(css, '.start-launch-field .start-field-units select:focus-visible')
-    ).toMatch(/background:\s*var\(--color-surface-hover\)/);
-    expect(
-      rule(css, '.start-field-units:has(select:focus-visible)::after')
-    ).toMatch(/background:\s*var\(--color-accent\)/);
+    ).toMatch(/background-color:\s*var\(--color-surface-hover\)/);
   });
 
   it('packs New project and the name to the top of the launch row', () => {

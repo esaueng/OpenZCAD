@@ -37,7 +37,6 @@
 .secondary,
 .icon-button,
 .topbar-action,
-.settings-back-action,
 .rail-views-panel button,
 .feature-row-main,
 .body-row-main,
@@ -112,10 +111,6 @@ textarea {
 .feature-row-grip,
 .param-name-button svg {
   transition: opacity var(--dur-fast) var(--ease-out);
-}
-
-.param-toggle > span {
-  transition: background-color var(--dur-fast) var(--ease-out);
 }
 
 /* The tool card's phase pill changes tone as the operation moves from

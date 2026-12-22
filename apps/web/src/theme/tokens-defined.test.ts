@@ -190,3 +190,58 @@ describe('compact workspace tokens', () => {
     expect(missing).toEqual([]);
   });
 });
+
+/**
+ * Values the tokens already name, written out again (design review, system).
+ * Each list below is what is left on purpose; anything new takes a token.
+ */
+describe('literals the tokens replace', () => {
+  const css = new Map(
+    stylesheets.map((sheet) => [
+      sheet.slice(sheet.lastIndexOf('/') + 1),
+      readFileSync(sheet, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
+    ])
+  );
+  const found = (pattern: RegExp, names = [...css.keys()]) =>
+    names
+      .filter((name) => name !== 'tokens.css')
+      .flatMap((name) =>
+        [...css.get(name)!.matchAll(pattern)].map(
+          (match) => `${name}: ${match[0].replace(/\s+/g, ' ')}`
+        )
+      );
+
+  it('sizes the compact shell’s type from its own scale', () => {
+    // 12, 14 and 16px are off the scale on purpose: a badge, a chip, and the
+    // floor under which iOS zooms a focused field.
+    expect(
+      found(/font-size:\s*(11|13|15|17|20|24)px/g, [
+        'compact-shell.css',
+        'compact-surfaces.css',
+        'touch-workspace.css'
+      ])
+    ).toEqual([]);
+  });
+
+  it('times and eases the compact shell’s motion from the tokens', () => {
+    const css = found(/(?:transition|animation):[^;]*;/g, [
+      'compact-shell.css'
+    ]).filter(
+      (entry) =>
+        /\b\d+ms\b|cubic-bezier/.test(entry) && !/: 0ms|infinite/.test(entry)
+    );
+    expect(css).toEqual([]);
+  });
+
+  it('paints the model’s own chips from the HUD tokens', () => {
+    expect(
+      found(
+        /#(?:eaf1ff|dbe3f5|1c2026|fff4dc|101316)\b|rgba\((?:16, 19, 22|18, 21, 24|15, 17, 20|26, 30, 36|252, 253, 255)/gi
+      )
+    ).toEqual([]);
+  });
+
+  it('stacks by name past the shell’s own few layers', () => {
+    expect(found(/z-index:\s*\d{3,}/g)).toEqual([]);
+  });
+});

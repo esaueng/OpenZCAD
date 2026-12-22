@@ -39,7 +39,7 @@ export function FolderCoverDialog({
     >
       <div
         ref={ref}
-        className="folder-cover-dialog"
+        className="folder-cover-dialog oz-dialog"
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
@@ -51,7 +51,7 @@ export function FolderCoverDialog({
           }
         }}
       >
-        <header className="project-properties-header">
+        <header className="oz-dialog-header">
           <h2 id={titleId}>
             <ImageIcon size={18} aria-hidden="true" />
             Cover for {folderName}

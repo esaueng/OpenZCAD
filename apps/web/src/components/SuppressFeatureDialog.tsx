@@ -41,7 +41,7 @@ export function SuppressFeatureDialog({
     <div className="modal-backdrop">
       <div
         ref={dialogRef}
-        className="delete-feature-dialog"
+        className="delete-feature-dialog oz-dialog"
         role="alertdialog"
         aria-modal="true"
         aria-labelledby="suppress-feature-dialog-title"
@@ -76,7 +76,7 @@ export function SuppressFeatureDialog({
             whole branch. Undo brings everything back.
           </p>
         </div>
-        <div className="delete-feature-actions">
+        <div className="oz-dialog-footer">
           <button type="button" className="secondary" onClick={onCancel}>
             Cancel
           </button>

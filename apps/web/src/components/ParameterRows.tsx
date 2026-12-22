@@ -528,16 +528,13 @@ export function ParameterRow({
         <button
           type="button"
           role="switch"
-          className="param-toggle"
+          className="param-toggle oz-switch"
           aria-label={`Toggle ${parameter.name}`}
           aria-checked={value === 1}
           onClick={() => {
             void onSet(parameter.name, value === 1 ? '0' : '1');
           }}
-        >
-          <span aria-hidden="true" />
-          {value === 1 ? 'On' : 'Off'}
-        </button>
+        />
       ) : (
         <input
           className="param-expression mono"

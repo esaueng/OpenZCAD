@@ -366,8 +366,7 @@ describe('token reach', () => {
       'viewer.css: .move-gizmo-hud.is-active': STAGE,
       'workspace-column.css: .workspace.column-layout .sketch-dim-label': STAGE,
       "workspace-column.css: .workspace.column-layout .sketch-dim-label[data-editing='true']":
-        STAGE,
-      'settings.css: .settings-toggle span::after': "a switch's thumb"
+        STAGE
     };
     const seen = new Set<string>();
     const literal = stylesheets.flatMap(({ name, css }) =>
@@ -410,10 +409,7 @@ describe('token reach', () => {
     // A card, popover, menu or dialog that lifts with an elevation token
     // keeps the hairline (--border-thin), as the islands do; the strong
     // edge is a control's (a field, a pressed button, a hover).
-    const ALLOWED: Record<string, string> = {
-      "viewer.css: .rail-section-plane[aria-pressed='true']":
-        'a pressed control, not a surface'
-    };
+    const ALLOWED: Record<string, string> = {};
     const seen = new Set<string>();
     const lifts = /box-shadow:[^;]*var\(--shadow-(1|2|3|popover)\)/;
     const strong =

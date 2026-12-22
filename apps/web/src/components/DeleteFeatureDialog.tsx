@@ -47,7 +47,7 @@ export function DeleteFeatureDialog({
     <div className="modal-backdrop">
       <div
         ref={dialogRef}
-        className="delete-feature-dialog"
+        className="delete-feature-dialog oz-dialog"
         role="alertdialog"
         aria-modal="true"
         aria-labelledby="delete-feature-dialog-title"
@@ -85,7 +85,7 @@ export function DeleteFeatureDialog({
             Undo brings everything back.
           </p>
         </div>
-        <div className="delete-feature-actions">
+        <div className="oz-dialog-footer">
           <button
             ref={cancelRef}
             type="button"

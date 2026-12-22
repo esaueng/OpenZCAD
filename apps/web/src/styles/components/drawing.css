@@ -302,11 +302,6 @@
 .drawing-field select {
   min-width: 0;
   min-height: 28px;
-  padding: 0 8px;
-  border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-md);
-  background: var(--color-surface-2);
-  color: var(--color-text);
   font: inherit;
   font-size: var(--fs-sm);
 }
@@ -976,7 +971,7 @@
   display: block;
   height: 100%;
   background: var(--color-accent);
-  transition: width 200ms ease-out;
+  transition: width var(--dur-base) var(--ease-out);
 }
 
 /* ── Canvas area: the sheet, with the tool rail floating at its left ── */

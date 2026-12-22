@@ -144,7 +144,7 @@ export function BodyAppearanceEditor({
     <div
       ref={contentRef}
       id={`body-appearance-${body.bodyId}`}
-      className="object-appearance"
+      className="object-appearance oz-popover"
       style={{ left: position.x, top: position.y }}
       role="group"
       aria-label={`Appearance of ${body.name}`}

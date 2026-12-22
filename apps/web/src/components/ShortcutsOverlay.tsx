@@ -83,7 +83,7 @@ export function ShortcutsOverlay({
       }}
     >
       <div
-        className="shortcuts-card"
+        className="shortcuts-card oz-dialog is-framed"
         role="dialog"
         aria-modal="true"
         // Named by its title: it lists pointer controls too, and was
@@ -91,7 +91,7 @@ export function ShortcutsOverlay({
         aria-labelledby="shortcuts-title"
         ref={dialogRef}
       >
-        <div className="shortcuts-header">
+        <div className="oz-dialog-header">
           <h2 id="shortcuts-title">Help &amp; controls</h2>
           <button
             type="button"

@@ -93,13 +93,8 @@
 
 .comments-visitor-name input {
   min-height: 28px;
-  padding: 0 var(--sp-2);
-  color: var(--color-text);
   font: inherit;
   font-size: var(--fs-sm);
-  background: var(--color-surface-2);
-  border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-sm);
 }
 
 .comments-note {
@@ -125,12 +120,8 @@
   width: 100%;
   min-height: 52px;
   padding: var(--sp-1) var(--sp-2);
-  color: var(--color-text);
   font: inherit;
   resize: vertical;
-  background: var(--color-surface-2);
-  border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-sm);
 }
 
 /* A reply: one row, its button beside the field, growing with what is

@@ -62,7 +62,7 @@ export function ShaprImportDialog({
           the submit is refused, as the disabled button is. */}
       <form
         ref={dialogRef}
-        className="shapr-import-dialog"
+        className="shapr-import-dialog oz-dialog"
         role="dialog"
         aria-modal="true"
         aria-labelledby="shapr-import-title"
@@ -190,7 +190,7 @@ export function ShaprImportDialog({
           </>
         ) : null}
 
-        <div className="shapr-import-actions">
+        <div className="oz-dialog-footer">
           <button
             type="button"
             className="secondary"

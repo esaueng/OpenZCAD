@@ -30,7 +30,10 @@ async function visibleLines(text: Locator) {
   });
 }
 
-const ACTIONS = ['Revert', 'Check', 'Apply', 'Copy', 'Close'];
+/** The footer's, whose status shares their row or stands above them all. */
+const FOOTER = ['Revert', 'Check', 'Apply', 'Close'];
+/** Copy acts on the text, so it sits in the title row. */
+const ACTIONS = ['Copy', ...FOOTER];
 
 /**
  * Every action button can be brought inside the viewport, or above
@@ -58,7 +61,7 @@ async function expectActionsReachable(
 async function expectStatusAboveButtons(dialog: Locator, label: string) {
   await dialog.getByRole('status').scrollIntoViewIfNeeded();
   const status = (await dialog.getByRole('status').boundingBox())!;
-  for (const name of ACTIONS) {
+  for (const name of FOOTER) {
     const button = (await dialog
       .getByRole('button', { name, exact: true })
       .boundingBox())!;

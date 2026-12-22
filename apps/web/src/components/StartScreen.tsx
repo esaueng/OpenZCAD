@@ -2601,7 +2601,7 @@ export function StartScreen({
 
         {menuOpen && (
           <div
-            className="start-tile-menu"
+            className="start-tile-menu oz-popover oz-menu"
             role="menu"
             aria-label={`Actions for folder ${folder.name}`}
             onKeyDown={(event) => {
@@ -3211,7 +3211,7 @@ export function StartScreen({
 
         {menuOpen && (
           <div
-            className="start-tile-menu"
+            className="start-tile-menu oz-popover oz-menu"
             role="menu"
             aria-label={`Actions for ${project.name}`}
             onKeyDown={(event) => {

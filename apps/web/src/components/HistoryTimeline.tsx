@@ -223,6 +223,10 @@ export function featureIcon(feature: FeatureNode): ReactNode {
   }
 }
 
+/** A size or a count (80 × 40, r3, Ø8, +6 mm) takes the figures' face; words
+ * (Whole model, a body's name) keep the interface's. */
+const MEASURED = /^[rRØ⌀±+−-]?\s?[\d.]/;
+
 // Only like operations next to one another can share a disclosure. A
 // rebuild, insertion or reorder must never hide an unfamiliar step under
 // an old disclosure, so identity includes every member in order.
@@ -1024,7 +1028,11 @@ const HistoryRow = memo(function HistoryRow({
             )}
           {expanded && (
             <span className="history-row-tail">
-              <span className="history-row-value mono">{value}</span>
+              <span
+                className={`history-row-value${MEASURED.test(value) ? ' mono' : ''}`}
+              >
+                {value}
+              </span>
               {statusGlyph(status)}
             </span>
           )}

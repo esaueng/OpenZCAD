@@ -34,27 +34,36 @@
 }
 
 .object-filter {
+  background: var(--field-bg);
+  border: var(--field-border);
+  border-radius: var(--radius-md);
   display: flex;
   align-items: center;
   gap: 8px;
   margin-bottom: 8px;
   padding: 0 8px;
   color: var(--color-text-muted);
-  background: var(--color-surface-2);
-  border: var(--border-thin);
-  border-radius: var(--radius-sm);
 }
 
 .object-filter select,
 .object-filter input {
+  height: 28px;
+  padding-block: 0;
+  background-color: transparent;
   flex: 1;
   min-width: 0;
-  min-height: 32px;
-  padding: 4px 0;
   border: 0;
-  background: transparent;
   color: inherit;
   font-size: var(--fs-sm);
+}
+
+.object-filter input {
+  padding-inline: 0;
+}
+
+.object-filter select {
+  padding-inline: 0 18px;
+  background-position-x: right 2px;
 }
 
 .object-filter input:focus {
@@ -83,11 +92,6 @@
 .object-filter-type {
   flex: 0 0 auto;
   max-width: 55%;
-}
-
-.object-toolbar .object-filter :is(select, input) {
-  min-height: 28px;
-  padding-block: 2px;
 }
 
 .param-list {
@@ -139,15 +143,10 @@
   font-variant-numeric: tabular-nums;
 }
 
-.param-row .param-expression:not(:focus, :hover, [aria-invalid='true']) {
-  background: color-mix(in srgb, var(--color-bg) 45%, transparent);
-  border-color: transparent;
-}
-
 .param-row input,
 .param-add input {
+  padding-inline: 6px;
   height: 26px;
-  padding: 2px 6px;
   font-size: var(--fs-xs);
   min-width: 0;
 }
@@ -1760,30 +1759,9 @@ button.history-row-blocked:focus-visible {
   padding-left: 8px;
 }
 
-.param-toggle {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  height: 26px;
-  font-size: var(--fs-xs);
-}
-.param-toggle > span {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--color-text-muted);
-}
-.param-toggle[aria-checked='true'] > span {
-  background: var(--color-accent);
-}
-.param-toggle[aria-checked='true'] {
-  color: var(--color-accent);
-}
 .param-create > select {
   width: 100%;
   margin-top: 6px;
-  padding: 3px 6px;
   font-size: var(--fs-xs);
 }
 .param-bindings {
@@ -1966,10 +1944,6 @@ button.history-row-blocked:focus-visible {
   display: grid;
   gap: 10px;
   padding: 12px;
-  border: var(--border-thin);
-  border-radius: var(--radius-md);
-  background: var(--color-surface);
-  box-shadow: var(--shadow-popover);
 }
 
 .object-appearance-heading {
@@ -2146,9 +2120,9 @@ button.history-row-blocked:focus-visible {
 }
 
 .configuration-cell-input {
+  padding-inline: 6px;
   width: 9ch;
   height: 24px;
-  padding: 2px 6px;
   font-size: var(--fs-xs);
 }
 

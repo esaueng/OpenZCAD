@@ -205,7 +205,7 @@
 
 .extrude-value-callout {
   color: #e6eeff;
-  background: rgba(16, 19, 22, 0.95);
+  background: color-mix(in srgb, var(--hud-bg) 95%, transparent);
   border-color: rgba(129, 169, 255, 0.7);
 }
 

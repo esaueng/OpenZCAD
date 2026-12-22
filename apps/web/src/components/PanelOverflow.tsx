@@ -53,7 +53,7 @@ export function PanelOverflow({ children }: { children: ReactNode }) {
       >
         <MoreHorizontal size={14} aria-hidden="true" />
       </summary>
-      <div className="panel-overflow-menu">{children}</div>
+      <div className="panel-overflow-menu oz-popover oz-menu">{children}</div>
     </details>
   );
 }

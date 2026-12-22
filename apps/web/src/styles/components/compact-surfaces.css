@@ -141,7 +141,7 @@
 .compact-library-option-caption {
   padding: var(--sp-2) var(--sp-2) var(--sp-1);
   color: var(--color-text-muted);
-  font-size: 13px;
+  font-size: var(--fs-xs);
   font-weight: var(--fw-semibold);
 }
 
@@ -212,7 +212,7 @@
   min-width: var(--compact-target);
   min-height: var(--compact-target);
   padding: 0 6px;
-  font-size: 15px;
+  font-size: var(--fs-sm);
 }
 
 .compact-segmented .compact-segment-label {
@@ -224,7 +224,7 @@
 
 /* Painted as the segment's detail (primitives.css). */
 .compact-segment-count {
-  font-size: 13px;
+  font-size: var(--fs-xs);
 }
 
 /* A card dragged over Archive or Trash: the segment it would go to lights
@@ -614,7 +614,7 @@
   border-radius: 0;
   background: var(--color-surface-2);
   color: var(--color-text);
-  font-size: 15px;
+  font-size: var(--fs-sm);
   font-weight: var(--fw-semibold);
 }
 
@@ -641,7 +641,7 @@
 
 .start-screen[data-shell='compact'] .start-tile-menu > button {
   min-height: 48px;
-  font-size: 17px;
+  font-size: var(--fs-base);
 }
 
 /* A status toast steps aside while the action sheet holds the screen's
@@ -1036,7 +1036,7 @@
   margin: 0;
   padding: 0 var(--sp-3);
   color: var(--color-text-muted);
-  font-size: 13px;
+  font-size: var(--fs-xs);
   font-weight: var(--fw-semibold);
 }
 
@@ -1052,7 +1052,7 @@
   padding-block: var(--sp-1);
   overflow-wrap: anywhere;
   color: var(--color-text-subtle);
-  font-size: 13px;
+  font-size: var(--fs-xs);
 }
 
 /* A reason every row under it shares, said once over the rows. */
@@ -1060,7 +1060,7 @@
   margin: 0;
   padding: 0 var(--sp-3);
   color: var(--color-text-subtle);
-  font-size: 13px;
+  font-size: var(--fs-xs);
 }
 
 /* A group with nothing under its title (Stored files with no files and
@@ -1318,7 +1318,7 @@
 
 .settings-page[data-shell='compact'] .settings-nav nav button > span {
   max-width: none;
-  font-size: 17px;
+  font-size: var(--fs-base);
   line-height: 1.3;
   white-space: nowrap;
   hyphens: manual;
@@ -1335,7 +1335,7 @@
         max(4px, env(safe-area-inset-right, 0px))
     );
   font-family: inherit;
-  font-size: 13px;
+  font-size: var(--fs-xs);
   letter-spacing: normal;
   text-transform: none;
 }
@@ -1390,25 +1390,6 @@
   text-overflow: ellipsis;
 }
 
-/* A switch takes a finger: its 40 × 22 track drawn in a 44px square, the
-   invisible checkbox over all of it. */
-.settings-page[data-shell='compact'] .settings-toggle {
-  width: var(--compact-target);
-  height: var(--compact-target);
-  align-items: center;
-  justify-content: center;
-}
-
-.settings-page[data-shell='compact'] .settings-toggle span {
-  position: relative;
-}
-
-/* The knob is placed in the track now, inside its 1px border. */
-.settings-page[data-shell='compact'] .settings-toggle span::after {
-  top: 2px;
-  left: 2px;
-}
-
 /* A segmented choice's options, and the toggle buttons the sections lay
    out as choices (SpaceMouse axes, relation glyphs), are 44px both ways. */
 .settings-page[data-shell='compact'] .settings-segmented span {
@@ -1425,6 +1406,8 @@
   grid-auto-flow: column;
   grid-auto-columns: minmax(min-content, 1fr);
   width: 100%;
+  /* A tablet's row is three times what four short options need. */
+  max-width: 480px;
   box-sizing: border-box;
 }
 
@@ -1464,7 +1447,7 @@
 .settings-compact-result-title {
   flex: 0 1 auto;
   min-width: 0;
-  font-size: 17px;
+  font-size: var(--fs-base);
 }
 
 .settings-compact-result-section {
@@ -1474,7 +1457,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--color-text-subtle);
-  font-size: 13px;
+  font-size: var(--fs-xs);
 }
 
 /* ── Command search and the assistant, full-screen ── */
@@ -1527,7 +1510,7 @@
 
 .app-shell[data-shell='compact'] .command-bar .palette-row {
   min-height: 48px;
-  font-size: 17px;
+  font-size: var(--fs-base);
 }
 
 .app-shell[data-shell='compact'] .command-bar-input {

@@ -66,7 +66,7 @@ export function ConfirmDialog({
     <div className="modal-backdrop confirm-backdrop">
       <div
         ref={dialogRef}
-        className="confirm-dialog"
+        className="confirm-dialog oz-dialog"
         role="alertdialog"
         aria-modal="true"
         aria-labelledby={`${id}-title`}
@@ -88,7 +88,7 @@ export function ConfirmDialog({
             {typeof body === 'string' ? <p>{body}</p> : body}
           </div>
         ) : null}
-        <div className="confirm-dialog-actions">
+        <div className="confirm-dialog-actions oz-dialog-footer">
           <button
             ref={cancelRef}
             type="button"

@@ -428,7 +428,7 @@ export function ProjectPropertiesDialog({
     >
       <div
         ref={ref}
-        className="project-properties-dialog"
+        className="project-properties-dialog oz-dialog is-framed"
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
@@ -440,7 +440,7 @@ export function ProjectPropertiesDialog({
           }
         }}
       >
-        <header className="project-properties-header">
+        <header className="oz-dialog-header">
           <h2 id={titleId}>
             <Info size={18} aria-hidden="true" />
             Project properties
@@ -551,18 +551,13 @@ export function ProjectPropertiesDialog({
               />
             ) : null}
           </div>
-        </div>
-        <footer className="project-properties-actions">
           {properties && (
-            <span className="project-properties-source">
+            <p className="project-properties-source">
               Details from{' '}
               {properties.source === 'device' ? 'this device' : 'my account'}
-            </span>
+            </p>
           )}
-          <button type="button" className="secondary" onClick={onClose}>
-            Close
-          </button>
-        </footer>
+        </div>
       </div>
     </div>
   );

@@ -157,15 +157,13 @@ function RowOverrideChoice({
   // A sheet is drawn with the substitution first, then exported as any
   // format: its views, not parts, are substituted.
   const drawing = offer.format === 'Drawing';
-  const unsupported = recordedIn
-    ? null
-    : rowOverrideUnsupported(offer.format);
+  const unsupported = recordedIn ? null : rowOverrideUnsupported(offer.format);
   // Over the whole app, wherever it is opened from (a drawing sheet too).
   return createPortal(
     <div className="modal-backdrop">
       <div
         ref={dialogRef}
-        className="export-dialog row-override-dialog"
+        className="row-override-dialog oz-dialog"
         role="dialog"
         aria-modal="true"
         aria-labelledby="row-override-title"
@@ -182,9 +180,7 @@ function RowOverrideChoice({
           <TriangleAlert size={16} aria-hidden="true" />
           {offer.format} export refused
         </h2>
-        <p id="row-override-refusal" className="export-dialog-scope">
-          {rowOverrideRefusal(offer, features)}
-        </p>
+        <p id="row-override-refusal">{rowOverrideRefusal(offer, features)}</p>
         <section aria-labelledby="row-override-parts">
           <h3 id="row-override-parts">
             {unsupported
@@ -223,14 +219,13 @@ function RowOverrideChoice({
                 {rowSubstitutionList(offer.parts)}{' '}
                 {offer.parts.length === 1 ? 'is' : 'are'}{' '}
                 {drawing ? 'drawn' : 'written'} as in “{active}”, and{' '}
-                {recordedIn} names each {drawing ? 'view' : 'part'}, its
-                pinned configuration and “{active}”. The export after it asks
-                again.
+                {recordedIn} names each {drawing ? 'view' : 'part'}, its pinned
+                configuration and “{active}”. The export after it asks again.
               </p>
             ) : null}
           </>
         )}
-        <div className="export-dialog-actions">
+        <div className="oz-dialog-footer">
           <button ref={cancelRef} type="button" onClick={onClose}>
             {unsupported ? 'Close' : 'Cancel'}
           </button>

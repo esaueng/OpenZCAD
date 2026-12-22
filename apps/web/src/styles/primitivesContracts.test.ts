@@ -96,6 +96,21 @@ const SEGMENTED = [
     track: 'tool-card-submode',
     item: '.tool-card-submode'
   },
+  {
+    file: 'components/SectionToolbox.tsx',
+    track: 'rail-section-planes',
+    item: '.rail-section-plane'
+  },
+  {
+    file: 'components/ExportDialog.tsx',
+    track: 'export-dialog-presets',
+    item: '.export-dialog-presets'
+  },
+  {
+    file: 'components/ImageExportDialog.tsx',
+    track: 'export-dialog-presets',
+    item: '.export-dialog-presets'
+  },
   // The File menu's and the phone project sheet's Units: an outline stood
   // for the chosen unit (N6).
   {
@@ -129,6 +144,98 @@ const COMPACT_ON = [
   ".compact-menu-row[aria-pressed='true']"
 ] as const;
 
+/** Each host of an on/off switch, and the class it was painted under. */
+const SWITCHES = [
+  ['components/settingsControls.tsx', '.settings-toggle'],
+  ['components/SectionToolbox.tsx', '.rail-section-switch'],
+  ['components/ParameterRows.tsx', '.param-toggle'],
+  ['components/compact/CompactTweakTray.tsx', '.compact-tweak-switch'],
+  ['components/ShareLinkCard.tsx', '.share-link-switch']
+] as const;
+
+describe('shared switch, fields and menus', () => {
+  const css = readFileSync(join(components, 'primitives.css'), 'utf8');
+
+  it.each(SWITCHES)('%s renders the shared switch', (file, host) => {
+    // Five switches had five tracks: one an outline with its knob drawn by a
+    // border, one the accent-dim tint, one with the words On and Off.
+    expect(readFileSync(resolve(src, file), 'utf8')).toMatch(/\boz-switch\b/);
+    const painted = sheets.flatMap(({ name, css: sheet }) =>
+      name === 'primitives.css'
+        ? []
+        : rules(sheet)
+            .filter(
+              ({ selector, body }) =>
+                new RegExp(`\\${host}(?![\\w-])`).test(selector) &&
+                /(^|;)\s*(background|border-radius)/.test(body)
+            )
+            .map(({ selector }) => `${name}: ${selector}`)
+    );
+    expect(painted).toEqual([]);
+  });
+
+  it('rings and dims the switch from its own rule', () => {
+    const body = (selector: string) =>
+      rules(css).find((rule) => rule.selector === selector)?.body ?? '';
+    expect(
+      body('.oz-switch:focus-visible, input:focus-visible + .oz-switch')
+    ).toMatch(/outline:\s*2px solid var\(--color-accent\)/);
+    expect(body('.oz-switch:disabled, input:disabled + .oz-switch')).toMatch(
+      /opacity:\s*var\(--opacity-disabled\)/
+    );
+  });
+
+  it('never lets a host paint over a menu’s chevron', () => {
+    // The chevron is a background image: a host's `background` shorthand
+    // drops it (the phone's section plane read as a plain button). A host
+    // tints with `background-color`.
+    const menus = new Set(
+      walk(components.replace(/styles.components$/, 'components')).flatMap(
+        (path) =>
+          [
+            ...readFileSync(path, 'utf8').matchAll(
+              /<select\b[^>]*?className="([\w-]+)"/g
+            )
+          ].map((match) => match[1]!)
+      )
+    );
+    expect(menus).toContain('inspect-section-plane');
+    const covered = sheets.flatMap(({ name, css: sheet }) =>
+      name === 'primitives.css'
+        ? []
+        : rules(sheet)
+            .filter(
+              ({ selector, body }) =>
+                selector
+                  .split(',')
+                  .some(
+                    (part) =>
+                      /(^|[\s>])select(?![\w-])[^\s>]*$/.test(part.trim()) ||
+                      [...menus].some((menu) =>
+                        new RegExp(`\\.${menu}(?![\\w-])[^\\s>]*$`).test(
+                          part.trim()
+                        )
+                      )
+                  ) && /(^|;)\s*background\s*:/.test(body)
+            )
+            .map(({ selector }) => `${name}: ${selector}`)
+    );
+    expect(covered).toEqual([]);
+  });
+
+  it('draws the chevron of every menu once', () => {
+    const drawn = sheets.flatMap(({ name, css: sheet }) =>
+      rules(sheet)
+        .filter(({ body }) => /--select-chevron|appearance:\s*auto/.test(body))
+        .map(({ selector }) => `${name}: ${selector}`)
+    );
+    expect(drawn.every((entry) => entry.startsWith('primitives.css'))).toBe(
+      true
+    );
+    expect(drawn.length).toBeGreaterThan(0);
+  });
+});
+
 describe('shared segmented control', () => {
   it.each(SEGMENTED)('$file renders the shared track and items', (host) => {
     const source = readFileSync(join(src, host.file), 'utf8');
@@ -142,7 +249,7 @@ describe('shared segmented control', () => {
     // (the sources are Prettier-formatted).
     const lines = source.split('\n');
     const at = lines.findIndex((line) =>
-      new RegExp(`\\b${host.track}\\b`).test(line)
+      new RegExp(`\\b${host.track}(?![\\w-])`).test(line)
     );
     let open = at;
     while (open > 0 && !/<(div|span)\b/.test(lines[open]!)) open -= 1;
@@ -175,6 +282,9 @@ describe('shared segmented control', () => {
             ({ selector, body }) =>
               SEGMENTED.some((host) => selector.includes(host.item)) &&
               selected.test(selector) &&
+              // An axis swatch keeps its own colour on a chosen plane, so
+              // it is ringed off the accent.
+              !selector.endsWith(' .rail-section-swatch') &&
               // Custom properties too: a host that reset the fill token
               // would erase the tint without naming a colour property.
               /(^|;)\s*(color|background(-color)?|box-shadow|border-color|--[\w-]+)\s*:/.test(
@@ -1477,7 +1587,6 @@ describe('selected list rows', () => {
         ".plane-chip[aria-pressed='true']",
         "[aria-pressed='true']"
       ],
-      ['modals.css', '.export-dialog-presets button.active', '.active'],
       // A class, not `:has(input:checked)` (W01 has-invalidation scope);
       // `label` keeps the weight the `:has()` gave it.
       [
@@ -1761,9 +1870,8 @@ describe('selected list rows', () => {
                     (part) =>
                       /\.secondary(?![\w-])/.test(part) &&
                       !part.includes("[aria-pressed='true']") &&
-                      // A dialog holds no pressed secondary: its toggles
-                      // (export presets, the link mode) are other controls.
-                      !part.startsWith('.modal-backdrop') &&
+                      // A dialog's footer holds no pressed secondary.
+                      !part.startsWith('.oz-dialog-footer') &&
                       compare(specificity(part), limit) >= 0
                   )
                   .map((part) => `${name}: ${part}`)
@@ -2386,7 +2494,7 @@ describe('step chip (U13 owner decision 7)', () => {
       readFileSync(join(components, 'compact-shell.css'), 'utf8')
     ).find(({ selector }) => selector === '.compact-step-chip');
     expect(phone?.body).toMatch(/padding:\s*6px 12px/);
-    expect(phone?.body).toMatch(/font-size:\s*15px/);
+    expect(phone?.body).toMatch(/font-size:\s*var\(--fs-sm\)/);
   });
 });
 

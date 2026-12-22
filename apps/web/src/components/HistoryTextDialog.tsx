@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { FileCode2 } from 'lucide-react';
+import { Copy, FileCode2 } from 'lucide-react';
 import type { CadPatchProposal } from '@openzcad/ai-contracts';
 import {
   compileHistoryEdit,
@@ -227,7 +227,7 @@ export default function HistoryTextDialog({
     <div className="modal-backdrop">
       <div
         ref={dialogRef}
-        className="history-text-dialog"
+        className="history-text-dialog oz-dialog"
         role="dialog"
         aria-modal="true"
         aria-labelledby="history-text-dialog-title"
@@ -240,10 +240,21 @@ export default function HistoryTextDialog({
           }
         }}
       >
-        <h2 id="history-text-dialog-title">
-          <FileCode2 size={16} aria-hidden="true" />
-          History as text
-        </h2>
+        <div className="oz-dialog-header">
+          <h2 id="history-text-dialog-title">
+            <FileCode2 size={16} aria-hidden="true" />
+            History as text
+          </h2>
+          <button
+            type="button"
+            className="secondary"
+            disabled={printed.error !== null}
+            onClick={() => void copy()}
+          >
+            <Copy size={14} aria-hidden="true" />
+            Copy
+          </button>
+        </div>
         <p id="history-text-dialog-summary">
           Every parameter and step of {document.name}, in order.{' '}
           {editable
@@ -338,26 +349,32 @@ export default function HistoryTextDialog({
             ))}
           </ul>
         )}
-        <div className="history-text-actions">
+        <div className="oz-dialog-footer">
           <span className="history-text-status" role="status">
             {shownStatus}
           </span>
           {/* One group, so when it and the status do not fit one row the
-              status keeps a row of its own above every button. */}
+              status keeps a row of its own above every button. Apply is the
+              answer, so it ends the row. */}
           <div className="history-text-buttons">
             {editable && (
+              <button
+                type="button"
+                className="secondary"
+                disabled={draft === null || applying}
+                onClick={() => {
+                  setDraft(null);
+                  setStatus('');
+                }}
+              >
+                Revert
+              </button>
+            )}
+            <button type="button" className="secondary" onClick={onClose}>
+              Close
+            </button>
+            {editable && (
               <>
-                <button
-                  type="button"
-                  className="secondary"
-                  disabled={draft === null || applying}
-                  onClick={() => {
-                    setDraft(null);
-                    setStatus('');
-                  }}
-                >
-                  Revert
-                </button>
                 <button
                   type="button"
                   className="secondary"
@@ -383,17 +400,6 @@ export default function HistoryTextDialog({
                 </button>
               </>
             )}
-            <button
-              type="button"
-              className="secondary"
-              disabled={printed.error !== null}
-              onClick={() => void copy()}
-            >
-              Copy
-            </button>
-            <button type="button" className="secondary" onClick={onClose}>
-              Close
-            </button>
           </div>
         </div>
       </div>

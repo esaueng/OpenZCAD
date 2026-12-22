@@ -1363,7 +1363,7 @@ export function TopBar({
                 </>
               ) : null}
             </summary>
-            <div className="topbar-menu-panel">
+            <div className="topbar-menu-panel oz-popover oz-menu">
               <strong className="topbar-menu-label">Save</strong>
               <button
                 type="button"
@@ -1375,9 +1375,9 @@ export function TopBar({
                 <Save size={13} aria-hidden="true" />
                 <span>Save revision</span>
                 {saveKey && (
-                  <small className="topbar-menu-key">
+                  <kbd className="topbar-menu-key">
                     {platformShortcutLabel(saveKey)}
-                  </small>
+                  </kbd>
                 )}
               </button>
               <button
@@ -1390,9 +1390,9 @@ export function TopBar({
                 <Save size={13} aria-hidden="true" />
                 <span>Save revision as…</span>
                 {saveNamedKey && (
-                  <small className="topbar-menu-key">
+                  <kbd className="topbar-menu-key">
                     {platformShortcutLabel(saveNamedKey)}
-                  </small>
+                  </kbd>
                 )}
               </button>
               {onOpenComments ? (

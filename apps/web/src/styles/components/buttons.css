@@ -168,6 +168,9 @@ button.command-rail:hover:not(:disabled, [aria-disabled='true'], .active),
 ):not(.is-primary, :hover, :focus-visible) {
   background: transparent;
   border-color: transparent;
+  /* The rim lights a filled button's top edge; with no fill it was a stray
+     hairline over the label. */
+  box-shadow: none;
 }
 
 /*
@@ -276,33 +279,6 @@ button.command-rail:hover:not(:disabled, [aria-disabled='true'], .active),
 }
 
 /*
- * Dropdowns rest bare, the native arrow alone marking them, and become a
- * whole control under the pointer; focus keeps the accent ring. The html
- * prefix lifts this over the component rules that only size a select. The
- * new-project form's units picker has its own rule (it draws its own
- * chevron), and the object filter's select sits bare inside the filter's
- * own box.
- */
-html select:not([multiple]):not(.start-field *):not(.object-filter *) {
-  background-color: transparent;
-  border-color: transparent;
-  cursor: pointer;
-}
-
-html
-  select:not([multiple]):not(.start-field *):not(.object-filter *):hover:not(
-    :disabled
-  ):not(:focus) {
-  background-color: var(--color-surface-hover);
-  border-color: var(--color-border-strong);
-}
-
-html select:not([multiple]):not(.start-field *):not(.object-filter *):focus {
-  background-color: var(--color-bg);
-  border-color: var(--color-accent);
-}
-
-/*
  * The last secondaries and options that rested filled or outlined: the
  * conflict dialog's choices, the assembly saved-position chip, tool-card
  * recovery actions, sketch constraint targets and
@@ -360,7 +336,6 @@ html select:not([multiple]):not(.start-field *):not(.object-filter *):focus {
  * border. (Colour swatches keep their outline: it is part of the swatch.)
  */
 .plane-chip:not([aria-pressed='true']):not(:hover):not(:focus-visible),
-.export-dialog-presets button:not(.active):not(:hover):not(:focus-visible),
 .in-place-option-choice:not([aria-checked='true']):not(:hover):not(
     :focus-visible
   ),

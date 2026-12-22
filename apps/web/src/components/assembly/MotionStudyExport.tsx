@@ -134,7 +134,7 @@ function MotionExportDialog({
   return (
     <dialog
       ref={dialog}
-      className="save-revision-dialog motion-export-dialog"
+      className="save-revision-dialog motion-export-dialog oz-dialog"
       aria-labelledby={title}
       onKeyDown={(event) => event.stopPropagation()}
       onCancel={(event) => {
@@ -210,7 +210,7 @@ function MotionExportDialog({
           <progress value={progress.done} max={progress.total} />
         </label>
       )}
-      <div className="save-revision-actions">
+      <div className="oz-dialog-footer">
         <button className="secondary" type="button" onClick={cancel}>
           Cancel
         </button>

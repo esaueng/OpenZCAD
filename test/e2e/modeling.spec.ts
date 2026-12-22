@@ -558,7 +558,7 @@ test('refuses suppression that would stale an attached sketch and allows pausing
   await expect(
     page.locator('.feature-row', { hasText: /^Sketch/ })
   ).toBeVisible();
-  await page.getByRole('button', { name: 'Finish Sketch' }).click();
+  await page.getByRole('button', { name: 'Finish sketch' }).click();
 
   const box = page.locator('.feature-row', { hasText: /^Box/ });
   await box.getByRole('button', { name: 'Suppress Box' }).click();
@@ -1154,7 +1154,7 @@ test('infers and stores an additive extrude from exact overlap', async ({
   // used to outrank the next command's plane picker until the page reloaded.
   await page.keyboard.press('Escape');
   await expect(
-    page.getByRole('button', { name: 'Edit Sketch', exact: true })
+    page.getByRole('button', { name: 'Edit sketch', exact: true })
   ).toBeVisible();
   await page.keyboard.press('s');
   await expect(
@@ -1162,7 +1162,7 @@ test('infers and stores an additive extrude from exact overlap', async ({
   ).toBeVisible();
   await expect(page.getByLabel('Sketch plane offset')).toBeVisible();
   await expect(
-    page.getByRole('button', { name: 'Edit Sketch', exact: true })
+    page.getByRole('button', { name: 'Edit sketch', exact: true })
   ).toHaveCount(0);
   await page.keyboard.press('Escape');
 
@@ -1190,7 +1190,7 @@ test('infers and stores an additive extrude from exact overlap', async ({
   expect(consoleErrors).toEqual([]);
 });
 
-test('the Edit Sketch offer does not outlive the mode it was made in', async ({
+test('the Edit sketch offer does not outlive the mode it was made in', async ({
   page
 }) => {
   test.setTimeout(90_000);
@@ -1227,7 +1227,7 @@ test('the Edit Sketch offer does not outlive the mode it was made in', async ({
     { timeout: 20_000 }
   );
   await page.keyboard.press('Escape');
-  const offer = page.getByRole('button', { name: 'Edit Sketch', exact: true });
+  const offer = page.getByRole('button', { name: 'Edit sketch', exact: true });
   await expect(offer).toBeVisible();
 
   // It used to ride along through View, Tweak and Draw until a tool cleared
@@ -1240,7 +1240,7 @@ test('the Edit Sketch offer does not outlive the mode it was made in', async ({
 
 // F011: the offer rode along into the next project, so a new, empty project
 // offered to edit a sketch it does not have.
-test('the Edit Sketch offer does not outlive its project', async ({ page }) => {
+test('the Edit sketch offer does not outlive its project', async ({ page }) => {
   test.setTimeout(90_000);
   await stubApi(page);
   await page.setViewportSize({ width: 1280, height: 720 });
@@ -1271,7 +1271,7 @@ test('the Edit Sketch offer does not outlive its project', async ({ page }) => {
   await finishInPlaceCommand(page, 'Extrude');
   await expectBodyCount(page, 1);
   await page.keyboard.press('Escape');
-  const offer = page.getByRole('button', { name: 'Edit Sketch', exact: true });
+  const offer = page.getByRole('button', { name: 'Edit sketch', exact: true });
   await expect(offer).toBeVisible();
 
   await page.getByTitle('Back to projects').click();
@@ -3370,7 +3370,7 @@ test('mesh export keeps the keyboard, its scope and its verdict together', async
   };
   await openExport();
   const dialog = page.getByRole('dialog', { name: /Export mesh/ });
-  const scope = dialog.locator('.export-dialog-scope');
+  const scope = dialog.locator('p').first();
   await expect(scope).toContainText('Exports Box 1 ');
 
   await dialog.getByRole('button', { name: /Check watertightness/ }).click();
@@ -4014,7 +4014,7 @@ test('each sketch plane label names the plane it actually opens', async ({
     // Finish rather than Escape: leaving an empty sketch by Escape parks the
     // workspace in a state where the plane prompt will not re-open.
     await page
-      .getByRole('button', { name: 'Finish Sketch', exact: true })
+      .getByRole('button', { name: 'Finish sketch', exact: true })
       .click();
     await expect(
       page.getByRole('toolbar', { name: 'Sketch tools' })
@@ -4819,7 +4819,7 @@ test('an open sketch chain does not light the profile tools', async ({
   await expect(
     page.locator('.feature-row-main', { hasText: 'Sketch' })
   ).toBeVisible();
-  await page.getByRole('button', { name: 'Finish Sketch' }).click();
+  await page.getByRole('button', { name: 'Finish sketch' }).click();
 
   // One line is a sketch, but not a profile: the tiles say what is missing
   // instead of opening a form that refuses.
