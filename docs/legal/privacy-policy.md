@@ -45,9 +45,9 @@ without a new commitment. Review these before merge:
 - App Attest key records (iPhone and iPad): "kept without a set expiry". The
   code has no deletion path for them, and deleting a profile leaves them.
 - Names on comments: comments made through a share link have no account, so
-  deleting an account leaves them. Its name on threads it marked resolved goes
-  with "Delete all cloud data" (migration 0087) and stays when only the
-  profile is deleted.
+  deleting an account leaves them, except replies in a thread it started: in
+  a standard project those go with the thread, whoever wrote them. Its name
+  on threads it marked resolved goes with "Delete all cloud data" (migration 0087) and stays when only the profile is deleted.
 - Your own AI agent: the monthly data count is kept per account id until the
   month ends or the profile is deleted.
 - Emails about terms and prices (section 12): the app sends neither. They

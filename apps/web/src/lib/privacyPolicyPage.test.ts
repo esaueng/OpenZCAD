@@ -293,6 +293,10 @@ describe('privacy policy page', () => {
     expect(sectionText('assistant')).toContain('Your own AI agent');
     // Deleting only the profile keeps the account's comments.
     expect(sectionText('deletion')).toContain('Comments you wrote stay');
+    // `project_comments.parent_id` cascades, whoever wrote the reply.
+    expect(sectionText('deletion')).toContain(
+      'A thread you started goes with every reply in it'
+    );
     // Migration 0087 clears the resolver with the account.
     expect(sectionText('deletion')).toContain(
       'threads you marked resolved stay resolved, without your name'
