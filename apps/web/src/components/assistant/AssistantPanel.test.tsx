@@ -207,6 +207,82 @@ describe('clearing the assistant conversation', () => {
   });
 });
 
+describe('following the conversation', () => {
+  /** Lays the thread out as a last ask at 425 px under a 300 px window. */
+  function layOut(thread: HTMLElement, size: { scrollHeight: number }) {
+    Object.defineProperty(thread, 'clientHeight', { value: 300 });
+    Object.defineProperty(thread, 'scrollHeight', {
+      get: () => size.scrollHeight
+    });
+    thread.getBoundingClientRect = () => ({ top: 0 }) as DOMRect;
+    const ask = thread.querySelector<HTMLElement>('.assistant-turn.user')!;
+    ask.getBoundingClientRect = () =>
+      ({ top: 425 - thread.scrollTop }) as DOMRect;
+    const scrollTo = vi.fn((options: ScrollToOptions) => {
+      thread.scrollTop = options.top!;
+    });
+    thread.scrollTo = scrollTo as unknown as typeof thread.scrollTo;
+    return scrollTo;
+  }
+
+  // A reply taller than the thread is shown from its ask, with Apply below
+  // the fold. Reaching the foot counted as "following again", which put the
+  // ask back at the top: Apply moved out from under the pointer mid-click and
+  // the press was lost without a word (growing-holder, #3305).
+  it('stays where the user scrolls at the foot of a tall reply', async () => {
+    await renderPanel();
+    const thread =
+      window.document.querySelector<HTMLElement>('.assistant-thread')!;
+    const scrollTo = layOut(thread, { scrollHeight: 1000 });
+
+    // Reading from the ask: the foot is out of view.
+    thread.scrollTop = 411;
+    fireEvent.scroll(thread);
+    expect(
+      screen.getByRole('button', { name: 'Jump to latest' })
+    ).toBeInTheDocument();
+
+    thread.scrollTop = 700;
+    fireEvent.scroll(thread);
+    expect(screen.queryByRole('button', { name: 'Jump to latest' })).toBeNull();
+    expect(scrollTo).not.toHaveBeenCalled();
+    expect(thread.scrollTop).toBe(700);
+  });
+
+  it('still follows the reply that lands once the user is back at the foot', async () => {
+    window.localStorage.clear();
+    let finishPreview!: (outcome: { ok: true }) => void;
+    const onPreview = vi.fn((proposal: CadPatchProposal | null) =>
+      proposal
+        ? new Promise<{ ok: true }>((resolve) => {
+            finishPreview = resolve;
+          })
+        : Promise.resolve({ ok: true as const })
+    );
+    await renderPanel({
+      document: allEdgeDocument(),
+      onPreview,
+      request: { id: 1, text: 'Fillet all edges' }
+    });
+    await screen.findByRole('button', { name: 'Stop the assistant' });
+    const thread =
+      window.document.querySelector<HTMLElement>('.assistant-thread')!;
+    const size = { scrollHeight: 690 };
+    const scrollTo = layOut(thread, size);
+    thread.scrollTop = 100;
+    fireEvent.scroll(thread);
+    thread.scrollTop = 390;
+    fireEvent.scroll(thread);
+    expect(scrollTo).not.toHaveBeenCalled();
+
+    // The reply is taller than the thread, so following stops at its ask.
+    size.scrollHeight = 1000;
+    await act(async () => finishPreview({ ok: true }));
+    expect(screen.getByRole('button', { name: /Apply/ })).toBeInTheDocument();
+    expect(thread.scrollTop).toBe(411);
+  });
+});
+
 describe('selected geometry analysis', () => {
   it('requires one selected part before starting geometry work', async () => {
     const onAnalyze = vi.fn();

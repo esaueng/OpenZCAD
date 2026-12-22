@@ -555,6 +555,8 @@ export function AssistantPanel({
     text: ''
   });
   const [atBottom, setAtBottom] = useState(true);
+  const atBottomRef = useRef(atBottom);
+  atBottomRef.current = atBottom;
   const [unread, setUnread] = useState(0);
   // Scrollback: the stream takes the stage's height and stops fading.
   const [scrollback, setScrollback] = useState(false);
@@ -1025,15 +1027,18 @@ export function AssistantPanel({
   // Keep the newest turn in view — but only when the user is already reading the
   // end of the thread. Yanking someone out of scrollback to show a reply is how
   // a long conversation becomes unusable, so a jump button is offered instead.
+  // New content moves the thread, never the user's own arrival at the foot:
+  // `atBottom` is read through its ref because following a tall reply stops at
+  // its ask (latestScrollTop), so re-running on arrival threw the thread back
+  // up and took Apply out from under the pointer mid-click.
   useLayoutEffect(() => {
     if (collapsed || hidden) {
       return;
     }
-    if (atBottom) {
+    if (atBottomRef.current) {
       scrollToLatest('instant');
     }
   }, [
-    atBottom,
     collapsed,
     hidden,
     entries,
