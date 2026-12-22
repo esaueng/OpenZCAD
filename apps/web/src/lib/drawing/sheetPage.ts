@@ -696,9 +696,9 @@ function titleBlock(
   });
   // The units dimensions print in (v70), else the document's.
   const unitLabel = {
-    mm: 'Millimetres',
-    cm: 'Centimetres',
-    m: 'Metres',
+    mm: 'Millimeters',
+    cm: 'Centimeters',
+    m: 'Meters',
     inch: 'Inches'
   }[sheet.format?.units ?? context.units];
   const projection =

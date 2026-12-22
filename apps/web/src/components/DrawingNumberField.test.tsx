@@ -127,13 +127,13 @@ describe('DrawingNumberField', () => {
     // A paper field to one decimal: a stored 0.04 shows as 0.0.
     render(
       <DrawingNumberField
-        label="Centre X (mm)"
+        label="Center X (mm)"
         value={0.04}
         disabled={false}
         onCommit={onCommit}
       />
     );
-    const field = screen.getByLabelText<HTMLInputElement>('Centre X (mm)');
+    const field = screen.getByLabelText<HTMLInputElement>('Center X (mm)');
     expect(field.value).toBe('0.0');
     // Through it without typing: nothing.
     await user.click(field);

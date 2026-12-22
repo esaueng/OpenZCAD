@@ -27,7 +27,7 @@ const FILE_COMMANDS: PaletteCommand[] = [
   command('file-import', 'Import CAD files…'),
   command('file-import-project', 'Import project…'),
   command('project-duplicate', 'Duplicate project'),
-  command('file-display-units-cm', 'Show lengths in centimetres'),
+  command('file-display-units-cm', 'Show lengths in centimeters'),
   command('file-home', 'Back to projects'),
   // A File row the sheet has no place for still shows.
   command('file-export-something-new', 'Export something new')
@@ -194,7 +194,7 @@ describe('the compact project sheet', () => {
     // The header's own back button, and the units row, stand for these.
     expect(page.queryByRole('button', { name: 'Back to projects' })).toBeNull();
     expect(page.queryByRole('button', { name: 'All projects' })).toBeNull();
-    for (const label of ['Show lengths in centimetres', 'Use centimetres']) {
+    for (const label of ['Show lengths in centimeters', 'Use centimeters']) {
       expect(page.queryByRole('button', { name: label }), label).toBeNull();
     }
     for (const group of ['Revisions', 'Export', 'Import', 'Units', 'Other']) {

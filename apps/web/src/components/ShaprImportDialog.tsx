@@ -153,7 +153,7 @@ export function ShaprImportDialog({
 
             <section className="shapr-import-history">
               <h3>Recognized history</h3>
-              <p>Values and the metre scale are unverified.</p>
+              <p>Values and the meter scale are unverified.</p>
               <MoreText>
                 After import, Auto-parameterize offers only exact planar face
                 distances that pass a real changed-value rebuild; source history

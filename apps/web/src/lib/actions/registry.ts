@@ -340,9 +340,9 @@ export const DISPLAY_UNIT_ROWS: readonly (readonly [
   unit: string,
   label: string
 ])[] = [
-  ['mm', 'Show lengths in millimetres'],
-  ['cm', 'Show lengths in centimetres'],
-  ['m', 'Show lengths in metres'],
+  ['mm', 'Show lengths in millimeters'],
+  ['cm', 'Show lengths in centimeters'],
+  ['m', 'Show lengths in meters'],
   ['inch', 'Show lengths in inches']
 ];
 

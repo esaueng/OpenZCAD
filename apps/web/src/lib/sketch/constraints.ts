@@ -869,7 +869,7 @@ function tangentRelation(
   if (!(d > 1e-9 * Math.max(1, ga.r + gb.r))) {
     return {
       error:
-        'Concentric curves cannot touch: move one off the other’s centre first.'
+        'Concentric curves cannot touch: move one off the other’s center first.'
     };
   }
   // Touching from inside makes equal radii coincide, so they only touch

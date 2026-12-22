@@ -111,7 +111,7 @@ describe('joint frame picking', () => {
       point: { x: 5, y: 2, z: 4 }
     });
     expect(picked?.source.kind).toBe('circle');
-    expect(picked?.source.label).toBe('Circular edge · centre');
+    expect(picked?.source.label).toBe('Circular edge · center');
     expectVector(picked!.frame.origin, { x: 5, y: 5, z: 4 });
     expectVector(picked!.frame.zAxis, { x: 0, y: 0, z: 1 });
     expectOrthonormal(picked!.frame);
@@ -191,7 +191,7 @@ describe('joint frame picking', () => {
       },
       { snapTolerance: 0.5 }
     );
-    expect(picked?.source.label).toBe('Face · centre');
+    expect(picked?.source.label).toBe('Face · center');
     expectVector(picked!.frame.origin, { x: 10, y: 10, z: 4 });
   });
 

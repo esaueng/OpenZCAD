@@ -2681,7 +2681,7 @@ describe('Patterns', () => {
     expect(plan('uniform')).toEqual({
       status: 'refuse',
       reason:
-        'That entity is centred on the pivot, so kept in its orientation every instance would land on it.'
+        'That entity is centered on the pivot, so kept in its orientation every instance would land on it.'
     });
   });
 

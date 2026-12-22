@@ -1199,9 +1199,9 @@ describe('DrawingWorkspace', () => {
         'true'
       );
       await userEvent.click(screen.getByRole('button', { name: 'Front view' }));
-      expect(screen.getByLabelText('Centre X (mm)')).toBeInTheDocument();
+      expect(screen.getByLabelText('Center X (mm)')).toBeInTheDocument();
       await userEvent.keyboard('{Escape}');
-      expect(screen.queryByLabelText('Centre X (mm)')).toBeNull();
+      expect(screen.queryByLabelText('Center X (mm)')).toBeNull();
       await userEvent.type(screen.getByLabelText('Name'), 'h');
       expect(horizontal).toHaveAttribute('aria-pressed', 'false');
     } finally {
@@ -1425,7 +1425,7 @@ describe('DrawingWorkspace', () => {
     await userEvent.click(off);
     expect(
       screen.getByRole<HTMLInputElement>('spinbutton', {
-        name: 'Centre X (mm)'
+        name: 'Center X (mm)'
       }).value
     ).toBe('900.0');
   });
@@ -2808,7 +2808,7 @@ describe('DrawingWorkspace', () => {
       await type('upper', '0.0008');
       expect(updates()).toHaveLength(0);
       expect(screen.getByRole('alert')).toHaveTextContent(
-        '0.0008 mm would round in inches, the units this tolerance is in, and its other bound would round in millimetres.'
+        '0.0008 mm would round in inches, the units this tolerance is in, and its other bound would round in millimeters.'
       );
     });
 
@@ -3544,7 +3544,7 @@ describe('DrawingWorkspace QA fixes', () => {
       await userEvent.click(
         within(canvas).getByRole('button', { name: 'Front view' })
       );
-      const x = screen.getByLabelText('Centre X (mm)');
+      const x = screen.getByLabelText('Center X (mm)');
       await userEvent.clear(x);
       await userEvent.type(x, `${to}{Enter}`);
       const { centerMm } = onCommand.mock.calls[0]![0].payload as {
@@ -5267,7 +5267,7 @@ describe('DrawingWorkspace geometry annotations (D02 v73)', () => {
     expect(
       screen.getByRole('button', { name: 'Intersection mark' })
     ).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Centre mark' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Center mark' })).toBeTruthy();
     await userEvent.keyboard('x');
     expect(screen.getByText(/Intersection mark: pick the first/)).toBeTruthy();
     const surface = canvas.querySelector('.drawing-pick-surface')!;

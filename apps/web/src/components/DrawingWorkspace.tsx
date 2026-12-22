@@ -1112,7 +1112,7 @@ function keptWithinLimit<T extends { fingerprint: string }>(
 const EXPORT_TITLES = {
   pdf: 'Export this sheet as a vector PDF',
   svg: 'Export this sheet as SVG',
-  dxf: 'Export this sheet as DXF (R12, paper millimetres, a layer per line kind)'
+  dxf: 'Export this sheet as DXF (R12, paper millimeters, a layer per line kind)'
 } as const;
 const OUTDATED_EXPORT_TITLES = {
   pdf: 'Export this sheet as drawn, before the latest model change',
@@ -2604,9 +2604,9 @@ const ANNOTATION_KIND_LABELS: Readonly<
   'three-point-angle': '3-point angle',
   chamfer: 'Chamfer',
   note: 'Note',
-  'center-mark': 'Centre mark',
+  'center-mark': 'Center mark',
   'intersection-mark': 'Intersection mark',
-  centerline: 'Centreline',
+  centerline: 'Centerline',
   'bom-table': 'Parts list',
   'hole-table': 'Hole table',
   balloon: 'Balloon',
@@ -2619,10 +2619,10 @@ const ANNOTATION_KIND_LABELS: Readonly<
 function annotationTitle(annotation: DrawingAnnotation): string {
   if (annotation.kind === 'centerline')
     return annotation.mode === 'circle'
-      ? 'Circular centreline'
+      ? 'Circular centerline'
       : annotation.mode === 'lines'
-        ? 'Centreline between lines'
-        : 'Centreline';
+        ? 'Centerline between lines'
+        : 'Centerline';
   return annotation.kind === 'linear'
     ? `${ANNOTATION_TOOL_LABELS[annotation.direction]} dimension`
     : annotation.kind === 'note' ||
@@ -4080,7 +4080,7 @@ function DimensionFormat(props: {
                 );
               }}
             >
-              <option value="">Centres</option>
+              <option value="">Centers</option>
               <option value="min">Near sides (minimum)</option>
               <option value="max">Far sides (maximum)</option>
             </select>
@@ -4944,7 +4944,7 @@ function DrawingToolRail(props: {
           disabled={!detail.usable}
           title={
             detail.usable
-              ? `Detail view: drag a circle from its centre (${DETAIL_TOOL_KEY})`
+              ? `Detail view: drag a circle from its center (${DETAIL_TOOL_KEY})`
               : detail.disabledReason
           }
           onClick={detail.onToggle}
@@ -5066,9 +5066,9 @@ function BomColumnFields(props: {
 }
 
 const UNIT_NAMES: Readonly<Record<ProjectDocument['units'], string>> = {
-  mm: 'Millimetres',
-  cm: 'Centimetres',
-  m: 'Metres',
+  mm: 'Millimeters',
+  cm: 'Centimeters',
+  m: 'Meters',
   inch: 'Inches'
 };
 
@@ -9618,7 +9618,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       refuse(
         customViewAt(shownSheet, drawnViews, at.point, document.units)
           ? CUSTOM_VIEW_SOURCE_REFUSAL
-          : 'Start the detail circle inside a view, at its centre.'
+          : 'Start the detail circle inside a view, at its center.'
       );
       panInstead(event);
       return;
@@ -9669,7 +9669,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     if (!source || !region) {
       setDetailTool({ drag: null, region: null, pointer: null });
       refuse(
-        'Drag out from the centre of the region to its edge to circle it.'
+        'Drag out from the center of the region to its edge to circle it.'
       );
       return;
     }
@@ -10722,7 +10722,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         />
         <div className="drawing-field-row">
           <DrawingNumberField
-            label="Centre X (mm)"
+            label="Center X (mm)"
             value={selectedView.centerMm.x}
             disabled={!editable}
             canCommitOnLeave={viewStillHere(selectedView.viewId)}
@@ -10734,7 +10734,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
             }
           />
           <DrawingNumberField
-            label="Centre Y (mm)"
+            label="Center Y (mm)"
             value={selectedView.centerMm.y}
             disabled={!editable}
             canCommitOnLeave={viewStillHere(selectedView.viewId)}
@@ -11614,7 +11614,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   const detailHint = pointerWords(
     detailTool?.region
       ? 'Move the detail into place, then click.'
-      : 'Drag a circle on a view, out from its centre.'
+      : 'Drag a circle on a view, out from its center.'
   );
   const sectionHint = pointerWords(
     sectionTool?.line

@@ -317,7 +317,7 @@ describe('D02 drawing properties (schema v70)', () => {
       '<g class="visible" fill="none" stroke="#000000" stroke-width="0.35"'
     );
     expect(plainSvg).toContain('>1:1 · ANSI B</text>');
-    expect(plainSvg).toContain('>Millimetres</text>');
+    expect(plainSvg).toContain('>Millimeters</text>');
 
     const weighted = sheetOf([bodyId], [width(ref)], {
       units: 'inch',

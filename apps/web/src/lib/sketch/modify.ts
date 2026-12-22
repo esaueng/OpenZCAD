@@ -2653,8 +2653,8 @@ export function planSketchCircularPattern(
     return {
       status: 'refuse',
       reason: uniform
-        ? 'That entity is centred on the pivot, so kept in its orientation every instance would land on it.'
-        : 'That entity is centred on the pivot, so every instance would land on it.'
+        ? 'That entity is centered on the pivot, so kept in its orientation every instance would land on it.'
+        : 'That entity is centered on the pivot, so every instance would land on it.'
     };
   }
   const copies: Curve2[] = [];
@@ -2918,7 +2918,7 @@ export function resolvePatternPivot(
   if (!curve) {
     return {
       error:
-        'Pick a circle or arc whose centre is the pivot, or snap to a line endpoint.'
+        'Pick a circle or arc whose center is the pivot, or snap to a line endpoint.'
     };
   }
   if (point === 'start' || point === 'end') {
@@ -2937,7 +2937,7 @@ export function resolvePatternPivot(
   }
   return {
     error:
-      'Pick a circle or arc whose centre is the pivot, or snap to a line endpoint.'
+      'Pick a circle or arc whose center is the pivot, or snap to a line endpoint.'
   };
 }
 

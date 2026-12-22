@@ -345,7 +345,7 @@ export function motionSetupJoint(
   const childFrame = asBuiltChildFrame(basePose, parentFrame, movingPose, kind);
   const source = {
     kind: 'body' as const,
-    label: `${motionSetupAxisLabel(draft.axis)} axis · part centre`
+    label: `${motionSetupAxisLabel(draft.axis)} axis · part center`
   };
   const joint: AssemblyJoint = {
     id,

@@ -539,7 +539,7 @@ export function featureValueSummary(
       return {
         offset: 'at point',
         'edge-midpoint': 'edge midpoint',
-        'arc-center': 'arc centre',
+        'arc-center': 'arc center',
         'axis-plane': 'axis meets plane'
       }[data.definition.kind];
     case 'datum-csys':
