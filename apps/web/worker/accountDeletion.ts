@@ -1,3 +1,4 @@
+import type { AgentRelayEnv } from './agentRelay';
 import { isProjectCommentStorageReady } from './projectComments';
 import { e2eeErasureTables } from './e2ee';
 import { contactErasureStatements } from './e2eeContacts';
@@ -63,9 +64,10 @@ export class AccountDeletionError extends Error {
   }
 }
 
-type AccountDeletionEnv = CloudflareEnv & {
-  PROJECT_ROOM?: DurableObjectNamespace<ProjectCollaborationRoom>;
-};
+type AccountDeletionEnv = CloudflareEnv &
+  Pick<AgentRelayEnv, 'AGENT_RELAY_ACCOUNTS'> & {
+    PROJECT_ROOM?: DurableObjectNamespace<ProjectCollaborationRoom>;
+  };
 
 const DEVELOPMENT_CONFIRMATIONS: Record<AccountDeletionScope, string> = {
   profile: 'DELETE CLOUD PROFILE',
@@ -795,6 +797,12 @@ export async function deleteAccountData(
       .bind(session.userId, request.value)
       .run();
   } else {
+    // The live agent relay counts the account's bytes outside D1. The open
+    // request already refuses it new sessions, and a failure here leaves the
+    // request open for a retry.
+    await env.AGENT_RELAY_ACCOUNTS?.getByName(session.userId).erase(
+      session.userId
+    );
     const email = session.email?.trim().toLowerCase();
     const authRateBucket =
       email && env.AUTH_OTP_PEPPER
@@ -885,7 +893,8 @@ export async function deleteAccountData(
           : []),
         // L08 comments this account wrote in other people's projects
         // (migration 0058), when the table exists; its own projects'
-        // comments go with them.
+        // comments go with them. Its name on other people's threads it
+        // resolved goes with its users row (a trigger, migration 0087).
         ...(input.scope === 'all' && (await isProjectCommentStorageReady(db))
           ? [
               db

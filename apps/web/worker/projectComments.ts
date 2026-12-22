@@ -8,6 +8,7 @@ import {
   type ProjectComment
 } from '@openzcad/shared';
 import {
+  cachedSchemaProbe,
   isShareLinkHistoryReady,
   projectSharingPreferenceEnabledSql,
   type ProjectLiveAccessNeed,
@@ -156,6 +157,13 @@ export async function isProjectCommentStorageReady(
     .first<{ ready: number }>();
   return row?.ready === 1;
 }
+
+/** Whether migration 0087's resolver account ids are installed. */
+export const isCommentResolverStorageReady = cachedSchemaProbe(
+  `SELECT COUNT(*) AS ready FROM pragma_table_info('project_comments')
+   WHERE name = 'resolved_by_user_id'`,
+  (row) => row?.ready === 1
+);
 
 function toComment(row: CommentRow): ProjectComment {
   return {
@@ -483,14 +491,19 @@ export async function resolveProjectComment(
     ownThread ? 'read' : actor.role === 'owner' ? 'owner' : 'edit'
   );
   const condition = withLiveSession(access, actor.liveSession);
+  // The account beside the name, so deleting its data finds the name.
+  const resolverIds = await isCommentResolverStorageReady(db);
   const result = await db
     .prepare(
-      `UPDATE project_comments SET resolved_at = ?, resolved_by_name = ?
+      `UPDATE project_comments SET resolved_at = ?, resolved_by_name = ?${
+        resolverIds ? ', resolved_by_user_id = ?' : ''
+      }
        WHERE id = ? AND project_id = ? AND ${condition.sql}`
     )
     .bind(
       resolved ? now() : null,
       resolved ? boundedName(actor.name) : null,
+      ...(resolverIds ? [resolved ? actor.userId : null] : []),
       commentId,
       projectId,
       ...condition.bindings

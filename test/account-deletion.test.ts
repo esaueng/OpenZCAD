@@ -637,4 +637,131 @@ describe('account cloud-data deletion', () => {
       )
     ).rejects.toMatchObject({ code: 'INVITATION_NOT_FOUND' });
   });
+
+  it('erases the account’s name from threads it resolved for others', async () => {
+    const raw = migratedDatabase();
+    const now = 2_000_000_000;
+    const leaving = toUserId('user_leaving');
+    for (const [userId, email] of [
+      ['user_host', 'host@example.com'],
+      [leaving, 'sam@example.com'],
+      ['user_other_sam', 'sam@example.org']
+    ] as const) {
+      raw
+        .prepare('INSERT INTO users (id, email, created_at) VALUES (?, ?, ?)')
+        .run(userId, email, '2026-12-22T00:00:00.000Z');
+    }
+    for (const projectId of ['project_plain', 'project_encrypting']) {
+      raw
+        .prepare(
+          `INSERT INTO projects
+             (id, user_id, name, document_json, updated_at, status, storage_format)
+           VALUES (?, 'user_host', 'Shared', '{}', '2026-12-22T00:00:00.000Z',
+                   'active', 1)`
+        )
+        .run(projectId);
+      raw
+        .prepare(
+          `INSERT INTO project_members
+             (project_id, user_id, role, added_by_user_id, created_at, updated_at)
+           VALUES (?, ?, 'editor', 'user_host', ?, ?)`
+        )
+        .run(projectId, leaving, now, now);
+      for (const resolver of [leaving, 'user_other_sam']) {
+        raw
+          .prepare(
+            `INSERT INTO project_comments
+               (id, project_id, author_user_id, author_name, body_text,
+                anchor_json, created_at, resolved_at, resolved_by_name,
+                resolved_by_user_id)
+             VALUES (?, ?, 'user_host', 'host', 'Thicker', '{}', '2026-12-22',
+                     '2026-12-23', 'sam', ?)`
+          )
+          .run(`${projectId}:${resolver}`, projectId, resolver);
+      }
+    }
+    // Encrypted, with its readable comments still waiting to be purged.
+    raw
+      .prepare(
+        `UPDATE projects SET storage_format = 2 WHERE id = 'project_encrypting'`
+      )
+      .run();
+    const threads = () =>
+      raw
+        .prepare(
+          `SELECT id, resolved_at, resolved_by_name, resolved_by_user_id
+           FROM project_comments ORDER BY id`
+        )
+        .all();
+    const before = threads();
+    const sessionOf = (scope: 'profile' | 'all') =>
+      deleteAccountData(
+        {
+          userId: leaving,
+          displayName: 'sam',
+          email: 'sam@example.com',
+          mode: 'email-code'
+        },
+        { scope, confirmation: 'sam@example.com' },
+        {
+          DB: sqliteD1(raw),
+          PROJECT_STORAGE: projectBucket,
+          PROJECT_ROOM: projectRooms
+        },
+        persistence()
+      );
+
+    // A deleted profile keeps what it wrote, its name included.
+    await sessionOf('profile');
+    expect(threads()).toEqual(before);
+
+    await sessionOf('all');
+    expect(threads()).toEqual(
+      ['project_encrypting', 'project_plain'].flatMap((projectId) => [
+        {
+          id: `${projectId}:user_leaving`,
+          resolved_at: '2026-12-23',
+          resolved_by_name: null,
+          resolved_by_user_id: null
+        },
+        {
+          id: `${projectId}:user_other_sam`,
+          resolved_at: '2026-12-23',
+          resolved_by_name: 'sam',
+          resolved_by_user_id: 'user_other_sam'
+        }
+      ])
+    );
+  });
+
+  it('clears the agent relay’s count with the profile, not with projects', async () => {
+    const erase = vi.fn(async (_accountId: string) => {});
+    const getByName = vi.fn((_name: string) => ({ erase }));
+    const remove = (scope: 'profile' | 'projects' | 'all', db: D1Database) =>
+      deleteAccountData(
+        session,
+        { scope, confirmation: 'person@example.com' },
+        {
+          DB: db,
+          PROJECT_STORAGE: projectBucket,
+          PROJECT_ROOM: projectRooms,
+          AGENT_RELAY_ACCOUNTS: { getByName } as never
+        },
+        persistence()
+      );
+    await remove('projects', database().db);
+    expect(erase).not.toHaveBeenCalled();
+    for (const scope of ['profile', 'all'] as const) {
+      await remove(scope, database().db);
+      expect(getByName).toHaveBeenLastCalledWith(session.userId);
+      expect(erase).toHaveBeenLastCalledWith(session.userId);
+    }
+    expect(erase).toHaveBeenCalledTimes(2);
+
+    // A relay that does not answer leaves the deletion open to retry.
+    erase.mockRejectedValueOnce(new Error('Relay unavailable.'));
+    const { db, batches } = database();
+    await expect(remove('all', db)).rejects.toThrow('Relay unavailable.');
+    expect(batches).toEqual([]);
+  });
 });
