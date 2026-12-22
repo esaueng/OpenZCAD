@@ -2867,7 +2867,7 @@ import { refreshSettingsAfterRouteMismatch } from './lib/cloudSettingsAutosave';
 import { useCommandFold } from './hooks/useCommandFold';
 import { sketchEnterAction } from './lib/interaction/sketchEnter';
 import type * as SketchStart from './lib/sketchStart';
-import { readTypedNumber } from './lib/typedNumber';
+import { readTypedNumber, typedExpressionText } from './lib/typedNumber';
 import { sketchExitEscape } from './lib/interaction/sketchExitConfirm';
 import {
   sketchObjectLabels,
@@ -34171,7 +34171,7 @@ export function App() {
       // field shows another. The field names the problem and offers to
       // define a missing name.
       const missing = previewExpression(
-        text,
+        typedExpressionText(text),
         parameterScope.scope
       ).undefinedParameter;
       inPlace.refuseValue(

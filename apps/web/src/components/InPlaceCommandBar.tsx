@@ -1638,7 +1638,7 @@ function ValueField({
   // evaluate says why, rather than only that it was not applied.
   const definition = useParameterDefinition();
   const undefinedName = refused
-    ? undefinedParameterName(shown, scope, definition)
+    ? undefinedParameterName(typedExpressionText(shown), scope, definition)
     : null;
   const DefinePrompt = useDefineParameterPrompt(
     definition !== null,
@@ -1646,18 +1646,18 @@ function ValueField({
   );
   /** Why `text` is refused, in the field's own words. */
   const refusalOf = (text: string): string => {
-    const number = Number(typedExpressionText(text));
-    if (Number.isFinite(number)) {
+    const read = typedExpressionText(text);
+    const preview = previewExpression(read, scope);
+    const plain = Number(read);
+    const number = Number.isFinite(plain) ? plain : preview.value;
+    if (number !== undefined) {
       if (field.min !== undefined && number < field.min)
         return `${label} must be at least ${field.min}${suffix}.`;
       if (field.max !== undefined && number > field.max)
         return `${label} must be at most ${field.max}${suffix}.`;
       return `${label} was not applied.`;
     }
-    const preview = previewExpression(text, scope);
-    return preview.ok
-      ? `${label} was not applied.`
-      : `${label} was not applied: ${preview.text.replace(/\.$/, '')}.`;
+    return `${label} was not applied: ${preview.text.replace(/\.$/, '')}.`;
   };
   const rule = refused ? refusalOf(shown) : '';
   const commit = (text: string): boolean => {
@@ -1678,7 +1678,7 @@ function ValueField({
   const missingName = useRef<string | null>(null);
   useEffect(() => {
     if (missingName.current === null || draft === null) return;
-    if (!previewExpression(draft, scope).ok) return;
+    if (!previewExpression(typedExpressionText(draft), scope).ok) return;
     if (commit(draft) && inputRef.current !== document.activeElement) {
       setDraft(null);
     }
