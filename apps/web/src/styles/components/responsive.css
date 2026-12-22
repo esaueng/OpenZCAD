@@ -175,8 +175,9 @@
     max-width: none;
   }
 
+  /* The room the name has, and the button's own 5px either side of it. */
   .project-title-button {
-    max-width: 100%;
+    max-width: calc(100% + 10px);
   }
 
   .topbar-actions {
