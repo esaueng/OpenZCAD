@@ -34,6 +34,7 @@ import { spaceMouseAction } from '../lib/spaceMouseActions';
 import { ParameterPreviewController } from './viewer/parameterPreviewController';
 import {
   useEffect,
+  useLayoutEffect,
   useImperativeHandle,
   useMemo,
   useRef,
@@ -21032,8 +21033,10 @@ export function ModelViewer({
   }, [sketchMode]);
 
   // Escape ends the line chain: clear the local anchor when the machine says
-  // drawing stopped.
-  useEffect(() => {
+  // drawing stopped. At commit, not after it: a press handled between a
+  // commit and its passive effects starts the next entity, and a late clear
+  // took that new anchor away, so the entity was never drawn.
+  useLayoutEffect(() => {
     if (!sketchMode?.drawing || sketchMode.tool !== 'slot') {
       resetSketchSlotRef.current?.();
     }
