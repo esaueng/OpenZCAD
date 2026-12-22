@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { PHONE_TURN_FIT, whenWindowTurns } from './CompactTray';
+import { whenWindowTurns } from './CompactTray';
 
 /** A window of `width` × `height` that can be resized, as a turn does. */
 function sized(width: number, height: number) {
@@ -42,13 +42,5 @@ describe('whenWindowTurns', () => {
     whenWindowTurns(run, screen.measure)();
     screen.resize({ width: 440, height: 956 });
     expect(run).not.toHaveBeenCalled();
-  });
-});
-
-describe('PHONE_TURN_FIT', () => {
-  // Any gesture or view the user asked for outranks it, as the tablet's
-  // opening fit; it still looks for a model the turn left off the screen.
-  it('continues the opening fit and looks for a model left off screen', () => {
-    expect(PHONE_TURN_FIT).toEqual({ since: 0, rescue: true });
   });
 });

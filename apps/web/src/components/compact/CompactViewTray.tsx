@@ -33,8 +33,6 @@ export interface CompactViewTrayProps {
   display: CompactDisplayControls;
   views: CompactViewsControls;
   parts: ComponentProps<typeof PartsList>;
-  /** A page rose over the stage's foot: keep the model in view above it. */
-  onStageCovered?(): void;
 }
 
 type ViewPage = 'measure' | 'section' | 'display' | 'views' | 'parts';
@@ -132,7 +130,7 @@ function useSectionPickSheet(
  * the handler View's bar and rail run on the regular stage.
  */
 export function CompactViewTray(props: CompactViewTrayProps) {
-  const { measure, section, display, views, parts, onStageCovered } = props;
+  const { measure, section, display, views, parts } = props;
   const tray = useCompactTray();
   const page = tray?.page ?? null;
   useMeasurePage(measure);
@@ -184,19 +182,17 @@ export function CompactViewTray(props: CompactViewTrayProps) {
     <>
       <TrayRow label="View tools" items={items} page={page} />
       {sectionPickPrompt}
-      <TrayPage page="measure" onStageCovered={onStageCovered}>
-        {measure.dock}
-      </TrayPage>
-      <TrayPage page="section" onStageCovered={onStageCovered}>
+      <TrayPage page="measure">{measure.dock}</TrayPage>
+      <TrayPage page="section">
         <SectionPage section={section} />
       </TrayPage>
-      <TrayPage page="display" onStageCovered={onStageCovered}>
+      <TrayPage page="display">
         <DisplayPage display={display} />
       </TrayPage>
       <TrayPage page="views">
         <ViewsPage views={views} onChosen={() => tray?.closePage()} />
       </TrayPage>
-      <TrayPage page="parts" onStageCovered={onStageCovered}>
+      <TrayPage page="parts">
         <PartsListModeProvider mode="view">
           <PartsList {...parts} />
         </PartsListModeProvider>

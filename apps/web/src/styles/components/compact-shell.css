@@ -36,6 +36,40 @@
     var(--shell-safe-bottom);
 }
 
+/* The scene runs under the bars. The panel bar comes and goes with the mode,
+   a tablet docks its sheet beside or below the stage, and the keyboard cuts
+   the shell short: each used to resize the canvas, which rescaled the model
+   (it ran off both sides in every mode but Build), and ended the grid in a
+   hard line beside the sheet. The canvas now always fills the screen under
+   the header; what stands over it is measured instead, once, for the camera
+   and for everything floating (lib/fitFrame.ts, `measureClearStage`). The
+   islands stay in the workspace's own box, clear of the bars. */
+.app-shell[data-shell='compact'] {
+  --stage-bleed-right: 0px;
+  --stage-bleed-bottom: calc(
+    var(--compact-tabs-h) + var(--shell-safe-bottom) +
+      var(--keyboard-inset, 0px)
+  );
+}
+
+.app-shell[data-shell='compact']:not([data-tablet]):has(
+    > .compact-chrome > .compact-tabs.is-empty
+  ) {
+  --stage-bleed-bottom: calc(
+    var(--shell-safe-bottom) + var(--keyboard-inset, 0px)
+  );
+}
+
+.app-shell[data-shell='compact'] .viewer-shell {
+  overflow: visible;
+}
+
+.app-shell[data-shell='compact'] .viewer-host {
+  right: calc(-1 * var(--stage-bleed-right));
+  bottom: calc(-1 * var(--stage-bleed-bottom));
+  overflow: hidden;
+}
+
 /* Typing into a sheet page on a touch screen (All tools' search, a
    name): the on-screen keyboard stands where the tabs were, so they go,
    as a phone's tab bar does, and their row is the page's room for what the
@@ -115,6 +149,20 @@
   visibility: visible;
 }
 
+/* Where the floating row stands over the stage's foot (Undo, the palette, a
+   chip, Fit): one height for it and for what stands over it, the scale bar.
+   The row used to jump 8px as a tool's row, shorter than a tray's with its
+   words, took the tray's place under the thumb on Undo. */
+.app-shell[data-shell='compact'] {
+  --stage-row-bottom: calc(var(--compact-sheet-h, 0px) + var(--sp-2));
+}
+
+.app-shell[data-shell='compact']:has(.compact-sheet[data-detent='peek']) {
+  --stage-row-bottom: calc(
+    max(var(--compact-sheet-h, 0px), 72px) + var(--sp-2)
+  );
+}
+
 /* The scale bar stands over the undo pair in the stage's bottom-left
    corner, placed here rather than measured (`--viewport-scale-pinned`), and
    steps out while the sheet is above peek. */
@@ -125,9 +173,7 @@
   top: auto;
   right: auto;
   left: max(var(--sp-2), env(safe-area-inset-left));
-  bottom: calc(
-    var(--compact-sheet-h, 0px) + var(--compact-target) + var(--sp-2) * 2
-  );
+  bottom: calc(var(--stage-row-bottom) + var(--compact-target) + var(--sp-2));
 }
 
 .app-shell[data-shell='compact']:has(
@@ -449,7 +495,7 @@
   position: absolute;
   left: max(var(--sp-2), env(safe-area-inset-left));
   right: max(var(--sp-2), env(safe-area-inset-right));
-  bottom: calc(var(--compact-sheet-h, 0px) + var(--sp-2));
+  bottom: var(--stage-row-bottom);
   display: flex;
   /* A chip that does not fit beside the undo pair takes a row of its own
      above it, rather than squeezing another chip below its 44 px target. */
@@ -464,6 +510,12 @@
      the sheet for the transition's length whenever the sheet came up at
      once (out of `hidden`), and for as long as a busy main thread
      stalled that transition. */
+}
+
+/* A full sheet carries the row up behind the header. */
+.app-shell[data-shell='compact']:has(.compact-sheet[data-detent='full'])
+  .compact-stage-controls {
+  visibility: hidden;
 }
 
 .compact-history {
@@ -499,7 +551,9 @@
 
 .compact-selection-chip {
   min-width: var(--compact-target);
-  max-width: 60%;
+  /* Beside Undo and Fit, with a button's width left for the inspection
+     palette's fold: a 320px phone's row holds all four. */
+  max-width: min(160px, 100% - var(--compact-target) * 4 - var(--sp-2) * 3);
   margin-left: auto;
   display: inline-flex;
   align-items: center;
@@ -2149,9 +2203,12 @@
     border-radius: 0;
   }
 
+  .app-shell[data-shell='compact']:has(.compact-sheet:not([hidden])) {
+    --stage-row-bottom: var(--sp-2);
+  }
+
   .app-shell[data-shell='compact']:has(.compact-sheet:not([hidden]))
     .compact-stage-controls {
-    bottom: var(--sp-2);
     right: calc(var(--compact-side-sheet-w) + var(--sp-2));
   }
 
@@ -2159,12 +2216,6 @@
     .workspace.column-layout
     .viewer-rail-stack {
     right: calc(var(--compact-side-sheet-w) + var(--sp-2));
-  }
-
-  .app-shell[data-shell='compact']
-    .workspace.column-layout
-    .viewport-scale-indicator {
-    bottom: calc(var(--compact-target) + var(--sp-2) * 2);
   }
 
   .app-shell[data-shell='compact'] .command-bar-lane {
@@ -2986,8 +3037,12 @@
 
 /* A sketch's notices ("Sketching on the XY plane") stand at the stage's
    top, as every status does; the scale bar steps out while the relations
-   row stands where it was. */
+   row, or a phone's section bar or guide, stands where it was. */
 .app-shell[data-shell='compact']:has(.compact-stage-tray:not(:empty))
+  .viewport-scale-indicator,
+.app-shell[data-shell='compact']:not([data-tablet]):has(
+    :is(.inspect-section-bar, .workspace-tour)
+  )
   .viewport-scale-indicator {
   visibility: hidden;
 }

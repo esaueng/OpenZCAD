@@ -118,6 +118,10 @@
   margin-left: auto;
 }
 
+.compact-selection-chip + .compact-fit {
+  margin-left: 0;
+}
+
 /* The tablet keeps its viewport and sheet mounted through rotation and
    Split View. Only this arrangement depends on space (CompactAppShell). */
 .app-shell[data-tablet] {
@@ -128,6 +132,8 @@
   --tablet-panel: min(396px, 40vw);
   --tablet-tray: 456px;
   --tablet-gap: var(--sp-3);
+  /* The workspace already runs to the shell's foot here (below). */
+  --stage-bleed-bottom: var(--keyboard-inset, 0px);
 }
 
 /* Only painted controls consume taps. The gaps between the groups and
@@ -355,33 +361,22 @@
   margin-inline: auto;
 }
 
-/* A single bottom row at rest, and while a command's row stands in for
-   the tray: the centred row leaves Undo its corner, and lifting it over the
-   row (Fillet, Chamfer) moved it out from under the thumb that had just
-   used it (the simulator review). Selection and stage-tray controls still
-   get their own line so they can grow without covering the tray. */
-.app-shell[data-tablet]:has(
-    .compact-sheet[data-detent='peek'].is-row
-      :is(
-        .compact-tray-slot:not([hidden]) .compact-tray-verbs,
-        .compact-tray-slot:not([hidden]) .compact-tray.is-mode.is-icon-only,
-        .compact-command-row .in-place-command.is-tray
-      )
-  )
-  .compact-stage-controls:not(
-    :has(
-      .compact-selection-chip,
-      .compact-analysis-chip,
-      .compact-stage-tray:not(:empty)
-    )
-  ) {
-  bottom: calc(var(--tablet-gap) + 10px);
+/* One height for the bottom row whatever the stage holds. The centred tray
+   leaves Undo and Fit their corners, so nothing lifts them: they used to
+   stand at four heights (a command, a selection, a panel, All tools) and
+   move from under the thumb that had just used them (the simulator review,
+   the UI review). */
+.app-shell[data-tablet],
+.app-shell[data-tablet]:has(.compact-sheet[data-detent='peek']) {
+  --stage-row-bottom: calc(var(--tablet-foot, 0px) + var(--tablet-gap) + 10px);
 }
 
-/* Give the sheet its own column. WebGL's own ResizeObserver centres the
-   scene in the remaining canvas without moving the camera or replacing it. */
+/* Give the sheet its own column: the islands keep clear of it, and the
+   scene runs on under it (`--stage-bleed-*`, compact-shell.css), so the
+   sheet floats over the grid and the camera glides the model beside it. */
 .app-shell[data-tablet]:has(.compact-sheet[data-detent='half']) {
   --tablet-reserve: var(--tablet-panel);
+  --stage-bleed-right: var(--tablet-panel);
 }
 
 .app-shell[data-tablet]:has(.compact-sheet[data-detent='half']) > .workspace {
@@ -402,12 +397,42 @@
 
 .app-shell[data-tablet] .compact-stage-controls {
   right: calc(var(--tablet-reserve, 0px) + var(--tablet-gap));
-  bottom: calc(var(--compact-sheet-h, 0px) + 2 * var(--tablet-gap));
 }
 
-.app-shell[data-tablet]:has(.compact-sheet[data-detent='half'])
-  .compact-stage-controls {
-  bottom: calc(var(--tablet-foot, 0px) + var(--tablet-gap));
+/* The build tray pinned in the row beside a panel is taller than its
+   buttons: the row lines up on them. */
+.app-shell[data-tablet] .compact-stage-controls:has(> .compact-tray) {
+  bottom: calc(var(--stage-row-bottom) - 6px);
+}
+
+/* The sketch's relations take the line over the row, and over the tray in
+   the middle of it. */
+.app-shell[data-tablet] .compact-stage-tray {
+  margin-bottom: var(--sp-1);
+}
+
+/* An iPad held upright has a chip's width on neither side of the tray: the
+   chips stand over Fit, and the row stays where it is. */
+@media (max-width: 899px) {
+  .app-shell[data-tablet]
+    .compact-stage-controls
+    > :is(.compact-selection-chip, .compact-analysis-chip) {
+    position: absolute;
+    right: 0;
+    bottom: calc(100% + var(--sp-2));
+    max-width: 240px;
+    margin: 0;
+  }
+
+  .app-shell[data-tablet]
+    .compact-stage-controls
+    > .compact-analysis-chip:has(+ .compact-selection-chip) {
+    bottom: calc(100% + var(--compact-target) + var(--sp-2) * 2);
+  }
+
+  .app-shell[data-tablet] .compact-selection-chip + .compact-fit {
+    margin-left: auto;
+  }
 }
 
 /* A long, narrow stage makes the part tiny. Use the longer axis for the
@@ -420,6 +445,11 @@
   .app-shell[data-tablet]:has(.compact-sheet[data-detent='half']) {
     --tablet-reserve: 0px;
     --tablet-foot: calc((100dvh - var(--keyboard-inset, 0px)) * 0.4);
+    --tablet-scale-lift: 0px;
+    --stage-bleed-right: 0px;
+    --stage-bleed-bottom: calc(
+      var(--tablet-foot) + var(--shell-safe-bottom) + var(--keyboard-inset, 0px)
+    );
   }
 
   .app-shell[data-tablet]:has(.compact-sheet[data-detent='half']) > .workspace {
@@ -451,8 +481,13 @@
   right: var(--tablet-reserve, 0px);
 }
 
+/* The workspace runs on under the home indicator, which the row stands
+   over, unless a sheet docked below it ends it there. */
 .app-shell[data-tablet] .workspace.column-layout .viewport-scale-indicator {
-  bottom: calc(var(--compact-sheet-h, 0px) + 76px);
+  bottom: calc(
+    var(--stage-row-bottom) - var(--tablet-foot, 0px) + var(--compact-target) +
+      var(--sp-2) + var(--tablet-scale-lift, var(--shell-safe-bottom))
+  );
   left: var(--tablet-rail);
 }
 
@@ -575,6 +610,11 @@
 
 .inspect-palette[hidden] {
   display: none;
+}
+
+/* In the floating row, one of its buttons high. */
+.inspect-palette[data-in-row] {
+  padding: 0;
 }
 
 .inspect-palette.is-moving {

@@ -29,7 +29,6 @@ export interface CompactAssembleTrayProps {
   measure: CompactMeasure;
   /** What Assemble's sidebar is given: every page draws part of it. */
   panel: Omit<AssemblyPanelProps, 'sections' | 'touch' | 'studies'>;
-  onStageCovered?(): void;
   animationExport: MotionStudyExportTarget;
 }
 
@@ -87,7 +86,7 @@ function cardWork(state: ReturnType<typeof getAssemblyRuntime>) {
  * Motion page's animations with buttons for what its keys do.
  */
 export function CompactAssembleTray(props: CompactAssembleTrayProps) {
-  const { measure, panel, onStageCovered } = props;
+  const { measure, panel } = props;
   const tray = useCompactTray();
   const page = (tray?.page ?? null) as AssemblePage | 'measure' | null;
   useMeasurePage(measure);
@@ -198,7 +197,7 @@ export function CompactAssembleTray(props: CompactAssembleTrayProps) {
         )
       : null;
   const pagePanel = (key: Exclude<AssemblePage, 'play'>) => (
-    <TrayPage page={key} onStageCovered={onStageCovered}>
+    <TrayPage page={key}>
       <div className="compact-assemble-page">
         <AssemblyPanel
           {...panel}
@@ -222,14 +221,12 @@ export function CompactAssembleTray(props: CompactAssembleTrayProps) {
     <>
       {explodedChip}
       <TrayRow label="Assemble tools" items={items} page={page} />
-      <TrayPage page="measure" onStageCovered={onStageCovered}>
-        {measure.dock}
-      </TrayPage>
+      <TrayPage page="measure">{measure.dock}</TrayPage>
       {pagePanel('joints')}
       {pagePanel('motion')}
       {pagePanel('explode')}
       {pagePanel('parts')}
-      <TrayPage page="play" onStageCovered={onStageCovered}>
+      <TrayPage page="play">
         <div className="compact-assemble-page">
           <AssemblyPlayer assembly={assembly} />
           {nothingToPlay ? (

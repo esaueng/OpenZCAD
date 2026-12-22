@@ -151,8 +151,6 @@ export interface CompactSketchTrayProps {
   onSelectAll(): void;
   onCopy(): void;
   onPaste(): void;
-  /** A page opened: keep the model in view above the sheet. */
-  onStageCovered?(): void;
 }
 
 /**
@@ -426,8 +424,7 @@ export function CompactSketchTray(props: CompactSketchTrayProps) {
     relationSelection,
     splineInProgress,
     splineCanFinish,
-    textCard,
-    onStageCovered
+    textCard
   } = props;
   const tray = useCompactTray();
   const page = tray?.page ?? null;
@@ -754,7 +751,7 @@ export function CompactSketchTray(props: CompactSketchTrayProps) {
         </button>
       </div>
       {relationRow}
-      <TrayPage page={TOOLS_PAGE} onStageCovered={onStageCovered}>
+      <TrayPage page={TOOLS_PAGE}>
         <div className="compact-sketch-page">
           <SketchToolsPage
             {...props}
@@ -767,7 +764,7 @@ export function CompactSketchTray(props: CompactSketchTrayProps) {
           />
         </div>
       </TrayPage>
-      <TrayPage page={SKETCH_SELECTION_PAGE} onStageCovered={onStageCovered}>
+      <TrayPage page={SKETCH_SELECTION_PAGE}>
         <div className="compact-sketch-page">
           <ul className="compact-menu" aria-label="Selection actions">
             <ClipboardRows {...props} />
@@ -777,7 +774,7 @@ export function CompactSketchTray(props: CompactSketchTrayProps) {
           ) : null}
         </div>
       </TrayPage>
-      <TrayPage page={TEXT_PAGE} onStageCovered={onStageCovered}>
+      <TrayPage page={TEXT_PAGE}>
         {textCard ? (
           <div className="compact-sketch-page">
             <div className="compact-sheet-card">{textCard}</div>

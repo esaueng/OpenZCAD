@@ -98,14 +98,11 @@ describe('the instrument rail over the cube', () => {
     expect(phoneCube).toMatch(
       /bottom:[^;]*var\(--workspace-guidance-h, 0px\)[^;]*var\(--status-row-h\)/
     );
-    // Off the corner, narrow and short, the cube is nearer the row's centre.
-    const narrow = media(
-      css,
-      '(min-width: 521px) and (max-width: 960px) and (max-height: 657px)'
-    );
+    // On an iPad held upright the card hid all but the cube's top edge.
+    const narrow = media(css, '(min-width: 521px) and (max-width: 960px)');
     expect(narrow).toMatch(/--stage-corner-h:[^;]*var\(--status-row-h\)/);
     expect(narrow.slice(narrow.indexOf(CUBE))).toMatch(
-      /bottom:[^;]*var\(--status-row-h\)/
+      /bottom:[^;]*var\(--workspace-guidance-h, 0px\)[^;]*var\(--status-row-h\)/
     );
   });
 });

@@ -14,6 +14,7 @@ import {
 } from '@openzcad/shared';
 import { act } from 'react';
 import { analysisRuntime } from '../../lib/analysis/analysisRuntime';
+import type { RequestClearStage } from '../../lib/autoCamera';
 import { AppShell } from '../AppShell';
 import CompactModeTray, {
   type CompactTweakTrayProps,
@@ -23,7 +24,10 @@ import { parameterStep, steppedParameter } from './CompactTweakTray';
 import type { CompactChromeProps } from './compactSlots';
 import { COMPACT_PANEL_ORDER } from './panelSheet';
 
-function chrome(mode: 'view' | 'tweak'): CompactChromeProps & {
+function chrome(
+  mode: 'view' | 'tweak',
+  onStageCovered?: RequestClearStage
+): CompactChromeProps & {
   sheetKey: string;
 } {
   return {
@@ -50,7 +54,8 @@ function chrome(mode: 'view' | 'tweak'): CompactChromeProps & {
       disabledReason: null,
       content: null,
       onOpen: vi.fn(),
-      warningCount: 0
+      warningCount: 0,
+      onStageCovered
     },
     selection: null,
     editRefusal: null,
@@ -58,7 +63,11 @@ function chrome(mode: 'view' | 'tweak'): CompactChromeProps & {
   };
 }
 
-function shell(mode: 'view' | 'tweak', tray: ReactNode) {
+function shell(
+  mode: 'view' | 'tweak',
+  tray: ReactNode,
+  onStageCovered?: RequestClearStage
+) {
   return (
     <AppShell
       topBar={<header className="topbar">top</header>}
@@ -69,7 +78,7 @@ function shell(mode: 'view' | 'tweak', tray: ReactNode) {
       assistant={null}
       sidebarWidth={252}
       assistantWidth={360}
-      compact={chrome(mode)}
+      compact={chrome(mode, onStageCovered)}
       compactTray={tray}
     />
   );
@@ -118,7 +127,6 @@ function viewProps(
       onIsolate: vi.fn(),
       onShowAll: vi.fn()
     },
-    onStageCovered: vi.fn(),
     ...overrides
   };
 }
@@ -169,7 +177,6 @@ function tweakProps(
     onExportStep: vi.fn(),
     onOpenMeshExport: vi.fn(),
     onViewActivityLog: vi.fn(),
-    onStageCovered: vi.fn(),
     ...overrides
   };
 }
@@ -581,12 +588,26 @@ describe('the compact tray', () => {
   });
 
   it('asks for the model above the sheet once a page has risen', async () => {
-    const props = viewProps();
-    render(shell('view', <CompactModeTray mode="view" {...props} />));
+    const onStageCovered = vi.fn();
+    const giveBacks = () =>
+      onStageCovered.mock.calls.filter(([options]) => options?.giveBack);
+    render(
+      shell(
+        'view',
+        <CompactModeTray mode="view" {...viewProps()} />,
+        onStageCovered
+      )
+    );
     fireEvent.click(await trayButton('View tools', 'Parts'));
     // Not at once: the sheet is still rising.
-    expect(props.onStageCovered).not.toHaveBeenCalled();
-    await waitFor(() => expect(props.onStageCovered).toHaveBeenCalledTimes(1));
+    expect(onStageCovered).not.toHaveBeenCalled();
+    await waitFor(() => expect(onStageCovered).toHaveBeenCalledTimes(1));
+    expect(giveBacks()).toHaveLength(0);
+    // The UI review: closed, the page left the model small in the top half
+    // of the stage.
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    await waitFor(() => expect(giveBacks()).toHaveLength(1));
+    expect(onStageCovered).toHaveBeenCalledTimes(2);
   });
 });
 

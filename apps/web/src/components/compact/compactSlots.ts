@@ -397,13 +397,9 @@ export interface CompactPanels {
   /** Warnings on the model; the header's count opens Diagnostics. */
   warningCount: number;
   /**
-   * Asks for the model to be kept clear of the sheet (the viewer reframes
-   * only if part of it is covered). Called once the panel sheet has risen
-   * at the stage's side, a phone held landscape: there it stood over the
-   * model's right half (owner design review N11). `since` is when the sheet
-   * came to stand there: a view the user asks for after it wins. The
-   * returned call takes the request back, as the sheet closes or stops
-   * standing at the side before the viewer has acted on it.
+   * Asks for the model to be kept clear of the compact sheet, and for the
+   * room back once it has gone (`useStageRoom`); the viewer reframes only if
+   * part of the model is covered. The returned call takes a request back.
    */
   onStageCovered?: RequestClearStage;
 }

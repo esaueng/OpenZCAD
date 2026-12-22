@@ -9,6 +9,8 @@
  * reaches the account or the project.
  */
 
+import { sheetSide } from './stageRect';
+
 /** Which touch frame the placement belongs to: each keeps its own. */
 export type InspectPaletteFrame = 'phone' | 'tablet';
 
@@ -21,6 +23,11 @@ export interface InspectPalettePlacement {
   x: number;
   y: number;
   collapsed: boolean;
+  /**
+   * In the floating row, between Undo and Fit, rather than at x and y: a
+   * phone's place for it until someone drags it onto the stage.
+   */
+  docked?: true;
 }
 
 export type ToolNamesMode = 'on-demand' | 'always';
@@ -29,14 +36,16 @@ export const INSPECT_PALETTE_STORAGE_KEY = 'openzcad.inspect-palette:v1';
 export const TOOL_NAMES_STORAGE_KEY = 'openzcad.tool-names:v1';
 
 /**
- * Where a palette nobody has moved stands: at the trailing edge, low on a
- * phone (over the Fit button, in the thumb's reach) and a little higher on
- * an iPad, clear of the centred tray.
+ * Where a palette nobody has moved stands: in a phone's floating row (its
+ * x and y are where it opens above the row, and where it was kept before it
+ * had a place there), and at an iPad's trailing edge, clear of the centred
+ * tray. Upright on a phone it stood on the end of the model at rest, and on
+ * the middle of it with any sheet up (the UI review).
  */
 export const DEFAULT_INSPECT_PALETTE: Readonly<
   Record<InspectPaletteFrame, InspectPalettePlacement>
 > = {
-  phone: { x: 1, y: 1, collapsed: false },
+  phone: { x: 1, y: 1, collapsed: false, docked: true },
   tablet: { x: 1, y: 0.8, collapsed: false }
 };
 
@@ -62,13 +71,21 @@ function placementFrom(
 ): InspectPalettePlacement {
   if (!value || typeof value !== 'object') return { ...fallback };
   const record = value as Record<string, unknown>;
+  const x = fraction(record.x) ?? fallback.x;
+  const y = fraction(record.y) ?? fallback.y;
+  // Kept before the row had a place for it: one never dragged goes there.
+  const docked =
+    typeof record.docked === 'boolean'
+      ? record.docked
+      : fallback.docked === true && x === fallback.x && y === fallback.y;
   return {
-    x: fraction(record.x) ?? fallback.x,
-    y: fraction(record.y) ?? fallback.y,
+    x,
+    y,
     collapsed:
       typeof record.collapsed === 'boolean'
         ? record.collapsed
-        : fallback.collapsed
+        : fallback.collapsed,
+    ...(docked ? { docked: true as const } : {})
   };
 }
 
@@ -123,13 +140,25 @@ export function writeInspectPalette(
 ): boolean {
   const next: StoredPlacements = {
     ...(sessionPlacements ?? readPlacements(storage)),
-    [frame]: placementFrom(placement, DEFAULT_INSPECT_PALETTE[frame])
+    [frame]: placementFrom(
+      { ...placement, docked: placement.docked === true },
+      DEFAULT_INSPECT_PALETTE[frame]
+    )
   };
   sessionPlacements = next;
   let stored = false;
   try {
     if (storage) {
-      storage.setItem(INSPECT_PALETTE_STORAGE_KEY, JSON.stringify(next));
+      // Off the row is said outright: left out, one dragged to the corner
+      // it used to start in would read as never moved.
+      const said = ({ docked, ...rest }: InspectPalettePlacement) => ({
+        ...rest,
+        docked: docked === true
+      });
+      storage.setItem(
+        INSPECT_PALETTE_STORAGE_KEY,
+        JSON.stringify({ phone: said(next.phone), tablet: said(next.tablet) })
+      );
       stored = true;
     }
   } catch {
@@ -233,6 +262,28 @@ export interface PaletteObstacles {
   cube: PaletteRect | null;
 }
 
+/** The stage as the palette is placed on it (`arrangePalette`). */
+export interface PaletteStage {
+  room: PaletteRect;
+  /** The gap in the floating row it can stand in (`rowSlot`), or null. */
+  slot: PaletteRect | null;
+  cube: PaletteRect | null;
+  /** The modeling guide's card, or null. */
+  guide: PaletteRect | null;
+}
+
+export interface PaletteArrangement {
+  /** In the floating row, or standing free on the stage. */
+  inRow: boolean;
+  orientation: 'vertical' | 'horizontal';
+  /** Folded to its button here, whatever was chosen: no room for its tools. */
+  folded: boolean;
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
 /** Gap kept between the palette and whatever it stands beside. */
 export const PALETTE_GAP = 8;
 
@@ -272,10 +323,10 @@ export function compactStageObstacleRects(canvas: Element): DOMRect[] {
  * The room the palette can stand in: `room` (the stage layer, already inset
  * for the safe area) less the sheet, the floating row and a rail.
  *
- * A sheet that stands most of the stage's height is beside it (a phone held
- * landscape, an iPad's inspector), so the room ends at its leading edge;
- * any other sheet is under it, so the room ends at its top. The floating
- * row and the cube are handled the same way by what they cover.
+ * A sheet beside the stage (`sheetSide`: a phone held landscape, an iPad's
+ * inspector) ends the room at its leading edge; any other is under it, so
+ * the room ends at its top. The floating row and the cube are handled the
+ * same way by what they cover.
  */
 export function paletteRoom(
   room: PaletteRect,
@@ -283,19 +334,12 @@ export function paletteRoom(
 ): PaletteRect {
   const { top } = room;
   let { left, right, bottom } = room;
-  const height = room.bottom - room.top;
   const { sheet, controls, rail } = obstacles;
   if (sheet && sheet.bottom > sheet.top && sheet.right > sheet.left) {
-    const side = sheet.bottom - sheet.top >= height * 0.75;
-    if (side) {
-      if (sheet.left > (room.left + room.right) / 2) {
-        right = Math.min(right, sheet.left - PALETTE_GAP);
-      } else {
-        left = Math.max(left, sheet.right + PALETTE_GAP);
-      }
-    } else {
-      bottom = Math.min(bottom, sheet.top - PALETTE_GAP);
-    }
+    const side = sheetSide(sheet, room);
+    if (side === 'right') right = Math.min(right, sheet.left - PALETTE_GAP);
+    else if (side === 'left') left = Math.max(left, sheet.right + PALETTE_GAP);
+    else bottom = Math.min(bottom, sheet.top - PALETTE_GAP);
   }
   if (controls && controls.bottom > controls.top) {
     bottom = Math.min(bottom, controls.top - PALETTE_GAP);
@@ -351,6 +395,154 @@ function overlaps(
 }
 
 /**
+ * The widest gap along the foot of the floating row (Undo at its start, a
+ * chip and Fit at its end), where a phone's palette stands, or null for a
+ * row without one. Whatever the row wraps above its foot (the sketch's
+ * relations) leaves the gap as it is.
+ */
+export function rowSlot(
+  row: PaletteRect | null,
+  items: readonly PaletteRect[]
+): PaletteRect | null {
+  if (!row) return null;
+  const foot = items
+    .filter((item) => item.bottom >= row.bottom - 2)
+    .sort((a, b) => a.left - b.left);
+  if (foot.length === 0) return null;
+  const top = Math.min(...foot.map((item) => item.top));
+  let widest: PaletteRect | null = null;
+  let left = row.left;
+  for (const item of [...foot, null]) {
+    const right = item ? item.left - PALETTE_GAP : row.right;
+    if (right > left && (!widest || right - left > widest.right - widest.left))
+      widest = { left, right, top, bottom: row.bottom };
+    if (item) left = Math.max(left, item.right + PALETTE_GAP);
+  }
+  return widest;
+}
+
+/** The palette's padding round its buttons, off the row. */
+const PALETTE_PAD = 4;
+/** The gap between its buttons. */
+const PALETTE_BUTTON_GAP = 2;
+
+/** The palette's size for `count` buttons of `unit`, along or upright. */
+function paletteSize(
+  unit: number,
+  count: number,
+  along: boolean,
+  inRow: boolean
+): { width: number; height: number } {
+  // The row's own buttons are its height: no padding of its own there.
+  const pad = inRow ? 0 : 2 * PALETTE_PAD;
+  const long = count * unit + (count - 1) * PALETTE_BUTTON_GAP + pad;
+  const short = unit + pad;
+  return along
+    ? { width: long, height: short }
+    : { width: short, height: long };
+}
+
+/**
+ * Where the palette stands and how, the one answer for every state of the
+ * stage: a phone's in the floating row, whole where the gap holds it and
+ * folded to its button where a selection's chip leaves it less, and one
+ * dragged onto the stage where it was put, upright where the stage is tall
+ * enough and along it where it is not.
+ *
+ * Off the row it never stands over the cube, nor beside it, which on a
+ * phone is the middle of the model: with no room under the cube, a phone's
+ * goes to the row and an iPad's folds. A drag is the exception (`moving`):
+ * it keeps its shape and follows the finger. `crowded` is a stage whose
+ * section bar found no place beside the palette as it stands: it gives way
+ * the same way. `raised` is the row's folded button tapped: the palette
+ * opens above the row.
+ */
+export function arrangePalette(
+  placement: InspectPalettePlacement,
+  {
+    unit,
+    tools,
+    frame,
+    raised = false,
+    moving = false,
+    crowded = false
+  }: {
+    unit: number;
+    /** How many buttons it holds, its grip among them. */
+    tools: number;
+    frame: InspectPaletteFrame;
+    raised?: boolean;
+    moving?: boolean;
+    crowded?: boolean;
+  },
+  { room, slot, cube, guide }: PaletteStage
+): PaletteArrangement {
+  const inRow = (): PaletteArrangement | null => {
+    if (!slot) return null;
+    const whole = paletteSize(unit, tools, true, true);
+    const room = slot.right - slot.left;
+    const folded = placement.collapsed || room < whole.width;
+    const size = folded ? paletteSize(unit, 1, true, true) : whole;
+    if (room < size.width) return null;
+    return {
+      inRow: true,
+      orientation: 'horizontal',
+      folded,
+      left: slot.right - size.width,
+      top: slot.bottom - size.height,
+      ...size
+    };
+  };
+  const free = (folded: boolean): PaletteArrangement & { fits: boolean } => {
+    const height = room.bottom - room.top;
+    const upright = paletteSize(unit, tools, false, false);
+    const along = !folded && height < upright.height;
+    const size = folded
+      ? paletteSize(unit, 1, false, false)
+      : along
+        ? paletteSize(unit, tools, true, false)
+        : upright;
+    const at = placePalette(placement, size, room, cube);
+    const beside =
+      cube !== null &&
+      overlaps({ ...placePalette(placement, size, room), size }, cube) &&
+      at.top < cube.bottom;
+    // The guide's card comes and goes over the stage's foot: the palette
+    // steps up over it, or gives way as it does to the cube.
+    let hidden = false;
+    if (guide && overlaps({ ...at, size }, guide)) {
+      const above = guide.top - PALETTE_GAP - size.height;
+      if (
+        above >= room.top &&
+        !(cube && overlaps({ left: at.left, top: above, size }, cube))
+      )
+        at.top = above;
+      else hidden = true;
+    }
+    return {
+      inRow: false,
+      orientation: along ? 'horizontal' : 'vertical',
+      folded,
+      ...at,
+      ...size,
+      fits:
+        !beside &&
+        !hidden &&
+        height >= size.height &&
+        room.right - room.left >= size.width
+    };
+  };
+  if (placement.docked && !raised) {
+    const docked = inRow();
+    if (docked) return docked;
+  }
+  const { fits, ...standing } = free(placement.collapsed);
+  if (moving || (fits && !crowded)) return standing;
+  const { fits: _, ...folded } = free(true);
+  return (frame === 'phone' ? inRow() : null) ?? folded;
+}
+
+/**
  * The placement a drag to `left`/`top` (the palette's corner, in viewport
  * pixels) stands for: fractions of the room, clamped into it.
  */
@@ -368,10 +560,23 @@ export function placementAt(
   };
 }
 
+/** Whether two rectangles share any area. */
+export function rectsOverlap(a: PaletteRect, b: PaletteRect | null): boolean {
+  return (
+    b !== null &&
+    a.left < b.right &&
+    a.right > b.left &&
+    a.top < b.bottom &&
+    a.bottom > b.top
+  );
+}
+
 /**
  * Where the section bar stands beside the palette: level with the Section
  * button on whichever side has room for it (the stage's middle side first),
- * else above or below the palette, always inside `room`.
+ * else above or below the palette, always inside `room`. In a room with
+ * space for neither it ends up on the palette, which gives way
+ * (`arrangePalette`'s `crowded`).
  */
 export function placeSectionBar(
   palette: PaletteRect,

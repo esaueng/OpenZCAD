@@ -176,24 +176,6 @@ function isTextEntry(element: HTMLElement): boolean {
 }
 
 /**
- * Tablet layout changes continue the opening fit. The camera timestamps
- * start at -Infinity, so any gesture or subsequent view request (including
- * restoring a saved view) takes precedence over these layout requests.
- */
-export const TABLET_OPENING_FIT = { since: 0 } as const;
-
-/**
- * A phone turned continues the opening fit, as a tablet's layout changes
- * do (`TABLET_OPENING_FIT`): turned upright, the camera's distance framed
- * for the wider, shorter stage held landscape ran the model off both sides
- * of the narrow one (the iPhone 17 Pro Max simulator review). A view the
- * user chose stands, unless the turn left none of the model on the screen
- * (`ClearStageRequest.rescue`): Fit pressed beside the side sheet framed it
- * left of the middle, and upright that was off the screen.
- */
-export const PHONE_TURN_FIT = { since: 0, rescue: true } as const;
-
-/**
  * Runs `run` each time the window turns between upright and landscape, not
  * on any other resize (a keyboard, a toolbar folding away). Returns a
  * cancel.
@@ -225,17 +207,13 @@ export function whenWindowTurns(
  * keeps the tray's state and the workspace's handlers. Focus follows the
  * page in: the sheet moves it into a page as it opens, but this content
  * arrives a render later, after the sheet has settled for its grabber.
- * Opening a page also asks for the model to be kept in view above the
- * sheet (I47), once the sheet has risen.
  */
 export function TrayPage({
   page,
-  children,
-  onStageCovered
+  children
 }: {
   page: string;
   children: ReactNode;
-  onStageCovered?(options?: { since?: number }): void;
 }) {
   const tray = useCompactTray();
   const host = tray?.page === page ? tray.pageHost : null;
@@ -259,16 +237,6 @@ export function TrayPage({
         .find((element) => !isTextEntry(element))
         ?.focus({ preventScroll: true });
     }
-  }, [host]);
-  const coveredRef = useRef(onStageCovered);
-  coveredRef.current = onStageCovered;
-  useEffect(() => {
-    if (!host) return;
-    return whenSheetSettles(host, () => {
-      if (host.closest('.app-shell[data-tablet-layout]'))
-        coveredRef.current?.(TABLET_OPENING_FIT);
-      else coveredRef.current?.();
-    });
   }, [host]);
   return host ? createPortal(children, host) : null;
 }

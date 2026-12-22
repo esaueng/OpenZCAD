@@ -250,6 +250,13 @@ function besideEdge(
   return null;
 }
 
+/** How long after a touch the focus it leaves behind can still arrive. */
+const TOUCH_FOCUS_MS = 1000;
+
+function isTouch(event: { pointerType: string }): boolean {
+  return event.pointerType === 'touch' || event.pointerType === 'pen';
+}
+
 /** Styled, portal-mounted help for a single control or readout. */
 export function Tooltip({
   children,
@@ -269,6 +276,8 @@ export function Tooltip({
   const dismissedRef = useRef(false);
   /** A pointer press on the trigger that has not yet moved focus onto it. */
   const pressedRef = useRef(false);
+  /** When a finger or a pen last touched the trigger, or lifted off it. */
+  const touchedAtRef = useRef(-Infinity);
   const [open, setOpen] = useState(false);
   const [position, setPosition] = useState<TooltipPosition | null>(null);
 
@@ -330,6 +339,7 @@ export function Tooltip({
     trigger.props.onPointerLeave?.(event);
     hoveredRef.current = false;
     pressedRef.current = false;
+    if (isTouch(event)) touchedAtRef.current = Date.now();
     if (!focusedRef.current) {
       dismissedRef.current = false;
       closeTooltip();
@@ -343,6 +353,7 @@ export function Tooltip({
   const onPointerDown: PointerEventHandler<HTMLElement> = (event) => {
     trigger.props.onPointerDown?.(event);
     pressedRef.current = true;
+    if (isTouch(event)) touchedAtRef.current = Date.now();
     dismissedRef.current = true;
     closeTooltip(false);
   };
@@ -361,7 +372,11 @@ export function Tooltip({
 
   const onFocus: FocusEventHandler<HTMLElement> = (event) => {
     trigger.props.onFocus?.(event);
-    const pressed = pressedRef.current;
+    // A finger leaves the trigger as it lifts, before the browser moves the
+    // focus: a tap on the view cube read as keyboard focus and left its help
+    // over the model until the next tap.
+    const pressed =
+      pressedRef.current || Date.now() - touchedAtRef.current < TOUCH_FOCUS_MS;
     pressedRef.current = false;
     if (event.defaultPrevented) {
       return;

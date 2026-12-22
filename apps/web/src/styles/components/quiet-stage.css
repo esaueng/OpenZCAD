@@ -2125,9 +2125,33 @@
 @media (min-width: 521px) and (max-width: 960px) {
   .workspace.column-layout {
     --lane-right: calc(var(--island-gap) + var(--right-dock-w, 0px));
-    /* The cube stands 52px up here (workspace-column.css); the right lane
-       stops above it all the same. */
-    --stage-corner-h: calc(52px + var(--cube-size) + 4px);
+    /* The cube stands over the search bar here and the right lane stops
+       above it. */
+    --stage-corner-h: calc(
+      var(--island-gap) * 2 + var(--command-bar-h) + var(--status-row-h) +
+        var(--cube-size) + 4px
+    );
+  }
+
+  /* Over the bar's status row and a pick's guidance card as well, as on a
+     phone: on an iPad held upright the card hid all but the cube's top edge,
+     and every status its lower half. Never under the top bar. */
+  .workspace.column-layout .viewer-rail-stack,
+  .workspace.column-layout .viewer-area.has-inspector .viewer-rail-stack {
+    bottom: min(
+      calc(
+        var(--island-gap) * 2 + var(--command-bar-h) +
+          var(--workspace-guidance-h, 0px) + var(--status-row-h)
+      ),
+      calc(100% - var(--stage-top) - var(--cube-size) - 8px)
+    );
+  }
+
+  /* The modeling guide reaches across a narrow stage and stands over it. */
+  .workspace.column-layout .workspace-tour {
+    --tour-cube-room: calc(
+      var(--island-gap) + var(--status-row-h) + var(--cube-size)
+    );
   }
 }
 
@@ -2267,22 +2291,9 @@
   }
 }
 
-/* Off the corner, the cube stood in the status row's band nearer its
-   centre, and a status no longer than "View mode · the model is read-only
-   here." ran over its bottom facet. It steps up above that row as well, as
-   on a phone, and the right lane stops above it. */
+/* The rail's foot reaches the notice rows' band here too. */
 @media (min-width: 521px) and (max-width: 960px) and (max-height: 657px) {
-  .workspace.column-layout {
-    --stage-corner-h: calc(56px + var(--status-row-h) + var(--cube-size) + 4px);
-  }
-
-  .workspace.column-layout .viewer-rail-stack,
-  .workspace.column-layout .viewer-area.has-inspector .viewer-rail-stack {
-    bottom: calc(56px + var(--status-row-h));
-  }
-
-  /* The rail's foot reaches the notice rows' band here too. Lifted to the
-     top islands, it stands 374px down as two islands and 518px down as
+  /* Lifted to the top islands, it stands 374px down as two islands and 518px down as
      one. The lane ran under it, and the rail took a refusal card's
      Dismiss at 844 × 390, 768 × 350 and 768 × 600 (#2783). The rows end
      past the rail, as the cube does. Centred on the bar, the start gave

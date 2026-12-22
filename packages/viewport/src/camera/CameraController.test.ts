@@ -372,6 +372,24 @@ describe('CameraController external orbit lifecycle', () => {
     controller.dispose();
   });
 
+  // Under load a frame due before the glide began is drawn after it: the
+  // iPad review caught a panel's opening throwing the model to twice its
+  // size for one frame, then gliding from where it had been.
+  it('starts a glide from the view it is on, at a frame due before it', () => {
+    const { controller } = createController(false);
+    const from = controller.perspective.position.clone();
+    const start = performance.now();
+    controller.startTween({
+      position: new THREE.Vector3(0, 0, 900),
+      target: new THREE.Vector3(5, 2, 1),
+      near: 0.1,
+      far: 4000
+    });
+    controller.stepTween(start - 180);
+    expect(controller.perspective.position.distanceTo(from)).toBeLessThan(1e-6);
+    controller.dispose();
+  });
+
   it('keeps orbiting world-up after a projection switch mid-glide', () => {
     const { controller } = createController(false);
     const start = performance.now();
