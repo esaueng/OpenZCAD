@@ -211,8 +211,11 @@
 .workspace-column-float {
   top: var(--stage-top);
   /* On the left dock's inner edge, as the instrument rail is on the right
-     dock's. */
-  left: calc(var(--island-gap) + var(--left-dock-w, 0px));
+     dock's, and past the new column a dragged panel would make there
+     (PanelDock). */
+  left: calc(
+    var(--island-gap) + var(--left-dock-w, 0px) + var(--left-rail-slide, 0px)
+  );
   bottom: var(--island-gap);
   width: min(var(--column-w), calc(100% - var(--island-gap) * 2));
 }
@@ -248,7 +251,9 @@
 .instrument-rail {
   position: absolute;
   top: var(--stage-top);
-  right: calc(var(--island-gap) + var(--right-dock-w, 0px));
+  right: calc(
+    var(--island-gap) + var(--right-dock-w, 0px) + var(--right-rail-slide, 0px)
+  );
   /* Over the right lane, so a panel the rail opens to its left lands on top
      of the inspector or an unpinned model panel rather than under them. */
   z-index: calc(var(--z-inspector-float) + 1);

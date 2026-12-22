@@ -153,7 +153,7 @@ describe('model panels', () => {
 
   it('moves the rail to the dock’s inner edge and the lanes past both', () => {
     expect(rule(stage, '\n.instrument-rail')).toMatch(
-      /right:\s*calc\(var\(--island-gap\) \+ var\(--right-dock-w, 0px\)\)/
+      /right:\s*calc\(\s*var\(--island-gap\) \+ var\(--right-dock-w, 0px\) \+ var\(--right-rail-slide, 0px\)\s*\)/
     );
     // Every definition of the lane's end counts the dock and the unpinned
     // panel, so the inspector and the overlays that keep clear of the lane
@@ -170,8 +170,13 @@ describe('model panels', () => {
 
   it('stands the verb rail on the left dock’s inner edge and starts the bottom lanes past it', () => {
     expect(rule(stage, '\n.workspace-column-float')).toMatch(
-      /left:\s*calc\(var\(--island-gap\) \+ var\(--left-dock-w, 0px\)\)/
+      /left:\s*calc\(\s*var\(--island-gap\) \+ var\(--left-dock-w, 0px\) \+ var\(--left-rail-slide, 0px\)\s*\)/
     );
+    // A dragged panel's new column moves that rail alone: no lane reads the
+    // slide, or the bar, the notices and the cube would leave with it.
+    expect([
+      ...stage.matchAll(/var\(--(?:left|right)-rail-slide/g)
+    ]).toHaveLength(2);
     expect(stage).toMatch(
       /--lane-inset:\s*calc\(var\(--lane-start\) \+ var\(--left-dock-w, 0px\)\);/
     );
