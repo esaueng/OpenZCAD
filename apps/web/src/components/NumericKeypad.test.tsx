@@ -19,6 +19,7 @@ import {
   NumericKeypad,
   operationTagLabel,
   resetKeypadPointerForTests,
+  type KeypadHold,
   type KeypadRequest
 } from './NumericKeypad';
 import type { PreviewVerdict } from '../lib/keypad';
@@ -917,6 +918,88 @@ describe('a running command’s keypad', () => {
     expect(input.selectionStart).toBe(0);
     expect(input.selectionEnd).toBe(2);
     area.remove();
+  });
+});
+
+describe('the chip an entry stands over', () => {
+  it('stays the covered one as Tab steps on, and the value typed shows on its own', async () => {
+    // Tab to Depth hid Depth's chip, elsewhere on the model, and drew
+    // Width's again under the field standing over it.
+    const host = document.createElement('div');
+    Object.defineProperties(host, {
+      clientWidth: { value: 1000 },
+      clientHeight: { value: 800 }
+    });
+    document.body.append(host);
+    const ids = ['width', 'depth', 'height'];
+    let hold: KeypadHold | undefined;
+    const entry = (id: string) => (
+      <>
+        {ids.map((chip, index) => (
+          <div
+            key={chip}
+            data-testid={`command-handle-${chip}`}
+            className="handle-value-chip"
+            ref={(node) => {
+              if (node)
+                node.getBoundingClientRect = () =>
+                  new DOMRect(300 + index * 150, 300, 90, 20);
+            }}
+          >
+            {chip}
+          </div>
+        ))}
+        <NumericKeypad
+          key={id}
+          request={{
+            kind: 'command',
+            commandValueId: id,
+            label: id,
+            initial: '30',
+            unitKind: 'length',
+            ...(hold ? { heldAt: hold } : {})
+          }}
+          units="mm"
+          scope={{}}
+          anchorRef={{ current: null }}
+          onPreview={() => undefined}
+          onCommit={() => undefined}
+          onStep={(_direction, _entry, at) => {
+            hold = at;
+          }}
+          onCancel={() => undefined}
+        />
+      </>
+    );
+    const covered = () =>
+      [...host.querySelectorAll('[data-editing]')].map(
+        (chip) => chip.textContent
+      );
+    const view = render(entry('width'), { container: host });
+    expect(screen.getByRole('dialog')).toHaveAttribute(
+      'data-placement',
+      'over'
+    );
+    expect(covered()).toEqual(['width']);
+    for (const next of ['depth', 'height', 'width']) {
+      fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Tab' });
+      view.rerender(entry(next));
+      expect(screen.getByRole('dialog')).toHaveAttribute(
+        'data-placement',
+        'over'
+      );
+      expect(covered(), next).toEqual(['width']);
+    }
+    // The viewport draws a chip anew when a value it is placed by changes.
+    const chip = screen.getByTestId('command-handle-width');
+    const redrawn = chip.cloneNode(true) as HTMLElement;
+    delete redrawn.dataset.editing;
+    chip.replaceWith(redrawn);
+    await waitFor(() => expect(covered()).toEqual(['width']));
+    redrawn.replaceWith(chip);
+    view.unmount();
+    expect(covered()).toEqual([]);
+    host.remove();
   });
 });
 
