@@ -329,10 +329,9 @@ const panelBar = (page: Page) => page.getByRole('group', { name: 'Panels' });
 const panelButton = (page: Page, name: string) =>
   panelBar(page).getByRole('button', { name, exact: true });
 
-/** More › Panels: the first panel, History, opens in the sheet. */
-async function openPanelsFromMore(page: Page) {
-  await page.getByRole('button', { name: 'More', exact: true }).tap();
-  await sheet(page).getByRole('button', { name: 'Panels', exact: true }).tap();
+/** The panel bar's first panel, History, opens in the sheet. */
+async function openHistory(page: Page) {
+  await panelButton(page, 'History').tap();
   await expect(
     sheet(page).getByRole('tabpanel', { name: 'History' })
   ).toBeVisible();
@@ -421,10 +420,10 @@ test.describe('the compact workspace panels', () => {
         );
         await placeBox(page);
 
-        // More › Panels opens the sheet on History; the bottom panel bar
-        // switches between the panels (Diagnostics is the header's warning
+        // History opens the sheet; the bottom panel bar switches between
+        // the panels (Diagnostics is the header's warning
         // count's and the command bar's, below).
-        await openPanelsFromMore(page);
+        await openHistory(page);
         const tabs = panelBar(page);
         await expect(tabs.getByRole('button')).toHaveCount(BAR_PANELS.length);
         for (const title of BAR_PANELS) {
@@ -509,7 +508,7 @@ test.describe('the compact workspace panels', () => {
       await placeBox(page);
       await placeBox(page);
       await placeBox(page);
-      await openPanelsFromMore(page);
+      await openHistory(page);
       const rows = sheet(page).locator('.compact-row');
       await expect(rows).toHaveCount(3);
       // Scrolled to their end, the rows stay in the sheet: none shows
@@ -654,7 +653,7 @@ test.describe('the compact workspace panels', () => {
     await openCompactProject(page);
     const steps = 9;
     for (let step = 0; step < steps; step += 1) await placeBox(page);
-    await openPanelsFromMore(page);
+    await openHistory(page);
     const rows = sheet(page).locator('.compact-row');
     await expect(rows).toHaveCount(steps);
     // Scrolled by input, as a hand would (review of #2712): the list, not
@@ -762,7 +761,7 @@ test.describe('the compact workspace panels', () => {
     await page.setViewportSize({ width: 360, height: 640 });
     await openCompactProject(page);
     await placeBox(page);
-    await openPanelsFromMore(page);
+    await openHistory(page);
     await panelButton(page, 'Parameters').tap();
     const panel = sheet(page).getByRole('tabpanel', { name: 'Parameters' });
     for (const [name, expression] of [
@@ -865,7 +864,7 @@ test.describe('the compact workspace panels', () => {
     await page.setViewportSize({ width: 844, height: 390 });
     await openCompactProject(page);
     await placeBox(page);
-    await openPanelsFromMore(page);
+    await openHistory(page);
     const actions = await holdRow(
       page,
       sheet(page).locator('.compact-row').first()
@@ -917,7 +916,7 @@ test.describe('the compact workspace panels', () => {
       '1',
       { timeout: 60_000 }
     );
-    await openPanelsFromMore(page);
+    await openHistory(page);
     const row = sheet(page).locator('.compact-row', { hasText: 'Rib sketch' });
     const actions = await holdRow(page, row);
     const item = actions.getByRole('menuitem', {
@@ -1001,7 +1000,7 @@ test.describe('the compact workspace panels', () => {
     reached('selection-filter');
 
     // A face pick: Select body takes its whole body, as a double-click does.
-    await sheet(page).getByRole('button', { name: 'Back' }).tap();
+    await sheet(page).getByRole('button', { name: 'Close sheet' }).tap();
     // The first pick's handles are up now: the tap keeps clear of them.
     center = await modelPoint(page);
     await page.touchscreen.tap(center.x, center.y);

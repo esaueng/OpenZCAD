@@ -128,6 +128,13 @@
   --tablet-panel: min(396px, 40vw);
   --tablet-tray: 456px;
   --tablet-gap: var(--sp-3);
+  --compact-sheet-inset: 20px;
+  /* The stage's own ground, so the column an open panel takes reads as the
+     stage behind it rather than a black slot below a short one. */
+  background: linear-gradient(
+    var(--color-stage-top),
+    var(--color-stage-bottom)
+  );
 }
 
 /* Only painted controls consume taps. The gaps between the groups and
@@ -378,6 +385,23 @@
   bottom: calc(var(--tablet-gap) + 10px);
 }
 
+/* The sketch's planes on one row (compact-shell.css). */
+.app-shell[data-tablet]
+  .compact-sheet[data-detent='peek']:has(.sketch-plane-prompt) {
+  width: min(712px, 100% - 2 * var(--tablet-gap));
+}
+
+/* Undo keeps its corner beside that row too, where the screen is wide
+   enough for both. */
+@media (min-width: 1000px) {
+  .app-shell[data-tablet]:has(
+      .compact-sheet[data-detent='peek'] .sketch-plane-prompt
+    )
+    .compact-stage-controls {
+    bottom: calc(var(--tablet-gap) + 10px);
+  }
+}
+
 /* Give the sheet its own column. WebGL's own ResizeObserver centres the
    scene in the remaining canvas without moving the camera or replacing it. */
 .app-shell[data-tablet]:has(.compact-sheet[data-detent='half']) {
@@ -393,7 +417,43 @@
   left: auto;
   right: var(--tablet-gap);
   width: calc(var(--tablet-panel) - var(--tablet-gap));
-  height: 100%;
+  height: min(100%, max(160px, var(--sheet-hug, 100%)));
+}
+
+/* Beside the model the panel is as tall as its content, hung under the
+   header its button is in, and has the one size: it draws no grip to pull
+   on (BottomSheet reads the property). Dragged, it shrank off a bare
+   column and sprang back (the iPad review). The keypad keeps to the foot,
+   where the thumbs are. */
+@media (orientation: landscape) and (min-width: 900px) {
+  .app-shell[data-tablet] .compact-sheet[data-detent='half'] {
+    --compact-sheet-fixed: 1;
+  }
+
+  .app-shell[data-tablet]
+    .compact-sheet[data-detent='half']:not(:has(.numeric-keypad)) {
+    top: var(--tablet-gap);
+    bottom: auto;
+  }
+
+  .app-shell[data-tablet]
+    .compact-sheet[data-detent='half']
+    .compact-sheet-grip {
+    display: none;
+  }
+
+  .app-shell[data-tablet]
+    .compact-sheet[data-detent='half']
+    .compact-sheet-grabber {
+    cursor: default;
+    touch-action: auto;
+  }
+
+  .app-shell[data-tablet]
+    .compact-sheet[data-detent='half']
+    > .compact-sheet-head {
+    padding-top: var(--sp-1);
+  }
 }
 
 .app-shell[data-tablet] .compact-sheet[data-detent='full'] {
@@ -419,7 +479,10 @@
 
   .app-shell[data-tablet]:has(.compact-sheet[data-detent='half']) {
     --tablet-reserve: 0px;
-    --tablet-foot: calc((100dvh - var(--keyboard-inset, 0px)) * 0.4);
+    --tablet-dock: calc((100dvh - var(--keyboard-inset, 0px)) * 0.4);
+    /* The stage ends at the docked sheet's top, wherever its content puts
+       it. */
+    --tablet-foot: calc(var(--compact-sheet-h, 0px) + var(--tablet-gap));
   }
 
   .app-shell[data-tablet]:has(.compact-sheet[data-detent='half']) > .workspace {
@@ -430,7 +493,22 @@
   .app-shell[data-tablet] .compact-sheet[data-detent='half'] {
     left: var(--tablet-gap);
     width: auto;
-    height: calc(var(--tablet-foot) - var(--tablet-gap));
+    height: min(
+      var(--tablet-dock) - var(--tablet-gap),
+      max(160px, var(--sheet-hug, 100%))
+    );
+  }
+
+  /* Every panel the one height under its switches: hugged, they moved from
+     one tap to the next as the panels came and went. */
+  .app-shell[data-tablet]
+    .compact-sheet[data-detent='half']:has(.compact-segments-bar) {
+    height: calc(var(--tablet-dock) - var(--tablet-gap));
+  }
+
+  .app-shell[data-tablet]
+    .compact-sheet[data-detent='half']:has(.numeric-keypad) {
+    height: min(100%, var(--sheet-hug, 100%));
   }
 
   .app-shell[data-tablet]

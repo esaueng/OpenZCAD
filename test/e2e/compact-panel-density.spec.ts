@@ -1,5 +1,12 @@
 import type { Locator, Page } from '@playwright/test';
-import { compactModePill, preferCompact, smallTargets } from './compactHelpers';
+import {
+  chooseCompactMode,
+  compactModePill,
+  expectReachable,
+  preferCompact,
+  smallTargets,
+  waitForSheetToSettle
+} from './compactHelpers';
 import { expect, stubApi, test } from './openzcad-fixtures';
 
 /**
@@ -664,3 +671,110 @@ test(
     await expect(switches).toBeHidden();
   }
 );
+
+test('a step’s edit leads with its name, keeps its actions in reach and returns to History', async ({
+  page
+}) => {
+  test.setTimeout(120_000);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openBracket(page);
+  await openPanel(page, 'History');
+  const sheet = page.locator('.compact-sheet');
+  await sheet.getByRole('button', { name: /^Boss/ }).first().tap();
+  const card = sheet.locator('.edit-card');
+  await expect(card).toBeVisible();
+  await waitForSheetToSettle(page);
+  // Its Cancel and Apply were a scroll away, under the fields.
+  const cancel = card.getByRole('button', { name: 'Cancel', exact: true });
+  await expectReachable(cancel);
+  await expectReachable(card.getByRole('button', { name: /^Apply/ }));
+  // Each field, brought into view, stands clear of them.
+  const fields = card.getByRole('textbox');
+  const last = fields.last();
+  await last.focus();
+  await waitForSheetToSettle(page);
+  expect(overlaps(await box(last), await box(cancel))).toBe(false);
+  await expectReachable(last);
+  // Lowered to its row, over the whole model, it is its name and the same
+  // two ways out, wherever the form had been scrolled to.
+  await sheet.getByRole('slider', { name: 'Sheet height' }).press('Home');
+  await expect(sheet).toHaveAttribute('data-detent', 'peek');
+  await waitForSheetToSettle(page);
+  await expectReachable(card.getByRole('button', { name: /^Apply/ }));
+  await expectReachable(cancel);
+  await cancel.tap();
+  // The edit was opened from History: History comes back, not the tray.
+  await expect(page.locator('.compact-sheet-title')).toHaveText('History');
+  await expect(
+    sheet.getByRole('button', { name: /^Boss/ }).first()
+  ).toBeInViewport();
+});
+
+test('landscape: the keypad shows its value and every key', async ({
+  page
+}) => {
+  test.setTimeout(120_000);
+  await page.setViewportSize({ width: 844, height: 390 });
+  await openBracket(page);
+  await chooseCompactMode(page, 'Tweak', { tap: true });
+  await page
+    .getByRole('toolbar', { name: 'Tweak tools' })
+    .getByRole('button', { name: 'Parameters', exact: true })
+    .tap();
+  const sheet = page.locator('.compact-sheet');
+  await sheet.getByRole('button', { name: 'Edit Boss radius' }).tap();
+  const keypad = page.getByRole('dialog', { name: /value$/ });
+  await expect(keypad).toBeVisible();
+  await waitForSheetToSettle(page);
+  await expectReachable(keypad.getByRole('textbox'));
+  // The lower rows stood under the screen's edge, and scrolled.
+  const keys = keypad.locator('.keypad-key');
+  expect(await keys.count()).toBeGreaterThan(12);
+  for (const key of await keys.all()) await expectReachable(key);
+});
+
+test('Tablet panels are as tall as what they hold, and a row’s menu opens beside it', async ({
+  page
+}) => {
+  test.setTimeout(120_000);
+  await stubApi(page);
+  await page.addInitScript(() =>
+    localStorage.setItem('openzcad.layout:v1', 'tablet')
+  );
+  await page.setViewportSize({ width: 1180, height: 820 });
+  await page.goto('/');
+  await page
+    .getByRole('button', { name: /^Open demo: Mounting Bracket/ })
+    .tap();
+  await expect(page.locator('.tablet-modes')).toBeVisible({ timeout: 60_000 });
+  const sheet = page.locator('.compact-sheet');
+  // More's few rows stood in a panel the height of the screen.
+  await page.getByRole('button', { name: 'More', exact: true }).tap();
+  await expect(sheet.getByRole('button', { name: 'Settings' })).toBeVisible();
+  await waitForSheetToSettle(page);
+  const panel = await box(sheet);
+  const last = await box(sheet.locator('.compact-menu li').last());
+  expect(panel.bottom).toBeGreaterThanOrEqual(last.bottom);
+  expect(panel.bottom - last.bottom).toBeLessThan(48);
+  await sheet.getByRole('button', { name: 'Close sheet' }).tap();
+
+  await openPanel(page, 'History');
+  await waitForSheetToSettle(page);
+  const row = sheet.locator('.compact-row', { hasText: 'Boss' }).first();
+  const more = row.getByRole('button', { name: /^More actions for/ });
+  await more.tap();
+  const menu = page.locator(
+    '.compact-action-sheet-scrim.is-popover .compact-action-sheet'
+  );
+  await expect(menu).toBeVisible();
+  await settled(page);
+  const at = await box(menu);
+  const from = await box(more);
+  expect(at.right - at.left).toBeLessThanOrEqual(320);
+  expect(at.right).toBeLessThanOrEqual(1180);
+  expect(at.bottom).toBeLessThanOrEqual(820);
+  // Within a finger of the ⋯ it came from, not at the foot of the screen.
+  expect(at.left - from.right).toBeLessThan(44);
+  expect(from.left - at.right).toBeLessThan(44);
+  expect(at.top - from.bottom).toBeLessThan(44);
+});

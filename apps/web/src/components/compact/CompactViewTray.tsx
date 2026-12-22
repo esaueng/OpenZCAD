@@ -3,7 +3,8 @@ import { useEffect, useRef, type ComponentProps, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { AxisTriadIcon, DisplayModeIcon } from '../ViewerRailIcons';
 import { PartsList, PartsListModeProvider } from '../ViewModeRail';
-import { useCompactTray } from './compactSlots';
+import { useCompactTray, type CompactMeasure } from './compactSlots';
+import { useMeasurePage } from './CompactMeasurePage';
 import {
   TrayPage,
   TrayRow,
@@ -18,14 +19,6 @@ import {
   type CompactSectionControls,
   type CompactViewsControls
 } from './inspectPages';
-
-/** Measure, shared by both trays: the workbench while Measure is on. */
-export interface CompactMeasure {
-  on: boolean;
-  toggle(next: boolean): void;
-  /** The measurement workbench, present while Measure is on. */
-  dock: ReactNode;
-}
 
 export interface CompactViewTrayProps {
   measure: CompactMeasure;
@@ -46,43 +39,6 @@ const PAGE_TITLES: Record<ViewPage, string> = {
   views: 'Views',
   parts: 'Parts'
 };
-
-/**
- * Measure's page follows Measure: switched on (the tray, M, the command
- * bar) its page opens with the workbench; switched off, the page goes; and
- * leaving the page (Back, another page) switches Measure off, as closing
- * the workbench does on the regular stage. Pinned results stay either way.
- */
-export function useMeasurePage(measure: CompactMeasure) {
-  const tray = useCompactTray();
-  const page = tray?.page ?? null;
-  const onRef = useRef(measure.on);
-  onRef.current = measure.on;
-  const toggleRef = useRef(measure.toggle);
-  toggleRef.current = measure.toggle;
-  const trayRef = useRef(tray);
-  trayRef.current = tray;
-  const lastOn = useRef(false);
-  useEffect(() => {
-    const was = lastOn.current;
-    lastOn.current = measure.on;
-    const current = trayRef.current;
-    if (!current) return;
-    if (measure.on && !was && current.page !== 'measure') {
-      current.openPage('measure', PAGE_TITLES.measure);
-    } else if (!measure.on && was && current.page === 'measure') {
-      current.closePage();
-    }
-  }, [measure.on]);
-  const lastPage = useRef(page);
-  useEffect(() => {
-    const was = lastPage.current;
-    lastPage.current = page;
-    if (was === 'measure' && page !== 'measure' && onRef.current) {
-      toggleRef.current(false);
-    }
-  }, [page]);
-}
 
 /**
  * While a section pick is armed the stage is the control: the Section page

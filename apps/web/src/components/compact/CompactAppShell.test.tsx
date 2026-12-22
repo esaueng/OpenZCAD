@@ -8,6 +8,8 @@ import {
 } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AppShell } from '../AppShell';
+// The shell loads this lazily; loaded here, no test waits on the transform.
+import './CompactWorkspace';
 import { createPortal } from 'react-dom';
 import { commandContextFor } from '../../lib/commandContext';
 import { InPlaceCommandBar } from '../InPlaceCommandBar';
@@ -240,7 +242,7 @@ describe('AppShell in the compact workspace', () => {
     expect(sheet()).toContainElement(screen.getByText('Extrude card'));
   });
 
-  it('opens the overflow menu as a sheet page with a File drill-in', async () => {
+  it('opens the overflow menu as a sheet page with a Project & file drill-in', async () => {
     const props = chrome();
     render(shell(props));
     fireEvent.click(await screen.findByRole('button', { name: 'More' }));
@@ -248,7 +250,7 @@ describe('AppShell in the compact workspace', () => {
       'aria-expanded',
       'true'
     );
-    fireEvent.click(screen.getByRole('button', { name: 'File' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Project & file' }));
     fireEvent.click(screen.getByRole('button', { name: 'Export STEP' }));
     expect(props.fileCommands[0]!.run).toHaveBeenCalledTimes(1);
 
@@ -364,9 +366,10 @@ describe('AppShell in the compact workspace', () => {
     rerender(shell(chrome(), { viewer: keypad }));
     // Never drawn on the stage first: the keypad waits for the overlay host.
     expect(container.querySelector('.viewer-area .numeric-keypad')).toBeNull();
+    // Docked at the sheet's foot, so the page over it shortens.
     const host = await waitFor(() => {
       const element = container.querySelector<HTMLElement>(
-        '.compact-overlay-host'
+        '.compact-sheet > .compact-keypad-host'
       );
       expect(element).not.toBeNull();
       return element!;
@@ -428,8 +431,8 @@ describe('AppShell in the compact workspace', () => {
     expect(slider).toHaveFocus();
     fireEvent.keyDown(slider, { key: 'End' });
     expect(sheet).toHaveAttribute('data-detent', 'full');
-    // Back: the tray at its peek, not a row over blank space at half.
-    fireEvent.click(within(sheet).getByRole('button', { name: 'Back' }));
+    // Close: the tray at its peek, not a row over blank space at half.
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Close sheet' }));
     await waitFor(() => expect(sheet).toHaveAttribute('data-detent', 'peek'));
     expect(within(sheet).queryByRole('heading', { name: 'All tools' })).toBe(
       null
@@ -601,8 +604,10 @@ describe('AppShell in the compact workspace', () => {
       act(() => {
         vi.advanceTimersByTime(TRAY_REASON_MS + 10);
       });
-      // Back: the tray at the peek the person had, not the raised half.
-      fireEvent.click(within(sheet).getByRole('button', { name: 'Back' }));
+      // Close: the tray at the peek the person had, not the raised half.
+      fireEvent.click(
+        within(sheet).getByRole('button', { name: 'Close sheet' })
+      );
       expect(
         within(sheet).queryByRole('heading', { name: 'All tools' })
       ).toBeNull();
@@ -838,7 +843,7 @@ describe('AppShell in the compact workspace', () => {
     expect(detent()).toBe('full');
   });
 
-  it('draws an open File page from the commands as they are now', async () => {
+  it('draws an open Project & file page from the commands as they are now', async () => {
     const pending = chrome({
       fileCommands: [
         {
@@ -852,9 +857,9 @@ describe('AppShell in the compact workspace', () => {
     });
     const { rerender } = render(shell(pending));
     fireEvent.click(await screen.findByRole('button', { name: 'More' }));
-    fireEvent.click(screen.getByRole('button', { name: 'File' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Project & file' }));
     expect(screen.getByRole('button', { name: 'Export STEP' })).toBeDisabled();
-    // The update finishes while File is open.
+    // The update finishes while the page is open.
     const ready = chrome();
     rerender(shell(ready));
     const exportStep = screen.getByRole('button', { name: 'Export STEP' });
@@ -935,15 +940,19 @@ describe('AppShell in the compact workspace', () => {
     const more = await screen.findByRole('button', { name: 'More' });
     fireEvent.click(more);
     expect(await screen.findByRole('heading', { name: 'More' })).toBeVisible();
-    fireEvent.click(screen.getByRole('button', { name: 'File' }));
-    expect(await screen.findByRole('heading', { name: 'File' })).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Project & file' }));
+    expect(
+      await screen.findByRole('heading', { name: 'Project & file' })
+    ).toBeVisible();
 
     const menu = await openModeMenu('Build');
     fireEvent.click(modeItem(menu, 'Tweak'));
     expect(props.onWorkspaceMode).toHaveBeenCalledWith('tweak');
     rerender(shell({ ...props, workspaceMode: 'tweak' }));
     await waitFor(() =>
-      expect(screen.queryByRole('heading', { name: 'File' })).toBeNull()
+      expect(
+        screen.queryByRole('heading', { name: 'Project & file' })
+      ).toBeNull()
     );
     expect(screen.queryByRole('heading', { name: 'More' })).toBeNull();
     expect(more).toHaveAttribute('aria-expanded', 'false');
@@ -973,14 +982,13 @@ describe('AppShell in the compact workspace', () => {
     expect(onOpen).not.toHaveBeenCalledWith(null);
   });
 
-  it('opens the panel sheet from More, and shuts it with Back', async () => {
+  it('opens the panel sheet from the panel bar, and shuts it with Close', async () => {
     const onOpen = vi.fn();
     const closed = chrome({
       panels: { ...chrome().panels, onOpen }
     });
     const { rerender } = render(shell(closed));
-    fireEvent.click(await screen.findByRole('button', { name: 'More' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Panels' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'History' }));
     expect(onOpen).toHaveBeenCalledWith('history');
 
     // The workspace holds the open panel; the sheet follows it.
@@ -1009,8 +1017,8 @@ describe('AppShell in the compact workspace', () => {
     fireEvent.click(within(bar).getByRole('button', { name: 'Revisions' }));
     expect(onOpen).toHaveBeenLastCalledWith('revisions');
 
-    // Back leaves the panel sheet: the workspace hears it shut.
-    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    // Close leaves the panel sheet: the workspace hears it shut.
+    fireEvent.click(screen.getByRole('button', { name: 'Close sheet' }));
     await waitFor(() => expect(onOpen).toHaveBeenLastCalledWith(null));
 
     // The workspace shuts it as asked, opens it again, then shuts it itself
@@ -1171,44 +1179,6 @@ describe('AppShell in the compact workspace', () => {
     expect(screen.getByRole('tabpanel', { name: 'Objects' })).toHaveTextContent(
       'Objects body'
     );
-  });
-
-  it('brings More back over a panel opened from More › Panels', async () => {
-    // More stays under the panel it opened: its header button shows it
-    // again, Search first, rather than shutting the sheet.
-    const onSearch = vi.fn();
-    const onOpen = vi.fn();
-    const props = chrome({
-      onSearch,
-      panels: { ...chrome().panels, onOpen }
-    });
-    const { rerender } = render(shell(props));
-    const more = await screen.findByRole('button', { name: 'More' });
-    fireEvent.click(more);
-    expect(await screen.findByRole('heading', { name: 'More' })).toBeVisible();
-    fireEvent.click(screen.getByRole('button', { name: 'Panels' }));
-    expect(onOpen).toHaveBeenLastCalledWith('history');
-    rerender(
-      shell(
-        chrome({
-          onSearch,
-          panels: {
-            ...props.panels,
-            open: 'history',
-            content: <p>History body</p>
-          }
-        })
-      )
-    );
-    expect(
-      await screen.findByRole('tabpanel', { name: 'History' })
-    ).toBeVisible();
-    expect(more).toHaveAttribute('aria-expanded', 'false');
-    fireEvent.click(more);
-    expect(await screen.findByRole('heading', { name: 'More' })).toBeVisible();
-    expect(more).toHaveAttribute('aria-expanded', 'true');
-    fireEvent.click(screen.getByRole('button', { name: 'Search' }));
-    expect(onSearch).toHaveBeenCalled();
   });
 
   it('keeps the panel bar live over a full-height sheet, the stage inert', async () => {
@@ -1502,7 +1472,17 @@ describe('AppShell in the compact workspace', () => {
       )
     );
     fireEvent.click(await screen.findByRole('button', { name: 'More' }));
-    expect(screen.getByRole('button', { name: 'Panels' })).toBeDisabled();
+    // The bar says why, and More lists no way in of its own: a "Panels" row
+    // there opened only History (the iPhone review).
+    expect(
+      await screen.findByRole('button', { name: 'Settings' })
+    ).toBeEnabled();
+    expect(screen.queryByRole('button', { name: 'Panels' })).toBeNull();
+    const bar = screen.getByRole('group', { name: 'Panels' });
+    for (const tab of within(bar).getAllByRole('button')) {
+      expect(tab).toBeDisabled();
+      expect(tab).toHaveAttribute('title', 'The panels are in Build mode.');
+    }
   });
 
   it('keeps reopening a refused edit and showing diagnostics separate in the alert group', async () => {

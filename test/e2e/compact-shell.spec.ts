@@ -775,16 +775,20 @@ test.describe('the compact workspace frame', () => {
     await grabber.focus();
     await grabber.press('End');
     await expect(sheet).toHaveAttribute('data-detent', 'full');
-    await sheet.getByRole('button', { name: 'File', exact: true }).click();
-    await expect(sheet.getByRole('heading', { name: 'File' })).toBeVisible();
+    const row = sheet.getByRole('button', {
+      name: 'Project & file',
+      exact: true
+    });
+    await row.click();
+    await expect(
+      sheet.getByRole('heading', { name: 'Project & file' })
+    ).toBeVisible();
     const action = sheet.getByRole('button', { name: /Export STEP/ }).first();
     await action.focus();
     await page.keyboard.press('Escape');
     await expect(sheet.getByRole('heading', { name: 'More' })).toBeVisible();
-    // Not dropped on the body: back on the row that opened File.
-    await expect(
-      sheet.getByRole('button', { name: 'File', exact: true })
-    ).toBeFocused();
+    // Not dropped on the body: back on the row that opened the page.
+    await expect(row).toBeFocused();
   });
 
   test('marks the document compact for portalled dialogs, and unmarks it for Full', async ({

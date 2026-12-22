@@ -53,6 +53,12 @@ export const CompactCommandRowContext =
  */
 export const SHEET_OVERLAY_ATTRIBUTE = 'data-sheet-overlay';
 
+/**
+ * Marks the row of an open sheet page that the keypad is typing into, which
+ * the sheet scrolls into view over the pad.
+ */
+export const EDITED_ROW_ATTRIBUTE = 'data-edited-row';
+
 /** The compact sheet's command-row host, or null in the regular workspace. */
 export function useCompactCommandRowHost(present: boolean): HTMLElement | null {
   const slot = useContext(CompactCommandRowContext);
@@ -513,6 +519,18 @@ export interface CompactBuildProps {
   pinnedTools: readonly ToolId[];
   /** Launches a tool through the workspace's own launch path. */
   onLaunchTool(tool: ToolId): void;
+  /** Measure's page, the one View's and Tweak's trays open. */
+  measure?: CompactMeasure;
+  /** A page rose over the stage's foot: keep the model in view above it. */
+  onStageCovered?(options?: { since?: number }): void;
+}
+
+/** Measure, shared by every mode: the workbench while Measure is on. */
+export interface CompactMeasure {
+  on: boolean;
+  toggle(next: boolean): void;
+  /** The measurement workbench, present while Measure is on. */
+  dock: ReactNode;
 }
 
 /**

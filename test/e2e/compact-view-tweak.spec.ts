@@ -183,9 +183,11 @@ async function settledControl(page: Page, control: Locator) {
     .toBe(true);
 }
 
-/** Taps the sheet's Back, returning to the tray at peek. */
+/** Taps the sheet's Close, returning to the tray at peek. */
 async function back(page: Page) {
-  await sheet(page).getByRole('button', { name: 'Back', exact: true }).tap();
+  await sheet(page)
+    .getByRole('button', { name: 'Close sheet', exact: true })
+    .tap();
   await expect(sheet(page)).toHaveAttribute('data-detent', 'peek');
 }
 
@@ -215,7 +217,7 @@ function layoutReport(page: Page): Promise<LayoutReport> {
     const cubeBox = cube && shown(cube) ? cube.getBoundingClientRect() : null;
     const chrome = [
       ...document.querySelectorAll(
-        '.compact-header, .compact-tabs, .compact-stage-controls > *, .compact-sheet:not([hidden]), .compact-overlay-host *'
+        '.compact-header, .compact-tabs, .compact-stage-controls > *, .compact-sheet:not([hidden])'
       )
     ].filter(shown);
     const overCube = cubeBox
@@ -357,16 +359,20 @@ test.describe('View and Tweak in the compact sheet', () => {
         // The page has the room to be used at half, held either way: the
         // side sheet held landscape, where half once left the workbench
         // about 90 px. Measured as the sheet's room from the workbench's top
-        // down, not the card's own height, which its one-line hint shrank.
+        // down: 180 px of it, or, now the sheet is as tall as what it holds,
+        // the whole card.
         await expectTidy(page);
-        const room = await workbench.evaluate((element) => {
+        const { room, whole } = await workbench.evaluate((element) => {
           const body = element
             .closest('.compact-sheet-body')!
             .getBoundingClientRect();
           const box = element.getBoundingClientRect();
-          return body.bottom - Math.max(box.top, body.top);
+          return {
+            room: body.bottom - Math.max(box.top, body.top),
+            whole: Math.floor(box.height)
+          };
         });
-        expect(room).toBeGreaterThanOrEqual(180);
+        expect(room).toBeGreaterThanOrEqual(Math.min(180, whole));
         await expect(
           workbench.getByRole('group', { name: 'Picks' })
         ).toBeInViewport({ ratio: 1 });
@@ -710,7 +716,7 @@ test.describe('View and Tweak in the compact sheet', () => {
       const depthPad = page.getByRole('dialog', { name: /^depth value$/i });
       await expect(depthPad).toBeVisible();
       await page.keyboard.type('22');
-      // Apply, and Back in the same moment, while Depth is still being
+      // Apply, and Close in the same moment, while Depth is still being
       // checked: Width's keypad leaves with the page, and its draft, which
       // Depth's replaced, must cancel nothing.
       await page.evaluate(() => {
@@ -719,7 +725,7 @@ test.describe('View and Tweak in the compact sheet', () => {
         );
         document
           .querySelector<HTMLElement>(
-            '.compact-sheet button[aria-label="Back"]'
+            '.compact-sheet button[aria-label="Close sheet"]'
           )!
           .click();
       });

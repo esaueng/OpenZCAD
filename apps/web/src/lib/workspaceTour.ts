@@ -178,7 +178,7 @@ export const WORKSPACE_TOUR_STEPS: readonly WorkspaceTourStep[] = [
     touchBody:
       'File › Export writes STEP, STL, 3MF and DXF. Your project autosaves on this device.',
     compactBody:
-      'More › File › Export writes STEP, STL, 3MF and DXF. Your project autosaves on this device.',
+      'More › Project & file › Export writes STEP, STL, 3MF and DXF. Your project autosaves on this device.',
     // File, at the top bar's start: the step named Export but showed where
     // to find it nowhere (I16). The compact header keeps File under More.
     targetSelector: '.file-menu > summary',

@@ -15,6 +15,8 @@ import {
 import { act } from 'react';
 import { analysisRuntime } from '../../lib/analysis/analysisRuntime';
 import { AppShell } from '../AppShell';
+// The shell loads this lazily; loaded here, no test waits on the transform.
+import './CompactWorkspace';
 import CompactModeTray, {
   type CompactTweakTrayProps,
   type CompactViewTrayProps
@@ -210,7 +212,7 @@ describe('the compact tray', () => {
     ]);
   });
 
-  it('rests at peek and opens each page over it, Back returning', async () => {
+  it('rests at peek and opens each page over it, Close returning', async () => {
     render(shell('view', <CompactModeTray mode="view" {...viewProps()} />));
     const views = await trayButton('View tools', 'Standard views');
     await waitFor(() => expect(detent()).toBe('peek'));
@@ -220,7 +222,7 @@ describe('the compact tray', () => {
     expect(
       await screen.findByRole('button', { name: 'Top view' })
     ).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Close sheet' }));
     await waitFor(() => expect(detent()).toBe('peek'));
     expect(screen.queryByRole('heading', { name: 'Views' })).toBeNull();
   });
@@ -243,7 +245,7 @@ describe('the compact tray', () => {
       key: 'End'
     });
     await waitFor(() => expect(detent()).toBe('full'));
-    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Close sheet' }));
     await waitFor(() => expect(detent()).toBe('peek'));
   });
 
@@ -302,7 +304,7 @@ describe('the compact tray', () => {
       })
     ).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Measure' })).toBeVisible();
-    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Close sheet' }));
     await waitFor(() => expect(toggle).toHaveBeenLastCalledWith(false));
     await waitFor(() => expect(detent()).toBe('peek'));
     expect(await trayButton('View tools', 'Measure')).toHaveAttribute(
@@ -330,7 +332,7 @@ describe('the compact tray', () => {
       'aria-pressed',
       'true'
     );
-    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Close sheet' }));
 
     // A standard view, and the sheet steps back to the tray.
     fireEvent.click(await trayButton('View tools', 'Standard views'));
@@ -348,7 +350,7 @@ describe('the compact tray', () => {
     );
     expect(props.section.onOffset).toHaveBeenCalledWith(55);
     expect(props.section.onCommit).toHaveBeenCalledWith(55);
-    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Close sheet' }));
 
     fireEvent.click(await trayButton('View tools', 'Parts'));
     fireEvent.click(await screen.findByRole('button', { name: 'Hide Lug' }));
@@ -564,7 +566,7 @@ describe('the compact tray', () => {
         screen.queryByRole('button', { name: 'Turn off thickness analysis' });
       expect(chip()).toBeNull();
       // Leaving Display, the model stays coloured; the chip says so.
-      fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Close sheet' }));
       await waitFor(() => expect(chip()).not.toBeNull());
       // And in another mode, where no page draws the panel.
       rerender(
@@ -667,8 +669,15 @@ describe('the compact Tweak tray', () => {
     fireEvent.click(await trayButton('Tweak tools', 'Parameters'));
     fireEvent.click(await screen.findByRole('button', { name: 'Edit Width' }));
     const keypad = await screen.findByRole('dialog', { name: /value$/ });
-    // Drawn over the sheet, in the compact frame's overlay host.
-    expect(keypad.closest('.compact-overlay-host')).not.toBeNull();
+    // Docked at the sheet's foot, so the list over it shortens and the row
+    // being edited stays in sight, marked (the iPhone and iPad reviews).
+    expect(
+      keypad.closest('.compact-sheet > .compact-sheet-foot')
+    ).not.toBeNull();
+    const row = document.querySelector('[data-edited-row]');
+    expect(row).toContainElement(
+      screen.getByRole('button', { name: 'Edit Width' })
+    );
     const field = within(keypad).getByRole('textbox');
     fireEvent.change(field, { target: { value: '32' } });
     expect(props.onPreviewParameter).toHaveBeenLastCalledWith('width', '32');
@@ -681,31 +690,26 @@ describe('the compact Tweak tray', () => {
     );
   });
 
-  it.each(['Back', 'Close sheet'] as const)(
-    'cancels a keypad draft left by the sheet’s %s',
-    async (control) => {
-      const props = tweakProps();
-      render(shell('tweak', <CompactModeTray mode="tweak" {...props} />));
-      fireEvent.click(await trayButton('Tweak tools', 'Parameters'));
-      fireEvent.click(
-        await screen.findByRole('button', { name: 'Edit Width' })
-      );
-      const keypad = await screen.findByRole('dialog', { name: /value$/ });
-      fireEvent.change(within(keypad).getByRole('textbox'), {
-        target: { value: '32' }
-      });
-      expect(props.onPreviewParameter).toHaveBeenLastCalledWith('width', '32');
-      fireEvent.click(screen.getByRole('button', { name: control }));
-      await waitFor(() =>
-        expect(screen.queryByRole('dialog', { name: /value$/ })).toBeNull()
-      );
-      // The model drops the uncommitted value, and nothing was applied.
-      expect(props.onPreviewParameter).toHaveBeenLastCalledWith('width', null);
-      expect(props.onSetParameter).not.toHaveBeenCalled();
-      // Back to the tray's row either way.
-      await waitFor(() => expect(detent()).toBe('peek'));
-    }
-  );
+  it('cancels a keypad draft left by the sheet’s Close', async () => {
+    const props = tweakProps();
+    render(shell('tweak', <CompactModeTray mode="tweak" {...props} />));
+    fireEvent.click(await trayButton('Tweak tools', 'Parameters'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit Width' }));
+    const keypad = await screen.findByRole('dialog', { name: /value$/ });
+    fireEvent.change(within(keypad).getByRole('textbox'), {
+      target: { value: '32' }
+    });
+    expect(props.onPreviewParameter).toHaveBeenLastCalledWith('width', '32');
+    fireEvent.click(screen.getByRole('button', { name: 'Close sheet' }));
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog', { name: /value$/ })).toBeNull()
+    );
+    // The model drops the uncommitted value, and nothing was applied.
+    expect(props.onPreviewParameter).toHaveBeenLastCalledWith('width', null);
+    expect(props.onSetParameter).not.toHaveBeenCalled();
+    // Back to the tray's row.
+    await waitFor(() => expect(detent()).toBe('peek'));
+  });
 
   it('cancels a keypad draft when another mode takes the sheet', async () => {
     const props = tweakProps();
@@ -738,7 +742,7 @@ describe('the compact Tweak tray', () => {
       expect(props.onSetParameter).toHaveBeenCalledWith('width', '32')
     );
     // Leaving after applying must not reach for the draft the edit took.
-    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Close sheet' }));
     await waitFor(() => expect(detent()).toBe('peek'));
     expect(props.onPreviewParameter).not.toHaveBeenCalledWith('width', null);
   });
@@ -795,9 +799,9 @@ describe('the compact Tweak tray', () => {
     await waitFor(() =>
       expect(props.onSetParameter).toHaveBeenCalledWith('depth', '22')
     );
-    // Back at once, while Depth is still being checked: Width's keypad
+    // Closed at once, while Depth is still being checked: Width's keypad
     // leaves, and its replaced draft must not cancel Depth's edit.
-    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Close sheet' }));
     await waitFor(() => expect(detent()).toBe('peek'));
     await act(async () => release());
     expect(applied).toEqual({ depth: '22' });
@@ -830,7 +834,7 @@ describe('the compact Tweak tray', () => {
       ).getByRole('textbox'),
       { target: { value: '22' } }
     );
-    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Close sheet' }));
     await waitFor(() => expect(detent()).toBe('peek'));
     // Depth's draft replaced Width's in the model: one cancel, Depth's.
     const cancels = vi
@@ -848,7 +852,7 @@ describe('the compact Tweak tray', () => {
     expect(large).toHaveAttribute('aria-pressed', 'false');
     fireEvent.click(large);
     expect(props.configuration!.onActivate).toHaveBeenCalledWith('large');
-    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Close sheet' }));
 
     fireEvent.click(await trayButton('Tweak tools', 'Export'));
     fireEvent.click(

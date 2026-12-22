@@ -6,9 +6,7 @@ import {
   CircleHelp,
   Copy,
   Ellipsis,
-  FileText,
   FolderOpen,
-  PanelsTopLeft,
   PencilOff,
   Map as MapIcon,
   Maximize2,
@@ -36,9 +34,14 @@ import { WORKSPACE_MODE_OPTIONS } from '../../lib/topBarPresentation';
 import { WORKSPACE_SAVE_STATE_PRESENTATION } from '../../lib/workspaceSaveStatePresentation';
 import type { WorkspaceSaveState } from '../../lib/cloudProjectAutosave';
 import { OWN_ENTER_ATTRIBUTE } from '../../lib/exactEntryShortcut';
-import type { PaletteCommand } from '../CommandBar';
 import { AllToolsSheet } from './AllToolsSheet';
-import { BottomSheet, useSheet, type SheetPageView } from './BottomSheet';
+import { BuildMeasurePage } from './CompactMeasurePage';
+import {
+  BottomSheet,
+  revealInside,
+  useSheet,
+  type SheetPageView
+} from './BottomSheet';
 import {
   ANALYSIS_LABELS,
   analysisRuntime,
@@ -55,6 +58,7 @@ import {
   compactTrayOptions,
   CompactAnalysisSlotContext,
   CompactTrayContext,
+  EDITED_ROW_ATTRIBUTE,
   SHEET_OVERLAY_ATTRIBUTE,
   SKETCH_SELECTION_PAGE,
   TRAY_OPTIONS_ATTRIBUTE,
@@ -81,8 +85,7 @@ import {
 } from './CompactTray';
 import { SheetHeadAction } from './sheetHeadAction';
 import { ContextTray } from './ContextTray';
-import { ProjectSheet, SheetRows, type ProjectSheetRow } from './ProjectSheet';
-import { shortLabel } from './shortLabels';
+import { ProjectSheet } from './ProjectSheet';
 import { InspectPalette } from './InspectPalette';
 import { DisplayPage, SectionPage, ViewsPage } from './inspectPages';
 import {
@@ -108,40 +111,6 @@ function saveTone(state: WorkspaceSaveState): 'ok' | 'busy' | 'local' | 'warn' {
   }
 }
 
-/**
- * The More › File page's rows. Each says in the row why it is off, or what
- * it leaves out (the mesh references STEP writes no solid for), as the
- * project sheet says it: a tooltip is out of a finger's reach (#2460).
- */
-function fileRows(commands: readonly PaletteCommand[]): ProjectSheetRow[] {
-  return commands.map((command) => ({
-    id: command.id,
-    label: shortLabel(command.label),
-    icon: command.icon ?? <FileText size={18} />,
-    disabledReason: command.disabledReason ?? null,
-    ...(command.note ? { detail: command.note } : {}),
-    run: command.run
-  }));
-}
-
-/**
- * The More › File page. STEP reads its plan while the page is open, as the
- * project sheet's does, so its row can say what the plan refuses or leaves
- * out (#2460): with no plan read, it said nothing until tapped.
- */
-function FilePage({
-  fileCommands,
-  onExactExportShown,
-  done
-}: {
-  fileCommands: readonly PaletteCommand[];
-  onExactExportShown: (() => () => void) | undefined;
-  done(): void;
-}) {
-  useEffect(() => onExactExportShown?.(), [onExactExportShown]);
-  return <SheetRows label="File" rows={fileRows(fileCommands)} done={done} />;
-}
-
 export interface CompactWorkspaceProps extends CompactChromeProps {
   /** Enough space for the tablet rail, mode switch and side inspector. */
   tablet?: boolean;
@@ -165,6 +134,12 @@ export interface CompactWorkspaceProps extends CompactChromeProps {
    */
   rowOnly?: boolean;
   /**
+   * A card of the workspace's own is up (an edit, a tool's form, the
+   * sketch's planes): the sheet is that card, under its own heading, and
+   * the tools that would replace it are not repeated over it.
+   */
+  cardShown?: boolean;
+  /**
    * The mode's tray (U12 slice 7: View's and Tweak's verbs), the sheet's
    * row at peek; its pages open over it through `CompactTrayContext`. A
    * tray keeps the sheet at peek rather than closed, and arriving does not
@@ -174,8 +149,8 @@ export interface CompactWorkspaceProps extends CompactChromeProps {
   /** The host the in-place command bar is portalled into. */
   onCommandRowHost(element: HTMLElement | null): void;
   /**
-   * The host for what must stand over the sheet at any height (the numeric
-   * keypad): outside the stage, which is inert while the sheet is full.
+   * The numeric keypad's host, in the sheet: outside the stage, which is
+   * inert while the sheet is full.
    */
   onOverlayHost(element: HTMLElement | null): void;
   /** Where the action notice goes: over the sheet, outside the stage. */
@@ -197,7 +172,6 @@ const OWN_ENTER = { [OWN_ENTER_ATTRIBUTE]: '' };
 /** The pages the compact chrome pushes onto the sheet, by id. */
 type CompactPage =
   | 'more'
-  | 'file'
   | 'project'
   | 'selection'
   | 'all-tools'
@@ -215,7 +189,6 @@ const INSPECT_SECTION_PAGE = 'inspect-section';
  */
 const MODE_TRANSIENT_PAGES: readonly CompactPage[] = [
   'more',
-  'file',
   'project',
   'all-tools'
 ];
@@ -284,6 +257,7 @@ export default function CompactWorkspace({
   sheetKey,
   commandRowPresent = false,
   rowOnly = false,
+  cardShown = false,
   tray = null,
   onCommandRowHost,
   onOverlayHost,
@@ -500,14 +474,32 @@ export default function CompactWorkspace({
     return () => shell.removeEventListener(COMPACT_SHEET_YIELD_EVENT, onYield);
   }, [dispatch]);
 
-  // The keypad's host: in the sheet while Build's tray holds it up, so the
-  // keypad is the sheet's content; elsewhere (View's and Tweak's trays too)
-  // outside the stage, where it stands over the sheet at any height.
-  const keypadInSheet = build !== null;
-  const overlayHostRef = useRef<HTMLDivElement | null>(null);
+  // The keypad's host, always in the sheet: under Build's tray row as its
+  // content; elsewhere (Tweak's parameters, a sketch's dimensions) at its
+  // foot, so the list it types into shortens above it. It stood over the
+  // screen's foot there, on the row being edited, and an iPad stretched it
+  // from edge to edge (the iPhone and modes reviews).
+  const keypadInRoot = build !== null;
+  const [keypadFoot, setKeypadFoot] = useState<HTMLElement | null>(null);
   useLayoutEffect(() => {
-    onOverlayHost(keypadInSheet ? keypadHost : overlayHostRef.current);
-  }, [keypadHost, keypadInSheet, onOverlayHost]);
+    onOverlayHost(keypadInRoot ? keypadHost : keypadFoot);
+  }, [keypadFoot, keypadHost, keypadInRoot, onOverlayHost]);
+  // The row being edited comes along above the pad as the list shortens.
+  useEffect(() => {
+    if (!keypadUp || keypadInRoot) return;
+    const sheet = chromeRef.current?.querySelector('.compact-sheet');
+    const body = sheet?.querySelector<HTMLElement>(
+      '.compact-sheet-body[data-page]'
+    );
+    const row = body?.querySelector<HTMLElement>(`[${EDITED_ROW_ATTRIBUTE}]`);
+    if (!sheet || !body || !row) return;
+    const show = () => revealInside(body, row);
+    show();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(show);
+    observer.observe(body);
+    return () => observer.disconnect();
+  }, [keypadInRoot, keypadUp]);
 
   // The tray's open page, wherever it is in the stack (a page such as More
   // can stand over it), and the element its content is drawn into while it
@@ -792,9 +784,9 @@ export default function CompactWorkspace({
       dispatch({ type: 'pop' });
     }
   };
-  // More is open when it is the page in view: under a panel opened from
-  // More › Panels, its button brings More back (with Search) instead of
-  // shutting the sheet.
+  // More is open when it is the page in view: under a panel opened over
+  // it, its button brings More back (with Search) instead of shutting the
+  // sheet.
   const moreOpen = state.stack.at(-1)?.key === 'more';
   const projectOpen = state.stack.some((page) => page.key === 'project');
   const allToolsOpen = state.stack.some((page) => page.key === 'all-tools');
@@ -883,7 +875,7 @@ export default function CompactWorkspace({
     if (stateRef.current.stack.some((page) => isInspectPage(page.key))) {
       dispatch({ type: 'close' });
     }
-    // More (and what it opened in place: File, Project) and All tools are
+    // More (and Project, which it opens in place) and All tools are
     // menus over the mode left behind: switched from the header, they stood
     // over the new mode's tools until dismissed (the iPhone audit). They
     // go; a panel they stood over stays.
@@ -948,9 +940,69 @@ export default function CompactWorkspace({
   const panelSegments = panelInspector && !wide;
   const pinBuild =
     panelInspector && state.detent === 'half' && build !== null && trayOnly;
+  const panelsRef = useRef(panels);
+  panelsRef.current = panels;
   const panelsWereInStack = useRef(false);
   const panelOpen = panels.open;
   const onPanelOpen = panels.onOpen;
+  // An edit started from a panel (a History row) stands in for the panel,
+  // which comes back, where it was scrolled to, once the edit is applied or
+  // cancelled; its button stays lit meanwhile. The panel used to be gone,
+  // so the next feature began with opening History again (the iPad review).
+  // One started on the model goes back to the model.
+  const [editedFrom, setEditedFrom] = useState<CompactPanelId | null>(null);
+  const lastPanel = useRef<CompactPanelId | null>(null);
+  const panelScroll = useRef(0);
+  useEffect(() => {
+    const chrome = chromeRef.current;
+    if (!chrome) return;
+    // `scroll` does not bubble.
+    const onScroll = (event: Event) => {
+      const target = event.target;
+      if (
+        target instanceof HTMLElement &&
+        target.dataset.page === PANEL_SHEET_PAGE &&
+        panelsRef.current.open !== null
+      ) {
+        panelScroll.current = target.scrollTop;
+      }
+    };
+    chrome.addEventListener('scroll', onScroll, true);
+    return () => chrome.removeEventListener('scroll', onScroll, true);
+  }, []);
+  useEffect(() => {
+    if (panelOpen !== null) {
+      if (lastPanel.current !== panelOpen) panelScroll.current = 0;
+      lastPanel.current = panelOpen;
+      setEditedFrom(null);
+    }
+  }, [panelOpen]);
+  // The edit over: back to the panel it came from, unless a sketch or
+  // another mode took over from it.
+  const editing = hasSheetContent || Boolean(sketch);
+  useEffect(() => {
+    if (editedFrom === null) return;
+    if (sketch || build === null) {
+      setEditedFrom(null);
+      return;
+    }
+    if (editing) return;
+    const top = panelScroll.current;
+    onPanelOpen(editedFrom);
+    // Two frames: the panel's page, then its rows.
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => {
+        const body = chromeRef.current?.querySelector<HTMLElement>(
+          `.compact-sheet-body[data-page="${PANEL_SHEET_PAGE}"]`
+        );
+        if (body && top > 0) body.scrollTop = top;
+      });
+    });
+    return () => cancelAnimationFrame(frame);
+    // `onPanelOpen` is a new function each render: only the edit's end
+    // brings the panel back.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [build === null, editedFrom, editing, sketch]);
   useEffect(() => {
     if (panelsWereInStack.current && !panelsInStack) {
       panelsWereInStack.current = false;
@@ -965,7 +1017,10 @@ export default function CompactWorkspace({
       // from a panel (a History tap), or Ctrl+\. Every page goes with it, so
       // More, under Panels, never covers the edit form that took its place.
       dispatch({ type: 'leave' });
+      if (hasSheetContent && build !== null) setEditedFrom(lastPanel.current);
     }
+    // What the sheet holds is read as the panel shuts.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dispatch, onPanelOpen, panelOpen, panelsInStack]);
 
   /**
@@ -973,8 +1028,6 @@ export default function CompactWorkspace({
    * through refs, so the tray's Comments chip, drawn once per panel state,
    * never acts on a stale stack.
    */
-  const panelsRef = useRef(panels);
-  panelsRef.current = panels;
   const togglePanel = useCallback(
     (id: CompactPanelId) => {
       const current = panelsRef.current;
@@ -1082,23 +1135,12 @@ export default function CompactWorkspace({
     switch (key as CompactPage) {
       case 'project':
         return {
-          title: 'Project',
+          title: 'Project & file',
           content: (
             <ProjectSheet
               projectName={projectName}
               fileCommands={fileCommands}
               project={project}
-              done={closePages}
-            />
-          )
-        };
-      case 'file':
-        return {
-          title: 'File',
-          content: (
-            <FilePage
-              fileCommands={fileCommands}
-              onExactExportShown={project?.onExactExportShown}
               done={closePages}
             />
           )
@@ -1179,27 +1221,16 @@ export default function CompactWorkspace({
                       }
                     ]
                   : []),
+                // Its name, then every File action under its own group:
+                // a File list beside it held the same rows again, unsorted
+                // (the settings review). The panels have the bar or the
+                // rail, always in view.
                 {
                   id: 'project',
-                  label: 'Project',
+                  label: 'Project & file',
                   icon: <SquarePen size={18} />,
                   drillIn: true,
                   run: () => push('project')
-                },
-                {
-                  id: 'panels',
-                  label: 'Panels',
-                  icon: <PanelsTopLeft size={18} />,
-                  drillIn: true,
-                  disabledReason: panels.disabledReason,
-                  run: () => panels.onOpen(panels.available[0] ?? 'history')
-                },
-                {
-                  id: 'file',
-                  label: 'File',
-                  icon: <FileText size={18} />,
-                  drillIn: true,
-                  run: () => push('file')
                 },
                 {
                   id: 'home',
@@ -1281,7 +1312,6 @@ export default function CompactWorkspace({
       case PANEL_SHEET_PAGE:
         return {
           title: panels.open ? COMPACT_PANEL_TITLES[panels.open] : 'Panels',
-          topLevel: true,
           content: (
             <>
               {commentsInTray && panels.open === 'comments' ? (
@@ -1815,11 +1845,19 @@ export default function CompactWorkspace({
           onPageLower={onPageLower}
           canRowRaise={canRowRaise}
           holdFittingRow={trayOnly || commandRowPresent}
+          foot={
+            <div
+              ref={setKeypadFoot}
+              className="compact-keypad-host compact-sheet-foot"
+              {...{ [SHEET_OVERLAY_ATTRIBUTE]: '' }}
+            />
+          }
         >
           {/* The mode's tray first: the row the sheet shows at peek. A
-              running command's bar brings its own row, which stands in for
-              it: Build's tray goes, and View's or Tweak's waits, hidden,
-              with its state, until the command ends. */}
+              running command's bar brings its own row, and a card (an edit,
+              Measure, the sketch's planes) its own heading, which stands in
+              for it: Build's tray goes, and View's or Tweak's waits, hidden,
+              with its state, until that ends. */}
           {trayShown && !pinBuild ? (
             <CompactTrayContext.Provider value={trayValue}>
               <div
@@ -1834,10 +1872,16 @@ export default function CompactWorkspace({
                     ? ' is-alone'
                     : ''
                 }`}
-                hidden={commandRowPresent}
+                hidden={commandRowPresent || cardShown}
               >
                 {build ? (
-                  commandRowPresent ? null : (
+                  <BuildMeasurePage
+                    measure={build.measure}
+                    onStageCovered={build.onStageCovered}
+                  />
+                ) : null}
+                {build ? (
+                  commandRowPresent || cardShown ? null : (
                     <ContextTray
                       iconOnly={tablet}
                       build={build}
@@ -1888,7 +1932,7 @@ export default function CompactWorkspace({
         >
           {panelTabs.map((id) => {
             const Icon = PANEL_ICONS[id];
-            const active = panels.open === id;
+            const active = panels.open === id || editedFrom === id;
             return (
               <button
                 key={id}
@@ -1921,14 +1965,6 @@ export default function CompactWorkspace({
         />
       )}
 
-      {/* Outside the stage and the sheet, so what lands here (the numeric
-          keypad) stays live while the sheet stands at full over an inert
-          stage. */}
-      <div
-        ref={overlayHostRef}
-        className="compact-overlay-host"
-        {...{ [SHEET_OVERLAY_ATTRIBUTE]: '' }}
-      />
       <ToolNames root={chromeElement} mode={toolNamesMode} />
     </div>
   );

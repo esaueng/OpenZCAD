@@ -167,9 +167,11 @@ async function openPage(page: Page, name: string, title: string) {
   ).toBeVisible();
 }
 
-/** Taps the sheet's Back, returning to the tray at peek. */
+/** Taps the sheet's Close, returning to the tray at peek. */
 async function back(page: Page) {
-  await sheet(page).getByRole('button', { name: 'Back', exact: true }).tap();
+  await sheet(page)
+    .getByRole('button', { name: 'Close sheet', exact: true })
+    .tap();
   await expect(sheet(page)).toHaveAttribute('data-detent', 'peek');
 }
 
@@ -205,7 +207,7 @@ function layoutReport(page: Page): Promise<LayoutReport> {
     const cubeBox = cube && shown(cube) ? cube.getBoundingClientRect() : null;
     const chrome = [
       ...document.querySelectorAll(
-        '.compact-header, .compact-tabs, .compact-stage-controls > *, .compact-sheet:not([hidden]), .compact-overlay-host *'
+        '.compact-header, .compact-tabs, .compact-stage-controls > *, .compact-sheet:not([hidden])'
       )
     ].filter(shown);
     const overCube = cubeBox

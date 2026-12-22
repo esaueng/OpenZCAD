@@ -15,7 +15,7 @@ import { parameterDisplayName } from '../../lib/parameterDisplayName';
 import { parameterUnit } from '../../lib/parameterUnit';
 import { parameterRefusalText } from '../../lib/valueRefusal';
 import { NumericKeypad, type KeypadRequest } from '../NumericKeypad';
-import { useCompactTray } from './compactSlots';
+import { EDITED_ROW_ATTRIBUTE, useCompactTray } from './compactSlots';
 import {
   TrayPage,
   TrayRow,
@@ -23,7 +23,8 @@ import {
   useTrayWork,
   type TrayItem
 } from './CompactTray';
-import { useMeasurePage, type CompactMeasure } from './CompactViewTray';
+import { useMeasurePage } from './CompactMeasurePage';
+import type { CompactMeasure } from './compactSlots';
 import type { ExactExportControls } from '../../lib/exactExportScope';
 
 /** Every format the Export mesh dialog offers, as Tweak's rail names them. */
@@ -239,7 +240,11 @@ export function CompactParameterRow({
     void set(String(next));
   };
   return (
-    <li className="compact-param">
+    <li
+      className="compact-param"
+      // The row the keypad is typing into (CompactWorkspace scrolls it in).
+      {...(keypadOpen ? { [EDITED_ROW_ATTRIBUTE]: '' } : {})}
+    >
       <span className="compact-param-name">{name}</span>
       <div className="compact-param-controls">
         <button

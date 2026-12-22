@@ -162,7 +162,7 @@ describe('workspace tour', () => {
     // And it names the route the compact workspace has.
     expect(
       tourStepBody(WORKSPACE_TOUR_STEPS[3]!, () => 'B', true, 'phone')
-    ).toMatch(/^More › File › Export /);
+    ).toMatch(/^More › Project & file › Export /);
     // History is on the bottom bar of a phone and in a tablet's rail.
     const history = WORKSPACE_TOUR_STEPS[2]!;
     expect(tourStepBody(history, () => 'B', true, 'phone')).toMatch(
@@ -173,7 +173,7 @@ describe('workspace tour', () => {
     );
     expect(
       tourStepBody(WORKSPACE_TOUR_STEPS[3]!, () => 'B', true, 'tablet')
-    ).toMatch(/^More › File › Export /);
+    ).toMatch(/^More › Project & file › Export /);
   });
 
   it("reads opening History as the history step's action only", () => {

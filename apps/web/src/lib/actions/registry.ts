@@ -114,7 +114,7 @@ export const COMPACT_ENTRIES: Readonly<
   'file-export-mesh': 'overflow-menu',
   'file-export-image': 'overflow-menu',
   'file-export-cnc-layout': 'overflow-menu',
-  // Slice 5, panels: the segmented panel sheet (More › Panels, the command
+  // Slice 5, panels: the segmented panel sheet (the panel bar, the command
   // bar's panel rows, Ctrl+\, the header's warning count) and History as a
   // touch list: a tap edits a step, a swipe suppresses, deletes or rolls
   // back. `compact-panels.spec.ts` reaches each of these by taps.

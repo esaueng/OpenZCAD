@@ -1,5 +1,14 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import {
+  useContext,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode
+} from 'react';
+import { createPortal } from 'react-dom';
 import { useSettledFlag } from '../hooks/useSettledFlag';
+import { splitOwnedTopologyName } from '../lib/topologyLabels';
+import { SheetHeadActionHost } from './compact/sheetHeadAction';
 import {
   Check,
   ChevronDown,
@@ -178,6 +187,11 @@ export function MeasurementDock({
   }
 
   const [settingsOpen, setSettingsOpen] = useState(false);
+  // On a page of the compact sheet the sheet's head names Measure and takes
+  // the unit beside Close, and the reading comes first: a second head and
+  // the two picks spent 180px before the figure (the iPhone review).
+  const sheetHead = useContext(SheetHeadActionHost);
+  const inSheet = sheetHead !== null;
   const { first, second, readings, primary, distanceRefusal } = session;
   const bodyRef = useRef<HTMLDivElement>(null);
   // A new pick brings the card back to its top, where the picks and the
@@ -202,6 +216,127 @@ export function MeasurementDock({
           ? 'Pick an edge, face, hole or body. Pick a second to compare.'
           : null;
 
+  const keptNote = (
+    <p className="measurement-dock-empty">
+      Kept readings save with the project. They never change the model.
+    </p>
+  );
+  const settingsToggle = (
+    <button
+      type="button"
+      className="measurement-settings-toggle"
+      aria-expanded={settingsOpen}
+      aria-controls="measurement-settings"
+      aria-label="Measurement settings"
+      title="Units, precision and points"
+      onClick={() => setSettingsOpen((open) => !open)}
+    >
+      {UNIT_LABELS[display.unit]}
+      <ChevronDown size={12} aria-hidden="true" />
+    </button>
+  );
+  const picks = (
+    <div className="measurement-picks" role="group" aria-label="Picks">
+      <PickSlot
+        letter="A"
+        label={first?.label ?? null}
+        empty="Pick"
+        entityFirst={inSheet}
+      />
+      <PickSlot
+        letter="B"
+        label={second?.label ?? null}
+        empty={first ? 'Compare…' : 'Optional'}
+        entityFirst={inSheet}
+      />
+      {first ? (
+        <button
+          type="button"
+          className="measurement-picks-clear"
+          aria-label="Clear picks"
+          title="Clear picks (Esc)"
+          onClick={onClearPicks}
+        >
+          <X size={13} aria-hidden="true" />
+        </button>
+      ) : null}
+    </div>
+  );
+  const reading = (
+    <section className="measurement-live" aria-label="Reading">
+      {instruction ? (
+        <p className="measurement-dock-instruction" aria-live="polite">
+          {instruction}
+        </p>
+      ) : primary ? (
+        <>
+          <div className="measurement-live-title">{primary.title}</div>
+          <output className="measurement-live-value" aria-live="polite">
+            {primary.formatted.value}
+          </output>
+          {primary.formatted.detail ? (
+            <small className="measurement-live-detail">
+              {primary.formatted.detail}
+            </small>
+          ) : null}
+          {readings.length > 1 ? (
+            <div
+              className="measurement-readings"
+              role="group"
+              aria-label="Other readings"
+            >
+              {readings.map((reading) => (
+                <button
+                  type="button"
+                  key={reading.kind}
+                  aria-pressed={reading.kind === primary.kind}
+                  className={
+                    reading.kind === primary.kind ? 'active' : undefined
+                  }
+                  onClick={() => onChooseReading?.(reading.kind)}
+                >
+                  <span className="measurement-reading-title">
+                    {reading.title}
+                  </span>
+                  <span className="measurement-reading-value">
+                    {reading.formatted.value}
+                  </span>
+                </button>
+              ))}
+            </div>
+          ) : null}
+          <div className="measurement-live-actions">
+            <button
+              type="button"
+              title="Copy this reading"
+              disabled={geometryPending}
+              onClick={() => onCopy(primary.measurement)}
+            >
+              <ClipboardCopy size={12} aria-hidden="true" />
+              Copy
+            </button>
+            <button
+              type="button"
+              className="measurement-keep"
+              title="Keep this reading with the project (Enter)"
+              disabled={geometryPending}
+              onClick={onKeep}
+            >
+              <Plus size={13} aria-hidden="true" />
+              Keep
+            </button>
+          </div>
+        </>
+      ) : (
+        <p className="measurement-dock-instruction" aria-live="polite">
+          {first
+            ? `${first.label} has no figure of its own. Pick a second target.`
+            : null}
+        </p>
+      )}
+    </section>
+  );
+
   return (
     <aside
       ref={dockRef}
@@ -209,22 +344,15 @@ export function MeasurementDock({
       aria-label="Measurement workbench"
       data-busy={geometryPending && !updating ? 'quiet' : undefined}
     >
-      <header className="measurement-dock-head">
-        <Ruler size={14} aria-hidden="true" />
-        <h2>Measure</h2>
-        <button
-          type="button"
-          className="measurement-settings-toggle"
-          aria-expanded={settingsOpen}
-          aria-controls="measurement-settings"
-          aria-label="Measurement settings"
-          title="Units, precision and points"
-          onClick={() => setSettingsOpen((open) => !open)}
-        >
-          {UNIT_LABELS[display.unit]}
-          <ChevronDown size={12} aria-hidden="true" />
-        </button>
-      </header>
+      {sheetHead ? (
+        createPortal(settingsToggle, sheetHead)
+      ) : (
+        <header className="measurement-dock-head">
+          <Ruler size={14} aria-hidden="true" />
+          <h2>Measure</h2>
+          {settingsToggle}
+        </header>
+      )}
 
       {/* Everything between the head and the foot scrolls as one: on a short
           screen the reading, Keep and the kept rows stay reachable rather than
@@ -316,98 +444,8 @@ export function MeasurementDock({
           </div>
         ) : null}
 
-        <div className="measurement-picks" role="group" aria-label="Picks">
-          <PickSlot letter="A" label={first?.label ?? null} empty="Pick" />
-          <PickSlot
-            letter="B"
-            label={second?.label ?? null}
-            empty={first ? 'Compare…' : 'Optional'}
-          />
-          {first ? (
-            <button
-              type="button"
-              className="measurement-picks-clear"
-              aria-label="Clear picks"
-              title="Clear picks (Esc)"
-              onClick={onClearPicks}
-            >
-              <X size={13} aria-hidden="true" />
-            </button>
-          ) : null}
-        </div>
-
-        <section className="measurement-live" aria-label="Reading">
-          {instruction ? (
-            <p className="measurement-dock-instruction" aria-live="polite">
-              {instruction}
-            </p>
-          ) : primary ? (
-            <>
-              <div className="measurement-live-title">{primary.title}</div>
-              <output className="measurement-live-value" aria-live="polite">
-                {primary.formatted.value}
-              </output>
-              {primary.formatted.detail ? (
-                <small className="measurement-live-detail">
-                  {primary.formatted.detail}
-                </small>
-              ) : null}
-              {readings.length > 1 ? (
-                <div
-                  className="measurement-readings"
-                  role="group"
-                  aria-label="Other readings"
-                >
-                  {readings.map((reading) => (
-                    <button
-                      type="button"
-                      key={reading.kind}
-                      aria-pressed={reading.kind === primary.kind}
-                      className={
-                        reading.kind === primary.kind ? 'active' : undefined
-                      }
-                      onClick={() => onChooseReading?.(reading.kind)}
-                    >
-                      <span className="measurement-reading-title">
-                        {reading.title}
-                      </span>
-                      <span className="measurement-reading-value">
-                        {reading.formatted.value}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              ) : null}
-              <div className="measurement-live-actions">
-                <button
-                  type="button"
-                  title="Copy this reading"
-                  disabled={geometryPending}
-                  onClick={() => onCopy(primary.measurement)}
-                >
-                  <ClipboardCopy size={12} aria-hidden="true" />
-                  Copy
-                </button>
-                <button
-                  type="button"
-                  className="measurement-keep"
-                  title="Keep this reading with the project (Enter)"
-                  disabled={geometryPending}
-                  onClick={onKeep}
-                >
-                  <Plus size={13} aria-hidden="true" />
-                  Keep
-                </button>
-              </div>
-            </>
-          ) : (
-            <p className="measurement-dock-instruction" aria-live="polite">
-              {first
-                ? `${first.label} has no figure of its own. Pick a second target.`
-                : null}
-            </p>
-          )}
-        </section>
+        {inSheet ? reading : picks}
+        {inSheet ? picks : reading}
 
         {measurements.length > 0 ? (
           <header className="measurement-kept-head">
@@ -424,9 +462,9 @@ export function MeasurementDock({
         ) : null}
 
         {measurements.length === 0 ? (
-          <p className="measurement-dock-empty">
-            Kept readings save with the project. They never change the model.
-          </p>
+          inSheet ? null : (
+            keptNote
+          )
         ) : (
           <div className="measurement-dock-list" role="list">
             {measurements.map((entry) => {
@@ -606,6 +644,7 @@ export function MeasurementDock({
             })}
           </div>
         )}
+        {inSheet && measurements.length > 0 ? keptNote : null}
       </div>
 
       {measurements.length > 0 ? (
@@ -638,12 +677,26 @@ export function MeasurementDock({
 function PickSlot({
   letter,
   label,
-  empty
+  empty,
+  entityFirst = false
 }: {
   letter: 'A' | 'B';
   label: string | null;
   empty: string;
+  /** Leads with the face or edge, its body after it, which a cut drops. */
+  entityFirst?: boolean;
 }) {
+  let shown: ReactNode = label ?? empty;
+  if (label && entityFirst) {
+    const { owner, entity } = splitOwnedTopologyName(label);
+    shown = owner ? (
+      <>
+        {entity} <span className="measurement-pick-owner">{owner}</span>
+      </>
+    ) : (
+      entity
+    );
+  }
   return (
     <span
       className={`measurement-pick${label ? '' : ' empty'}`}
@@ -657,7 +710,7 @@ function PickSlot({
         title={label ?? undefined}
         aria-hidden="true"
       >
-        {label ?? empty}
+        {shown}
       </span>
       <span className="visually-hidden">
         {label ? `Pick ${letter}: ${label}` : `Pick ${letter} empty`}
