@@ -1,4 +1,7 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { shownProjectName } from './demoDefinitions';
 import { statusLead, tapWording, touchWording } from './touchWording';
 
 describe('tapWording (U12)', () => {
@@ -78,7 +81,10 @@ describe('statusLead', () => {
       'Sketching on the XY plane · Finish sketch when done.',
       'Sketching on the XY plane'
     ],
-    ['Section view on: XY plane · drag it', 'Section view on: XY plane · drag it'],
+    [
+      'Section view on: XY plane · drag it',
+      'Section view on: XY plane · drag it'
+    ],
     // One clause has nothing to leave out, however long.
     [
       'Sketching on the selected face of Mounting Bracket',
@@ -88,5 +94,16 @@ describe('statusLead', () => {
     const shown = statusLead(text);
     expect(shown.lead).toBe(lead);
     expect(shown.lead + shown.rest).toBe(text);
+  });
+
+  it('names the sample that opened, whose stored name has a separator in it', () => {
+    // "Demo · Scissors ready — explore its parts…" was cut inside the name:
+    // the notice said only "Demo" (v-iphone-6).
+    const status = `${shownProjectName('Demo · Scissors')} ready · Explore its parts and pivot in Assemble`;
+    expect(statusLead(status).lead).toBe('Scissors ready');
+    const app = readFileSync(resolve(__dirname, '../App.tsx'), 'utf8');
+    expect(app).toContain(
+      '`${shownProjectName(definition.name)} ready · Explore its parts and pivot in Assemble`'
+    );
   });
 });

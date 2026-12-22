@@ -20170,7 +20170,7 @@ export function App() {
         setStatus(
           definition.revisions.length > 0
             ? 'Demo ready · Try Tweak to change a value'
-            : `${definition.name} ready — explore its parts and pivot in Assemble.`
+            : `${shownProjectName(definition.name)} ready · Explore its parts and pivot in Assemble`
         );
       } catch (error) {
         if (isCurrent())
