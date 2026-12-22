@@ -541,6 +541,12 @@ test.describe('an iPad in the regular workspace', () => {
         .locator('.mode-switch')
         .getByRole('button', { name: mode })
         .tap();
+      // The loaded rail, not its placeholder (see the phone's scan above).
+      const rail = { View: '.view-mode-bar', Tweak: '.tweak-rail' }[mode];
+      if (rail)
+        await expect(
+          page.locator(`${rail}:not(.view-tools-loading, .tweak-rail-loading)`)
+        ).toBeVisible();
       await expectTabletSized(page, mode);
     }
   });
@@ -556,9 +562,9 @@ test.describe('an iPad in the regular workspace', () => {
     await grid.tap();
     await expect(grid).toHaveAttribute('aria-pressed', 'false');
     // The browser still calls it hovered; it must not be painted so.
-    expect(await grid.evaluate((element) => element.matches(':hover'))).toBe(
-      true
-    );
+    await expect
+      .poll(() => grid.evaluate((element) => element.matches(':hover')))
+      .toBe(true);
     await settled(page);
     await expect(grid).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
   });

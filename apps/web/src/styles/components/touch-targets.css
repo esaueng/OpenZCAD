@@ -196,9 +196,10 @@
     min-height: 44px;
   }
 
-  /* The brand's reach would end on the project name 7 px away. */
+  /* The brand's reach would end on the project name 7 px away, whose own
+     button starts another 5 px nearer. */
   .topbar button.brand {
-    margin-right: 5px;
+    margin-right: 10px;
   }
 
   /* The settings fields share two columns; Ø and R keep 44 px each. */

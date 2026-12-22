@@ -117,7 +117,9 @@
   padding-inline: 5px;
   margin-inline: -5px;
   color: var(--color-text);
-  border-radius: var(--radius-sm);
+  /* A pixel tighter than a button: at 24px tall, the full corner would hand
+     the target's own corners to the bar. */
+  border-radius: calc(var(--radius-sm) - 1px);
 }
 
 .project-title-button strong {
