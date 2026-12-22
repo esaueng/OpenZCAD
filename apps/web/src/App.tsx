@@ -19283,6 +19283,14 @@ export function App() {
         remoteSettings
       );
     } else {
+      // This device's settings replace the account's, but must not give
+      // collaborators back the access its owner turned off: a browser that
+      // never signed in holds only the default, sharing on.
+      const { collaboration } = remoteSettings.settings;
+      if (remoteSettings.synced && !collaboration.enabled) {
+        appSettingsRef.current = { ...appSettingsRef.current, collaboration };
+        setAppSettings(appSettingsRef.current);
+      }
       cloudSettingsAutosaveRef.current?.schedule(appSettingsRef.current, 0);
     }
     const kept = keepingLandedCopies(
