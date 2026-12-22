@@ -9,6 +9,7 @@ import {
 import { compactSplineStatus } from './lib/compactTray';
 import { documentRevision } from './lib/documentRevision';
 import { historyMoveSteps } from './lib/historyMoveSteps';
+import { hostWords } from './lib/hostWords';
 import { registerOfflineShell } from './lib/offlineShell';
 import {
   canShowWelcome,
@@ -20862,8 +20863,7 @@ export function App() {
     // tab closes unless the library syncs first: say so instead of letting
     // the next listing quietly restore the old shelf.
     if (!journaled && shelf.isShelfSealed(edit.accountId)) {
-      const message =
-        'Not stored by this browser. Keep this tab open until your library syncs, or the change is lost.';
+      const message = `Not stored ${hostWords().place}. Keep OpenZCAD open until your library syncs, or the change is lost.`;
       setStatus(message);
       if (onStartScreenRef.current) {
         announce(message, undefined, { tone: 'warning' });

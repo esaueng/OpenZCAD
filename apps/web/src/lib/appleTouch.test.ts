@@ -100,6 +100,14 @@ describe('installed app storage', () => {
     expect(persist).toHaveBeenCalledOnce();
   });
 
+  it('asks in the iPhone and iPad app, which is WebKit storage too', async () => {
+    const persist = vi.fn(async () => true);
+    const win = fakeWindow(false, { persist, persisted: async () => false });
+    Object.assign(win, { location: { protocol: 'zcad-ipad:' } });
+    expect(await persistStorageForInstalledApp(win)).toBe(true);
+    expect(persist).toHaveBeenCalledOnce();
+  });
+
   it('does not ask again once granted, and survives a browser without the API', async () => {
     const persist = vi.fn(async () => true);
     expect(

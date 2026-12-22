@@ -1,8 +1,23 @@
-import { act, renderHook, waitFor } from '@testing-library/react';
+import {
+  act,
+  cleanup,
+  render,
+  renderHook,
+  screen,
+  waitFor
+} from '@testing-library/react';
+import { createRef } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import type { AccountStorageUsage } from '@openzcad/shared';
-import { useAccountStorageUsage } from './StorageUsagePanel';
+import type * as NativeShell from '../lib/nativeShell';
+import { StorageUsagePanel, useAccountStorageUsage } from './StorageUsagePanel';
 import { formatUsedBytes } from '../lib/storageUsage';
+
+const host = vi.hoisted(() => ({ ios: false }));
+vi.mock('../lib/nativeShell', async (importOriginal) => ({
+  ...(await importOriginal<typeof NativeShell>()),
+  isIosShell: () => host.ios
+}));
 
 const MB = 1024 * 1024;
 const GB = 1024 * MB;
@@ -120,5 +135,43 @@ describe('formatUsedBytes', () => {
     expect(formatUsedBytes(1034 * MB, GB)).toBe('1.01 GB');
     // 20 KB short rounds up to "1 GB" at one place: still short, so it says so.
     expect(formatUsedBytes(GB - 20 * 1024, GB)).toBe('1,023.98 MB');
+  });
+});
+
+describe('where the panel says work is kept', () => {
+  function panel(ios: boolean, signedIn = false) {
+    host.ios = ios;
+    render(
+      <StorageUsagePanel
+        id="storage"
+        signedIn={signedIn}
+        usage={signedIn ? report(MB) : null}
+        usageState="ready"
+        onRetryUsage={vi.fn()}
+        device={{ usage: 72 * 1024, persisted: false }}
+        deviceProjectCount={2}
+        localOnlyCount={0}
+        anchorRef={createRef()}
+        onClose={vi.fn()}
+      />
+    );
+    const text = screen.getByRole('dialog', { name: 'Storage' }).textContent;
+    cleanup();
+    host.ios = false;
+    return text;
+  }
+
+  it('names the browser on the web and the device in the iPhone and iPad app', () => {
+    expect(panel(false)).toContain('Projects stay in this browser.');
+    expect(panel(false)).toContain('Browser storage');
+    expect(panel(true)).toContain('Projects stay on this device.');
+    expect(panel(true)).toContain('App storage');
+    expect(panel(true)).not.toMatch(/browser/i);
+  });
+
+  it('says what to do about storage that may be cleared, unless the account has it', () => {
+    expect(panel(true)).toContain('Export or sign in to keep a copy.');
+    expect(panel(false, true)).toContain('May be cleared if space runs low');
+    expect(panel(false, true)).not.toContain('sign in to keep');
   });
 });

@@ -4,6 +4,8 @@
  * per event by `pointerType`; this is only for the file picker and storage.
  */
 
+import { IOS_SHELL_PROTOCOL } from './nativeShell';
+
 interface NavigatorLike {
   userAgent: string;
   maxTouchPoints?: number;
@@ -111,14 +113,17 @@ export function isStandaloneApp(win: Window = window): boolean {
 
 /**
  * Asks the browser to keep this origin's storage (the local projects in
- * IndexedDB) under pressure. Only for an installed app: Firefox would ask a
- * desktop visitor in a permission prompt, and a Home Screen app is where a
- * person has said they mean to keep using this.
+ * IndexedDB) under pressure. Only for an installed app, from the Home Screen
+ * or the App Store: Firefox would ask a desktop visitor in a permission
+ * prompt, and an installed app is where a person has said they mean to keep
+ * using this. The iPhone and iPad app is WebKit storage too, and never asked.
  */
 export async function persistStorageForInstalledApp(
   win: Window = window
 ): Promise<boolean> {
-  if (!isStandaloneApp(win)) return false;
+  if (!isStandaloneApp(win) && win.location?.protocol !== IOS_SHELL_PROTOCOL) {
+    return false;
+  }
   const storage = win.navigator.storage;
   if (!storage?.persist) return false;
   try {
