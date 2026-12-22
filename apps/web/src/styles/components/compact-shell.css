@@ -3593,6 +3593,22 @@
   height: var(--compact-target);
 }
 
+/* A phone has no room for the animation's name beside its controls and the
+   time: once Stop joined them it was down to "P.". The one animation there
+   is needs no name; with several, the picker stays and the time goes, which
+   the slider shows as well. */
+.app-shell:not([data-tablet])
+  .compact-stage-tray
+  :is(.assembly-player-name, .assembly-player-study ~ .assembly-player-time) {
+  display: none;
+}
+
+.app-shell:not([data-tablet])
+  .compact-stage-tray
+  > .assembly-player:has(> .assembly-player-name) {
+  padding-left: var(--sp-1);
+}
+
 /* A sketch's notices ("Sketching on the XY plane") stand at the stage's
    top, as every status does; the scale bar steps out while the relations
    row, or a phone's section bar or guide, stands where it was. */

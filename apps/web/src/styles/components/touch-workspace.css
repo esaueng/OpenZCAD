@@ -489,6 +489,12 @@
   margin-bottom: var(--sp-1);
 }
 
+/* View's player is wider than the tray in the middle, whose pill reaches
+   14px over the row: past that, the row's own gap keeps the two apart. */
+.app-shell[data-tablet] .compact-stage-tray:has(> .assembly-player) {
+  margin-bottom: 14px;
+}
+
 /* An iPad held upright has a chip's width on neither side of the tray: the
    chips stand over Fit, and the row stays where it is. */
 @media (max-width: 899px) {

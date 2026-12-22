@@ -792,7 +792,9 @@ test.describe('View and Tweak in the compact sheet', () => {
         const down =
           Math.min(box.y + box.height, near.y + near.height) -
           Math.max(box.y, near.y);
-        expect(Math.min(across, down), other).toBeLessThanOrEqual(0);
+        // The tray's pill is a surface of its own: never touching it.
+        const apart = other === '.compact-sheet' ? -8 : 0;
+        expect(Math.min(across, down), other).toBeLessThanOrEqual(apart);
       }
       const loop = player.getByRole('button', { name: 'Loop' });
       const looping = await loop.getAttribute('aria-pressed');

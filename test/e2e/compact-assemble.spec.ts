@@ -446,6 +446,11 @@ test.describe('Assemble in the compact sheet', () => {
           name: /^Animation /
         });
         await expect(timeline).toBeVisible();
+        // In view as it opens: it stood below the sheet's fold, and Add
+        // seemed to do nothing but select a row.
+        await expect(
+          timeline.getByRole('button', { name: 'Play', exact: true })
+        ).toBeInViewport({ ratio: 1 });
         const playhead = timeline.getByLabel('Playhead', { exact: true });
         const end = (await playhead.textContent())!.trim();
         expect(Number(end)).toBeGreaterThan(0);
