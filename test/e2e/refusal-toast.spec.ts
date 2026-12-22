@@ -163,6 +163,12 @@ test.describe('on a touch phone', () => {
         await page
           .getByRole('button', { name: 'New drawing sheet' })
           .click({ timeout: 30_000 });
+        // With a view picked there is something to say: at rest the bar has
+        // no ⓘ, which said its own words over again.
+        await page
+          .getByRole('application', { name: /^Sheet / })
+          .getByRole('button', { name: 'Front view', exact: true })
+          .click({ timeout: 30_000 });
         const help = page.locator('.workspace-hint-help');
         await help.locator('summary').tap();
         await expect(help).toHaveAttribute('open', '');

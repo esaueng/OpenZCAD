@@ -839,6 +839,9 @@ export function WorkspaceReadout({
   // check of #2546).
   const helpRef = useRef<HTMLDetailsElement>(null);
   const refusalUp = refusal && shown;
+  // At rest the prompt is the bar's own name, which the bar already says:
+  // the ⓘ opened a note that repeated the line under it.
+  const helpText = promptResting && !instructionDetails ? null : prompt;
   useEffect(() => {
     const help = helpRef.current;
     if (help?.open) help.open = false;
@@ -954,7 +957,7 @@ export function WorkspaceReadout({
           </>
         )}
         {searchBar}
-        {!commandRow && prompt && (
+        {!commandRow && helpText && (
           <details
             ref={helpRef}
             className="workspace-hint-help"
@@ -975,7 +978,7 @@ export function WorkspaceReadout({
               <Info size={15} aria-hidden="true" />
             </summary>
             <p>
-              {prompt}
+              {helpText}
               {instructionDetails && (
                 <>
                   <br />

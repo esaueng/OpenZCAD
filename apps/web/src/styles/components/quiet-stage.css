@@ -697,9 +697,18 @@
 
 /* Under 290px the bar's own name does not fit even so ("Search commands ·
    ? shortc…"). It gives up the words it can spare (WorkspaceReadout) and
-   the badge comes back beside "Search · ?". */
-@container (max-width: 289px) {
+   the badge comes back beside "Search · ?", down to 200px, where the two
+   would run into each other. */
+@container (min-width: 200px) and (max-width: 289px) {
   .command-bar-lane:has(.workspace-hint-spare) .command-bar:not(.open) > kbd {
+    display: inline-flex;
+  }
+}
+
+/* So does the field's own placeholder, while a toast has the line: the badge
+   went out with every message at 1280px. */
+@container (min-width: 270px) and (max-width: 289px) {
+  .command-bar-lane.is-resting .command-bar:not(.open) > kbd {
     display: inline-flex;
   }
 }
@@ -6570,6 +6579,17 @@ button.model-panel-grip[aria-expanded='true'] {
   border-radius: var(--radius-sm);
   white-space: normal;
   overflow-wrap: anywhere;
+}
+
+/* On the bar's own edges, a gap above it: 8px in from the end it began 8px
+   left of a bar its own width. A phone places it between its rails
+   (phone-stage.css). */
+@media (min-width: 521px) {
+  .workspace-hint-help > p {
+    right: 0;
+    bottom: calc((var(--command-bar-h) + 24px) / 2 + 6px);
+    width: min(360px, 100%);
+  }
 }
 .workspace.with-assistant .workspace-hint-help,
 .command-bar-lane:has(.command-bar.open) > .workspace-hint-help {
