@@ -3,7 +3,7 @@ import { useEffect, useId, useRef, useState, type CSSProperties } from 'react';
 import {
   allToolsLead,
   allToolsSections,
-  compactToolLabel
+  toolTileLabel
 } from '../../lib/compactTray';
 import {
   TOOL_META,
@@ -101,7 +101,7 @@ export function AllToolsSheet({
                       {TOOL_META[tool].icon}
                     </span>
                     <span className="compact-tool-label" aria-hidden="true">
-                      {compactToolLabel(tool)}
+                      {toolTileLabel(tool)}
                     </span>
                   </button>
                 </li>

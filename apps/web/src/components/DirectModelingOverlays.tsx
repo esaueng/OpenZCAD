@@ -1,6 +1,7 @@
 import { Check, Layers3, MousePointer2, X } from 'lucide-react';
 import { displayLengthName, type UnitSystem } from '@openzcad/shared';
 import { useEffect, useState, type MutableRefObject } from 'react';
+import { TOUCH_ONLY_QUERY, useMediaQuery } from '../hooks/useMediaQuery';
 import { platformShortcutLabel } from '../lib/platformShortcut';
 
 interface ProfileQuickActionProps {
@@ -75,6 +76,7 @@ export function MoveInstruction({
   liveSnapRef
 }: MoveInstructionProps) {
   const unitText = displayLengthName(units as UnitSystem);
+  const touchOnly = useMediaQuery(TOUCH_ONLY_QUERY);
   const [snap, setSnap] = useState(committedSnap);
   useEffect(() => {
     setSnap(committedSnap);
@@ -106,7 +108,7 @@ export function MoveInstruction({
               ? `${snap.move} ${unitText}`
               : `${snap.move} ${unitText} · ${snap.rotate}°`
             : 'whole steps'}{' '}
-          (finer when zoomed in) · Shift: free move
+          (finer when zoomed in){touchOnly ? '' : ' · Shift: free move'}
         </small>
       </span>
     </div>

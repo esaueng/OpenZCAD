@@ -65,7 +65,11 @@ describe('the All tools sheet', () => {
     }
     // The word is part of the name, so speech input finds what it shows.
     const csys = screen.getByRole('button', { name: 'Coordinate system' });
-    expect(csys).toHaveTextContent(/^Coordinate$/);
+    expect(csys).toHaveTextContent(/^Coord$/);
+    // Two lines hold the name one word of it does not say.
+    expect(
+      screen.getByRole('button', { name: 'Standard part' })
+    ).toHaveTextContent(/^Standard part$/);
     const points = screen.getByRole('button', { name: 'Point pattern' });
     expect(points).toHaveTextContent(/^Pattern$/);
   });

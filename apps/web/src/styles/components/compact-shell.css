@@ -11,8 +11,14 @@
   --compact-tabs-h: 58px;
   --compact-target: 44px;
   --compact-sheet-radius: 16px;
-  /* The stage starts under the header, so its islands start at the top. */
-  --stage-top: var(--island-gap);
+  /* The header floats over the stage, which starts at the screen's edge:
+     what stands at the stage's top starts under the header's pills. */
+  --stage-top: calc(
+    var(--compact-header-h) + env(safe-area-inset-top, 0px) + var(--sp-2)
+  );
+  /* What the stage keeps clear at its foot where it runs on under the home
+     indicator: nothing, unless a layout below lets it. */
+  --stage-foot-inset: 0px;
   /* The shell ends at the on-screen keyboard (watchShellKeyboard), which
      stands over the home indicator, so that inset is spent by it first. */
   --shell-safe-bottom: max(
@@ -108,7 +114,7 @@
 
 /* The view cube: the stage's top-right corner. */
 .app-shell[data-shell='compact'] .workspace.column-layout .viewer-rail-stack {
-  top: var(--sp-2);
+  top: var(--compact-notice-top);
   right: max(var(--sp-2), env(safe-area-inset-right));
   bottom: auto;
   left: auto;
@@ -149,9 +155,23 @@
   min-width: 0;
   padding: env(safe-area-inset-top) max(var(--sp-1), env(safe-area-inset-right))
     0 max(var(--sp-1), env(safe-area-inset-left));
-  background: var(--color-surface);
-  border-bottom: var(--border-thin);
   z-index: calc(var(--z-panel-float) + 2);
+}
+
+/* Its menu stands over the panel bar, which is on the header's own layer
+   and later in the page: held landscape the bar cut the last mode off. */
+.compact-header:has(.compact-mode-menu) {
+  z-index: calc(var(--z-panel-float) + 3);
+}
+
+/* What stands at the header's trailing end: a sketch's Finish, an alert,
+   Search, the mode and More. */
+.compact-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  min-width: 0;
 }
 
 .compact-title {
@@ -275,6 +295,8 @@
   top: calc(100% + 6px);
   right: 0;
   width: min(280px, calc(100vw - 2 * var(--sp-2)));
+  max-height: calc(100dvh - var(--stage-top) - var(--sp-2));
+  overflow-y: auto;
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
@@ -326,6 +348,13 @@
   }
 }
 
+@media (max-height: 500px) {
+  .compact-mode-item {
+    min-height: 48px;
+    padding-block: 4px;
+  }
+}
+
 /* The current mode is the solid accent, as every chosen control is (U13
    owner decisions 5 and 6); on-state.css repaints it last. The pill that
    opens this menu keeps its tint: it is a menu trigger, not a choice. */
@@ -366,6 +395,7 @@
 /* ── Mode tabs ── */
 
 .compact-tabs {
+  grid-column: 1;
   grid-row: 3;
   box-sizing: border-box;
   display: flex;
@@ -392,8 +422,10 @@
   border: 0;
 }
 
+/* Each takes its word and a share of the rest, so the longest one keeps
+   air inside the current panel's fill on the narrowest screen. */
 .compact-tab {
-  flex: 1 1 0;
+  flex: 1 1 auto;
   min-width: var(--compact-target);
   min-height: var(--compact-target);
   display: flex;
@@ -401,7 +433,7 @@
   align-items: center;
   justify-content: center;
   gap: 2px;
-  padding: var(--sp-1) 0;
+  padding: var(--sp-1);
   border: 0;
   border-radius: var(--radius-md);
   background: transparent;
@@ -1203,11 +1235,16 @@
   align-items: center;
   gap: var(--sp-1);
   min-width: 0;
-  min-height: calc(var(--compact-target) + var(--sp-1) * 2);
-  padding: var(--sp-1) 0;
+  min-height: var(--compact-target);
 }
 
-.compact-tray-verbs {
+/* A tray's own verbs, in every mode and the sketch. They scroll under a
+   fade where they need more than the row has; what the row ends with (All
+   tools, Comments) stays put. */
+.compact-tray-verbs,
+.compact-tray-tools,
+.compact-sketch-tools {
+  --tray-scroll: scroll(self inline);
   flex: 1 1 auto;
   min-width: 0;
   display: flex;
@@ -1218,10 +1255,60 @@
   scrollbar-width: none;
 }
 
-.compact-tray-verbs::-webkit-scrollbar {
+.compact-tray-verbs::-webkit-scrollbar,
+.compact-tray-tools::-webkit-scrollbar,
+.compact-sketch-tools::-webkit-scrollbar {
   display: none;
 }
 
+/* The fade follows the scroll, so it is there only while something lies
+   past that end; a row that fits has no timeline and no fade. */
+@property --tray-fade-start {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --tray-fade-end {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
+@supports (animation-timeline: scroll()) {
+  .compact-tray-verbs,
+  .compact-tray-tools,
+  .compact-sketch-tools {
+    mask-image: linear-gradient(
+      to right,
+      transparent,
+      #000 var(--tray-fade-start),
+      #000 calc(100% - var(--tray-fade-end)),
+      transparent
+    );
+    animation: compact-tray-fade linear both;
+    animation-timeline: var(--tray-scroll);
+  }
+}
+
+@keyframes compact-tray-fade {
+  0% {
+    --tray-fade-start: 0px;
+    --tray-fade-end: 24px;
+  }
+  12%,
+  88% {
+    --tray-fade-start: 24px;
+    --tray-fade-end: 24px;
+  }
+  100% {
+    --tray-fade-start: 24px;
+    --tray-fade-end: 0px;
+  }
+}
+
+/* One button in every tray: a bare icon on the sheet. Its fill says a
+   state, on or open, and nothing else. */
 .compact-tray-button {
   flex: 0 0 auto;
   box-sizing: border-box;
@@ -1234,9 +1321,26 @@
   padding: 0 var(--sp-2);
   border: 0;
   border-radius: 999px;
-  background: var(--color-surface-2);
+  background: transparent;
   color: var(--color-text);
   cursor: pointer;
+}
+
+/* The verbs share the row evenly, so a row reads as a set and a wider
+   screen's spare room goes to them, not to a gap before what ends it. */
+:is(.compact-tray-verbs, .compact-tray-tools, .compact-sketch-tools)
+  > .compact-tray-button {
+  flex: 1 0 0;
+}
+
+/* A running tool's Options, in a row of filled Cancel and Done. */
+.compact-tray-button.compact-tray-options {
+  background: var(--color-surface-2);
+}
+
+/* Every other tool, behind one button: the accent marks the way there. */
+.compact-tray-button.compact-tray-all {
+  color: var(--color-accent);
 }
 
 .compact-tray-button svg,
@@ -1282,11 +1386,6 @@
 .compact-search-input:focus-visible {
   outline: 2px solid var(--color-accent);
   outline-offset: 2px;
-}
-
-.compact-tray-label {
-  font-size: var(--fs-xs);
-  font-weight: var(--fw-semibold);
 }
 
 .compact-tray-reason {
@@ -1348,6 +1447,17 @@
   display: inline-grid;
   place-items: center;
   color: var(--color-text-muted);
+}
+
+/* A running tool's row on a narrow phone, or beside the stage: the step
+   needs the room, and is what says what to do. The tool's icon gives it. */
+@media (max-width: 389px), (orientation: landscape) and (max-height: 500px) {
+  .app-shell[data-shell='compact']
+    .compact-command-row
+    .compact-tray-row
+    > .compact-tray-tool {
+    display: none;
+  }
 }
 
 /* The phone's step chip: the shared look is primitives.css's
@@ -1555,11 +1665,6 @@
   min-height: var(--compact-target);
 }
 
-.app-shell[data-shell='compact'] .workspace-toast-undo {
-  min-width: var(--compact-target);
-  height: var(--compact-target);
-}
-
 /* The notice (a delete's Undo, a pick's advice, a failure) stands at the
    stage's top, under the header and left of the view cube, as a phone's
    banners do and as the status line does: at the foot it stood over the
@@ -1630,20 +1735,63 @@
 .app-shell[data-shell='compact']
   .workspace.column-layout
   :is(.workspace-toast, .activity-lane) {
-  top: var(--sp-2);
+  top: var(--compact-notice-top);
   bottom: auto;
   left: max(var(--sp-2), env(safe-area-inset-left));
   right: calc(
-    max(var(--sp-2), env(safe-area-inset-right)) + var(--compact-cube-clear)
+    max(var(--sp-2), env(safe-area-inset-right)) + var(--compact-notice-clear)
   );
+  justify-content: flex-start;
+}
+
+/* One card, one line ("Added box." and its Undo as a link): a phone's
+   status says what happened, and WorkspaceReadout reads the advice after it
+   out without drawing it. A refusal or a warning has no Why? here, so it is
+   read whole. */
+.app-shell[data-shell='compact'] .workspace-toast-pill {
+  max-width: 100%;
+}
+
+.app-shell[data-shell='compact']
+  .workspace-toast
+  .workspace-toast-pill
+  .workspace-toast-body {
+  padding-right: 6px;
+}
+
+.app-shell[data-shell='compact']
+  .workspace-toast:is(.is-refusal, .warning)
+  .workspace-toast-pill
+  .workspace-toast-body
+  > span {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+  line-height: 1.35;
+  padding-block: 4px;
+}
+
+/* What the sheet's page says itself is not said again over the model:
+   Measure's steps stand in its page. */
+.app-shell[data-shell='compact']:has(
+    .compact-sheet:not([data-detent='peek'], [hidden]) .measurement-dock
+  )
+  .workspace-toast.ready:not(.has-action) {
+  opacity: 0;
 }
 
 .app-shell[data-shell='compact'] {
   /* The view cube's corner and a gap: what the status keeps clear of. */
   --compact-cube-clear: 96px;
-  /* The notice stands in the same corner, clear of the same controls. */
-  --compact-notice-top: var(--sp-2);
+  /* The notice stands in the same corner, clear of the same controls. Its
+     host starts under the header; the stage starts at the screen's edge. */
+  --compact-notice-drop: 0px;
+  --compact-notice-top: calc(var(--sp-2) + var(--compact-notice-drop));
   --compact-notice-clear: var(--compact-cube-clear);
+}
+
+.app-shell[data-shell='compact'] > .workspace {
+  --compact-notice-top: calc(var(--stage-top) + var(--compact-notice-drop));
 }
 
 /* Draw's stage has no cube there but its sheet zoom, four 44px buttons.
@@ -1651,8 +1799,7 @@
    words beside Undo and the close: it stands under the row of the sheet's
    chip and zoom instead, across the stage. */
 .app-shell[data-shell='compact']:has(.drawing-workspace) {
-  --compact-cube-clear: calc(var(--compact-target) * 4 + var(--sp-2) * 4);
-  --compact-notice-top: calc(var(--sp-2) * 2 + var(--compact-target));
+  --compact-notice-drop: calc(var(--compact-target) + var(--sp-2));
   --compact-notice-clear: 0px;
 }
 
@@ -1660,7 +1807,9 @@
    the model a tap there picks what is under it, as it would with no status
    up, and over a full sheet it reaches the sheet's content. Its Undo does;
    the activity log it opens on the regular stage is in Settings. */
-.app-shell[data-shell='compact'] .workspace-toast .workspace-toast-body {
+.app-shell[data-shell='compact']
+  .workspace-toast
+  :is(.workspace-toast-pill, .workspace-toast-body) {
   pointer-events: none;
 }
 
@@ -1673,7 +1822,7 @@
    announce the next status. */
 .app-shell[data-shell='compact']
   .workspace-toast[data-section-line]
-  .workspace-toast-body {
+  .workspace-toast-pill {
   position: absolute;
   width: 1px;
   min-width: 0;
@@ -1721,7 +1870,7 @@
     :is(.workspace-toast, .activity-lane) {
     /* The cube moves beside the sheet at half: clear of both. */
     right: calc(
-      var(--compact-side-sheet-w) + var(--sp-2) + var(--compact-cube-clear)
+      var(--compact-side-sheet-w) + var(--sp-2) + var(--compact-notice-clear)
     );
   }
 }
@@ -1753,7 +1902,7 @@
     :not(:has(.workspace-toast-undo), .is-standing),
     [data-section-line]
   )
-  .workspace-toast-body {
+  .workspace-toast-pill {
   opacity: 0;
   pointer-events: none;
 }
@@ -1776,12 +1925,12 @@
   .workspace-toast.ready,
 .app-shell[data-shell='compact']:has(.compact-notice-host .toast:not(.closing))
   .workspace-toast.ready
-  .workspace-toast-body {
+  .workspace-toast-pill {
   opacity: 0;
   pointer-events: none;
 }
 
-.app-shell[data-shell='compact'] .toast-action {
+.app-shell[data-shell='compact'] :is(.toast-action, .workspace-toast-undo) {
   position: relative;
   min-width: var(--compact-target);
 }
@@ -1795,7 +1944,8 @@
 
 /* A finger's 44 px reach without a 44 px card (primitives.css draws the
    close's the same way). */
-.app-shell[data-shell='compact'] .toast-action::after {
+.app-shell[data-shell='compact']
+  :is(.toast-action, .workspace-toast-undo)::after {
   content: '';
   position: absolute;
   inset: min(0px, calc((100% - var(--compact-target)) / 2)) 0;
@@ -2054,6 +2204,21 @@
   place-items: center;
 }
 
+/* The two long lists, All tools and History, were cut hard at the tabs. The
+   last row fades into the sheet's foot while the list goes on; at its end
+   the fade rests in the padding under it. */
+.compact-sheet-body:has(.compact-all-tools, .history-timeline)::after {
+  content: '';
+  position: sticky;
+  bottom: calc(-1 * var(--sp-3));
+  z-index: 1;
+  flex: none;
+  height: 24px;
+  margin-block: calc(-1 * var(--sp-2)) calc(-1 * var(--sp-3));
+  background: linear-gradient(to top, var(--color-surface), transparent);
+  pointer-events: none;
+}
+
 /* Up to two lines, centred: a sketch tool's name ("Circular pattern")
    is two words where All tools' are one. A whole-pixel line keeps the
    tile, and the page below it, on whole pixels: at 15.6px a row scrolled
@@ -2096,6 +2261,7 @@
   /* Every tab is as wide as the others (flex: 1 1 0), so each one, as a
      container, answers for them all whether a name fits beside its icon. */
   .app-shell[data-shell='compact'] .compact-tab {
+    flex: 1 1 0;
     container: compact-tab / inline-size;
     flex-direction: row;
     gap: 6px;
@@ -2164,11 +2330,13 @@
   .app-shell[data-shell='compact']
     .workspace.column-layout
     .viewport-scale-indicator {
-    bottom: calc(var(--compact-target) + var(--sp-2) * 2);
+    bottom: calc(
+      var(--stage-foot-inset) + var(--compact-target) + var(--sp-2) * 2
+    );
   }
 
   .app-shell[data-shell='compact'] .command-bar-lane {
-    bottom: var(--sp-2);
+    bottom: calc(var(--stage-foot-inset) + var(--sp-2));
   }
 
   /* The notice stands on the stage beside the side sheet, clear of it and
@@ -2181,6 +2349,31 @@
     --compact-notice-end: calc(
       var(--compact-side-sheet-w) + var(--sp-2) + var(--compact-notice-clear)
     );
+  }
+
+  /* With no panel bar the stage runs on to the bottom edge, as an iPad's
+     does; the sheet at its side stands on a foot of its own colour over the
+     home indicator, only as wide as it is. */
+  .app-shell[data-shell='compact']:has(
+      > .compact-chrome > .compact-tabs.is-empty
+    )
+    > .workspace {
+    grid-row: 1 / 4;
+    --stage-foot-inset: var(--shell-safe-bottom);
+  }
+
+  .compact-tabs.is-empty {
+    justify-self: end;
+    width: var(--compact-side-sheet-w);
+  }
+
+  .compact-chrome:has(.compact-sheet[hidden]) .compact-tabs.is-empty {
+    display: none;
+  }
+
+  .compact-chrome:has(.compact-sheet[data-detent='full'])
+    .compact-tabs.is-empty {
+    width: 100%;
   }
 }
 
@@ -2224,52 +2417,12 @@
 .compact-tray.is-mode {
   flex-direction: row;
   align-items: center;
-  justify-content: space-around;
   gap: var(--sp-1);
   min-height: var(--compact-target);
 }
 
-/* Icons alone, on the sheet itself: no pill under them, unlike Build's. */
 .compact-tray.is-mode .compact-tray-button {
   position: relative;
-  width: var(--compact-target);
-  min-width: 0;
-  display: inline-grid;
-  place-items: center;
-  padding: 0;
-}
-
-/* Bare only while off: at this weight an on button's fill would go. The
-   ✓ is always the accent, hovered or not. */
-.compact-tray.is-mode
-  .compact-tray-button:not(
-    .active,
-    [aria-pressed='true'],
-    [aria-checked='true'],
-    .is-confirm
-  ) {
-  background: transparent;
-}
-@media (any-hover: hover) {
-  .compact-tray.is-mode
-    .compact-tray-button:hover:not(
-      .active,
-      [aria-pressed='true'],
-      [aria-checked='true'],
-      .is-confirm
-    ) {
-    background: var(--color-surface-hover);
-  }
-}
-
-.compact-tray.is-mode
-  .compact-tray-button[aria-expanded='true']:not(
-    .active,
-    [aria-pressed='true'],
-    [aria-checked='true'],
-    .is-confirm
-  ) {
-  background: var(--color-accent-dim);
 }
 
 /* Its subject is on (a cut, hidden parts): a dot on the icon. */
@@ -2295,23 +2448,23 @@
 }
 
 /* ── One row of chips at the foot (owner decisions, 5 Dec 2026) ──
-   Build's tools and a pick's verbs, and every mode's tray, carry one short
-   word under the icon (`trayLabel`); the button keeps the full name for
-   assistive tech. Every mode's verbs are Build's chips, left-aligned, and
-   outside Build the Comments chip ends the row, after a thin rule, where
-   the panel bar held Comments alone (CompactWorkspace's commentsInTray).
-   The word takes the button's colour, so it follows its state: pressed,
-   open, disabled, the accent ✓. Held landscape the side sheet's tray
-   stays icons alone, as the stage there is 360pt tall. */
-.compact-tray-caption,
-.compact-tray-divider {
+   Build's tools and a pick's verbs, every mode's tray and a sketch's tools
+   carry one short word under the icon (`trayLabel`); the button keeps the
+   full name for assistive tech. The word takes the button's colour, so it
+   follows its state: pressed, open, disabled, the accent ✓. What the row
+   ends with stands after a thin rule: All tools in Build and a sketch,
+   elsewhere Comments, which the panel bar held alone (CompactWorkspace's
+   commentsInTray). Held landscape the side sheet's tray stays icons alone,
+   as the stage there is 360pt tall. */
+.compact-tray-caption {
   display: none;
 }
 
-/* A mode's own verbs (TrayRow): laid out as the row's own items, except
-   upright with words, where they scroll (below). */
-.compact-tray-tools {
-  display: contents;
+.compact-tray-divider {
+  flex: 0 0 1px;
+  align-self: stretch;
+  margin-block: var(--sp-2);
+  background: var(--color-border);
 }
 
 @media not all and (orientation: landscape) and (max-height: 500px) {
@@ -2323,13 +2476,10 @@
   }
 
   /* A chip is never squeezed under its word: where the words need more
-     room than the row has (a wider rendering of the font: Linux's glyph
-     advances ran Draw's six past 390pt), the verbs scroll instead, as
-     Build's do, and Comments stays at the end. */
+     room than the row has (a pick's ten verbs, a wider rendering of the
+     font), the verbs scroll. */
   .compact-tray .compact-tray-button:has(> .compact-tray-caption) {
-    flex: 0 0 auto;
-    width: auto;
-    min-width: var(--compact-target);
+    min-width: max-content;
     height: auto;
     min-height: calc(var(--compact-target) + 8px);
     display: inline-flex;
@@ -2367,6 +2517,8 @@
 
   .compact-tray-caption {
     display: block;
+    /* The least a chip is: 56px with its padding, a short word's too. */
+    min-width: 48px;
     max-width: 100%;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -2374,6 +2526,7 @@
     font-size: var(--fs-tab);
     font-weight: var(--fw-semibold);
     line-height: 13px;
+    text-align: center;
   }
 
   /* At rest the word sits back behind its icon; on, open or disabled it
@@ -2384,114 +2537,43 @@
       [aria-checked='true'],
       [aria-expanded='true'],
       [aria-disabled='true'],
-      .is-confirm
+      .is-confirm,
+      .compact-tray-all
     )
     > .compact-tray-caption {
     color: var(--color-text-muted);
   }
 
-  /* Build's row: its chips set its height, as a mode's do. */
-  .compact-tray-row:has(.compact-tray-caption) {
-    min-height: 0;
-    padding: 0;
-  }
-
-  /* A mode's verbs as Build's: left-aligned chips on the surface, not
-     bare icons spread across the width. */
-  .compact-tray.is-mode:has(.compact-tray-caption) {
-    justify-content: flex-start;
-  }
-
-  /* The verbs share the row evenly (each still at least its word's width)
-     rather than each sizing to its word, so a row reads as a set and a
-     wider phone's spare room goes to the chips, not a gap before
-     Comments. Where the words need more than the row, they scroll. */
-  .compact-tray.is-mode:has(.compact-tray-caption) > .compact-tray-tools {
-    flex: 1 1 auto;
-    min-width: 0;
-    display: flex;
-    align-items: center;
-    gap: var(--sp-1);
-    overflow-x: auto;
-    overscroll-behavior-x: contain;
-    scrollbar-width: none;
-  }
-
-  .compact-tray.is-mode
-    > .compact-tray-tools
-    > .compact-tray-button:has(> .compact-tray-caption) {
-    flex: 1 0 0;
-    min-width: max-content;
-  }
-
-  /* …and a short word still keeps the 44pt target (6px of padding at
-     the narrowest). */
-  .compact-tray.is-mode > .compact-tray-tools .compact-tray-caption {
-    min-width: calc(var(--compact-target) - 6px);
-    text-align: center;
-  }
-
-  .compact-tray-tools::-webkit-scrollbar {
-    display: none;
-  }
-
-  .compact-tray.is-mode
-    .compact-tray-button:has(> .compact-tray-caption):not(
-      .active,
-      [aria-pressed='true'],
-      [aria-checked='true'],
-      [aria-expanded='true'],
-      .is-confirm
-    ) {
-    background: var(--color-surface-2);
-  }
-  @media (any-hover: hover) {
-    .compact-tray.is-mode
-      .compact-tray-button:has(> .compact-tray-caption):hover:not(
-        .active,
-        [aria-pressed='true'],
-        [aria-checked='true'],
-        [aria-expanded='true'],
-        .is-confirm
-      ) {
-      background: var(--color-surface-hover);
-    }
-  }
-
-  /* Comments at the row's end, set apart by a rule. */
-  .compact-tray-divider {
-    display: block;
-    flex: 0 0 1px;
-    align-self: stretch;
-    margin: var(--sp-2) 0 var(--sp-2) auto;
-    background: var(--color-border);
-  }
-
-  /* Comments keeps its whole word: the mode's verbs give way first. */
-  .compact-tray .compact-tray-button.compact-tray-panel {
-    flex-shrink: 0;
-  }
-
   /* Narrower than 390pt (a 375 or 360pt phone), five verbs and Comments
      fit only closer together: the chips draw in, the gaps close to 3px
-     and the rule goes (Comments still ends the row). Narrower still, the
-     verbs scroll. */
+     and the rule goes. Narrower still, the verbs scroll. */
   @media (max-width: 389px) {
     .compact-tray .compact-tray-button:has(> .compact-tray-caption) {
       padding-inline: 3px;
     }
 
-    .compact-tray.is-mode:has(.compact-tray-caption),
-    .compact-tray.is-mode:has(.compact-tray-caption) > .compact-tray-tools {
+    .compact-tray-caption {
+      min-width: calc(var(--compact-target) - 6px);
+    }
+
+    .compact-tray:has(.compact-tray-caption),
+    .compact-tray-row:has(.compact-tray-caption),
+    :is(.compact-tray-verbs, .compact-tray-tools, .compact-sketch-tools):has(
+        .compact-tray-caption
+      ) {
       gap: 3px;
     }
 
     .compact-tray-divider {
       display: none;
     }
+  }
 
-    .compact-tray .compact-tray-button.compact-tray-panel {
-      margin-left: auto;
+  /* The narrowest screen, a phone at its largest text size: every word
+     still fits beside its neighbours. */
+  @media (max-width: 340px) {
+    .compact-tray .compact-tray-button:has(> .compact-tray-caption) {
+      padding-inline: 0;
     }
   }
 }
@@ -2520,6 +2602,16 @@
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
   gap: var(--sp-2);
+}
+
+/* The three display styles in one row, "Shaded + edges" on one line. */
+.compact-choice-grid.is-styles {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.is-styles > .compact-choice {
+  min-height: 72px;
+  padding-inline: var(--sp-1);
 }
 
 .compact-choice {
@@ -2820,40 +2912,13 @@
   cursor: pointer;
 }
 
-/* The tools scroll; Finish spline before them and All sketch tools after
-   them stay put. */
-.compact-tray.is-sketch {
-  justify-content: flex-start;
-}
-
-.compact-sketch-tools {
-  flex: 1 1 auto;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: var(--sp-1);
-  overflow-x: auto;
-  overscroll-behavior-x: contain;
-  scrollbar-width: none;
-}
-
-.compact-sketch-tools::-webkit-scrollbar {
-  display: none;
-}
-
-/* ✓ and All sketch tools keep their size beside the scrolling tools; ✓'s
-   slot is held empty while the Spline tool waits for its third point. */
-.compact-tray.is-sketch > .compact-tray-button,
+/* Finish spline before the scrolling tools and All sketch tools after them
+   keep their size; ✓'s slot is held empty while the Spline tool waits for
+   its third point. */
 .compact-sketch-finish-slot {
-  flex: 0 0 var(--compact-target);
-}
-
-.compact-sketch-finish-slot {
+  flex: none;
+  width: var(--compact-target);
   height: var(--compact-target);
-}
-
-.compact-sketch-tools > .compact-tray-button {
-  flex: 0 0 auto;
 }
 
 /* A tool with types: a small corner mark says a hold opens them. */
@@ -3213,6 +3278,29 @@
   }
 }
 
+/* The pill's word says the mode and its menu shows the icons, so a phone
+   gives the icon's room to the project's name. */
+@container compact-header (width < 440px) {
+  .compact-header:not(:has(.compact-alerts))
+    .compact-mode-button
+    > svg:first-child {
+    display: none;
+  }
+}
+
+/* The project's name needs the disclosure arrow's room too: every name on a
+   393pt phone lost its last three letters to it. The tinted pill still reads
+   as the mode's button. */
+@container compact-header (width < 400px) {
+  .compact-mode-chevron {
+    display: none;
+  }
+
+  .compact-mode-button {
+    padding-inline: 12px;
+  }
+}
+
 @container compact-header (400px <= width < 540px) {
   /* Keep the mode name and disclosure arrow on larger phones. */
   .compact-header:has(.compact-alerts) .compact-mode-button > svg:first-child {
@@ -3221,8 +3309,7 @@
 }
 
 @container compact-header (width < 400px) {
-  .compact-header:has(.compact-alerts)
-    :is(.compact-mode-label, .compact-mode-chevron) {
+  .compact-header:has(.compact-alerts) .compact-mode-label {
     display: none;
   }
 
@@ -4646,7 +4733,8 @@
 /* The paper keeps clear of the sheet at peek and the undo pair over it;
    its zoom row stands over its top. */
 .app-shell[data-shell='compact'] .drawing-workspace {
-  padding: 0;
+  /* Under the header's pills, whose gap is the stage's own padding. */
+  padding: calc(var(--stage-top) - var(--sp-2)) 0 var(--stage-foot-inset);
 }
 
 /* Before the first sheet: its invitation, clear of the stage's edges and

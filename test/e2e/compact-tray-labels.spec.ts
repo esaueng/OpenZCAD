@@ -1,6 +1,8 @@
 import type { Locator, Page } from '@playwright/test';
 import {
   chooseCompactMode,
+  compactModeItem,
+  compactModePill,
   preferCompact,
   waitForSheetToSettle
 } from './compactHelpers';
@@ -9,7 +11,7 @@ import { expect, stubApi, test } from './openzcad-fixtures';
 /**
  * One row of chips at the foot (owner decisions, 5 Dec 2026): in Build,
  * View, Draw, Tweak and Assemble, each tray button is a chip with a short
- * word under its icon, left-aligned as Build's are; no two words run into
+ * word under its icon, the verbs sharing the row evenly; no two words run into
  * each other and none is cut off, on a 390pt and a 360pt-wide phone.
  * Outside Build the panel bar held Comments alone: Comments ends the
  * tray's row instead, opening and shutting its panel, and the bar goes, so
@@ -363,6 +365,52 @@ for (const size of SIZES) {
     }
   );
 }
+
+test('spends no row on Comments alone in a phone held landscape', async ({
+  page
+}) => {
+  // It stood by itself in a 65px bar under the stage in View, Tweak,
+  // Assemble and Draw; and Build's bar cut the mode menu's last row off.
+  await stubApi(page);
+  await preferCompact(page);
+  const size = { width: 844, height: 390 };
+  await page.setViewportSize(size);
+  await page.goto('/');
+  await page
+    .getByRole('button', { name: /^Open demo: Mounting Bracket/ })
+    .tap();
+  const pill = compactModePill(page);
+  await expect(pill).toBeVisible({ timeout: 60_000 });
+  await pill.tap();
+  const last = compactModeItem(page, 'Draw');
+  await expect(last).toBeInViewport({ ratio: 1 });
+  expect(
+    await last.evaluate((item) => {
+      const rect = item.getBoundingClientRect();
+      return item.contains(
+        document.elementFromPoint(rect.left + 24, rect.bottom - 2)
+      );
+    })
+  ).toBe(true);
+  await page.keyboard.press('Escape');
+  for (const { mode, tray: name } of MODES) {
+    if (name === null) continue;
+    await chooseCompactMode(page, mode, { tap: true });
+    const root = tray(page, name);
+    await expect(
+      root.getByRole('button', { name: 'Comments', exact: true })
+    ).toBeInViewport({ ratio: 1, timeout: 60_000 });
+    await waitForSheetToSettle(page);
+    await expect(page.locator('nav.compact-tabs')).toHaveCount(0);
+    // The stage has the whole screen, and the header its whole width.
+    const stage = (await page.locator('.workspace').boundingBox())!;
+    expect(stage, mode).toEqual({ x: 0, y: 0, ...size });
+    expect(
+      (await page.locator('.compact-header').boundingBox())!.width,
+      mode
+    ).toBe(size.width);
+  }
+});
 
 test('keeps every word whole where the words need more room than the row has', async ({
   page

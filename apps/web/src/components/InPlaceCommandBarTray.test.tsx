@@ -76,8 +76,8 @@ describe('an in-place command drawn as the compact tray (U12 slice 4)', () => {
     expect(bar).toHaveClass('is-tray');
     const row = container.querySelector<HTMLElement>('.compact-tray-row')!;
     expect(bar.firstElementChild).toBe(row);
-    // At most four words: the step and Done.
-    expect(visibleWords(row)).toEqual(['Arrows', 'Done']);
+    // The step and Done.
+    expect(visibleWords(row)).toEqual(['Drag', 'arrows', 'Done']);
     const names = within(row)
       .getAllByRole('button')
       .map((button) => button.getAttribute('aria-label') ?? button.textContent);
@@ -112,7 +112,7 @@ describe('an in-place command drawn as the compact tray (U12 slice 4)', () => {
       )
     );
     const row = container.querySelector<HTMLElement>('.compact-tray-row')!;
-    expect(visibleWords(row)).toEqual(['Arrows', 'Auto', 'Done']);
+    expect(visibleWords(row)).toEqual(['Drag', 'arrows', 'Auto', 'Done']);
     expect(
       within(row).getByRole('button', { name: 'Extrude options, Auto' })
     ).toBeInTheDocument();
@@ -390,7 +390,7 @@ describe('Move drawn as the compact tray', () => {
       )
     );
     const row = container.querySelector<HTMLElement>('.compact-tray-row')!;
-    expect(visibleWords(row)).toEqual(['Drag', 'Done']);
+    expect(visibleWords(row)).toEqual(['Drag', 'arrows', 'Done']);
     expect(
       within(row)
         .getAllByRole('button')

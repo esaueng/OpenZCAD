@@ -324,12 +324,9 @@ describe('the compact tray', () => {
     expect(props.display.onDisplayMode).toHaveBeenCalledWith('wireframe');
     fireEvent.click(screen.getByRole('button', { name: 'Fit view' }));
     expect(props.display.onFit).toHaveBeenCalledTimes(1);
-    fireEvent.click(screen.getByRole('button', { name: 'Grid' }));
+    fireEvent.click(screen.getByRole('switch', { name: 'Grid' }));
     expect(props.display.onToggleGrid).toHaveBeenCalledTimes(1);
-    expect(screen.getByRole('button', { name: 'Grid' })).toHaveAttribute(
-      'aria-pressed',
-      'true'
-    );
+    expect(screen.getByRole('switch', { name: 'Grid' })).toBeChecked();
     fireEvent.click(screen.getByRole('button', { name: 'Back' }));
 
     // A standard view, and the sheet steps back to the tray.
@@ -556,7 +553,7 @@ describe('the compact tray', () => {
       );
       fireEvent.click(await trayButton('View tools', 'Display mode'));
       fireEvent.click(
-        await screen.findByRole('button', { name: 'Thickness analysis' })
+        await screen.findByRole('switch', { name: 'Thickness analysis' })
       );
       expect(analysisRuntime.get().request?.kind).toBe('thickness');
       // Display holds the panel and its Off: no chip on the stage.

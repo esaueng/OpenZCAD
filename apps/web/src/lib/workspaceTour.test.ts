@@ -150,7 +150,7 @@ describe('workspace tour', () => {
       '.compact-tabs [aria-label="History"]'
     );
     expect(tourStepTarget(3, signals(), true)).toBe(
-      '.compact-header > [aria-label="More"]'
+      '.compact-actions > [aria-label="More"]'
     );
     // Once History is up the panel is the lesson there too.
     expect(

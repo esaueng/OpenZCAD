@@ -449,11 +449,11 @@ test.describe('View and Tweak in the compact sheet', () => {
         await wireframe.tap();
         await expect(wireframe).toHaveAttribute('aria-pressed', 'true');
         // An analysis draws its panel in the page, not over the stage.
-        const draft = sheet(page).getByRole('button', {
+        const draft = sheet(page).getByRole('switch', {
           name: 'Draft analysis'
         });
         await draft.tap();
-        await expect(draft).toHaveAttribute('aria-pressed', 'true');
+        await expect(draft).toBeChecked();
         await expect(
           sheet(page).locator('.compact-analysis-host .analysis-panel')
         ).toBeVisible({ timeout: 30_000 });
@@ -471,9 +471,9 @@ test.describe('View and Tweak in the compact sheet', () => {
         await expectTidy(page);
         await analysisChip.tap();
         await expect(analysisChip).toHaveCount(0);
-        // Off for real: Display's Draft is no longer pressed.
+        // Off for real: Display's Draft is off again.
         await view('Display mode').tap();
-        await expect(draft).toHaveAttribute('aria-pressed', 'false');
+        await expect(draft).not.toBeChecked();
         await back(page);
 
         // Views: a standard view, and the sheet steps back to the tray.
@@ -607,11 +607,11 @@ test.describe('View and Tweak in the compact sheet', () => {
         // Draft analysis on, left on from View's Display page.
         await tapMode(page, 'View');
         await trayButton(page, 'View tools', 'Display mode').tap();
-        const draft = sheet(page).getByRole('button', {
+        const draft = sheet(page).getByRole('switch', {
           name: 'Draft analysis'
         });
         await draft.tap();
-        await expect(draft).toHaveAttribute('aria-pressed', 'true');
+        await expect(draft).toBeChecked();
         await back(page);
 
         // Build, with the long-named feature picked from search.
@@ -799,6 +799,8 @@ test.describe('View and Tweak in the compact sheet', () => {
         name,
         exact: typeof name === 'string'
       });
+    const setting = (name: string) =>
+      sheet(page).getByRole('switch', { name, exact: true });
     // Each entry and the taps that reach its control from the tray.
     const routes: Record<string, () => Promise<Locator>> = {
       'view-measure': async () => view('Measure'),
@@ -813,10 +815,10 @@ test.describe('View and Tweak in the compact sheet', () => {
         await open('Display mode');
         return inSheet('Wireframe');
       },
-      'view-xray': async () => inSheet('X-ray'),
-      'view-grid': async () => inSheet('Grid'),
-      'view-projection': async () => inSheet('Orthographic'),
-      'view-orbit-mode': async () => inSheet('Turntable orbit'),
+      'view-xray': async () => setting('X-ray'),
+      'view-grid': async () => setting('Grid'),
+      'view-projection': async () => setting('Orthographic'),
+      'view-orbit-mode': async () => setting('Turntable orbit'),
       'view-fit': async () => inSheet('Fit view'),
       'view-front': async () => {
         await back(page);

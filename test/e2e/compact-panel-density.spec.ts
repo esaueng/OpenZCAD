@@ -664,3 +664,85 @@ test(
     await expect(switches).toBeHidden();
   }
 );
+
+test('Tablet keeps its modes, tray and Undo in place in every mode', async ({
+  page
+}) => {
+  test.setTimeout(180_000);
+  await stubApi(page);
+  await page.addInitScript(() =>
+    localStorage.setItem('openzcad.layout:v1', 'tablet')
+  );
+  const width = 1180;
+  await page.setViewportSize({ width, height: 820 });
+  await page.goto('/');
+  await page
+    .getByRole('button', { name: /^Open demo: Mounting Bracket/ })
+    .tap();
+  const modes = page.locator('.tablet-modes');
+  await expect(modes).toBeVisible({ timeout: 60_000 });
+  const sheet = page.locator('.compact-sheet');
+  const tray = sheet.locator('.compact-tray');
+  /** Where the modes, the tray's row and Undo stand. */
+  const chrome = async () => {
+    const bar = await box(modes);
+    const pill = await box(sheet);
+    const undo = await box(page.locator('.compact-history'));
+    const middle = (pill.top + pill.bottom) / 2;
+    const buttons = await tray
+      .locator('.compact-tray-button')
+      .evaluateAll((elements) =>
+        elements.map((element) => {
+          const rect = element.getBoundingClientRect();
+          return { top: rect.top, bottom: rect.bottom };
+        })
+      );
+    return {
+      // Off the window's centre line, in whole pixels.
+      modesOff: Math.round((bar.left + bar.right) / 2 - width / 2),
+      // The header is the same floating row: nothing drawn behind it.
+      header: await page
+        .locator('.compact-header')
+        .evaluate((element) => getComputedStyle(element).backgroundColor),
+      // Every button on the pill's middle, and inside it.
+      buttonsOff: buttons
+        .map(({ top, bottom }) => Math.round((top + bottom) / 2 - middle))
+        .filter((off) => off !== 0),
+      clipped: buttons.filter(
+        ({ top, bottom }) => top < pill.top || bottom > pill.bottom
+      ).length,
+      height: pill.bottom - pill.top,
+      undoOff: Math.round((undo.top + undo.bottom) / 2 - middle)
+    };
+  };
+  const still = {
+    modesOff: 0,
+    header: 'rgba(0, 0, 0, 0)',
+    buttonsOff: [],
+    clipped: 0,
+    height: 72,
+    undoOff: 0
+  };
+  for (const mode of ['View', 'Tweak', 'Build', 'Assemble', 'Draw']) {
+    const choice = modes.getByRole('button', { name: mode, exact: true });
+    await choice.tap();
+    await expect(choice).toHaveAttribute('aria-pressed', 'true');
+    await expect(tray.first()).toBeVisible();
+    await settled(page);
+    expect(await chrome(), mode).toEqual(still);
+  }
+  // A sketch keeps them there too.
+  await modes.getByRole('button', { name: 'Build', exact: true }).tap();
+  await sheet.getByRole('button', { name: 'All tools' }).tap();
+  await sheet
+    .getByRole('region', { name: 'Create' })
+    .getByRole('button', { name: 'Sketch', exact: true })
+    .tap();
+  await sheet.getByRole('button', { name: /^Top\b/ }).tap();
+  await expect(
+    page.getByRole('button', { name: 'Finish sketch' })
+  ).toBeVisible();
+  await expect(sheet).toHaveAttribute('data-detent', 'peek');
+  await settled(page);
+  expect(await chrome(), 'a sketch').toEqual(still);
+});

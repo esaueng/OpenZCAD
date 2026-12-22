@@ -238,7 +238,9 @@
    selects its relation. Box sizes match RELATION_GLYPH_PX and
    RELATION_GLYPH_GAP_PX there, which the layout reserves without measuring.
    They stay 16 px: the constraint list offers every glyph's action at full
-   target size. */
+   target size. A finger gets the clear space the layout keeps round a chip
+   as well (its standoff), and no more: the line or point the relation holds
+   starts right past it. */
 .sketch-relation-chip {
   display: inline-flex;
   gap: 2px;
@@ -264,6 +266,26 @@
   font: inherit;
   font-size: var(--fs-mini);
   line-height: 1;
+}
+
+@media (pointer: coarse) {
+  .sketch-relation-glyph {
+    position: relative;
+  }
+
+  .sketch-relation-glyph::after {
+    content: '';
+    position: absolute;
+    inset: -7px -2px;
+  }
+
+  .sketch-relation-glyph:first-child::after {
+    left: -7px;
+  }
+
+  .sketch-relation-glyph:last-child::after {
+    right: -7px;
+  }
 }
 
 .sketch-relation-glyph:hover {

@@ -9,6 +9,12 @@
 export const STATUS_LIFETIME_MS = 8000;
 
 /**
+ * The same on a touch workspace, where the line stands over the model: long
+ * enough for its few words. A warning keeps the full time.
+ */
+export const TOUCH_STATUS_LIFETIME_MS = 4000;
+
+/**
  * How often the bar counts a live message's lifetime. The lifetime is time
  * the page could draw the message, not wall time: opening a project mounts
  * the viewer, whose first frame can hold the main thread for seconds while

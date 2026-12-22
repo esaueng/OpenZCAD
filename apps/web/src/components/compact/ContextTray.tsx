@@ -4,7 +4,7 @@ import { compactToolLabel, trayTools } from '../../lib/compactTray';
 import { TOOL_META, toolDisabledReason, toolTitle } from '../../lib/tools';
 import { verbIcon } from '../SelectionRail';
 import type { CompactBuildProps } from './compactSlots';
-import { TrayCaption } from './CompactTray';
+import { TrayCaption, TrayTrailing } from './CompactTray';
 import { trayVerbLabel } from './shortLabels';
 import { TOOL_NAME_ATTRIBUTE, TOOL_NAMES_SIDE_ATTRIBUTE } from './ToolNames';
 
@@ -155,21 +155,19 @@ export function ContextTray({
                 );
               })}
         </div>
-        <button
-          type="button"
-          className="compact-tray-button compact-tray-all"
-          aria-label="All tools"
-          aria-expanded={allToolsOpen}
-          onClick={onAllTools}
-          {...(iconOnly ? { [TOOL_NAME_ATTRIBUTE]: 'All tools' } : {})}
-        >
-          <LayoutGrid size={22} aria-hidden="true" />
-          {iconOnly ? null : (
-            <span className="compact-tray-label" aria-hidden="true">
-              Tools
-            </span>
-          )}
-        </button>
+        <TrayTrailing>
+          <button
+            type="button"
+            className="compact-tray-button compact-tray-all"
+            aria-label="All tools"
+            aria-expanded={allToolsOpen}
+            onClick={onAllTools}
+            {...(iconOnly ? { [TOOL_NAME_ATTRIBUTE]: 'All tools' } : {})}
+          >
+            <LayoutGrid size={22} aria-hidden="true" />
+            {iconOnly ? null : <TrayCaption label="Tools" />}
+          </button>
+        </TrayTrailing>
       </div>
       {reason ? (
         <p className="compact-tray-reason" role="status">

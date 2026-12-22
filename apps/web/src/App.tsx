@@ -45957,7 +45957,7 @@ export function App() {
       compact={
         compactShell
           ? {
-              projectName: doc.name,
+              projectName: shownProjectName(doc.name),
               saveState: presentedSaveState,
               workspaceMode: resolvedWorkspaceMode,
               modeLockedReason: (mode) =>
@@ -47661,9 +47661,10 @@ export function App() {
                   <PenLine size={14} aria-hidden="true" />
                   Edit sketch
                 </button>
-              ) : movePreview ? (
+              ) : movePreview && !compactShell ? (
                 // The Move panel anchors in the right lane (`command` below);
-                // its instruction stays over the model it describes.
+                // its instruction stays over the model it describes. A touch
+                // workspace says the step in the command's own row.
                 <MoveInstruction
                   units={doc.units}
                   snap={moveSnap}

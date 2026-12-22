@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { act, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
@@ -240,7 +240,7 @@ describe('WorkspaceReadout', () => {
           0,
           0,
           0,
-          this.classList.contains('workspace-toast-body') ? 80.2 : 0
+          this.classList.contains('workspace-toast-pill') ? 80.2 : 0
         );
       });
     const host = document.createElement('div');
@@ -272,7 +272,7 @@ describe('WorkspaceReadout', () => {
       );
       expect(host.style.getPropertyValue('--workspace-toast-live-h')).toBe('');
       expect(observed.at(-1)).toBe(
-        viewer.querySelector('.workspace-toast-body')
+        viewer.querySelector('.workspace-toast-pill')
       );
       // The full sheet draws the line on the host: a new node, and the
       // stage it left keeps no stale height.
@@ -2121,7 +2121,7 @@ describe('WorkspaceReadout toast (U13 owner decision 8)', () => {
     expect(screen.queryByRole('button', { name: 'Dismiss' })).toBeNull();
   });
 
-  it('keeps the phone row as it was', () => {
+  it('draws the same card on a touch workspace, without its close or log', () => {
     render(
       <CompactCommandRowContext.Provider value={COMPACT}>
         <WorkspaceReadout
@@ -2135,9 +2135,57 @@ describe('WorkspaceReadout toast (U13 owner decision 8)', () => {
       </CompactCommandRowContext.Provider>
     );
     const toast = screen.getByRole('contentinfo');
-    expect(toast.querySelector('.workspace-toast-pill')).toBeNull();
+    expect(toast.querySelectorAll('.workspace-toast-pill')).toHaveLength(1);
     expect(screen.queryByRole('button', { name: 'Dismiss' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Why?' })).toBeNull();
+  });
+
+  it('keeps a touch workspace’s news and its Undo in the one card', () => {
+    const onUndo = vi.fn();
+    render(
+      <CompactCommandRowContext.Provider value={COMPACT}>
+        <WorkspaceReadout
+          {...SUMMARY}
+          status="Added box."
+          statusAt={Date.now()}
+          statusImmediate
+          tone="ready"
+          onOpenLog={vi.fn()}
+          onUndo={onUndo}
+        />
+      </CompactCommandRowContext.Provider>
+    );
+    const pill = screen
+      .getByRole('contentinfo')
+      .querySelector<HTMLElement>('.workspace-toast-pill')!;
+    expect(pill).toHaveTextContent('Added box.');
+    const undo = within(pill).getByRole('button', { name: 'Undo: Added box.' });
+    expect(undo).toHaveClass('oz-toast-action');
+    fireEvent.click(undo);
+    expect(onUndo).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows a touch workspace the news alone, and says the rest', () => {
+    render(
+      <CompactCommandRowContext.Provider value={COMPACT}>
+        <WorkspaceReadout
+          {...SUMMARY}
+          status="Demo ready · Try Tweak to change a value"
+          statusAt={Date.now()}
+          statusImmediate
+          tone="ready"
+          onOpenLog={vi.fn()}
+        />
+      </CompactCommandRowContext.Provider>
+    );
+    const line = screen
+      .getByRole('contentinfo')
+      .querySelector('.workspace-toast-pill')!;
+    // Every word stays for a screen reader; one short line is drawn.
+    expect(line).toHaveTextContent('Demo ready · Try Tweak to change a value');
+    expect(line.querySelector('.visually-hidden')).toHaveTextContent(
+      'Try Tweak to change a value'
+    );
   });
 });
 

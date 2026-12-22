@@ -64,7 +64,13 @@ import {
 } from '../SketchToolRail';
 import { SKETCH_SELECTION_PAGE, useCompactTray } from './compactSlots';
 import { useTrayReason } from './ContextTray';
-import { TrayPage, useTrayPagesLeaveWithTray } from './CompactTray';
+import {
+  TrayCaption,
+  TrayPage,
+  TrayTrailing,
+  useTrayPagesLeaveWithTray
+} from './CompactTray';
+import { TOOL_NAME_ATTRIBUTE, TOOL_NAMES_SIDE_ATTRIBUTE } from './ToolNames';
 
 /**
  * Marks a tray control whose Enter is its own: the viewer leaves Enter on
@@ -198,6 +204,7 @@ function usePressAndHold(onLongPress: (() => void) | undefined) {
 
 function ToolButton({
   label,
+  word = label,
   icon,
   active,
   hasTypes = false,
@@ -205,6 +212,8 @@ function ToolButton({
   onTypes
 }: {
   label: string;
+  /** The word under the icon, where it is not the whole name. */
+  word?: string;
   icon: ReactNode;
   active: boolean;
   /** Its types open on a long press, or on a tap while it is live. */
@@ -228,16 +237,31 @@ function ToolButton({
         if (active && hasTypes && onTypes) onTypes();
         else onPress();
       }}
+      {...nameBeside(word)}
     >
       {icon}
+      <TrayWord word={word} />
     </button>
   );
+}
+
+/**
+ * A sketch tool's word, as every tray draws it: under the icon on a phone,
+ * and on an iPad, whose trays are icons alone, above it on demand.
+ */
+function TrayWord({ word }: { word: string }) {
+  return useCompactTray()?.iconOnly ? null : <TrayCaption label={word} />;
+}
+
+function nameBeside(word: string) {
+  return { [TOOL_NAME_ATTRIBUTE]: word };
 }
 
 /** One choice in a type chooser: an icon tile with the type's name. */
 interface TypeChoice<T extends string> {
   value: T;
   label: string;
+  tile: string;
   icon: ReactNode;
 }
 
@@ -311,8 +335,10 @@ function TypeChooser<T extends string>({
                 const next = radioGroupKeyStep(event, choices.length, index);
                 if (next !== null) onChoose(choices[next]!.value, true);
               }}
+              {...nameBeside(choice.tile)}
             >
               {choice.icon}
+              <TrayWord word={choice.tile} />
             </button>
           );
         })}
@@ -430,6 +456,7 @@ export function CompactSketchTray(props: CompactSketchTrayProps) {
     onStageCovered
   } = props;
   const tray = useCompactTray();
+  const iconOnly = tray?.iconOnly === true;
   const page = tray?.page ?? null;
   useTrayPagesLeaveWithTray();
   const [chooser, setChooser] = useState<VariantSlot | null>(null);
@@ -533,6 +560,7 @@ export function CompactSketchTray(props: CompactSketchTrayProps) {
       {SKETCH_RAIL_TOOLS.slice(0, 3).map(drawTool)}
       <ToolButton
         label={`Circle: ${circleSpec.label}`}
+        word="Circle"
         icon={<CircleIcon size={22} />}
         active={tool === 'circle'}
         hasTypes
@@ -541,6 +569,7 @@ export function CompactSketchTray(props: CompactSketchTrayProps) {
       />
       <ToolButton
         label={shapeTool === 'rectangle' ? 'Rectangle' : shapeSpec.label}
+        word={shapeTool === 'rectangle' ? 'Rect' : shapeSpec.tile}
         icon={<ShapeIcon size={22} />}
         active={shapeOn}
         hasTypes
@@ -549,6 +578,7 @@ export function CompactSketchTray(props: CompactSketchTrayProps) {
       />
       <ToolButton
         label={`Curve: ${curveSpec.label}`}
+        word="Curve"
         icon={<CurveIcon size={22} />}
         active={curveOn}
         hasTypes
@@ -558,6 +588,7 @@ export function CompactSketchTray(props: CompactSketchTrayProps) {
       {SKETCH_RAIL_TOOLS.slice(3).map(drawTool)}
       <ToolButton
         label="Project edges"
+        word="Project"
         icon={<Projector aria-hidden="true" />}
         active={tool === 'project'}
         hasTypes
@@ -574,9 +605,10 @@ export function CompactSketchTray(props: CompactSketchTrayProps) {
         return (
           <TypeChooser
             label="Circle type"
-            choices={CIRCLE_MODES.map(({ mode, label, icon: Icon }) => ({
+            choices={CIRCLE_MODES.map(({ mode, label, tile, icon: Icon }) => ({
               value: mode,
               label,
+              tile,
               icon: <Icon size={22} />
             }))}
             checked={circleMode}
@@ -591,9 +623,10 @@ export function CompactSketchTray(props: CompactSketchTrayProps) {
         return (
           <TypeChooser
             label="Shape type"
-            choices={SHAPE_MODES.map(({ mode, label, icon: Icon }) => ({
+            choices={SHAPE_MODES.map(({ mode, label, tile, icon: Icon }) => ({
               value: mode,
               label,
+              tile,
               icon: <Icon size={22} />
             }))}
             checked={shapeMode}
@@ -617,9 +650,10 @@ export function CompactSketchTray(props: CompactSketchTrayProps) {
         return (
           <TypeChooser
             label="Curve type"
-            choices={CURVE_MODES.map(({ mode, label, icon: Icon }) => ({
+            choices={CURVE_MODES.map(({ mode, label, tile, icon: Icon }) => ({
               value: mode,
               label,
+              tile,
               icon: <Icon size={22} />
             }))}
             checked={shownCurve}
@@ -634,9 +668,10 @@ export function CompactSketchTray(props: CompactSketchTrayProps) {
         return (
           <TypeChooser
             label="Projection link"
-            choices={PROJECT_MODES.map(({ mode, label, icon: Icon }) => ({
+            choices={PROJECT_MODES.map(({ mode, label, tile, icon: Icon }) => ({
               value: mode,
               label,
+              tile,
               icon: <Icon size={22} />
             }))}
             checked={projectMode}
@@ -733,25 +768,30 @@ export function CompactSketchTray(props: CompactSketchTrayProps) {
   return (
     <>
       <div
-        className="compact-tray is-mode is-sketch"
+        className={`compact-tray is-mode is-sketch${iconOnly ? ' is-icon-only' : ''}`}
         role="toolbar"
         aria-label="Sketch tools"
+        {...(iconOnly ? { [TOOL_NAMES_SIDE_ATTRIBUTE]: 'above' } : {})}
       >
         {finishSlot}
         {typeRow ?? tools}
-        <button
-          type="button"
-          className={`compact-tray-button${
-            pendingEdit !== null ? ' is-on' : ''
-          }`}
-          aria-label="All sketch tools"
-          aria-expanded={page === TOOLS_PAGE}
-          data-tray-item={TOOLS_PAGE}
-          {...OWN_ENTER}
-          onClick={openTools}
-        >
-          <LayoutGrid aria-hidden="true" />
-        </button>
+        <TrayTrailing>
+          <button
+            type="button"
+            className={`compact-tray-button compact-tray-all${
+              pendingEdit !== null ? ' is-on' : ''
+            }`}
+            aria-label="All sketch tools"
+            aria-expanded={page === TOOLS_PAGE}
+            data-tray-item={TOOLS_PAGE}
+            {...OWN_ENTER}
+            onClick={openTools}
+            {...nameBeside('All tools')}
+          >
+            <LayoutGrid aria-hidden="true" />
+            <TrayWord word="Tools" />
+          </button>
+        </TrayTrailing>
       </div>
       {relationRow}
       <TrayPage page={TOOLS_PAGE} onStageCovered={onStageCovered}>

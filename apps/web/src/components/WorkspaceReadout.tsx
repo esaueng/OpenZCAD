@@ -14,7 +14,7 @@ import {
   useCompactStatusHost,
   useInCompactShell
 } from './compact/compactSlots';
-import { touchWording } from '../lib/touchWording';
+import { statusLead, touchWording } from '../lib/touchWording';
 import type { WorkspaceSaveState } from '../lib/cloudProjectAutosave';
 import { OVERLAY_EXIT_MS, useDelayedUnmount } from '../hooks/useDelayedUnmount';
 import { TOUCH_ONLY_QUERY, useMediaQuery } from '../hooks/useMediaQuery';
@@ -23,6 +23,7 @@ import {
   advanceStatusClock,
   STATUS_CLOCK_STEP_MS,
   STATUS_LIFETIME_MS,
+  TOUCH_STATUS_LIFETIME_MS,
   statusExpiresAt
 } from '../lib/statusLifetime';
 import { WORKSPACE_SAVE_STATE_PRESENTATION } from '../lib/workspaceSaveStatePresentation';
@@ -405,6 +406,10 @@ export function WorkspaceReadout({
   // page could not draw — a viewer frame holding the main thread — does not
   // use it up (lib/statusLifetime).
   const [expiredAt, setExpiredAt] = useState<number | null>(null);
+  const lifetime =
+    compactShell && !statusRefusal && tone !== 'warning'
+      ? TOUCH_STATUS_LIFETIME_MS
+      : STATUS_LIFETIME_MS;
   useEffect(() => {
     if (
       statusAt === undefined ||
@@ -420,7 +425,7 @@ export function WorkspaceReadout({
       const now = Date.now();
       elapsed = advanceStatusClock(elapsed, now - countedAt);
       countedAt = now;
-      return elapsed >= STATUS_LIFETIME_MS;
+      return elapsed >= lifetime;
     };
     if (count()) {
       setExpiredAt(statusAt);
@@ -433,7 +438,7 @@ export function WorkspaceReadout({
       }
     }, STATUS_CLOCK_STEP_MS);
     return () => window.clearInterval(timer);
-  }, [statusAt, sticky, expiredAtMount]);
+  }, [statusAt, sticky, expiredAtMount, lifetime]);
   // A settled message an action toast already said ("Deleted Boss bore."
   // under "Deleted Boss bore · Undo") is spent: it used to come back for a
   // beat as the toast faded, and the toast jumped up its row and down again.
@@ -754,31 +759,28 @@ export function WorkspaceReadout({
   // the action notice (Toast.tsx). At peek and half it stays on the stage.
   const footer = (element: ReactNode) =>
     statusHost ? createPortal(element, statusHost) : element;
-  // The regular stage's toast is one card (primitives.css, .oz-toast): the
-  // line, then its actions and close. The phone draws its own row.
-  const pill = (children: ReactNode) =>
-    compactShell ? (
-      children
-    ) : (
-      <div
-        ref={pillRef}
-        className="oz-toast workspace-toast-pill"
-        onFocus={(event) => {
-          const from = event.relatedTarget;
-          if (!(from instanceof Node && event.currentTarget.contains(from))) {
-            returnFocusRef.current = from instanceof HTMLElement ? from : null;
-          }
-        }}
-        onKeyDown={(event) => {
-          if (event.key === 'Escape' && closable) {
-            event.stopPropagation();
-            close(true);
-          }
-        }}
-      >
-        {children}
-      </div>
-    );
+  // The toast is one card (primitives.css, .oz-toast): the line, then its
+  // actions and, on the regular stage, its close.
+  const pill = (children: ReactNode) => (
+    <div
+      ref={pillRef}
+      className="oz-toast workspace-toast-pill"
+      onFocus={(event) => {
+        const from = event.relatedTarget;
+        if (!(from instanceof Node && event.currentTarget.contains(from))) {
+          returnFocusRef.current = from instanceof HTMLElement ? from : null;
+        }
+      }}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape' && closable) {
+          event.stopPropagation();
+          close(true);
+        }
+      }}
+    >
+      {children}
+    </div>
+  );
   // A close is for a message the toast says once, a one-off outcome or a
   // refusal, by its kind: the cut's line, the geometry line, a remedy and
   // a sticky mode line (a vertex repair naming the vertex to pick next, a
@@ -829,9 +831,15 @@ export function WorkspaceReadout({
     shown &&
     !sectionShown &&
     (shownDetail !== null || cutShort || expanded);
+  // A phone's card holds one line: what happened. The advice after it is
+  // read out, not drawn; a warning is read whole.
+  const shownLine =
+    compactShell && !refusal && paced.tone === 'ready'
+      ? statusLead(shownStatus)
+      : { lead: shownStatus, rest: '' };
   const toastBody = (
     <>
-      {!compactShell && paced.tone === 'warning' ? (
+      {paced.tone === 'warning' ? (
         <TriangleAlert
           className="oz-toast-glyph"
           size={14}
@@ -847,7 +855,10 @@ export function WorkspaceReadout({
         aria-live="polite"
         aria-atomic="true"
       >
-        {shownStatus}
+        {shownLine.lead}
+        {shownLine.rest ? (
+          <span className="visually-hidden">{shownLine.rest}</span>
+        ) : null}
       </span>
 
       {/* Says what it counts: a bare "+11" after every status read as
@@ -1012,7 +1023,7 @@ export function WorkspaceReadout({
                   ) : null}
                   <button
                     type="button"
-                    className={`workspace-toast-undo${compactShell ? '' : ' oz-toast-action'}`}
+                    className="workspace-toast-undo oz-toast-action"
                     aria-label="Turn off section view"
                     onClick={section.onTurnOff}
                   >
@@ -1023,7 +1034,7 @@ export function WorkspaceReadout({
               {undoShown ? (
                 <button
                   type="button"
-                  className={`workspace-toast-undo${compactShell ? '' : ' oz-toast-action'}`}
+                  className="workspace-toast-undo oz-toast-action"
                   aria-label={`Undo: ${line}`}
                   onClick={onUndo}
                 >
@@ -1033,7 +1044,7 @@ export function WorkspaceReadout({
               {statusActionShown && statusAction ? (
                 <button
                   type="button"
-                  className={`workspace-toast-undo${compactShell ? '' : ' oz-toast-action'}`}
+                  className="workspace-toast-undo oz-toast-action"
                   data-status-action={statusAction.id}
                   onClick={statusAction.run}
                 >
