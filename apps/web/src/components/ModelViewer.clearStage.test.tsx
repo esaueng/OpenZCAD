@@ -3,7 +3,7 @@ import { createElement, type ReactElement } from 'react';
 import { act, fireEvent, render } from '@testing-library/react';
 import type * as Three from 'three';
 import type * as FitFrame from '../lib/fitFrame';
-import type { ModelViewerProps } from './ModelViewer';
+import type { ModelViewerProps, SketchModeState } from './ModelViewer';
 import type { RequestClearStage } from '../lib/autoCamera';
 
 /**
@@ -77,6 +77,9 @@ vi.mock('three', async (importOriginal) => {
   };
 });
 
+/** Whether the stage reads as clear, the model covered by nothing. */
+const layout = vi.hoisted(() => ({ clear: false }));
+
 // happy-dom lays nothing out: stand in a clear stage left of a sheet, with
 // the model reading as covered, so a request the guard lets through glides.
 vi.mock('../lib/fitFrame', async (importOriginal) => {
@@ -89,7 +92,7 @@ vi.mock('../lib/fitFrame', async (importOriginal) => {
       minY: -1,
       maxY: 1
     }),
-    cornersClearOfStage: () => false
+    cornersClearOfStage: () => layout.clear
   };
 });
 
@@ -260,7 +263,13 @@ function Stage({
   return createElement(
     'div',
     compact ? { className: 'app-shell', 'data-shell': 'compact' } : {},
-    createElement(ModelViewer, { ...props, clearStageRequests: requests })
+    createElement(ModelViewer, { ...props, clearStageRequests: requests }),
+    compact
+      ? createElement('section', {
+          className: 'compact-sheet',
+          'data-detent': 'peek'
+        })
+      : null
   );
 }
 
@@ -282,6 +291,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  layout.clear = false;
   vi.restoreAllMocks();
 });
 
@@ -803,23 +813,93 @@ describe('ModelViewer compact stage', () => {
       expect(value).toBeCloseTo(expected[index]!, 3)
     );
 
-  /** Opens a sheet, then closes it, `between` run while it is up. */
-  function throughASheet(
-    { ask }: Pick<ReturnType<typeof mount>, 'ask'>,
-    between = () => {}
-  ) {
+  type StageUnderTest = Pick<ReturnType<typeof mount>, 'ask' | 'view'>;
+
+  const setSheet = ({ view }: StageUnderTest, detent: 'peek' | 'half') =>
+    view.container
+      .querySelector('.compact-sheet')
+      ?.setAttribute('data-detent', detent);
+
+  /** A sheet risen to half, which `asks` for room or, a keypad, does not. */
+  function openSheet(stage: StageUnderTest, asks = true) {
     const since = clock;
-    act(() => {
-      ask.current!({ since });
-    });
+    setSheet(stage, 'half');
+    if (asks) {
+      act(() => {
+        stage.ask.current!({ since });
+      });
+    }
     settle();
-    between();
+    return since;
+  }
+
+  function closeSheet(stage: StageUnderTest, since: number) {
     clock += 5;
+    setSheet(stage, 'peek');
     act(() => {
-      ask.current!({ since, giveBack: true });
+      stage.ask.current!({ since, giveBack: true });
     });
     settle();
   }
+
+  /** Opens a sheet, then closes it, `between` run while it is up. */
+  function throughASheet(stage: StageUnderTest, between = () => {}) {
+    const since = openSheet(stage);
+    between();
+    closeSheet(stage, since);
+  }
+
+  const UPRIGHT = { width: 393, height: 852 };
+  const SIDEWAYS = { width: 852, height: 393 };
+
+  /** A canvas of `UPRIGHT`'s size, until `turn` gives it another. */
+  function measuredCanvas() {
+    let size = UPRIGHT;
+    vi.spyOn(
+      HTMLCanvasElement.prototype,
+      'getBoundingClientRect'
+    ).mockImplementation(() => new DOMRect(0, 0, size.width, size.height));
+    return (stage: StageUnderTest, next: typeof size) => {
+      size = next;
+      clock += 5;
+      act(() => {
+        stage.ask.current!({ since: clock, rescue: true });
+      });
+      settle();
+    };
+  }
+
+  /** A sketch on the XY plane, framed on what is drawn at `points`. */
+  const sketchOn = (
+    origin: { x: number; y: number; z: number },
+    points: { x: number; y: number; z: number }[] = []
+  ): SketchModeState => ({
+    basis: {
+      origin,
+      u: { x: 1, y: 0, z: 0 },
+      v: { x: 0, y: 1, z: 0 },
+      normal: { x: 0, y: 0, z: 1 }
+    },
+    frame: points.length > 0 ? { kind: 'content', points } : null,
+    tool: 'select',
+    circleMode: 'center-radius',
+    rectangleMode: 'corner',
+    polygonSides: 6,
+    snapStep: null,
+    gridVisible: true,
+    geometrySnapEnabled: false,
+    inferenceEnabled: false,
+    snapTolerancePx: 8,
+    drawing: false,
+    objects: [],
+    profiles: [],
+    selectedObjectId: null,
+    parameterScope: {},
+    diagnosticPoints: [],
+    constraintDiagnosticObjectIds: [],
+    definedObjectIds: [],
+    dimensions: []
+  });
 
   // The UI review: after Section, Parameters or the keypad closed, the model
   // stayed small in the top half of the stage, through every mode after it.
@@ -849,11 +929,7 @@ describe('ModelViewer compact stage', () => {
   it('keeps the first view through a second sheet', () => {
     const stage = mount(viewerProps(), true);
     try {
-      const since = clock;
-      act(() => {
-        stage.ask.current!({ since });
-      });
-      settle();
+      openSheet(stage);
       throughASheet(stage);
       near(settled(stage.glides).at(-1)!, [140, -160, 120, 0, 0, 0]);
     } finally {
@@ -920,39 +996,423 @@ describe('ModelViewer compact stage', () => {
   // Fitted upright, the model stood in the middle fifth of a screen turned
   // to landscape; one the user had placed stays as placed.
   it('fits again a turned view that was a fit, and only that', () => {
-    let size = { width: 393, height: 852 };
-    const measure = vi
-      .spyOn(HTMLCanvasElement.prototype, 'getBoundingClientRect')
-      .mockImplementation(
-        () =>
-          ({
-            left: 0,
-            top: 0,
-            right: size.width,
-            bottom: size.height,
-            ...size
-          }) as DOMRect
-      );
+    const turn = measuredCanvas();
     const props = viewerProps();
     const stage = mount(props, true);
-    const turn = (next: typeof size) => {
-      size = next;
-      clock += 5;
-      act(() => {
-        stage.ask.current!({ since: clock, rescue: true });
-      });
-      settle();
-    };
     try {
       stage.rerender({ ...props, fitSignal: 1 });
       settle();
       expect(stage.glides).toHaveBeenCalledTimes(1);
-      turn({ width: 852, height: 393 });
+      turn(stage, SIDEWAYS);
+      expect(stage.glides).toHaveBeenCalledTimes(2);
+      layout.clear = true;
+      swipe(stage.view);
+      turn(stage, UPRIGHT);
       expect(stage.glides).toHaveBeenCalledTimes(2);
     } finally {
       stage.view.unmount();
-      measure.mockRestore();
     }
+  });
+
+  // The turn's refit kept the view from before it, measured as this
+  // screen's: History, opened and closed after it, brought that back, and
+  // the model stood tiny in the middle of the landscape stage.
+  it('gives a sheet opened after a turn the turned view back', () => {
+    const turn = measuredCanvas();
+    const props = viewerProps();
+    const stage = mount(props, true);
+    try {
+      stage.rerender({ ...props, fitSignal: 1 });
+      settle();
+      turn(stage, SIDEWAYS);
+      const [upright, sideways] = settled(stage.glides);
+      expect(sideways![0]).not.toBeCloseTo(upright![0]!, 1);
+      throughASheet(stage);
+      expect(stage.glides).toHaveBeenCalledTimes(4);
+      near(settled(stage.glides).at(-1)!, sideways!);
+    } finally {
+      stage.view.unmount();
+    }
+  });
+
+  // Fit pressed with the sheet up, then a turn: nothing earlier is held, and
+  // the model was fitted beside a sheet that then goes.
+  it('gives the room of a sheet turned under back as a fit', () => {
+    const turn = measuredCanvas();
+    const props = viewerProps();
+    const stage = mount(props, true);
+    try {
+      const since = openSheet(stage);
+      clock += 5;
+      stage.rerender({ ...props, fitSignal: 1 });
+      settle();
+      turn(stage, SIDEWAYS);
+      const sideways = settled(stage.glides).at(-1)!;
+      stage.glides.mockClear();
+      closeSheet(stage, since);
+      expect(stage.glides).toHaveBeenCalledTimes(1);
+      near(settled(stage.glides)[0]!, sideways);
+    } finally {
+      stage.view.unmount();
+    }
+  });
+
+  // The sheet's own reframe counted as the last fit, and still did once the
+  // view the user had placed was back.
+  it('leaves a placed view alone on a turn after a sheet came and went', () => {
+    const turn = measuredCanvas();
+    const stage = mount(viewerProps(), true);
+    try {
+      swipe(stage.view);
+      clock += 5;
+      throughASheet(stage);
+      expect(stage.glides).toHaveBeenCalledTimes(2);
+      layout.clear = true;
+      turn(stage, SIDEWAYS);
+      expect(stage.glides).toHaveBeenCalledTimes(2);
+    } finally {
+      stage.view.unmount();
+    }
+  });
+
+  it('still fits again on that turn a view that was a fit', () => {
+    const turn = measuredCanvas();
+    const props = viewerProps();
+    const stage = mount(props, true);
+    try {
+      stage.rerender({ ...props, fitSignal: 1 });
+      settle();
+      throughASheet(stage);
+      expect(stage.glides).toHaveBeenCalledTimes(3);
+      layout.clear = true;
+      turn(stage, SIDEWAYS);
+      expect(stage.glides).toHaveBeenCalledTimes(4);
+    } finally {
+      stage.view.unmount();
+    }
+  });
+
+  // With the body off the screen, every keypad or page that closed in a
+  // sketch threw the camera back to it.
+  it('stays on a sketch drawn away from the body as a sheet closes', () => {
+    const at = { x: 600, y: 0, z: 0 };
+    const stage = mount(
+      {
+        ...viewerProps(),
+        sketchMode: sketchOn(at, [at, { x: 640, y: 30, z: 0 }])
+      },
+      true
+    );
+    try {
+      closeSheet(stage, openSheet(stage, false));
+      throughASheet(stage);
+      expect(stage.glides).not.toHaveBeenCalled();
+    } finally {
+      stage.view.unmount();
+    }
+  });
+
+  it('makes room in a sketch for the drawing as well as the body', () => {
+    const room = (points: { x: number; y: number; z: number }[]) => {
+      const stage = mount(
+        {
+          ...viewerProps(),
+          // Already square to the plane, so the sketch keeps this framing.
+          initialView: {
+            position: [40, 0, 400],
+            target: [40, 0, 0],
+            orthographicZoom: 1
+          },
+          sketchMode: sketchOn({ x: 0, y: 0, z: 0 }, points)
+        },
+        true
+      );
+      try {
+        openSheet(stage);
+        expect(stage.glides).toHaveBeenCalledTimes(1);
+        return stage.glides.mock.calls[0]![0];
+      } finally {
+        stage.view.unmount();
+      }
+    };
+    const body = room([]);
+    const both = room([
+      { x: 60, y: 0, z: 0 },
+      { x: 100, y: 10, z: 0 }
+    ]);
+    // From 40 mm of body to 120 mm of body and drawing.
+    expect(both.position.distanceTo(both.target)).toBeGreaterThan(
+      body.position.distanceTo(body.target) * 2
+    );
+  });
+
+  // The plane prompt stands at half: the camera had made room for it, and
+  // Finish came back to that, small in the top of a stage with no sheet.
+  it('comes back from a sketch to the view from before its plane prompt', () => {
+    const props = viewerProps();
+    const stage = mount(props, true);
+    try {
+      const since = openSheet(stage);
+      expect(stage.glides).toHaveBeenCalledTimes(1);
+      const sketching = {
+        ...props,
+        sketchMode: sketchOn({ x: 0, y: 0, z: 0 })
+      };
+      stage.rerender(sketching);
+      settle();
+      closeSheet(stage, since);
+      stage.rerender(props);
+      settle();
+      near(settled(stage.glides).at(-1)!, [140, -160, 120, 0, 0, 0]);
+      stage.glides.mockClear();
+      // Moved with the prompt up, the view on screen is the one to keep.
+      const again = openSheet(stage);
+      swipe(stage.view);
+      clock += 5;
+      stage.rerender({ ...sketching });
+      settle();
+      closeSheet(stage, again);
+      stage.rerender(props);
+      settle();
+      expect(settled(stage.glides).at(-1)![0]).not.toBeCloseTo(140, 0);
+    } finally {
+      stage.view.unmount();
+    }
+  });
+
+  // The sketch gives back the view from before it, and what that view was:
+  // Fit pressed in the sketch had the next turn refit one the user placed.
+  it.each([
+    ['a fit', true],
+    ['a placed view', false]
+  ])('comes back from a sketch to %s as such', (_, fitted) => {
+    const turn = measuredCanvas();
+    const props = viewerProps();
+    const stage = mount(props, true);
+    try {
+      if (fitted) stage.rerender({ ...props, fitSignal: 1 });
+      else swipe(stage.view);
+      settle();
+      const out = { ...props, fitSignal: fitted ? 1 : 0 };
+      const sketch = { ...out, sketchMode: sketchOn({ x: 0, y: 0, z: 0 }) };
+      stage.rerender(sketch);
+      settle();
+      if (fitted) swipe(stage.view);
+      else stage.rerender({ ...sketch, fitSignal: 1 });
+      settle();
+      stage.rerender({ ...out, fitSignal: 1 });
+      settle();
+      stage.glides.mockClear();
+      layout.clear = true;
+      turn(stage, SIDEWAYS);
+      expect(stage.glides).toHaveBeenCalledTimes(fitted ? 1 : 0);
+    } finally {
+      stage.view.unmount();
+    }
+  });
+
+  /** A preview of `PLATE` grown to `half` wide each way by a typed value. */
+  const grown = (half: number) => {
+    const plate = {
+      ...PLATE,
+      bbox: {
+        min: { x: -half, y: -half, z: -1 },
+        max: { x: half, y: half, z: 1 }
+      },
+      mesh: {
+        ...PLATE.mesh,
+        vertices: Float32Array.of(
+          -half,
+          -half,
+          1,
+          half,
+          -half,
+          1,
+          half,
+          half,
+          1
+        )
+      }
+    } as unknown as ModelViewerProps['bodies'][number];
+    return {
+      bodies: [plate],
+      creationFrame: {
+        before: {},
+        after: { plate },
+        features: []
+      } as unknown as ModelViewerProps['creationFrame']
+    };
+  };
+
+  // A box typed 100 mm wide was framed as its keypad closed, then the camera
+  // glided back to the view from before and the box ran off both sides.
+  it.each([
+    ['its keypad', false],
+    ['a sheet the camera had made room for', true]
+  ])('fits a typed size again in the room %s leaves', (_, asks) => {
+    const props = viewerProps();
+    const stage = mount(props, true);
+    try {
+      const since = openSheet(stage, asks);
+      stage.glides.mockClear();
+      stage.rerender({ ...props, ...grown(200) });
+      settle();
+      expect(stage.glides).toHaveBeenCalledTimes(1);
+      const framed = stage.glides.mock.calls[0]![0];
+      closeSheet(stage, since);
+      expect(stage.glides).toHaveBeenCalledTimes(2);
+      const fitted = stage.glides.mock.calls[1]![0];
+      // The same box, from as far back; the view before stood at 240.
+      expect(framed.position.distanceTo(framed.target)).toBeGreaterThan(600);
+      expect(fitted.position.distanceTo(fitted.target)).toBeGreaterThan(600);
+    } finally {
+      stage.view.unmount();
+    }
+  });
+
+  it('fits what is being made there, not the whole project', () => {
+    const props = viewerProps();
+    const { bodies, creationFrame } = grown(200);
+    const far = {
+      ...PLATE,
+      bodyId: 'far',
+      mesh: {
+        ...PLATE.mesh,
+        vertices: PLATE.mesh.vertices.map((value, index) =>
+          index % 3 === 0 ? value + 5000 : value
+        )
+      }
+    } as unknown as ModelViewerProps['bodies'][number];
+    const stage = mount({ ...props, bodies: [far] }, true);
+    try {
+      const since = openSheet(stage, false);
+      stage.glides.mockClear();
+      stage.rerender({
+        ...props,
+        bodies: [far, ...bodies],
+        creationFrame: {
+          ...creationFrame!,
+          before: { far } as never,
+          after: { ...creationFrame!.after, far } as never
+        }
+      });
+      settle();
+      closeSheet(stage, since);
+      const fitted = stage.glides.mock.calls.at(-1)![0];
+      expect(stage.glides).toHaveBeenCalledTimes(2);
+      expect(Math.abs(fitted.target.x)).toBeLessThan(500);
+    } finally {
+      stage.view.unmount();
+    }
+  });
+
+  // A preview slower than its keypad, or a pattern's first with no sheet up.
+  it('owes the next sheet nothing for a frame made with none up', () => {
+    const props = viewerProps();
+    const stage = mount(props, true);
+    try {
+      stage.rerender({ ...props, ...grown(200) });
+      settle();
+      const framed = settled(stage.glides)[0]!;
+      clock += 5;
+      closeSheet(stage, openSheet(stage, false));
+      expect(stage.glides).toHaveBeenCalledTimes(1);
+      throughASheet(stage);
+      expect(stage.glides).toHaveBeenCalledTimes(3);
+      near(settled(stage.glides).at(-1)!, framed);
+    } finally {
+      stage.view.unmount();
+    }
+  });
+
+  describe('a zoom the screen was turned over', () => {
+    const observers: ((entries: never[]) => void)[] = [];
+    beforeEach(() => {
+      observers.length = 0;
+      vi.stubGlobal(
+        'ResizeObserver',
+        class {
+          constructor(run: (entries: never[]) => void) {
+            observers.push(run);
+          }
+          observe() {}
+          disconnect() {}
+          unobserve() {}
+        }
+      );
+    });
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    const resizeTo = (width: number) => {
+      vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(
+        width
+      );
+      act(() => observers.forEach((run) => run([])));
+      settle();
+    };
+    /** Close to one corner of the plate. */
+    const close: ModelViewerProps['initialView'] = {
+      position: [14, -16, 12],
+      target: [10, 0, 0],
+      orthographicZoom: 1
+    };
+
+    it('is what a sheet opened over it leaves alone', () => {
+      const stage = mount({ ...viewerProps(), initialView: close }, true);
+      try {
+        resizeTo(700);
+        openSheet(stage);
+        expect(stage.glides).not.toHaveBeenCalled();
+      } finally {
+        stage.view.unmount();
+      }
+    });
+
+    // Recorded in the sketch, it had History cover the model afterwards.
+    it('is forgotten with the sketch it was made in', () => {
+      const props = viewerProps();
+      const stage = mount(props, true);
+      try {
+        const drawn = [
+          { x: 0, y: 0, z: 0 },
+          { x: 2, y: 2, z: 0 }
+        ];
+        stage.rerender({
+          ...props,
+          sketchMode: sketchOn({ x: 0, y: 0, z: 0 }, drawn)
+        });
+        settle();
+        resizeTo(700);
+        stage.rerender(props);
+        settle();
+        stage.glides.mockClear();
+        openSheet(stage);
+        expect(stage.glides).toHaveBeenCalledTimes(1);
+      } finally {
+        stage.view.unmount();
+      }
+    });
+
+    it.each(['autoFrame', 'creationFrame'] as const)(
+      'is forgotten once the app frames a new body (%s)',
+      (prop) => {
+        const props = { ...viewerProps(), initialView: close };
+        const stage = mount(props, true);
+        try {
+          resizeTo(700);
+          const { bodies, creationFrame } = grown(200);
+          stage.rerender({ ...props, bodies, [prop]: creationFrame });
+          settle();
+          expect(stage.glides).toHaveBeenCalledTimes(1);
+          openSheet(stage);
+          expect(stage.glides).toHaveBeenCalledTimes(2);
+        } finally {
+          stage.view.unmount();
+        }
+      }
+    );
   });
 
   it('gives nothing back in the regular workspace, whose panels stay', () => {

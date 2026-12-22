@@ -321,9 +321,19 @@ test('landscape: closing the side sheet gives the model its room back', async ({
 }) => {
   test.setTimeout(180_000);
   await bracketHeldLandscape(page);
+  // Longer than the turned stage's settle and the viewer's two frames.
+  await page.waitForTimeout(1_000);
+  const width = (model: Box) => model.right - model.left;
+  const turned = width(await restingModel(page));
   await historyBeside(page);
   await closeSheet(page);
   await expectMiddleOfStage(page);
+  // At the size the turn gave it, not the upright view's.
+  await expect
+    .poll(async () => Math.abs(width(await restingModel(page)) - turned), {
+      timeout: 20_000
+    })
+    .toBeLessThan(2);
 });
 
 // The simulator's exact sequence: opened upright, History held landscape,

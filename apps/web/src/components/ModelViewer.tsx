@@ -407,13 +407,21 @@ import {
 } from '../lib/autoCamera';
 import {
   boxKey,
+  CLEAR_STAGE_CAMERA,
+  fitStands,
   givenBack,
+  heldThroughTurn,
   holdView,
+  sameCanvas,
+  stillOwed,
   takenSince,
+  viewBeforeSheet,
   type CameraUse,
-  type HeldView
+  type StageCamera,
+  type StageFit
 } from '../lib/heldView';
 import {
+  compactSheetStands,
   compactSideSheetRect,
   cornersClearOfStage,
   cornersOffCanvas,
@@ -3268,22 +3276,7 @@ const WHOLE_CANVAS: NdcFrame = {
   maxY: 1.02
 };
 
-/**
- * What the compact stage remembers between the camera moves the app makes
- * there: the view it owes back, the last fit, and whether a turned screen
- * had shown the whole model.
- */
-interface StageCamera {
-  held: HeldView | null;
-  /** The last fit, whoever asked for it, and the canvas it was made for. */
-  fit: { at: number; width: number; height: number } | null;
-  /**
-   * The canvas changed size, showing the whole model until then or not. Kept
-   * until the camera is fitted, given back or taken, so a zoom made upright
-   * is still one after a turn that showed the whole model and one back.
-   */
-  resized: { at: number; whole: boolean } | null;
-}
+type StageCameraRef = MutableRefObject<StageCamera>;
 
 function cameraUse(
   context: Pick<SceneContext, 'cameraInputAt' | 'cameraRequestedAt'>
@@ -3295,16 +3288,21 @@ function cameraUse(
 }
 
 /** Records a fit the camera is about to make (`StageCamera.fit`). */
-function noteFit(stage: StageCamera, canvas: HTMLElement) {
+function noteFit(stage: StageCameraRef, canvas: HTMLElement) {
   const { width, height } = canvas.getBoundingClientRect();
-  stage.fit = { at: performance.now(), width, height };
-  stage.resized = null;
+  stage.current = {
+    ...stage.current,
+    fit: { at: performance.now(), width, height },
+    resized: null
+  };
 }
 
 /**
- * Keeps the compact stage's view before the app moves the camera for what
- * opened over it, to give back once that has gone (`lib/heldView.ts`). The
- * regular workspace's panels stay open, so it holds none.
+ * Keeps the compact stage's view before the app moves the camera for the
+ * sheet standing over it, to give back once that has gone
+ * (`lib/heldView.ts`). With no sheet up nothing would ask for it back, and
+ * it would wait for the next one to close; the regular workspace's panels
+ * stay open, so it holds none.
  */
 function holdStageView(
   context: Pick<
@@ -3317,30 +3315,34 @@ function holdStageView(
     | 'projection'
     | 'renderer'
   >,
-  stage: StageCamera
+  stage: StageCameraRef
 ) {
   const canvas = context.renderer.domElement;
-  if (!canvas.closest('.app-shell[data-shell="compact"]')) return;
+  if (!compactSheetStands(canvas)) return;
   const { width, height } = canvas.getBoundingClientRect();
   const box = visibleBox(context.bodyGroup.children);
-  stage.held = holdView(
-    stage.held,
-    {
-      view: context.captureView(),
-      projection: context.projection,
-      at: performance.now(),
-      width,
-      height,
-      model: boxKey(box),
-      whole:
-        box.isEmpty() ||
-        cornersWithinFrame(
-          projectedCorners(box, context.activeCamera),
-          WHOLE_CANVAS
-        )
-    },
-    cameraUse(context)
-  );
+  stage.current = {
+    ...stage.current,
+    held: holdView(
+      stage.current.held,
+      {
+        view: context.captureView(),
+        projection: context.projection,
+        at: performance.now(),
+        width,
+        height,
+        model: boxKey(box),
+        whole:
+          box.isEmpty() ||
+          cornersWithinFrame(
+            projectedCorners(box, context.activeCamera),
+            WHOLE_CANVAS
+          ),
+        fit: stage.current.fit
+      },
+      cameraUse(context)
+    )
+  };
 }
 
 export function startRequestedView(
@@ -3421,7 +3423,7 @@ function stageNamedView(
     SceneContext,
     'activeCamera' | 'bodyGroup' | 'camera' | 'renderer'
   >,
-  stage: StageCamera,
+  stage: StageCameraRef,
   view: CameraPose,
   direction: THREE.Vector3
 ): CameraPose | null {
@@ -4084,11 +4086,7 @@ export function ModelViewer({
     topologyId: string;
     point: { x: number; y: number; z: number };
   } | null>(null);
-  const stageCameraRef = useRef<StageCamera>({
-    held: null,
-    fit: null,
-    resized: null
-  });
+  const stageCameraRef = useRef(CLEAR_STAGE_CAMERA);
   const sketchModeRef = useRef(sketchMode);
   sketchModeRef.current = sketchMode;
   // I40: selecting sketch geometry opens its editor beside the rail, over
@@ -4423,6 +4421,10 @@ export function ModelViewer({
     target: THREE.Vector3;
     up: THREE.Vector3;
     projection: ProjectionMode;
+    /** Landed on exactly: a view a sheet had moved the camera from. */
+    view: ViewportCameraState | null;
+    /** The fit that made it, if it is still one. */
+    fit: StageFit | null;
   } | null>(null);
   /** Live offset-handle rig; owned by the offsetHandle effect below. */
   const offsetRigRef = useRef<DragRig | null>(null);
@@ -15908,7 +15910,7 @@ export function ModelViewer({
         measureFitFrame(renderer.domElement),
         fill
       );
-      noteFit(stageCameraRef.current, renderer.domElement);
+      noteFit(stageCameraRef, renderer.domElement);
       cameraRig.startTween(
         pose,
         () => {
@@ -16316,12 +16318,15 @@ export function ModelViewer({
         ) {
           const box = visibleBox(bodyGroup.children);
           if (!box.isEmpty()) {
-            stageCameraRef.current.resized = {
-              at: performance.now(),
-              whole: cornersWithinFrame(
-                projectedCorners(box, context.activeCamera),
-                WHOLE_CANVAS
-              )
+            stageCameraRef.current = {
+              ...stageCameraRef.current,
+              resized: {
+                at: performance.now(),
+                whole: cornersWithinFrame(
+                  projectedCorners(box, context.activeCamera),
+                  WHOLE_CANVAS
+                )
+              }
             };
           }
         }
@@ -18476,7 +18481,7 @@ export function ModelViewer({
           fill.margin,
           fill
         );
-        noteFit(stageCameraRef.current, canvas);
+        noteFit(stageCameraRef, canvas);
         if (context.projection === 'orthographic') {
           context.syncOrthographic(true);
         }
@@ -19299,7 +19304,7 @@ export function ModelViewer({
         const travel = anchor.sub(moved);
         const perspective = context.camera;
         const heldUp = perspective.up.clone();
-        holdStageView(context, stageCameraRef.current);
+        holdStageView(context, stageCameraRef);
         context.startCameraTween(
           {
             position: perspective.position.clone().add(travel),
@@ -20189,7 +20194,7 @@ export function ModelViewer({
       const travel = anchor.sub(moved);
       const perspective = context.camera;
       const heldUp = perspective.up.clone();
-      holdStageView(context, stageCameraRef.current);
+      holdStageView(context, stageCameraRef);
       context.startCameraTween(
         {
           position: perspective.position.clone().add(travel),
@@ -21055,17 +21060,35 @@ export function ModelViewer({
       moved: false,
       pressPoint: null
     };
-    // Save the pose to restore, then glide head-on to the plane.
+    // Save the pose to restore, then glide head-on to the plane. Started
+    // from the plane prompt, whose sheet had moved the camera to make room,
+    // it comes back to the view from before that sheet: the shrunken one
+    // stood in the top half of a stage with no sheet on it.
+    const use = cameraUse(context);
+    const before = viewBeforeSheet(
+      stageCameraRef.current.held,
+      context.renderer.domElement.getBoundingClientRect(),
+      use
+    );
+    const lastFit = before ? before.fit : stageCameraRef.current.fit;
     const returnPose = {
-      position: context.camera.position.clone(),
-      target: context.controls.target.clone(),
+      position: before
+        ? new THREE.Vector3(...before.view.position)
+        : context.camera.position.clone(),
+      target: before
+        ? new THREE.Vector3(...before.view.target)
+        : context.controls.target.clone(),
+      // Making room kept the direction and the roll.
       up: sketchReturnUp(context.camera),
-      projection: context.projection
+      projection: before?.projection ?? context.projection,
+      view: before?.view ?? null,
+      fit: fitStands(lastFit, use) ? lastFit : null
     };
     sketchReturnRef.current = returnPose;
     // The sketch brings its own view, and gives back the one before it: what
-    // a sheet owed the stage outside it is not this one's to restore.
-    stageCameraRef.current.held = null;
+    // the stage outside it owed a sheet, or knew of its last fit and turn,
+    // says nothing of this one.
+    stageCameraRef.current = CLEAR_STAGE_CAMERA;
     const origin = new THREE.Vector3(
       sketchBasis.origin.x,
       sketchBasis.origin.y,
@@ -21155,7 +21178,7 @@ export function ModelViewer({
         stage
       );
     })();
-    const distance = Math.max(context.camera.position.distanceTo(origin), 40);
+    const distance = Math.max(returnPose.position.distanceTo(origin), 40);
     const entry = sketchEntryPose(sketchBasis, distance);
     const planePose: CameraPose = {
       position: new THREE.Vector3(
@@ -21240,12 +21263,20 @@ export function ModelViewer({
         centerTarget.hidden = true;
       }
       context.setRotationLocked(false);
-      stageCameraRef.current.held = null;
+      stageCameraRef.current = CLEAR_STAGE_CAMERA;
       const saved = sketchReturnRef.current;
       sketchReturnRef.current = null;
       if (saved) {
         sketchLeftPoseRef.current = drawnPose(context);
         context.applyProjection(saved.projection);
+        // Whatever was done to the sketch's view, a fit come back to is one.
+        if (saved.fit) {
+          stageCameraRef.current = {
+            ...CLEAR_STAGE_CAMERA,
+            fit: { ...saved.fit, at: performance.now() }
+          };
+        }
+        const { view } = saved;
         context.startCameraTween(
           {
             position: saved.position,
@@ -21254,7 +21285,7 @@ export function ModelViewer({
             near: context.camera.near,
             far: context.camera.far
           },
-          undefined,
+          view ? () => context.restoreView(view, saved.projection) : undefined,
           { ease: sketchGlideEase, durationMs: SKETCH_GLIDE_MS }
         );
       }
@@ -21851,7 +21882,7 @@ export function ModelViewer({
       measureFitFrame(canvas),
       fill
     );
-    noteFit(stageCameraRef.current, canvas);
+    noteFit(stageCameraRef, canvas);
     context.startCameraTween(
       pose,
       () => {
@@ -21907,6 +21938,8 @@ export function ModelViewer({
       // view, because the clear stage changes with whatever card is open.
       AUTO_FRAME_MARGIN_NDC
     );
+    // What a turned screen had shown is no longer the view.
+    stageCameraRef.current = { ...stageCameraRef.current, resized: null };
     context.startCameraTween(
       pose,
       () => {
@@ -21942,12 +21975,13 @@ export function ModelViewer({
         ) {
           return;
         }
-        const created = createdBodiesToFrame(
+        const createdIds = createdBodiesToFrame(
           creationFrame.before,
           creationFrame.after,
           creationFrame.features,
           creationFrame.startsPattern
-        ).flatMap((bodyId) => {
+        );
+        const created = createdIds.flatMap((bodyId) => {
           const object = context.objectsByBodyId.get(bodyId);
           return object?.visible ? [object] : [];
         });
@@ -21976,7 +22010,15 @@ export function ModelViewer({
           CREATION_FRAME_MARGIN,
           stage
         );
-        holdStageView(context, stageCameraRef.current);
+        // From here the view is of what is being made. The keypad it was
+        // typed on goes at once: the view from before it is not given back,
+        // a box typed wider ran off both sides of that, but the box is
+        // fitted again in the room the keypad leaves.
+        stageCameraRef.current = {
+          ...stageCameraRef.current,
+          held: { view: null, at: performance.now(), bodies: createdIds },
+          resized: null
+        };
         // The same glide a fit makes; reduced motion lands it at once.
         context.startCameraTween(
           pose,
@@ -22069,7 +22111,7 @@ export function ModelViewer({
         handledClearStageRef.current = latest;
         return;
       }
-      const targets = [
+      let targets = [
         ...context.bodyGroup.children,
         ...(parameterPreviewController.current?.group.children ?? [])
       ].filter((child) => child.visible);
@@ -22079,13 +22121,24 @@ export function ModelViewer({
         return;
       }
       handledClearStageRef.current = latest;
-      const stageCamera = stageCameraRef.current;
+      // In a sketch the drawing is what must stay in view, and it may lie
+      // beside the bodies.
+      const sketch = sketchModeRef.current;
+      if (sketch?.frame?.kind === 'content' && sketch.frame.points.length > 0) {
+        const drawing = new THREE.Points(
+          new THREE.BufferGeometry().setFromPoints(
+            sketch.frame.points.map(({ x, y, z }) => new THREE.Vector3(x, y, z))
+          )
+        );
+        targets.push(drawing);
+        reached.expandByObject(drawing);
+      }
+      const { held, fit, resized } = stageCameraRef.current;
       const canvas = context.renderer.domElement;
       const corners = projectedCorners(reached, context.activeCamera);
       const compact = canvas.closest('.app-shell[data-shell="compact"]');
       const { width, height } = canvas.getBoundingClientRect();
       const use = cameraUse(context);
-      const resized = stageCamera.resized;
       // A model the change left wholly off the screen is brought back
       // whoever placed the camera: no view anyone chose shows none of it. A
       // zoom that still shows part of it stands.
@@ -22093,11 +22146,11 @@ export function ModelViewer({
       if (pending.giveBack) {
         // What rose over the stage has gone: the view from before it, if the
         // camera moved for it and is still as that left it.
-        const held = stageCamera.held;
-        stageCamera.held = null;
+        stageCameraRef.current = { ...stageCameraRef.current, held: null };
         const back = givenBack(
           held,
           {
+            since: pending.since,
             width,
             height,
             model: boxKey(visibleBox(context.bodyGroup.children)),
@@ -22110,43 +22163,68 @@ export function ModelViewer({
                 canvas,
                 projectedCorners(reached, camera)
               );
-            }
+            },
+            lost,
+            sketching: sketch !== null
           },
           use
         );
-        if (back === 'view') {
-          stageCamera.resized = null;
-          glideToView(context, held!.view, held!.projection);
+        if (back === 'view' && held?.view) {
+          // As it was before the sheet, a fit or not.
+          stageCameraRef.current = { ...CLEAR_STAGE_CAMERA, fit: held.fit };
+          glideToView(context, held.view, held.projection);
           return;
         }
-        if (back === null && !lost) return;
-      } else if (verdict === 'drop') {
-        // The user's view stands. `rescue`: Fit pressed beside a phone's side
-        // sheet framed the model left of the middle, off the narrow stage
-        // once turned upright.
-        if (!pending.rescue || !lost) return;
+        if (back === null) return;
+        const owed = stillOwed(held, pending.since, use);
+        const made = (owed?.view === null ? (owed.bodies ?? []) : []).flatMap(
+          (bodyId) => {
+            const object = context.objectsByBodyId.get(bodyId);
+            return object?.visible ? [object] : [];
+          }
+        );
+        if (made.length > 0) targets = made;
       } else {
-        // Turned, or its window resized, a view nobody has touched since it
-        // was fitted is fitted again; the one that filled an upright phone
-        // stood in the middle fifth of it held landscape.
-        const fit = stageCamera.fit;
-        const refit =
-          compact !== null &&
-          fit !== null &&
-          use.inputAt < fit.at &&
-          use.requestedAt <= fit.at &&
-          (Math.abs(fit.width - width) >= 1 ||
-            Math.abs(fit.height - height) >= 1);
-        // In plain view, beside the guide's card or above it, it stays.
-        if (!refit && cornersClearOfStage(canvas, corners)) return;
-        // Zoomed in on a part of it, the user is looking there: a sheet
-        // opened over the stage must not back the camera out of it.
-        const whole =
-          resized && !takenSince(resized.at, use)
-            ? resized.whole
-            : cornersWithinFrame(corners, WHOLE_CANVAS);
-        if (compact && !refit && !whole && !(pending.rescue && lost)) return;
-        holdStageView(context, stageCamera);
+        let turned = pending.rescue === true;
+        if (verdict === 'drop') {
+          // The user's view stands. `rescue`: Fit pressed beside a phone's
+          // side sheet framed the model left of the middle, off the narrow
+          // stage once turned upright.
+          if (!turned || !lost) return;
+        } else {
+          // Turned, or its window resized, a view nobody has touched since it
+          // was fitted is fitted again; the one that filled an upright phone
+          // stood in the middle fifth of it held landscape.
+          const refit =
+            compact !== null &&
+            fitStands(fit, use) &&
+            !sameCanvas(fit, { width, height });
+          // In plain view, beside the guide's card or above it, it stays.
+          if (!refit && cornersClearOfStage(canvas, corners)) return;
+          // Zoomed in on a part of it, the user is looking there: a sheet
+          // opened over the stage must not back the camera out of it.
+          const whole =
+            resized && !takenSince(resized.at, use)
+              ? resized.whole
+              : cornersWithinFrame(corners, WHOLE_CANVAS);
+          if (compact && !refit && !whole && !(turned && lost)) return;
+          turned ||= refit;
+        }
+        if (turned) {
+          stageCameraRef.current = {
+            ...stageCameraRef.current,
+            held: heldThroughTurn(
+              held,
+              {
+                at: performance.now(),
+                sheetStands: compactSheetStands(canvas)
+              },
+              use
+            )
+          };
+        } else {
+          holdStageView(context, stageCameraRef);
+        }
       }
       const stage = measureClearStageRequestFrame(canvas);
       if (!stage) return;
@@ -22159,7 +22237,7 @@ export function ModelViewer({
         stage,
         { ...fill, ...(compact ? heldRoll(context.camera) : {}) }
       );
-      noteFit(stageCamera, canvas);
+      noteFit(stageCameraRef, canvas);
       context.startCameraTween(
         pose,
         () => {
@@ -22191,7 +22269,7 @@ export function ModelViewer({
       sketchModeRef.current
         ? undefined
         : (view, direction) =>
-            stageNamedView(context, stageCameraRef.current, view, direction)
+            stageNamedView(context, stageCameraRef, view, direction)
     );
   }, [viewRequest]);
 

@@ -97,6 +97,17 @@ export function compactSideSheetRect(canvas: HTMLElement): DOMRect | null {
 }
 
 /**
+ * Whether the compact workspace's sheet stands over the stage, at half or
+ * full: the sheet that gives its room back as it goes (`useStageRoom`).
+ */
+export function compactSheetStands(canvas: HTMLElement): boolean {
+  const sheet = compactShell(canvas)?.querySelector<HTMLElement>(
+    '.compact-sheet:not([hidden])'
+  );
+  return sheet?.dataset.detent === 'half' || sheet?.dataset.detent === 'full';
+}
+
+/**
  * Whether the modeling guide's card changes the clear stage on `canvas`: a
  * phone's across it, a wider stage's over its corner. The card asks for
  * the model to be framed clear of it only then; where it changes nothing
