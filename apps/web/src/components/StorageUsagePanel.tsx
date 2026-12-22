@@ -74,6 +74,8 @@ interface StorageUsagePanelProps {
   onShowTrash?(): void;
   onOpenAccountSettings?(): void;
   onSignIn?(): void;
+  /** False where this server offers no sign-in: the note leaves it out. */
+  signInAvailable?: boolean;
 }
 
 /**
@@ -99,7 +101,8 @@ export function StorageUsagePanel({
   onClose,
   onShowTrash,
   onOpenAccountSettings,
-  onSignIn
+  onSignIn,
+  signInAvailable = true
 }: StorageUsagePanelProps) {
   const panelRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef(onClose);
@@ -316,7 +319,10 @@ export function StorageUsagePanel({
           <span className="storage-panel-lead" aria-hidden="true">
             <Info size={14} />
           </span>
-          <span>Projects stay {host.place}. Sign in to use them anywhere.</span>
+          <span>
+            Projects stay {host.place}.
+            {signInAvailable && ' Sign in to use them anywhere.'}
+          </span>
         </div>
       )}
 
@@ -372,14 +378,16 @@ export function StorageUsagePanel({
                     <Shield size={14} />
                   )}
                 </span>
-                Kept
+                {host.storage === 'App storage'
+                  ? 'May be cleared'
+                  : 'Browser may clear it'}
               </dt>
               <dd>
                 {device.persisted
-                  ? 'Until you clear it'
+                  ? 'No'
                   : signedIn
-                    ? 'May be cleared if space runs low'
-                    : 'May be cleared if space runs low. Export or sign in to keep a copy.'}
+                    ? 'If space runs low'
+                    : 'If space runs low. Export or sign in to keep a copy.'}
               </dd>
             </div>
           )}

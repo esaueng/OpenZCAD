@@ -334,8 +334,20 @@
     color: var(--color-accent-hi);
   }
 
+  /* The row keeps its width for its words and lends its end to the actions
+     while they show, fading out under them: cut short for buttons that were
+     not there, "Revolve, chamfer, bo…" never said the rest. */
   .demo-item {
-    --demo-action-inset: 54px;
+    --demo-action-inset: 0px;
+    --demo-action-room: 54px;
+  }
+
+  .demo-item:is([data-pointer-hover], :has(:focus-visible)) .demo-card-title {
+    mask-image: linear-gradient(
+      to left,
+      transparent calc(var(--demo-action-room) - 8px),
+      #000 calc(var(--demo-action-room) + 16px)
+    );
   }
 
   .demo-actions-toggle {
@@ -393,7 +405,8 @@
 /* A touchscreen with a mouse can use either interaction on the same card. */
 @media (any-hover: hover) and (any-pointer: fine) and (any-pointer: coarse) {
   .demo-item {
-    --demo-action-inset: 98px;
+    --demo-action-inset: 50px;
+    --demo-action-room: 48px;
   }
 
   .demo-actions-toggle {

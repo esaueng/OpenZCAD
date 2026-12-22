@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { readLibraryLayout, saveLibraryLayout } from './libraryLayout';
+import {
+  readLibraryEmpty,
+  readLibraryLayout,
+  saveLibraryEmpty,
+  saveLibraryLayout
+} from './libraryLayout';
 
 describe('library layout reservation', () => {
   it('retains recovery footer positions beyond the project count when empty folders precede them', () => {
@@ -98,5 +103,18 @@ describe('library layout reservation', () => {
         footers: []
       })
     ).not.toThrow();
+  });
+});
+
+describe('whether the library was empty', () => {
+  it('is unknown until a read says so, and outlives the tab', () => {
+    localStorage.clear();
+    expect(readLibraryEmpty()).toBeNull();
+    saveLibraryEmpty(true);
+    sessionStorage.clear();
+    expect(readLibraryEmpty()).toBe(true);
+    saveLibraryEmpty(false);
+    expect(readLibraryEmpty()).toBe(false);
+    localStorage.clear();
   });
 });

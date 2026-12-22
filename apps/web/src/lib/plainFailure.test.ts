@@ -1,15 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import {
   describeFailure,
-  describeProjectImportFailure,
-  describeShaprImportFailure,
-  describeShareOpenFailure,
-  unsupportedImportMessage,
   OFFLINE_FAILURE_MESSAGE,
   SERVER_FAILURE_MESSAGE,
   UNREACHABLE_FAILURE_MESSAGE,
   UNREADABLE_REPLY_MESSAGE
 } from './plainFailure';
+import {
+  describeProjectImportFailure,
+  describeShaprImportFailure,
+  unsupportedImportMessage
+} from './importFailureText';
+import { describeShareOpenFailure } from './shareOpenFailure';
 
 class HttpError extends Error {
   constructor(
@@ -153,6 +155,22 @@ describe('describeShaprImportFailure', () => {
 });
 
 describe('describeShareOpenFailure', () => {
+  it('says a refused link is off, with the raw refusal under Details', () => {
+    for (const status of [401, 403]) {
+      expect(
+        describeShareOpenFailure(
+          Object.assign(new Error('Authentication required.'), { status }),
+          null
+        )
+      ).toEqual({
+        message: 'This link no longer works. The owner may have turned it off.',
+        guidance: 'Ask the owner for a new link.',
+        retryable: false,
+        detail: `${status}: Authentication required.`
+      });
+    }
+  });
+
   it('does not send the visitor after the connection for a 500', () => {
     const failure = describeShareOpenFailure(
       new HttpError(500, 'Internal error'),

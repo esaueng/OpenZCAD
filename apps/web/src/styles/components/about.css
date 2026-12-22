@@ -391,11 +391,9 @@
 
 .about-upgrade {
   align-self: end;
-}
-
-.about-upgrade:disabled {
-  cursor: default;
-  opacity: 0.6;
+  color: var(--color-text-muted);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
 }
 
 /* The Start screen column's foot: About, under the account readout. */
@@ -624,6 +622,9 @@
   flex: none;
   padding: var(--sp-3);
   background: var(--color-bg);
+  /* Down through the home indicator's strip, where the page showed as it
+     scrolled past. */
+  box-shadow: 0 env(safe-area-inset-bottom) 0 var(--color-bg);
 }
 
 :root[data-shell='compact'] .welcome-dialog .about-actions > button {
@@ -635,8 +636,4 @@
 :root[data-shell='compact'] .about-plan-card {
   padding: var(--sp-3);
   background: var(--color-surface);
-}
-
-:root[data-shell='compact'] .about-upgrade {
-  min-height: var(--compact-target, 44px);
 }

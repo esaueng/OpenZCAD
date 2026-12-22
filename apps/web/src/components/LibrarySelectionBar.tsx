@@ -30,6 +30,7 @@ export function LibrarySelectionBar({
   inFolderId,
   allPinned,
   moveMenuOpen,
+  moveMenuInSheet = false,
   onMoveMenuOpenChange,
   onSelectAll,
   onClear,
@@ -50,6 +51,8 @@ export function LibrarySelectionBar({
   inFolderId: string | null;
   allPinned: boolean;
   moveMenuOpen: boolean;
+  /** A phone lists the folders in its action sheet (CompactLibrary) instead. */
+  moveMenuInSheet?: boolean;
   onMoveMenuOpenChange(open: boolean): void;
   onSelectAll(): void;
   onClear(): void;
@@ -71,7 +74,7 @@ export function LibrarySelectionBar({
   }, [moveMenuOpen]);
 
   useEffect(() => {
-    if (!moveMenuOpen) return;
+    if (!moveMenuOpen || moveMenuInSheet) return;
     const dismiss = (event: Event) => {
       if (
         event.target instanceof Element &&
@@ -84,7 +87,7 @@ export function LibrarySelectionBar({
     globalThis.document.addEventListener('pointerdown', dismiss, true);
     return () =>
       globalThis.document.removeEventListener('pointerdown', dismiss, true);
-  }, [moveMenuOpen, onMoveMenuOpenChange]);
+  }, [moveMenuOpen, moveMenuInSheet, onMoveMenuOpenChange]);
 
   const plural = count === 1 ? 'project' : 'projects';
   const targets = folders.filter((folder) => folder.id !== inFolderId);
@@ -116,13 +119,19 @@ export function LibrarySelectionBar({
               aria-haspopup="menu"
               aria-expanded={moveMenuOpen}
               disabled={busy}
-              onClick={() => onMoveMenuOpenChange(!moveMenuOpen)}
+              onClick={(event) => {
+                // Where the sheet hands focus back to: Safari focuses no
+                // tapped button.
+                if (moveMenuInSheet)
+                  event.currentTarget.focus({ preventScroll: true });
+                onMoveMenuOpenChange(!moveMenuOpen);
+              }}
             >
               <Folder size={13} aria-hidden="true" />
               Move to
               <ChevronDown size={12} aria-hidden="true" />
             </button>
-            {moveMenuOpen && (
+            {moveMenuOpen && !moveMenuInSheet && (
               <div
                 ref={menuRef}
                 className="start-tile-menu oz-popover oz-menu start-selection-menu"
@@ -246,10 +255,12 @@ export function LibrarySelectionBar({
           type="button"
           className="start-selection-action is-destructive"
           disabled={busy}
+          aria-label="Move to trash"
           onClick={() => onMoveToShelf('deleted')}
         >
           <Trash2 size={13} aria-hidden="true" />
-          Move to trash
+          {/* A phone's equal columns have room for the one word. */}
+          {moveMenuInSheet ? 'Trash' : 'Move to trash'}
         </button>
       )}
       <button

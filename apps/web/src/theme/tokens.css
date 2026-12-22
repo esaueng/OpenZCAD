@@ -125,10 +125,10 @@
      ground. */
   --color-stage-ink: #ebedef;
   --color-stage-ink-muted: #9ba2ab;
-  /* Part cards are rendered on a near-black stage and stored that way. On
-     the dark palette `lighten` lets that stage take the card's own surface;
-     on the light one it would wash the part out, so the picture stays as
-     captured there. */
+  /* Part cards are drawn without a ground (partThumbnail.ts). Ones stored
+     before Dec 2026 carry a near-black stage: on the dark palette `lighten`
+     lets it take the card's own surface; on the light one that would wash
+     the part out, so those stay dark there until they are redrawn. */
   --thumbnail-blend: lighten;
   /* HUD cards that paint their own dark ground over the stage (orientation
      widget, pick lists, callouts, value chips) keep light text in every

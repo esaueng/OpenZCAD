@@ -65,7 +65,11 @@ for (const action of ['create', 'demo', 'import'] as const) {
       requested = true;
       await gate;
       await route.fulfill({
-        json: { document: old, project: { projectId: old.projectId, name: old.name }, mode: 'tweak' }
+        json: {
+          document: old,
+          project: { projectId: old.projectId, name: old.name },
+          mode: 'tweak'
+        }
       });
     });
     await page.goto('/');
@@ -74,11 +78,15 @@ for (const action of ['create', 'demo', 'import'] as const) {
       window.location.hash = `share=${'s'.repeat(43)}`;
     });
     await expect.poll(() => requested).toBe(true);
-    await expect(page.getByRole('main', { name: 'Shared model' })).toBeVisible();
-    await page.getByRole('button', { name: 'Back to projects', exact: true }).click();
+    await expect(
+      page.getByRole('main', { name: 'Shared model' })
+    ).toBeVisible();
+    await page
+      .getByRole('button', { name: 'Go to OpenZCAD', exact: true })
+      .click();
     const expected =
       action === 'demo'
-        ? 'Demo · Mounting Bracket'
+        ? 'Mounting Bracket'
         : `${action === 'create' ? 'Created' : 'Imported'} after pending share`;
     try {
       if (action === 'create') {
@@ -118,7 +126,9 @@ for (const action of ['create', 'demo', 'import'] as const) {
         release();
         await response;
         await page.waitForTimeout(250);
-        await expect(page.getByRole('tab', { name: 'Projects 0' })).toBeVisible();
+        await expect(
+          page.getByRole('tab', { name: 'Projects 0' })
+        ).toBeVisible();
         await expect(
           page.getByRole('button', { name: 'Make a copy', exact: true })
         ).toHaveCount(0);
@@ -153,7 +163,11 @@ test('a refused backup import keeps the active share model and URL', async ({
   );
   await page.route('**/api/share', (route) =>
     route.fulfill({
-      json: { document, project: { projectId: document.projectId, name: document.name }, mode: 'tweak' }
+      json: {
+        document,
+        project: { projectId: document.projectId, name: document.name },
+        mode: 'tweak'
+      }
     })
   );
   const token = 'a'.repeat(43);
@@ -298,8 +312,7 @@ test('the owner opening their own share link is offered the project, not a copy'
       new URL(response.url()).pathname === '/api/projects' &&
       response.ok()
     ) {
-      own = ((await response.json()) as { document: ProjectDocument })
-        .document;
+      own = ((await response.json()) as { document: ProjectDocument }).document;
     }
   });
   // The account lists the owner's project with its live link, as the

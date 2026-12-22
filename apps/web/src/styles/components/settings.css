@@ -926,6 +926,10 @@
   cursor: pointer;
 }
 
+.settings-auth-policy {
+  color: var(--color-accent-hi);
+}
+
 .settings-auth-link:hover:not(:disabled) {
   color: var(--color-text);
   text-decoration: underline;
@@ -1938,6 +1942,18 @@
   color: var(--color-error-text);
   font-size: var(--fs-xs);
   line-height: 1.4;
+}
+
+.settings-field-error.has-glyph {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  font-size: var(--fs-sm);
+}
+
+.settings-field-error.has-glyph > svg {
+  flex: none;
+  margin-top: 2px;
 }
 
 /* The 3D mouse's Reverse row: one chip per cap direction, pressed is

@@ -495,6 +495,11 @@
     padding-top: calc(env(safe-area-inset-top) + var(--sp-3));
   }
 
+  /* One row here, with the search in it, over the shelves' 64px. */
+  .compact-library-head.is-pending {
+    min-height: calc(env(safe-area-inset-top) + 120px);
+  }
+
   .start-screen[data-shell='compact'] .start-tile-grid:not(.is-list) {
     grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
     gap: var(--sp-3);

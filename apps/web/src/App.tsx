@@ -785,7 +785,12 @@ import {
   type CadBinaryExportFormat,
   type DesktopMenuCommand
 } from './lib/desktopBridge';
-import { isIosShell, nativeSignIn, NativeShellError } from './lib/nativeShell';
+import {
+  isIosShell,
+  nativeSessionAvailable,
+  nativeSignIn,
+  NativeShellError
+} from './lib/nativeShell';
 import { oneTapAppApprovalFromSearch } from './lib/appSignInApproval';
 import {
   meshProducerAtClick,
@@ -972,6 +977,7 @@ import type { AuthConfigStatus } from './components/SettingsPage';
 import {
   copyBaseName,
   demoBaseProjectId,
+  shownProjectName,
   DEMO_DEFINITIONS,
   VISUAL_SELECTION_ACCEPTANCE_DEMO
 } from './lib/demoDefinitions';
@@ -1197,12 +1203,17 @@ import {
   resolveImportedBlendFace
 } from './lib/interaction/filletFaceEdit';
 import { ToastHost } from './components/Toast';
+import {
+  libraryStatusToast,
+  type RaisedNotice
+} from './lib/libraryStatusToast';
+import { noticeName } from './lib/noticeName';
+import { signInOffered } from './lib/signInAvailability';
+import { startImportFate } from './lib/startImportDiscard';
 import { useConfirm } from './components/ConfirmDialog';
 import {
   describeFailure as describePlainFailure,
-  describeProjectImportFailure,
-  describeShareOpenFailure,
-  unsupportedImportMessage
+  UNREACHABLE_FAILURE_MESSAGE
 } from './lib/plainFailure';
 import {
   commandPaletteShortcut,
@@ -4351,6 +4362,8 @@ export function App() {
   const shelfWrites = useRef<Promise<unknown>>(Promise.resolve());
   const latestProjects = useRef(projects);
   latestProjects.current = projects;
+  /** The copy just made, which the listing shows only once it renders. */
+  const lastCopyRef = useRef<ProjectSummary | null>(null);
   const pendingOrganizations = useRef(new Map<string, ProjectOrganization>());
   useEffect(() => {
     for (const project of projects) {
@@ -4874,20 +4887,35 @@ export function App() {
   const [newBuildAvailable, setNewBuildAvailable] = useState(false);
   const [downloadInterrupted, setDownloadInterrupted] = useState(false);
   const toastIdRef = useRef(0);
+  const raisedNoticeRef = useRef<RaisedNotice | null>(null);
   const announce = useCallback(
     (
       message: string,
       action?: ToastAction,
-      options?: { repeatsStatusAt?: number; tone?: 'warning' }
+      options?: {
+        repeatsStatusAt?: number;
+        tone?: 'warning';
+        /** About the library: goes when a project opens. */
+        library?: boolean;
+        /** The status it restates is in the activity log already. */
+        unlogged?: boolean;
+      }
     ) => {
       toastIdRef.current += 1;
       const id = toastIdRef.current;
-      recordActivity({
-        level: options?.tone === 'warning' ? 'warning' : 'ready',
-        source: 'notice',
-        message
-      });
+      raisedNoticeRef.current = {
+        message,
+        at: Date.now(),
+        repeatsStatusAt: options?.repeatsStatusAt
+      };
+      if (!options?.unlogged)
+        recordActivity({
+          level: options?.tone === 'warning' ? 'warning' : 'ready',
+          source: 'notice',
+          message
+        });
       const repeats = {
+        ...(options?.library ? { library: true as const } : {}),
         ...(options?.repeatsStatusAt === undefined
           ? {}
           : { repeatsStatusAt: options.repeatsStatusAt }),
@@ -4897,8 +4925,10 @@ export function App() {
       // replaced by a text-only notice: the action moves into the slot the new
       // message would have taken, so Undo stays one click away no matter how
       // fast notices arrive.
+      // A library notice names one project, so an older one's Undo beside it
+      // would read as its own.
       setToast((current) => {
-        if (current?.action && !action) {
+        if (current?.action && !action && !options?.library) {
           return { id, message, action: current.action, ...repeats };
         }
         return { id, message, action, ...repeats };
@@ -4907,6 +4937,11 @@ export function App() {
     []
   );
   departureNoticeRef.current.show = announce;
+  // What the library said about its shelf is not about the project now open.
+  const inLibrary = doc === null;
+  useLayoutEffect(() => {
+    if (!inLibrary) setToast((current) => (current?.library ? null : current));
+  }, [inLibrary]);
   const dismissToast = useCallback((id: number) => {
     setToast((current) => (current?.id === id ? null : current));
   }, []);
@@ -4972,6 +5007,8 @@ export function App() {
    * CAD files dropped on the start screen, waiting for the project made for
    * them; `projectId` is that project's once it is on screen.
    */
+  /** The project a library import made, as it was when its file was read. */
+  const startImportMadeRef = useRef<ProjectDocument | null>(null);
   const pendingStartImportRef = useRef<{
     files: File[];
     projectId: string | null;
@@ -6783,7 +6820,7 @@ export function App() {
           token={sharedInvitation}
           userId={sessionUserId}
           shown={!settingsOpen}
-          onSignIn={() => openSettingsAt('account')}
+          onSignIn={openSignIn}
           onOpenEncryptionSettings={() => openSettingsAt('encryption')}
           onOpenProject={(projectId) => {
             setSharedInvitation(null);
@@ -9707,10 +9744,27 @@ export function App() {
     }
     if (editDisabledReason) return;
     pendingStartImportRef.current = null;
+    startImportMadeRef.current = doc;
     void handleImportFiles(pending.files);
     // handleImportFiles is this render's, which holds the new document.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [doc?.projectId, editDisabledReason]);
+  // When that import fails, the empty project made for it goes too, and the
+  // library it came from says why.
+  useEffect(() => {
+    const made = startImportMadeRef.current;
+    if (!made) return;
+    const fate = startImportFate(made, doc, importRun);
+    if (fate === 'wait') return;
+    startImportMadeRef.current = null;
+    if (fate === 'discard' && importRun?.outcome)
+      void discardFailedStartImport(
+        made,
+        `${importRun.fileName} was not imported. ${importRun.outcome.message}`
+      );
+    // As above: this render's functions.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [doc, importRun]);
   const parameterEditDisabledReasonRef = useRef(parameterEditDisabledReason);
   parameterEditDisabledReasonRef.current = parameterEditDisabledReason;
   const drawingEditDisabledReasonRef = useRef(drawingEditDisabledReason);
@@ -19090,7 +19144,16 @@ export function App() {
   }
 
   /** Settings at one section, fresh: a task flow, not a return visit. */
+  /** Settings opened by a Sign in button: its email field takes the focus. */
+  const [signInRequested, setSignInRequested] = useState(false);
+
+  function openSignIn() {
+    openSettingsAt('account');
+    setSignInRequested(true);
+  }
+
   function openSettingsAt(section: SettingsSectionId | null) {
+    setSignInRequested(false);
     updateSettingsViewState(
       section
         ? { open: true, activeSection: section, query: '', scrollTop: 0 }
@@ -19284,7 +19347,8 @@ export function App() {
       setSettingsMessage('Code sent. Check your email.');
       return response;
     } catch (error) {
-      setSettingsMessage(errorMessage(error, 'Could not send a sign-in code.'));
+      // The form says what went wrong, under the field it is about.
+      setSettingsMessage('');
       throw error;
     } finally {
       setSettingsBusy(false);
@@ -20038,7 +20102,7 @@ export function App() {
         if (definition.initialWorkspace)
           setWorkspaceMode(definition.initialWorkspace);
         if (!builtOriginal) {
-          setStatus(`Opened ${document.name}.`);
+          setStatus(`Opened ${shownProjectName(document.name)}.`);
           return;
         }
         setCloudAvailable(false);
@@ -20153,8 +20217,8 @@ export function App() {
           setSaveState(needsRepair ? 'repair' : 'offline');
           setStatus(
             needsRepair
-              ? `Opened ${localDocument.name}. Account copy needs repair; saved on this device.`
-              : `Opened ${localDocument.name}. Account unreachable; saved on this device.`
+              ? `Opened ${shownProjectName(localDocument.name)}. Account copy needs repair; saved on this device.`
+              : `Opened ${shownProjectName(localDocument.name)}. Account unreachable; saved on this device.`
           );
           return;
         }
@@ -20231,7 +20295,7 @@ export function App() {
         setStatus(
           (outcome.choice === 'local' && remoteDocument
             ? `Opened newer local edits for ${openedDocument.name}.`
-            : `Opened ${openedDocument.name}.`) +
+            : `Opened ${shownProjectName(openedDocument.name)}.`) +
             (viewUnitsUnknown ? VIEW_UNITS_UNKNOWN_NOTE : '')
         );
       } catch (error) {
@@ -20318,8 +20382,7 @@ export function App() {
         title: 'This share link is incomplete',
         message:
           'Part of the link is missing or was changed, so the model can’t be opened.',
-        guidance:
-          'Ask the owner to send it again, and copy everything after #share=.',
+        guidance: 'Ask the owner to send it again, then open the whole link.',
         retryable: false
       });
       return;
@@ -20337,6 +20400,10 @@ export function App() {
     const finishBusy = startNavigationBusy();
     // An encrypted link's failures are worded by its loader (slice 5-11).
     let describeFailure: ((error: unknown) => string) | null = null;
+    const failureText = import('./lib/shareOpenFailure').then(
+      (module) => module.describeShareOpenFailure,
+      () => null
+    );
     void (async () => {
       try {
         let shared: {
@@ -20465,11 +20532,17 @@ export function App() {
             setStatus(error.message);
             return;
           }
+          // Loaded with the attempt, so an unreachable server still finds it.
+          const describe = await failureText;
+          if (!isCurrent()) return;
           setSharePage({
             phase: 'error',
             title: 'We couldn’t open this shared model',
-            ...describeShareOpenFailure(error, describeFailure),
-            retryable: true
+            retryable: true,
+            ...(describe?.(error, describeFailure) ?? {
+              message: UNREACHABLE_FAILURE_MESSAGE,
+              guidance: 'Check your connection and try again.'
+            })
           });
         }
       } finally {
@@ -20932,8 +21005,60 @@ export function App() {
     const plain = describePlainFailure(error, { fallback, technical: true });
     setStatus(plain.message, plain.detail ? { detail: plain.detail } : {});
     if (onStartScreenRef.current) {
-      announce(plain.message, undefined, { tone: 'warning' });
+      announce(plain.message, undefined, { tone: 'warning', library: true });
     }
+  }
+
+  /** A pin or unpin, said with its way back. */
+  function announcePinned(
+    targets: readonly ProjectSummary[],
+    what: string,
+    pinned: boolean
+  ) {
+    announce(
+      `${pinned ? 'Pinned' : 'Unpinned'} ${what}.`,
+      {
+        label: 'Undo',
+        run: () => {
+          void (async () => {
+            try {
+              for (const project of targets)
+                await persistOrganization(project.projectId, (current) =>
+                  applyOrganizationUpdate(current, { pinned: !pinned })
+                );
+            } catch (error) {
+              reportLibraryFailure(error, `Could not update ${what}.`);
+              return;
+            }
+            setStatus(pinned ? `Unpinned ${what}.` : `Pinned ${what}.`);
+          })();
+        }
+      },
+      {
+        repeatsStatusAt: lastStatusAtRef.current,
+        library: true,
+        unlogged: true
+      }
+    );
+  }
+
+  /** The library's Duplicate and "Save a copy": the copy, and a way in. */
+  function announceCopy(projectId: string | null, warnings: string[] = []) {
+    if (!projectId) return;
+    const copy = lastCopyRef.current;
+    const name = copy?.projectId === projectId ? copy.name : undefined;
+    announce(
+      [
+        `Saved a copy${name ? ` as ${noticeName(name)}` : ''}.`,
+        ...warnings
+      ].join(' '),
+      { label: 'Open', run: () => void handleOpenProject(projectId) },
+      {
+        repeatsStatusAt: lastStatusAtRef.current,
+        library: true,
+        unlogged: true
+      }
+    );
   }
 
   /**
@@ -21010,7 +21135,7 @@ export function App() {
             ? `Archived ${project.name}.`
             : `Restored ${project.name}.`
       );
-      announceShelfMove([project], project.name, status);
+      announceShelfMove([project], noticeName(project.name), status);
     } catch (error) {
       reportLibraryFailure(error, `Could not move ${project.name}.`);
     }
@@ -21059,7 +21184,11 @@ export function App() {
           })();
         }
       },
-      { repeatsStatusAt: lastStatusAtRef.current }
+      {
+        repeatsStatusAt: lastStatusAtRef.current,
+        library: true,
+        unlogged: true
+      }
     );
   }
 
@@ -21100,7 +21229,7 @@ export function App() {
           ? `Archived ${what}.`
           : `Restored ${what}.`
     );
-    announceShelfMove(movedProjects, what, status);
+    announceShelfMove(movedProjects, noticeName(what), status);
   }
 
   /** Pins or unpins several projects, from the library's selection. */
@@ -21127,6 +21256,13 @@ export function App() {
       return;
     }
     setStatus(pinned ? `Pinned ${what}.` : `Unpinned ${what}.`);
+    announcePinned(
+      targets.filter(
+        (project) => projectOrganization(project).pinned !== pinned
+      ),
+      noticeName(what),
+      pinned
+    );
   }
 
   async function handleTogglePin(project: ProjectSummary) {
@@ -21139,6 +21275,7 @@ export function App() {
       setStatus(
         pinned ? `Pinned ${project.name}.` : `Unpinned ${project.name}.`
       );
+      announcePinned([project], noticeName(project.name), pinned);
     } catch (error) {
       reportLibraryFailure(error, `Could not update ${project.name}.`);
     }
@@ -21338,6 +21475,7 @@ export function App() {
     madeBy: string | null,
     inAccount: boolean
   ) {
+    lastCopyRef.current = row;
     setProjects((current) =>
       [
         ...current.filter((project) => project.projectId !== row.projectId),
@@ -21396,6 +21534,8 @@ export function App() {
        * copy) can carry it.
        */
       onMeasurementWarning?: (warning: string) => void;
+      /** Told what the status says of images still on this device only. */
+      onPictureWarning?: (warning: string) => void;
     } = {}
   ): Promise<string | null> {
     const madeBy = session?.userId ?? null;
@@ -21560,15 +21700,17 @@ export function App() {
     try {
       const projectId = await resolveDemoWorkingId(definition.projectId);
       const listed = project?.projectId === projectId ? project : undefined;
-      await handleDuplicateProject(
-        listed ?? { projectId, name: definition.name },
-        undefined,
-        {
-          demo: {
-            definition: { ...definition, projectId },
-            listed: Boolean(listed)
+      announceCopy(
+        await handleDuplicateProject(
+          listed ?? { projectId, name: definition.name },
+          undefined,
+          {
+            demo: {
+              definition: { ...definition, projectId },
+              listed: Boolean(listed)
+            }
           }
-        }
+        )
       );
     } catch (error) {
       reportLibraryFailure(error, 'Could not copy the example.');
@@ -21960,7 +22102,9 @@ export function App() {
   }
 
   /** Destroys projects in both stores. There is no undo past this point. */
-  async function destroyProjects(targets: ProjectSummary[]): Promise<void> {
+  async function destroyProjects(
+    targets: ReadonlyArray<Pick<ProjectSummary, 'projectId'>>
+  ): Promise<void> {
     const outcomes = await Promise.all(
       targets.map(async (project) => {
         let failure: unknown;
@@ -22083,7 +22227,7 @@ export function App() {
     definition: DemoDefinition,
     project: ProjectSummary | undefined
   ): Promise<string | null> {
-    const name = definition.name.replace('Demo · ', '');
+    const name = shownProjectName(definition.name);
     // Another tab can open or reset an example without refreshing this shelf.
     let saved: ProjectSummary | undefined;
     try {
@@ -23492,6 +23636,8 @@ export function App() {
       return;
     }
     if (!/\.(?:stl|step|stp|igs|iges|3mf|obj|glb|ply)$/i.test(file.name)) {
+      const { unsupportedImportMessage } =
+        await import('./lib/importFailureText');
       refuseImportOnCard(file.name, unsupportedImportMessage(file.name));
       return;
     }
@@ -23736,6 +23882,24 @@ export function App() {
       },
       files
     );
+  }
+
+  /** See `startImportFate`: back to the library, then the project is gone. */
+  async function discardFailedStartImport(
+    made: ProjectDocument,
+    message: string
+  ) {
+    await handleGoHome();
+    // Still open (its save failed), or another project is: nothing is lost
+    // by leaving an empty one listed.
+    if (managerRef.current) return;
+    setImportRun(null);
+    announce(message, undefined, { tone: 'warning', library: true });
+    try {
+      await destroyProjects([made]);
+    } catch {
+      // It stays on the shelf, where it can be deleted.
+    }
   }
 
   /** Asks where a Library import's project goes; null when canceled. */
@@ -24225,7 +24389,13 @@ export function App() {
         trackDetail('error_import');
         // A STEP or STL picked through "All files" used to fail with the JSON
         // parser's words; say what the file is and where it goes instead.
-        const plain = await describeProjectImportFailure(error, file);
+        const plain = await import('./lib/importFailureText').then(
+          (module) => module.describeProjectImportFailure(error, file),
+          () =>
+            describePlainFailure(error, {
+              fallback: `${file.name} could not be imported.`
+            })
+        );
         if (isCurrent()) {
           setStatus(
             `Project import failed. ${plain.message}`,
@@ -42761,7 +42931,7 @@ export function App() {
   if (openingProject !== null && !(doc && pendingInvitationToken !== null)) {
     return (
       <StartupScreen
-        projectName={openingProject}
+        projectName={shownProjectName(openingProject)}
         stage={creatingProject ? 'creating' : 'opening'}
         backLabel={
           doc
@@ -42780,6 +42950,8 @@ export function App() {
   const shareDestination = sharePage ? (
     <SharePage
       state={sharePage}
+      hasProjects={projects.length > 0}
+      compact={compactShell}
       onRetry={
         pendingShareToken !== null &&
         shareLinkFromHash(`#share=${pendingShareToken}`)
@@ -42875,6 +43047,7 @@ export function App() {
           onDeleteCredential={() => void handleDeleteAssistantCredential()}
           onTestAssistant={() => void handleTestAssistantConnection()}
           onRequestLoginCode={handleRequestLoginCode}
+          signInRequested={signInRequested}
           onVerifyLoginCode={handleVerifyLoginCode}
           onRefreshAuthConfig={
             settingsSessionUnavailable
@@ -42946,6 +43119,28 @@ export function App() {
           }
           projects={projects}
           status={status}
+          statusAt={statusEntry.at}
+          onStatusNews={(text) => {
+            const news = libraryStatusToast(
+              text,
+              statusEntry,
+              raisedNoticeRef.current,
+              [
+                ...projects.map((project) => project.name),
+                ...START_SCREEN_DEMOS.map((demo) => demo.name)
+              ]
+            );
+            if (news)
+              announce(news.message, undefined, {
+                repeatsStatusAt: statusEntry.at,
+                library: true,
+                unlogged: true,
+                ...(news.tone ? { tone: news.tone } : {})
+              });
+          }}
+          onNotify={(message, action) =>
+            announce(message, action, { library: true })
+          }
           previousWorkspaceStatus={previousWorkspaceStatus.current}
           onReloadForUpdate={
             newBuildAvailable ? () => window.location.reload() : undefined
@@ -42979,8 +43174,15 @@ export function App() {
           onCopyDemo={handleCopyDemo}
           onOpenIntent={() => geometry.prepareKernel?.()}
           onOpenSettings={openSettings}
-          onSignIn={() => openSettingsAt('account')}
-          onDuplicate={(project) => void handleDuplicateProject(project)}
+          onSignIn={openSignIn}
+          onDuplicate={(project) => {
+            const warnings: string[] = [];
+            const warn = (text: string) => void warnings.push(text);
+            void handleDuplicateProject(project, undefined, {
+              onMeasurementWarning: warn,
+              onPictureWarning: warn
+            }).then((projectId) => announceCopy(projectId, warnings));
+          }}
           onRename={handleRenameLibraryProject}
           loadProperties={loadProperties}
           cloudProjectIds={cloudProjectIds}
@@ -42989,6 +43191,11 @@ export function App() {
           conflictedProjectIds={conflictedProjectIds}
           recoveryCopies={recoveryCopies}
           signedIn={Boolean(session)}
+          signInAvailable={signInOffered(
+            authConfig,
+            authConfigStatus,
+            isDesktopApp() || nativeSessionAvailable() || isIosShell()
+          )}
           cloudUnavailable={
             cloudFunctionsEnabled &&
             (authConfigStatus === 'unavailable' || sessionUnavailable)
@@ -45912,7 +46119,7 @@ export function App() {
           : null
       }
       projectId={doc.projectId}
-      projectName={doc.name}
+      projectName={shownProjectName(doc.name)}
       loadingReady={
         displayedGeometryComplete ||
         viewerBodies.length > 0 ||
@@ -45986,7 +46193,7 @@ export function App() {
           onDownloadArtifact={(artifact) =>
             void handleDownloadProjectArtifact(artifact)
           }
-          projectName={doc.name}
+          projectName={shownProjectName(doc.name)}
           units={documentDisplayUnits(doc)}
           displayUnits={{
             shown: documentDisplayUnits(doc),
@@ -46113,7 +46320,7 @@ export function App() {
           {...(shareSession
             ? {}
             : { onOpenProperties: () => setProjectPropertiesOpen(true) })}
-          onSignIn={() => openSettingsAt('account')}
+          onSignIn={openSignIn}
           onOpenSettings={openSettings}
           encryption={
             encryptedProjectOpen
@@ -49243,7 +49450,7 @@ export function App() {
             doc && (
               <ProjectSharingDialog
                 projectId={doc.projectId}
-                projectName={doc.name}
+                projectName={shownProjectName(doc.name)}
                 configurations={doc.configurations?.rows ?? []}
                 drawingSheets={(doc.drawings?.sheets ?? []).map((sheet) => ({
                   id: sheet.sheetId,
@@ -49495,7 +49702,7 @@ export function App() {
           )}
           {namingSave && doc && (
             <SaveRevisionDialog
-              projectName={doc.name}
+              projectName={shownProjectName(doc.name)}
               destination={
                 sharedAccountProject || encryptedMemberProject
                   ? 'shared'

@@ -11,7 +11,9 @@
 .start-screen[data-shell='compact'] {
   --compact-target: 44px;
   grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: auto auto auto minmax(max-content, 1fr) auto auto;
+  /* The account card takes what a short library leaves, at its top: given
+     to the shelf it opened a hole over the examples. */
+  grid-template-rows: auto auto auto max-content auto 1fr;
   grid-template-areas:
     'head'
     'shelves'
@@ -95,6 +97,9 @@
   z-index: 5;
   height: env(safe-area-inset-top);
   background: var(--color-bg);
+  /* Overlaps the shelves below: at a fraction of a pixel the cards showed
+     through the seam. */
+  box-shadow: 0 1px 0 var(--color-bg);
   pointer-events: none;
 }
 
@@ -164,7 +169,15 @@
 /* The field draws no border or ring of its own, so this is its only focus
    mark; the tint alone was about 1.3:1. */
 .compact-library-search:focus-within {
-  box-shadow: 0 0 0 2px var(--color-accent);
+  /* Inside the field: the pinned shelves below cut a ring drawn round it. */
+  box-shadow: inset 0 0 0 2px var(--color-accent);
+}
+
+.compact-library-search-count {
+  flex: none;
+  color: var(--color-text-muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
 }
 
 .compact-library-search input {
@@ -222,9 +235,12 @@
   white-space: nowrap;
 }
 
-/* Painted as the segment's detail (primitives.css). */
+/* Painted as the segment's detail (primitives.css). Centred beside the
+   larger word it read as raised: the pixel puts both on one baseline. */
 .compact-segment-count {
+  padding-top: 1px;
   font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
 }
 
 /* A card dragged over Archive or Trash: the segment it would go to lights
@@ -261,27 +277,14 @@
   }
 }
 
-/* Folders: a row of chips under the launch, when there are any. */
+/* Folders are cards on the shelf, and New folder is in the ⋯ sheet. */
 .start-screen[data-shell='compact'] .start-library {
-  padding: var(--sp-2) max(var(--sp-3), env(safe-area-inset-right)) 0
-    max(var(--sp-3), env(safe-area-inset-left));
+  display: none;
 }
 
-.start-screen[data-shell='compact'] .start-folders-head {
-  min-height: var(--compact-target);
-}
-
-.start-screen[data-shell='compact'] .start-folders-new,
-.start-screen[data-shell='compact'] .start-folder-link,
 .start-screen[data-shell='compact'] .start-crumb {
   min-width: var(--compact-target);
   min-height: var(--compact-target);
-}
-
-.start-screen[data-shell='compact'] .start-folders-list {
-  display: flex;
-  gap: var(--sp-1);
-  overflow-x: auto;
 }
 
 .start-screen[data-shell='compact'] .start-stage {
@@ -374,6 +377,14 @@
 
 .start-screen[data-shell='compact'] .start-tile-menu-button {
   margin: 0 4px 4px 0;
+}
+
+/* The dots alone at rest: a 44px outlined circle round a small mark was the
+   heaviest thing on every card. */
+.start-screen[data-shell='compact']
+  .start-tile-menu-button:not(:active, :focus-visible, [aria-expanded='true']) {
+  background: none;
+  border-color: transparent;
 }
 
 /* The card's name and date keep clear of that 44px ⋯ and its 4px margin:
@@ -472,6 +483,29 @@
   margin: 0;
 }
 
+/* A folder's card: the row's clip (below) cuts its tab off, which left one
+   square corner and nothing to say it is a folder. Whole corners, and a
+   folder by its count. */
+.start-screen[data-shell='compact'] .start-tile-folder,
+.start-screen[data-shell='compact'] .start-tile-folder .start-folder-thumb {
+  border-top-left-radius: var(--radius-lg);
+}
+
+.start-screen[data-shell='compact'] .start-tile-folder::before {
+  display: none;
+}
+
+.start-folder-glyph {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: var(--color-text-muted);
+}
+
+.start-folder-glyph + .start-tile-when {
+  flex: 1;
+}
+
 /* An empty shelf on a phone is a few lines on the page, not a dashed
    drop zone: nothing is dropped onto a phone's library, and the box took
    a third of the first screen (4 Dec 2026 review). */
@@ -482,11 +516,22 @@
   border: 0;
 }
 
+/* As tall as "No projects yet" with its button, which takes its place. */
+.start-screen[data-shell='compact'] .start-empty.is-pending {
+  min-height: 164px;
+}
+
+@media (min-width: 600px) and (min-height: 600px) {
+  .start-screen[data-shell='compact'] .start-empty.is-pending {
+    min-height: 194px;
+  }
+}
+
 /* A phone picks a project by a held press, so a tile's checkbox shows only
    once something is picked; until then the row starts at its own edge. A
-   project's pin shows once it is pinned, as its mark: it is pinned from the
-   ⋯ sheet (4 Dec 2026 review: three controls on every card). A folder keeps
-   its pin, which its menu does not offer. */
+   pin shows once its project or folder is pinned, as its mark: both are
+   pinned from the ⋯ sheet (4 Dec 2026 review: three controls on every
+   card). */
 /* A keyboard's arrows still reach the box from the row's Open button:
    walkTile marks the row it walks (data-walk) until focus leaves it. */
 .start-screen[data-shell='compact']:not(.is-selecting)
@@ -553,22 +598,16 @@
   overflow: visible;
 }
 
-/* Its menu stands at the screen's foot, unclipped by the row. */
-.start-screen[data-shell='compact']
-  .start-tile-project:has(> .start-tile-menu) {
-  overflow: visible;
-}
-
 .start-screen[data-shell='compact']
   .start-tile-project
-  > :not(.compact-swipe-actions, .start-tile-menu) {
+  > :not(.compact-swipe-actions) {
   transform: translateX(var(--swipe-x, 0px));
   transition: transform var(--dur-base) var(--ease-out);
 }
 
 .start-screen[data-shell='compact']
   .start-tile-project.is-swiping
-  > :not(.compact-swipe-actions, .start-tile-menu) {
+  > :not(.compact-swipe-actions) {
   transition: none;
 }
 
@@ -617,31 +656,9 @@
   color: var(--color-on-accent, #fff);
 }
 
-/* The tile's ⋯ menu stands as an action sheet at the screen's foot. */
-.start-screen[data-shell='compact'] .start-tile-menu {
-  position: fixed;
-  inset: auto 0 0;
-  z-index: 30;
-  box-sizing: border-box;
-  max-height: 70dvh;
-  min-width: 0;
-  padding: var(--sp-2) max(var(--sp-2), env(safe-area-inset-right))
-    calc(var(--sp-2) + env(safe-area-inset-bottom))
-    max(var(--sp-2), env(safe-area-inset-left));
-  border: 0;
-  border-radius: var(--radius-xl, 24px) var(--radius-xl, 24px) 0 0;
-  box-shadow: var(--shadow-popover);
-}
-
-.start-screen[data-shell='compact'] .start-tile-menu > button {
-  min-height: 48px;
-  font-size: var(--fs-base);
-}
-
-/* A status toast steps aside while the action sheet holds the screen's
-   foot: it stood over the sheet's last row (Move to trash). It comes back
-   when the sheet closes. */
-.start-screen[data-shell='compact']:has(.start-tile-menu) ~ .toast {
+/* A status toast steps aside while an action sheet holds the screen's foot:
+   it stood over the sheet's last rows. It comes back when the sheet closes. */
+.start-screen[data-shell='compact']:has(.compact-action-sheet) ~ .toast {
   visibility: hidden;
 }
 
@@ -651,10 +668,11 @@
   right: 0;
   bottom: 0;
   width: auto;
+  max-width: none;
   transform: none;
-  justify-content: center;
-  padding: var(--sp-2) max(var(--sp-2), env(safe-area-inset-right))
-    calc(var(--sp-2) + env(safe-area-inset-bottom))
+  gap: 0;
+  padding: var(--sp-1) max(var(--sp-2), env(safe-area-inset-right))
+    calc(var(--sp-1) + env(safe-area-inset-bottom))
     max(var(--sp-2), env(safe-area-inset-left));
   border: 0;
   border-top: var(--border-thin);
@@ -664,6 +682,63 @@
 .start-screen[data-shell='compact'] .start-selection-bar button {
   min-height: var(--compact-target);
   min-width: var(--compact-target);
+}
+
+/* Two rows: how many are picked, Select all and the way out, over the
+   actions as equal columns, their glyphs above their words as a tab bar's
+   are. Side by side they broke into uneven rows. */
+.start-screen[data-shell='compact'] .start-selection-count {
+  flex: 1 1 auto;
+  padding-left: var(--sp-2);
+  font-size: 15px;
+}
+
+.start-screen[data-shell='compact'] .start-selection-link {
+  padding: 0 var(--sp-2);
+  font-size: 15px;
+}
+
+.start-screen[data-shell='compact'] .start-selection-divider {
+  order: 1;
+  flex: 0 0 100%;
+  height: 0;
+  margin: 0;
+  background: none;
+}
+
+.start-screen[data-shell='compact'] .start-selection-move,
+.start-screen[data-shell='compact']
+  .start-selection-bar
+  > .start-selection-action {
+  order: 2;
+  /* A basis of its own: at 0 the first shared the divider's full row. */
+  flex: 1 1 56px;
+  min-width: 0;
+}
+
+.start-screen[data-shell='compact'] .start-selection-action {
+  width: 100%;
+  min-height: 52px;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
+  padding: 0 2px;
+  font-size: 12px;
+}
+
+.start-screen[data-shell='compact'] .start-selection-action > svg {
+  width: 20px;
+  height: 20px;
+}
+
+.start-screen[data-shell='compact'] .start-selection-clear > svg {
+  width: 18px;
+  height: 18px;
+}
+
+/* A sheet opens, not a menu hanging from the button. */
+.start-screen[data-shell='compact'] .start-selection-action > svg + svg {
+  display: none;
 }
 
 .start-screen[data-shell='compact'].is-selecting {

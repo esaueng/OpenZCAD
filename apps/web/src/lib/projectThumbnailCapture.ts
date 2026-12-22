@@ -6,6 +6,7 @@ import type {
 } from '@openzcad/shared';
 import type { ProjectThumbnailRecord } from './localProjectStore';
 import { thumbnailRecordDescribes } from './projectShelf';
+import { thumbnailHasBakedGround } from './thumbnailGround';
 
 /**
  * How long input and regeneration must stay quiet before the card is drawn.
@@ -161,6 +162,9 @@ export function createThumbnailCapture(
         : null;
     if (
       matching &&
+      // Redrawn once, on this device alone: the account's own picture is
+      // replaced with the next edit, as it always was.
+      (matching.artifactId || !thumbnailHasBakedGround(matching.source)) &&
       // Cards saved before sketch previews treated a sketch-only model as empty.
       (matching.source !== null ||
         !entry.sketchDocument?.sketchOrder.length ||

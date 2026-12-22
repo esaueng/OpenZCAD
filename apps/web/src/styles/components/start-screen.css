@@ -287,8 +287,12 @@
    placed by name, so the same markup re-flows for the three layouts below —
    the column, the first run (demos take the stage) and a narrow window (one
    scrolling column) — without any block existing twice. */
-.start-screen {
+/* On the page's root element: the library's notices are its siblings. */
+:root {
   --start-column-w: 248px;
+}
+
+.start-screen {
   /* The library's Settings is the gear alone, so the line holds less clear. */
   --corner-slot-w: 28px;
   /* How far the shelf's cards fade out under its line once it scrolls. */
@@ -316,9 +320,25 @@
   overflow: hidden;
 }
 
-/* Download recovery remains actionable above the library, below Settings. */
+/* The library's notices stand over the shelf, below Settings: centred on
+   what they are about, not on the window with its column. */
 .start-screen ~ .toast {
+  bottom: var(--sp-4);
+  left: calc(50% + var(--start-column-w) / 2);
   z-index: calc(var(--z-start-screen) + 1);
+  max-width: min(560px, calc(100% - var(--start-column-w) - 32px));
+}
+
+/* Over the selection bar, never on it. */
+.start-screen.is-selecting ~ .toast {
+  bottom: calc(var(--sp-4) + 52px);
+}
+
+@media (max-width: 900px) {
+  .start-screen ~ .toast {
+    left: 50%;
+    max-width: calc(100% - 24px);
+  }
 }
 
 /* The column's panel, drawn once behind its blocks so each block can be a
@@ -1013,19 +1033,6 @@
   text-overflow: ellipsis;
 }
 
-/* News the sentence does not already carry, such as a refused name. One
-   line, like the sentence above it: the full text is in the tooltip and the
-   activity log, never a paragraph in the column's foot. */
-.start-status {
-  margin: 0;
-  overflow: hidden;
-  color: var(--color-text-subtle);
-  font-size: var(--fs-xs);
-  line-height: 1.4;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
 /* ── Body: the shelf ─────────────────────────────────────── */
 
 /* Keep the head outside the shelf's scroll container. A sticky head inside
@@ -1184,27 +1191,14 @@
 }
 
 .start-layout {
-  display: inline-flex;
-  gap: 2px;
+  --oz-segmented-track: var(--color-surface);
+  flex: none;
 }
 
+/* With the track's 2px, the row's 30px. */
 .start-layout-button {
-  display: grid;
-  place-items: center;
   width: 30px;
-  height: 30px;
-  color: var(--color-text-subtle);
-  border-radius: var(--radius-md);
-}
-
-.start-layout-button:hover {
-  color: var(--color-text);
-  background: var(--color-surface-hover);
-}
-
-.start-layout-button[aria-pressed='true'] {
-  color: var(--color-text);
-  background: var(--color-surface-2);
+  height: 26px;
 }
 
 .start-toolbar-title {
@@ -1258,6 +1252,21 @@
   color: var(--color-text-subtle);
 }
 
+/* Before the clear button, over the field's own end. */
+.start-search-count {
+  position: absolute;
+  right: 32px;
+  color: var(--color-text-subtle);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.start-search:has(.start-search-count) input {
+  padding-right: 88px;
+}
+
 .start-search-clear {
   position: absolute;
   right: 5px;
@@ -1281,6 +1290,20 @@
   margin: 0;
   color: var(--color-text-subtle);
   font-size: var(--fs-sm);
+}
+
+/* After the rows a search did find, a line of its own. */
+.start-tile-grid + .start-matches-elsewhere {
+  margin-top: var(--sp-3);
+}
+
+.start-tile-in-folder {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--color-text-subtle);
+  font-size: var(--fs-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .start-no-matches button {
@@ -1904,11 +1927,23 @@
    narrower window (they were a fixed 330px together, and at 1050px left the
    name 135px, "QA-20261028-Profil…" on two different parts). Size holds
    "1,023.9 KiB" in the mono figures. */
+.start-tile-grid.is-list .start-folder-rename-field,
 .start-list-head,
 .start-tile-grid.is-list .start-tile-open {
   grid-template-columns:
-    52px minmax(0, 1fr) clamp(7rem, 12vw, 170px) clamp(6.5rem, 11vw, 160px)
+    52px minmax(0, 1fr) var(--start-list-status,) clamp(6.5rem, 11vw, 160px)
     80px 76px 88px;
+}
+
+/* Status has a column only while a row has one to show: on most shelves it
+   was a hole between the name and the date. */
+.start-body:has(.is-list .start-tile-flags:not(:empty)) {
+  --start-list-status: clamp(7rem, 12vw, 170px);
+}
+
+.start-body:not(:has(.is-list .start-tile-flags:not(:empty)))
+  .start-list-head-status {
+  display: none;
 }
 
 .start-list-head {
@@ -1917,14 +1952,37 @@
   margin-bottom: calc(4px - var(--sp-3));
   padding: 0 var(--sp-3) 0 var(--start-list-inset);
   color: var(--color-text-subtle);
-  font-family: var(--font-mono);
-  font-size: var(--fs-mini);
-  letter-spacing: var(--ls-eyebrow);
-  text-transform: var(--tt-eyebrow);
+  font-size: var(--fs-xs);
 }
 
 .start-list-head span:first-child {
   grid-column: 2;
+}
+
+/* A heading that sorts by its column, its words on the column's edge. */
+.start-list-head-sort {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin: -2px -6px;
+  padding: 2px 6px;
+  color: inherit;
+  background: none;
+  border: 0;
+  border-radius: var(--radius-sm);
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.start-list-head-sort:hover {
+  color: var(--color-text);
+  background: var(--color-surface-hover);
+}
+
+.start-list-head-sort.is-active {
+  color: var(--color-text);
+  font-weight: var(--fw-medium);
 }
 
 .start-tile-grid.is-list {
@@ -2053,8 +2111,10 @@
   max-width: none;
 }
 
-/* An empty Status cell still holds its column. */
-.start-tile-grid.is-list .start-tile-flags:empty {
+/* An empty Status cell holds its column while the shelf has one. */
+.start-body:has(.is-list .start-tile-flags:not(:empty))
+  .start-tile-grid.is-list
+  .start-tile-flags:empty {
   display: flex;
 }
 
@@ -2068,11 +2128,6 @@
 .start-tile-grid.is-list .start-tile-rev {
   order: 4;
   white-space: nowrap;
-}
-
-.start-tile-grid.is-list .start-tile-purge {
-  order: 5;
-  grid-column: 2 / -1;
 }
 
 /* Centred on the part's own row, not on a row that carries its copies. */
@@ -2108,12 +2163,6 @@
   display: inline;
 }
 
-.start-tile-grid.is-list .start-tile-menu {
-  grid-area: auto;
-  top: 32px;
-  bottom: auto;
-}
-
 /* The menu carries Restore and Delete forever; a row has no footer. */
 .start-tile-grid.is-list .start-tile-footer {
   display: none;
@@ -2122,10 +2171,11 @@
 /* A narrower shelf gives the Size column back to the name: with it, a
    1050px window left the name about 100px, the F016 clipping again. */
 @container start-section (max-width: 860px) {
+  .start-tile-grid.is-list .start-folder-rename-field,
   .start-list-head,
   .start-tile-grid.is-list .start-tile-open {
     grid-template-columns:
-      52px minmax(0, 1fr) clamp(7rem, 12vw, 170px) clamp(6.5rem, 11vw, 160px)
+      52px minmax(0, 1fr) var(--start-list-status,) clamp(6.5rem, 11vw, 160px)
       76px 88px;
   }
 
@@ -2218,6 +2268,7 @@
     }
 
     .start-search > svg,
+    .start-search-count,
     .start-search-clear {
       z-index: 4;
     }
@@ -2238,7 +2289,7 @@
     .start-search:has(input:not(:placeholder-shown)) input {
       z-index: 3;
       width: var(--start-search-open);
-      padding-right: 26px;
+      padding-right: 88px;
       cursor: text;
     }
 
@@ -2341,6 +2392,15 @@
     margin-left: 0;
     width: 100%;
   }
+
+  /* In use, the search takes the sort's place: beside it the field had room
+     for a letter or two once the count was in it. */
+  .start-toolbar-tools:has(
+      .start-search input:is(:focus, :not(:placeholder-shown))
+    )
+    .start-sort {
+    display: none;
+  }
 }
 
 @media (max-width: 680px) {
@@ -2351,10 +2411,36 @@
   /* The name takes the row's whole width and the date drops under it: a
      date column beside it left a phone about 70px of name, the same
      "QA-2026…" on every row. */
+  .start-tile-grid.is-list .start-folder-rename-field,
   .start-tile-grid.is-list .start-tile-open {
     grid-template-columns: 44px minmax(0, 1fr);
+    align-content: center;
+    row-gap: 2px;
     /* Touch screens keep all three row actions in sight. */
     padding-right: 112px;
+  }
+
+  /* One line under the name: a folder's count fell to a third row, below
+     its picture. */
+  .start-tile-grid.is-list .start-tile-meta {
+    display: flex;
+    grid-column: 2;
+    order: 3;
+    align-items: baseline;
+    justify-content: start;
+    gap: 5px;
+    min-width: 0;
+  }
+
+  .start-tile-grid.is-list .start-tile-meta > .start-tile-when {
+    flex: 0 1 auto;
+  }
+
+  /* The name's field stands across both lines. */
+  .start-tile-grid.is-list
+    .start-tile-open:has(.start-folder-rename-slot)
+    .start-tile-meta {
+    visibility: hidden;
   }
 
   .start-tile-grid.is-list .start-tile-thumb {
@@ -2367,7 +2453,7 @@
     order: 5;
   }
 
-  .start-tile-grid.is-list .start-tile-flags:empty {
+  .start-body .start-tile-grid.is-list .start-tile-flags:empty {
     display: none;
   }
 
@@ -2376,9 +2462,15 @@
     display: none;
   }
 
-  /* A folder's count is its only line under the name. */
+  /* A folder's count follows its date. */
   .start-tile-grid.is-list .start-tile-folder .start-tile-rev {
     display: inline;
+    color: inherit;
+    font: inherit;
+  }
+
+  .start-tile-grid.is-list .start-tile-folder .start-tile-rev::before {
+    content: '· ';
   }
 }
 
@@ -2479,15 +2571,18 @@
   border-color: transparent;
 }
 
-/* Opens upward over the card from its button, inside the card's own cell. */
+/* LibraryTileMenu places it from the card's corner: beside the ⋯ that opened
+   it and never over it, or at the pointer that right-clicked the card. */
 .start-tile-menu {
   position: absolute;
-  grid-area: 1 / 1;
-  bottom: 38px;
-  right: 6px;
+  grid-area: auto;
+  top: 0;
+  left: 0;
   z-index: 2;
   display: grid;
+  width: max-content;
   min-width: 168px;
+  max-width: 260px;
   overflow-y: auto;
 }
 
@@ -2521,6 +2616,30 @@
 .start-tile-footer button:hover:not(:disabled) {
   color: var(--color-text);
   background: var(--color-surface-hover);
+}
+
+.start-tile-menu-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.start-tile-menu button > svg {
+  flex: 0 0 auto;
+}
+
+/* What sends the project away, apart from what works on it. */
+.start-tile-menu button.is-section {
+  position: relative;
+  margin-top: 9px;
+}
+
+.start-tile-menu button.is-section::before {
+  position: absolute;
+  inset: -5px 4px auto;
+  border-top: var(--border-thin);
+  content: '';
 }
 
 /* The text-grade red: --color-error is under AA on the menu's surface-2 and
@@ -2673,6 +2792,15 @@
   min-height: 220px;
 }
 
+/* The first visit before the library has answered: the box alone. */
+.start-empty.is-pending {
+  align-content: center;
+}
+
+.start-learn[hidden] {
+  display: none;
+}
+
 @media (min-width: 901px) {
   .start-screen.is-fresh {
     grid-template-rows: auto auto auto auto minmax(0, 1fr);
@@ -2720,14 +2848,17 @@
     /* The shelf never shrinks below its content here: the page scrolls as
        a whole, and a track that could collapse would let the shelf spill
        over the demos beneath it. */
-    grid-template-rows: auto auto auto auto minmax(max-content, 1fr) auto;
+    grid-template-rows: auto auto auto max-content auto 1fr;
+    /* Projects first: the account line and About close the page, as they do
+       in the compact library. What is spare goes under them, not into a
+       hole above the examples. */
     grid-template-areas:
       'brand'
-      'account'
       'launch'
       'library'
       'body'
-      'learn';
+      'learn'
+      'account';
     overflow-x: hidden;
     overflow-y: auto;
   }
@@ -2748,6 +2879,9 @@
   }
 
   .start-library {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
     padding: var(--sp-3) var(--sp-3) 0;
   }
 
@@ -2883,7 +3017,7 @@
 .start-selection-bar {
   position: fixed;
   bottom: var(--sp-4);
-  left: 50%;
+  left: calc(50% + var(--start-column-w) / 2);
   z-index: 20;
   transform: translateX(-50%);
   width: max-content;
@@ -2970,9 +3104,8 @@
 /* The Move menu opens upward from its button, over the shelf. */
 .start-tile-menu.start-selection-menu {
   grid-area: auto;
+  top: auto;
   bottom: calc(100% + 6px);
-  left: 0;
-  right: auto;
   max-height: min(320px, 50vh);
   min-width: 200px;
   max-width: 280px;
@@ -3170,8 +3303,8 @@
 }
 
 .start-tile-merge-hint.is-armed {
-  color: var(--color-selected-text);
-  background: var(--color-accent-dim);
+  color: var(--color-on-accent);
+  background: var(--color-accent);
   border-color: var(--color-accent);
 }
 
@@ -3187,6 +3320,36 @@
   grid-area: 1 / 1;
   align-self: end;
   margin: 0 36px 28px 8px;
+}
+
+/* In a list the field takes the name's own column, so the text stays where
+   it was read. The layer takes the row's columns, not its pointer. */
+.start-tile-grid.is-list .start-folder-rename-field {
+  display: grid;
+  align-items: center;
+  align-self: stretch;
+  gap: var(--sp-3);
+  margin: 0;
+  padding: 6px var(--sp-3) 6px var(--start-list-inset);
+  pointer-events: none;
+}
+
+.start-tile-grid.is-list .start-folder-rename-field > * {
+  grid-area: 1 / 2;
+  max-width: 420px;
+  margin-left: -7px;
+  pointer-events: auto;
+}
+
+/* Hung from the field: in the flow it made the row, and the shelf below it,
+   jump as the name was typed. */
+.start-tile-grid.is-list .start-rename-hint {
+  position: absolute;
+  top: 100%;
+  z-index: 3;
+  margin-top: 0;
+  border: var(--border-thin);
+  box-shadow: var(--shadow-1);
 }
 
 .start-rename-hint {
@@ -3237,27 +3400,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-/* A short confirmation floating at the shelf's foot. In the grid's flow it
-   pushed every card down 30px when it came and pulled them back up when it
-   went. Positioned on the section, so the shelf's scroll does not take it. */
-.start-folder-notice {
-  position: absolute;
-  bottom: var(--sp-4);
-  left: 50%;
-  z-index: 6;
-  max-width: min(480px, calc(100% - 32px));
-  margin: 0;
-  padding: 6px 12px;
-  color: var(--color-text);
-  background: var(--color-surface);
-  border: var(--border-thin);
-  border-radius: var(--radius-md);
-  box-shadow: var(--shadow-popover);
-  font-size: var(--fs-xs);
-  transform: translateX(-50%);
-  pointer-events: none;
 }
 
 .start-folder-empty {
@@ -3377,9 +3519,20 @@
 
 @media (max-width: 900px) {
   /* The narrow shelf strip has no room for a list; folders stay on the
-     shelf as tiles. */
+     shelf as tiles, and New folder at the strip's end. */
   .start-folders {
+    margin: 0;
+  }
+
+  .start-folders-head > .start-eyebrow,
+  .start-folders-hint,
+  .start-folders-list {
     display: none;
+  }
+
+  .start-folders-new {
+    width: 30px;
+    height: 30px;
   }
 
   /* The strip sits inside the screen the shelf scrolls with, so the
@@ -3409,6 +3562,7 @@
   }
 
   .start-selection-bar {
+    left: 50%;
     bottom: var(--sp-2);
     max-width: calc(100vw - 16px);
   }
@@ -3428,8 +3582,9 @@
   }
 
   .start-column-foot {
+    align-self: start;
     margin: 0;
-    padding: var(--sp-3) var(--sp-3) 0;
+    padding: var(--sp-3);
     border-top: 0;
   }
 }

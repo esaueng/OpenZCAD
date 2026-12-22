@@ -46,7 +46,12 @@ describe('start screen list names', () => {
     expect(columns).toBeDefined();
     expect(columns).toMatch(/minmax\(0,\s*1fr\)/);
     expect(columns).not.toMatch(/\b170px\s+160px\b/);
-    expect(columns!.match(/clamp\(/g)).toHaveLength(2);
+    expect(columns!.match(/clamp\(/g)).toHaveLength(1);
+    // Status is a column of its own only while a row has one to show.
+    expect(columns).toContain('var(--start-list-status,)');
+    expect(
+      rule(css, '.start-body:has(.is-list .start-tile-flags:not(:empty))')
+    ).toMatch(/--start-list-status:\s*clamp\(/);
   });
 
   it('gives the Size column back to the name on a narrower shelf', () => {
@@ -437,7 +442,9 @@ describe('start screen folder navigation', () => {
   it('keeps Projects lit on the narrow strip, where no folder row shows', () => {
     const narrow = css
       .split(/@media\s*\(max-width:\s*900px\)/)
-      .find((chunk) => /\.start-folders\s*\{\s*display:\s*none/.test(chunk));
+      .find((chunk) =>
+        /\.start-folders-list\s*\{\s*display:\s*none/.test(chunk)
+      );
     expect(narrow).toBeDefined();
     // The shared hover rules (here and in buttons.css) exclude only
     // .is-active and outrank a bare .is-parent, so hover keeps the wash at

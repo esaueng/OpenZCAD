@@ -838,7 +838,7 @@ for (const action of ['create', 'demo', 'import'] as const) {
             .getByRole('status')
             .filter({ hasText: 'It may have expired or been revoked' })
         ).toBeVisible();
-      await page.getByRole('button', { name: 'Back to projects', exact: true }).click();
+      await page.getByRole('button', { name: 'Go to OpenZCAD', exact: true }).click();
       try {
         if (action === 'create') {
           await page.getByLabel('Project name').fill('New shelf project');

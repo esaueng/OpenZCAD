@@ -641,14 +641,10 @@ test('refuses an invalid project name instead of working locally', async ({
   await page.getByLabel('Project name').fill('Rejected Part');
   await page.getByRole('button', { name: 'New project' }).click();
 
-  await expect(page.locator('.start-status')).toContainText(
-    'at most 200 characters'
-  );
+  await expect(page.locator('.toast')).toContainText('at most 200 characters');
   // Still on the start screen: no workspace, and nothing persisted locally.
   await expect(page.getByLabel('Project name')).toBeVisible();
-  await expect(page.locator('.start-status')).not.toContainText(
-    'Working locally'
-  );
+  await expect(page.locator('.toast')).not.toContainText('Working locally');
 });
 
 // PR #2716 re-check: a search from another section opened the closed group
