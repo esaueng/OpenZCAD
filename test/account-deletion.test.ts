@@ -13,6 +13,7 @@ import {
   accountDeletionPreview,
   deleteAccountData
 } from '../apps/web/worker/accountDeletion';
+import { requireEncryptedProjectAccess } from '../apps/web/worker/e2eeProjects';
 import { migratedDatabase, sqliteD1 } from './support/sqlite-d1';
 
 interface PreparedCall {
@@ -497,6 +498,86 @@ describe('account cloud-data deletion', () => {
     });
   });
 
+  it('keeps sharing off for the encrypted projects a deleted profile leaves', async () => {
+    const enabled = { collaboration: { enabled: true }, units: 'in' };
+    const disabled = { collaboration: { enabled: false }, units: 'in' };
+    const kept = {
+      settings_json: '{"collaboration":{"enabled":false}}',
+      sealed_settings: null,
+      // Above what any device last synced.
+      revision: 8
+    };
+    for (const [name, settings, format, row, access] of [
+      ['off', disabled, 2, kept, 'refused'],
+      // Nothing is left to protect: its members are gone.
+      ['off, readable project', disabled, 1, undefined, 'refused'],
+      ['on', enabled, 2, undefined, 'editor'],
+      ['never set', null, 2, undefined, 'editor']
+    ] as const) {
+      const raw = migratedDatabase();
+      const db = sqliteD1(raw);
+      raw.exec(`
+        INSERT INTO users (id, email, created_at) VALUES
+          ('user_owner', 'olive@example.com', '2026-12-22'),
+          ('user_member', 'ed@example.com', '2026-12-22');
+        INSERT INTO projects
+            (id, user_id, name, document_json, updated_at, storage_format)
+          VALUES ('project_a', 'user_owner', 'A', '{}', '2026-12-22', ${format});
+        INSERT INTO project_members
+            (project_id, user_id, role, added_by_user_id, created_at, updated_at)
+          VALUES ('project_a', 'user_member', 'editor', 'user_owner', 1, 1);
+      `);
+      if (settings) {
+        raw
+          .prepare(
+            `INSERT INTO user_settings
+               (user_id, settings_json, revision, updated_at, sealed_settings)
+             VALUES ('user_owner', ?, 7, '2026-12-22', 'sealed')`
+          )
+          .run(JSON.stringify(settings));
+      }
+      await deleteAccountData(
+        {
+          userId: toUserId('user_owner'),
+          displayName: 'olive',
+          email: 'olive@example.com',
+          mode: 'email-code'
+        },
+        {
+          scope: 'profile',
+          confirmation: 'olive@example.com',
+          acknowledgedEncryptedProjectCount: format === 2 ? 1 : 0
+        },
+        { DB: db },
+        persistence()
+      );
+      expect(
+        raw
+          .prepare(
+            'SELECT settings_json, sealed_settings, revision FROM user_settings'
+          )
+          .get(),
+        name
+      ).toEqual(row);
+      expect(
+        raw.prepare('SELECT COUNT(*) AS n FROM account_erasure_requests').get(),
+        name
+      ).toEqual({ n: 0 });
+      expect(
+        await requireEncryptedProjectAccess(
+          db,
+          'user_member',
+          'project_a',
+          'write'
+        ).then(
+          ({ role }) => role,
+          () => 'refused'
+        ),
+        name
+      ).toBe(access);
+    }
+  });
+
   it('retires every plaintext sharing capability with a deleted profile', async () => {
     const raw = migratedDatabase();
     const owner = toUserId('user_profile_owner');
@@ -600,11 +681,7 @@ describe('account cloud-data deletion', () => {
     expect(
       raw.prepare('SELECT id FROM projects WHERE id = ?').get(projectId)
     ).toEqual({ id: projectId });
-    for (const table of [
-      'user_settings',
-      'project_invitations',
-      'project_share_links'
-    ]) {
+    for (const table of ['project_invitations', 'project_share_links']) {
       expect(raw.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get()).toEqual({
         n: 0
       });
@@ -624,7 +701,7 @@ describe('account cloud-data deletion', () => {
       service
         .listProjects(editor)
         .then(({ projects }) => projects.map(({ projectId }) => projectId))
-    ).resolves.toEqual([encryptedProjectId]);
+    ).resolves.toEqual([]);
     await expect(
       service.loadSharedProjectByTokenHash('hash_profile_link')
     ).resolves.toBeNull();
