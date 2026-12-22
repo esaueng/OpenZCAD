@@ -217,9 +217,16 @@ describe('golden references', () => {
     expect(against((table) => (table.hashes = {}))).toEqual([
       expect.stringMatching(/its hashes are not pinned/)
     ]);
+    const faces = saved.hashes[body!]!.faces.length;
     expect(against((table) => table.hashes[body!]!.faces.pop())).toEqual([
-      expect.stringMatching(/1 of 5 faces answer to a hash that is not pinned/)
+      expect.stringContaining(
+        `1 of ${faces} faces answer to a hash that is not pinned`
+      )
     ]);
+    const [holder] = Object.keys(saved.references);
+    expect(
+      against((table) => table.references[holder!]!.on[0]!.point.pop())
+    ).toEqual([expect.stringMatching(/^stored reference .* MOVED/)]);
     expect(
       against((table) => (table.hashes.Gone = { faces: [], edges: [] }))
     ).toEqual([expect.stringMatching(/body Gone: is gone/)]);
@@ -243,6 +250,11 @@ describe('golden references', () => {
     const moved = structuredClone(saved);
     moved.datums![datum!]![0] += 1e-3;
     expect(replayProblems(saved, moved)).toEqual([
+      expect.stringMatching(/datum Cell corner .* MOVED/)
+    ]);
+    const short = structuredClone(saved);
+    short.datums![datum!]!.pop();
+    expect(replayProblems(short, saved)).toEqual([
       expect.stringMatching(/datum Cell corner .* MOVED/)
     ]);
     const { datums: _datums, ...rest } = saved;

@@ -21,6 +21,10 @@ const DATUM_TOLERANCE = 1e-6;
 
 const within = (a: number, b: number, tolerance: number) =>
   Math.abs(a - b) <= tolerance;
+/** A list short of a value differs: a cut-down pin must not compare less. */
+const allWithin = (a: number[], b: number[], tolerance: number) =>
+  a.length === b.length &&
+  a.every((value, index) => within(value, b[index]!, tolerance));
 
 function sameLanding(a: Landing, b: Landing): boolean {
   const keys = Object.keys(a.carrier);
@@ -28,20 +32,13 @@ function sameLanding(a: Landing, b: Landing): boolean {
     a.kind === b.kind &&
     a.type === b.type &&
     within(a.size, b.size, SIZE_RTOL * Math.max(a.size, b.size)) &&
-    a.point.every((value, axis) =>
-      within(value, b.point[axis]!, POINT_TOLERANCE)
-    ) &&
+    allWithin(a.point, b.point, POINT_TOLERANCE) &&
     keys.length === Object.keys(b.carrier).length &&
     keys.every((key) => {
       const [left, right] = [a.carrier[key], b.carrier[key]].map((value) =>
         value === undefined ? [] : [value].flat()
       ) as [number[], number[]];
-      return (
-        left.length === right.length &&
-        left.every((value, index) =>
-          within(value, right[index]!, POINT_TOLERANCE)
-        )
-      );
+      return allWithin(left, right, POINT_TOLERANCE);
     })
   );
 }
@@ -161,9 +158,7 @@ export function replayProblems(
     const [from, to] = [placed[datum], now[datum]];
     if (!from || !to)
       problems.push(`datum ${datum}: ${to ? 'is not pinned' : 'is gone'}`);
-    else if (
-      !from.every((value, axis) => within(value, to[axis]!, DATUM_TOLERANCE))
-    )
+    else if (!allWithin(from, to, DATUM_TOLERANCE))
       problems.push(
         `datum ${datum}: MOVED to (${to.join(', ')}); it was at (${from.join(', ')})`
       );
