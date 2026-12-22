@@ -302,6 +302,283 @@
   }
 }
 
+/* ── The regular workspace on a tablet ───────────────────────
+   An iPad opens in the desktop's own layout, so everything a finger has to
+   hit there is sized here: the modes, a panel's header and rows, Assemble,
+   Draw and the sketch relations stood at 24 to 32 px (J4). A phone on its
+   side (540 px and under) has no height for 44 px rows and keeps its own. */
+
+@media (pointer: coarse) {
+  /* The modes share the top bar's height with the islands beside them, and
+     nothing stands within 8 px above or below: they reach up and down, and
+     are drawn wide enough across. */
+  .mode-switch-option {
+    position: relative;
+    min-width: 44px;
+  }
+
+  .mode-switch-option::after {
+    content: '';
+    position: absolute;
+    inset: min(0px, calc((100% - 44px) / 2)) 0;
+  }
+
+  /* A dialog's or a form's buttons. */
+  .primary,
+  .secondary,
+  .danger-button,
+  .context-menu-item,
+  .settings-nav nav button,
+  .setting-control :is(select, input:not([type='checkbox'])),
+  .drawing-sheet-item,
+  .drawing-sheet-tab,
+  .drawing-sheet-list-button,
+  .drawing-sheet-list-item {
+    min-height: 44px;
+  }
+
+  .drawing-zoom-button,
+  .drawing-sheet-new,
+  .modal-backdrop .icon-button {
+    width: 44px;
+    min-width: 44px;
+    height: 44px;
+  }
+
+  .drawing-sheet-tab-rename {
+    min-height: 44px;
+  }
+
+  /* A choice in a dialog is its whole row. */
+  .export-dialog-option {
+    min-height: 46px;
+    align-items: center;
+  }
+
+  .export-dialog-option + .export-dialog-option {
+    margin-top: calc(-1 * var(--sp-2));
+  }
+
+  .export-dialog-presets button,
+  .export-dialog-quality header button,
+  .modal-backdrop
+    :is(
+      select,
+      input:not(
+        [type='checkbox'],
+        [type='radio'],
+        [type='range'],
+        [type='color']
+      )
+    ) {
+    min-height: 44px;
+  }
+
+  /* 44 px inside its border. */
+  .export-dialog-presets button {
+    min-height: 46px;
+  }
+
+  /* Project properties' (i) and Copy sit in lines of text: they reach, from
+     rows tall enough that no two meet. */
+  .modal-backdrop
+    :is(.project-properties-note-toggle, .project-properties-id .icon-button) {
+    position: relative;
+    min-width: 0;
+    width: 24px;
+    height: 24px;
+  }
+
+  :is(
+    .project-properties-note-toggle,
+    .project-properties-id .icon-button
+  )::after {
+    content: '';
+    position: absolute;
+    inset: -11px;
+  }
+
+  .project-properties-list > div {
+    min-height: 46px;
+    align-content: center;
+    align-items: center;
+  }
+
+  /* A palette's swatches keep their size, each in the middle of its own
+     44 px cell. */
+  .color-picker-presets,
+  .object-appearance .color-picker-presets {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, 44px);
+    grid-auto-rows: 44px;
+    gap: 0;
+    place-items: center;
+  }
+
+  .color-picker-presets button {
+    position: relative;
+    width: 28px;
+    height: 28px;
+  }
+
+  .color-picker-presets button::after {
+    content: '';
+    position: absolute;
+    inset: -8px;
+  }
+}
+
+@media (pointer: coarse) and (min-height: 541px) {
+  .model-panel-header {
+    height: 44px;
+    padding: 0;
+  }
+
+  .model-panel-action,
+  button.model-panel-grip,
+  .model-panel-header > .history-find-toggle {
+    width: 44px;
+    height: 44px;
+  }
+
+  /* A parameter: its value a finger tall, its type a picker of the same
+     size, and what it can do in the menu at the row's end. */
+  .model-panel .param-row {
+    grid-template-columns: minmax(0, 1fr) 64px minmax(0, max-content) 44px;
+    column-gap: 2px;
+    min-height: 44px;
+  }
+
+  @supports (field-sizing: content) {
+    .model-panel .param-row {
+      grid-template-columns:
+        minmax(0, 1fr) minmax(64px, max-content) minmax(0, max-content)
+        44px;
+    }
+  }
+
+  .model-panel .param-row > .row-more {
+    grid-column: 4;
+    width: 44px;
+    height: 44px;
+  }
+
+  .model-panel .param-name-button,
+  .model-panel :is(.param-row, .param-add) input,
+  .model-panel :is(.param-toggle, .param-description),
+  .model-panel .param-quantity-chip {
+    height: auto;
+    min-height: 44px;
+  }
+
+  .model-panel .param-quantity-chip {
+    min-width: 44px;
+  }
+
+  /* The picker takes the chip's 1px border too, and the amber dot stays by
+     the glyph it marks. */
+  .model-panel .param-quantity {
+    inset: -1px;
+    width: calc(100% + 2px);
+    height: calc(100% + 2px);
+  }
+
+  .model-panel .param-quantity-chip.suggested::after {
+    top: 11px;
+    right: 7px;
+  }
+
+  .model-panel .param-create > select {
+    min-height: 44px;
+  }
+
+  .model-panel .param-add {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 44px;
+  }
+
+  .model-panel .param-add button {
+    width: 44px;
+    height: 44px;
+  }
+
+  /* Alone at its row's end: at 44 px the tinted pill outweighed the card's
+     own button. */
+  .assembly-pin {
+    position: relative;
+    min-height: 30px;
+  }
+
+  .assembly-pin::after {
+    content: '';
+    position: absolute;
+    inset: -8px 0;
+  }
+
+  .assembly-tool-button,
+  .assembly-row-text-action,
+  .assembly-row-main,
+  .assembly-first-run-row,
+  .assembly-check,
+  .view-mode-rail-name,
+  .tweak-panel .param-row input {
+    min-height: 44px;
+  }
+
+  .assembly-row-action,
+  .assembly-icon-button,
+  .view-mode-rail-action {
+    width: 44px;
+    height: 44px;
+  }
+}
+
+/* The sketch relations, in two columns: thirteen of them in one would be
+   taller than an iPad on its side. Two columns leave no room for the names
+   beside them (as on a short window, quiet-stage.css), and the lane that
+   keeps clear of the rails steps left by the second. A phone's relations
+   stand in its one rail (600 px and under) and keep its size. */
+@media (pointer: coarse) and (min-width: 601px) and (min-height: 541px) {
+  .instrument-rail > .sketch-relations {
+    display: grid;
+    grid-template-columns: repeat(2, 44px);
+    width: auto;
+    padding: 4px;
+  }
+
+  .instrument-rail > .sketch-relations .sketch-relation {
+    width: 44px;
+    height: 44px;
+  }
+
+  .instrument-rail > .sketch-relations .sketch-relations-divider {
+    grid-column: 1 / -1;
+    justify-self: center;
+  }
+
+  .instrument-rail > .sketch-relations .sketch-relation-name {
+    display: none;
+  }
+
+  .sketch-point-relation {
+    height: 44px;
+  }
+
+  .workspace.column-layout .viewer-area:has(.sketch-relations) {
+    --lane-end: calc(
+      var(--rail-w) * 3 + var(--island-gap) * 3 + var(--right-panels-w)
+    );
+  }
+}
+
+/* The instrument rail beside them is two columns too (target-size.css). */
+@media (pointer: coarse) and (min-width: 601px) and (min-height: 541px) and (max-height: 900px) {
+  .workspace.column-layout .viewer-area:has(.sketch-relations) {
+    --lane-end: calc(
+      var(--rail-w) * 4 + var(--island-gap) * 3 + var(--right-panels-w)
+    );
+  }
+}
+
 /* A touch-only device has no keys to press: the hints that name them are
    noise there (I23), and the File menu named Ctrl+S on a phone. A tablet
    with a keyboard and trackpad reports hover and keeps them. */

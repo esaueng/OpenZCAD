@@ -7,7 +7,16 @@ import {
   type ComponentType,
   type ReactNode
 } from 'react';
-import { ChevronDown, Eye, EyeOff, Pencil, Plus, Trash2 } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import {
+  ChevronDown,
+  Ellipsis,
+  Eye,
+  EyeOff,
+  Pencil,
+  Plus,
+  Trash2
+} from 'lucide-react';
 import type {
   BodyId,
   ParameterKind,
@@ -21,6 +30,7 @@ import {
   SAVE_REPRODUCTION_HINT,
   SAVE_REPRODUCTION_LABEL
 } from '../lib/selectionCalloutView';
+import { ContextMenu } from './ContextMenu';
 import { Tooltip } from './Tooltip';
 
 /**
@@ -73,6 +83,11 @@ interface ParameterRowProps extends ToggleBindingProps {
    * takes one line. Absent, the actions are the row's own icons.
    */
   frame?: ComponentType<ParameterRowFrameProps>;
+  /**
+   * The row's Tweak toggle and Delete in one menu at its end, for a finger:
+   * at 44 px each the two icons would take the room its name has.
+   */
+  actionsMenu?: boolean;
   /** Reader-friendly label with the exact expression identifier underneath. */
   readableName?: boolean;
   parameter: ParameterNode;
@@ -229,7 +244,8 @@ export function ParameterRow({
   bodies = [],
   onConfigureToggle,
   table,
-  frame: Frame
+  frame: Frame,
+  actionsMenu = false
 }: ParameterRowProps) {
   const displayName = parameterDisplayName(
     parameter.name,
@@ -411,6 +427,9 @@ export function ParameterRow({
   const showValue =
     value === undefined || formattedValue !== parameter.expression.trim();
   const rowRef = useRef<HTMLDivElement | null>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const menuButtonRef = useRef<HTMLButtonElement | null>(null);
+  const inMenu = actionsMenu && !Frame && Boolean(onExpose || onDelete);
   const startRename = () => {
     setNameDraft(parameter.name);
     setRenameError(null);
@@ -697,7 +716,7 @@ export function ParameterRow({
           )}
         </span>
       )}
-      {onExpose && !Frame && (
+      {onExpose && !Frame && !inMenu && (
         <button
           type="button"
           className={`param-expose${exposedInTweak ? ' on' : ''}`}
@@ -717,7 +736,7 @@ export function ParameterRow({
           )}
         </button>
       )}
-      {onDelete && !Frame && (
+      {onDelete && !Frame && !inMenu && (
         <button
           type="button"
           className="row-delete"
@@ -728,6 +747,67 @@ export function ParameterRow({
           <Trash2 size={12} aria-hidden="true" />
         </button>
       )}
+      {inMenu && (
+        <button
+          ref={menuButtonRef}
+          type="button"
+          className="row-more"
+          title="More actions"
+          aria-label={`More actions for parameter ${parameter.name}`}
+          aria-haspopup="menu"
+          aria-expanded={menu !== null}
+          onClick={(event) => {
+            const box = event.currentTarget.getBoundingClientRect();
+            setMenu({ x: box.right, y: box.bottom + 2 });
+          }}
+        >
+          <Ellipsis size={16} aria-hidden="true" />
+        </button>
+      )}
+      {/* In the body: the panel's list scrolls and clips. */}
+      {menu &&
+        createPortal(
+          <ContextMenu
+            menu={{
+              ...menu,
+              heading: actions.label,
+              items: [
+                ...(actions.tweak
+                  ? [
+                      {
+                        id: 'tweak',
+                        label: actions.tweak.shown
+                          ? 'Hide from Tweak'
+                          : 'Show in Tweak',
+                        icon: actions.tweak.shown ? (
+                          <EyeOff size={16} />
+                        ) : (
+                          <Eye size={16} />
+                        )
+                      }
+                    ]
+                  : []),
+                ...(actions.remove
+                  ? [
+                      {
+                        id: 'delete',
+                        label: 'Delete',
+                        icon: <Trash2 size={16} />,
+                        danger: true,
+                        section: Boolean(actions.tweak)
+                      }
+                    ]
+                  : [])
+              ]
+            }}
+            onSelect={(id) => {
+              if (id === 'tweak') actions.tweak?.set(!actions.tweak.shown);
+              if (id === 'delete') actions.remove?.();
+            }}
+            onClose={() => setMenu(null)}
+          />,
+          document.body
+        )}
     </div>
   );
   return (

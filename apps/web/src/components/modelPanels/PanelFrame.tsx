@@ -8,6 +8,7 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import { ExternalLink, GripVertical, Pin, X } from 'lucide-react';
+import { useMediaQuery } from '../../hooks/useMediaQuery';
 import type { PanelId, PanelStatus } from '../../lib/panelLayout';
 import {
   ContextMenu,
@@ -173,6 +174,13 @@ export function PanelFrame({
         sectionRef.current?.focus({ preventScroll: true });
     }
   }, [id, controls.placement]);
+  const popOutItem: ContextMenuItem[] = dock?.onPopOut
+    ? [{ id: HEADER_POP_OUT, label: `Pop out ${title}` }]
+    : [];
+  // At a finger's 44 px the header has room for Pin and Close beside its
+  // title, not for a third button: Pop out is in the grip's menu there.
+  const coarsePointer = useMediaQuery('(pointer: coarse)');
+  const popOutInMenu = coarsePointer && popOutItem.length > 0;
   return (
     <section
       ref={sectionRef}
@@ -228,9 +236,7 @@ export function PanelFrame({
                     }
                   ]
                 : []),
-              ...(dock?.onPopOut
-                ? [{ id: HEADER_POP_OUT, label: `Pop out ${title}` }]
-                : []),
+              ...popOutItem,
               ...moveItems.map((item, index) =>
                 index === 0 ? { ...item, section: true } : item
               ),
@@ -255,7 +261,16 @@ export function PanelFrame({
                 x: bounds.left,
                 y: bounds.bottom + 4,
                 heading: `Move ${title}`,
-                items: dock.moveItems()
+                items: [
+                  ...(popOutInMenu ? popOutItem : []),
+                  ...dock
+                    .moveItems()
+                    .map((item, index) =>
+                      index === 0 && popOutInMenu
+                        ? { ...item, section: true }
+                        : item
+                    )
+                ]
               });
             }}
             onKeyDown={(event) => {
@@ -313,7 +328,7 @@ export function PanelFrame({
             </button>
           </Tooltip>
         )}
-        {dock?.onPopOut && (
+        {dock?.onPopOut && !popOutInMenu && (
           <Tooltip
             label={`Pop out ${title}`}
             description="Float it over the model"

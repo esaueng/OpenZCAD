@@ -3,6 +3,7 @@ import {
   createPrimitiveInPlace,
   createProject,
   expect,
+  MODEL_ONLY,
   promptField,
   stubApi,
   test
@@ -481,3 +482,84 @@ test(
     }
   }
 );
+
+test.describe('an iPad in the regular workspace', () => {
+  // Its default layout, on its side: the desktop's, under a finger.
+  test.use({ viewport: { width: 1194, height: 834 } });
+
+  /**
+   * A parameter's type is a transparent select over the chip that shows it:
+   * found by sight, so only its size counts.
+   */
+  async function expectTabletSized(page: Page, where: string) {
+    await settled(page);
+    const small = (await smallTouchTargets(page)).filter(
+      ({ className, hit }) =>
+        !(
+          className.includes('param-quantity') &&
+          hit.width >= 44 &&
+          hit.height >= 44
+        )
+    );
+    expect(
+      unexplained(small),
+      `controls under 44 px on a tablet: ${where}`
+    ).toEqual([]);
+  }
+
+  test('every mode, panel, parameter and relation is a 44 px target', async ({
+    page
+  }) => {
+    test.slow();
+    await stubApi(page, {
+      panelLayout: { right: [['parameters']] },
+      commandFoldClosed: true
+    });
+    await openDemo(page);
+    const parameters = page.getByRole('region', { name: 'Parameters' });
+    await expect(
+      parameters.getByRole('button', {
+        name: 'More actions for parameter width'
+      })
+    ).toBeVisible();
+    await expectTabletSized(page, 'Build with Parameters');
+
+    // What left the row and the header is one tap away.
+    await parameters
+      .getByRole('button', { name: 'More actions for parameter width' })
+      .tap();
+    await expect(page.getByRole('menuitem', { name: 'Delete' })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await parameters.getByRole('button', { name: 'Move Parameters' }).tap();
+    await expect(
+      page.getByRole('menuitem', { name: 'Pop out Parameters' })
+    ).toBeVisible();
+    await page.keyboard.press('Escape');
+
+    for (const mode of ['View', 'Tweak', 'Assemble', 'Draw']) {
+      await page
+        .locator('.mode-switch')
+        .getByRole('button', { name: mode })
+        .tap();
+      await expectTabletSized(page, mode);
+    }
+  });
+
+  test('a tap leaves no hover standing on what it switched off', async ({
+    page
+  }) => {
+    test.slow();
+    await stubApi(page, { panelLayout: MODEL_ONLY });
+    await openDemo(page);
+    const grid = page.getByRole('button', { name: /^Toggle grid/ });
+    await expect(grid).toHaveAttribute('aria-pressed', 'true');
+    await grid.tap();
+    await expect(grid).toHaveAttribute('aria-pressed', 'false');
+    // The browser still calls it hovered; it must not be painted so.
+    expect(await grid.evaluate((element) => element.matches(':hover'))).toBe(
+      true
+    );
+    await settled(page);
+    await expect(grid).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  });
+});

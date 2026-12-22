@@ -4097,14 +4097,33 @@
   font-size: 16px;
 }
 
-/* The confirmations these panels ask (a step's dependents, a reset): their
-   answers at a finger's size, side by side or one over the other. */
-[data-shell='compact'] :is(.confirm-dialog-actions, .delete-feature-actions) {
+/* Every dialog's answers at a finger's size, sharing its width side by side
+   or one over the other. */
+[data-shell='compact']
+  :is(
+    .confirm-dialog-actions,
+    .delete-feature-actions,
+    .unapplied-card-actions,
+    .save-revision-actions,
+    .export-dialog-actions,
+    .history-text-buttons,
+    .project-properties-actions,
+    .shapr-import-actions
+  ) {
   flex-wrap: wrap;
 }
 
 [data-shell='compact']
-  :is(.confirm-dialog-actions, .delete-feature-actions)
+  :is(
+    .confirm-dialog-actions,
+    .delete-feature-actions,
+    .unapplied-card-actions,
+    .save-revision-actions,
+    .export-dialog-actions,
+    .history-text-buttons,
+    .project-properties-actions,
+    .shapr-import-actions
+  )
   > button {
   flex: 1 1 auto;
   /* Portalled to the body, outside the shell that sets the target. */
@@ -4114,20 +4133,6 @@
   font-size: 15px;
 }
 
-/* ── The selection sheet (slice 5) ── */
-.compact-selection-page {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-2);
-}
-
-.compact-verb-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(76px, 1fr));
-  gap: var(--sp-1);
-}
-
-.compact-verb {
 /* Two buttons of one width read as a pair only if both are buttons: Cancel
    keeps a face here, where the desktop's narrower one is bare. */
 [data-shell='compact']
@@ -4145,6 +4150,20 @@
   background: var(--color-surface-2);
 }
 
+/* ── The selection sheet (slice 5) ── */
+.compact-selection-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.compact-verb-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(76px, 1fr));
+  gap: var(--sp-1);
+}
+
+.compact-verb {
   min-height: 64px;
   display: flex;
   flex-direction: column;
