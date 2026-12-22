@@ -1502,6 +1502,7 @@
     .in-place-option-choice,
     .in-place-param-segments [role='radio'],
     .in-place-param-select,
+    .in-place-params-actions > .secondary,
     .move-pivot-reset
   ) {
   min-height: var(--compact-target);

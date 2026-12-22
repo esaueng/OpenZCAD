@@ -190,6 +190,10 @@
     padding-inline: 14px;
   }
 
+  .workspace.column-layout:has(.sketch-heading) {
+    --sketch-heading-h: calc(52px + var(--island-gap));
+  }
+
   .workspace-column .sketch-rail button svg {
     width: 18px;
     height: 18px;

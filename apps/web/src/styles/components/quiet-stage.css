@@ -2341,12 +2341,15 @@
    Running on to the window's edge, the flyouts covered the readout, the
    command bar and the toast, which sit under them. */
 .viewer-area .workspace-column-float :is(.command-flyout, .sketch-flyouts) {
-  max-height: max(
-    calc(
-      (100dvh - var(--stage-top) - var(--island-gap) + 100%) / 2 -
-        var(--readout-reserve) - var(--island-gap)
-    ),
-    100%
+  max-height: calc(
+    max(
+        calc(
+          (100dvh - var(--stage-top) - var(--island-gap) + 100%) / 2 -
+            var(--readout-reserve) - var(--island-gap)
+        ),
+        100%
+      ) -
+      var(--sketch-flyout-drop, 0px)
   );
 }
 
@@ -2356,9 +2359,12 @@
    they run on to the window's edge again, over the readout. */
 @media (max-height: 600px) {
   .viewer-area .workspace-column-float :is(.command-flyout, .sketch-flyouts) {
-    max-height: max(
-      calc((100dvh - var(--stage-top) - var(--island-gap) + 100%) / 2),
-      calc(var(--readout-reserve) + var(--island-gap) + 100%)
+    max-height: calc(
+      max(
+          calc((100dvh - var(--stage-top) - var(--island-gap) + 100%) / 2),
+          calc(var(--readout-reserve) + var(--island-gap) + 100%)
+        ) -
+        var(--sketch-flyout-drop, 0px)
     );
   }
 }
@@ -4735,10 +4741,19 @@ button.model-panel-grip[aria-expanded='true'] {
    and plane, then Finish, the mode's one solid button besides the tool in
    hand. The strip passes presses; only the card takes them. */
 .sketch-heading {
+  --sketch-heading-start: calc(
+    var(--rail-w) + var(--island-gap) * 2 + var(--left-dock-w, 0px)
+  );
+  /* The measured rail band takes in the relations and the readout, wherever
+     a short or narrow window stands them. */
+  --sketch-heading-end: calc(
+    var(--rail-band, calc(var(--lane-end) - var(--right-panels-w))) +
+      var(--right-panels-w)
+  );
   position: absolute;
   top: var(--stage-top);
-  right: var(--lane-right);
-  left: var(--lane-inset);
+  right: var(--sketch-heading-end);
+  left: var(--sketch-heading-start);
   z-index: calc(var(--z-viewer-overlay) + 2);
   display: flex;
   justify-content: center;
@@ -4746,7 +4761,64 @@ button.model-panel-grip[aria-expanded='true'] {
   pointer-events: none;
 }
 
+/* Centred on the model, over the search bar, for as long as there is room:
+   the start side takes what that centre is off this strip's own, and gives
+   it up before the card has to narrow. */
+.sketch-heading::before {
+  content: '';
+  flex: 1 9999
+    max(
+      0px,
+      calc(
+        var(--lane-inset) - var(--sketch-heading-start) +
+          var(--sketch-heading-end) - var(--lane-right)
+      )
+    );
+}
+
+.sketch-heading::after {
+  content: '';
+  flex: 1 1 0px;
+}
+
+/* A narrow window's one floating panel hangs from the stage's top as well. */
+@media (min-width: 521px) {
+  .viewer-area:has(.panel-lane-float) .sketch-heading {
+    --sketch-heading-end: calc(
+      var(--rail-band, calc(var(--lane-end) - var(--right-panels-w))) +
+        var(--right-panels-w) + var(--panel-lane-w) + var(--island-gap)
+    );
+  }
+}
+
+/* A phone has no width to give the readout beside it: the heading runs to
+   the relations and the readout hangs under it. */
+@media (max-width: 520px) {
+  .sketch-heading {
+    --sketch-heading-end: min(
+      var(--lane-end),
+      calc(var(--rail-w) * 2 + var(--island-gap) * 2)
+    );
+  }
+
+  .workspace.column-layout:has(.sketch-heading) .viewport-readout {
+    top: var(--sketch-heading-h);
+  }
+
+  /* It would lie on the editor's fields; the palette has both spacings. */
+  .viewer-area:has(.sketch-flyouts > *) .viewport-readout {
+    visibility: hidden;
+  }
+}
+
+/* What the heading and the gap under it take of the stage's top; the
+   flyouts beside a tall rail start past it. */
+.workspace.column-layout:has(.sketch-heading) {
+  --sketch-heading-h: calc(36px + var(--island-gap));
+}
+
 .sketch-heading-card {
+  flex: 0 1 auto;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -4799,6 +4871,21 @@ button.model-panel-grip[aria-expanded='true'] {
   }
 }
 
+/* Too narrow for a name worth reading: the way out alone. */
+@container (max-width: 190px) {
+  .sketch-heading-card {
+    padding-left: 3px;
+  }
+
+  .sketch-heading-card > :is(svg, .sketch-heading-name) {
+    display: none;
+  }
+
+  .sketch-heading-card > .primary {
+    margin-left: 0;
+  }
+}
+
 /* The flyouts beside the rail: the selected entity's editor, then the
    palette (overview and settings), each its own island. Their width is a
    variable so the circle strip can stand clear of them. */
@@ -4813,8 +4900,29 @@ button.model-panel-grip[aria-expanded='true'] {
 }
 
 .sketch-flyouts {
+  /* Under the sketch's heading. The float is centred, or lifted to stand on
+     the readout (workspace-column-float), so in a tall window it starts
+     below the heading already and this is nothing; in a laptop's the editor
+     lay over the sketch's name and Finish. */
+  --sketch-flyout-band: calc(100dvh - var(--stage-top) - var(--island-gap));
+  --sketch-flyout-drop: max(
+    0px,
+    calc(
+      var(--sketch-heading-h, 0px) -
+        max(
+          0px,
+          min(
+            calc((var(--sketch-flyout-band) - 100%) / 2),
+            calc(
+              var(--sketch-flyout-band) - var(--readout-reserve) -
+                var(--island-gap) - 100%
+            )
+          )
+        )
+    )
+  );
   position: absolute;
-  top: 0;
+  top: var(--sketch-flyout-drop);
   left: calc(100% + var(--island-gap));
   width: var(--sketch-flyout-w);
   overflow-wrap: anywhere;
@@ -6465,7 +6573,7 @@ button.model-panel-grip[aria-expanded='true'] {
     /* The sheet takes the foot of a phone: the rule hangs from the top
        beside the rail, and the component leaves it where this puts it. */
     --viewport-scale-pinned: 1;
-    top: var(--stage-top);
+    top: calc(var(--stage-top) + var(--sketch-heading-h, 0px));
     bottom: auto;
     left: calc(var(--island-gap) * 2 + var(--rail-w));
   }
@@ -6544,6 +6652,11 @@ button.model-panel-grip[aria-expanded='true'] {
       100dvh - var(--stage-top) - var(--command-bar-h) - var(--island-gap) * 3 -
         64px
     );
+  }
+
+  /* From the stage's top at any height, so past the whole of the heading. */
+  .workspace.column-layout:has(.sketch-rail) .sketch-flyouts {
+    --sketch-flyout-drop: var(--sketch-heading-h, 0px);
   }
 
   .workspace.column-layout:has(.sketch-rail)
