@@ -664,7 +664,8 @@ describe('DrawingWorkspace', () => {
     );
     expect(onCommand).not.toHaveBeenCalled();
     expect(onStatus).toHaveBeenCalledWith(
-      'Show at least one body to make a drawing of it.'
+      'Show at least one body to make a drawing of it.',
+      { tone: 'warning' }
     );
   });
 
@@ -1249,7 +1250,9 @@ describe('DrawingWorkspace', () => {
     const image = latest().status['drawing-image'];
     expect(image?.disabledReason).toMatch(/Add a picture/);
     act(() => latest().run('drawing-image'));
-    expect(onStatus).toHaveBeenLastCalledWith(image?.disabledReason);
+    expect(onStatus).toHaveBeenLastCalledWith(image?.disabledReason, {
+      tone: 'warning'
+    });
     expect(screen.getByRole('button', { name: 'Image' })).toHaveAttribute(
       'aria-pressed',
       'false'
@@ -1272,7 +1275,9 @@ describe('DrawingWorkspace', () => {
       });
     }
     act(() => bridge.run('drawing-note'));
-    expect(onStatus).toHaveBeenLastCalledWith(DRAWING_NO_SHEET_REASON);
+    expect(onStatus).toHaveBeenLastCalledWith(DRAWING_NO_SHEET_REASON, {
+      tone: 'warning'
+    });
   });
 
   it('sets the sheet’s drawing properties as one format, leaving defaults out (v70)', async () => {

@@ -8,6 +8,7 @@ import {
 import { earlierDatumPlanes } from '../lib/datumPlaneDisplay';
 import { PLANE_LABELS } from '../lib/model';
 import { isApplePhone } from '../lib/appleTouch';
+import { TOUCH_ONLY_QUERY, useMediaQuery } from '../hooks/useMediaQuery';
 import { useInCompactShell } from './compact/compactSlots';
 
 /** The view name each principal plane is known by; the id follows it. */
@@ -51,9 +52,11 @@ export function SketchPlanePrompt({
   onEnterSketch,
   onCancel
 }: SketchPlanePromptProps) {
-  // A phone is touch first (iPhone audit #5): it taps rather than clicks,
-  // has no Esc key to name, and takes a labelled Cancel rather than a ×.
-  const touchFirst = useInCompactShell() || isApplePhone();
+  // A phone or a tablet with no pointer is touch first (iPhone audit #5): it
+  // taps rather than clicks, has no Esc key to name, and takes a labelled
+  // Cancel rather than a ×.
+  const touchOnly = useMediaQuery(TOUCH_ONLY_QUERY);
+  const touchFirst = useInCompactShell() || isApplePhone() || touchOnly;
   // A datum reference holds no offset of its own, so a typed offset would be
   // dropped without a word: datum buttons wait until it is back to zero.
   const offset = Number(offsetText);

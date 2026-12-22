@@ -627,7 +627,11 @@ export interface DrawingWorkspaceProps {
   onCommand: (command: AnyCommand) => boolean;
   onStatus: (
     message: string,
-    options?: { immediate?: boolean; refusal?: boolean }
+    options?: {
+      immediate?: boolean;
+      refusal?: boolean;
+      tone?: 'ready' | 'warning';
+    }
   ) => void;
   /**
    * A notice that offers Undo, for a delete that removes more than was
@@ -5679,6 +5683,9 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     return () => canvasElement.removeEventListener('wheel', listener);
   }, [canvasElement]);
   const editable = !pdfBatch && editDisabledReason === null;
+  /** Says why nothing happened, as a warning rather than a success. */
+  const refuse = (message: string) =>
+    props.onStatus(message, { tone: 'warning' });
   // Fingerprinting sorts every face and edge hash: once per model or sheet
   // change, never per pointer move of a drag.
   // Each sheet under its own bodies' fingerprint: sheets drawing different
@@ -6474,7 +6481,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     setRowCheck(null);
     // A fence is saved only once every row it names has built soundly.
     const refusal = sourceRefusal(true);
-    if (refusal) props.onStatus(refusal);
+    if (refusal) refuse(refusal);
     else commitUpdate.current?.();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rowCheck, checkingRows, rowsSettled, sourceFailure, rowErrors]);
@@ -7630,7 +7637,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     const action = drawingToolAction(id);
     if (!action) return;
     if (!sheet) {
-      props.onStatus(DRAWING_NO_SHEET_REASON);
+      refuse(DRAWING_NO_SHEET_REASON);
       return;
     }
     if (action.tool.kind === 'view') {
@@ -7641,7 +7648,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     }
     const kind = action.tool.annotation;
     if (!canUseTool(kind)) {
-      props.onStatus(toolDisabledReason(kind));
+      refuse(toolDisabledReason(kind));
       return;
     }
     chooseTool(
@@ -7682,7 +7689,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     );
     setAutoPlan({ sheet, plan });
     if (plan.annotations.length === 0)
-      props.onStatus('Auto-dimension found nothing it can add.');
+      refuse('Auto-dimension found nothing it can add.');
   };
   const applyAutoDimension = () => {
     if (!sheet || !shownAutoPlan || shownAutoPlan.annotations.length === 0)
@@ -7711,7 +7718,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
 
   const run = (command: AnyCommand) => {
     if (!editable) {
-      props.onStatus(editDisabledReason ?? 'Drawing edits are unavailable.');
+      refuse(editDisabledReason ?? 'Drawing edits are unavailable.');
       return false;
     }
     return props.onCommand(command);
@@ -7737,7 +7744,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         .find((reason) => reason !== null) ??
         null);
     if (refusal) {
-      props.onStatus(refusal);
+      refuse(refusal);
       return;
     }
     let source: DrawingSheet['source'] | undefined;
@@ -7908,7 +7915,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       run(plan.command);
     } else if (verdict === 'pending') {
       if (!editable) {
-        props.onStatus(editDisabledReason ?? 'Drawing edits are unavailable.');
+        refuse(editDisabledReason ?? 'Drawing edits are unavailable.');
         return;
       }
       props.onStatus('Building the configurations this sheet draws…');
@@ -7928,7 +7935,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       });
     } else {
       setPinCheck(null);
-      props.onStatus(verdict.refusal);
+      refuse(verdict.refusal);
     }
   };
   /**
@@ -7958,7 +7965,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       return;
     }
     setPinCheck(null);
-    if (verdict !== 'sound') props.onStatus(verdict.refusal);
+    if (verdict !== 'sound') refuse(verdict.refusal);
   };
 
   const createSheet = () => {
@@ -7968,7 +7975,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       liveBodies.includes(id)
     );
     if (bodyIds.length === 0) {
-      props.onStatus(
+      refuse(
         liveBodies.length === 0
           ? 'Add a body to the model before making a drawing.'
           : 'Show at least one body to make a drawing of it.'
@@ -7977,9 +7984,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     }
     const fingerprint = drawingSourceFingerprint(bodies, bodyIds);
     if (!fingerprint || geometryPending) {
-      props.onStatus(
-        'Wait for the model to finish updating, then make the drawing.'
-      );
+      refuse('Wait for the model to finish updating, then make the drawing.');
       return;
     }
     const paper = defaultDrawingPaper(document.units);
@@ -7995,7 +8000,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         fingerprint
       });
     } catch (error) {
-      props.onStatus(
+      refuse(
         error instanceof Error ? error.message : 'The sheet could not be made.'
       );
       return;
@@ -8033,7 +8038,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       entry.views.some((view) => view.bodyIds.some((id) => !known.has(id)))
     );
     if (orphaned) {
-      props.onStatus(
+      refuse(
         `${orphaned.name} draws a body that is no longer in the model. Update or delete it, then move the sheets.`
       );
       return null;
@@ -8145,7 +8150,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     if (addCustom === CUSTOM_FROM_CAMERA) {
       const frame = readCameraFrame();
       if (!frame) {
-        props.onStatus(
+        refuse(
           'The 3D view has no camera direction to read yet. Turn the model in Build, then add the view again.'
         );
         return;
@@ -8154,7 +8159,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     } else if (addCustom === CUSTOM_FROM_ANGLES) {
       const angles = parseCustomViewAngles(addAngles);
       if (typeof angles === 'string') {
-        props.onStatus(angles);
+        refuse(angles);
         return;
       }
       customFrame = drawingCustomFrameFromAngles(angles);
@@ -8232,7 +8237,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       ...(customFrame ? { customFrame } : {})
     };
     if (view.bodyIds.length === 0) {
-      props.onStatus('Pick at least one body for the view.');
+      refuse('Pick at least one body for the view.');
       return;
     }
     if (run(commandFactories.addDrawingView({ sheetId: sheet.sheetId, view })))
@@ -8248,7 +8253,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         ? exportSourceRefusal(status?.kind !== 'ready')
         : null;
     if (failure) {
-      props.onStatus(failure);
+      refuse(failure);
       return;
     }
     const viewStates = sheet.views.map((view) => {
@@ -8258,11 +8263,11 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         : null;
     });
     if (viewStates.some((entry) => entry === null)) {
-      props.onStatus('Wait for every view to finish drawing, then export.');
+      refuse('Wait for every view to finish drawing, then export.');
       return;
     }
     if (brokenCount > 0) {
-      props.onStatus('Re-pick or delete the broken annotations, then export.');
+      refuse('Re-pick or delete the broken annotations, then export.');
       return;
     }
     const drawn = viewStates.filter((entry) => entry !== null);
@@ -8274,7 +8279,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     );
     const offPaper = offPaperReason(annotationLayer.offPaper);
     if (offPaper) {
-      props.onStatus(offPaper);
+      refuse(offPaper);
       return;
     }
     const page = composeSheetPage(
@@ -8296,7 +8301,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     // mark, where it would not be read.
     const crowded = sheetPrintNoteRefusal(page);
     if (crowded) {
-      props.onStatus(crowded);
+      refuse(crowded);
       return;
     }
     const fileName = drawingExportFileName(document.name, sheet.name, format);
@@ -8360,9 +8365,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
             : `Exported the drawing to ${fileName}${leftOut}.${curves}`
       );
     } catch (error) {
-      props.onStatus(
-        error instanceof Error ? error.message : 'Drawing export failed.'
-      );
+      refuse(error instanceof Error ? error.message : 'Drawing export failed.');
     }
   };
 
@@ -8735,7 +8738,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     const label = autoScale ? 'Auto scale' : 'Fit views to sheet';
     const layout = fittedLayout(sheet, autoScale);
     if (!layout) {
-      props.onStatus(
+      refuse(
         sheet.views.length === 0
           ? `Add a view to ${autoScale ? 'scale it' : 'fit it'} to the sheet.`
           : 'These views do not fit this paper at any scale. Pick a larger paper.'
@@ -8965,7 +8968,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     if (finished.viewId && !view) {
       // The view went away under the tool (an undo, a collaborator).
       setTool(null);
-      props.onStatus('That view is no longer on this sheet.');
+      refuse('That view is no longer on this sheet.');
       return;
     }
     const round = (value: number) => Math.round(value * 10) / 10;
@@ -8977,7 +8980,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     if (finished.kind === 'balloon') {
       componentId = balloonComponent(bomTable, finished.edges[0]?.bodyId);
       if (!componentId) {
-        props.onStatus('That body is not a part of the assembly.');
+        refuse('That body is not a part of the assembly.');
         setTool(startAnnotationTool(finished.kind));
         return;
       }
@@ -9007,7 +9010,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       holeCallouts
     );
     if (refusal) {
-      props.onStatus(refusal);
+      refuse(refusal);
       setTool(startAnnotationTool(finished.kind));
       return;
     }
@@ -9086,12 +9089,12 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         ? balloonComponent(bomTable, finished.edges[0]?.bodyId)
         : undefined;
     if (previous.kind === 'balloon' && !componentId) {
-      props.onStatus('That body is not a part of the assembly.');
+      refuse('That body is not a part of the assembly.');
       return;
     }
     const repaired = repairedAnnotation(previous, finished, componentId);
     if (!repaired) {
-      props.onStatus('Re-pick in the view this annotation belongs to.');
+      refuse('Re-pick in the view this annotation belongs to.');
       return;
     }
     const view = sheet.views.find((entry) => entry.viewId === repaired.viewId);
@@ -9179,7 +9182,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         };
         if (next.repairId) {
           if (tool.viewId && tool.viewId !== host.viewId) {
-            props.onStatus('Re-pick in the view this annotation belongs to.');
+            refuse('Re-pick in the view this annotation belongs to.');
             return;
           }
           commitRepair(next);
@@ -9206,7 +9209,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       markAt(at.point)
     );
     if (!result.ok) {
-      props.onStatus(result.message);
+      refuse(result.message);
       return;
     }
     if (result.tool.repairId && pickedEnough(result.tool)) {
@@ -9248,7 +9251,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       return;
     }
     if (!canAuxiliary) {
-      props.onStatus(auxiliaryDisabledReason);
+      refuse(auxiliaryDisabledReason);
       return;
     }
     setTool(null);
@@ -9314,7 +9317,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       if (
         at &&
         (!hit || auxiliaryEdgeRefusal(hit)) &&
-        !sectionSourceAt(shownSheet, drawnViews, at.point, document.units)
+        !sectionSourceAt(shownSheet, drawnViews, at.point, document.units, 3)
       )
         panInstead(event);
     }
@@ -9353,12 +9356,12 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     }
     const hit = edgeAt(at.point, at.pxPerMm);
     if (!hit) {
-      props.onStatus('Pick an inclined straight edge of a view.');
+      refuse('Pick an inclined straight edge of a view.');
       return;
     }
     const refusal = auxiliaryEdgeRefusal(hit);
     if (refusal) {
-      props.onStatus(refusal);
+      refuse(refusal);
       return;
     }
     setAuxiliaryTool({ edge: hit, pointer: at.point });
@@ -9385,7 +9388,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       return;
     }
     if (!canDetail) {
-      props.onStatus(detailDisabledReason);
+      refuse(detailDisabledReason);
       return;
     }
     setTool(null);
@@ -9447,7 +9450,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     const at = paperPoint(event);
     if (!at) return;
     if (!detailSourceAt(shownSheet, drawnViews, at.point, document.units)) {
-      props.onStatus(
+      refuse(
         customViewAt(shownSheet, drawnViews, at.point, document.units)
           ? CUSTOM_VIEW_SOURCE_REFUSAL
           : 'Start the detail circle inside a view, at its centre.'
@@ -9500,7 +9503,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       );
     if (!source || !region) {
       setDetailTool({ drag: null, region: null, pointer: null });
-      props.onStatus(
+      refuse(
         'Drag out from the centre of the region to its edge to circle it.'
       );
       return;
@@ -9517,7 +9520,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       return;
     }
     if (!canSection) {
-      props.onStatus(sectionDisabledReason);
+      refuse(sectionDisabledReason);
       return;
     }
     setTool(null);
@@ -9619,7 +9622,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     if (!sectionSourceAt(shownSheet, drawnViews, at.point, document.units)) {
       // Refused at the press, naming the view, so no preview is drawn the
       // sheet would refuse on placement (#2222); the tool stays armed.
-      props.onStatus(
+      refuse(
         sectionSourceRefusalAt(shownSheet, drawnViews, at.point, document.units)
       );
       panInstead(event);
@@ -9678,7 +9681,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       );
     if (!line) {
       setSectionTool({ drag: null, line: null, pointer: null });
-      props.onStatus('Drag across the view to draw the section line.');
+      refuse('Drag across the view to draw the section line.');
       return;
     }
     if (
@@ -9687,7 +9690,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         0
     ) {
       setSectionTool({ drag: null, line: null, pointer: null });
-      props.onStatus(
+      refuse(
         `A ${line.axis} section line on the ${DRAWING_VIEW_LABELS[source.view.orientation].toLowerCase()} view has no aligned view to show it in. Draw it the other way.`
       );
       return;
@@ -10413,7 +10416,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     // becoming what the sheet is fenced to.
     if (hasRowBodies && !rowsSettled) {
       if (!editable) {
-        props.onStatus(editDisabledReason ?? 'Drawing edits are unavailable.');
+        refuse(editDisabledReason ?? 'Drawing edits are unavailable.');
         return;
       }
       setRowCheck({ sheetId: sheet.sheetId, fingerprint: status.fingerprint });
@@ -10768,7 +10771,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
             const angles = drawingCustomViewAngles(selectedView.customFrame);
             const turn = (customFrame: DrawingCustomFrame | null) => {
               if (!customFrame) {
-                props.onStatus(
+                refuse(
                   'The 3D view has no camera direction to read yet. Turn the model in Build, then try again.'
                 );
                 return;

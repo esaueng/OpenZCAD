@@ -56,6 +56,11 @@ export interface StatusEntry {
    */
   tone?: 'ready' | 'warning';
   /**
+   * The press did nothing, and nothing was wrong with it ("Nothing to
+   * undo."): the dot is grey, not the green of something done.
+   */
+  neutral?: boolean;
+  /**
    * Set by the source that refused what was asked (a refused command, edit,
    * pick or placement), never read from the words: a success naming a
    * feature "No Change" is not a refusal for that name. On the regular
@@ -82,11 +87,13 @@ const WARNING_STATUS_PATTERN =
  * (design review I77).
  */
 export function statusEntryTone(
-  entry: Pick<StatusEntry, 'text' | 'tone'>
+  entry: Pick<StatusEntry, 'text' | 'tone' | 'refusal'>
 ): 'ready' | 'warning' {
   return (
     entry.tone ??
-    (WARNING_STATUS_PATTERN.test(entry.text) ? 'warning' : 'ready')
+    (entry.refusal || WARNING_STATUS_PATTERN.test(entry.text)
+      ? 'warning'
+      : 'ready')
   );
 }
 

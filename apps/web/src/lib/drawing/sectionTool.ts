@@ -94,7 +94,17 @@ export function sectionSourceRefusal(view: DrawingView): string | null {
   return null;
 }
 
-/** The drawn views whose box (padded by `padMm`) holds `point`, in order. */
+/**
+ * How far outside a view, on the paper, a section line may start. A cutting
+ * line is drawn past the outline at both ends, so the hand starts it beside
+ * the view rather than in it.
+ */
+export const SECTION_START_PAD_MM = 10;
+
+/**
+ * The drawn views a press at `point` may mean: the ones it is in, or, off
+ * every view, those whose box is within `padMm` of it, nearest first.
+ */
 function viewsUnder(
   sheet: Pick<DrawingSheet, 'scale'>,
   views: readonly ComposedView[],
@@ -102,18 +112,22 @@ function viewsUnder(
   units: UnitSystem,
   padMm: number
 ): ComposedView[] {
-  return views.filter(({ view, projection }) => {
-    if (!projection.bounds) return false;
+  const near = views.flatMap((entry) => {
+    const { view, projection } = entry;
+    if (!projection.bounds) return [];
     const toPage = viewPageTransform(view, projection.bounds, sheet, units);
     const [x0, y0] = toPage(projection.bounds.minU, projection.bounds.minV);
     const [x1, y1] = toPage(projection.bounds.maxU, projection.bounds.maxV);
-    return (
-      point[0] >= x0 - padMm &&
-      point[0] <= x1 + padMm &&
-      point[1] >= y0 - padMm &&
-      point[1] <= y1 + padMm
-    );
+    const outX = Math.max(x0 - point[0], point[0] - x1, 0);
+    const outY = Math.max(y0 - point[1], point[1] - y1, 0);
+    return outX <= padMm && outY <= padMm
+      ? [{ entry, distance: Math.hypot(outX, outY) }]
+      : [];
   });
+  const inside = near.filter(({ distance }) => distance === 0);
+  return (inside.length > 0 ? inside : near)
+    .sort((left, right) => left.distance - right.distance)
+    .map(({ entry }) => entry);
 }
 
 /** The view a press lands in, if it may take a section line. */
@@ -122,7 +136,7 @@ export function sectionSourceAt(
   views: readonly ComposedView[],
   point: XY,
   units: UnitSystem,
-  padMm = 3
+  padMm = SECTION_START_PAD_MM
 ): ComposedView | null {
   return (
     viewsUnder(sheet, views, point, units, padMm).find(
@@ -140,7 +154,7 @@ export function sectionSourceRefusalAt(
   views: readonly ComposedView[],
   point: XY,
   units: UnitSystem,
-  padMm = 3
+  padMm = SECTION_START_PAD_MM
 ): string {
   for (const { view } of viewsUnder(sheet, views, point, units, padMm)) {
     const refusal = sectionSourceRefusal(view);
@@ -209,7 +223,8 @@ export function sectionSnapPoints(
 
 /**
  * The cutting-plane line a drag from `start` to `end` draws across
- * `source`, or null for a drag too short to say which way it runs. A drag
+ * `source`, or null for a drag too short to say which way it runs or one
+ * that never crosses the view. A drag
  * within {@link SECTION_FREE_MIN_DEG} of horizontal or vertical snaps
  * square; one further off draws a free line through the press point (or a
  * centre in `points` within {@link SECTION_SNAP_MM} of it).
@@ -259,11 +274,22 @@ export function sectionLineFromDrag(
         through = [point[0], point[1]];
       }
     }
+    const along: XY = [dx / length, dy / length];
+    // Started beside the view and run past it: it cuts nothing.
+    const sides = [
+      [bounds.minU, bounds.minV],
+      [bounds.minU, bounds.maxV],
+      [bounds.maxU, bounds.minV],
+      [bounds.maxU, bounds.maxV]
+    ].map(([u, v]) =>
+      Math.sign((u! - through[0]) * along[1] - (v! - through[1]) * along[0])
+    );
+    if (!sides.includes(1) || !sides.includes(-1)) return null;
     return {
       sourceViewId: source.view.viewId,
       axis: 'free',
       through,
-      along: [dx / length, dy / length],
+      along,
       throughMm: [
         source.view.centerMm.x + (through[0] - centre[0]) * k,
         source.view.centerMm.y + (through[1] - centre[1]) * k
@@ -284,6 +310,12 @@ export function sectionLineFromDrag(
       snapped = target;
     }
   }
+  const [least, most] =
+    axis === 'horizontal'
+      ? [bounds.minV, bounds.maxV]
+      : [bounds.minU, bounds.maxU];
+  // Started above, below or beside the view, along its edge: no cut.
+  if (snapped <= least || snapped >= most) return null;
   return { sourceViewId: source.view.viewId, axis, at: snapped };
 }
 

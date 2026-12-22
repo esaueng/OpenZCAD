@@ -621,7 +621,8 @@ import {
   commandOutcomeMessage,
   discardedRefusalMessage,
   historyStepElsewhere,
-  historyStepMessage
+  historyStepMessage,
+  nothingToStepMessage
 } from './lib/commandOutcome';
 import {
   historyEntryToStep,
@@ -4811,6 +4812,8 @@ export function App() {
         unlogged?: boolean;
         immediate?: boolean;
         tone?: 'ready' | 'warning';
+        /** Nothing happened, and nothing was wrong (StatusEntry). */
+        neutral?: boolean;
         /** Set by a source that refused what was asked (StatusEntry). */
         refusal?: boolean;
         /** The refusal the tool card shows itself (StatusEntry.onCard). */
@@ -4824,6 +4827,7 @@ export function App() {
         ...(options?.detail ? { detail: options.detail } : {}),
         ...(options?.unlogged ? { unlogged: true } : {}),
         ...(options?.tone ? { tone: options.tone } : {}),
+        ...(options?.neutral ? { neutral: true } : {}),
         ...(options?.refusal ? { refusal: true } : {}),
         ...(options?.onCard ? { onCard: true } : {}),
         at,
@@ -17087,7 +17091,9 @@ export function App() {
     setStatus(
       next
         ? 'Measure ready · pick one thing to read it, or two to compare them.'
-        : 'Measure off · pinned results stay on the model.'
+        : measurements.length > 0
+          ? 'Measure off · pinned results stay on the model.'
+          : 'Measure off.'
     );
   }
 
@@ -22157,6 +22163,11 @@ export function App() {
     // A spent history shortcut must leave an armed hole alone.
     if (!managerRef.current.canUndo && captureHoleHistorySelection()) return;
     if (refuseHistoryElsewhere('undo', options?.announced ?? null)) return;
+    if (!managerRef.current.canUndo) {
+      // Nothing happened: the tool and the pick stay as they are.
+      setStatus(nothingToStepMessage('undo'), { neutral: true });
+      return;
+    }
     // Tweak mode locks modeling, not parameters: an undo entry that touched
     // parameter sets only is Tweak's own vocabulary and stays available, so
     // a typo made seconds ago is one keypress away. Anything else — a
@@ -22191,9 +22202,6 @@ export function App() {
         ? null
         : captureHoleHistorySelection();
     const label = managerRef.current.undoLabel;
-    // A spent ⌘Z still lands here and leaves the history where it was; only
-    // the undo that steps off the last kept entry reaches the floor.
-    const undid = managerRef.current.canUndo;
     try {
       const next = managerRef.current.undo();
       if (drawingOnly || folderOnly || imageOnly || assemblyOnly)
@@ -22220,7 +22228,7 @@ export function App() {
         version: restored.version
       };
     }
-    if (undid && managerRef.current.undoFloorTrimmed) {
+    if (managerRef.current.undoFloorTrimmed) {
       // Panels are Build's alone: Tweak, View and Draw render none, so the
       // action goes to Build first. Where Build is locked (a shared link, a
       // read-only seat) there is nowhere to show Revisions, so no action.
@@ -22251,6 +22259,10 @@ export function App() {
     // A spent history shortcut must leave an armed hole alone.
     if (!managerRef.current.canRedo && captureHoleHistorySelection()) return;
     if (refuseHistoryElsewhere('redo')) return;
+    if (!managerRef.current.canRedo) {
+      setStatus(nothingToStepMessage('redo'), { neutral: true });
+      return;
+    }
     // Same split as undo: redoing a parameter-only step is a parameter edit,
     // redoing anything else is modeling. Redo applies the entry at the
     // cursor, so its kinds decide — not the undo entry below it.
@@ -33790,7 +33802,7 @@ export function App() {
         valueId,
         missing
           ? `${valueSpec.label}: ${missing} is not defined yet.`
-          : `${valueSpec.label} was not applied: ${(evaluation.error ?? 'not a number or expression').replace(/\.$/, '')}.`
+          : `${valueSpec.label} was not applied: ${(evaluation.error ?? 'Not a number or expression').replace(/\.$/, '')}.`
       );
       return false;
     }
@@ -43748,78 +43760,66 @@ export function App() {
       icon: <FolderOpen size={16} aria-hidden="true" />,
       run: () => void handleGoHome()
     },
-    // One palette entry per workspace the user is not already in: naming the
-    // destination beats a toggle whose meaning depends on where you stand.
-    ...(!viewMode
-      ? [
-          {
-            id: 'workspace-mode-view',
-            label: 'Switch to View mode',
-            group: 'General',
-            keywords: ['read', 'inspect', 'mode', 'workspace'],
-            shortcut: modeShortcut('view'),
-            icon: <Eye size={16} aria-hidden="true" />,
-            run: () => handleWorkspaceMode('view')
-          } satisfies PaletteCommand
+    // One palette entry per workspace, named by its destination: a toggle's
+    // meaning would depend on where you stand. The one you are in stays
+    // listed for a search and says so: "build" typed in Build found nothing
+    // that said Build, and read as a mode that did not exist.
+    ...(
+      [
+        ['view', 'View', viewMode, null, Eye, ['read', 'inspect']],
+        [
+          'tweak',
+          'Tweak',
+          tweakMode,
+          tweakModeDisabledReason,
+          SlidersHorizontal,
+          ['parameters']
+        ],
+        [
+          'build',
+          'Build',
+          resolvedWorkspaceMode === 'build',
+          buildModeDisabledReason,
+          Box,
+          ['model', 'modeling', 'edit']
+        ],
+        // The mode switch offers Assemble; the bar did not (I20).
+        [
+          'assemble',
+          'Assemble',
+          assembleMode,
+          assembleModeDisabledReason,
+          Cog,
+          ['assembly', 'joints', 'motion']
+        ],
+        [
+          'drawing',
+          'Draw',
+          drawingMode,
+          drawingModeDisabledReason,
+          DraftingCompass,
+          ['drawing', 'sheet', '2d']
         ]
-      : []),
-    ...(!tweakMode
-      ? [
-          {
-            id: 'workspace-mode-tweak',
-            label: 'Switch to Tweak mode',
-            group: 'General',
-            keywords: ['parameters', 'mode', 'workspace'],
-            shortcut: modeShortcut('tweak'),
-            icon: <SlidersHorizontal size={16} aria-hidden="true" />,
-            disabledReason: tweakModeDisabledReason,
-            run: () => handleWorkspaceMode('tweak')
-          } satisfies PaletteCommand
-        ]
-      : []),
-    ...(!(resolvedWorkspaceMode === 'build')
-      ? [
-          {
-            id: 'workspace-mode-build',
-            label: 'Switch to Build mode',
-            group: 'General',
-            keywords: ['model', 'modeling', 'edit', 'mode', 'workspace'],
-            shortcut: modeShortcut('build'),
-            icon: <Box size={16} aria-hidden="true" />,
-            disabledReason: buildModeDisabledReason,
-            run: () => handleWorkspaceMode('build')
-          } satisfies PaletteCommand
-        ]
-      : []),
-    // The mode switch offers Assemble; the bar did not (I20).
-    ...(!assembleMode
-      ? [
-          {
-            id: 'workspace-mode-assemble',
-            label: 'Switch to Assemble mode',
-            group: 'General',
-            keywords: ['assembly', 'joints', 'motion', 'mode', 'workspace'],
-            shortcut: modeShortcut('assemble'),
-            icon: <Cog size={16} aria-hidden="true" />,
-            disabledReason: assembleModeDisabledReason,
-            run: () => handleWorkspaceMode('assemble')
-          } satisfies PaletteCommand
-        ]
-      : []),
-    ...(!drawingMode
-      ? [
-          {
-            id: 'workspace-mode-drawing',
-            label: 'Switch to Draw mode',
-            group: 'General',
-            keywords: ['drawing', 'sheet', '2d', 'mode', 'workspace'],
-            shortcut: modeShortcut('drawing'),
-            icon: <DraftingCompass size={16} aria-hidden="true" />,
-            disabledReason: drawingModeDisabledReason,
-            run: () => handleWorkspaceMode('drawing')
-          } satisfies PaletteCommand
-        ]
-      : []),
+      ] as const
+    ).map(
+      ([
+        mode,
+        name,
+        current,
+        disabledReason,
+        Icon,
+        keywords
+      ]): PaletteCommand => ({
+        id: `workspace-mode-${mode}`,
+        label: `Switch to ${name} mode`,
+        group: 'General',
+        keywords: [...keywords, 'mode', 'workspace'],
+        shortcut: modeShortcut(mode),
+        icon: <Icon size={16} aria-hidden="true" />,
+        disabledReason: current ? `Already in ${name}` : disabledReason,
+        run: () => handleWorkspaceMode(mode)
+      })
+    ),
     {
       // The overlay the ? key opens, under the words people search for it
       // by (I20: "help", "shortcuts" and "keyboard" found nothing).
@@ -48174,6 +48174,7 @@ export function App() {
                 : null
             }
             tone={tone}
+            neutral={visibleStatus === status && statusEntry.neutral}
             // The plane chooser carries the Sketch tool's instruction too:
             // the toast under it said the same sentence a second time. The
             // status is still set, for the log and for assistive tech.
@@ -48452,7 +48453,10 @@ export function App() {
                   }
                   values={inPlacePanel?.values ?? []}
                   onValueCommit={commitInPlacePanelValue}
-                  onValueRestore={inPlace.dropRefusal}
+                  onValueRestore={(valueId, dropped) => {
+                    inPlace.dropRefusal(valueId);
+                    if (dropped) setStatus(dropped, { refusal: true });
+                  }}
                   onValuePreview={previewInPlacePanelValue}
                   scope={parameterScope.scope}
                   aside={
