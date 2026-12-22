@@ -46094,7 +46094,7 @@ export function App() {
       compact={
         compactShell
           ? {
-              projectName: doc.name,
+              projectName: shownProjectName(doc.name),
               saveState: presentedSaveState,
               workspaceMode: resolvedWorkspaceMode,
               modeLockedReason: (mode) =>

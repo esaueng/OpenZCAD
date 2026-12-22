@@ -71,7 +71,6 @@ import {
 } from './compactSlots';
 import {
   COMPACT_PANEL_TITLES,
-  COMPACT_SIDE_SHEET_MEDIA,
   PANEL_SHEET_PAGE,
   type CompactPanelId
 } from './panelSheet';
@@ -1050,16 +1049,13 @@ export default function CompactWorkspace({
   );
 
   // Outside Build the panel bar held Comments alone: a whole bar under the
-  // tray for one button. Held upright, Comments ends the tray's row
-  // instead, one tap away as before, and the bar goes (owner decision, 5
-  // Dec 2026). Held landscape the bar is a 44px row beside the side
-  // sheet, and stays.
-  const sideSheet = useMediaQuery(COMPACT_SIDE_SHEET_MEDIA);
+  // tray for one button. Comments ends the tray's row instead, one tap away
+  // as before, and the bar goes (owner decision, 5 Dec 2026), held
+  // landscape too: there the bar was 65 of the screen's 393px.
   const commentsInTray =
     panelBarShown &&
     build === null &&
     hasModeTray &&
-    !sideSheet &&
     panelTabs.length === 1 &&
     panelTabs[0] === 'comments';
   const CommentsIcon = PANEL_ICONS.comments;
@@ -1430,8 +1426,9 @@ export default function CompactWorkspace({
 
   // A shared link's visitor sees only the modes the link opens, as on the
   // top bar; with one, there is nothing to switch.
-  const modes = sketch
-    ? // A sketch takes over the shell: Finish, not a mode, leaves it.
+  const modes = sketch && !tablet
+    ? // A sketch takes over a phone's shell: Finish, not a mode, leaves it.
+      // A tablet has the room, and keeps the switch where it stands.
       []
     : shareLink
       ? WORKSPACE_MODE_OPTIONS.filter(
@@ -1550,59 +1547,6 @@ export default function CompactWorkspace({
             </div>
           )}
         </div>
-        {sketch ? (
-          <button
-            type="button"
-            className="compact-finish-button"
-            aria-label="Finish sketch"
-            onClick={sketch.onFinish}
-          >
-            <Check size={20} aria-hidden="true" />
-            <span aria-hidden="true">Finish</span>
-          </button>
-        ) : null}
-        {editRefusal || panels.warningCount > 0 ? (
-          <div className="compact-alerts">
-            {pairedAlerts ? (
-              <button
-                type="button"
-                className="compact-refusal-chip"
-                aria-label={`Project alerts: edit not applied, ${warnings}`}
-                aria-haspopup="menu"
-                aria-expanded={alertsOpen}
-                onClick={() => setAlertsOpen(true)}
-              >
-                <AlertTriangle size={18} aria-hidden="true" />
-                <span className="compact-warning-count mono">
-                  {panels.warningCount + 1}
-                </span>
-              </button>
-            ) : editRefusal ? (
-              <button
-                type="button"
-                className="compact-refusal-chip"
-                aria-label="Edit not applied: reopen it"
-                title={`${editRefusal.message} Reopen the edit to see why.`}
-                onClick={reviewEdit}
-              >
-                <PencilOff size={19} aria-hidden="true" />
-                <span className="compact-refusal-text">Edit not applied</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="compact-warning-badge"
-                aria-label={`${warnings}: show Diagnostics`}
-                onClick={showDiagnostics}
-              >
-                <AlertTriangle size={18} aria-hidden="true" />
-                <span className="compact-warning-count mono">
-                  {panels.warningCount}
-                </span>
-              </button>
-            )}
-          </div>
-        ) : null}
         {tablet && modes.length > 1 ? (
           <div
             className="tablet-modes"
@@ -1633,131 +1577,188 @@ export default function CompactWorkspace({
             })}
           </div>
         ) : null}
-        {!searchOpen && !editRefusal && !panels.warningCount ? (
-          <button
-            type="button"
-            className="compact-icon-button compact-quick-search"
-            aria-label="Search commands"
-            onClick={() => {
-              closePages();
-              onSearch();
-            }}
-          >
-            <Search size={21} aria-hidden="true" />
-          </button>
-        ) : null}
-        {searchOpen && onCloseSearch ? (
-          // The full-screen search covers the stage and the tabs: its way
-          // out by touch stands where it was opened.
+        <div className="compact-actions">
+          {sketch ? (
+            <button
+              type="button"
+              className="compact-finish-button"
+              aria-label="Finish sketch"
+              onClick={sketch.onFinish}
+            >
+              <Check size={20} aria-hidden="true" />
+              <span aria-hidden="true">Finish</span>
+            </button>
+          ) : null}
+          {editRefusal || panels.warningCount > 0 ? (
+            <div className="compact-alerts">
+              {pairedAlerts ? (
+                <button
+                  type="button"
+                  className="compact-refusal-chip"
+                  aria-label={`Project alerts: edit not applied, ${warnings}`}
+                  aria-haspopup="menu"
+                  aria-expanded={alertsOpen}
+                  onClick={() => setAlertsOpen(true)}
+                >
+                  <AlertTriangle size={18} aria-hidden="true" />
+                  <span className="compact-warning-count mono">
+                    {panels.warningCount + 1}
+                  </span>
+                </button>
+              ) : editRefusal ? (
+                <button
+                  type="button"
+                  className="compact-refusal-chip"
+                  aria-label="Edit not applied: reopen it"
+                  title={`${editRefusal.message} Reopen the edit to see why.`}
+                  onClick={reviewEdit}
+                >
+                  <PencilOff size={19} aria-hidden="true" />
+                  <span className="compact-refusal-text">Edit not applied</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="compact-warning-badge"
+                  aria-label={`${warnings}: show Diagnostics`}
+                  onClick={showDiagnostics}
+                >
+                  <AlertTriangle size={18} aria-hidden="true" />
+                  <span className="compact-warning-count mono">
+                    {panels.warningCount}
+                  </span>
+                </button>
+              )}
+            </div>
+          ) : null}
+          {!searchOpen &&
+          // A phone's alert takes Search's place; a tablet has room for both.
+          (tablet || (!editRefusal && !panels.warningCount)) ? (
+            <button
+              type="button"
+              className="compact-icon-button compact-quick-search"
+              aria-label="Search commands"
+              onClick={() => {
+                closePages();
+                onSearch();
+              }}
+            >
+              <Search size={21} aria-hidden="true" />
+            </button>
+          ) : null}
+          {searchOpen && onCloseSearch ? (
+            // The full-screen search covers the stage and the tabs: its way
+            // out by touch stands where it was opened.
+            <button
+              type="button"
+              className="compact-icon-button"
+              aria-label="Close the command bar"
+              aria-expanded="true"
+              onClick={onCloseSearch}
+            >
+              <X size={22} aria-hidden="true" />
+            </button>
+          ) : null}
+          {!tablet && modes.length > 1 ? (
+            // The mode, as a menu in the header: the bottom bar is the
+            // panels' now.
+            <div
+              className="compact-mode-switch"
+              ref={modeMenuRef}
+              onBlur={(event) => {
+                // Focus leaving the pill or its menu (Tab or Shift+Tab out)
+                // puts the menu away, as a menu does.
+                const next = event.relatedTarget;
+                if (
+                  modeMenuOpen &&
+                  next instanceof Node &&
+                  !event.currentTarget.contains(next)
+                ) {
+                  setModeMenuOpen(false);
+                }
+              }}
+            >
+              <button
+                type="button"
+                className="compact-mode-button"
+                aria-label={`Workspace mode: ${currentMode.label}`}
+                aria-haspopup="menu"
+                aria-expanded={modeMenuOpen}
+                aria-controls={modeMenuId}
+                onClick={() => setModeMenuOpen((open) => !open)}
+              >
+                <currentMode.Icon size={18} aria-hidden="true" />
+                <span className="compact-mode-label" aria-hidden="true">
+                  {currentMode.label}
+                </span>
+                <ChevronDown
+                  size={16}
+                  aria-hidden="true"
+                  className="compact-mode-chevron"
+                />
+              </button>
+              {modeMenuOpen ? (
+                <div
+                  id={modeMenuId}
+                  className="compact-mode-menu"
+                  role="menu"
+                  aria-label="Workspace mode"
+                  onKeyDown={onModeMenuKeyDown}
+                >
+                  {modes.map(({ mode, label, hint, Icon }) => {
+                    const line = MODE_MENU_HINTS[mode] || hint;
+                    const reason = modeLockedReason(mode);
+                    const active = workspaceMode === mode;
+                    return (
+                      <button
+                        key={mode}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={active}
+                        className={`compact-mode-item${active ? ' active' : ''}`}
+                        disabled={reason !== null}
+                        title={reason ?? undefined}
+                        onClick={() => {
+                          setModeMenuOpen(false);
+                          // The picked item unmounts: the focus goes back to
+                          // the pill, not to the page.
+                          modeMenuRef.current
+                            ?.querySelector<HTMLElement>('.compact-mode-button')
+                            ?.focus();
+                          if (mode !== workspaceMode) onWorkspaceMode(mode);
+                        }}
+                      >
+                        <Icon size={20} aria-hidden="true" />
+                        <span className="compact-mode-item-text">
+                          <span className="compact-mode-item-label">{label}</span>
+                          <span className="compact-mode-item-hint">
+                            {reason ?? line}
+                          </span>
+                        </span>
+                        {active ? (
+                          <Check
+                            size={18}
+                            aria-hidden="true"
+                            className="compact-mode-item-check"
+                          />
+                        ) : null}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
           <button
             type="button"
             className="compact-icon-button"
-            aria-label="Close the command bar"
-            aria-expanded="true"
-            onClick={onCloseSearch}
+            aria-label="More"
+            aria-expanded={moreOpen}
+            onClick={() => (moreOpen ? closePages() : push('more'))}
           >
-            <X size={22} aria-hidden="true" />
+            <Ellipsis size={22} aria-hidden="true" />
           </button>
-        ) : null}
-        {!tablet && modes.length > 1 ? (
-          // The mode, as a menu in the header: the bottom bar is the
-          // panels' now.
-          <div
-            className="compact-mode-switch"
-            ref={modeMenuRef}
-            onBlur={(event) => {
-              // Focus leaving the pill or its menu (Tab or Shift+Tab out)
-              // puts the menu away, as a menu does.
-              const next = event.relatedTarget;
-              if (
-                modeMenuOpen &&
-                next instanceof Node &&
-                !event.currentTarget.contains(next)
-              ) {
-                setModeMenuOpen(false);
-              }
-            }}
-          >
-            <button
-              type="button"
-              className="compact-mode-button"
-              aria-label={`Workspace mode: ${currentMode.label}`}
-              aria-haspopup="menu"
-              aria-expanded={modeMenuOpen}
-              aria-controls={modeMenuId}
-              onClick={() => setModeMenuOpen((open) => !open)}
-            >
-              <currentMode.Icon size={18} aria-hidden="true" />
-              <span className="compact-mode-label" aria-hidden="true">
-                {currentMode.label}
-              </span>
-              <ChevronDown
-                size={16}
-                aria-hidden="true"
-                className="compact-mode-chevron"
-              />
-            </button>
-            {modeMenuOpen ? (
-              <div
-                id={modeMenuId}
-                className="compact-mode-menu"
-                role="menu"
-                aria-label="Workspace mode"
-                onKeyDown={onModeMenuKeyDown}
-              >
-                {modes.map(({ mode, label, hint, Icon }) => {
-                  const line = MODE_MENU_HINTS[mode] || hint;
-                  const reason = modeLockedReason(mode);
-                  const active = workspaceMode === mode;
-                  return (
-                    <button
-                      key={mode}
-                      type="button"
-                      role="menuitemradio"
-                      aria-checked={active}
-                      className={`compact-mode-item${active ? ' active' : ''}`}
-                      disabled={reason !== null}
-                      title={reason ?? undefined}
-                      onClick={() => {
-                        setModeMenuOpen(false);
-                        // The picked item unmounts: the focus goes back to
-                        // the pill, not to the page.
-                        modeMenuRef.current
-                          ?.querySelector<HTMLElement>('.compact-mode-button')
-                          ?.focus();
-                        if (mode !== workspaceMode) onWorkspaceMode(mode);
-                      }}
-                    >
-                      <Icon size={20} aria-hidden="true" />
-                      <span className="compact-mode-item-text">
-                        <span className="compact-mode-item-label">{label}</span>
-                        <span className="compact-mode-item-hint">
-                          {reason ?? line}
-                        </span>
-                      </span>
-                      {active ? (
-                        <Check
-                          size={18}
-                          aria-hidden="true"
-                          className="compact-mode-item-check"
-                        />
-                      ) : null}
-                    </button>
-                  );
-                })}
-              </div>
-            ) : null}
-          </div>
-        ) : null}
-        <button
-          type="button"
-          className="compact-icon-button"
-          aria-label="More"
-          aria-expanded={moreOpen}
-          onClick={() => (moreOpen ? closePages() : push('more'))}
-        >
-          <Ellipsis size={22} aria-hidden="true" />
-        </button>
+        </div>
       </header>
 
       <div className="compact-stage-layer">

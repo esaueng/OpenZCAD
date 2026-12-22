@@ -182,7 +182,7 @@ export const WORKSPACE_TOUR_STEPS: readonly WorkspaceTourStep[] = [
     // File, at the top bar's start: the step named Export but showed where
     // to find it nowhere (I16). The compact header keeps File under More.
     targetSelector: '.file-menu > summary',
-    compactTargetSelector: '.compact-header > [aria-label="More"]',
+    compactTargetSelector: '.compact-actions > [aria-label="More"]',
     isComplete: (signals) => signals.exportSeen
   }
 ];

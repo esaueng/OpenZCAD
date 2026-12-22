@@ -59,7 +59,8 @@ describe("Build's context tray", () => {
       'Sketch',
       'Box',
       'Cylinder',
-      'Sphere'
+      'Sphere',
+      'Tools'
     ]);
     for (const word of words) {
       expect(word).toHaveAttribute('aria-hidden', 'true');

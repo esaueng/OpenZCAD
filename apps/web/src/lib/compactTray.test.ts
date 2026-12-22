@@ -35,41 +35,48 @@ const IDLE = commandContextFor({
 
 describe('the step chip', () => {
   it.each([
-    ['Pick a profile', 'Profile'],
-    ['Pick an axis: datum axis, sketch line, edge or cylinder', 'Axis'],
-    ['Drag the angle, or tap it to type', 'Angle'],
-    ['Click the faces to open', 'Faces'],
-    ['Click the body to rotate', 'Body'],
-    ['Pick a plane or flat face', 'Plane'],
-    ['Click a flat face', 'Flat face'],
-    ['Pick the profile first, then the axis', 'Profile'],
-    ['Click the sketch lines and arcs to repeat along', 'Sketch lines'],
-    ['Tap the axis chips to type it', 'Axis chips'],
-    ['Click where the hinge goes', 'Hinge'],
-    ['2 edges · drag the radius', '2 edges'],
-    ['Pick the next section', 'Next section'],
+    ['Pick a profile', 'Pick a profile'],
+    ['Pick an axis: datum axis, sketch line, edge or cylinder', 'Pick an axis'],
+    ['Drag the angle, or tap it to type', 'Drag angle'],
+    ['Click the faces to open', 'Tap faces'],
+    ['Click the body to rotate', 'Tap body'],
+    ['Pick a plane or flat face', 'Pick a plane'],
+    ['Click a flat face', 'Tap flat face'],
+    ['Pick the profile first, then the axis', 'Pick profile'],
+    ['Click the sketch lines and arcs to repeat along', 'Tap lines'],
+    ['Pick the rib profile curves', 'Pick curves'],
+    ['Drag a footprint on the ground or a face', 'Drag footprint'],
+    // What the verb is for, where it has no object of its own.
+    ['Click to move it · drag the corner to scale', 'Tap to move'],
+    ['Click where the hinge goes', 'Place hinge'],
+    ['Drag X, Y, Z · or pick an edge end, edge or arc', 'Drag XYZ'],
+    // The pick's own chip counts it.
+    ['2 edges · drag the radius', 'Drag radius'],
+    ['Pick the next section', 'Pick section'],
+    ['Pick in the same view as the first pick.', 'Pick'],
     ['', 'Pick']
   ])('says %j as %j', (hint, step) => {
     expect(trayStep(hint)).toBe(step);
   });
 
-  it('keeps every chip within two words and one short line', () => {
+  it('keeps every chip within three words and one short line', () => {
     for (const hint of [
       'Pick the axis to coil around: a dashed line, an edge or a cylinder',
       'Drag the spacing · tap a copy to skip it',
       'Pick a ghost plane or flat face instead',
+      'Pick a cylindrical face or hole, near the end the thread starts at',
       'Extraordinarilylongwordthatneverends and more'
     ]) {
       const step = trayStep(hint);
-      expect(step.split(' ').length, hint).toBeLessThanOrEqual(2);
-      expect(step.length, hint).toBeLessThanOrEqual(18);
+      expect(step.split(' ').length, hint).toBeLessThanOrEqual(3);
+      expect(step.length, hint).toBeLessThanOrEqual(15);
     }
   });
 
   it('gives the step after a lead the row already says', () => {
     // Extrude's Options button says "Auto": its chip said it again.
     expect(trayStep('Auto · Drag the arrows, or tap a value', 'Auto')).toBe(
-      'Arrows'
+      'Drag arrows'
     );
     expect(trayStep('New body · Through all', 'New body')).toBe('Through all');
     // What Auto came to is the step's news.
@@ -150,11 +157,18 @@ describe("the tray's suggested tools", () => {
     expect(trayTools(edges, ONE_BODY)).toEqual(['fillet', 'chamfer']);
   });
 
-  it('leads with what was used last, and offers no tool that cannot run', () => {
-    const recent: ToolId[] = ['hole'];
-    const tools = trayTools(IDLE, ONE_BODY, recent);
-    expect(tools[0]).toBe('hole');
+  it('keeps each tool in its place, and gives the last to what was used last', () => {
+    const atRest = trayTools(IDLE, ONE_BODY);
+    expect(atRest).toHaveLength(TRAY_TOOL_LIMIT);
+    // One already in the row stays where the thumb knows it.
+    expect(trayTools(IDLE, ONE_BODY, [atRest[1]!])).toEqual(atRest);
+    const used = trayTools(IDLE, ONE_BODY, ['box', atRest[0]!]);
+    expect(used).toEqual([...atRest.slice(0, -1), 'box']);
+  });
+
+  it('offers no tool that cannot run', () => {
     expect(trayTools(IDLE, EMPTY)).not.toContain('fillet');
+    expect(trayTools(IDLE, EMPTY, ['fillet'])).not.toContain('fillet');
   });
 });
 

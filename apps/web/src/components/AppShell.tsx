@@ -325,9 +325,6 @@ function CompactAppShell({
   const [layout] = useLayoutPreference();
   const roomy = useMediaQuery(TABLET_FRAME_QUERY);
   const tablet = layout === 'tablet' && roomy;
-  const tall = useMediaQuery('(min-height: 600px)');
-  const floatingHeader =
-    tall && !compact.sketch && compact.workspaceMode !== 'drawing';
   const [commandRowHost, setCommandRowHost] = useState<HTMLElement | null>(
     null
   );
@@ -399,7 +396,10 @@ function CompactAppShell({
                   data-shell="compact"
                   data-tablet-layout={layout === 'tablet' || undefined}
                   data-tablet={tablet || undefined}
-                  data-floating-header={floatingHeader || undefined}
+                  // Always, so changing mode, opening a sketch or turning
+                  // the phone never moves or repaints the header. The clear
+                  // stage (lib/fitFrame) reads it too.
+                  data-floating-header
                 >
                   {/* Kept mounted for what it owns (its menus' file inputs, the
               rename field), and hidden: the compact header stands in. */}

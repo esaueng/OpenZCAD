@@ -355,11 +355,11 @@ export function MoveOverlay({
   useOptionsEscape(optionsRef, optionsOpen);
   const step = pointPick
     ? pointPick.from === null
-      ? 'From point'
-      : 'To point'
+      ? 'Tap start point'
+      : 'Tap end point'
     : pivotMode
-      ? 'Pivot'
-      : 'Drag';
+      ? 'Tap a pivot'
+      : 'Drag arrows';
   const cancelButton = (
     <button
       type="button"

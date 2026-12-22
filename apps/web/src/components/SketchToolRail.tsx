@@ -1,8 +1,10 @@
 import {
+  cloneElement,
   useEffect,
   useId,
   useRef,
   useState,
+  type ComponentType,
   type KeyboardEvent,
   type ReactNode,
   type Ref
@@ -36,7 +38,6 @@ import {
   RotateCw,
   ScanSearch,
   Scissors,
-  Slice,
   Spline,
   Square,
   SquareDashed,
@@ -71,6 +72,7 @@ import {
 import { CONSTRAINT_TOOL_SPECS } from '../lib/sketch/constraints';
 import type { SketchDefinedState } from '../lib/sketch/constraints';
 import type { ConstraintInspectionTarget } from '../lib/sketch/constraintInspection';
+import { chamferGlyph } from '../lib/toolIcons';
 import {
   SKETCH_EDIT_TOOL_SPECS,
   sketchMirrorSetHint,
@@ -544,9 +546,17 @@ export function PolygonSidesField({
   );
 }
 
-export const EDIT_TOOL_ICONS: Record<SketchEditToolKind, typeof Minus> = {
+/** The chamfer every other surface draws, at the size this one asks for. */
+function ChamferIcon({ size = 24 }: { size?: number }) {
+  return cloneElement(chamferGlyph, { width: size, height: size });
+}
+
+export const EDIT_TOOL_ICONS: Record<
+  SketchEditToolKind,
+  ComponentType<{ size?: number }>
+> = {
   fillet: Radius,
-  chamfer: Slice,
+  chamfer: ChamferIcon,
   offset: SquareDashed,
   trim: Scissors,
   extend: ArrowRightToLine,

@@ -1204,11 +1204,32 @@
   opacity: 1;
 }
 
-/* Icons alone carry the modes once the bar needs their room for the project
-   name: the labelled switch is 384px, the icons 163px. It goes with the
-   action row's labels (responsive.css), so the bar is either all words or
-   all glyphs. The tooltip still names each mode. */
-@media (max-width: 959px) {
+/* A narrower bar (an iPad held upright) drops the modes' icons before their
+   names: five glyphs with no words had 300px of empty bar beside them. The
+   labelled switch is 404px, the words alone about 300, the icons 228 under a
+   finger and 163 under a mouse. */
+@media (min-width: 721px) and (max-width: 1023px) {
+  .topbar:not([data-label-room='glyph']) .mode-switch-option {
+    padding-inline: 9px;
+  }
+
+  .topbar:not([data-label-room='glyph']) .mode-switch-option > svg {
+    display: none;
+  }
+}
+
+/* Equal flanks would take more than the two islands beside it need there
+   (quiet-stage.css), and cut the project's name for it: the modes stand
+   between the two, a little off the window's centre. */
+@media (min-width: 721px) and (max-width: 879px) {
+  .app-shell > .topbar {
+    grid-template-columns: minmax(0, max-content) minmax(max-content, 1fr) auto;
+  }
+}
+
+/* Icons alone carry the modes below that, down to the phone bar that puts
+   the labels under them (quiet-stage.css). The tooltip still names each. */
+@media (max-width: 720px) {
   .mode-switch-option {
     padding-inline: 9px;
   }
@@ -1219,9 +1240,9 @@
 }
 
 /* Wider, the same holds for a project name too long to show beside the
-   labelled switch (TopBar.tsx measures it). Only there: the phone bar puts
-   the labels back under the icons (quiet-stage.css). */
-@media (min-width: 960px) {
+   names (TopBar.tsx measures it), with the action row's labels gone too
+   (responsive.css). */
+@media (min-width: 721px) {
   .topbar[data-label-room='glyph'] .mode-switch-option {
     padding-inline: 9px;
   }

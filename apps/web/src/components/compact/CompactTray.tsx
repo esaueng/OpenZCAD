@@ -100,9 +100,9 @@ export function TrayCaption({ label }: { label: string }) {
 }
 
 /**
- * What a tray's row ends with (the Comments chip, `CompactTraySlot`'s
- * `trailing`): pushed to the row's trailing end, where Build has All
- * tools, after a thin rule that sets it apart from the mode's own verbs.
+ * What a tray's row ends with (Build's All tools; elsewhere the Comments
+ * chip, `CompactTraySlot`'s `trailing`), after a thin rule that sets it
+ * apart from the mode's own verbs.
  */
 export function TrayTrailing({ children }: { children: ReactNode }) {
   if (children === null || children === undefined || children === false) {

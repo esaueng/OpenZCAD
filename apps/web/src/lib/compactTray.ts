@@ -1,5 +1,6 @@
 import { RAIL_TOOLS, type CommandContext } from './commandContext';
 import { suggestedTools } from './toolRail';
+import { tapWording } from './touchWording';
 import {
   TOOL_GROUPS,
   TOOL_META,
@@ -26,7 +27,7 @@ export const TRAY_TOOL_LIMIT = 4;
  * (WCAG 2.5.3 Label in Name): a speech-input user says what they see.
  */
 const ONE_WORD: Partial<Record<ToolId, string>> = {
-  'datum-csys': 'Coordinate',
+  'datum-csys': 'Coord',
   'gear-teeth': 'Teeth',
   // `short` is "Points", which "Point pattern" does not contain; "Point"
   // is the datum Point's word already.
@@ -39,10 +40,22 @@ export function compactToolLabel(tool: ToolId): string {
 }
 
 /**
+ * The same under a tile of the All tools grid, which has two lines: one word
+ * alone names nothing in "Part".
+ */
+export function toolTileLabel(tool: ToolId): string {
+  return tool === 'standard-part'
+    ? TOOL_META[tool].label
+    : compactToolLabel(tool);
+}
+
+/**
  * The tools the tray suggests at rest: what the pick (or, with nothing
- * picked, the document) is ready for, the recently used first, as the verb
- * rail suggests them; topped up from the rail's fixed verbs that can run,
- * so the row is never empty while there is something to start.
+ * picked, the document) is ready for, as the verb rail suggests them; topped
+ * up from the rail's fixed verbs that can run, so the row is never empty
+ * while there is something to start. Each keeps its place from one visit to
+ * the next, where a thumb finds it: only the last slot follows the hand, with
+ * the tool used last that is not in the row already.
  */
 export function trayTools(
   context: CommandContext,
@@ -50,7 +63,7 @@ export function trayTools(
   recent: readonly ToolId[] = [],
   limit: number = TRAY_TOOL_LIMIT
 ): ToolId[] {
-  const tools = suggestedTools(context, availability, [], recent, limit);
+  const tools = suggestedTools(context, availability, [], [], limit);
   for (const tool of RAIL_TOOLS) {
     if (tools.length >= limit) break;
     if (tools.includes(tool)) continue;
@@ -58,7 +71,16 @@ export function trayTools(
     if (context.applies !== null && !context.applies.has(tool)) continue;
     tools.push(tool);
   }
-  return tools;
+  if (tools.length < limit) return tools;
+  const kept = tools.slice(0, limit - 1);
+  const [last = tools[limit - 1]!] = suggestedTools(
+    context,
+    availability,
+    kept,
+    recent,
+    1
+  );
+  return [...kept, last];
 }
 
 export interface AllToolsSection {
@@ -110,8 +132,12 @@ export function allToolsLead(
   return null;
 }
 
-/** The longest step chip, in characters: one short line in the tray. */
-const STEP_MAX_CHARS = 18;
+/**
+ * The longest step chip, in characters: one short line in the tray, beside
+ * Options, Cancel and Done.
+ */
+const STEP_MAX_CHARS = 15;
+const STEP_MAX_WORDS = 3;
 
 const LEADING_VERBS = new Set([
   'pick',
@@ -130,11 +156,9 @@ const LEADING_VERBS = new Set([
   'turn'
 ]);
 
-const FILLER = new Set(['the', 'a', 'an', 'where', 'goes', 'it', 'its']);
-
-/** Where a hint's noun phrase ends: its next clause or instruction. */
+/** Where a hint's step ends: its next clause, or where and what for. */
 const CLAUSE_BREAK =
-  /\s*(?:[·:,;—(]|\s(?:to|or|and|then|first|either|instead|on|in|from|with)\b)/i;
+  /\s*(?:[·:,;—(]|\s(?:to|or|and|then|first|either|instead|on|in|of|for|at|from|with|across|besides|short|off)\b)/i;
 
 /**
  * A running tool's state in one or two words, or null while its own step
@@ -153,46 +177,62 @@ export function trayState(state: {
 }
 
 /**
- * A running tool's current step as a short chip ("Profile", "Axis",
- * "2 edges") from the hint the command bar shows in full: the noun phrase
- * after its leading verb, up to its next clause, without articles. The
- * full hint stays the bar's status for assistive technology.
+ * A running tool's current step as a short chip ("Pick a profile", "Tap
+ * faces", "Drag radius") from the hint the command bar shows in full: its
+ * verb and what it acts on, up to its next clause. The chip is the only
+ * guidance a phone draws, so it keeps the verb ("Arrows" said nothing to
+ * do) and gives up the words between where the line is too long. A count
+ * that leads ("2 edges · drag the radius") is the pick's own chip's to say.
+ * The full hint stays the bar's status for assistive technology.
  */
 export function trayStep(hint: string, said?: string): string {
+  // "Auto: Cut · Plate" beside "Auto": what it came to is the news.
+  const lead = said && `${said.trim()}: `;
+  if (lead && hint.startsWith(lead)) return trayStep(hint.slice(lead.length));
+  const segments = tapWording(hint).split(' · ');
   // A hint led by what the row already says (Extrude's "Auto · Drag the
   // arrows…" beside its Options button, "Auto") gives its step from after
   // that lead: the row read "Auto · Auto" (the iPhone review).
-  if (said) {
-    // "Auto: Cut · Plate": what it came to is the news.
-    const lead = `${said.trim()}: `;
-    if (hint.startsWith(lead)) return trayStep(hint.slice(lead.length));
-    const segments = hint.split(' · ');
-    while (
-      segments.length > 1 &&
-      trayStep(segments[0]!).toLowerCase() === said.trim().toLowerCase()
-    ) {
-      segments.shift();
-    }
-    hint = segments.join(' · ');
+  while (
+    segments.length > 1 &&
+    (/^\d+ /.test(segments[0]!) ||
+      (said !== undefined &&
+        trayStep(segments[0]!).toLowerCase() === said.trim().toLowerCase()))
+  ) {
+    segments.shift();
   }
-  const text = hint.replace(/\s+/g, ' ').trim();
+  const text = segments.join(' · ').replace(/\s+/g, ' ').trim();
   if (text === '') return 'Pick';
-  const words = text.split(' ');
-  const first = words[0]!.toLowerCase();
-  const rest = LEADING_VERBS.has(first) ? words.slice(1).join(' ') : text;
-  const phrase = rest.split(CLAUSE_BREAK)[0] ?? rest;
-  const kept = phrase
-    .split(' ')
-    .filter((word) => word !== '' && !FILLER.has(word.toLowerCase()))
-    .slice(0, 2);
-  if (kept.length === 0) {
-    return LEADING_VERBS.has(first) ? capitalise(first) : 'Adjust';
-  }
-  let step = kept.join(' ');
-  if (step.length > STEP_MAX_CHARS) step = kept[0]!;
-  if (step.length > STEP_MAX_CHARS)
-    step = `${step.slice(0, STEP_MAX_CHARS - 1)}…`;
-  return capitalise(step);
+  // "Tap where the hinge goes" is a thing to place.
+  const place = /^\w+ where the (\w+) goes\b/i.exec(text);
+  if (place) return shortStep('Place', [place[1]!]);
+  const [first = '', ...rest] = text.split(' ');
+  const verb = LEADING_VERBS.has(first.toLowerCase()) ? capitalise(first) : '';
+  const after = verb ? rest.join(' ') : text;
+  // What the verb is for, where that is all it has: "Tap to move it".
+  const purpose = /^to (\w+)/.exec(after);
+  if (verb && purpose) return `${verb} to ${purpose[1]!}`;
+  const phrase = ` ${after.replace(/^X, Y, Z\b/, 'XYZ')}`
+    .split(CLAUSE_BREAK)[0]!
+    .trim();
+  return shortStep(verb, phrase.split(' ').filter(Boolean));
+}
+
+/** `verb` and what it acts on, in the longest wording the chip holds. */
+function shortStep(verb: string, words: string[]): string {
+  if (words.length === 0) return verb || 'Adjust';
+  const named = words.filter((word) => word.toLowerCase() !== 'the');
+  const bare = named.filter((word) => !/^an?$/i.test(word));
+  const line = (parts: string[]) =>
+    capitalise([verb, ...parts].filter(Boolean).join(' '));
+  const fits = [named, bare, bare.slice(-1)]
+    .map(line)
+    .find(
+      (wording) =>
+        wording.length <= STEP_MAX_CHARS &&
+        wording.split(' ').length <= STEP_MAX_WORDS
+    );
+  return fits ?? (verb || `${line(bare).slice(0, STEP_MAX_CHARS - 1)}…`);
 }
 
 function capitalise(text: string): string {

@@ -61,19 +61,16 @@ describe('the tablet stage on an iPad', () => {
     );
   });
 
-  // Fillet's row lifted Undo over it, away from the thumb that used it.
-  it('leaves Undo in the bottom row while a command row stands in for the tray', () => {
+  // Fillet's row lifted Undo over it, away from the thumb that used it, and
+  // Draw's lifted it on a change of mode.
+  it('leaves Undo in the bottom row beside every row, a mode’s or a command’s', () => {
     const lowered = selectorsWith(
       css,
-      /bottom:\s*calc\(var\(--tablet-gap\)\s*\+\s*10px\)/
+      /bottom:\s*calc\(var\(--tablet-gap\)\s*\+\s*14px\)/
     );
-    // The sketch's plane row, wider, keeps it only on a wide screen.
-    expect(lowered).toHaveLength(2);
-    expect(lowered[1]).toContain('.sketch-plane-prompt');
-    expect(lowered[0]).toContain('.compact-tray-verbs');
-    expect(lowered[0]).toContain('.compact-tray.is-mode.is-icon-only');
+    expect(lowered).toHaveLength(1);
     expect(lowered[0]).toContain(
-      '.compact-command-row .in-place-command.is-tray'
+      ".app-shell[data-tablet]:has(.compact-sheet[data-detent='peek'].is-row)"
     );
     // Still its own line for a selection chip or a stage tray.
     expect(lowered[0]).toContain('.compact-selection-chip');

@@ -50,3 +50,24 @@ export function touchWording(text: string): string {
     line = `${line.charAt(0).toUpperCase()}${line.slice(1)}`;
   return text.endsWith('.') && !/[.!?…]$/.test(line) ? `${line}.` : line;
 }
+
+/** What fits a phone's one-line status between its dot and the view cube. */
+const STATUS_LINE_CHARS = 36;
+
+/**
+ * A status as a phone's one line shows it: what happened, without the
+ * advice after it where both do not fit ("Demo ready · Try Tweak to change a
+ * value" shows "Demo ready"). `rest` is what is left out, for assistive
+ * tech: the line is still read whole.
+ */
+export function statusLead(text: string): { lead: string; rest: string } {
+  const parts = text.split(' · ');
+  let kept = parts.length;
+  while (
+    kept > 1 &&
+    parts.slice(0, kept).join(' · ').length > STATUS_LINE_CHARS
+  )
+    kept -= 1;
+  const lead = parts.slice(0, kept).join(' · ');
+  return { lead, rest: text.slice(lead.length) };
+}

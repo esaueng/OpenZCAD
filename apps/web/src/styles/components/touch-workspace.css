@@ -22,11 +22,6 @@
   box-shadow: none;
 }
 
-.compact-tray-button.compact-tray-all {
-  background: var(--color-surface-2);
-  color: var(--color-accent);
-}
-
 .compact-library-top .compact-library-new:not(:disabled) {
   background: var(--color-accent-dim);
   color: var(--color-accent);
@@ -35,24 +30,22 @@
 .compact-tab.active {
   background: var(--color-accent);
   color: var(--color-on-accent);
-  box-shadow: inset 0 0 0 var(--sp-1) var(--color-surface);
+  /* Inset by a border the fill stops short of: painted to the edge and
+     masked back, it left a hairline of accent around the pill. */
+  border: var(--sp-1) solid transparent;
+  padding: 0;
+  background-clip: padding-box;
+}
+
+/* A phone at its largest text size: "Parameters" keeps air inside its fill. */
+@media (max-width: 340px) {
+  .compact-tab.active {
+    border-inline-width: 1px;
+  }
 }
 
 .compact-sheet-grabber:active .compact-sheet-grip {
   background: var(--color-accent);
-}
-
-.compact-tray-verbs > .compact-tray-button:has(.compact-tray-caption) {
-  flex-grow: 1;
-}
-
-.compact-tray-verbs
-  > .compact-tray-button:has(.compact-tray-caption):not(
-    .is-confirm,
-    .active,
-    [aria-pressed='true']
-  ) {
-  background: transparent;
 }
 
 .compact-tab,
@@ -108,6 +101,23 @@
   height: 18px;
 }
 
+/* A phone on its side has no tool rail to begin from (stage-empty.css hides
+   the invitation there for one), so it keeps the starters, without the line
+   over them: the notice says the project is empty. They stand clear of the
+   side sheet's row and of Undo over the scale. */
+@media (orientation: landscape) and (max-height: 500px) {
+  .app-shell[data-shell='compact'] .workspace .viewer-area .stage-empty {
+    top: 50%;
+    display: grid;
+    justify-items: center;
+  }
+
+  .app-shell[data-shell='compact'] .stage-empty:not(.is-incoming)
+    > .stage-empty-line {
+    display: none;
+  }
+}
+
 .app-shell[data-shell='compact']
   .stage-empty
   :is(.stage-empty-key, .stage-empty-wide) {
@@ -137,20 +147,11 @@
   );
 }
 
-/* Only painted controls consume taps. The gaps between the groups and
-   above and below the panel switch are working parts of the viewport. */
-.compact-project-group {
-  display: contents;
-}
-
+/* The header floats over the stage in every mode, in a sketch and with the
+   phone turned: changing mode never moves or repaints it. */
 .app-shell[data-floating-header] > .workspace {
   grid-column: 1;
   grid-row: 1 / 3;
-  /* The notice host still starts below the header. The canvas now starts
-     at the screen edge, so its status stack needs the header offset too. */
-  --compact-notice-top: calc(
-    var(--compact-header-h) + env(safe-area-inset-top) + var(--sp-2)
-  );
 }
 
 /* The tablet's panel switch floats beside the model, so the bottom row
@@ -160,67 +161,77 @@
    indicator. */
 .app-shell[data-tablet][data-floating-header] > .workspace {
   grid-row: 1 / 4;
+  --stage-foot-inset: var(--shell-safe-bottom);
 }
 
-.app-shell[data-tablet] .compact-header {
-  padding-inline: max(var(--tablet-gap), env(safe-area-inset-left))
-    max(var(--tablet-gap), env(safe-area-inset-right));
-  gap: var(--sp-2);
-}
-
-.app-shell[data-floating-header] .compact-header {
+/* Only painted controls consume taps. The gaps between the groups and
+   above and below the panel switch are working parts of the viewport. */
+.compact-header {
   grid-column: 1;
-  background: transparent;
-  border: none;
   pointer-events: none;
 }
 
-.app-shell[data-floating-header] .compact-header > * {
+:is(.compact-project-group, .tablet-modes, .compact-actions > *) {
   pointer-events: auto;
+  border-radius: 999px;
   box-shadow: var(--surface-rim), var(--shadow-2);
 }
 
-.app-shell[data-floating-header] .compact-alerts,
-.app-shell[data-floating-header] .compact-header > .compact-icon-button,
-.app-shell[data-floating-header] .compact-project-group,
-.tablet-modes {
+.compact-project-group,
+.tablet-modes,
+.compact-alerts,
+.compact-mode-switch,
+.compact-actions > .compact-icon-button {
   background: var(--color-surface);
-  border-radius: 999px;
 }
 
-.app-shell[data-floating-header] .compact-project-group,
-.tablet-modes {
-  display: flex;
-  align-items: center;
-  padding: var(--sp-1);
-}
-
-.app-shell[data-floating-header]:not([data-tablet]) .compact-project-group {
+/* The project, and what the actions leave of the row. */
+.compact-project-group {
   flex: 1;
   min-width: 0;
   max-width: max-content;
   margin-right: auto;
-  padding: 0 var(--sp-2) 0 0;
-}
-.app-shell[data-floating-header] .compact-mode-switch {
-  background: var(--color-surface);
-  border-radius: 999px;
-}
-
-.app-shell[data-tablet][data-floating-header] .compact-project-group {
-  min-width: 116px;
-  max-width: 30%;
-  margin-right: auto;
+  display: flex;
+  align-items: center;
   padding-right: var(--sp-3);
 }
 
-.app-shell[data-floating-header] .compact-project-name {
+.compact-project-name {
   font-size: var(--fs-sm);
 }
 
+/* The modes stand at the window's centre, over the tray and the notice,
+   whatever stands either side of them: the project and the actions share
+   the rest evenly. Only actions too wide for their half (a refusal in a
+   narrow split) push the modes over. */
+.app-shell[data-tablet] .compact-header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(min-content, 1fr);
+  gap: var(--sp-2);
+  padding-inline: max(var(--tablet-gap), env(safe-area-inset-left))
+    max(var(--tablet-gap), env(safe-area-inset-right));
+}
+
+.app-shell[data-tablet] .compact-project-group {
+  grid-column: 1;
+  /* No wider than its half: in a split window the name gives way before the
+     modes are covered. */
+  max-width: 100%;
+  padding-block: var(--sp-1);
+  padding-left: var(--sp-1);
+}
+
+.app-shell[data-tablet] .compact-actions {
+  grid-column: 3;
+  justify-content: flex-end;
+  gap: var(--sp-2);
+}
+
 .tablet-modes {
-  flex: none;
-  margin-right: auto;
+  grid-column: 2;
+  display: flex;
+  align-items: center;
+  padding: var(--sp-1);
 }
 
 .tablet-modes button {
@@ -266,13 +277,6 @@
     --tablet-tray: 360px;
   }
 }
-.app-shell[data-floating-header] .workspace.column-layout .viewer-rail-stack,
-.app-shell[data-floating-header]
-  .workspace.column-layout
-  :is(.workspace-toast, .activity-lane) {
-  top: var(--compact-notice-top);
-}
-
 .app-shell[data-tablet] .compact-tabs:not(.is-empty) {
   position: absolute;
   grid-row: 2;
@@ -300,7 +304,7 @@
 }
 
 .app-shell[data-tablet] .compact-tab.active {
-  box-shadow: none;
+  border: 0;
 }
 
 .app-shell[data-tablet]:has(.compact-tabs:not(.is-empty))
@@ -329,9 +333,10 @@
 .app-shell[data-tablet] .compact-stage-controls > .compact-tray {
   pointer-events: auto;
   min-width: 0;
-  flex: 1 1 200px;
-  max-width: var(--tablet-tray);
-  padding: 0 var(--sp-2);
+  flex: 0 1 auto;
+  /* Beside Undo and Fit, on the one row. */
+  max-width: calc(100% - var(--compact-target) * 3 - var(--sp-2) * 2);
+  padding: var(--sp-1) var(--sp-2);
   border-radius: var(--radius-xl);
   background: var(--color-surface);
   box-shadow: var(--surface-rim), var(--shadow-2);
@@ -362,19 +367,23 @@
   margin-inline: auto;
 }
 
-/* A single bottom row at rest, and while a command's row stands in for
+/* No panel bar, no band under the grid (the grid runs to the edge). */
+.app-shell[data-tablet] .compact-tabs.is-empty {
+  display: none;
+}
+
+/* One row in one pill, whichever mode's or tool's: 48px of button with
+   12px over it, the grip's, and 12px under. */
+.app-shell[data-tablet] .compact-sheet[data-detent='peek'].is-row {
+  height: 72px;
+}
+
+/* A single bottom row in every mode, and while a command's row stands in for
    the tray: the centred row leaves Undo its corner, and lifting it over the
-   row (Fillet, Chamfer) moved it out from under the thumb that had just
-   used it (the simulator review). Selection and stage-tray controls still
-   get their own line so they can grow without covering the tray. */
-.app-shell[data-tablet]:has(
-    .compact-sheet[data-detent='peek'].is-row
-      :is(
-        .compact-tray-slot:not([hidden]) .compact-tray-verbs,
-        .compact-tray-slot:not([hidden]) .compact-tray.is-mode.is-icon-only,
-        .compact-command-row .in-place-command.is-tray
-      )
-  )
+   row (Fillet, Chamfer, Draw) moved it out from under the thumb that had
+   just used it (the simulator review). Selection and stage-tray controls
+   still get their own line so they can grow without covering the tray. */
+.app-shell[data-tablet]:has(.compact-sheet[data-detent='peek'].is-row)
   .compact-stage-controls:not(
     :has(
       .compact-selection-chip,
@@ -382,7 +391,8 @@
       .compact-stage-tray:not(:empty)
     )
   ) {
-  bottom: calc(var(--tablet-gap) + 10px);
+  /* On the row's middle: 44px beside 72. */
+  bottom: calc(var(--tablet-gap) + 14px);
 }
 
 /* The sketch's planes on one row (compact-shell.css). */
@@ -538,18 +548,26 @@
   right: var(--tablet-reserve, 0px);
 }
 
+/* On an iPad both notices stand on the stage's middle, under the modes and
+   over the tray: as much is kept clear on the left as the cube takes. */
+.app-shell[data-tablet]
+  .workspace.column-layout
+  :is(.workspace-toast, .activity-lane) {
+  left: calc(var(--sp-2) + var(--compact-notice-clear));
+  justify-content: safe center;
+}
+
+.app-shell[data-tablet] .compact-notice-host .toast {
+  left: calc(var(--sp-2) + var(--compact-notice-clear));
+  right: calc(var(--sp-2) + var(--compact-notice-clear));
+  width: fit-content;
+  max-width: none;
+  margin-inline: auto;
+}
+
 .app-shell[data-tablet] .workspace.column-layout .viewport-scale-indicator {
   bottom: calc(var(--compact-sheet-h, 0px) + 76px);
   left: var(--tablet-rail);
-}
-
-.app-shell[data-tablet] .compact-tray-caption {
-  font-size: var(--fs-xs);
-  line-height: 15px;
-}
-
-.app-shell[data-tablet] .compact-tray-all {
-  padding-inline: var(--sp-4);
 }
 
 /* The orbit recognizer has already distinguished motion from a tap.
@@ -926,13 +944,16 @@
   border-radius: var(--radius-lg);
 }
 
+.compact-tray.is-icon-only,
 .compact-tray.is-icon-only .compact-tray-row {
   justify-content: center;
+  min-height: 0;
+  padding-block: 0;
 }
 
-.compact-tray.is-icon-only .compact-tray-verbs {
+.compact-tray.is-icon-only
+  :is(.compact-tray-verbs, .compact-tray-tools, .compact-sketch-tools) {
   flex: 0 1 auto;
-  gap: var(--sp-1);
 }
 
 .compact-tray.is-icon-only .compact-tray-button {
@@ -943,29 +964,17 @@
   padding: 0;
 }
 
-.app-shell[data-tablet] .compact-tray.is-icon-only .compact-tray-all {
-  padding-inline: 0;
-}
-
-/* Build has five targets. Other modes vary from two to six, including
-   Comments. Keep the command and tool pages at their normal width. */
+/* The pill is as wide as its buttons: Build's five, a pick's ten verbs, a
+   mode's two to six. Centred, it leaves Undo its corner and scrolls only
+   past that. A command's row and the tool pages keep their own width. */
 .app-shell[data-tablet]
   .compact-sheet[data-detent='peek']:has(
-    .compact-tray-slot:not([hidden]) .compact-tray.is-icon-only:not(.is-mode)
-  ) {
-  max-width: 288px;
-}
-
-.app-shell[data-tablet]
-  .compact-sheet[data-detent='peek']:has(
-    .compact-tray-slot:not([hidden]) .compact-tray.is-icon-only.is-mode
+    .compact-tray-slot:not([hidden]) .compact-tray.is-icon-only
   ) {
   width: max-content;
-  max-width: calc(100% - 2 * var(--tablet-gap));
-}
-
-.app-shell[data-tablet] .compact-stage-controls > .compact-tray.is-icon-only {
-  max-width: 288px;
+  max-width: calc(
+    100% - 2 * (2 * var(--compact-target) + 2 * var(--tablet-gap))
+  );
 }
 
 /* Share the slider's column with its readout on a phone. The range still

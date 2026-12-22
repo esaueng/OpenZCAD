@@ -251,11 +251,13 @@ select:disabled {
 }
 
 .oz-switch:is(:checked, [aria-checked='true'])::before,
+[role='switch'][aria-checked='true'] > .oz-switch::before,
 input:checked + .oz-switch::before {
   background: var(--color-accent);
 }
 
 .oz-switch:is(:checked, [aria-checked='true'])::after,
+[role='switch'][aria-checked='true'] > .oz-switch::after,
 input:checked + .oz-switch::after {
   background: var(--color-on-accent);
   transform: translateX(calc(var(--oz-switch-w) - var(--oz-switch-h)));

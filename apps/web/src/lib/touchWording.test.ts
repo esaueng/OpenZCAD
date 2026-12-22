@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { tapWording, touchWording } from './touchWording';
+import { statusLead, tapWording, touchWording } from './touchWording';
 
 describe('tapWording (U12)', () => {
   it('says tap where a prompt says click, keeping its case and ending', () => {
@@ -67,5 +67,26 @@ describe('touchWording', () => {
       'Shift the body 5 mm (A).'.replace(' (A)', '')
     ])
       expect(touchWording(text)).toBe(text);
+  });
+});
+
+describe('statusLead', () => {
+  it.each([
+    ['Added box.', 'Added box.'],
+    ['Demo ready · Try Tweak to change a value', 'Demo ready'],
+    [
+      'Sketching on the XY plane · Finish sketch when done.',
+      'Sketching on the XY plane'
+    ],
+    ['Section view on: XY plane · drag it', 'Section view on: XY plane · drag it'],
+    // One clause has nothing to leave out, however long.
+    [
+      'Sketching on the selected face of Mounting Bracket',
+      'Sketching on the selected face of Mounting Bracket'
+    ]
+  ])('shows %j as %j, and keeps the rest', (text, lead) => {
+    const shown = statusLead(text);
+    expect(shown.lead).toBe(lead);
+    expect(shown.lead + shown.rest).toBe(text);
   });
 });
