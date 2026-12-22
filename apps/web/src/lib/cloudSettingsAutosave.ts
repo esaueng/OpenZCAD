@@ -80,11 +80,6 @@ export interface TakeAccountSettingsOptions {
   /** What the page shows, when it may be ahead of the autosave. */
   settings?: AppSettings;
   /**
-   * Someone signed in. Settings no account has acknowledged yet are saved
-   * even when they add nothing, so the page can say that they are.
-   */
-  signIn?: boolean;
-  /**
    * A later read for an account already taken here. One no newer than the
    * autosave's own last answer changes nothing.
    */
@@ -301,31 +296,21 @@ export class CloudSettingsAutosave {
         // The same settings, unless this device can open more of them now.
         (account.revision === revision && !account.held));
     if (nothingNewer && this.#pending) return true;
-    this.#take(
-      userId,
-      nothingNewer ? null : account,
-      options.signIn === true && this.#syncedRevision === null
-    );
+    this.#take(userId, nothingNewer ? null : account);
     this.#sendPending();
     return this.hasPendingChanges;
   }
 
   /**
    * Makes `account` the base (null: it stays), and queues this device's
-   * settings when they differ from it, when the account may hold none, or
-   * when asked to (`save`).
+   * settings when they differ from it or when the account may hold none.
    */
-  #take(
-    userId: string,
-    account: AccountSettingsRead | null,
-    save = false
-  ): void {
+  #take(userId: string, account: AccountSettingsRead | null): void {
     this.#clearTimer();
     const foreign = account !== null && this.#rebaseOnto(userId, account);
     const settled =
       foreign ||
-      (!save &&
-        account?.synced !== false &&
+      (account?.synced !== false &&
         sameSettings(this.#currentSettings, this.#base.settings));
     if (settled) {
       const waited = this.#pending !== null;

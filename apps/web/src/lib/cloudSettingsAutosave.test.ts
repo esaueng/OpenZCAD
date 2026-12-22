@@ -762,22 +762,16 @@ describe('saving only what this device changed (ADR-024 amendment 2026-12-22)', 
     expect(reopened.page.settings).toEqual(remote.row.settings);
   });
 
-  it('uploads nothing the account already holds, except to confirm a sign-in', async () => {
+  it('uploads nothing the account already holds', async () => {
     const remote = server(changed(settings(0), units), 5);
-    const fresh = () =>
-      device(remote, { settings: DEFAULT_APP_SETTINGS, syncedRevision: null });
-    const visiting = fresh();
-    expect(visiting.open()).toBe(false);
-    await visiting.settle();
-    expect(remote.saves).toEqual([]);
-
-    const signingIn = fresh();
-    signingIn.autosave.takeAccountSettings('user_a', remote.read(), {
-      signIn: true
+    const fresh = device(remote, {
+      settings: DEFAULT_APP_SETTINGS,
+      syncedRevision: null
     });
-    signingIn.autosave.connectSession('user_a', remote.read());
-    await signingIn.settle();
-    expect(remote.saves).toEqual([changed(settings(0), units)]);
+    expect(fresh.open()).toBe(false);
+    await fresh.settle();
+    expect(remote.saves).toEqual([]);
+    expect(fresh.page.settings).toEqual(remote.row.settings);
   });
 
   it.each(['the page stays open', 'the page reloads first'])(

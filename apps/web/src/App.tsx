@@ -19242,9 +19242,7 @@ export function App() {
     accountSettingsRef.current = remoteSettings;
     setAccountSettings(remoteSettings);
     setCollaborationRollout(collaborationCapabilities);
-    takeAccountSettings(activeSession.userId, remoteSettings, {
-      signIn: true
-    });
+    takeAccountSettings(activeSession.userId, remoteSettings);
     const kept = keepingLandedCopies(
       listed,
       sessionRef.current?.userId ?? null

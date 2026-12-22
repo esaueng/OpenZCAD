@@ -567,6 +567,24 @@ describe('application settings', () => {
       });
     });
 
+    it.each([
+      ['openai/gpt-5.6-terra', true],
+      ['openai/gpt-5.6-sol', false],
+      ['openai/gpt-5.6-sol', true]
+    ])(
+      'reads the defaults of an earlier release (%s, grid snap %s) as untouched',
+      (model, snap) => {
+        const former = defaultAppSettings();
+        former.assistant.model = model;
+        former.sketching.snapEnabled = snap;
+        expect(stored(former, null).settings).toEqual(former);
+
+        // Beside a change, the model may have been chosen as well.
+        former.general.defaultUnits = 'inch';
+        expect(stored(former, null).settings).toEqual(defaultAppSettings());
+      }
+    );
+
     it('is compared with what its account held, except that sharing off wins', () => {
       const held = inches();
       held.collaboration.enabled = false;

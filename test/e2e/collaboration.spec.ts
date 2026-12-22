@@ -2245,14 +2245,13 @@ test('keeps Project sharing off when a new browser signs in', { tag: '@ci-smoke'
   await page.getByRole('button', { name: 'Sign in' }).click();
   await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible();
   await expect(page.locator('.settings-save-message')).toContainText(
-    'Saved to this device and cloud profile.'
+    'Signed in'
   );
-  expect(
-    uploads.map(({ settings }) => settings.collaboration.enabled)
-  ).toEqual([false]);
   await expect(
     page.getByRole('checkbox', { name: 'Project sharing' })
   ).not.toBeChecked();
+  // The account's own settings are taken as they are.
+  expect(uploads).toEqual([]);
 });
 
 test('explains beta auth and Turnstile readiness failures', async ({

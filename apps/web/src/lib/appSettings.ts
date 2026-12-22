@@ -458,6 +458,26 @@ export interface LocalAppSettingsRecord {
   base?: AccountSettingsBase;
 }
 
+/** Models `DEFAULT_APP_SETTINGS` named in earlier releases. */
+const FORMER_DEFAULT_MODELS = ['openai/gpt-5.6-terra', 'openai/gpt-5.6-sol'];
+
+/**
+ * The defaults of the earlier release that stored `settings`, when nothing
+ * was changed from them; today's otherwise.
+ */
+function defaultsBehind(settings: AppSettings): AppSettings {
+  const former = copyDefaults();
+  const { model } = settings.assistant;
+  if (!FORMER_DEFAULT_MODELS.includes(model)) return former;
+  former.assistant.model = model;
+  // Grid snap was off by default in some of the releases that named them.
+  former.sketching.snapEnabled = settings.sketching.snapEnabled;
+  return JSON.stringify(normalizeAppSettings(former)) ===
+    JSON.stringify(settings)
+    ? former
+    : copyDefaults();
+}
+
 /** The base of a copy no account's settings were ever taken into. */
 export function assumedSettingsBase(
   userId: string | null = null,
@@ -505,7 +525,9 @@ function baseOfOlderCopy(
   if (syncedRevision !== null) {
     return { userId, revision: syncedRevision, settings };
   }
-  if (key === null) return assumedSettingsBase();
+  if (key === null) {
+    return assumedSettingsBase(null, defaultsBehind(settings));
+  }
   let state: Record<string, unknown> = {};
   try {
     state = record(JSON.parse(storage.getItem(key) ?? ''));

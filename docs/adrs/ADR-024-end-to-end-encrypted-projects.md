@@ -6155,12 +6155,14 @@ had their access to encrypted projects back (#3343 closed two of the ways).
   not, never go to the next one that signs in there. That account's own
   settings replace them.
 - **A device that took no account's settings yet** compares its copy with the
-  defaults. An account that holds no settings receives the device's.
+  defaults. Signing in with nothing changed there saves nothing. An account
+  that holds no settings receives the device's.
 - **Copies stored before this change** have no base. One in step with the
   account is its own base. An unsaved one is compared with what its account
-  last held, as far as the device kept that, or else with the defaults; its
-  sharing switch always with the default, on. So a stored "on" never
-  outranks the account's "off", and a stored "off" is kept.
+  last held, as far as the device kept that, or else with the defaults (an
+  earlier release's when it matches those exactly); its sharing switch
+  always with the default, on. So a stored "on" never outranks the
+  account's "off", and a stored "off" is kept.
 - **Sealed settings.** While a device cannot open the record, its base holds
   the readable part as the Worker has it and the device's own values for the
   rest. A locked save moves the readable part of the base, the sharing
