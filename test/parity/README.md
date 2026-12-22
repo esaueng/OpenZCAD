@@ -1,6 +1,7 @@
 # Kernel parity harness
 
-Two suites, run separately.
+Two suites, run separately. The second also replays the saved projects under
+[Golden references](#golden-references).
 
 ## 1. Scenario harness (`parity.test.ts`) — part of the root vitest run
 
@@ -44,6 +45,67 @@ from the fast suites. Corpus suites use `*.spec.ts`; the root suite collects
 [`corpus-pins.ts`](./corpus-pins.ts) records remaining deviations from analytic
 expectations. The reference kernel and its measurements have been removed;
 the existing Remus baseline values and tolerances are unchanged.
+
+## Golden references
+
+`golden-references.spec.ts` rebuilds a committed set of saved projects
+(`golden-references/projects/*.json`) with the installed kernel and compares
+each with its pinned result in `golden-references/expected.json`. It runs with
+suite 2, so every Remus update runs it inside the required `checks / validate`
+check.
+
+A saved project names faces and edges by a hash of their geometry, and some
+also by lineage. If a kernel change moves a hash that nothing else backs up,
+that face is lost in projects users already have. New projects cannot show
+this: they are saved and replayed by the same kernel. These documents were
+saved by an older one, and are never regenerated.
+
+For each project the suite compares:
+
+- every rebuild warning and every reference repair the build proposes;
+- how each stored reference resolves (lineage, hash fallback, bare hash) and
+  the face or edge it lands on, measured in the kernel: surface or curve type,
+  area or length, centroid and carrier, never the hash. A reference that
+  silently lands on another face fails as `MOVED`;
+- the face and edge hashes of the plain bodies, those built before the first
+  feature that holds a reference: each must still be found as often as it was;
+- the volume of each final body, to 1e-6 relative.
+
+A project that stores lineage references is replayed a second time without
+them, as an older project would have been saved.
+
+### When it fails
+
+A `LOST` or `MOVED` reference is a compatibility break in projects that
+already exist. It is not a stale baseline, and turning a kernel update green
+by re-blessing it needs the maintainer's decision. The kernel change needs a
+fix, an opt-in, or a migration that carries the old references over.
+
+```bash
+# After that decision only: rewrite the pins of the projects named.
+OPENZCAD_REBLESS_GOLDEN_REFERENCES=<project>[,<project>] \
+  pnpm test:parity-corpus golden-references
+```
+
+Re-blessing never writes a project. `OPENZCAD_WRITE_PARITY_BASELINES` does not
+re-bless these pins, so rerecording the STEP corpus cannot accept a loss.
+
+### Adding a project
+
+Either write a recipe in `golden-references/authoring.ts`, or put a saved
+document in `projects/<name>.json` (the project document alone, without derived
+data and without anything that identifies its owner). Then:
+
+```bash
+OPENZCAD_ADD_GOLDEN_PROJECTS=1 pnpm test:parity-corpus golden-references
+```
+
+This runs the recipes that have no file and pins the projects that have no
+result. It refuses to overwrite a file, and leaves every existing pin alone.
+Check in the new `expected.json` entry that each reference landed on the face
+you meant. The entry also holds a digest of the document, so an edited or
+regenerated project fails until it is restored from Git. To cover a new case,
+or a newer document schema, add a project under a new name.
 
 ## Shared
 
