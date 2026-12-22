@@ -9,6 +9,7 @@ import {
 import {
   describeProjectImportFailure,
   describeShaprImportFailure,
+  describeStlImportFailure,
   unsupportedImportMessage
 } from './importFailureText';
 import { describeShareOpenFailure } from './shareOpenFailure';
@@ -151,6 +152,23 @@ describe('describeShaprImportFailure', () => {
         new Error('SHAPR archive exceeds the 256 MB import limit.')
       ).message
     ).toMatch(/larger than OpenZCAD can import/);
+  });
+});
+
+describe('describeStlImportFailure', () => {
+  it('says a file that is no STL is damaged or is none, keeping the figures as detail', () => {
+    const raw =
+      'Binary STL declares 1852400160 triangles requiring 92620008084 bytes, but the file has 375.';
+    expect(describeStlImportFailure(new Error(raw))).toEqual({
+      kind: 'unreadable',
+      message: 'The file is damaged or is not an STL.',
+      detail: raw
+    });
+  });
+
+  it('leaves the refusals that say what to do', () => {
+    const facet = 'ASCII STL facet 3 has more than three vertices.';
+    expect(describeStlImportFailure(new Error(facet)).message).toContain(facet);
   });
 });
 

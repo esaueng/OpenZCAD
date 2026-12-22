@@ -59,6 +59,22 @@ export async function describeProjectImportFailure(
   });
 }
 
+/**
+ * Why an STL could not be read. A file that is no STL at all falls through to
+ * the binary reader, which reported the first bytes it met as a triangle
+ * count ("declares 1852400160 triangles requiring 92620008084 bytes"); those
+ * figures are kept as detail. The text reader's refusals name the facet to
+ * look at, and a triangle limit is its own answer, so they stand.
+ */
+export function describeStlImportFailure(error: unknown): PlainFailure {
+  const raw = rawText(error);
+  return /^(?:Binary STL|File is too small|ASCII STL contains no facets)/.test(
+    raw
+  )
+    ? withDetail('unreadable', 'The file is damaged or is not an STL.', raw)
+    : describeFailure(error, { fallback: 'STL import failed.' });
+}
+
 const SHAPR_LIMIT = /exceeds|more than|limit/i;
 const SHAPR_ARCHIVE = /^(?:SHAPR|ZIP64|Multi-disk|Encrypted SHAPR|MessagePack)/;
 

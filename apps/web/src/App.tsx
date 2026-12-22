@@ -23952,7 +23952,8 @@ export function App() {
         current.filter((project) => project.projectId !== made.projectId)
       );
       setImportRun(null);
-      announce(message, undefined, { tone: 'warning', library: true });
+      // The import's own status, which names no file, is said by this.
+      warnInLibrary(message, lastStatusAtRef.current);
       await settleThumbnailUploads();
       // One that cannot be deleted is listed again, and can be from there.
       await destroyProjects([made]).catch(() => undefined);
