@@ -521,7 +521,19 @@ test.describe('touch on the 3D viewport', () => {
         const bounds = (await tray.boundingBox())!;
         const left = bounds.x + bounds.width * 0.4;
         const right = bounds.x + bounds.width * 0.8;
-        const startY = bounds.y - 26;
+        // Above the controls riding the tray's edge, which are not canvas.
+        const riding = await page
+          .locator('.compact-stage-controls > *')
+          .evaluateAll((controls) =>
+            Math.min(
+              ...controls
+                .map((control) => control.getBoundingClientRect())
+                .filter((box) => box.height > 0)
+                .map((box) => box.top)
+            )
+          );
+        const startY = Math.min(bounds.y, riding) - 14;
+        const intoTray = bounds.y + 14 - startY;
         await tray.evaluate((element, dropEnding) => {
           // Observe the real release before it reaches the viewport's document
           // listener. Drop it in one run to model a missing terminal event.
@@ -547,8 +559,8 @@ test.describe('touch on the 3D viewport', () => {
             [right, startY]
           ],
           [
-            [left, startY + 40],
-            [right, startY - 40]
+            [left, startY + intoTray],
+            [right, startY - intoTray]
           ]
         );
         await expect(tray).toHaveAttribute('data-e2e-touch-ended', 'true');
@@ -622,6 +634,10 @@ test.describe('touch stand-ins for keys and right-click', () => {
     await openBlock(page);
     const row = page.locator('.feature-row').filter({ hasText: 'Extrude' });
     await expect(row).toBeVisible();
+    // The list may be shorter than its rows: under its fold, a finger at the
+    // row's place is on the bar below.
+    await row.evaluate((element) => element.scrollIntoView({ block: 'end' }));
+    await expect(row).toBeInViewport({ ratio: 0.9 });
     const box = (await row.boundingBox())!;
     const cdp = await page.context().newCDPSession(page);
     const at: Point = [box.x + 40, box.y + box.height / 2];
