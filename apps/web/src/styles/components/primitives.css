@@ -508,8 +508,13 @@ input:disabled + .oz-switch {
   }
 }
 
-/* A field in a dialog takes a finger's height, as its buttons do. */
+/* A field in a dialog takes a finger's height, as its buttons do: the red
+   ones too, which stood at the mouse's height beside a taller Cancel. */
 @media (pointer: coarse) {
+  .oz-dialog-footer > button {
+    min-height: 44px;
+  }
+
   .oz-dialog
     :is(input:not([type='checkbox'], [type='radio'], [type='range']), select) {
     min-height: 44px;

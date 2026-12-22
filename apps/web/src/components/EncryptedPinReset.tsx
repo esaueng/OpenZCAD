@@ -156,7 +156,7 @@ export function PinResetConfirm({
         />
         {copy.understood}
       </label>
-      <span className="encryption-actions">
+      <span className={titleId ? 'oz-dialog-footer' : 'encryption-actions'}>
         <button
           className="danger-ghost"
           type="button"

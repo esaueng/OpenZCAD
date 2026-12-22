@@ -173,6 +173,30 @@
     min-height: 44px;
   }
 
+  /* In a sentence it reaches past its line instead: drawn that tall it
+     pushed the lines around it apart. */
+  :is(p, .settings-auth-form small, .cloud-deletion-confirmation > span)
+    .private-text {
+    margin-block: -12px;
+  }
+
+  /* A typed answer takes its own line under the choices, as tall as they
+     are. */
+  .assistant-chip-input {
+    flex: 1 0 100%;
+  }
+
+  .assistant-chip-input input {
+    flex: 1;
+    min-width: 0;
+    height: 44px;
+  }
+
+  /* Hints for a keyboard that is not there. */
+  .assistant-card.proposal .assistant-card-actions kbd {
+    display: none;
+  }
+
   /* Rows that hold a 44 px control. */
   .assistant-head {
     height: 44px;
@@ -335,7 +359,9 @@
   /* A dialog's or a form's buttons. */
   .primary,
   .secondary,
-  .danger-button,
+  .setting-control .secondary,
+  .settings-token-control .secondary,
+  .danger-ghost,
   .context-menu-item,
   .settings-nav nav button,
   .setting-control :is(select, input:not([type='checkbox'])),
@@ -344,6 +370,52 @@
   .drawing-sheet-list-button,
   .drawing-sheet-list-item {
     min-height: 44px;
+  }
+
+  /* Dialog buttons whose own rules size them for a mouse. */
+  .sharing-tab,
+  .sharing-invite .primary,
+  .sharing-verify,
+  .sharing-confirm-actions .secondary,
+  .sharing-leave-button,
+  .sharing-footer-action,
+  .sharing-row-action,
+  .share-link-card-actions > .secondary,
+  .share-link-copy-main:is(.primary, *),
+  .share-link-copy-caret:is(.primary, *),
+  .share-link-copy-menu > button,
+  .project-properties-message .secondary,
+  .export-dialog-quality header button,
+  .export-dialog-overlimit-actions button {
+    min-height: 44px;
+  }
+
+  .share-link-copy-caret {
+    width: 44px;
+    justify-content: center;
+  }
+
+  /* Over the gap beside it, so the row still fits one line on a phone. */
+  .sharing-row-icon {
+    width: 44px;
+    margin-inline: -8px;
+  }
+
+  .sharing-list > li:has(> .sharing-verify) > .sharing-row-text {
+    flex-basis: 5rem;
+  }
+
+  /* A link or a fold on a line of its own reaches into the space around it,
+     which holds nothing to press, instead of opening a gap in the copy. */
+  .encryption-link-button,
+  .settings-auth-link,
+  .settings-more > summary,
+  .failure-details > summary,
+  .convert-units-expressions > summary {
+    display: flex;
+    align-items: center;
+    min-height: 44px;
+    margin-block: -10px;
   }
 
   .drawing-zoom-button,
@@ -366,6 +438,20 @@
 
   .export-dialog-option + .export-dialog-option {
     margin-top: calc(-1 * var(--sp-2));
+  }
+
+  /* Two to a row, so the grid's own gap closes instead: the pull above
+     lifted every choice but the first off its neighbour's line. */
+  .export-dialog-extras {
+    row-gap: 0;
+  }
+
+  .export-dialog-extras > .export-dialog-option {
+    margin-top: 0;
+  }
+
+  .export-dialog-custom:has(> input[type='checkbox']) {
+    min-height: 44px;
   }
 
   .export-dialog-presets button,
@@ -434,6 +520,14 @@
     content: '';
     position: absolute;
     inset: -8px;
+  }
+
+  .color-picker-hex input {
+    height: 44px;
+  }
+
+  .appearance-reset {
+    min-height: 44px;
   }
 }
 
@@ -556,14 +650,6 @@
   .view-mode-rail-action {
     width: 44px;
     height: 44px;
-  }
-
-  .color-picker-hex input {
-    height: 44px;
-  }
-
-  .appearance-reset {
-    min-height: 44px;
   }
 }
 

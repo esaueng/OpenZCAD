@@ -47,6 +47,8 @@
 }
 
 .live-agent-scopes legend {
+  /* Browsers inset a legend 2px, which put it out of line with the title. */
+  padding: 0;
   margin-bottom: var(--sp-1);
   font-size: var(--fs-sm);
   font-weight: var(--fw-medium);
@@ -60,8 +62,19 @@
   cursor: pointer;
 }
 
+/* What a choice allows, on its own line, as under a setting's name. */
 .live-agent-scopes small {
+  display: block;
   color: var(--color-text-muted);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-regular);
+}
+
+@media (pointer: coarse) {
+  .live-agent-scopes label {
+    align-items: center;
+    min-height: 44px;
+  }
 }
 
 .live-agent-error,

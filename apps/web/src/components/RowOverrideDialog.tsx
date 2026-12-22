@@ -226,7 +226,12 @@ function RowOverrideChoice({
           </>
         )}
         <div className="oz-dialog-footer">
-          <button ref={cancelRef} type="button" onClick={onClose}>
+          <button
+            ref={cancelRef}
+            type="button"
+            className="secondary"
+            onClick={onClose}
+          >
             {unsupported ? 'Close' : 'Cancel'}
           </button>
           {unsupported ? null : (

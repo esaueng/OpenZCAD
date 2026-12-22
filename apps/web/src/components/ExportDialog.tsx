@@ -1544,7 +1544,10 @@ export function ExportDialog({
         </section>
 
         {format === '3mf' && onOpenInSlicer && slicerTarget ? (
-          <section className="export-dialog-group" aria-label="Open in slicer">
+          <section
+            className="export-dialog-group export-dialog-quality"
+            aria-label="Open in slicer"
+          >
             <header>
               <strong>Open in slicer</strong>
               {slicerTargets.length > 1 ? (

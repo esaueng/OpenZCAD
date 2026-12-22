@@ -384,6 +384,11 @@
   border-color: color-mix(in srgb, var(--color-warning) 55%, transparent);
 }
 
+/* Settings' confirmation, laid out as the dialog's own lines and footer. */
+.pin-reset-dialog .encryption-reverse-confirm {
+  display: contents;
+}
+
 .pin-reset-dialog h2 > svg {
   color: var(--color-warning);
 }
@@ -498,7 +503,7 @@
 
 .save-compare-result {
   flex: 1 1 auto;
-  min-height: 240px;
+  min-height: 96px;
   overflow-y: auto;
   font-size: var(--fs-sm);
 }
@@ -519,6 +524,11 @@
   padding-left: var(--sp-4);
   line-height: 1.5;
   overflow-wrap: anywhere;
+}
+
+/* Wide enough for its three answers on one line. */
+.shared-copy-dialog {
+  width: min(480px, 100%);
 }
 
 .save-revision-dialog {
@@ -806,6 +816,18 @@
   .export-dialog-presets {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+
+  /* One field a line here, so their labels and fields keep two edges. */
+  .export-dialog-group > .export-dialog-fields {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    align-items: center;
+    gap: var(--sp-2) var(--sp-3);
+  }
+
+  .export-dialog-fields > .export-dialog-custom {
+    display: contents;
+  }
 }
 
 .export-dialog-custom {
@@ -989,8 +1011,10 @@
 
 .export-dialog-quality header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
+  gap: var(--sp-2);
   font-size: var(--fs-sm);
 }
 
@@ -1133,8 +1157,18 @@
   font-size: var(--fs-sm);
 }
 
+.export-dialog-progress > svg {
+  flex: none;
+}
+
 .export-dialog-status {
   min-height: 20px;
+}
+
+/* Nothing to say before the first copy or export: an empty line held here
+   read as a gap over the answers. */
+.flat-pattern-dialog > .export-dialog-status:empty {
+  display: none;
 }
 
 /* #2463: an export refused for parts pinned to a configuration that cannot
@@ -1250,6 +1284,13 @@
 .flat-pattern-size {
   margin-left: auto;
   color: var(--color-text-muted);
+}
+
+/* On a line of its own it starts where the lines above do. */
+@media (max-width: 480px) {
+  .flat-pattern-size {
+    margin-left: 0;
+  }
 }
 
 .flat-pattern-size strong {
@@ -1718,6 +1759,10 @@
 
 .sharing-owner-note {
   padding: 0 var(--sp-3) var(--sp-3);
+}
+
+.sharing-owner-note:first-child {
+  padding-top: var(--sp-3);
 }
 
 .sharing-local h3 {
@@ -2259,7 +2304,8 @@ label.sharing-link-mode-option.is-checked {
 }
 
 .share-link-quick > .sharing-hint {
-  flex: 1 1 140px;
+  /* Narrow enough that a phone keeps Options and Create link beside it. */
+  flex: 1 1 100px;
   margin: 0;
 }
 
@@ -2508,6 +2554,7 @@ label.sharing-link-mode-option.is-checked {
 }
 
 .sharing-tag {
+  margin: 0;
   color: var(--color-text);
   font-size: var(--fs-xs);
   line-height: 1.5;

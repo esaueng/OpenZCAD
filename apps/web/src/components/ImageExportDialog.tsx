@@ -367,13 +367,11 @@ export function ImageExportDialog({
           </label>
         ) : null}
 
-        <div className="export-dialog-status">
-          {kind === 'png' && pngUnavailable ? (
-            <p className="export-dialog-error" role="alert">
-              {pngUnavailable}
-            </p>
-          ) : null}
-        </div>
+        {kind === 'png' && pngUnavailable ? (
+          <p className="export-dialog-error" role="alert">
+            {pngUnavailable}
+          </p>
+        ) : null}
 
         <div className="oz-dialog-footer">
           <button type="button" className="secondary" onClick={onClose}>
