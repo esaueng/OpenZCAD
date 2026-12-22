@@ -139,12 +139,13 @@ describe('formatUsedBytes', () => {
 });
 
 describe('where the panel says work is kept', () => {
-  function panel(ios: boolean, signedIn = false) {
+  function panel(ios: boolean, signedIn = false, signInAvailable = true) {
     host.ios = ios;
     render(
       <StorageUsagePanel
         id="storage"
         signedIn={signedIn}
+        signInAvailable={signInAvailable}
         usage={signedIn ? report(MB) : null}
         usageState="ready"
         onRetryUsage={vi.fn()}
@@ -173,5 +174,11 @@ describe('where the panel says work is kept', () => {
     expect(panel(true)).toContain('Export or sign in to keep a copy.');
     expect(panel(false, true)).toContain('If space runs low');
     expect(panel(false, true)).not.toContain('sign in to keep');
+  });
+
+  it('sends nobody to a sign-in this server does not offer', () => {
+    const text = panel(false, false, false);
+    expect(text).toContain('If space runs low. Export to keep a copy.');
+    expect(text).not.toMatch(/sign in/i);
   });
 });

@@ -49597,7 +49597,9 @@ export function App() {
                 loadProperties={loadProperties}
                 accountStatus={
                   !session
-                    ? 'Sign in to check'
+                    ? signInAvailable
+                      ? 'Sign in to check'
+                      : 'This device only'
                     : cloudProjectIds.has(doc.projectId)
                       ? 'Saved to my account'
                       : accountProjectListReached

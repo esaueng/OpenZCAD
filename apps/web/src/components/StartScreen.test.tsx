@@ -192,6 +192,26 @@ describe('StartScreen properties', () => {
     expect(value()).not.toHaveTextContent('Not');
   });
 
+  it.each([
+    [true, 'Sign in to check'],
+    [false, 'This device only']
+  ])(
+    'signed out with sign-in available %s, the account copy reads "%s"',
+    async (signInAvailable, expected) => {
+      renderStartScreen({ signedIn: false, signInAvailable });
+      fireEvent.click(
+        screen.getByRole('button', { name: `Actions for ${localProject.name}` })
+      );
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Properties' }));
+      const dialog = await screen.findByRole('dialog', {
+        name: 'Project properties'
+      });
+      expect(
+        within(dialog).getByText('Account copy').nextElementSibling
+      ).toHaveTextContent(expected);
+    }
+  );
+
   it('keeps summary details and a retry action available after a failed load', async () => {
     const loadProperties = vi
       .fn()
