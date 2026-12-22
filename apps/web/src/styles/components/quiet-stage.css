@@ -2002,6 +2002,12 @@
     );
   }
 
+  /* The list spans the stage here: a long one leaves the model its lower
+     half, to see what a row hides and to turn it. */
+  .view-flyouts > .view-mode-rail {
+    max-height: 40vh;
+  }
+
   /* There is no second column on a phone: the right lane, when something
      is in it, is the stage beside the rail, over the command card. */
   .viewer-area .stage-right,
