@@ -842,6 +842,13 @@ fieldset.field > legend {
   overflow-wrap: anywhere;
 }
 
+/* A fitted radius has a longer quality note. Let it take a second line
+   before it squeezes the feature name into fragments. */
+.imported-feature-panel .direct-face-summary {
+  flex-wrap: wrap;
+  gap: var(--sp-1) var(--sp-2);
+}
+
 .imported-feature-declines {
   margin: var(--sp-1) 0 0;
   padding-inline-start: var(--sp-4);

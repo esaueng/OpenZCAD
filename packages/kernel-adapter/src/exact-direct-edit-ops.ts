@@ -8,6 +8,7 @@ import {
   moveFacesJournalFaceMap,
   planeCarrier,
   retiredPositionalFaceMap,
+  resizedFilletLineage,
   sameAnalyticCarrier
 } from './exact-lineage-builders';
 import type { RemusKernel } from './remus-runtime';
@@ -3533,9 +3534,15 @@ export function applyDirectEdit(
     const sourceCandidates = target.lineage
       ? topologyCandidatesForSolid(kernel, solid)
       : [];
-    const output = editImportedFeature(kernel, solid, face, operation, scope);
+    const { solid: output, fittedBand } = editImportedFeature(
+      kernel,
+      solid,
+      face,
+      operation,
+      scope
+    );
     if (output === solid) return target;
-    return predictedCarrierEdit(
+    const edited = predictedCarrierEdit(
       kernel,
       target,
       sourceCandidates,
@@ -3543,6 +3550,22 @@ export function applyDirectEdit(
       new Map(),
       producingFeatureId
     );
+    if (
+      fittedBand &&
+      producingFeatureId &&
+      edited.lineage &&
+      !deferOutputLineage
+    ) {
+      edited.lineage = resizedFilletLineage(
+        kernel,
+        solid,
+        output,
+        fittedBand,
+        producingFeatureId,
+        edited.lineage
+      );
+    }
+    return edited;
   }
 
   const geometry =

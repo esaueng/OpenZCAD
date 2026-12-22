@@ -5,8 +5,10 @@ import type {
   FaceTopology,
   FeatureId,
   FeatureNode,
-  ProjectDocument
+  ProjectDocument,
+  TopologySelection
 } from '@openzcad/shared';
+import { resolveFace } from './topologyResolution';
 import { faceLabel, faceNameRank, ownedTopologyName } from './topologyLabels';
 
 /**
@@ -126,6 +128,61 @@ export function hasImportedStepFaceSource(
     resolveFaceProducer(face, indexFeatures(document, true), true)?.data
       .featureKind === 'imported-step'
   );
+}
+
+/** A later edge round can leave an imported blend on its result. Require
+ * the actual picked patch to still belong to the STEP import. A new native
+ * band has the modifier as its producer, even if both neighbours are STEP. */
+export function isCarriedStepBlend(
+  document: ProjectDocument,
+  body: GeometryBodyRepresentation,
+  selection: TopologySelection
+): boolean {
+  if (
+    (body.source !== 'fillet' && body.source !== 'chamfer') ||
+    selection.kind !== 'face' ||
+    selection.bodyId !== body.bodyId ||
+    selection.hash === undefined
+  )
+    return false;
+  const face = resolveFace(body, { hash: selection.hash });
+  if (
+    !face.ok ||
+    (selection.topologyId !== undefined &&
+      selection.topologyId !== face.entry.topologyId) ||
+    face.entry.geometry?.featureType !== 'blend' ||
+    face.entry.geometry.surfaceType !== 'bspline'
+  )
+    return false;
+
+  // A resized patch belongs to the edit that regenerated it. Follow only
+  // radius edits, each to a strictly earlier producer, back to the import.
+  const index = indexFeatures(document, true);
+  let producer = resolveFaceProducer(face.entry, index, true);
+  while (producer?.data.featureKind === 'direct-edit') {
+    const op = producer.data.operation;
+    if (
+      op.kind !== 'edit-feature' ||
+      op.expect.featureKind !== 'fillet' ||
+      op.edit.kind !== 'set-parameter' ||
+      op.edit.parameter !== 'radius' ||
+      !op.faceReference
+    )
+      return false;
+    const previous = resolveFaceProducer(
+      { hash: op.faceHash, reference: op.faceReference },
+      index,
+      true
+    );
+    if (
+      !previous ||
+      (index.order.get(previous.featureId) ?? Infinity) >=
+        (index.order.get(producer.featureId) ?? -1)
+    )
+      return false;
+    producer = previous;
+  }
+  return producer?.data.featureKind === 'imported-step';
 }
 
 function resolveFaceProducer(

@@ -670,6 +670,34 @@ describe('imported face recognition display', () => {
     ).toBeInTheDocument();
   });
 
+  it('opens the carried face editor only for the current STEP query', () => {
+    const props = importedProps({
+      selectedFeature: feature,
+      featureSelectionSource: 'inferred',
+      directPickDetails: true,
+      selectedBody: { ...importedBody, source: 'fillet' }
+    });
+    const query = {
+      bodyId,
+      faceHash: 701,
+      topologyId: importedFace.topologyId
+    };
+    const editor = () =>
+      screen.queryByRole('region', { name: 'Selected face properties' });
+    const { rerender } = render(
+      <Inspector {...props} recognitionQuery={query} />
+    );
+    expect(editor()).toBeInTheDocument();
+    for (const other of [
+      null,
+      { ...query, faceHash: 702 },
+      { ...query, topologyId: 'face:other' }
+    ]) {
+      rerender(<Inspector {...props} recognitionQuery={other} />);
+      expect(editor()).not.toBeInTheDocument();
+    }
+  });
+
   it('shows a recognized kind with its dimensions and keeps the through-hole edit path', () => {
     const onResizeThroughHole = vi.fn();
     render(
@@ -840,6 +868,7 @@ describe('imported face recognition display', () => {
         />
       );
       const apply = screen.getByRole('button', { name: 'Apply' });
+      expect(screen.getByText(/Approximate, within 0\.072 mm$/)).toBeVisible();
       const input = screen.getByLabelText('Radius (mm)');
       expect(input).toHaveValue('9.988');
       expect(apply).toBeDisabled();
@@ -852,6 +881,10 @@ describe('imported face recognition display', () => {
         { kind: 'set-parameter', parameter: 'radius', value: 8 },
         'Fillet'
       );
+      // Restoring the initial display also restores the unedited state.
+      fireEvent.change(input, { target: { value: '9.988' } });
+      expect(apply).toBeDisabled();
+      expect(onEditImportedFeature).toHaveBeenCalledTimes(1);
     });
 
     it('applies one dimension at a time', () => {
@@ -916,7 +949,7 @@ describe('imported face recognition display', () => {
               quality: {
                 kind: 'approximate',
                 maxDeviation: 0.072,
-                tier: 'approximate'
+                tier: 'recognized'
               },
               expect: { featureKind: 'fillet', parameters: [] }
             }
@@ -924,7 +957,7 @@ describe('imported face recognition display', () => {
         />
       );
       expect(
-        screen.getByText(/Approximate, within 0\.072 mm \(approximate\)/)
+        screen.getByText(/Approximate, within 0\.072 mm \(recognized\)$/)
       ).toBeVisible();
       expect(screen.getByText('radius')).toBeVisible();
       expect(
@@ -947,7 +980,8 @@ describe('imported face recognition display', () => {
               declines: [
                 {
                   recognizer: 'blend',
-                  reason: 'bounded blend reads are not in the browser kernel'
+                  reason:
+                    'the face does not read as a bounded rolling-ball band'
                 }
               ]
             }

@@ -57,9 +57,8 @@ function roundTrip(fixture: DirectEditFixture): DirectEditFixture {
 
 describe('saved refusal reproductions replay through the corpus', () => {
   it('reproduces the sphere-boss direct resize refusal', async () => {
-    // The seam-filleted boss re-fillets on a resize since the approximate
-    // re-blend was permitted, but not down to r 1: the R2 ball no longer
-    // rolls on the new seam, and the kernel refuses.
+    // The fitted R2 seam now rebuilds even on a boss resized to R1.
+    // R0.1 still reaches the kernel's refusal and exercises the saved replay.
     const { manager, bodyId, wall } = await filletedSphereBoss(adapter);
     expect(wall).toBeDefined();
     const { candidate, warning } = await refusedCandidate(
@@ -76,7 +75,7 @@ describe('saved refusal reproductions replay through the corpus', () => {
               sourceAxisStart: wall.geometry!.axisStart!,
               sourceAxisEnd: wall.geometry!.axisEnd!,
               concavity: 'boss',
-              radius: 1
+              radius: 0.1
             }
           }),
           // A later feature the reproduction must trim away.
