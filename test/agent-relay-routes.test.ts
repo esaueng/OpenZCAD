@@ -49,6 +49,7 @@ afterEach(() => {
 const ORIGIN = 'https://beta.zcad.app';
 const TOKEN = 't'.repeat(43);
 const PREMIUM_TOKEN = 'p'.repeat(43);
+const IOS_TOKEN = 'i'.repeat(43);
 
 function tokenHash(token: string): string {
   return createHash('sha256').update(token).digest('hex');
@@ -307,24 +308,32 @@ describe('agent relay routes', () => {
          (token_hash, session_id, user_id, client_id, created_at, expires_at,
           app_attest_key_id)
        VALUES (?, 'session_ios', 'user_free', 'openzcad-ios', ?, ?, 'key_ios')`
-    ).run(tokenHash(TOKEN), now, now + 3600);
+    ).run(tokenHash(IOS_TOKEN), now, now + 3600);
     const slot = slotId(12);
     await worker.fetch(shimRequest(slot), env);
     const response = await worker.fetch(
-      tabRequest(slot, null, { authorization: `Bearer ${TOKEN}` }),
+      tabRequest(slot, null, { authorization: `Bearer ${IOS_TOKEN}` }),
       env
     );
     expect(response.status).toBe(101);
+    const tab = globals.serverSockets.at(-1)!;
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(Date.now() + AGENT_RELAY_SESSION_RECHECK_MS);
+    await relays.relay(slot).alarm();
+    expect(tab.closed).toBeNull();
 
     const credential = {
       table: 'desktop_access_tokens' as const,
-      tokenHash: tokenHash(TOKEN)
+      tokenHash: tokenHash(IOS_TOKEN)
     };
     const account = relays.account('user_free');
     db.exec(`UPDATE ios_app_attest_keys SET environment = 'development'`);
     await expect(
       account.admit('user_free', slotId(13), 3, credential)
     ).rejects.toThrow('no longer signed in');
+    vi.setSystemTime(Date.now() + AGENT_RELAY_SESSION_RECHECK_MS);
+    await relays.relay(slot).alarm();
+    expect(tab.closed?.code).toBe(AGENT_RELAY_CLOSE.sessionEnded);
   });
 
   it('refuses a second session for a Free account', async () => {
