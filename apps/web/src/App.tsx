@@ -3268,7 +3268,6 @@ interface EdgePreviewCandidate {
 
 /** A region extrude rebuilt for preview, with the context its verdict needs. */
 interface RegionExtrudePreviewCandidate {
-  document: ProjectDocument;
   base: ProjectDocument;
   input: ExtrudeInput;
   choice: NonNullable<ResolveExtrudeOptions['choice']>;
@@ -8159,9 +8158,10 @@ export function App() {
           setRegionExtrudeChecking(false);
           return null;
         }
-        command.validate(base);
+        // Not validated here: this input has no operation or target yet, and
+        // Through all and Up to next are refused without them. derive
+        // validates it once the choice has settled both.
         return {
-          document: command.apply(base),
           base,
           input: command.payload,
           choice: regionExtrudeSettings.current?.choice ??
