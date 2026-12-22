@@ -2640,13 +2640,15 @@ import {
   inPlaceEditOperandRefusal,
   inPlaceEditRestDocument,
   inPlaceEditOwnRefusal,
-  inPlaceEditSeed,
   inPlaceEditSourceSketchIds,
   inPlaceEditUnbuiltTarget,
-  inPlaceFeatureUpdate,
   inPlaceToolForFeature,
   recheckedCurvePicks,
-  featureEditsInPlace,
+  featureEditsInPlace
+} from './lib/inPlace/editedFeature';
+import {
+  inPlaceEditSeed,
+  inPlaceFeatureUpdate,
   type InPlaceEditSeed
 } from './lib/inPlace/edit';
 import { PreviewRebuilds } from './lib/previewRebuilds';

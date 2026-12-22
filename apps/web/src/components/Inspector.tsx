@@ -70,7 +70,7 @@ import {
   primitivePlacement
 } from '../lib/primitivePlacement';
 import type { AnyCommand } from '@openzcad/command-system';
-import { inPlaceToolForFeature } from '../lib/inPlace/edit';
+import { inPlaceToolForFeature } from '../lib/inPlace/editedFeature';
 import {
   evalParamValue,
   featureKindLabel,
