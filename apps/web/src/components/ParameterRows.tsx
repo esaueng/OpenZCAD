@@ -204,6 +204,12 @@ const QUANTITY_GLYPHS: Record<ParameterKind | 'unitless', string> = {
   number: '#',
   unitless: 'any'
 };
+/**
+ * An untyped parameter whose every use is a length (`measuresLength`), in
+ * place of "Unitless": it reads in the document's unit without being typed.
+ */
+const AUTOMATIC_LABEL = 'Automatic';
+const AUTOMATIC_DETAIL = 'Used as a length';
 const QUANTITY_PHRASES: Record<ParameterKind, string> = {
   length: 'a length',
   angle: 'an angle',
@@ -239,7 +245,8 @@ function quantityLabel(quantity: string): string {
  */
 export function parameterTypeHint(
   quantity: string | undefined,
-  suggested: ParameterKind | null
+  suggested: ParameterKind | null,
+  measuresLength = false
 ): { label: string; detail: string } {
   if (quantity) {
     return {
@@ -249,6 +256,13 @@ export function parameterTypeHint(
       }.`
     };
   }
+  // Its number already reads "10 mm": "Unitless" beside that was a
+  // contradiction, and Length unchosen under it a second one.
+  if (measuresLength)
+    return {
+      label: AUTOMATIC_LABEL,
+      detail: `${AUTOMATIC_DETAIL}. Choose ${QUANTITY_LABELS.length} to have its uses checked as one.`
+    };
   return {
     label: QUANTITY_LABELS.unitless,
     detail: suggested
@@ -517,8 +531,26 @@ export function ParameterRow({
     })();
   };
 
-  const typeHint = parameterTypeHint(parameter.quantity, suggestedQuantity);
-  const saveReproduction = error ? reproductionFor?.(error.message) : undefined;
+  const automatic = measuresLength && !parameter.quantity;
+  const typeHint = parameterTypeHint(
+    parameter.quantity,
+    suggestedQuantity,
+    automatic
+  );
+  const refusalText = error
+    ? parameterRefusalText(error.message, {
+        name: parameter.name,
+        label: displayName,
+        typed: expression,
+        ...(names ? { names } : {})
+      })
+    : '';
+  // A refusal these words account for (a 0, a name that is not there) is the
+  // value's: there is no defect in it to send anyone a file about.
+  const saveReproduction =
+    error && refusalText === error.message
+      ? reproductionFor?.(error.message)
+      : undefined;
   const describable = onDescribe && parameter.exposed === true;
   // I03: a length parameter shown in another unit reads converted, named.
   const readout = useLengthReadout(units ?? 'mm');
@@ -584,9 +616,12 @@ export function ParameterRow({
             current: parameter.quantity ?? 'unitless',
             options: QUANTITY_OPTIONS.map((option) => ({
               value: option,
-              label: QUANTITY_LABELS[option],
+              label:
+                option === 'unitless' && automatic
+                  ? AUTOMATIC_LABEL
+                  : QUANTITY_LABELS[option],
               ...(option === 'unitless'
-                ? { detail: 'Any use' }
+                ? { detail: automatic ? AUTOMATIC_DETAIL : 'Any use' }
                 : option === suggestedQuantity && !parameter.quantity
                   ? { detail: 'Suggested by its uses' }
                   : {})
@@ -872,9 +907,13 @@ export function ParameterRow({
                 >
                   {QUANTITY_OPTIONS.map((option) => (
                     <option key={option} value={option}>
-                      {QUANTITY_LABELS[option]}
+                      {option === 'unitless' && automatic
+                        ? AUTOMATIC_LABEL
+                        : QUANTITY_LABELS[option]}
                       {option === 'unitless'
-                        ? ' (any use)'
+                        ? automatic
+                          ? ' (used as a length)'
+                          : ' (any use)'
                         : option === suggestedQuantity && !parameter.quantity
                           ? ' · suggested'
                           : ''}
@@ -964,17 +1003,7 @@ export function ParameterRow({
             renameError
           ) : error ? (
             <>
-              <span>
-                {sentence(
-                  parameterRefusalText(error.message, {
-                    name: parameter.name,
-                    label: displayName,
-                    typed: expression,
-                    ...(names ? { names } : {})
-                  })
-                )}{' '}
-                No change applied.
-              </span>
+              <span>{sentence(refusalText)} No change applied.</span>
               {error.detailsAvailable && (onViewDetails || saveReproduction) ? (
                 <span className="parameter-feedback-actions">
                   {error.detailsAvailable && onViewDetails ? (
@@ -1139,11 +1168,14 @@ function ToggleBodyBindings(props: {
 function ToggleBodyChoices({
   bodies,
   selected,
-  onChange
+  onChange,
+  created = false
 }: {
   bodies: ToggleBody[];
   selected: BodyId[];
   onChange(bodyIds: BodyId[]): void;
+  /** In the form for a new one, which has no switch yet to read. */
+  created?: boolean;
 }) {
   return (
     <fieldset className="param-body-choices">
@@ -1165,7 +1197,10 @@ function ToggleBodyChoices({
           <span>{body.name}</span>
         </label>
       ))}
-      <p>Off hides these bodies from view and exports. Unions and cuts stay.</p>
+      <p>
+        {created ? 'It starts on. ' : ''}Off hides these bodies from view and
+        exports. Unions and cuts stay.
+      </p>
     </fieldset>
   );
 }
@@ -1362,7 +1397,7 @@ export function AddParameterRow({
           </button>
         )}
       </div>
-      <div className="param-add">
+      <div className={`param-add${type === 'toggle' ? ' is-toggle' : ''}`}>
         <label className="param-create-field">
           <span>Name</span>
           <input
@@ -1391,12 +1426,7 @@ export function AddParameterRow({
             }}
           />
         </label>
-        {type === 'toggle' ? (
-          <span className="param-create-field">
-            <span>Starts</span>
-            <span className="param-create-on">On</span>
-          </span>
-        ) : (
+        {type === 'toggle' ? null : (
           <label className="param-create-field">
             <span>Expression</span>
             <input
@@ -1434,6 +1464,7 @@ export function AddParameterRow({
           bodies={bodies}
           selected={bodyIds}
           onChange={setBodyIds}
+          created
         />
       )}
     </form>

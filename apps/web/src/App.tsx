@@ -1429,6 +1429,7 @@ import type CompactPanelBodyComponent from './components/compact/CompactPanels';
 import type { ModelPanelSource } from './components/modelPanels/modelPanelProps';
 import { useBuildToolNavigation } from './hooks/useBuildToolNavigation';
 import { parameterDisplayName } from './lib/parameterDisplayName';
+import { parameterRefusalText } from './lib/valueRefusal';
 import { parametersMeasuringLength } from './lib/parameterUnit';
 import { settingsCommandId, settingsCommandsFor } from './lib/settingsCommands';
 import { featurePaletteLabel, withDistinctLabels } from './lib/paletteLabels';
@@ -4862,6 +4863,8 @@ export function App() {
       options?: {
         sticky?: boolean;
         detail?: string;
+        /** The detail in plain words (StatusEntry.why). */
+        why?: string;
         unlogged?: boolean;
         immediate?: boolean;
         tone?: 'ready' | 'warning';
@@ -4878,6 +4881,7 @@ export function App() {
       const next: StatusEntry = {
         text,
         ...(options?.detail ? { detail: options.detail } : {}),
+        ...(options?.why ? { why: options.why } : {}),
         ...(options?.unlogged ? { unlogged: true } : {}),
         ...(options?.tone ? { tone: options.tone } : {}),
         ...(options?.neutral ? { neutral: true } : {}),
@@ -31651,11 +31655,24 @@ export function App() {
         if (detail)
           parameterRefusalDetails.current.set(name, { message, detail });
         else parameterRefusalDetails.current.delete(name);
+        const label = existing
+          ? parameterDisplayName(name, existing.description)
+          : name;
         setStatus(
           existing
-            ? `Parameter ${parameterDisplayName(name, existing.description)} was not changed.`
+            ? `Parameter ${label} was not changed.`
             : `Parameter ${name} was not added.`,
-          { detail: detail ?? message, refusal: true }
+          {
+            detail: detail ?? message,
+            // What the parameter's own row says of it.
+            why: parameterRefusalText(message, {
+              ...(existing ? { name } : {}),
+              label,
+              typed: expression,
+              names: listParameters(manager.document).map((entry) => entry.name)
+            }),
+            refusal: true
+          }
         );
       }
       return message;
@@ -48706,7 +48723,7 @@ export function App() {
             // line is the entry's own.
             statusDetail={
               visibleStatus === statusEntry.text
-                ? statusEntry.detail
+                ? (statusEntry.why ?? statusEntry.detail)
                 : undefined
             }
             statusRefusal={

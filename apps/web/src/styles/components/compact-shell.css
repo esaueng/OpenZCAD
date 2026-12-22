@@ -4685,8 +4685,9 @@
   font-size: var(--fs-base);
 }
 
-.compact-panel-list .param-add :is(button, .param-create-on),
+.compact-panel-list .param-add button,
 .compact-panel-list .param-create-type > .oz-segment,
+.compact-panel-list .param-body-choices label,
 .compact-panel-list .param-add-open {
   min-width: var(--compact-target);
   height: auto;

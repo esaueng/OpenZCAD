@@ -64,10 +64,9 @@ test(
     await expect(why).toHaveAttribute('aria-expanded', 'true');
     const reason = toast(page).locator('.workspace-toast-detail');
     await expect(reason).toBeVisible();
-    // More than the line: the reason the line stands for.
-    const said = (await reason.textContent())!.trim();
-    expect(said.length).toBeGreaterThan(0);
-    expect(said).not.toBe('Parameter Fillet radius was not changed.');
+    // The reason the line stands for, in its row's words: the evaluator's own
+    // ("Unknown identifier …") stay in the activity log.
+    await expect(reason).toHaveText('No parameter called unknown_parameter.');
     await expect(why).toHaveAttribute(
       'aria-controls',
       (await reason.getAttribute('id'))!

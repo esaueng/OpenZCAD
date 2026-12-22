@@ -184,6 +184,9 @@ export function ParameterSwipeRow({
     };
   };
 
+  const type = actions.type?.options.find(
+    (option) => option.value === actions.type?.current
+  );
   const items: ContextMenuItem[] = [
     ...(actions.rename
       ? [{ id: 'rename', label: 'Rename', icon: <Pencil size={20} /> }]
@@ -193,10 +196,13 @@ export function ParameterSwipeRow({
           {
             id: 'type',
             label: 'Type',
-            detail:
-              actions.type.options.find(
-                (option) => option.value === actions.type?.current
-              )?.label ?? actions.type.current,
+            // An untyped one says what stands in for its type: "Automatic ·
+            // used as a length", "Unitless · any use".
+            detail: type
+              ? [type.label, type.detail?.toLowerCase()]
+                  .filter(Boolean)
+                  .join(' · ')
+              : actions.type.current,
             icon: <Ruler size={20} />,
             submenu: true
           }

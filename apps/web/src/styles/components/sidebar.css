@@ -140,6 +140,11 @@
   align-items: end;
 }
 
+/* An on/off parameter is a name alone: it always starts on. */
+.param-add.is-toggle {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
 .param-row .param-expression {
   font-variant-numeric: tabular-nums;
 }
@@ -161,8 +166,7 @@
 
 /* The add row's fields stand beside its 28px add button, not the 24px row
    icons, so they take its height. */
-.param-add :is(input, button),
-.param-create-on {
+.param-add :is(input, button) {
   height: 28px;
   min-height: 28px;
 }
@@ -173,13 +177,6 @@
   min-width: 0;
   color: var(--color-text-muted);
   font-size: var(--fs-mini);
-}
-
-.param-create-on {
-  display: flex;
-  align-items: center;
-  color: var(--color-text);
-  font-size: var(--fs-xs);
 }
 
 /* What the panel holds under its list: a new parameter's form, the print
@@ -2073,13 +2070,20 @@ button.history-row-blocked:hover {
 .param-bindings > summary {
   cursor: pointer;
 }
+/* A titled group on the panel's own edges, not the browser's box with the
+   title cut into its border: the look of the export dialogs' groups. */
 .param-body-choices {
   margin: 6px 0;
-  padding: 6px;
+  padding: 0;
   min-width: 0;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
+  border: 0;
   font-size: var(--fs-xs);
+}
+.param-body-choices legend {
+  padding: 0 0 2px;
+  color: var(--color-text-muted);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-semibold);
 }
 .param-body-choices label {
   display: flex;
@@ -2092,6 +2096,7 @@ button.history-row-blocked:hover {
 }
 .param-body-choices input {
   flex: 0 0 auto;
+  margin: 0;
 }
 .param-body-choices p {
   color: var(--color-text-muted);

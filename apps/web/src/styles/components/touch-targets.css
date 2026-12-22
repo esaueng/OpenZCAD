@@ -690,7 +690,11 @@
   }
 
   .model-panel
-    :is(.param-add-open, .param-create-type > .oz-segment, .param-create-on) {
+    :is(
+      .param-add-open,
+      .param-create-type > .oz-segment,
+      .param-body-choices label
+    ) {
     min-height: 44px;
   }
 

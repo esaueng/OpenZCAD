@@ -144,6 +144,9 @@ describe('ParametersPanel', () => {
       screen.getByRole('group', { name: 'Show these bodies when on' })
     );
     expect(editor.getByLabelText('Plate')).toBeInTheDocument();
+    // Said, not drawn as a field with nothing to press.
+    expect(editor.getByText(/^It starts on\. Off hides/)).toBeInTheDocument();
+    expect(screen.queryByText('Starts', { exact: true })).toBeNull();
   });
 
   describe('the print clearance (L09)', () => {
