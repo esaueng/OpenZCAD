@@ -3140,6 +3140,41 @@ label.sharing-link-mode-option.is-checked {
   gap: 5px var(--sp-3);
 }
 
+/* On touch the key and mouse lists fold under one line, laid out as the
+   list itself is once open. */
+.shortcuts-more {
+  grid-column: 1 / -1;
+}
+
+.shortcuts-more > summary {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  color: var(--color-text-muted);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
+  cursor: pointer;
+}
+
+.shortcuts-more > summary::after {
+  content: '';
+  width: 6px;
+  height: 6px;
+  margin-inline-start: var(--sp-2);
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: translateY(-2px) rotate(45deg);
+}
+
+.shortcuts-more[open] > summary::after {
+  transform: translateY(1px) rotate(-135deg);
+}
+
+.shortcuts-more-body {
+  display: grid;
+  gap: var(--sp-4) var(--sp-5);
+}
+
 .shortcut-row {
   display: grid;
   grid-column: 1 / -1;

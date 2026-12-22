@@ -52,9 +52,10 @@ export function tourStepBody(
   step: WorkspaceTourStep,
   keyLabel: TourKeyLabel,
   touch = false,
-  compact = false
+  frame: 'phone' | 'tablet' | null = null
 ): string {
-  if (compact && step.compactBody) return step.compactBody;
+  if (frame === 'tablet' && step.tabletBody) return step.tabletBody;
+  if (frame && step.compactBody) return step.compactBody;
   if (touch) return step.touchBody;
   return typeof step.body === 'function' ? step.body(keyLabel) : step.body;
 }
@@ -79,6 +80,8 @@ export interface WorkspaceTourStep {
    * chrome is not there: it has no rail, and its panels open in a sheet.
    */
   compactBody?: string;
+  /** The same where the tablet frame puts that chrome somewhere else. */
+  tabletBody?: string;
   /**
    * The one control the step needs, marked while the step is up (null for
    * none). A control, never a region: ringing the whole tool rail and its
@@ -153,6 +156,8 @@ export const WORKSPACE_TOUR_STEPS: readonly WorkspaceTourStep[] = [
       'History lists every feature in build order. Drag a grip to reorder, touch and hold a row for actions, or roll back with its clock.',
     compactBody:
       'History, on the bottom bar, lists every feature in build order. Tap a step to edit it, swipe it for more, drag its grip to reorder.',
+    tabletBody:
+      'History, on the left rail, lists every feature in build order. Tap a step to edit it, swipe it for more, drag its grip to reorder.',
     // History's button in the rail, while the panel is closed; the compact
     // workspace's History tab on its panel bar.
     targetSelector: '.rail-panels [aria-label="History panel"]',

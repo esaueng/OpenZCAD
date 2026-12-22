@@ -454,6 +454,63 @@ export const KEYBOARD_CONTROL_GROUPS = [
   }
 ] as const satisfies readonly ControlReferenceGroup[];
 
+/** What a finger does on the model (`components/viewer/touchNavigation.ts`). */
+export const TOUCH_CONTROL_GROUP = {
+  id: 'touch-gestures',
+  title: 'Touch gestures',
+  description: 'Move the view and select with your fingers.',
+  items: [
+    {
+      id: 'touch-orbit',
+      keys: ['Drag'],
+      action: 'Orbit',
+      detail: 'Turns the view. In a sketch with a drawing tool, it draws.'
+    },
+    {
+      id: 'touch-pan',
+      keys: ['Two-finger drag'],
+      action: 'Pan',
+      detail: 'Moves the view without turning it.'
+    },
+    {
+      id: 'touch-zoom',
+      keys: ['Pinch'],
+      action: 'Zoom',
+      detail: 'Zooms toward the point between your fingers.'
+    },
+    {
+      id: 'touch-select',
+      keys: ['Tap'],
+      action: 'Select',
+      detail: 'Picks the face, edge or body under your finger.'
+    },
+    {
+      id: 'touch-fit',
+      keys: ['Double-tap empty space'],
+      action: 'Fit the model',
+      detail: 'Frames everything shown.'
+    },
+    {
+      id: 'touch-menu',
+      keys: ['Touch and hold'],
+      action: 'Open the menu for an item',
+      detail: 'Acts on what is under your finger.'
+    },
+    {
+      id: 'touch-undo',
+      keys: ['Two-finger tap'],
+      action: 'Undo',
+      detail: 'Unless turned off in Settings, under Controls.'
+    },
+    {
+      id: 'touch-redo',
+      keys: ['Three-finger tap'],
+      action: 'Redo',
+      detail: 'Unless turned off in Settings, under Controls.'
+    }
+  ]
+} as const satisfies ControlReferenceGroup;
+
 /** Pointer gestures are documented separately because many are directional. */
 export const POINTER_CONTROL_GROUPS = [
   {

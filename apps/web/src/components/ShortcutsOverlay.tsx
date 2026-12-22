@@ -3,13 +3,15 @@ import { X } from 'lucide-react';
 import { platformShortcutLabel } from '../lib/platformShortcut';
 import {
   liveKeyboardGroups,
-  POINTER_CONTROL_GROUPS
+  POINTER_CONTROL_GROUPS,
+  TOUCH_CONTROL_GROUP,
+  type ControlReferenceGroup
 } from '../lib/controlReference';
 import { useKeymap } from '../lib/keymap';
 import { useModalFocus } from '../lib/useModalFocus';
 import { tourStepBody, WORKSPACE_TOUR_STEPS } from '../lib/workspaceTour';
 import { TOUCH_ONLY_QUERY, useMediaQuery } from '../hooks/useMediaQuery';
-import { useWorkspaceShell } from '../hooks/useWorkspaceShell';
+import { useTouchFrame } from '../hooks/useWorkspaceShell';
 
 interface ShortcutsOverlayProps {
   onClose(): void;
@@ -35,6 +37,35 @@ function shownKey(key: string): string {
   return key.includes('Ctrl/Cmd')
     ? platformShortcutLabel(key.replaceAll('Ctrl/Cmd', 'Ctrl'))
     : key;
+}
+
+function ControlSection({ group }: { group: ControlReferenceGroup }) {
+  return (
+    <section>
+      <h3 className="section-title">{group.title}</h3>
+      <dl>
+        {group.items.map((item) => (
+          <div key={item.id} className="shortcut-row">
+            <dt>
+              {item.action}
+              {item.id === 'move'
+                ? ' (Build mode)'
+                : item.id === 'measure'
+                  ? ' (View / Tweak)'
+                  : ''}
+            </dt>
+            <dd>
+              <span className="shortcut-key-sequence">
+                {item.keys.length > 0
+                  ? item.keys.map((key) => <kbd key={key}>{shownKey(key)}</kbd>)
+                  : 'Unassigned'}
+              </span>
+            </dd>
+          </div>
+        ))}
+      </dl>
+    </section>
+  );
 }
 
 export function ShortcutsOverlay({
@@ -64,9 +95,13 @@ export function ShortcutsOverlay({
   }, []);
   // The keys as the user has them, remaps included.
   const keymap = useKeymap();
-  const keyboardGroups = liveKeyboardGroups(keymap);
   const touchOnly = useMediaQuery(TOUCH_ONLY_QUERY);
-  const compact = useWorkspaceShell().shell === 'compact';
+  const frame = useTouchFrame();
+
+  const keySections = [
+    ...liveKeyboardGroups(keymap),
+    ...POINTER_CONTROL_GROUPS
+  ].map((group) => <ControlSection key={group.id} group={group} />);
 
   // Opened by "?" from the workspace, so nothing inside has focus yet.
   // The workspace keymap toggles and closes this sheet, so it must still
@@ -127,7 +162,7 @@ export function ShortcutsOverlay({
                       return chord ? platformShortcutLabel(chord) : undefined;
                     },
                     touchOnly,
-                    compact
+                    frame
                   )}
                 </li>
               ))}
@@ -140,34 +175,19 @@ export function ShortcutsOverlay({
               </button>
             )}
           </section>
-          {[...keyboardGroups, ...POINTER_CONTROL_GROUPS].map((group) => (
-            <section key={group.title}>
-              <h3 className="section-title">{group.title}</h3>
-              <dl>
-                {group.items.map((item) => (
-                  <div key={item.id} className="shortcut-row">
-                    <dt>
-                      {item.action}
-                      {item.id === 'move'
-                        ? ' (Build mode)'
-                        : item.id === 'measure'
-                          ? ' (View / Tweak)'
-                          : ''}
-                    </dt>
-                    <dd>
-                      <span className="shortcut-key-sequence">
-                        {item.keys.length > 0
-                          ? item.keys.map((key) => (
-                              <kbd key={key}>{shownKey(key)}</kbd>
-                            ))
-                          : 'Unassigned'}
-                      </span>
-                    </dd>
-                  </div>
-                ))}
-              </dl>
-            </section>
-          ))}
+          {touchOnly ? (
+            // What a finger does leads; the keys are a press away, for the
+            // day a keyboard is paired.
+            <>
+              <ControlSection group={TOUCH_CONTROL_GROUP} />
+              <details className="shortcuts-more">
+                <summary>Keyboard and mouse</summary>
+                <div className="shortcuts-more-body">{keySections}</div>
+              </details>
+            </>
+          ) : (
+            keySections
+          )}
         </div>
         {moreBelow && (
           <p className="shortcuts-scroll-cue">Scroll for more controls ↓</p>

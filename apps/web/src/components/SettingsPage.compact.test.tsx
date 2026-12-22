@@ -733,8 +733,40 @@ describe('compact Settings', () => {
       ).toBeNull();
     });
 
-    it('keeps the desktop page in its navigation order with the switch', () => {
+    it('folds the key editor on the touch-first page, and a search opens it', async () => {
+      Element.prototype.scrollIntoView ??= () => {};
+      asDevice(IPHONE, 5);
+      renderCompact();
+      fireEvent.click(screen.getByRole('button', { name: 'Controls' }));
+      const fold = () =>
+        document.querySelector<HTMLDetailsElement>(
+          '[data-fold="Keyboard shortcuts"]'
+        )!;
+      expect(fold().open).toBe(false);
+      expect(fold().textContent).toContain('Fillet');
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Back to all settings' })
+      );
+      fireEvent.change(screen.getByLabelText('Find a setting'), {
+        target: { value: 'fillet' }
+      });
+      fireEvent.click(screen.getAllByRole('button', { name: /^Controls/ })[0]!);
+      await waitFor(() => expect(fold().open).toBe(true));
+    });
+
+    it('draws no switches for fingers on a desktop without a touch screen', () => {
       asDevice('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', 0);
+      renderCompact({ compact: false, initialSection: 'controls' });
+      expect(groupTitles()[0]).toBe('Navigation');
+      expect(rowTitles()).not.toContain('Undo with two fingers');
+      expect(rowTitles()).not.toContain('Only Apple Pencil draws');
+      expect(document.querySelector('[data-fold="Keyboard shortcuts"]')).toBe(
+        null
+      );
+    });
+
+    it('keeps the desktop page in its navigation order with the switch', () => {
+      asDevice('Mozilla/5.0 (Windows NT 10.0; Win64; x64)', 10);
       renderCompact({ compact: false, initialSection: 'controls' });
       expect(groupTitles()[0]).toBe('Navigation');
       expect(groupTitles()).not.toContain('Touch');
