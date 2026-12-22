@@ -96,6 +96,19 @@ describe('compact panel sheet density', () => {
   });
 });
 
+describe('compact stage status', () => {
+  // A size chip (at most three over the viewer's overlay layer) lay across
+  // the words of a refusal: the only word on why a value went back.
+  it('stands over the model’s own labels, under what floats on the stage', () => {
+    const status =
+      /\.workspace\.column-layout\s+:is\(\.workspace-toast, \.activity-lane\) \{([^{}]*top: var\(--compact-notice-top\);[^{}]*)\}/.exec(
+        css
+      );
+    expect(status).not.toBeNull();
+    expect(status![1]).toMatch(/z-index:\s*calc\(var\(--z-panel-float\) - 1\)/);
+  });
+});
+
 describe('compact landscape (N11)', () => {
   it('keeps the panel bar to one 44px row', () => {
     expect(sideSheet).toBeDefined();

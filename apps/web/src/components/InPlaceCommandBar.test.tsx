@@ -1017,7 +1017,7 @@ describe('InPlaceCommandBar', () => {
     expect(field).toHaveValue('20');
   });
 
-  it('says why an entry left in the field was not taken, and asks for a keyboard with a minus where one is valid', () => {
+  it('says why an entry left in the field was not taken, and asks for a keyboard that types names and signs', () => {
     const onValueRestore = vi.fn();
     render(
       <InPlaceCommandBar
@@ -1035,11 +1035,12 @@ describe('InPlaceCommandBar', () => {
       />
     );
     const field = screen.getByRole('textbox', { name: 'X' });
-    // An iPhone's decimal pad has no minus.
+    // An iPhone's decimal pad has no minus, and none of the letters and
+    // signs of `plate_t * 2`, which a size takes too.
     expect(field).toHaveAttribute('inputmode', 'text');
     expect(screen.getByRole('textbox', { name: 'Width' })).toHaveAttribute(
       'inputmode',
-      'decimal'
+      'text'
     );
     fireEvent.focus(field);
     fireEvent.change(field, { target: { value: '1,234' } });
@@ -1409,6 +1410,51 @@ describe('InPlaceCommandBar', () => {
     expect(screen.getByRole('status')).toHaveTextContent(
       'Slide the plane, or tap its chips to type'
     );
+  });
+
+  it('explains one refused coordinate under the row, not in its third of it', async () => {
+    const user = userEvent.setup();
+    render(
+      <InPlaceCommandBar
+        title="Box"
+        hint="Drag footprint"
+        canFinish
+        values={['X', 'Y', 'Z'].map((axis) => ({
+          id: `corner${axis}`,
+          label: `Corner ${axis}`,
+          text: '0',
+          value: 0,
+          suffix: 'mm'
+        }))}
+        sections={[
+          {
+            rows: [
+              {
+                kind: 'vector',
+                label: 'Corner',
+                ids: ['cornerX', 'cornerY', 'cornerZ'],
+                axes: ['X', 'Y', 'Z']
+              }
+            ]
+          }
+        ]}
+        onValueCommit={vi.fn(() => false)}
+        onDone={vi.fn()}
+        onCancel={vi.fn()}
+      />
+    );
+    const x = screen.getByRole('textbox', { name: 'Corner X' });
+    await user.clear(x);
+    await user.type(x, '4 +{Enter}');
+    const alert = screen.getByRole('alert');
+    expect(alert.closest('.in-place-param-field')).toBeNull();
+    expect(alert.parentElement).toHaveClass('in-place-param-notes');
+    expect(alert.closest('.in-place-param-row')).toContainElement(x);
+    expect(x).toHaveAttribute('aria-invalid', 'true');
+    expect(x).toHaveAccessibleDescription(alert.textContent);
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(x).toHaveValue('0');
   });
 
   it('names Done and Cancel by their verbs, their keys as shortcuts', () => {

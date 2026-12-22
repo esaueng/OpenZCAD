@@ -840,6 +840,22 @@ test.describe('the compact workspace frame', () => {
     }
     // Draw's sheet takes the stage; Build gives it back.
     await expect(page.locator('.stage-takeover')).toHaveCount(0);
+
+    // The largest text zooms the narrowest phone to 320px: the menu, wider
+    // than the room left of its pill, ran off the screen's left edge.
+    for (const width of [320, 339, 340]) {
+      await page.setViewportSize({ width, height: 568 });
+      await compactModePill(page).click();
+      const menu = compactModeMenu(page);
+      await expect(menu).toBeVisible();
+      await expect
+        .poll(async () => {
+          const box = (await menu.boundingBox())!;
+          return box.x >= 0 && box.x + box.width <= width;
+        })
+        .toBe(true);
+      await page.keyboard.press('Escape');
+    }
   });
 
   test('switching the layout back to Full restores the regular workspace untouched', async ({

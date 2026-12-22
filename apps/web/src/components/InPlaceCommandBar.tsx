@@ -27,6 +27,7 @@ import {
   type PointerEvent,
   type ReactNode
 } from 'react';
+import { createPortal } from 'react-dom';
 import { ownedTopologyName } from '../lib/topologyLabels';
 import { modelingRefusalSummary } from '../lib/modelingRefusal';
 import {
@@ -53,7 +54,6 @@ import { tapWording } from '../lib/touchWording';
 import { TOUCH_ONLY_QUERY, useMediaQuery } from '../hooks/useMediaQuery';
 import {
   EXPRESSION_FIELD_PROPS,
-  numberKeyboard,
   typedExpressionText
 } from '../lib/typedNumber';
 import {
@@ -1415,6 +1415,9 @@ function ValueRow({
     moved: boolean;
   } | null>(null);
   const scrubbedLast = useRef(false);
+  // A coordinate is a third of the row: why it is refused goes under all
+  // three, where it takes a line or two rather than a column of nine.
+  const [noteHost, setNoteHost] = useState<HTMLElement | null>(null);
   // A point's row scrubs nothing: its name is not one value's.
   const scrubbed = axes ? null : fields[0]!;
   const note = fields.length === 1 ? fields[0]!.note : undefined;
@@ -1492,9 +1495,11 @@ function ValueRow({
             scope={scope}
             pendingEntries={pendingEntries}
             invalidId={invalidId}
+            noteHost={axes ? noteHost : null}
           />
         ))}
       </div>
+      {axes ? <div ref={setNoteHost} className="in-place-param-notes" /> : null}
       {invalid ? (
         <span id={invalidId} className="in-place-param-error">
           {invalid}
@@ -1514,7 +1519,8 @@ function ValueField({
   onRestore,
   scope,
   pendingEntries,
-  invalidId
+  invalidId,
+  noteHost
 }: {
   id: string | undefined;
   field: InPlaceOptionValue;
@@ -1527,6 +1533,8 @@ function ValueField({
   pendingEntries?: PendingEntries;
   /** The row's line saying why {@link InPlaceOptionValue.invalid}. */
   invalidId?: string;
+  /** Where its refusal is drawn, when not inside the field. */
+  noteHost: HTMLElement | null;
 }) {
   // The text being typed, while the field has focus; else what is held.
   const [draft, setDraft] = useState<string | null>(null);
@@ -1536,6 +1544,11 @@ function ValueField({
   const noteId = useId();
   const wrapperRef = useRef<HTMLSpanElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  /** Whether focus is in the field or in the note it draws elsewhere. */
+  const holds = (node: Element | null) =>
+    node !== null &&
+    (wrapperRef.current?.contains(node) === true ||
+      (refused && noteHost?.contains(node) === true));
   // Escape's blur drops the draft rather than committing it.
   const dropOnBlur = useRef(false);
   // Focus coming back from the define offer: the entry is as it stands.
@@ -1641,6 +1654,55 @@ function ValueField({
       setRefused(false);
     }
   };
+  const note =
+    refused && undefinedName && definition && DefinePrompt ? (
+      <span
+        className="in-place-param-error in-place-param-define"
+        onKeyDown={(event) => {
+          // Escape in the offer gives the entry up, as in the field; the
+          // next one cancels the command.
+          if (event.key !== 'Escape') return;
+          event.preventDefault();
+          event.stopPropagation();
+          giveUp();
+          inputRef.current?.focus();
+        }}
+      >
+        <DefinePrompt
+          key={undefinedName}
+          name={undefinedName}
+          initialValue={field.value === undefined ? '' : String(field.value)}
+          noteId={noteId}
+          definition={definition}
+          onDefined={() => {
+            const input = inputRef.current;
+            if (!input) return;
+            returning.current = true;
+            input.focus();
+            returning.current = false;
+            const end = input.value.length;
+            input.setSelectionRange(end, end);
+          }}
+        />
+        <span id={errorId}>
+          {touchOnly
+            ? 'Until then Done waits.'
+            : `Until then Done waits; Esc restores ${field.text}${suffix}.`}
+        </span>
+      </span>
+    ) : refused ? (
+      <span
+        ref={bringIntoView}
+        id={errorId}
+        className="in-place-param-error"
+        role="alert"
+      >
+        {rule}{' '}
+        {touchOnly
+          ? `Correct it, or leave the field to keep ${field.text}${suffix}.`
+          : `Correct it or press Esc to restore ${field.text}${suffix}.`}
+      </span>
+    ) : null;
   return (
     <span
       ref={wrapperRef}
@@ -1665,14 +1727,10 @@ function ValueField({
         // entry up, as leaving the field itself does. Not the offer going
         // away under the focus once its name is defined: the field takes
         // the focus back right after, and the entry is applied.
-        if (
-          event.target === inputRef.current ||
-          wrapperRef.current?.contains(event.relatedTarget)
-        )
+        if (event.target === inputRef.current || holds(event.relatedTarget))
           return;
         window.setTimeout(() => {
-          const wrapper = wrapperRef.current;
-          if (wrapper && !wrapper.contains(document.activeElement)) giveUp();
+          if (wrapperRef.current && !holds(document.activeElement)) giveUp();
         });
       }}
     >
@@ -1685,7 +1743,8 @@ function ValueField({
         ref={inputRef}
         id={id}
         type="text"
-        inputMode={numberKeyboard(field)}
+        // Takes parameter names and sums, which no digits-only pad can type.
+        inputMode="text"
         {...EXPRESSION_FIELD_PROPS}
         aria-label={spokenValueName(label)}
         aria-invalid={refused || field.invalid !== undefined || undefined}
@@ -1728,7 +1787,7 @@ function ValueField({
         }}
         onBlur={(event) => {
           // Into the define offer under it, the entry waits for the name.
-          if (refused && wrapperRef.current?.contains(event.relatedTarget)) {
+          if (refused && holds(event.relatedTarget)) {
             dropOnBlur.current = false;
             return;
           }
@@ -1777,54 +1836,7 @@ function ValueField({
           {field.suffix}
         </span>
       ) : null}
-      {refused && undefinedName && definition && DefinePrompt ? (
-        <span
-          className="in-place-param-error in-place-param-define"
-          onKeyDown={(event) => {
-            // Escape in the offer gives the entry up, as in the field; the
-            // next one cancels the command.
-            if (event.key !== 'Escape') return;
-            event.preventDefault();
-            event.stopPropagation();
-            giveUp();
-            inputRef.current?.focus();
-          }}
-        >
-          <DefinePrompt
-            key={undefinedName}
-            name={undefinedName}
-            initialValue={field.value === undefined ? '' : String(field.value)}
-            noteId={noteId}
-            definition={definition}
-            onDefined={() => {
-              const input = inputRef.current;
-              if (!input) return;
-              returning.current = true;
-              input.focus();
-              returning.current = false;
-              const end = input.value.length;
-              input.setSelectionRange(end, end);
-            }}
-          />
-          <span id={errorId}>
-            {touchOnly
-              ? 'Until then Done waits.'
-              : `Until then Done waits; Esc restores ${field.text}${suffix}.`}
-          </span>
-        </span>
-      ) : refused ? (
-        <span
-          ref={bringIntoView}
-          id={errorId}
-          className="in-place-param-error"
-          role="alert"
-        >
-          {rule}{' '}
-          {touchOnly
-            ? `Correct it, or leave the field to keep ${field.text}${suffix}.`
-            : `Correct it or press Esc to restore ${field.text}${suffix}.`}
-        </span>
-      ) : null}
+      {noteHost && note ? createPortal(note, noteHost) : note}
     </span>
   );
 }

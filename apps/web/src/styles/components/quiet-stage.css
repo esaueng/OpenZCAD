@@ -6295,9 +6295,14 @@ button.model-panel-grip[aria-expanded='true'] {
   margin: 0;
 }
 
-/* Values that together make nothing say why under their fields. */
-.in-place-param-row > .in-place-param-error {
+/* Values that together make nothing say why under their fields, and so
+   does one coordinate of a point: its own field is a third of the row. */
+.in-place-param-row > :is(.in-place-param-error, .in-place-param-notes) {
   grid-column: 2;
+}
+
+.in-place-param-notes:not(:empty) {
+  display: grid;
 }
 
 /* Choices sit joined, as one control, and share the row's width. */

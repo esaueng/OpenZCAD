@@ -398,6 +398,15 @@
   animation: compact-mode-menu-in var(--dur-fast) var(--ease-out);
 }
 
+/* The largest text on the narrowest iPhone zooms the page to 320px: hung
+   from the pill, the menu ran off the left edge. It ends under the More
+   button beside the pill there. */
+@media (max-width: 339px) {
+  .compact-mode-menu {
+    right: calc(-1 * (var(--compact-target) + var(--sp-1)));
+  }
+}
+
 @keyframes compact-mode-menu-in {
   from {
     opacity: 0;
@@ -1840,6 +1849,9 @@
   right: calc(
     max(var(--sp-2), env(safe-area-inset-right)) + var(--compact-notice-clear)
   );
+  /* Over the model's own labels: a size chip lay across the words of a
+     refusal, the only word on why the value went back. */
+  z-index: calc(var(--z-panel-float) - 1);
   justify-content: flex-start;
 }
 
