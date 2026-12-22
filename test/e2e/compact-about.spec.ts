@@ -51,6 +51,36 @@ test(
   }
 );
 
+test('scrolled text never shows above the sticky title, under the clock', async ({
+  page,
+  browserName
+}) => {
+  test.skip(
+    browserName !== 'chromium',
+    'safe-area insets are emulated over CDP'
+  );
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Emulation.setSafeAreaInsetsOverride', {
+    insets: { left: 0, right: 0, top: 59, bottom: 34 }
+  });
+  const dialog = await openAbout(page, { width: 390, height: 700 });
+  await dialog.evaluate((element) => element.scrollTo(0, 150));
+  const top = await dialog.evaluate((element) => {
+    const head = element.querySelector('.about-header')!;
+    return {
+      scrolled: element.scrollTop,
+      // What is drawn in the inset strip, from the glass's edge to the title.
+      covered: [2, 20, 40, 57].every((y) =>
+        head.contains(document.elementFromPoint(innerWidth / 2, y))
+      ),
+      title: head.querySelector('h1, h2')!.getBoundingClientRect().top
+    };
+  });
+  expect(top.scrolled).toBeGreaterThan(0);
+  expect(top.covered).toBe(true);
+  expect(top.title).toBeGreaterThanOrEqual(59);
+});
+
 test('the plan cards keep their figures level on a phone', async ({ page }) => {
   const dialog = await openAbout(page, { width: 390, height: 844 });
   await dialog.getByRole('tab', { name: 'Plans' }).tap();

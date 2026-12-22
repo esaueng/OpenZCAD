@@ -467,8 +467,8 @@
      above, its 52px past the island's inset. */
   scroll-padding-top: calc(env(safe-area-inset-top) + 52px + var(--sp-2));
   scroll-padding-bottom: calc(env(safe-area-inset-bottom) + var(--sp-2));
-  padding: env(safe-area-inset-top) env(safe-area-inset-right)
-    env(safe-area-inset-bottom) env(safe-area-inset-left);
+  padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom)
+    env(safe-area-inset-left);
   background: var(--color-bg);
   border: 0;
   border-radius: 0;
@@ -480,8 +480,10 @@
   top: 0;
   z-index: 1;
   flex: none;
-  min-height: 52px;
-  padding: 0 var(--sp-1) 0 var(--sp-3);
+  /* The top inset is the head's own, so its ground covers the strip under
+     the clock and the island: left to the page, text scrolled through it. */
+  min-height: calc(env(safe-area-inset-top) + 52px);
+  padding: env(safe-area-inset-top) var(--sp-1) 0 var(--sp-3);
   background: var(--color-bg);
 }
 

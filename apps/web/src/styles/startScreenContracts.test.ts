@@ -661,6 +661,19 @@ describe('the examples column', () => {
   });
 });
 
+describe('Project properties counts', () => {
+  it('go two by two up to the width four across need', () => {
+    // At 507px (an iPad's narrow split view) "Parameters" was cut.
+    const modals = readFileSync(
+      join(resolve(__dirname, 'components'), 'modals.css'),
+      'utf8'
+    ).replace(/\/\*[\s\S]*?\*\//g, '');
+    expect(modals).toMatch(
+      /@media \(max-width: 560px\) \{\s*\.project-properties-counts \{\s*grid-template-columns:\s*repeat\(2, minmax\(0, 1fr\)\)/
+    );
+  });
+});
+
 describe('phone library cards', () => {
   it("keeps a card's name and date clear of its 44px ⋯ button", () => {
     // The regular card's 40px right edge let a long name run under the
