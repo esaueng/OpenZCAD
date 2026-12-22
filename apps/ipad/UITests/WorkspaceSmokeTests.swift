@@ -154,6 +154,10 @@ final class WorkspaceSmokeTests: XCTestCase {
             XCTAssertTrue(export.waitForExistence(timeout: 10), app.debugDescription)
             export.tap()
         }
+        // The share sheet first, then Save to Files' own picker.
+        let toFiles = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Save to Files")).firstMatch
+        XCTAssertTrue(toFiles.waitForExistence(timeout: 30), app.debugDescription)
+        toFiles.tap()
         let picker = app.navigationBars.firstMatch
         XCTAssertTrue(picker.waitForExistence(timeout: 30), app.debugDescription)
         XCTAssertTrue(app.buttons["Save"].firstMatch.waitForExistence(timeout: 15), app.debugDescription)

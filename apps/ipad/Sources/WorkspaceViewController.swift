@@ -2,19 +2,25 @@ import SafariServices
 import UIKit
 import WebKit
 
-final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate,
-    UIDocumentPickerDelegate {
+final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
     private var webView: WKWebView!
     private var server: BundleServer?
     private var downloads: [ObjectIdentifier: URL] = [:]
+    /// Finished exports the share sheet has not shown yet, oldest first.
+    private var waitingExports: [URL] = []
+    /// The export the share sheet is showing.
     private var exportedFile: URL?
+    private weak var exportSheet: UIActivityViewController?
+    private var exportRetryScheduled = false
     private enum Bootstrap { case legacy, copy, workspace }
     private var bootstrap: Bootstrap = .workspace
     private var pendingSnapshot: String?
     private var migrationDefaultsKey = PrototypeStorage.marker
-    private var failureLabel: UILabel?
     private var bootstrapGeneration = 0
     private var processRecoveries = 0
+    private var lastRecovery = Date.distantPast
+    /// The page's `theme-color`, which follows the theme chosen in the app.
+    private var themeObservation: NSKeyValueObservation?
     private var textZoom: CGFloat = 1
     private var bridge: NativeBridge?
     private var bridgeInstalled = false
@@ -28,14 +34,22 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
     private let idiom = WorkspaceIdiom.current
 
     override var prefersStatusBarHidden: Bool { idiom.prefersStatusBarHidden }
+    /// Ink that reads on the page behind it. The page may be on the other
+    /// theme than the device, which `.default` followed: white clock and
+    /// battery over a light workspace.
+    override var preferredStatusBarStyle: UIStatusBarStyle {
+        WorkspaceIdiom.statusBarStyle(over: webView?.themeColor)
+    }
     override var prefersHomeIndicatorAutoHidden: Bool { true }
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask { idiom.supportedOrientations }
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = .systemBackground
+        let launchColor = WorkspaceIdiom.launchBackground
+        view.backgroundColor = launchColor
         guard let root = Bundle.main.url(forResource: "Web", withExtension: nil) else {
-            showFailure("The bundled CAD files are missing. Run pnpm prepare:ipad, then rebuild the app.")
+            showFailure("OpenZCAD could not start",
+                        "The bundled CAD files are missing. Run pnpm prepare:ipad, then rebuild the app.")
             return
         }
         let configuration = WKWebViewConfiguration()
@@ -73,6 +87,17 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
         webView.uiDelegate = self
         webView.scrollView.bounces = false
         webView.scrollView.contentInsetAdjustmentBehavior = .never
+        // Until the workspace has painted, the launch screen's colour shows
+        // through: opaque, the web view drew white between the two.
+        webView.isOpaque = false
+        webView.backgroundColor = launchColor
+        webView.scrollView.backgroundColor = launchColor
+        // A held link raised WebKit's web preview, past the app's own route
+        // for the pages it may open (`ExternalLinks`).
+        webView.allowsLinkPreview = false
+        themeObservation = webView.observe(\.themeColor) { [weak self] _, _ in
+            MainActor.assumeIsolated { self?.followPageColor() }
+        }
         webView.translatesAutoresizingMaskIntoConstraints = false
         #if DEBUG
         webView.isInspectable = true
@@ -105,8 +130,16 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
             // The bootstrap HTML is supplied by native code. Its base URL
             // selects the earlier IndexedDB origin without making an HTTP
             // request or accepting any content from a loopback process.
-            webView.loadHTMLString("<!doctype html><html><body></body></html>", baseURL: PrototypeStorage.legacyOrigin)
+            webView.loadHTMLString(BundleServer.blankPage, baseURL: PrototypeStorage.legacyOrigin)
         }
+    }
+
+    /// The page changed theme: what shows around it, and the status bar's
+    /// ink. Never `overrideUserInterfaceStyle`, which would change what the
+    /// page's own System choice sees.
+    private func followPageColor() {
+        if let color = webView.themeColor { view.backgroundColor = color }
+        setNeedsStatusBarAppearanceUpdate()
     }
 
     override func viewDidLayoutSubviews() {
@@ -153,20 +186,48 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
         webView.evaluateJavaScript(WorkspaceIdiom.viewportScript(zoom: zoom))
     }
 
-    private func showFailure(_ message: String) {
-        failureLabel?.removeFromSuperview()
-        let label = UILabel()
-        failureLabel = label
-        label.text = message
-        label.numberOfLines = 0
-        label.textAlignment = .center
-        label.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(label)
-        NSLayoutConstraint.activate([
-            label.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-            label.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 24),
-            label.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -24)
-        ])
+    /// Replaces the workspace with a message, and a way back where loading
+    /// it again can help. Shown by the system's own unavailable view, so it
+    /// follows the text size, the appearance and VoiceOver.
+    private func showFailure(_ title: String, _ message: String, canReload: Bool = false) {
+        var content = UIContentUnavailableConfiguration.empty()
+        content.image = UIImage(systemName: "exclamationmark.triangle")
+        content.text = title
+        content.secondaryText = message
+        if canReload {
+            content.button = .borderedProminent()
+            content.button.title = "Reload workspace"
+            content.buttonProperties.primaryAction = UIAction { [weak self] _ in self?.reloadAfterFailure() }
+        }
+        webView?.isHidden = true
+        view.backgroundColor = WorkspaceIdiom.launchBackground
+        contentUnavailableConfiguration = content
+    }
+
+    private func clearFailure() {
+        contentUnavailableConfiguration = nil
+        webView.isHidden = false
+    }
+
+    private func reloadAfterFailure() {
+        processRecoveries = 0
+        clearFailure()
+        loadBootstrapStep()
+    }
+
+    /// Loads the document for where the app is in its bootstrap, so a reload
+    /// never skips the copy of an earlier prototype's projects.
+    private func loadBootstrapStep() {
+        switch bootstrap {
+        case .legacy:
+            // Never turn the native-supplied legacy bootstrap into an HTTP reload.
+            webView.loadHTMLString(BundleServer.blankPage, baseURL: PrototypeStorage.legacyOrigin)
+        case .copy:
+            webView.load(URLRequest(url: BundleServer.origin.appendingPathComponent(BundleServer.bootstrapPath)))
+        case .workspace:
+            // The private origin and its durable store.
+            webView.load(URLRequest(url: BundleServer.origin))
+        }
     }
 
     func webView(
@@ -225,10 +286,9 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
         present(safari, animated: true)
     }
 
-    /// Where an export's picker or failure shows: over the workspace, or
-    /// over a policy page left open in Safari, so a finished export is
-    /// never thrown away for it. Nil while anything else is presented, or
-    /// while Safari is closing, which would take the picker with it.
+    /// Where an export's share sheet or failure shows: over the workspace, or
+    /// over a policy page left open in Safari. Nil while anything else is
+    /// presented, or while Safari is closing, which would take it along.
     private var exportPresenter: UIViewController? {
         switch presentedViewController {
         case nil: return self
@@ -260,14 +320,20 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        failureLabel?.removeFromSuperview()
-        failureLabel = nil
+        clearFailure()
         // A zoom that changed while this document was loading.
         if textZoom != 1 { webView.evaluateJavaScript(WorkspaceIdiom.viewportScript(zoom: textZoom)) }
         if !testing, bootstrap == .workspace, webView.url.map(Self.isWorkspaceURL) == true,
            !UserDefaults.standard.bool(forKey: Self.cloudSwitchReleased) {
             UserDefaults.standard.set(true, forKey: Self.cloudSwitchReleased)
             installUserScripts(in: webView.configuration.userContentController)
+        }
+        if bootstrap == .workspace {
+            // The page has its own background now; opaque composites faster.
+            webView.isOpaque = true
+            // A hardware keyboard's shortcuts reach the page only once the
+            // web view is first responder, which waited for the first tap.
+            if presentedViewController == nil { webView.becomeFirstResponder() }
         }
         guard bootstrap != .workspace else { return }
         let generation = bootstrapGeneration
@@ -298,9 +364,26 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
                 let failure = error as NSError
                 print("Prototype bootstrap error", failure.domain, failure.code)
                 #endif
-                showFailure("Earlier prototype data could not be copied. Its original data is still on this device. Close the app and try again.")
+                // No reload here: the copy starts over with the app.
+                showFailure("Earlier projects were not copied",
+                            "Earlier prototype data could not be copied. Its original data is still on this device. Close the app and try again.")
             }
         }
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        loadFailed(error as NSError)
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        loadFailed(error as NSError)
+    }
+
+    /// A document that never loaded left a blank page and no way on.
+    private func loadFailed(_ error: NSError) {
+        guard !WorkspaceIdiom.isInterruptedLoad(error) else { return }
+        showFailure("The workspace could not load",
+                    "Your saved projects are still on this device.", canReload: true)
     }
 
     func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
@@ -326,52 +409,104 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
 
     func downloadDidFinish(_ download: WKDownload) {
         guard let file = downloads.removeValue(forKey: ObjectIdentifier(download)) else { return }
+        waitingExports.append(file)
+        presentNextExport()
+    }
+
+    /// Shows the oldest finished export in the share sheet: Save to Files,
+    /// AirDrop, a slicer, Mail. While something else is up (the sign-in
+    /// sheet, a Safari page that is closing) the file waits for it to go,
+    /// rather than being thrown away.
+    private func presentNextExport() {
+        guard exportedFile == nil, let file = waitingExports.first else { return }
         guard let presenter = exportPresenter else {
-            try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+            guard !exportRetryScheduled else { return }
+            exportRetryScheduled = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                self?.exportRetryScheduled = false
+                self?.presentNextExport()
+            }
             return
         }
+        waitingExports.removeFirst()
         exportedFile = file
-        let picker = UIDocumentPickerViewController(forExporting: [file], asCopy: true)
-        picker.delegate = self
-        presenter.present(picker, animated: true)
+        let sheet = UIActivityViewController(activityItems: [file], applicationActivities: nil)
+        sheet.completionWithItemsHandler = { [weak self] activity, completed, _, _ in
+            guard let self else { return }
+            // An activity backed out of (Files' Cancel) leaves the sheet up,
+            // still holding the file; the sheet's own close names no activity.
+            if completed || activity == nil {
+                self.finishExport(completed ? .saved : .cancelled)
+            } else {
+                self.settleClosedSheet()
+            }
+        }
+        // An iPad shows it as a popover, which has to come from somewhere:
+        // the page asked for it, so it stands in the middle, without an arrow.
+        if let popover = sheet.popoverPresentationController, let source = presenter.view {
+            popover.sourceView = source
+            popover.sourceRect = CGRect(x: source.bounds.midX, y: source.bounds.midY, width: 0, height: 0)
+            popover.permittedArrowDirections = []
+        }
+        exportSheet = sheet
+        presenter.present(sheet, animated: true) { [weak self] in self?.reportExport(.presented) }
     }
 
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
         if let file = downloads.removeValue(forKey: ObjectIdentifier(download)) {
             try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
         }
+        reportExport(.cancelled)
         let alert = UIAlertController(title: "Export failed", message: "The file could not be prepared. Try exporting again.", preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "OK", style: .default))
         exportPresenter?.present(alert, animated: true)
     }
 
-    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { finishExport() }
-
-    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-        finishExport()
+    /// An activity that was backed out of may have taken the sheet with it,
+    /// with no later word: ends the export once the sheet is really gone, so
+    /// the next one is not held behind it.
+    private func settleClosedSheet() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+            guard let self, self.exportedFile != nil else { return }
+            if self.exportSheet?.presentingViewController == nil {
+                self.finishExport(.cancelled)
+            } else {
+                self.settleClosedSheet()
+            }
+        }
     }
 
-    private func finishExport() {
-        if let file = exportedFile { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+    private func finishExport(_ outcome: ExportState) {
+        guard let file = exportedFile else { return }
+        try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
         exportedFile = nil
+        reportExport(outcome)
+        presentNextExport()
+    }
+
+    /// Where an export stands, as `saveFile.ts` hears it.
+    private enum ExportState: String { case presented, saved, cancelled }
+
+    /// Tells the page, so a sheet closed without saving is not reported there
+    /// as an export. It carries no file name or path, only the state.
+    private func reportExport(_ state: ExportState) {
+        guard let webView, admitsNative(webView) else { return }
+        webView.evaluateJavaScript(
+            "window.dispatchEvent(new CustomEvent('openzcad-native-export', { detail: '\(state.rawValue)' }));")
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         bootstrapGeneration += 1
+        // Only repeated crashes are a failure. iOS ending the page's process
+        // in the background, hours apart, is not: a reload brings it back.
+        if Date().timeIntervalSince(lastRecovery) > 300 { processRecoveries = 0 }
         guard processRecoveries < 2 else {
-            showFailure("The CAD workspace restarted repeatedly. Your saved data is still on this device. Close the app and try again.")
+            showFailure("The workspace stopped",
+                        "It restarted repeatedly. Your saved projects are still on this device.", canReload: true)
             return
         }
         processRecoveries += 1
-        // Never turn the native-supplied legacy bootstrap into an HTTP reload.
-        // Normal recovery returns to the private origin and its durable store.
-        switch bootstrap {
-        case .legacy:
-            webView.loadHTMLString("<!doctype html><html><body></body></html>", baseURL: PrototypeStorage.legacyOrigin)
-        case .copy:
-            webView.load(URLRequest(url: BundleServer.origin.appendingPathComponent(BundleServer.bootstrapPath)))
-        case .workspace:
-            webView.load(URLRequest(url: BundleServer.origin))
-        }
+        lastRecovery = Date()
+        loadBootstrapStep()
     }
 }
