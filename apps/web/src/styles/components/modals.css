@@ -838,7 +838,7 @@
 }
 
 /* The deviation field only: the hidden-body checkbox shares the row style. */
-.export-dialog-custom input[type='number'] {
+.export-dialog-custom input[role='spinbutton'] {
   width: 90px;
 }
 
@@ -991,7 +991,7 @@
   display: contents;
 }
 
-.export-dialog-size input[type='number'] {
+.export-dialog-size input {
   width: 90px;
 }
 

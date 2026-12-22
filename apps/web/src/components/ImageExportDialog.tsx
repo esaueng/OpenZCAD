@@ -3,7 +3,9 @@ import { ImageDown } from 'lucide-react';
 import type { UnitSystem } from '@openzcad/shared';
 import { imageSizeProblem, IMAGE_EXPORT_MAX_SIDE } from '../lib/imageExport';
 import { submitOnEnter } from '../lib/submitOnEnter';
+import { readTypedNumber } from '../lib/typedNumber';
 import { useModalFocus } from '../lib/useModalFocus';
+import { NumberInput } from './forms/NumberInput';
 import { MoreText } from './MoreText';
 
 /** D04: `dxf` writes one sketch as a DXF R12 drawing. */
@@ -26,6 +28,12 @@ export interface SvgExportOptions {
   transparent: boolean;
   /** D04: write the sketch as a DXF drawing instead; absent is SVG. */
   format?: 'dxf';
+}
+
+/** A side as typed; an entry that is no whole number is no size. */
+function pixels(text: string): number {
+  const typed = readTypedNumber(text, { whole: true });
+  return typed.ok ? typed.value : Number.NaN;
 }
 
 export interface ImageExportDialogProps {
@@ -138,8 +146,8 @@ export function ImageExportDialog({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [onClose]);
 
-  const pixelWidth = Number(width);
-  const pixelHeight = Number(height);
+  const pixelWidth = pixels(width);
+  const pixelHeight = pixels(height);
   const sizeProblem = imageSizeProblem(
     pixelWidth,
     pixelHeight,
@@ -288,24 +296,22 @@ export function ImageExportDialog({
               <div className="export-dialog-size">
                 <label>
                   <span>Width (px)</span>
-                  <input
-                    type="number"
+                  <NumberInput
+                    whole
                     min={16}
                     max={maxSide}
-                    step={1}
                     value={width}
-                    onChange={(event) => setWidth(event.target.value)}
+                    onText={setWidth}
                   />
                 </label>
                 <label>
                   <span>Height (px)</span>
-                  <input
-                    type="number"
+                  <NumberInput
+                    whole
                     min={16}
                     max={maxSide}
-                    step={1}
                     value={height}
-                    onChange={(event) => setHeight(event.target.value)}
+                    onText={setHeight}
                   />
                 </label>
               </div>

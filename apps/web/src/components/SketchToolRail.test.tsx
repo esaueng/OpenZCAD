@@ -327,7 +327,7 @@ describe('SketchToolRail', () => {
     );
     expect(within(strip).getByRole('radio', { name: 'Polygon' })).toBeChecked();
     const sides = screen.getByRole('spinbutton', { name: 'Polygon sides' });
-    expect(sides).toHaveValue(6);
+    expect(sides).toHaveValue('6');
     await user.clear(sides);
     await user.type(sides, '2');
     // A count the document refuses is never committed, and says so: it
@@ -338,7 +338,7 @@ describe('SketchToolRail', () => {
       'A polygon takes 3 to 64 sides · drawing with 6'
     );
     sides.blur();
-    expect(sides).toHaveValue(2);
+    expect(sides).toHaveValue('2');
     expect(sides).toHaveAttribute('aria-invalid', 'true');
     await user.type(sides, '4');
     expect(onPolygonSides).toHaveBeenLastCalledWith(24);
@@ -421,7 +421,7 @@ describe('SketchToolRail', () => {
     render(<Controlled />);
     await user.click(screen.getByRole('button', { name: /Sketch palette/ }));
     const field = screen.getByLabelText('Sketch snap spacing');
-    expect(field).toHaveValue(1);
+    expect(field).toHaveValue('1');
 
     // Emptied while focused, the field stays empty and nothing is committed:
     // the old value used to be written straight back over the deletion.
@@ -433,7 +433,7 @@ describe('SketchToolRail', () => {
     // committed, and it is not replaced by the old 1 either (which made the
     // finished entry read 1.5).
     await user.type(field, '0.5');
-    expect(field).toHaveValue(0.5);
+    expect(field).toHaveValue('0.5');
     expect(commits.at(-1)).toBe(0.5);
     expect(commits).not.toContain(0);
 
@@ -443,7 +443,7 @@ describe('SketchToolRail', () => {
     await user.type(field, '0');
     expect(commits.at(-1)).toBe(0.5);
     await user.tab();
-    expect(field).toHaveValue(0.5);
+    expect(field).toHaveValue('0.5');
   });
 
   it('lights only the armed modify tool, not Select under it', () => {

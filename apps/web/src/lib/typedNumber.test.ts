@@ -64,6 +64,16 @@ describe('readTypedNumber', () => {
   it('asks for a number in an empty field', () => {
     expect(value('  ')).toBe('Enter a number.');
   });
+
+  it('reads a grouped count, and refuses a fraction, where only whole numbers fit', () => {
+    const whole = (typed: string) => {
+      const read = readTypedNumber(typed, { whole: true });
+      return read.ok ? read.value : read.reason;
+    };
+    // Nothing to mistake it for: a picture is not 1.92 pixels wide.
+    expect(whole('24')).toBe(24);
+    expect(whole('2,5')).toBe('Enter a whole number.');
+  });
 });
 
 describe('readTypedExpression', () => {

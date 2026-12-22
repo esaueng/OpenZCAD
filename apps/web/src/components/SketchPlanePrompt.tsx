@@ -12,7 +12,10 @@ import { PLANE_LABELS } from '../lib/model';
 import { isApplePhone } from '../lib/appleTouch';
 import { TOUCH_ONLY_QUERY, useMediaQuery } from '../hooks/useMediaQuery';
 import { useCardFocus } from '../lib/useCardFocus';
+import { readTypedNumber } from '../lib/typedNumber';
 import { useInCompactShell } from './compact/compactSlots';
+import { NumberInput } from './forms/NumberInput';
+import { useTypedRefusal } from './typedRefusal';
 
 /** The view name each principal plane is known by; the id follows it. */
 const PLANE_NAMES: Record<PlaneId, string> = {
@@ -80,8 +83,17 @@ export function SketchPlanePrompt({
   };
   // A datum reference holds no offset of its own, so a typed offset would be
   // dropped without a word: datum buttons wait until it is back to zero.
-  const offset = Number(offsetText);
-  const offsetBlocksDatums = offsetText.trim() !== '' && offset !== 0;
+  const typedOffset = readTypedNumber(offsetText);
+  const offsetBlocksDatums =
+    offsetText.trim() !== '' && !(typedOffset.ok && typedOffset.value === 0);
+  // One it cannot read starts no sketch: at zero, with nothing said, it was
+  // drawn on another plane than the one asked for.
+  const refusal = useTypedRefusal();
+  const offsetRefused = () => {
+    if (offsetText.trim() === '' || typedOffset.ok) return false;
+    refusal.refuse(typedOffset.reason);
+    return true;
+  };
   const datums = earlierDatumPlanes(document, null).filter(
     (datum) => document.derived.datumFrames?.[datum.featureId]
   );
@@ -130,6 +142,7 @@ export function SketchPlanePrompt({
             className={`sketch-plane-tile is-${plane.toLowerCase()}`}
             aria-label={PLANE_LABELS[plane]}
             onClick={() => {
+              if (offsetRefused()) return;
               started.current = true;
               onPickPlane(plane);
             }}
@@ -171,17 +184,21 @@ export function SketchPlanePrompt({
       ) : null}
       <label className="sketch-plane-offset">
         <span>Offset</span>
-        <input
-          type="number"
-          step="any"
+        <NumberInput
+          {...refusal.inputProps}
           value={offsetText}
           aria-label="Sketch plane offset"
-          onChange={(event) => onOffsetTextChange(event.target.value)}
+          onText={(text) => {
+            refusal.refuse(null);
+            onOffsetTextChange(text);
+          }}
+          onBlur={offsetRefused}
         />
         <span className="sketch-plane-offset-units">
           {displayLengthName(documentDisplayUnits(document))}
         </span>
       </label>
+      {refusal.note}
     </div>
   );
 }

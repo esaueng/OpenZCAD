@@ -36,6 +36,11 @@ import {
 } from 'lucide-react';
 import { createPortal } from 'react-dom';
 import { MoreText } from './MoreText';
+import {
+  CommittedNumberInput,
+  LiveNumberInput,
+  NumberInput
+} from './forms/NumberInput';
 import { ANNOTATION_TOOL_ICONS } from './drawingToolIcons';
 import { TOUCH_ONLY_QUERY, useMediaQuery } from '../hooks/useMediaQuery';
 import { CompactTrayContext, useCompactTrayHost } from './compact/compactSlots';
@@ -3957,38 +3962,24 @@ function FrameAmountField(props: {
   disabled: boolean;
   onCommit: (value: number) => string | null;
 }) {
-  const [draft, setDraft] = useState(amountText(props.value));
   const [refusal, setRefusal] = useState<string | null>(null);
-  useEffect(() => setDraft(amountText(props.value)), [props.value]);
-  const commit = () => {
-    const value = Number(draft);
-    if (
-      draft.trim() !== '' &&
-      Number.isFinite(value) &&
-      value > 0 &&
-      value <= MAX_DRAWING_TOLERANCE &&
-      value !== props.value
-    )
-      setRefusal(props.onCommit(value));
-    setDraft(amountText(props.value));
-  };
   return (
     <>
       <label className="drawing-field">
         <span>Tolerance ({props.units === 'inch' ? 'in' : props.units})</span>
-        <input
-          type="number"
-          step="any"
+        <CommittedNumberInput
           min={0}
-          value={draft}
+          shown={amountText(props.value)}
           disabled={props.disabled}
           aria-label="Frame tolerance"
-          onChange={(event) => setDraft(event.target.value)}
-          onBlur={commit}
-          onKeyDown={(event) => {
-            if (event.key === 'Enter') commit();
-            if (event.key === 'Escape')
-              resetDraft(event, draft, amountText(props.value), setDraft);
+          onCommit={(value) => {
+            if (
+              value !== null &&
+              value > 0 &&
+              value <= MAX_DRAWING_TOLERANCE &&
+              value !== props.value
+            )
+              setRefusal(props.onCommit(value));
           }}
         />
       </label>
@@ -4038,21 +4029,14 @@ function DimensionFormat(props: {
       {counted && (
         <label className="drawing-field">
           <span>Count</span>
-          <input
-            type="number"
+          <LiveNumberInput
+            whole
             min={1}
             max={MAX_DRAWING_DIMENSION_COUNT}
-            step={1}
             value={counted.count ?? 1}
             disabled={!editable}
             aria-label="How many like features this states"
-            onChange={(event) => {
-              const value = Math.round(Number(event.target.value));
-              if (
-                !Number.isFinite(value) ||
-                value > MAX_DRAWING_DIMENSION_COUNT
-              )
-                return;
+            onValue={(value) => {
               const { count: _previous, ...rest } = counted;
               props.onUpdate(
                 value >= 2 ? { ...rest, count: value } : rest,
@@ -4456,44 +4440,27 @@ function OptionalAmountField(props: {
   disabled: boolean;
   onCommit: (value: number | undefined) => void;
 }) {
-  const shown = props.value === undefined ? '' : String(props.value);
-  const [draft, setDraft] = useState(shown);
-  useEffect(() => setDraft(shown), [shown]);
-  const commit = () => {
-    const text = draft.trim();
-    if (text === '') {
-      if (!props.required && props.value !== undefined)
-        props.onCommit(undefined);
-      setDraft(shown);
-      return;
-    }
-    const value = Number(text);
-    if (
-      Number.isFinite(value) &&
+  const commit = (value: number | null) => {
+    if (value === null) {
+      if (!props.required) props.onCommit(undefined);
+    } else if (
       value > 0 &&
       value <= (props.max ?? MAX_DRAWING_TOLERANCE) &&
       Number(value.toFixed(MAX_DRAWING_DIMENSION_DECIMALS)) === value &&
       value !== props.value
     )
       props.onCommit(value);
-    setDraft(shown);
   };
   return (
     <label className="drawing-field">
       <span>{props.label}</span>
-      <input
-        type="number"
-        step="any"
+      <CommittedNumberInput
         min={0}
-        value={draft}
+        shown={props.value === undefined ? '' : String(props.value)}
         placeholder="None"
+        aria-label={props.label}
         disabled={props.disabled}
-        onChange={(event) => setDraft(event.target.value)}
-        onBlur={commit}
-        onKeyDown={(event) => {
-          if (event.key === 'Enter') commit();
-          if (event.key === 'Escape') resetDraft(event, draft, shown, setDraft);
-        }}
+        onCommit={commit}
       />
     </label>
   );
@@ -4802,32 +4769,16 @@ function AmountField(props: {
   describedBy?: string;
   onCommit: (value: number) => void;
 }) {
-  const [draft, setDraft] = useState(amountText(props.value));
-  useEffect(() => setDraft(amountText(props.value)), [props.value]);
-  const commit = () => {
-    const value = Number(draft);
-    if (draft.trim() !== '' && Number.isFinite(value) && value !== props.value)
-      props.onCommit(value);
-    // Accepted, the new value replaces this on its way back; refused, the
-    // stored one does.
-    setDraft(amountText(props.value));
-  };
   return (
     <label className="drawing-field">
       <span>{props.label}</span>
-      <input
-        type="number"
-        step="any"
-        value={draft}
+      <CommittedNumberInput
+        shown={amountText(props.value)}
         disabled={props.disabled}
         aria-label={`Tolerance ${props.label === '±' ? 'amount' : props.label.toLowerCase()}`}
         aria-describedby={props.describedBy}
-        onChange={(event) => setDraft(event.target.value)}
-        onBlur={commit}
-        onKeyDown={(event) => {
-          if (event.key === 'Enter') commit();
-          if (event.key === 'Escape')
-            resetDraft(event, draft, amountText(props.value), setDraft);
+        onCommit={(value) => {
+          if (value !== null && value !== props.value) props.onCommit(value);
         }}
       />
     </label>
@@ -5239,40 +5190,27 @@ function WeightField(props: {
   disabled: boolean;
   onCommit: (width: number | undefined) => void;
 }) {
-  const shown = props.value === undefined ? '' : String(props.value);
-  const [draft, setDraft] = useState(shown);
-  useEffect(() => setDraft(shown), [shown]);
-  const commit = () => {
-    const text = draft.trim();
-    const width = Number(text);
-    if (text === '') {
-      if (props.value !== undefined) props.onCommit(undefined);
-    } else if (
-      Number.isFinite(width) &&
+  const commit = (width: number | null) => {
+    if (width === null) props.onCommit(undefined);
+    else if (
       width >= MIN_DRAWING_LINE_WIDTH_MM &&
       width <= MAX_DRAWING_LINE_WIDTH_MM &&
       width !== props.value
     )
       props.onCommit(width);
-    setDraft(shown);
   };
   return (
     <label className="drawing-field">
       <span>{props.label}</span>
-      <input
-        type="number"
+      <CommittedNumberInput
         min={MIN_DRAWING_LINE_WIDTH_MM}
         max={MAX_DRAWING_LINE_WIDTH_MM}
         step={0.05}
-        value={draft}
+        shown={props.value === undefined ? '' : String(props.value)}
         placeholder={String(props.fallback)}
+        aria-label={props.label}
         disabled={props.disabled}
-        onChange={(event) => setDraft(event.target.value)}
-        onBlur={commit}
-        onKeyDown={(event) => {
-          if (event.key === 'Enter') commit();
-          if (event.key === 'Escape') resetDraft(event, draft, shown, setDraft);
-        }}
+        onCommit={commit}
       />
     </label>
   );
@@ -11389,33 +11327,23 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         <div className="drawing-field-row">
           <label className="drawing-field">
             <span>Azimuth (°)</span>
-            <input
-              type="number"
-              step="any"
+            <NumberInput
               value={addAngles.azimuth}
               disabled={!editable}
-              onChange={(event) =>
-                setAddAngles((current) => ({
-                  ...current,
-                  azimuth: event.target.value
-                }))
+              onText={(azimuth) =>
+                setAddAngles((current) => ({ ...current, azimuth }))
               }
             />
           </label>
           <label className="drawing-field">
             <span>Elevation (°)</span>
-            <input
-              type="number"
-              step="any"
+            <NumberInput
               min={-90}
               max={90}
               value={addAngles.elevation}
               disabled={!editable}
-              onChange={(event) =>
-                setAddAngles((current) => ({
-                  ...current,
-                  elevation: event.target.value
-                }))
+              onText={(elevation) =>
+                setAddAngles((current) => ({ ...current, elevation }))
               }
             />
           </label>

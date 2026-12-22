@@ -328,6 +328,11 @@
   font-size: var(--fs-sm);
 }
 
+/* A field explained keeps its line with the others in its row. */
+.drawing-field-row:has(.typed-refusal) {
+  align-items: flex-start;
+}
+
 .drawing-field-row {
   font-variant-numeric: tabular-nums;
   display: flex;

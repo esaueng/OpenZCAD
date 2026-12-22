@@ -451,6 +451,10 @@
   font-size: var(--fs-xs);
 }
 
+.move-grid > .typed-refusal {
+  grid-column: 2 / -1;
+}
+
 .move-grid label {
   position: relative;
   display: block;

@@ -391,10 +391,10 @@ describe('settings number fields', () => {
 
     await user.clear(tolerance);
     await user.type(tolerance, '12');
-    expect(tolerance).toHaveValue(12);
+    expect(tolerance).toHaveValue('12');
     expect(latest().sketching.snapTolerancePx).toBe(12);
     await user.tab();
-    expect(tolerance).toHaveValue(12);
+    expect(tolerance).toHaveValue('12');
     expect(latest().sketching.snapTolerancePx).toBe(12);
   });
 
@@ -406,8 +406,32 @@ describe('settings number fields', () => {
     await user.clear(linear);
     await user.type(linear, '0.5');
     await user.tab();
-    expect(linear).toHaveValue(0.5);
+    expect(linear).toHaveValue('0.5');
     expect(latest().sketching.linearSnap).toBe(0.5);
+  });
+
+  it('takes a decimal comma, and keeps an entry it cannot read with the reason', async () => {
+    const user = userEvent.setup();
+    const { latest } = renderStatefulSettings({ initialSection: 'sketching' });
+    const linear = screen.getByLabelText('Linear snap increment');
+
+    await user.clear(linear);
+    await user.type(linear, '2,5');
+    await user.tab();
+    expect(linear).toHaveValue('2.5');
+    expect(latest().sketching.linearSnap).toBe(2.5);
+
+    // 1.234 or 1234: both are in this field's range.
+    await user.clear(linear);
+    await user.type(linear, '1,234');
+    await user.tab();
+    expect(linear).toHaveValue('1,234');
+    expect(linear).toHaveAttribute('aria-invalid', 'true');
+    // Nor is the 1.23 on the way to it kept.
+    expect(latest().sketching.linearSnap).toBe(2.5);
+    expect(
+      screen.getByText('1,234 could mean 1.234 or 1234. Type one of those.')
+    ).toHaveAttribute('role', 'status');
   });
 
   it('clamps an out-of-range tolerance on blur to the value storage keeps', async () => {
@@ -418,11 +442,11 @@ describe('settings number fields', () => {
     await user.clear(tolerance);
     await user.type(tolerance, '500');
     // Still being typed: shown as typed, never committed out of range.
-    expect(tolerance).toHaveValue(500);
+    expect(tolerance).toHaveValue('500');
     expect(latest().sketching.snapTolerancePx).toBeLessThanOrEqual(24);
     await user.tab();
 
-    expect(tolerance).toHaveValue(24);
+    expect(tolerance).toHaveValue('24');
     expect(latest().sketching.snapTolerancePx).toBe(24);
     // What the page shows is what a reload reads back, not the default.
     window.localStorage.clear();
@@ -460,7 +484,7 @@ describe('settings number fields', () => {
     await user.clear(linear);
     await user.type(linear, '0');
     await user.tab();
-    expect(linear).toHaveValue(0.001);
+    expect(linear).toHaveValue('0.001');
     expect(
       screen.getByText('0 is below the minimum, so it is set to 0.001.')
     ).toBeVisible();
@@ -507,7 +531,7 @@ describe('settings number fields', () => {
       await user.type(field, String(value));
       expect(latest().sketching[key]).toBe(value);
       await user.tab();
-      expect(field).toHaveValue(value);
+      expect(field).toHaveValue(String(value));
       expect(latest().sketching[key]).toBe(value);
       window.localStorage.clear();
       saveLocalAppSettings(latest());
@@ -522,25 +546,24 @@ describe('settings number fields', () => {
     const before = latest().sketching.snapTolerancePx;
 
     await user.clear(tolerance);
-    expect(tolerance).toHaveValue(null);
+    expect(tolerance).toHaveValue('');
     await user.tab();
-    expect(tolerance).toHaveValue(before);
+    expect(tolerance).toHaveValue(String(before));
     expect(latest().sketching.snapTolerancePx).toBe(before);
   });
 
-  it('keeps the default output budget on the step grid', () => {
+  it('steps the output budget from the value it holds', () => {
     const personal = defaultAppSettings();
     personal.assistant.credentialSource = 'personal';
     renderSettings(null, { settings: personal, initialSection: 'assistant' });
 
-    // The step grid starts at `min`: a 1024 floor with a 1024 step made the
-    // 32000 default a step mismatch and sent the arrow keys to 32768 (and a
-    // 0.001 floor with a 0.1 step did the same to linear snap's 1).
-    const budget = screen.getByLabelText<HTMLInputElement>(
-      'Output budget (tokens)'
-    );
-    expect(budget).toHaveValue(personal.assistant.maxOutputTokens);
-    expect(budget.validity.stepMismatch).toBe(false);
+    // A number input's step grid starts at `min`: a 1024 floor with a 1024
+    // step sent the arrow keys from the 32000 default to 32768.
+    const budget = screen.getByLabelText('Output budget (tokens)');
+    const held = personal.assistant.maxOutputTokens;
+    expect(budget).toHaveValue(String(held));
+    fireEvent.keyDown(budget, { key: 'ArrowUp' });
+    expect(budget).toHaveValue(String(held + 1000));
   });
 });
 

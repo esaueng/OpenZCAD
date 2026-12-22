@@ -1,12 +1,6 @@
 import { useCallback, useId, useState, type ReactNode } from 'react';
 
-/**
- * A plain-number field's refusal: what was typed stays, the field is marked,
- * and the reason stands under it until the entry is changed or given up.
- * These fields used to put the old number back without a word, so a comma
- * typed for the decimal mark looked like a field that did not work.
- */
-export function useTypedRefusal(): {
+export interface TypedRefusal {
   reason: string | null;
   /** Shows a reason, or clears it with null. */
   refuse(reason: string | null): void;
@@ -17,7 +11,15 @@ export function useTypedRefusal(): {
   };
   /** Under the input, in the same `.assembly-number` or `.field`. */
   note: ReactNode;
-} {
+}
+
+/**
+ * A plain-number field's refusal: what was typed stays, the field is marked,
+ * and the reason stands under it until the entry is changed or given up.
+ * These fields used to put the old number back without a word, so a comma
+ * typed for the decimal mark looked like a field that did not work.
+ */
+export function useTypedRefusal(): TypedRefusal {
   const id = useId();
   const [reason, refuse] = useState<string | null>(null);
   return {
