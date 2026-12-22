@@ -845,3 +845,66 @@ for (const viewport of [
     }
   );
 }
+
+// View's and Tweak's panels were centred on their rail, so they stood at a
+// different height for every model, and a refused value's extra line moved
+// every row under the pointer. Enter let go of the field it committed.
+test('View’s and Tweak’s panels hold their place while a value is edited', async ({
+  page
+}) => {
+  test.setTimeout(180_000);
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await stubAnonymousApi(page);
+  await page.goto('/');
+  await page
+    .getByRole('button', { name: /Open demo: Mounting Bracket/ })
+    .click();
+  const mode = (name: string) =>
+    page.getByRole('button', { name, exact: true }).click();
+  const top = async (panel: Locator) => {
+    await expect(panel).toBeVisible({ timeout: 90_000 });
+    return Math.round((await panel.boundingBox())!.y);
+  };
+  const parts = page.getByRole('complementary', { name: 'Parts' });
+  await expect(
+    page.getByRole('button', { name: 'Tweak', exact: true })
+  ).toBeVisible({ timeout: 90_000 });
+  await expectBodyCount(page, 1);
+  await mode('View');
+  const place = await top(parts);
+  await mode('Tweak');
+  expect(await top(parts)).toBe(place);
+  // Both fit the window, the list whole: only the table gives up height.
+  const rows = parts.locator('.view-mode-rail-list');
+  expect(
+    await rows.evaluate((list) => list.scrollHeight - list.clientHeight)
+  ).toBe(0);
+
+  const table = page.locator('.tweak-panel');
+  const width = page.getByLabel('Expression for width', { exact: true });
+  const tableTop = await top(table);
+  const row = (await width.boundingBox())!.y;
+  await width.fill('nope+');
+  await width.press('Enter');
+  await expect(table.getByRole('alert')).toBeVisible();
+  expect(await top(table)).toBe(tableTop);
+  expect((await width.boundingBox())!.y).toBe(row);
+  await expect(width).toBeFocused();
+
+  // The caret stays through a commit, and undo there is the document's.
+  await width.fill('90');
+  await width.press('Enter');
+  await expect(page.getByText('Parameter width updated.')).toBeVisible();
+  await expect(table.getByRole('alert')).toHaveCount(0);
+  await expect(width).toBeFocused();
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(width).toHaveValue('80');
+  await expect(width).toBeFocused();
+
+  // Close hands the keyboard back to the rail's own button.
+  await parts.getByRole('button', { name: 'Close parts' }).press('Enter');
+  await expect(parts).toHaveCount(0);
+  await expect(
+    page.getByRole('button', { name: 'Show the parts list' })
+  ).toBeFocused();
+});

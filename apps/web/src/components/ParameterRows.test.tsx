@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ComponentProps } from 'react';
 import { toBodyId, type ParameterNode } from '@openzcad/shared';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AddParameterRow, ParameterRow } from './ParameterRows';
 
 function parameter(expression: string): ParameterNode {
@@ -17,6 +17,84 @@ function parameter(expression: string): ParameterNode {
     value: 80
   } as ParameterNode;
 }
+
+// J3: Enter blurred the field, so focus fell to <body> and the next Tab
+// started over from the top of the page.
+describe('ParameterRow Enter', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('commits once and keeps the caret in the field, its text selected', async () => {
+    const user = userEvent.setup();
+    const onSet = vi.fn(async () => null);
+    const { rerender } = render(
+      <ParameterRow parameter={parameter('80')} value={80} onSet={onSet} />
+    );
+    const field = screen.getByLabelText<HTMLInputElement>(
+      'Expression for width'
+    );
+    await user.clear(field);
+    await user.type(field, '95');
+    // Typing is the field's to undo; the committed value is the document's.
+    expect(field).not.toHaveAttribute('data-settled');
+    await user.keyboard('{Enter}');
+    expect(onSet).toHaveBeenCalledExactlyOnceWith('width', '95');
+    expect(field).toHaveFocus();
+    expect(field).toHaveAttribute('data-settled');
+    expect([field.selectionStart, field.selectionEnd]).toEqual([0, 2]);
+
+    // The document's own undo reaches the field while the caret is in it.
+    rerender(
+      <ParameterRow parameter={parameter('95')} value={95} onSet={onSet} />
+    );
+    rerender(
+      <ParameterRow parameter={parameter('80')} value={80} onSet={onSet} />
+    );
+    expect(field).toHaveValue('80');
+    await user.tab();
+    expect(onSet).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps what was typed when the field is left before the model answers', async () => {
+    const user = userEvent.setup();
+    let answer: (refusal: string | null) => void = () => undefined;
+    const onSet = vi.fn(
+      () => new Promise<string | null>((resolve) => (answer = resolve))
+    );
+    render(
+      <ParameterRow parameter={parameter('80')} value={80} onSet={onSet} />
+    );
+    const field = screen.getByLabelText('Expression for width');
+    await user.clear(field);
+    await user.type(field, '95{Enter}');
+    await user.tab();
+    expect(field).toHaveValue('95');
+    expect(onSet).toHaveBeenCalledTimes(1);
+    answer('width must be at most 90 mm.');
+    expect(await screen.findByRole('alert')).toHaveTextContent('at most 90 mm');
+    expect(field).toHaveValue('95');
+  });
+
+  it('still lets go of the field under a finger, whose keyboard covers the model', async () => {
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn((query: string) => ({
+        matches: query === '(hover: none) and (pointer: coarse)',
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn()
+      }))
+    );
+    const user = userEvent.setup();
+    const onSet = vi.fn(async () => null);
+    render(
+      <ParameterRow parameter={parameter('80')} value={80} onSet={onSet} />
+    );
+    const field = screen.getByLabelText('Expression for width');
+    await user.clear(field);
+    await user.type(field, '95{Enter}');
+    expect(onSet).toHaveBeenCalledExactlyOnceWith('width', '95');
+    expect(field).not.toHaveFocus();
+  });
+});
 
 describe('ParameterRow evaluated value', () => {
   it('shows the expression identifier when it adds information to the readable label', () => {

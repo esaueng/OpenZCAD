@@ -33,6 +33,8 @@ import {
   typedExpressionText
 } from '../lib/typedNumber';
 import { parameterRefusalText } from '../lib/valueRefusal';
+import { SETTLED_ATTRIBUTE } from '../lib/exactEntryShortcut';
+import { TOUCH_ONLY_QUERY } from '../hooks/useMediaQuery';
 import {
   SAVE_REPRODUCTION_HINT,
   SAVE_REPRODUCTION_LABEL
@@ -45,6 +47,15 @@ import { Tooltip } from './Tooltip';
  * panel. They live outside Sidebar.tsx so Tweak mode — which renders no model
  * browser at all — does not have to import one to edit a dimension.
  */
+
+/**
+ * Whether Enter lets go of the field it commits. A finger's keyboard covers
+ * the model until it does; at a desk the caret stays, its text selected, as
+ * an assembly joint's fields keep it: focus fell to <body> there, and the
+ * next Tab started over from the top of the page (J3).
+ */
+const enterLeavesField = () =>
+  Boolean(window.matchMedia?.(TOUCH_ONLY_QUERY).matches);
 
 interface ToggleBody {
   bodyId: BodyId;
@@ -419,6 +430,8 @@ export function ParameterRow({
   async function commit() {
     // Left as it was refused: it still says so.
     if (!changedByUser.current && error) return;
+    // Enter already sent this one, and its answer is still to come.
+    if (!changedByUser.current && submittingExpression.current !== null) return;
     if (!changedByUser.current) {
       setExpression(parameter.expression);
       onPreview?.(parameter.name, null);
@@ -679,6 +692,7 @@ export function ParameterRow({
           // one hover away.
           title={expression}
           {...EXPRESSION_FIELD_PROPS}
+          {...(editing ? {} : { [SETTLED_ATTRIBUTE]: '' })}
           aria-label={`Expression for ${parameter.name}`}
           aria-invalid={
             error && expression !== parameter.expression ? true : undefined
@@ -690,6 +704,8 @@ export function ParameterRow({
           }
           onChange={(event) => {
             changedByUser.current = true;
+            submittingExpression.current = null;
+            setEditing(true);
             ++submission.current;
             setError(null);
             setPending(false);
@@ -709,11 +725,18 @@ export function ParameterRow({
           }}
           onKeyDown={(event) => {
             if (event.key === 'Enter') {
-              refocusExpression.current = true;
-              event.currentTarget.blur();
+              if (enterLeavesField()) {
+                refocusExpression.current = true;
+                event.currentTarget.blur();
+                return;
+              }
+              setEditing(false);
+              void commit();
+              event.currentTarget.select();
             }
             if (event.key === 'Escape') {
               ++submission.current;
+              submittingExpression.current = null;
               setPending(false);
               setError(null);
               onPreview?.(parameter.name, null);
@@ -1026,8 +1049,11 @@ function ParameterDescriptionField({
     }
   }
 
+  // What Enter last sent, so leaving the field does not send it again.
+  const sent = useRef<string | null>(null);
   function commit() {
-    if (draft.trim() !== canonical) {
+    if (draft.trim() !== canonical && draft !== sent.current) {
+      sent.current = draft;
       onDescribe(parameter.name, draft);
     }
   }
@@ -1040,7 +1066,12 @@ function ParameterDescriptionField({
       spellCheck
       maxLength={140}
       aria-label={`Description for ${parameter.name}`}
-      onChange={(event) => setDraft(event.target.value)}
+      {...(editing ? {} : { [SETTLED_ATTRIBUTE]: '' })}
+      onChange={(event) => {
+        sent.current = null;
+        setEditing(true);
+        setDraft(event.target.value);
+      }}
       onFocus={() => setEditing(true)}
       onBlur={() => {
         setEditing(false);
@@ -1048,7 +1079,13 @@ function ParameterDescriptionField({
       }}
       onKeyDown={(event) => {
         if (event.key === 'Enter') {
-          event.currentTarget.blur();
+          if (enterLeavesField()) {
+            event.currentTarget.blur();
+            return;
+          }
+          setEditing(false);
+          commit();
+          event.currentTarget.select();
         }
         if (event.key === 'Escape') {
           setDraft(canonical);

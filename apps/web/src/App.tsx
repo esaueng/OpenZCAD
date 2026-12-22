@@ -663,6 +663,7 @@ import {
   controlOwnsEnter,
   enterSkipsExactEntry,
   exactEntryShortcut,
+  fieldOwnsUndo,
   inPlaceTypedEntryKey,
   isTypingTarget
 } from './lib/exactEntryShortcut';
@@ -41829,9 +41830,16 @@ export function App() {
       // A chord without Ctrl or Alt is typing while a field has focus, so a
       // global command bound to a bare key waits for the field to let go;
       // a function key types nothing and still runs.
+      const bound = chord && keymap.commandFor(chord, ['global'])?.id;
       const global =
-        chord && (!typing || chordLeavesTypingAlone(chord, event))
-          ? keymap.commandFor(chord, ['global'])?.id
+        chord &&
+        (!typing ||
+          chordLeavesTypingAlone(chord, event) ||
+          // Undo is the field's while it is being typed in, and the
+          // document's once Enter has put the value in.
+          ((bound === 'edit-undo' || bound === 'edit-redo') &&
+            !fieldOwnsUndo(target)))
+          ? bound
           : undefined;
       // Over the full compact sheet only a global command goes on, through
       // the same branches below as anywhere else, in the same order. So a
@@ -42102,7 +42110,7 @@ export function App() {
         // Inside a text field the shortcut belongs to the field: undoing
         // the document while the user is retyping an expression would
         // rewind modeling work and leave the half-typed text in place.
-        if (typing) return;
+        if (fieldOwnsUndo(target)) return;
         // Tweak mode locks modeling, not parameters: the undo/redo handlers
         // decide — they allow a parameter-only top entry and keep the
         // refusal for anything that would revert modeling work.
