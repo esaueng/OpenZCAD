@@ -1984,6 +1984,17 @@
 
 /* ── Narrow windows ──────────────────────────────────────── */
 
+/* On an iPad held upright equal flanks take more than the two islands need
+   and cut the project's name for it, which folded the modes' names away
+   (TopBar.tsx) with 300px of bar empty beside them: the modes stand between
+   the two, a little off the window's centre (view-mode.css gives them their
+   names without icons here). */
+@media (min-width: 760px) and (max-width: 879px) {
+  .app-shell > .topbar {
+    grid-template-columns: minmax(0, max-content) minmax(max-content, 1fr) auto;
+  }
+}
+
 /* Content-sized flanks: below 760px a centred mode switch leaves the
    project name under 160px, so the switch joins the actions on the right
    and the name takes the rest of the bar. (Equal flanks also overran the
