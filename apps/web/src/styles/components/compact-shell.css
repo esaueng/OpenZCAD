@@ -2976,6 +2976,13 @@
     outline-offset: -2px;
   }
 
+  /* The caption fills the corner the types mark stands in on an icon alone:
+     it sat on the last letter of Circle and Curve. Here it stands at the
+     icon's own corner. */
+  .compact-tray-button.has-types:has(> .compact-tray-caption)::before {
+    inset: 23px auto auto calc(50% + 11px);
+  }
+
   .compact-tray-caption {
     display: block;
     /* The least a chip is: 48px with its padding, a short word's too. Any
@@ -3692,10 +3699,19 @@
   gap: var(--sp-2);
 }
 
+/* Pinned over its own ground, up through what the sheet's body pads its
+   content with: what scrolls past showed in that strip, and round the
+   segmented track's corners. */
 .compact-sketch-parts {
   position: sticky;
-  top: 0;
+  top: calc(var(--sp-1) * -1);
   z-index: 1;
+  margin-top: calc(var(--sp-1) * -1);
+  padding-top: var(--sp-1);
+  background: var(--color-surface);
+}
+
+.compact-sketch-parts > .oz-segmented {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
@@ -3822,11 +3838,42 @@
 .compact-sketch-palette .sketch-palette-content fieldset {
   grid-template-columns: minmax(0, 1fr);
   min-inline-size: 0;
+  gap: 0;
+  padding: 0 var(--sp-2);
+  border: 0;
+}
+
+.compact-sketch-palette legend {
+  padding: 0 0 var(--sp-1);
+  color: var(--color-text-muted);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-semibold);
+  letter-spacing: normal;
+  text-transform: none;
 }
 
 .compact-sketch-palette label {
   min-height: var(--compact-target);
+  color: var(--color-text);
+  font-size: var(--fs-base);
+}
+
+/* What it sets leads the row and the switch ends it, as in Display. */
+.compact-sketch-palette label:has(> .oz-switch) {
+  flex-direction: row-reverse;
+  justify-content: space-between;
+}
+
+/* The overview says where the sketch is and what it is short of. Its two
+   snap buttons are the desktop palette's shortcut to the switches that stand
+   on this same page. */
+.compact-sketch-palette .sketch-workflow {
+  padding: 0 var(--sp-2) var(--sp-3);
   font-size: var(--fs-sm);
+}
+
+.compact-sketch-palette .sketch-workflow-snaps {
+  display: none;
 }
 
 /* Every control in a sketch page takes a thumb either way. */
@@ -3845,48 +3892,6 @@
 
 .compact-sketch-page .sketch-workflow-problems li button {
   padding-block: var(--sp-1);
-}
-
-/* A box to tick: a thumb's square around a drawn check. */
-.compact-sketch-page :is(input[type='checkbox'], input[type='radio']) {
-  appearance: none;
-  flex: 0 0 auto;
-  width: var(--compact-target);
-  height: var(--compact-target);
-  margin: 0 0 0 calc(var(--sp-2) * -1);
-  border: 0;
-  border-radius: var(--radius-md);
-  background: linear-gradient(var(--color-surface-2), var(--color-surface-2))
-    center / 22px 22px no-repeat;
-  cursor: pointer;
-}
-
-.compact-sketch-page input[type='radio'] {
-  background: radial-gradient(
-      circle,
-      var(--color-surface-2) 10px,
-      transparent 11px
-    )
-    center / 22px 22px no-repeat;
-}
-
-.compact-sketch-page :is(input[type='checkbox'], input[type='radio']):checked {
-  background:
-    radial-gradient(circle, var(--color-on-accent) 4px, transparent 5px)
-      center / 22px 22px no-repeat,
-    linear-gradient(var(--color-accent), var(--color-accent)) center / 22px 22px
-      no-repeat;
-}
-
-.compact-sketch-page
-  :is(input[type='checkbox'], input[type='radio']):focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: -4px;
-}
-
-.compact-sketch-page :is(input[type='checkbox'], input[type='radio']):disabled {
-  opacity: var(--opacity-disabled);
-  cursor: not-allowed;
 }
 
 @media (prefers-reduced-motion: reduce) {
