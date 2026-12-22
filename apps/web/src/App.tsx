@@ -41656,8 +41656,32 @@ export function App() {
 
       if (global === 'assistant-toggle') {
         event.preventDefault();
-        if (assistantAvailable && !assistantHidden && assistantCollapsed) {
+        if (!assistantAvailable) {
+          // The key did nothing at all here: say why, and offer the way on
+          // where there is one.
+          if (!cloudFunctionsEnabled) {
+            announce('The assistant needs cloud functions, which are off.');
+          } else if (!appSettings.assistant.enabled) {
+            announce('The assistant is off.', {
+              label: 'Turn on',
+              run: () => {
+                const current = appSettingsRef.current;
+                handleAppSettingsChange({
+                  ...current,
+                  assistant: { ...current.assistant, enabled: true }
+                });
+                setAssistantCollapsed(false);
+              }
+            });
+          } else {
+            announce('The assistant works in Build and Draw.');
+          }
+          return;
+        }
+        if (!assistantHidden && assistantCollapsed) {
           yieldStage();
+          // The bar is the stream's composer, so the next key types there.
+          setPaletteOpen(true);
         }
         setPanelState((current) => ({
           ...current,
@@ -48001,6 +48025,11 @@ export function App() {
             <AssistantPanel
               effectiveAssistant={accountSettings?.effectiveAssistant}
               signedIn={Boolean(session)}
+              onSignIn={
+                session || accountResolving || settingsSessionUnavailable
+                  ? null
+                  : () => openSettingsAt('account')
+              }
               document={doc}
               selection={assistantSelection}
               drawingDigest={() =>
@@ -48934,6 +48963,9 @@ export function App() {
                 }
                 searchKey={commandPaletteKey}
                 askUnavailable={assistantActivity.unavailable}
+                assistantOpen={
+                  assistantAvailable && !assistantHidden && !assistantCollapsed
+                }
                 attachUnavailable={!assistantActivity.canAttach}
                 busy={assistantAvailable && assistantActivity.thinking}
                 unread={

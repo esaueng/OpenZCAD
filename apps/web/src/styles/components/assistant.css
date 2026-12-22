@@ -1217,7 +1217,6 @@
 .assistant-edit-catalog summary {
   cursor: pointer;
   color: var(--color-text-subtle);
-  font-family: var(--font-mono);
   font-size: var(--fs-mini);
 }
 
@@ -1329,6 +1328,13 @@
   background: var(--color-surface);
   border: var(--border-strong);
   border-radius: var(--radius-lg);
+}
+
+/* One line and its one button, side by side. */
+.assistant-optin.assistant-sign-in {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
 }
 
 .assistant-optin h3 {

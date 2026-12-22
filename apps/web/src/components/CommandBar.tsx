@@ -87,6 +87,8 @@ interface CommandBarProps {
    * only answer with "Unavailable".
    */
   askUnavailable?: boolean;
+  /** The conversation stands over the bar, which is then its composer. */
+  assistantOpen?: boolean;
   /**
    * The conversation would turn a drawing away right now: its status is
    * still loading, no provider answers, or its tray is full.
@@ -182,6 +184,7 @@ export function CommandBar({
   onOpenChange,
   onAsk,
   askUnavailable = false,
+  assistantOpen = false,
   attachUnavailable = false,
   searchKey,
   busy = false,
@@ -362,7 +365,7 @@ export function CommandBar({
     if (context) {
       return `Ask about ${context}…`;
     }
-    return 'Search commands or ask';
+    return assistantOpen ? 'Ask, or search commands' : 'Search commands or ask';
   }
 
   const empty = query.length === 0;
