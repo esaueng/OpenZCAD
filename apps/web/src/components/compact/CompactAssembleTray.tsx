@@ -22,7 +22,8 @@ import {
   useTrayWork,
   type TrayItem
 } from './CompactTray';
-import { useMeasurePage, type CompactMeasure } from './CompactViewTray';
+import { useMeasurePage } from './CompactMeasurePage';
+import type { CompactMeasure } from './compactSlots';
 
 export interface CompactAssembleTrayProps {
   /** Measure has no verb in Assemble's tray; a workbench opened by M shows. */
@@ -54,7 +55,7 @@ export const ASSEMBLE_PAGE_SECTIONS: Record<
   parts: ['parts', 'interference', 'bom']
 };
 
-/** The page an open card (the joint tool, Set up motion, Place gears) is on. */
+/** The page an open card (the joint tool, Make it move, Place gears) is on. */
 function cardPage(state: ReturnType<typeof getAssemblyRuntime>) {
   return state.jointTool
     ? 'joints'

@@ -713,6 +713,8 @@
   .topbar-menu-key,
   .palette-row kbd,
   .command-tile kbd,
+  .command-bar > kbd,
+  .form-actions kbd,
   .in-place-command kbd {
     display: none;
   }

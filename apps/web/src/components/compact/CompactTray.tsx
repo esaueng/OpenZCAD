@@ -11,6 +11,7 @@ import {
   useCompactTrayHost,
   type CompactTrayWork
 } from './compactSlots';
+import { SheetHeadActionHost } from './sheetHeadAction';
 import { trayLabel } from './shortLabels';
 import { TOOL_NAME_ATTRIBUTE, TOOL_NAMES_SIDE_ATTRIBUTE } from './ToolNames';
 
@@ -239,6 +240,12 @@ export function TrayPage({
 }) {
   const tray = useCompactTray();
   const host = tray?.page === page ? tray.pageHost : null;
+  // Drawn from the tray's own tree, the page finds the head's slot beside
+  // Close by where it lands (SheetHeadAction).
+  const head =
+    host
+      ?.closest('.compact-sheet')
+      ?.querySelector<HTMLElement>('.compact-sheet-head-actions') ?? null;
   const focused = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
     if (!host || focused.current === host) return;
@@ -270,7 +277,14 @@ export function TrayPage({
       else coveredRef.current?.();
     });
   }, [host]);
-  return host ? createPortal(children, host) : null;
+  return host
+    ? createPortal(
+        <SheetHeadActionHost.Provider value={head}>
+          {children}
+        </SheetHeadActionHost.Provider>,
+        host
+      )
+    : null;
 }
 
 /**

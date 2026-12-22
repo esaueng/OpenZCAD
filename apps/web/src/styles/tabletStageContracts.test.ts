@@ -67,7 +67,9 @@ describe('the tablet stage on an iPad', () => {
       css,
       /bottom:\s*calc\(var\(--tablet-gap\)\s*\+\s*10px\)/
     );
-    expect(lowered).toHaveLength(1);
+    // The sketch's plane row, wider, keeps it only on a wide screen.
+    expect(lowered).toHaveLength(2);
+    expect(lowered[1]).toContain('.sketch-plane-prompt');
     expect(lowered[0]).toContain('.compact-tray-verbs');
     expect(lowered[0]).toContain('.compact-tray.is-mode.is-icon-only');
     expect(lowered[0]).toContain(

@@ -31,7 +31,7 @@ describe('AssemblyFirstRunCard', () => {
       ['Blade B', b, false]
     ]);
     expect(onAnnounce).toHaveBeenCalledWith(
-      '2 parts · 1 fixed. Next: Set up motion to make one move'
+      '2 parts · 1 fixed. Next: Make it move'
     );
     // One undo takes the whole assembly back out.
     manager.undo();

@@ -59,6 +59,7 @@ export function ContextMenu({
   const headingId = useId();
   const [position, setPosition] = useState({ x: menu.x, y: menu.y });
   useMenuKeyboard(ref);
+  const hasIcons = menu.items.some((item) => Boolean(item.icon));
 
   // Keep the menu inside the window, and inside it again when the window
   // changes: an open menu used to stay where it opened, wholly outside a
@@ -103,8 +104,6 @@ export function ContextMenu({
     };
   }, [closing, onClose]);
 
-  const hasIcons = menu.items.some((item) => Boolean(item.icon));
-
   return (
     <div
       ref={ref}
@@ -139,9 +138,11 @@ export function ContextMenu({
               onClose();
             }}
           >
+            {/* An item without an icon keeps its place where others have
+                one, so every label starts on the one line. */}
             {hasIcons && <span className="context-menu-icon">{item.icon}</span>}
             <span className="context-menu-label">
-              <span className="context-menu-action-label">{item.label}</span>
+              {item.label}
               {item.detail && (
                 <span className="context-menu-detail">{item.detail}</span>
               )}

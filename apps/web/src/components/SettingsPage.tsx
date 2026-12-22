@@ -155,6 +155,7 @@ import { DataDownload } from './DataDownload';
 import { ActivityLogSettings } from './ActivityLogSettings';
 import { useLayoutPreference } from '../hooks/useWorkspaceShell';
 import { TOUCH_ONLY_QUERY, useMediaQuery } from '../hooks/useMediaQuery';
+import { isRoutineSave } from '../lib/settingsSaveStatus';
 import type { LayoutPreference } from '../lib/layoutPreference';
 import { useToolNamesMode } from '../hooks/useInspectPalette';
 import type { ToolNamesMode } from '../lib/inspectPalette';
@@ -863,6 +864,8 @@ function RestoringProfileRows() {
   );
 }
 
+const SPLIT_QUERY = '(min-width: 700px) and (min-height: 500px)';
+
 export function SettingsPage({
   compact = false,
   settings,
@@ -914,6 +917,9 @@ export function SettingsPage({
   // None where nothing but a finger is at hand (`touch-targets.css` hides
   // the workspace's key hints there too).
   const touchOnly = useMediaQuery(TOUCH_ONLY_QUERY);
+  // An iPad in the Tablet layout has room for the sections and the open one
+  // side by side; a phone on its side has the width but not the height.
+  const split = useMediaQuery(SPLIT_QUERY) && compact;
   const saveChord = resolveKeymap(settings.keymap.overrides).label('file-save');
   const saveKeyCopy =
     saveChord && !touchOnly ? ` (${platformShortcutLabel(saveChord)})` : '';
@@ -1408,14 +1414,17 @@ export function SettingsPage({
   // A search with no match leaves nothing to show; the section that was open
   // before it must not linger as if it matched (`anyMatch`, below).
   // Compact: the list of sections, one pushed section, or a search's
-  // results over the section that holds the first match.
+  // results over the section that holds the first match. Split, the list
+  // stays beside whichever of the others is shown.
   const compactMode = !compact
     ? null
     : query.trim()
       ? 'search'
-      : compactPushed
-        ? 'section'
-        : 'list';
+      : split
+        ? 'split'
+        : compactPushed
+          ? 'section'
+          : 'list';
   // Where focus goes once the compact page changes: a pushed section's
   // heading, or, back on the list, the row that pushed it. Without it the
   // control tapped went away and focus fell to the document's body.
@@ -1450,7 +1459,9 @@ export function SettingsPage({
         : (settingsFoldForQuery(meta, query, rowContext)?.fold ?? null);
     compactFoundRef.current =
       settingTitle || fold ? { title: settingTitle ?? null, fold } : null;
-    compactFocusRef.current = 'heading';
+    // Split, the row tapped is still there and keeps the focus; a result
+    // goes with its search, so the section's row takes it.
+    compactFocusRef.current = !split ? 'heading' : query ? id : null;
     setActive(id);
     setCompactPushed(true);
     if (query) changeQuery('');
@@ -1460,7 +1471,7 @@ export function SettingsPage({
   // whose sections all open one tap away, none of them shown beside it, so
   // it marks none: a tint left on the last section opened read as a second,
   // stuck selection beside the row under the finger.
-  const navCurrent = compact ? null : active;
+  const navCurrent = compact && !split ? null : active;
   const activeLabel =
     visibleSections.find((section) => section.id === active)?.label ??
     'Settings';
@@ -1469,7 +1480,8 @@ export function SettingsPage({
   // A search result tapped: its row brought into view in its section.
   useLayoutEffect(() => {
     const found = compactFoundRef.current;
-    if (!found || compactMode !== 'section') return;
+    if (!found || (compactMode !== 'section' && compactMode !== 'split'))
+      return;
     compactFoundRef.current = null;
     scrollRestoreRef.current = null;
     const content = contentRef.current;
@@ -1677,7 +1689,7 @@ export function SettingsPage({
       ref={pageRef}
       className={`settings-page density-${settings.appearance.density}${
         compactMode ? ` is-compact-${compactMode}` : ''
-      }`}
+      }${split ? ' is-split' : ''}`}
       data-reduced-motion={settings.appearance.reducedMotion ? 'true' : 'false'}
       data-shell={compact ? 'compact' : undefined}
     >
@@ -1741,7 +1753,7 @@ export function SettingsPage({
                 >
                   {SECTION_ICONS[section.id]}
                   <span>{SECTION_NAV_LABELS[section.id] ?? section.label}</span>
-                  {compact ? (
+                  {compact && !split ? (
                     <ChevronRight
                       className="settings-compact-chevron"
                       size={18}
@@ -1825,6 +1837,7 @@ export function SettingsPage({
           </h1>
           <span
             className="settings-save-message"
+            data-tone={isRoutineSave(message) ? 'saved' : undefined}
             // Compact shows this line too; while a field's own alert says
             // what went wrong (a refused email code), it is not read again.
             aria-live={

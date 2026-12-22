@@ -130,9 +130,9 @@ export interface AssemblyPanelProps {
   onAnnounce?(message: string, options?: { undo?: boolean }): void;
   /** Replaces the Animations section (tests). */
   studies?: ReactNode;
-  /** Body boxes in modelled coordinates, for Set up motion's axis and range. */
+  /** Body boxes in modelled coordinates, for Make it move's axis and range. */
   bodyBounds?: MotionSetupBounds;
-  /** Set up motion opens with its preview paused. */
+  /** Make it move opens with its preview paused. */
   reducedMotion?: boolean;
   /** Saves the BOM CSV; a browser download unless replaced (tests). */
   saveBomCsv?(fileName: string, csv: string): void;
@@ -192,7 +192,7 @@ export interface AssemblyPanelProps {
 }
 
 /**
- * The panel's sections. `motion` (Set up motion and Place gears as a
+ * The panel's sections. `motion` (Make it move and Place gears as a
  * section of their own) is drawn only when asked for: the full panel
  * offers both from its header and its Joints section.
  */
@@ -369,7 +369,7 @@ function AssemblyLists({
       : undefined;
   const app = { document, execute, onStatus };
   const chip = assemblyStatusChip(set, solution);
-  // Set up motion only adds a joint: with every part fixed or already
+  // Make it move only adds a joint: with every part fixed or already
   // moving there is nothing for it to do, so say so instead of opening it.
   const motionUnavailable = motionSetupUnavailableReason(model);
   const firstComponent = set.components[0];
@@ -432,7 +432,7 @@ function AssemblyLists({
         reducedMotion: reducedMotion ?? false
       })
     )
-      onStatus('Set up motion · choose what moves and how.');
+      onStatus('Make it move · choose what moves and how.');
   };
 
   const startGearMesh = () => {
@@ -852,7 +852,7 @@ function AssemblyLists({
             set.components.length >= 2 ? (
               <span className="assembly-section-actions">
                 {/* Only while a part can still move. With no joints yet the
-                    section below offers it as Set up motion, and a compact
+                    section below offers it as Make it move, and a compact
                     page keeps its own. */}
                 {!sections &&
                 set.joints.length > 0 &&
@@ -906,7 +906,7 @@ function AssemblyLists({
                   onClick={startMotionSetup}
                 >
                   <MoveVertical size={13} aria-hidden="true" />
-                  Set up motion
+                  Make it move
                 </button>
                 <p className="assembly-muted">
                   Or press J to join on picked holes, faces or edges.
@@ -1056,7 +1056,7 @@ function AssemblyLists({
               }
             >
               <MoveVertical size={13} aria-hidden="true" />
-              Set up motion
+              Make it move
             </button>
             {gearCount >= 2 || selectedPair ? (
               <button

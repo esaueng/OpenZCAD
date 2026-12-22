@@ -699,9 +699,9 @@ test(
     const joints = panel(page).getByRole('region', { name: 'Joints' });
     const canvas = page.locator('canvas').first();
     const before = await canvas.screenshot();
-    await joints.getByRole('button', { name: 'Set up motion' }).click();
+    await joints.getByRole('button', { name: 'Make it move' }).click();
 
-    const setup = panel(page).getByRole('region', { name: 'Set up motion' });
+    const setup = panel(page).getByRole('region', { name: 'Make it move' });
     await expect(
       setup.getByRole('combobox', { name: 'Part that stays put' })
     ).toHaveValue('comp_a');
@@ -772,8 +772,8 @@ test(
     );
     await assemble(page);
     const joints = panel(page).getByRole('region', { name: 'Joints' });
-    await joints.getByRole('button', { name: 'Set up motion' }).click();
-    const setup = panel(page).getByRole('region', { name: 'Set up motion' });
+    await joints.getByRole('button', { name: 'Make it move' }).click();
+    const setup = panel(page).getByRole('region', { name: 'Make it move' });
     // Sized in inches: the 1 in tall base, or 2 in before its size is
     // read — never 5 or 50, the millimetre defaults read as inches.
     const slideTo = Number(

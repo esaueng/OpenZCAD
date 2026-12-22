@@ -22,9 +22,7 @@ const renderPage = (key: string) => {
   const title = key.charAt(0).toUpperCase() + key.slice(1);
   return {
     title,
-    content: <button type="button">{`${title} item`}</button>,
-    // A panel from the bottom bar opens on its own.
-    topLevel: key === 'panels'
+    content: <button type="button">{`${title} item`}</button>
   };
 };
 
@@ -282,6 +280,11 @@ describe('sheet state', () => {
     expect(nearestDetent(560, 600, false)).toBe('full');
     expect(nearestDetent(20, 600, true)).toBe('closed');
     expect(nearestDetent(20, 600, false)).toBe('peek');
+    // A short page stands at 180px at half: a pull down from there is on
+    // its way to peek, not still nearer half's 300.
+    expect(nearestDetent(170, 600, false, false, 180)).toBe('half');
+    expect(nearestDetent(100, 600, false, false, 180)).toBe('peek');
+    expect(nearestDetent(420, 600, false, false, 180)).toBe('full');
   });
 
   it('snaps a side sheet between peek and its full-height half only', () => {
@@ -464,7 +467,7 @@ describe('BottomSheet', () => {
     expect(sheet().dataset.detent).toBe('full');
   });
 
-  it('drills into pages, steps back with the Back button and Escape', () => {
+  it('drills into a page over the root, and closes it with Close and Escape', () => {
     render(
       <Harness hasRoot initial={[{ type: 'set-detent', detent: 'half' }]}>
         <label>
@@ -481,7 +484,7 @@ describe('BottomSheet', () => {
     expect(screen.getByLabelText('Width', { selector: 'input' })).toHaveValue(
       '42'
     );
-    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Close sheet' }));
     expect(screen.queryByRole('heading', { name: 'More' })).toBeNull();
     expect(screen.getByLabelText('Width')).toHaveValue('42');
 
@@ -493,7 +496,7 @@ describe('BottomSheet', () => {
     expect(screen.queryByRole('heading', { name: 'More' })).toBeNull();
   });
 
-  it('gives a top-level page alone over the root Close only, and Back over it', () => {
+  it('gives a page alone over the root Close only, and Back to one over another', () => {
     const head = () => document.querySelector('.compact-sheet-head')!;
     const back = () => screen.queryByRole('button', { name: 'Back' });
     render(
@@ -504,14 +507,14 @@ describe('BottomSheet', () => {
     expect(screen.getByRole('heading', { name: 'Panels' })).toBeInTheDocument();
     // One way out: Back went to the same tray as Close.
     expect(back()).toBeNull();
-    expect(head()).toHaveClass('is-top-level');
+    expect(head()).not.toHaveClass('has-back');
     expect(
       screen.getByRole('button', { name: 'Close sheet' })
     ).toBeInTheDocument();
     // A page drilled into over it goes back to it.
     fireEvent.click(screen.getByRole('button', { name: 'Open more' }));
     expect(screen.getByRole('heading', { name: 'More' })).toBeInTheDocument();
-    expect(head()).not.toHaveClass('is-top-level');
+    expect(head()).toHaveClass('has-back');
     fireEvent.click(back()!);
     expect(screen.getByRole('heading', { name: 'Panels' })).toBeInTheDocument();
     expect(back()).toBeNull();
@@ -523,7 +526,7 @@ describe('BottomSheet', () => {
     expect(sheet().dataset.detent).not.toBe('closed');
   });
 
-  it("closes a top-level page back to the root's own height", () => {
+  it("closes a page back to the root's own height", () => {
     render(
       <Harness
         hasRoot
@@ -538,7 +541,7 @@ describe('BottomSheet', () => {
     expect(screen.getByRole('heading', { name: 'Panels' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Close sheet' }));
     expect(screen.queryByRole('heading', { name: 'Panels' })).toBeNull();
-    // Where Back left it: the inspector at half, not lowered to peek.
+    // The inspector at half, not lowered to peek.
     expect(sheet().dataset.detent).toBe('half');
   });
 
@@ -745,7 +748,6 @@ describe('BottomSheet', () => {
     // Focus moved into the sheet as it rose.
     expect(sheet()).toContainElement(document.activeElement as HTMLElement);
 
-    const close = screen.getByRole('button', { name: 'Close sheet' });
     const last = screen.getByRole('button', { name: 'Last' });
     last.focus();
     fireEvent.keyDown(last, { key: 'Tab' });
@@ -755,7 +757,6 @@ describe('BottomSheet', () => {
     );
     fireEvent.keyDown(document.activeElement!, { key: 'Tab', shiftKey: true });
     expect(document.activeElement).toBe(last);
-    expect(close).toBeInTheDocument();
 
     // Escape steps down from full, and the stage is live again.
     act(() => {
@@ -924,9 +925,11 @@ describe('BottomSheet at peek on its row', () => {
     fireEvent.keyDown(grabber, { key: 'End' });
     expect(sheet().dataset.detent).toBe('full');
     expect(sheet()).not.toHaveClass('is-row');
-    expect(
-      screen.getByRole('button', { name: 'Close sheet' })
-    ).toBeInTheDocument();
+    // Raised, the content leads with its own row and its own way out: no
+    // second bar over it (the iPhone and iPad reviews).
+    expect(sheet()).toHaveClass('is-bare');
+    expect(screen.queryByRole('button', { name: 'Close sheet' })).toBeNull();
+    expect(screen.queryByRole('heading')).toBeNull();
   });
 
   it('is not a row under a page, nor with nothing of the workspace in it', () => {
@@ -1227,12 +1230,10 @@ describe('BottomSheet at peek on its row', () => {
     expect(onRowRaise).toHaveBeenCalledWith('half');
     expect(sheet().dataset.detent).toBe('half');
 
-    // Over the tool's row, the head's button lowers the sheet: a chevron,
-    // not a second X over the tool's Cancel.
-    const lower = screen.getByRole('button', { name: 'Close sheet' });
-    expect(lower.querySelector('.lucide-chevron-down')).not.toBeNull();
-    expect(lower.querySelector('.lucide-x')).toBeNull();
-    fireEvent.click(lower);
+    // Over the tool's row, no second X over the tool's Cancel: the grabber
+    // and the row lower the sheet.
+    expect(screen.queryByRole('button', { name: 'Close sheet' })).toBeNull();
+    fireEvent.keyDown(slider, { key: 'ArrowDown' });
     expect(sheet().dataset.detent).toBe('peek');
   });
 
@@ -1297,8 +1298,38 @@ describe('BottomSheet at peek on its row', () => {
     fireEvent.pointerUp(body(), { pointerId: 4, clientX: 140, clientY: 210 });
     expect(body().dataset.page).toBe('more');
     expect(sheet().dataset.nav).toBe('pop');
-    // From the edge beside the title too (the re-review): the head's Back
-    // stands there, and a swipe begun on it still goes back.
+    // The first page has no Back, and the swipe still leaves it, from the
+    // edge beside its title too.
+    expect(screen.queryByRole('button', { name: 'Back' })).toBeNull();
+    const title = screen.getByRole('heading', { name: 'More' });
+    fireEvent.pointerDown(title.closest('.compact-sheet-head')!, {
+      button: 0,
+      pointerId: 5,
+      clientX: 8,
+      clientY: 20
+    });
+    const head = title.closest('.compact-sheet-head')!;
+    fireEvent.pointerMove(head, { pointerId: 5, clientX: 140, clientY: 24 });
+    expect(body().style.transform).toBe('translateX(132px)');
+    fireEvent.pointerUp(head, { pointerId: 5, clientX: 140, clientY: 24 });
+    expect(sheet().querySelector('.compact-sheet-body[data-page]')).toBeNull();
+  });
+
+  it('goes back on a swipe begun on the head’s Back', () => {
+    render(
+      <Harness
+        hasRoot
+        initial={[
+          { type: 'push', page: page('more') },
+          { type: 'push', page: page('project') }
+        ]}
+      >
+        <p>Root</p>
+      </Harness>
+    );
+    vi.spyOn(sheet(), 'getBoundingClientRect').mockReturnValue(
+      new DOMRect(0, 0, 400, 400)
+    );
     const back = screen.getByRole('button', { name: 'Back' });
     fireEvent.pointerDown(back, {
       button: 0,
@@ -1307,9 +1338,11 @@ describe('BottomSheet at peek on its row', () => {
       clientY: 20
     });
     fireEvent.pointerMove(back, { pointerId: 5, clientX: 140, clientY: 24 });
-    expect(body().style.transform).toBe('translateX(132px)');
     fireEvent.pointerUp(back, { pointerId: 5, clientX: 140, clientY: 24 });
-    expect(sheet().querySelector('.compact-sheet-body[data-page]')).toBeNull();
+    expect(
+      sheet().querySelector<HTMLElement>('.compact-sheet-body[data-page]')!
+        .dataset.page
+    ).toBe('more');
   });
 
   it('goes back on the lift of a finger’s tap on Back after a flick, once', () => {
@@ -1320,6 +1353,7 @@ describe('BottomSheet at peek on its row', () => {
       <Harness
         hasRoot
         initial={[
+          { type: 'push', page: page('first') },
           { type: 'push', page: page('more') },
           { type: 'push', page: page('project') },
           { type: 'push', page: page('file') }
@@ -1331,9 +1365,13 @@ describe('BottomSheet at peek on its row', () => {
     const box = HTMLElement.prototype.getBoundingClientRect;
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
       function (this: HTMLElement) {
-        // Back a 44 px box at the sheet's leading edge, the sheet 400 wide.
+        // Back a 44 px box at the sheet's leading edge, the sheet 400 wide,
+        // Close one at its other end.
         if (this.getAttribute('aria-label') === 'Back') {
           return new DOMRect(4, 4, 44, 44);
+        }
+        if (this.getAttribute('aria-label') === 'Close sheet') {
+          return new DOMRect(352, 4, 44, 44);
         }
         return this.classList.contains('compact-sheet')
           ? new DOMRect(0, 0, 400, 400)
@@ -1396,6 +1434,11 @@ describe('BottomSheet at peek on its row', () => {
       fireEvent.pointerUp(back(), { ...finger(5), pointerType: 'mouse' });
       expect(shown()).toBe('more');
       fireEvent.click(back());
+      expect(shown()).toBe('first');
+      // Close is the first page's one way out, and takes the same tap.
+      const close = screen.getByRole('button', { name: 'Close sheet' });
+      fireEvent.pointerDown(close, finger(7, 370));
+      fireEvent.pointerUp(close, { ...finger(7, 370), buttons: 0 });
       expect(shown()).toBeUndefined();
     } finally {
       vi.restoreAllMocks();
@@ -1404,7 +1447,7 @@ describe('BottomSheet at peek on its row', () => {
     }
   });
 
-  it('lets a field on the page commit as it blurs before a finger’s Back takes the page', () => {
+  it('lets a field on the page commit as it blurs before a finger’s Close takes the page', () => {
     // The CI review of #3064: a title typed on Draw's Properties, then Back
     // tapped. Back on the lift made no mousedown, so the field never blurred
     // and its title was lost with the page.
@@ -1436,8 +1479,8 @@ describe('BottomSheet at peek on its row', () => {
       );
     }
     render(<Fields />);
-    const back = screen.getByRole('button', { name: 'Back' });
-    vi.spyOn(back, 'getBoundingClientRect').mockReturnValue(
+    const close = screen.getByRole('button', { name: 'Close sheet' });
+    vi.spyOn(close, 'getBoundingClientRect').mockReturnValue(
       new DOMRect(4, 4, 44, 44)
     );
     const field = screen.getByRole('textbox', { name: 'Title' });
@@ -1453,8 +1496,8 @@ describe('BottomSheet at peek on its row', () => {
       clientY: 20
     };
     try {
-      fireEvent.pointerDown(back, finger);
-      fireEvent.pointerUp(back, { ...finger, buttons: 0 });
+      fireEvent.pointerDown(close, finger);
+      fireEvent.pointerUp(close, { ...finger, buttons: 0 });
       expect(commits).toEqual(['Shears']);
       expect(screen.queryByRole('textbox', { name: 'Title' })).toBeNull();
     } finally {
@@ -1504,7 +1547,7 @@ describe('BottomSheet at peek on its row', () => {
     expect(
       sheet().querySelector('.compact-sheet-body[data-page]')
     ).not.toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Close sheet' }));
     expect(root).not.toHaveAttribute('inert');
   });
 
@@ -1558,8 +1601,8 @@ describe('BottomSheet at peek on its row', () => {
     expect(sheet()).not.toHaveClass('is-typing');
     act(() => screen.getByRole('searchbox', { name: 'Search tools' }).focus());
     expect(sheet()).toHaveClass('is-typing');
-    // The head's Back too, until its tap is done.
-    act(() => screen.getByRole('button', { name: 'Back' }).focus());
+    // The head's Close too, until its tap is done.
+    act(() => screen.getByRole('button', { name: 'Close sheet' }).focus());
     expect(sheet()).toHaveClass('is-typing');
     act(() => screen.getByRole('searchbox', { name: 'Search tools' }).focus());
     act(() => (document.activeElement as HTMLElement).blur());

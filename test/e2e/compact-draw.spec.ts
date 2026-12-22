@@ -106,9 +106,11 @@ async function openPage(page: Page, name: string) {
   await expect(sheet(page)).not.toHaveAttribute('data-detent', 'peek');
 }
 
-/** The sheet's Back, to the tray at peek. */
+/** The sheet's Close, to the tray at peek. */
 async function back(page: Page) {
-  await sheet(page).getByRole('button', { name: 'Back', exact: true }).tap();
+  await sheet(page)
+    .getByRole('button', { name: 'Close sheet', exact: true })
+    .tap();
   await expect(sheet(page)).toHaveAttribute('data-detent', 'peek');
 }
 

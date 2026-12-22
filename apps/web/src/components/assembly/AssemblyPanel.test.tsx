@@ -1285,10 +1285,10 @@ describe('AssemblyPanel (one left sidebar)', () => {
     expect(
       screen.getByRole('region', { name: 'Animations' })
     ).toBeInTheDocument();
-    // Motion's own section: Set up motion, which says why it has nothing
+    // Motion's own section: Make it move, which says why it has nothing
     // to set up rather than opening a card in an error.
     const motion = screen.getByRole('region', { name: 'Make it move' });
-    const setup = within(motion).getByRole('button', { name: 'Set up motion' });
+    const setup = within(motion).getByRole('button', { name: 'Make it move' });
     expect(setup).toHaveAttribute('aria-disabled', 'true');
     fireEvent.click(setup);
     expect(onStatus).toHaveBeenCalledWith(
@@ -1297,12 +1297,12 @@ describe('AssemblyPanel (one left sidebar)', () => {
     expect(getAssemblyRuntime().motionSetup).toBeNull();
   });
 
-  it('opens Set up motion from the compact Motion section', () => {
+  it('opens Make it move from the compact Motion section', () => {
     const fixture = scissorsManager({ components: true });
     renderPanel(fixture, { sections: ['motion'] });
     const motion = screen.getByRole('region', { name: 'Make it move' });
     fireEvent.click(
-      within(motion).getByRole('button', { name: 'Set up motion' })
+      within(motion).getByRole('button', { name: 'Make it move' })
     );
     expect(getAssemblyRuntime().motionSetup).not.toBeNull();
   });

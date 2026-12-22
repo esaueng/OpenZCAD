@@ -21,6 +21,11 @@ import { subscribeAccountSettingsMerged } from '../lib/accountSettingsEvents';
 import { mergeSettingsOntoAccount, sameSettings } from '../lib/settingsMerge';
 import { savedPanelWidths } from '../lib/panelWidths';
 import { applyThemeColor } from '../lib/themeColor';
+import {
+  SAVED_ON_DEVICE,
+  SAVED_TO_PROFILE,
+  SAVING_TO_PROFILE
+} from '../lib/settingsSaveStatus';
 
 export interface AppSettingsSyncInput {
   api: CloudSettingsAutosaveOptions['api'];
@@ -210,9 +215,7 @@ export function useAppSettingsSync({
         const { setSettingsMessage } = callbacksRef.current;
         switch (status.state) {
           case 'pending':
-            setSettingsMessage(
-              'Saved on this device · saving to cloud profile…'
-            );
+            setSettingsMessage(SAVING_TO_PROFILE);
             break;
           case 'offline':
             setSettingsMessage(
@@ -220,7 +223,7 @@ export function useAppSettingsSync({
             );
             break;
           case 'saved':
-            setSettingsMessage('Saved to this device and cloud profile.');
+            setSettingsMessage(SAVED_TO_PROFILE);
             break;
           case 'error':
             setSettingsMessage(
@@ -329,9 +332,9 @@ export function useAppSettingsSync({
       saveLocalAppSettings(next, null);
     }
     if (isCloudEnabled() && hasAccountSession()) {
-      setSettingsMessage('Saved on this device · saving to cloud profile…');
+      setSettingsMessage(SAVING_TO_PROFILE);
     } else {
-      setSettingsMessage('Saved on this device.');
+      setSettingsMessage(SAVED_ON_DEVICE);
     }
   }
 

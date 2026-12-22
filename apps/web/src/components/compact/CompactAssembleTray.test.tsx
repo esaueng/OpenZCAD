@@ -15,6 +15,8 @@ import {
 import { createDefaultStudy } from '../../lib/assembly/motionStudy';
 import { commandFactories } from '@openzcad/command-system';
 import { AppShell } from '../AppShell';
+// The shell loads this lazily; loaded here, no test waits on the transform.
+import './CompactWorkspace';
 import CompactAssembleTray, {
   ASSEMBLE_PAGE_SECTIONS,
   type CompactAssembleTrayProps
@@ -154,17 +156,17 @@ describe('Assemble’s compact tray', () => {
     expect(sheetTitle('Joints')).toBeVisible();
     await waitFor(() => expect(regions()).toEqual(['Joints']));
 
-    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Close sheet' }));
     fireEvent.click(await trayButton('Parts'));
     await waitFor(() =>
       expect(regions()).toEqual(['Parts', 'Interference', 'Bill of materials'])
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Close sheet' }));
     fireEvent.click(await trayButton('Exploded view'));
     await waitFor(() => expect(regions()).toEqual(['Exploded view']));
 
-    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Close sheet' }));
     fireEvent.click(await trayButton('Motion'));
     await waitFor(() =>
       expect(regions()).toEqual(['Make it move', 'Positions', 'Animations'])
@@ -190,7 +192,7 @@ describe('Assemble’s compact tray', () => {
     expect(getAssemblyRuntime().exploded).toBe(true);
     // Its own page says so: no chip over it.
     expect(chip()).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Close sheet' }));
     // Back at the tray and on another page, where a drag would pull a part
     // out rather than turn its joint, the stage says the view is exploded.
     await waitFor(() => expect(chip()).not.toBeNull());
@@ -215,7 +217,7 @@ describe('Assemble’s compact tray', () => {
     });
   });
 
-  it('draws the joint card on the Joints page, and Back closes the tool', async () => {
+  it('draws the joint card on the Joints page, and Close closes the tool', async () => {
     mount(scissorsManager({ components: true }));
     fireEvent.click(await trayButton('Joints'));
     const joints = await screen.findByRole('region', { name: 'Joints' });
@@ -224,7 +226,7 @@ describe('Assemble’s compact tray', () => {
     expect(
       await screen.findByRole('region', { name: 'Add joint' })
     ).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Close sheet' }));
     await waitFor(() => expect(detent()).toBe('peek'));
     expect(getAssemblyRuntime().jointTool).toBeNull();
   });
@@ -264,7 +266,7 @@ describe('Assemble’s compact tray', () => {
       within(timeline).getByRole('button', { name: 'Next key' })
     ).toBeInTheDocument();
     expect(timeline).not.toHaveClass('motion-timeline-floating');
-    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Close sheet' }));
     await waitFor(() =>
       expect(getAssemblyRuntime().selectedStudyId).toBeNull()
     );

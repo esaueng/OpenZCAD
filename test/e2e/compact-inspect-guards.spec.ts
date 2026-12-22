@@ -210,7 +210,7 @@ test.describe('the inspection palette beside a running command', () => {
     }
   );
 
-  test('opens Display over a running command, which Back brings back', async ({
+  test('opens Display over a running command, which Close brings back', async ({
     page
   }) => {
     test.setTimeout(120_000);
@@ -221,7 +221,9 @@ test.describe('the inspection palette beside a running command', () => {
     await expect(
       sheet(page).getByRole('heading', { name: 'Display' })
     ).toBeVisible();
-    await sheet(page).getByRole('button', { name: 'Back', exact: true }).tap();
+    await sheet(page)
+      .getByRole('button', { name: 'Close sheet', exact: true })
+      .tap();
     await expect(bar).toBeVisible();
     await expect(width).toHaveValue('32');
   });

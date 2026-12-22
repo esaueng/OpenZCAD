@@ -264,7 +264,9 @@ async function openProjectSheet(page: Page, name: string) {
     .getByRole('button', { name, exact: true })
     .tap();
   const sheet = page.locator('.compact-sheet');
-  await expect(sheet.getByRole('heading', { name: 'Project' })).toBeVisible();
+  await expect(
+    sheet.getByRole('heading', { name: 'Project & file' })
+  ).toBeVisible();
   return sheet;
 }
 
@@ -775,7 +777,7 @@ for (const size of SIZES) {
       .getByRole('button', { name: 'History', exact: true });
     await expect(historyTab).toHaveClass(/tour-target/);
     await guide.getByRole('button', { name: 'Next' }).tap();
-    await expect(guide).toContainText('More › File › Export');
+    await expect(guide).toContainText('More › Project & file › Export');
     await expect(
       page.locator('.compact-header').getByRole('button', {
         name: 'More',
@@ -1523,4 +1525,46 @@ test('a phone list keeps its checkbox for the keyboard, its focus on ⋯, and it
   });
   for (const [head, cell] of columns)
     expect(Math.abs(head! - cell!)).toBeLessThanOrEqual(2);
+});
+
+test('settings on an iPad in the Tablet layout: the sections beside the open one', async ({
+  page
+}) => {
+  test.setTimeout(120_000);
+  await page.setViewportSize({ width: 820, height: 1180 });
+  await stubApi(page);
+  await page.addInitScript(() =>
+    localStorage.setItem('openzcad.layout:v1', 'tablet')
+  );
+  await page.goto('/');
+  await page
+    .getByRole('button', { name: /settings/i })
+    .first()
+    .tap();
+  const settings = page.getByRole('dialog', { name: 'Settings', exact: true });
+  const nav = settings.locator('.settings-nav');
+  const content = settings.locator('.settings-content');
+  const row = nav.getByRole('button', { name: 'Appearance', exact: true });
+  await row.tap();
+  await expect(row).toHaveAttribute('aria-current', 'page');
+  await expect(
+    content.getByRole('radiogroup', { name: 'Theme' })
+  ).toBeVisible();
+  await expect(
+    settings.getByRole('button', { name: 'Back to all settings' })
+  ).toHaveCount(0);
+  const [list, page_] = await Promise.all([
+    nav.boundingBox(),
+    content.boundingBox()
+  ]);
+  expect(page_!.x).toBeGreaterThanOrEqual(list!.x + list!.width);
+  expect(Math.abs(page_!.y - list!.y)).toBeLessThanOrEqual(24);
+  await expectTouchSized(page, '.settings-nav');
+  // A choice confirms itself: the head's echo moves nothing under the
+  // finger, and goes.
+  const theme = content.getByRole('radio', { name: 'Light', exact: true });
+  const before = await theme.boundingBox();
+  await theme.tap();
+  await expect(theme).toBeChecked();
+  expect((await theme.boundingBox())!.y).toBeCloseTo(before!.y, 0);
 });

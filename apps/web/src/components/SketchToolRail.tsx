@@ -1763,6 +1763,12 @@ export interface SketchPaletteContentProps {
    * is assumed (the compact sheet).
    */
   keyboardHelp?: boolean;
+  /**
+   * The half to draw: display and snapping, or the constraints and the
+   * dimensions they give. Both, by default; the compact sheet has a segment
+   * for each.
+   */
+  part?: 'settings' | 'constraints';
   onSettings(settings: AppSettings['sketching']): void;
   onEditConstraint(
     constraintId: string,
@@ -1791,6 +1797,7 @@ export function SketchPaletteContent({
   inspectedConstraintId: inspectedConstraintIdProp,
   onInspectConstraint,
   keyboardHelp = true,
+  part,
   onSettings,
   onEditConstraint,
   onDeleteConstraint,
@@ -1818,118 +1825,122 @@ export function SketchPaletteContent({
     onSettings({ ...settings, ...patch });
   return (
     <div className="sketch-palette-content">
-      <fieldset>
-        <legend>Display</legend>
-        <label>
-          <input
-            type="checkbox"
-            checked={settings.gridVisible}
-            onChange={(event) =>
-              patchSettings({
-                gridVisible: event.currentTarget.checked
-              })
-            }
-          />
-          Show adaptive grid
-        </label>
-        <label className="sketch-palette-number sketch-palette-select">
-          <span>Relation glyphs</span>
-          <select
-            value={settings.relationGlyphs}
-            onChange={(event) =>
-              patchSettings({
-                relationGlyphs: event.currentTarget
-                  .value as AppSettings['sketching']['relationGlyphs']
-              })
-            }
-          >
-            <option value="always">Always</option>
-            <option value="selected">Selected</option>
-            <option value="hidden">Hidden</option>
-          </select>
-        </label>
-        <RelationGlyphFilter
-          hidden={settings.hiddenRelationGlyphs}
-          disabled={settings.relationGlyphs === 'hidden'}
-          onChange={(hiddenRelationGlyphs) =>
-            patchSettings({ hiddenRelationGlyphs })
-          }
-        />
-      </fieldset>
-      <fieldset>
-        <legend>Snapping</legend>
-        <label>
-          <input
-            type="checkbox"
-            checked={settings.geometrySnapEnabled}
-            onChange={(event) =>
-              patchSettings({
-                geometrySnapEnabled: event.currentTarget.checked
-              })
-            }
-          />
-          Geometry snaps
-        </label>
-        <label>
-          <input
-            type="checkbox"
-            checked={settings.inferenceEnabled}
-            onChange={(event) =>
-              patchSettings({
-                inferenceEnabled: event.currentTarget.checked
-              })
-            }
-          />
-          Automatic inferencing
-        </label>
-        <label>
-          <input
-            type="checkbox"
-            checked={settings.autoConstrain}
-            onChange={(event) =>
-              patchSettings({
-                autoConstrain: event.currentTarget.checked
-              })
-            }
-          />
-          Auto-constrain
-        </label>
-        <label>
-          <input
-            type="checkbox"
-            checked={settings.snapHints}
-            onChange={(event) =>
-              patchSettings({
-                snapHints: event.currentTarget.checked
-              })
-            }
-          />
-          Snap hints
-        </label>
-        <label>
-          <input
-            type="checkbox"
-            checked={settings.snapEnabled}
-            onChange={(event) =>
-              patchSettings({
-                snapEnabled: event.currentTarget.checked
-              })
-            }
-          />
-          Snap to grid
-        </label>
-        <label className="sketch-palette-number">
-          <span>Snap spacing</span>
-          <span>
-            <SnapSpacingField
-              value={settings.linearSnap}
-              onCommit={(linearSnap) => patchSettings({ linearSnap })}
+      {part === 'constraints' ? null : (
+        <>
+          <fieldset>
+            <legend>Display</legend>
+            <label>
+              <input
+                type="checkbox"
+                checked={settings.gridVisible}
+                onChange={(event) =>
+                  patchSettings({
+                    gridVisible: event.currentTarget.checked
+                  })
+                }
+              />
+              Show adaptive grid
+            </label>
+            <label className="sketch-palette-number sketch-palette-select">
+              <span>Relation glyphs</span>
+              <select
+                value={settings.relationGlyphs}
+                onChange={(event) =>
+                  patchSettings({
+                    relationGlyphs: event.currentTarget
+                      .value as AppSettings['sketching']['relationGlyphs']
+                  })
+                }
+              >
+                <option value="always">Always</option>
+                <option value="selected">Selected</option>
+                <option value="hidden">Hidden</option>
+              </select>
+            </label>
+            <RelationGlyphFilter
+              hidden={settings.hiddenRelationGlyphs}
+              disabled={settings.relationGlyphs === 'hidden'}
+              onChange={(hiddenRelationGlyphs) =>
+                patchSettings({ hiddenRelationGlyphs })
+              }
             />
-            <small>{units}</small>
-          </span>
-        </label>
-      </fieldset>
-      {constraints.length > 0 || solveStatus ? (
+          </fieldset>
+          <fieldset>
+            <legend>Snapping</legend>
+            <label>
+              <input
+                type="checkbox"
+                checked={settings.geometrySnapEnabled}
+                onChange={(event) =>
+                  patchSettings({
+                    geometrySnapEnabled: event.currentTarget.checked
+                  })
+                }
+              />
+              Geometry snaps
+            </label>
+            <label>
+              <input
+                type="checkbox"
+                checked={settings.inferenceEnabled}
+                onChange={(event) =>
+                  patchSettings({
+                    inferenceEnabled: event.currentTarget.checked
+                  })
+                }
+              />
+              Automatic inferencing
+            </label>
+            <label>
+              <input
+                type="checkbox"
+                checked={settings.autoConstrain}
+                onChange={(event) =>
+                  patchSettings({
+                    autoConstrain: event.currentTarget.checked
+                  })
+                }
+              />
+              Auto-constrain
+            </label>
+            <label>
+              <input
+                type="checkbox"
+                checked={settings.snapHints}
+                onChange={(event) =>
+                  patchSettings({
+                    snapHints: event.currentTarget.checked
+                  })
+                }
+              />
+              Snap hints
+            </label>
+            <label>
+              <input
+                type="checkbox"
+                checked={settings.snapEnabled}
+                onChange={(event) =>
+                  patchSettings({
+                    snapEnabled: event.currentTarget.checked
+                  })
+                }
+              />
+              Snap to grid
+            </label>
+            <label className="sketch-palette-number">
+              <span>Snap spacing</span>
+              <span>
+                <SnapSpacingField
+                  value={settings.linearSnap}
+                  onCommit={(linearSnap) => patchSettings({ linearSnap })}
+                />
+                <small>{units}</small>
+              </span>
+            </label>
+          </fieldset>
+        </>
+      )}
+      {part !== 'settings' && (constraints.length > 0 || solveStatus) ? (
         <fieldset ref={constraintGroupRef} tabIndex={-1}>
           <legend>Constraints</legend>
           {solveStatus && (
@@ -2069,7 +2080,7 @@ export function SketchPaletteContent({
           </ul>
         </fieldset>
       ) : null}
-      {referenceDimensions}
+      {part === 'settings' ? null : referenceDimensions}
       {keyboardHelp && (
         <p className="sketch-palette-help">
           <Magnet size={12} aria-hidden="true" />

@@ -15,6 +15,11 @@ import { defaultAppSettings } from '../lib/appSettings';
 import { COMPACT_ENTRIES } from '../lib/actions/registry';
 import { loadAssistantStatus } from '../lib/assistantStream';
 import {
+  SAVED_ON_DEVICE,
+  SAVED_TO_PROFILE,
+  SAVING_TO_PROFILE
+} from '../lib/settingsSaveStatus';
+import {
   loadSettingsViewState,
   updateSettingsViewState
 } from '../lib/settingsViewState';
@@ -24,7 +29,17 @@ vi.mock('../lib/assistantStream', () => ({
   loadAssistantStatus: vi.fn()
 }));
 
+/** The window the page is laid out in: an iPhone's unless a test says. */
+function sizeWindow(width: number, height: number) {
+  (
+    window as unknown as {
+      happyDOM: { setViewport(size: { width: number; height: number }): void };
+    }
+  ).happyDOM.setViewport({ width, height });
+}
+
 beforeEach(() => {
+  sizeWindow(390, 844);
   vi.mocked(loadAssistantStatus).mockImplementation(
     () => new Promise(() => {})
   );
@@ -38,6 +53,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  sizeWindow(1024, 768);
 });
 
 function compactProps(
@@ -86,6 +102,75 @@ function renderCompact(
 }
 
 const page = () => document.querySelector<HTMLElement>('.settings-page')!;
+
+describe('Settings on an iPad: the sections beside the open one', () => {
+  beforeEach(() => sizeWindow(820, 1180));
+
+  it('draws both columns, marks the open section and changes it in place', () => {
+    const { props } = renderCompact();
+    expect(page()).toHaveClass('is-split');
+    // The page is Settings whichever section is open; there is no list to go
+    // back to, and Close is its one way out.
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(
+      'Settings'
+    );
+    expect(
+      screen.queryByRole('button', { name: 'Back to all settings' })
+    ).toBeNull();
+    const sections = within(
+      screen.getByRole('complementary', { name: 'Settings sections' })
+    );
+    const row = (name: string) => sections.getByRole('button', { name });
+    expect(row('General')).toHaveAttribute('aria-current', 'page');
+    expect(
+      screen.getByRole('radiogroup', { name: 'Default units' })
+    ).toBeVisible();
+
+    act(() => row('Appearance').focus());
+    fireEvent.click(row('Appearance'));
+    expect(row('Appearance')).toHaveAttribute('aria-current', 'page');
+    expect(row('General')).not.toHaveAttribute('aria-current');
+    expect(screen.getByRole('radiogroup', { name: 'Theme' })).toBeVisible();
+    // The row is still there, so it keeps the focus.
+    expect(row('Appearance')).toHaveFocus();
+
+    // Nothing was pushed: Escape leaves Settings.
+    fireEvent.keyDown(page(), { key: 'Escape' });
+    expect(props.onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('is one column on a phone, upright or on its side', () => {
+    for (const [width, height] of [
+      [390, 844],
+      [844, 390]
+    ] as const) {
+      sizeWindow(width, height);
+      const { unmount } = renderCompact();
+      expect(page(), `${width} x ${height}`).not.toHaveClass('is-split');
+      expect(page()).toHaveClass('is-compact-list');
+      unmount();
+    }
+  });
+});
+
+describe('what Settings’ head says of a save', () => {
+  const said = () => document.querySelector('.settings-save-message')!;
+
+  it('marks a save that worked as passing, and keeps the rest to be read', () => {
+    for (const message of [
+      SAVED_ON_DEVICE,
+      SAVING_TO_PROFILE,
+      SAVED_TO_PROFILE
+    ]) {
+      const { unmount } = renderCompact({ message });
+      expect(said()).toHaveTextContent(message);
+      expect(said(), message).toHaveAttribute('data-tone', 'saved');
+      unmount();
+    }
+    renderCompact({ message: 'That code has expired. Send a new one.' });
+    expect(said()).not.toHaveAttribute('data-tone');
+  });
+});
 
 describe('compact Settings', () => {
   it('opens on the list of sections under the search', () => {

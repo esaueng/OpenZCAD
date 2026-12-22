@@ -516,7 +516,7 @@ test.describe('Build in the compact workspace', () => {
           sheet(page).getByRole('region', { name: 'Bodies' })
         ).toHaveCount(0);
         await search.fill('');
-        await sheet(page).getByRole('button', { name: 'Back' }).tap();
+        await sheet(page).getByRole('button', { name: 'Close sheet' }).tap();
 
         // One tool from each group, each to its tray row and back.
         const launches: [group: string, label: string][] = [
@@ -809,10 +809,11 @@ test.describe('Build in the compact workspace', () => {
       await expect(sheet(page)).toHaveAttribute('data-detent', /half|full/);
       await expect(options).toHaveAttribute('aria-expanded', 'true');
       await expect(width).toBeVisible();
-      // Its head lowers the sheet with a chevron, not a second X.
-      const lower = sheet(page).getByRole('button', { name: 'Close sheet' });
-      await expect(lower.locator('.lucide-chevron-down')).toHaveCount(1);
-      await expect(lower.locator('.lucide-x')).toHaveCount(0);
+      // The row is the sheet's head: no second bar over it, whose Close
+      // stood above the tool's own Cancel and Options.
+      await expect(
+        sheet(page).getByRole('button', { name: 'Close sheet' })
+      ).toHaveCount(0);
 
       // Lowered by the grip, the Options close with it.
       await waitForSheetToSettle(page);
@@ -830,10 +831,11 @@ test.describe('Build in the compact workspace', () => {
       await expect(options).toHaveAttribute('aria-expanded', 'false');
       await expect(sheet(page)).toHaveAttribute('data-detent', 'peek');
 
-      // And lowered by the head's chevron, they close as well.
+      // And lowered by the grip again, they close as well.
       await options.tap();
       await expect(sheet(page)).toHaveAttribute('data-detent', 'half');
-      await lower.tap();
+      await grabber.focus();
+      await page.keyboard.press('Home');
       await expect(sheet(page)).toHaveAttribute('data-detent', 'peek');
       await expect(options).toHaveAttribute('aria-expanded', 'false');
 
@@ -1437,7 +1439,7 @@ test.describe('Sketch in the compact workspace', () => {
       );
       await expectLargeTargets(page);
       await sheet(page)
-        .getByRole('button', { name: 'Back', exact: true })
+        .getByRole('button', { name: 'Close sheet', exact: true })
         .tap();
       await expectSketchReachable(page);
       await page
@@ -1506,12 +1508,12 @@ test.describe('the compact sheet after All tools and a refused tap', () => {
     await openCompact(page, SIZES[0], null);
     await expect(sheet(page)).toHaveAttribute('data-detent', 'peek');
     expect(await stageIsLive(page)).toBe(true);
-    for (const leave of ['Back', 'Escape'] as const) {
+    for (const leave of ['Close sheet', 'Escape'] as const) {
       await openAllTools(page);
       await expect(sheet(page)).toHaveAttribute('data-detent', 'full');
       expect(await stageIsLive(page)).toBe(false);
-      if (leave === 'Back') {
-        await sheet(page).getByRole('button', { name: 'Back' }).tap();
+      if (leave === 'Close sheet') {
+        await sheet(page).getByRole('button', { name: leave }).tap();
       } else {
         await page.keyboard.press('Escape');
       }

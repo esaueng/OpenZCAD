@@ -211,17 +211,16 @@ describe('compact polish', () => {
     }
   });
 
-  it('leads a top-level sheet with its title, the grip centred above', () => {
-    expect(
-      rules(css, '.compact-sheet-head.is-top-level .compact-sheet-grip').join(
-        ''
-      )
-    ).toMatch(/left:\s*50%/);
-    expect(
-      rules(css, '.compact-sheet-head.is-top-level .compact-sheet-title').join(
-        ''
-      )
-    ).toMatch(/font-size:\s*var\(--fs-lg\)/);
+  it('leads every sheet with its title, the grip centred above', () => {
+    expect(rules(css, '.compact-sheet-grip').join('')).toMatch(/left:\s*50%/);
+    expect(rules(css, '.compact-sheet-title').join('')).toMatch(
+      /font-size:\s*var\(--fs-lg\)/
+    );
+    // One head: only a page over another one makes room for Back.
+    expect(css).not.toMatch(/\.compact-sheet-head\.is-top-level/);
+    expect(rules(css, '.compact-sheet-head.has-back').join('')).toMatch(
+      /grid-template-columns:\s*auto minmax\(0, 1fr\)/
+    );
     // Close keeps a finger's 44px target around its 30px disc.
     const close = rules(css, '.compact-sheet-close').join('');
     expect(close).toMatch(/padding:\s*7px/);

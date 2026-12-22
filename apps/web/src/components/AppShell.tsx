@@ -185,7 +185,11 @@ interface AppShellProps {
    * dragged is in view rather than under the card; the card is a drag up.
    */
   compact?:
-    | (CompactChromeProps & { sheetKey: string; commandOnStage?: boolean })
+    | (CompactChromeProps & {
+        sheetKey: string;
+        commandOnStage?: boolean;
+        planePrompt?: boolean;
+      })
     | null;
   /**
    * The compact workspace's tray for the mode (U12 slice 7: View's and
@@ -364,7 +368,12 @@ function CompactAppShell({
     }),
     [commandRowHost]
   );
-  const { sheetKey, commandOnStage = false, ...chrome } = compact;
+  const {
+    sheetKey,
+    commandOnStage = false,
+    planePrompt = false,
+    ...chrome
+  } = compact;
   const assistantDocked = Boolean(
     assistant && !assistantHidden && !assistantCollapsed
   );
@@ -437,10 +446,17 @@ function CompactAppShell({
                       hasSheetContent={hasSheetContent}
                       commandRowPresent={commandRowPresent}
                       rowOnly={
-                        (commandOnStage || (commandRowPresent && !command)) &&
+                        (commandOnStage ||
+                          // One row beside the model it is picked on: an
+                          // iPad has the width for it.
+                          (planePrompt && tablet) ||
+                          (commandRowPresent && !command)) &&
                         !inspector &&
                         !panelLane
                       }
+                      cardShown={Boolean(
+                        (command && !commandOnStage) || inspector || panelLane
+                      )}
                       tray={compactTray}
                       onCommandRowHost={setCommandRowHost}
                       onOverlayHost={setOverlayHost}

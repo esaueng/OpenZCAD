@@ -16,6 +16,7 @@ import { CONSTRAINT_ICONS } from './constraintIcons';
 import {
   ChevronRight,
   Construction,
+  Copy,
   Link2Off,
   Repeat2,
   Trash2,
@@ -23,6 +24,7 @@ import {
 } from 'lucide-react';
 import { ExprInput } from './ExprInput';
 import { previewExpression } from '../lib/model';
+import { useInCompactShell } from './compact/compactSlots';
 import { TextObjectFields, type TextAttributes } from './TextObjectFields';
 import { Tooltip } from './Tooltip';
 
@@ -94,6 +96,10 @@ interface SketchEntityEditorProps {
   error?: string | null;
   onApply(data: SketchObjectData): void;
   onDelete(): void;
+  /** Copies the selection; shown where no keyboard is assumed. */
+  onCopy?(): void;
+  /** Opens a selected line's length on the keypad, as Dimension does. */
+  onLength?(): void;
   /** Explicitly promote a committed legacy rectangle/polygon to line geometry. */
   onConvertToEdges?(): void;
   /** A promoted graph retains shape relations owned by its conversion. */
@@ -615,6 +621,36 @@ function geometryError(
   return null;
 }
 
+/** A place on the plane, as opposed to a size: X, Center Y, Point 3 X. */
+const isCoordinate = (key: string) =>
+  /^(points\.\d+\.)?[xy]\d?$|^center[XY]$/.test(key);
+
+/** A line's length and direction as drawn, or null while neither resolves. */
+function lineMeasure(
+  data: SketchObjectData,
+  scope: Record<string, number>,
+  documentUnits: UnitSystem
+) {
+  if (data.objectKind !== 'line') return null;
+  try {
+    const [x1, y1, x2, y2] = [data.x1, data.y1, data.x2, data.y2].map((raw) =>
+      typeof raw === 'number'
+        ? raw
+        : evaluateFieldExpression(raw, scope, {
+            documentUnits,
+            dimension: 'length'
+          })
+    );
+    const [dx, dy] = [x2! - x1!, y2! - y1!];
+    return {
+      length: fieldText(Math.hypot(dx, dy)),
+      angle: fieldText((Math.atan2(dy, dx) * 180) / Math.PI)
+    };
+  } catch {
+    return null;
+  }
+}
+
 /** Exact-value editor for the entity selected inside an active sketch. */
 export function SketchEntityEditor({
   data,
@@ -625,6 +661,8 @@ export function SketchEntityEditor({
   error,
   onApply,
   onDelete,
+  onCopy,
+  onLength,
   onToggleConstruction,
   selectionCount = 1,
   selectionKinds,
@@ -660,6 +698,12 @@ export function SketchEntityEditor({
     setTextAttrs(rebased.text);
   }
   const fields = fieldsFor(data);
+  // In the touch sheet the page is this one entity: its sizes first, where
+  // it lies folded under them, and what can be done with it in one row.
+  const touch = useInCompactShell();
+  const measure = touch && !composite ? lineMeasure(data, scope, units) : null;
+  const placed = touch ? fields.filter(({ key }) => isCoordinate(key)) : [];
+  const sized = touch ? fields.filter(({ key }) => !isCoordinate(key)) : fields;
   const expressionsValid = fields.every(
     ({ key, dimension = 'length' }) =>
       previewExpression(values[key] ?? '', scope, {
@@ -746,6 +790,34 @@ export function SketchEntityEditor({
     </ul>
   );
 
+  const unitText = units === 'inch' ? 'in' : units;
+  const valueInput = ({
+    key,
+    label,
+    dimension = 'length'
+  }: FieldDefinition) => (
+    <ExprInput
+      key={key}
+      // Every value says its unit (I11); the field keeps its
+      // plain name for assistive tech and the keyboard.
+      label={
+        dimension === 'length'
+          ? `${label} (${unitText})`
+          : dimension === 'angle'
+            ? `${label} (°)`
+            : label
+      }
+      ariaLabel={dimension === 'number' ? undefined : label}
+      value={values[key] ?? ''}
+      scope={scope}
+      quantity={{ documentUnits: units, dimension }}
+      error={fieldErrors?.[key]}
+      onChange={(value) =>
+        setValues((current) => ({ ...current, [key]: value }))
+      }
+    />
+  );
+
   // The constraints are a sibling card, not part of the form: the form's
   // label space belongs to its value fields, and a "Radius" tool inside it
   // would answer for the Radius field.
@@ -785,30 +857,42 @@ export function SketchEntityEditor({
             </p>
           )}
           {!several && (
-            <fieldset disabled={linked} className="sketch-entity-fields">
-              {fields.map(({ key, label, dimension = 'length' }) => (
-                <ExprInput
-                  key={key}
-                  // Every value says its unit (I11); the field keeps its
-                  // plain name for assistive tech and the keyboard.
-                  label={
-                    dimension === 'length'
-                      ? `${label} (${units === 'inch' ? 'in' : units})`
-                      : dimension === 'angle'
-                        ? `${label} (°)`
-                        : label
-                  }
-                  ariaLabel={dimension === 'number' ? undefined : label}
-                  value={values[key] ?? ''}
-                  scope={scope}
-                  quantity={{ documentUnits: units, dimension }}
-                  error={fieldErrors?.[key]}
-                  onChange={(value) =>
-                    setValues((current) => ({ ...current, [key]: value }))
-                  }
-                />
-              ))}
-            </fieldset>
+            <>
+              <fieldset disabled={linked} className="sketch-entity-fields">
+                {sized.map(valueInput)}
+              </fieldset>
+              {measure && (
+                <div className="sketch-entity-measure">
+                  <button
+                    type="button"
+                    aria-label={`Length ${measure.length} ${unitText}`}
+                    disabled={disabled || linked || !onLength}
+                    onClick={onLength}
+                  >
+                    <span>Length</span>
+                    <span>
+                      {measure.length} {unitText}
+                    </span>
+                  </button>
+                  <p>
+                    <span>Angle</span>
+                    <span>{measure.angle}°</span>
+                  </p>
+                </div>
+              )}
+              {placed.length > 0 && (
+                // All a point or a curve through points has: open then.
+                <details
+                  className="sketch-entity-placed"
+                  open={sized.length === 0 && !measure && !composite}
+                >
+                  <summary>Coordinates</summary>
+                  <fieldset disabled={linked} className="sketch-entity-fields">
+                    {placed.map(valueInput)}
+                  </fieldset>
+                </details>
+              )}
+            </>
           )}
           {!valid && !several && (
             <p className="form-error" role="alert">
@@ -824,17 +908,35 @@ export function SketchEntityEditor({
             </p>
           )}
           <footer>
-            <Tooltip label="Delete">
+            {touch ? (
               <button
                 type="button"
-                className="icon-button danger"
-                aria-label="Delete"
+                className="secondary danger"
                 disabled={disabled}
                 onClick={onDelete}
               >
-                <Trash2 size={14} aria-hidden="true" />
+                <Trash2 size={13} aria-hidden="true" />
+                Delete
               </button>
-            </Tooltip>
+            ) : (
+              <Tooltip label="Delete">
+                <button
+                  type="button"
+                  className="icon-button danger"
+                  aria-label="Delete"
+                  disabled={disabled}
+                  onClick={onDelete}
+                >
+                  <Trash2 size={14} aria-hidden="true" />
+                </button>
+              </Tooltip>
+            )}
+            {touch && onCopy && !several && (
+              <button type="button" className="secondary" onClick={onCopy}>
+                <Copy size={13} aria-hidden="true" />
+                Copy
+              </button>
+            )}
             {onToggleConstruction && (
               <button
                 type="button"
@@ -860,7 +962,9 @@ export function SketchEntityEditor({
                   : 'Construction'}
               </button>
             )}
-            {!several && (
+            {/* Nothing typed, nothing to apply: the row keeps its room for
+                the actions until there is. */}
+            {several || (touch && unchanged) ? null : (
               <button
                 type="submit"
                 className="primary"

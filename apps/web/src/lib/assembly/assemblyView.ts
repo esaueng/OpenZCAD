@@ -120,7 +120,7 @@ type ViewRuntime = Pick<
   >;
 
 export const TOOL_PREVIEW_JOINT_ID = '__joint_tool_preview__';
-/** The joint Set up motion previews before Create. */
+/** The joint Make it move previews before Create. */
 export const MOTION_SETUP_PREVIEW_JOINT_ID = '__motion_setup_preview__';
 
 /**

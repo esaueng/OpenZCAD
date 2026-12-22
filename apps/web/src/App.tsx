@@ -30074,6 +30074,7 @@ export function App() {
       selectedSketchEntity && interaction.mode === 'sketch'
         ? {
             kind: selectedSketchEntity.data.objectKind,
+            held: selectedEntityConstraints.map(({ kind }) => kind),
             fitting: [
               ...constraintToolsForObject(
                 selectedSketchEntity.data.objectKind
@@ -30085,7 +30086,7 @@ export function App() {
             ]
           }
         : null,
-    [selectedSketchEntity, interaction.mode]
+    [selectedSketchEntity, selectedEntityConstraints, interaction.mode]
   );
 
   /** The sketch the open session edits, once it has one. */
@@ -44821,6 +44822,8 @@ export function App() {
         void handleUpdateSketchEntity(data);
       }}
       onDelete={handleDeleteSketchEntity}
+      onCopy={() => void handleSketchClipboardKey('c')}
+      onLength={startSmartDimension}
       onConvertToEdges={() => void handleConvertLegacySketchObject()}
       promotionSource={selectedPromotion?.sourceData.objectKind}
       onReleaseShapeConstraints={
@@ -45490,7 +45493,10 @@ export function App() {
   // The command card the right lane shows, if any. Hoisted so the
   // modeling guide can yield to it on a phone (#1945).
   const commandCard = modelingLocked ? null : measurementDock ? (
-    measurementDock
+    // The compact sheet has a Measure page in every mode (`build.measure`).
+    compactShell && interaction.mode !== 'sketch' ? null : (
+      measurementDock
+    )
   ) : contextualToolCard ? (
     hideToolCard || calloutOperationModel ? null : (
       <ToolCard
@@ -45570,14 +45576,13 @@ export function App() {
   // command card and the inspector's tool or feature. A guide opened over
   // one card folds again for the next, even when one replaces the other in
   // a single update (Sketch's plane prompt to Measure).
-  const commandCardKey =
-    commandCard === null
+  const commandCardKey = measurementDock
+    ? 'measure'
+    : commandCard === null
       ? ''
-      : measurementDock
-        ? 'measure'
-        : contextualToolCard
-          ? `card:${interaction.mode}:${contextualToolCard.icon}`
-          : `prompt:${tool ?? 'profile'}`;
+      : contextualToolCard
+        ? `card:${interaction.mode}:${contextualToolCard.icon}`
+        : `prompt:${tool ?? 'profile'}`;
   const inspectorKey = inspectorActive
     ? (tool ?? modelingEditFeature?.id ?? 'inspector')
     : '';
@@ -46235,7 +46240,13 @@ export function App() {
                           )
                         }));
                         launchTool(nextTool);
-                      }
+                      },
+                      measure: {
+                        on: measuring,
+                        toggle: toggleMeasure,
+                        dock: measurementDock
+                      },
+                      onStageCovered: requestClearStage
                     }
                   : null,
               sheetKey: `${commandCardKey}|${inspectorKey}|${inPlaceKey}|${
@@ -46246,7 +46257,8 @@ export function App() {
               commandOnStage:
                 interaction.mode === 'region' &&
                 commandCard !== null &&
-                !measurementDock
+                !measurementDock,
+              planePrompt: tool === 'sketch' && commandCard !== null
             }
           : null
       }

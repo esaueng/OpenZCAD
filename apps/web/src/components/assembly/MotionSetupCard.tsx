@@ -48,7 +48,7 @@ export interface MotionSetupCardProps {
   bounds?: MotionSetupBounds;
 }
 
-/** The saved assembly as Set up motion reads it (no transient values). */
+/** The saved assembly as Make it move reads it (no transient values). */
 export function motionSetupContext(
   document: ProjectDocument,
   bounds?: MotionSetupBounds
@@ -67,7 +67,7 @@ export function motionSetupContext(
   };
 }
 
-/** Opens Set up motion with defaults read from the assembly. */
+/** Opens Make it move with defaults read from the assembly. */
 export function openMotionSetup(
   document: ProjectDocument,
   options: { bounds?: MotionSetupBounds; reducedMotion?: boolean } = {}
@@ -91,7 +91,7 @@ const MOVES: readonly {
 ];
 
 /**
- * Set up motion (AS02/AS06): one card that makes a part move without picking
+ * Make it move (AS02/AS06): one card that makes a part move without picking
  * joint geometry — what stays, what moves, slide or turn along X, Y or Z,
  * how far, and how it cycles — previewing the exact motion in the viewport
  * while the card is open. Create saves an ordinary joint with its range and
@@ -171,13 +171,13 @@ function MotionSetupForm({
     createMotionFromSetup({ document, execute, onStatus }, context, draft);
 
   return (
-    <section className="assembly-joint-tool" aria-label="Set up motion">
+    <section className="assembly-joint-tool" aria-label="Make it move">
       <header className="assembly-joint-tool-header">
-        <h2 className="assembly-panel-title">Set up motion</h2>
+        <h2 className="assembly-panel-title">Make it move</h2>
         <button
           type="button"
           className="assembly-icon-button"
-          aria-label="Close Set up motion"
+          aria-label="Close Make it move"
           title="Cancel (Esc)"
           onClick={() => assemblyRuntime.closeMotionSetup()}
         >

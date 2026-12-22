@@ -83,10 +83,9 @@ function underTitle(label: string, title: string | undefined): string {
 
 /**
  * Rows of the compact sheet that say, in the row, why each is off or what
- * it leaves out: a tooltip is out of a finger's reach (#2460). Also the
- * More › File page's rows.
+ * it leaves out: a tooltip is out of a finger's reach (#2460).
  */
-export function SheetRows({
+function SheetRows({
   label,
   rows,
   done,

@@ -349,13 +349,15 @@ export function sheetEscape(
  * scale. A drag below half the peek row closes a sheet that may close. A
  * side sheet (a phone held landscape) stands the stage's full height at
  * half, and widens rather than grows to full, so a drag only steps between
- * peek and half.
+ * peek and half. `halfPx` is where half stands when its content is shorter
+ * than half the stage.
  */
 export function nearestDetent(
   heightPx: number,
   hostPx: number,
   canClose: boolean,
-  side = false
+  side = false,
+  halfPx = hostPx / 2
 ): SheetDetent {
   if (canClose && heightPx < SHEET_PEEK_PX / 2) return 'closed';
   const heights: [SheetDetent, number][] = side
@@ -365,7 +367,7 @@ export function nearestDetent(
       ]
     : [
         ['peek', SHEET_PEEK_PX],
-        ['half', hostPx / 2],
+        ['half', halfPx],
         ['full', hostPx]
       ];
   let best = heights[0]!;

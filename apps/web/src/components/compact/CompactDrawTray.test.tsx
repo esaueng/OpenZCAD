@@ -175,7 +175,9 @@ describe('CompactDrawTray (U12 slice 9)', () => {
       fireEvent.click(within(await tray()).getByRole('button', { name }));
       expect(await within(panel()).findByText(text)).toBeTruthy();
       expect(detent()).toBe('half');
-      fireEvent.click(within(panel()).getByRole('button', { name: 'Back' }));
+      fireEvent.click(
+        within(panel()).getByRole('button', { name: 'Close sheet' })
+      );
       await waitFor(() => expect(detent()).toBe('peek'));
     }
   });
