@@ -339,6 +339,12 @@
   opacity: 1;
 }
 
+@media (hover: none) {
+  .assistant-turn-time {
+    opacity: 1;
+  }
+}
+
 /* The user's own words, in the bubble. */
 .assistant-ask {
   margin: 0;

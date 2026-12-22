@@ -592,10 +592,6 @@
     var(--shadow-2);
 }
 
-.inspect-palette :is(button, .inspect-palette-grip) {
-  -webkit-touch-callout: none;
-}
-
 .inspect-palette-grip,
 .inspect-palette-button {
   position: relative;
@@ -844,14 +840,6 @@
     background: Canvas;
     text-shadow: none;
   }
-}
-
-/* Named controls are looked at by holding them: no callout or selection
-   takes the hold. */
-[data-tool-names] [data-tool-name] {
-  -webkit-touch-callout: none;
-  user-select: none;
-  -webkit-user-select: none;
 }
 
 /* ── The iPad's icon-only rail and trays (U13) ─────────────────

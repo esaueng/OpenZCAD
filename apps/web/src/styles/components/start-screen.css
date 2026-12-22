@@ -1571,16 +1571,6 @@
   }
 }
 
-/* A held finger lifts a card to drag it: not the picture's save callout,
-   nor a text selection of its name. */
-@media (pointer: coarse) {
-  .start-tile-project.is-reorderable {
-    -webkit-touch-callout: none;
-    -webkit-user-select: none;
-    user-select: none;
-  }
-}
-
 /* A group a drag has emptied keeps a target to drop back into. */
 .start-drop-zone {
   display: grid;

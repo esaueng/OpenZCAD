@@ -2886,11 +2886,6 @@
   opacity: 0.6;
 }
 
-.compact-tray-button.has-types {
-  -webkit-touch-callout: none;
-  user-select: none;
-}
-
 .compact-tray.is-mode .compact-tray-button.is-confirm {
   background: var(--color-accent);
   color: var(--color-on-accent);
