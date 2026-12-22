@@ -333,15 +333,8 @@ export function sessionMeasurements(
   const measurements: PersistedBodyMeasurement[] = [];
   for (const [bodyId, inputKey] of inputKeys) {
     const body = derived.bodyRepresentations[bodyId];
-    // A captured projection is exact; a pending body has no measurement. A
-    // body whose volume the kernel refused has none to serve either: the
-    // restore asks the kernel again.
-    if (
-      !body ||
-      !isExactBody(body) ||
-      body.volumeUnavailable ||
-      typeof body.volume !== 'number'
-    )
+    // A captured projection is exact; a pending body has no measurement.
+    if (!body || !isExactBody(body) || typeof body.volume !== 'number')
       continue;
     measurements.push({
       bodyId,

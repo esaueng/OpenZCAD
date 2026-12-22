@@ -1,5 +1,4 @@
 import type { RemusKernel } from './remus-runtime';
-import { isFaceMeasurementRefusal } from './exact-measure';
 import { MEASUREMENT_DEFLECTION } from './exact-witnesses';
 
 /**
@@ -111,31 +110,6 @@ export function reconcileVolume(
     return fast;
   }
   return Math.abs(integral - mesh) < off ? integral : fast;
-}
-
-/** How `kernel.volume` words a solid no exact integrator of its measures. */
-const VOLUME_REFUSAL = 'solid_volume: unsupported configuration: ';
-
-/**
- * `measure()` for a body about to be published, or null where the kernel
- * refuses to integrate the solid, in the words of its volume or of the face
- * integral below it. Like a face's refusal (`isFaceMeasurementRefusal`), it
- * carries no code; every other failure stays an error. Only publication may
- * use this: a build gated on a volume must fail without one.
- */
-export function publishableVolume(measure: () => number): number | null {
-  try {
-    return measure();
-  } catch (error) {
-    if (
-      isFaceMeasurementRefusal(error) ||
-      (error instanceof Error &&
-        error.name === 'Error' &&
-        error.message.startsWith(VOLUME_REFUSAL))
-    )
-      return null;
-    throw error;
-  }
 }
 
 /** Whether the solid has a toroidal face, the only kind the misread drops. */

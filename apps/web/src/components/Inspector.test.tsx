@@ -178,23 +178,6 @@ describe('direct pick details', () => {
     );
     expect(screen.getByText('Unavailable for mesh reference')).toBeVisible();
   });
-  it('says a volume the kernel refused is unavailable, not zero', () => {
-    localStorage.setItem(
-      MASS_DENSITY_STORAGE_KEY,
-      JSON.stringify({ kind: 'custom', densityKgPerM3: 1000 })
-    );
-    render(
-      <BodyStats
-        body={{ ...body, volumeUnavailable: true, volume: 0 }}
-        units="mm"
-      />
-    );
-    expect(
-      screen.getByText('Unavailable: the kernel could not measure this body')
-    ).toBeVisible();
-    expect(screen.queryByText(/^0(\.0+)? mm³$/)).toBeNull();
-    expect(screen.queryByText('mass')).toBeNull();
-  });
   it('states the unit a unitless mesh import was read in', () => {
     const document = {
       projectId: 'project_units',

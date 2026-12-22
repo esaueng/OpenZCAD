@@ -207,9 +207,7 @@ export function createProjectDiagnosticBundle(
         faceCount: body.faceCount,
         // A body awaiting its analysis (W01 S3) has no exact volume yet.
         volume:
-          body.meshReference ||
-          body.analysis === 'pending' ||
-          body.volumeUnavailable
+          body.meshReference || body.analysis === 'pending'
             ? null
             : body.volume,
         consumed: body.consumed,

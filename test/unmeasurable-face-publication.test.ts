@@ -39,9 +39,8 @@ import { RemusKernel } from '../packages/kernel-adapter/src/remus-runtime';
  * geometry, and everything else in the document as before.
  *
  * Areas and volumes asserted here are closed forms, not kernel readings. The
- * two unmeasured torus faces have the areas 369.464 (the issue-1244 pair,
- * the sum of its two parts) and 414.523 less the boss's footprint (half the
- * ring): a kernel that measures them should be held to those here.
+ * unmeasured torus face has the area 369.464, the sum of its two parts: a
+ * kernel that measures it should be held to that here.
  */
 
 const fixture = (name: string) =>
@@ -127,49 +126,6 @@ function torusInBlock() {
   };
 }
 
-/** Half a ring with a round boss (r 1, top at z 11) standing on it. */
-function halfRingWithBoss() {
-  const bystander = withBystander('Half ring with boss');
-  const ring = primitive(bystander.document, {
-    name: 'Ring',
-    primitiveKind: 'torus',
-    dimensions: { majorRadius: 7, minorRadius: 3 }
-  });
-  const space = primitive(
-    ring.document,
-    {
-      name: 'Half space',
-      primitiveKind: 'box',
-      dimensions: { width: 20, height: 40, depth: 10 }
-    },
-    { x: 0, y: -20, z: -5 }
-  );
-  const half = booleanBodies(space.document, {
-    name: 'Half ring',
-    operation: 'intersect',
-    targetBodyIds: [ring.bodyId, space.bodyId]
-  });
-  const boss = primitive(
-    half.document,
-    {
-      name: 'Boss',
-      primitiveKind: 'cylinder',
-      dimensions: { radius: 1, height: 10 }
-    },
-    { x: 6.5, y: 2, z: 1 }
-  );
-  const joined = booleanBodies(boss.document, {
-    name: 'Boss union',
-    operation: 'union',
-    targetBodyIds: [half.bodyId, boss.bodyId]
-  });
-  return {
-    boxId: bystander.bodyId,
-    document: joined.document,
-    bodyId: joined.bodyId
-  };
-}
-
 const facesOf = (body: BodyRepresentation | undefined): FaceTopology[] =>
   body?.topology?.faces ?? [];
 const areasOf = (body: BodyRepresentation | undefined, surfaceType: string) =>
@@ -180,7 +136,6 @@ const areasOf = (body: BodyRepresentation | undefined, surfaceType: string) =>
 
 function expectWholeBox(body: BodyRepresentation | undefined) {
   expect(body?.volume).toBeCloseTo(125, 9);
-  expect(body?.volumeUnavailable).toBeUndefined();
   const areas = areasOf(body, 'plane');
   expect(areas).toHaveLength(6);
   for (const area of areas) expect(area).toBeCloseTo(25, 9);
@@ -216,8 +171,7 @@ function expectTorusInBlock(
   expectOneUnmeasured(body, 6);
   expect(areasOf(body, 'plane')).toHaveLength(4);
   expect(areasOf(body, 'cylinder')).toHaveLength(1);
-  // The kernel does measure this solid, so its volume is published as usual.
-  expect(body?.volumeUnavailable).toBeUndefined();
+  // The kernel does measure this solid: its volume is published as usual.
   expect(
     Math.abs(body!.volume - INTERSECTION_VOLUME) / INTERSECTION_VOLUME
   ).toBeLessThan(2e-4);
@@ -317,32 +271,6 @@ describe('a face the kernel refuses to measure', () => {
   }, 60_000);
 });
 
-describe('a body the kernel refuses to integrate', () => {
-  it('opens with its volume marked unavailable, never estimated', async () => {
-    const model = halfRingWithBoss();
-    for (const target of [adapter, await createExactKernelAdapter()]) {
-      const derived = await target.syncDocument(model.document);
-      if (target !== adapter) target.dispose();
-      expectWholeBox(derived.bodyRepresentations[model.boxId]);
-      const body = derived.bodyRepresentations[model.bodyId];
-      expectOneUnmeasured(body, 5);
-      // The two cut ends of the ring (πr²), the boss's top and nothing else.
-      const planes = areasOf(body, 'plane');
-      expect(planes).toHaveLength(3);
-      expect(planes[0]).toBeCloseTo(Math.PI, 6);
-      expect(planes[1]).toBeCloseTo(9 * Math.PI, 6);
-      expect(planes[2]).toBeCloseTo(9 * Math.PI, 6);
-      expect(body!.volumeUnavailable).toBe(true);
-      expect(body!.volume).toBe(0);
-      expect(body!.massProperties).toBeUndefined();
-      // The union gate still refuses this result, as it did before.
-      expect(derived.featureWarnings).toHaveLength(1);
-      expect(derived.featureWarnings![0]!.kind).toBe('refusal');
-      expect(derived.featureWarnings![0]!.message).toContain('Boss union');
-    }
-  }, 60_000);
-});
-
 describe('a failure that is not a refusal to measure', () => {
   const failures: [string, () => Error][] = [
     ['a WASM trap', () => new WebAssembly.RuntimeError('unreachable')],
@@ -362,22 +290,17 @@ describe('a failure that is not a refusal to measure', () => {
   ];
 
   for (const [name, failure] of failures)
-    it(`fails the sync from a face or a volume: ${name}`, async () => {
+    it(`still fails the sync: ${name}`, async () => {
       const { document } = withBystander('Failing kernel');
-      for (const method of ['faceArea', 'volume'] as const) {
-        const thrown = failure();
-        const spy = vi
-          .spyOn(RemusKernel.prototype, method)
-          .mockImplementation(() => {
-            throw thrown;
-          });
-        const target = await createExactKernelAdapter();
-        await expect(target.syncDocument(document)).rejects.toThrow(
-          thrown.message
-        );
-        expect(spy).toHaveBeenCalled();
-        spy.mockRestore();
-        target.dispose();
-      }
+      const thrown = failure();
+      const spy = vi
+        .spyOn(RemusKernel.prototype, 'faceArea')
+        .mockImplementation(() => {
+          throw thrown;
+        });
+      await expect(adapter.syncDocument(document)).rejects.toThrow(
+        thrown.message
+      );
+      expect(spy).toHaveBeenCalled();
     });
 });

@@ -551,10 +551,7 @@ export function BodyStats({
   // as the less accurate of the two. Never from an estimate: a pending body
   // shows its mass once the exact volume arrives.
   const massKgValue =
-    densityKgPerM3 === null ||
-    body.meshReference ||
-    body.analysis === 'pending' ||
-    body.volumeUnavailable
+    densityKgPerM3 === null || body.meshReference || body.analysis === 'pending'
       ? null
       : massKg(body.volume, units, densityKgPerM3);
   // I03: mass and inertia units follow the display unit (lb with inches);
@@ -650,8 +647,6 @@ export function BodyStats({
           <span>
             {body.meshReference ? (
               'Unavailable for mesh reference'
-            ) : body.volumeUnavailable ? (
-              'Unavailable: the kernel could not measure this body'
             ) : body.analysis === 'pending' ? (
               <span title="Measured from the display mesh while the exact volume is computed">
                 ≈ {formatMeasuredQuantity(shown.power(body.volumeEstimate, 3))}{' '}

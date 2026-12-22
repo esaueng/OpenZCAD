@@ -849,9 +849,8 @@ export interface CadDocumentDigest {
     consumed: boolean;
     sourceFeatureKind?: string;
     /**
-     * Null for a display-only mesh reference with no solid volume, for a
-     * body whose exact analysis is still pending (W01 S3), and for a solid
-     * the kernel refused to integrate.
+     * Null for a display-only mesh reference with no solid volume, and for
+     * a body whose exact analysis is still pending (W01 S3).
      */
     volume: number | null;
     bbox: {
@@ -1444,9 +1443,7 @@ export function createCadDocumentDigest(
               // Null too while the exact volume is pending (W01 S3): the
               // assistant never reasons from an estimate.
               volume:
-                body.meshReference ||
-                body.analysis === 'pending' ||
-                body.volumeUnavailable
+                body.meshReference || body.analysis === 'pending'
                   ? null
                   : round(body.volume),
               bbox: {

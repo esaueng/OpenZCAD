@@ -548,7 +548,6 @@ import {
 import {
   exactIntegralVolume,
   meshSignedVolume,
-  publishableVolume,
   reconcileVolume
 } from './solid-volume';
 import {
@@ -7114,7 +7113,6 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     };
     const solidBounds = { min: { ...bbox.min }, max: { ...bbox.max } };
     let volume = 0;
-    let volumeRefused = false;
     const analysisJobs: (() => void)[] = [];
     let analysisRemaining = 0;
     let valid = true;
@@ -7582,15 +7580,11 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       volumeScreens.push(displayMeshVolume);
       analysisJobs.push(() => {
         const done = onStage?.('Volume');
-        const measured = publishableVolume(() =>
-          reconcileVolume(
-            millimetreVolume(kernel, solid, millimetre),
-            displayMeshVolume,
-            () => exactIntegralVolume(kernel, solid)
-          )
+        volume += reconcileVolume(
+          millimetreVolume(kernel, solid, millimetre),
+          displayMeshVolume,
+          () => exactIntegralVolume(kernel, solid)
         );
-        if (measured === null) volumeRefused = true;
-        else volume += measured;
         done?.();
         analysisRemaining -= 1;
       });
@@ -7669,11 +7663,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       complete: () => {
         if (analysisRemaining !== 0)
           throw new Error('Body analysis is pending.');
-        // One solid without a volume leaves the body without one: the sum
-        // of the others is not the body's.
-        return volumeRefused
-          ? { ...geometry, volume: 0, volumeUnavailable: true as const }
-          : { ...geometry, volume };
+        return { ...geometry, volume };
       }
     };
   }
@@ -9180,10 +9170,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           bodyRepresentations[bodyId] = {
             ...geometryRepresentations[bodyId]!,
             topology: complete.topology,
-            volume: complete.volume,
-            ...(complete.volumeUnavailable
-              ? { volumeUnavailable: true as const }
-              : {})
+            volume: complete.volume
           };
         });
         await scheduling.checkpoint();

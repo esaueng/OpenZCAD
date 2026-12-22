@@ -5332,13 +5332,6 @@ export interface BodyRepresentation {
   analysis?: undefined;
   /** Display-only source facets. `volume` is a compatibility placeholder. */
   meshReference?: true;
-  /**
-   * The kernel refused to integrate this solid, so it has no known volume and
-   * `volume` is a compatibility placeholder (zero). Consumers must say it is
-   * unavailable and must not calculate with it. No estimate stands in: the
-   * display mesh of such a solid may be open and far from the truth.
-   */
-  volumeUnavailable?: true;
   bbox: BoundingBox;
   /** Conservative outer bounds for measured native solids. */
   solidBounds?: BoundingBox;

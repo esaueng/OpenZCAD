@@ -304,39 +304,6 @@ describe('stored extrude operations', { timeout: 30_000 }, () => {
     expect(resolved.command.payload.operation).toBe('cut');
   });
 
-  it('infers nothing from a target whose volume the kernel refused', async () => {
-    const { document: base, targetBodyId } = baseSketchDocument(8);
-    const options = {
-      base,
-      input: {
-        name: 'Preview',
-        sketchId: getLatestSketchId(base)!,
-        distance: 4
-      }
-    };
-    const measured = await resolveExtrudeOperation({
-      ...options,
-      derive: (document) => kernel.syncDocument(document)
-    });
-    expect(measured.inference.operation).toBe('add');
-    // The same model with the target's volume withheld, as the adapter
-    // publishes it: the zero placeholder must not read as an empty target.
-    const withheld = await resolveExtrudeOperation({
-      ...options,
-      derive: async (document) => {
-        const derived = structuredClone(await kernel.syncDocument(document));
-        const target = derived.bodyRepresentations[targetBodyId];
-        if (target)
-          Object.assign(target, { volume: 0, volumeUnavailable: true });
-        return derived;
-      }
-    });
-    expect(withheld.inference).toMatchObject({
-      operation: 'new-body',
-      reason: 'exact-measurement-refused'
-    });
-  });
-
   it('joins a boss grown off the face it was sketched on', async () => {
     // z 10..14 on a box that ends at z 10: the two meet exactly at the
     // sketched face and share no volume, so measurement alone says new-body.

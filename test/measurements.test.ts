@@ -8,7 +8,6 @@ import {
   createSmartMeasurement,
   formatMeasurement,
   measurementExtent,
-  measurementSelectionFailure,
   measurementTargetFromSelection,
   measurementToViewportAnnotation,
   measurementsToCsv,
@@ -555,25 +554,5 @@ describe('measurement workbench records', () => {
     const unresolved = refreshMeasurements([refreshed], [resized], 6)[0]!;
     expect(unresolved.status).toBe('unresolved');
     expect(unresolved.result.value).toBeCloseTo(12, 10);
-  });
-});
-
-describe('a body whose volume the kernel refused', () => {
-  it('has no volume measurement, and says why', () => {
-    const body = {
-      ...measuredBody(),
-      volume: 0,
-      volumeUnavailable: true as const
-    };
-    const selection: TopologySelection = {
-      bodyId: body.bodyId,
-      kind: 'body'
-    };
-    expect(createSmartMeasurement(body, selection, undefined, 1, 'mm')).toBe(
-      null
-    );
-    expect(measurementSelectionFailure(body, selection)).toBe(
-      'The kernel could not measure the volume of this body.'
-    );
   });
 });
