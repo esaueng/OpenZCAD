@@ -1206,6 +1206,8 @@ import {
 import { noticeName } from './lib/noticeName';
 import { signInOffered } from './lib/signInAvailability';
 import { noteProjectUsed, runStartImport } from './lib/startImportDiscard';
+import { droppedCommandNotice } from './lib/droppedCommandNotice';
+import { commandBarOpenAfterToggle } from './lib/assistantToggle';
 import { useConfirm } from './components/ConfirmDialog';
 import {
   describeFailure as describePlainFailure,
@@ -16644,31 +16646,20 @@ export function App() {
     // mistake is taken back from the toast, its picks and values as they were.
     const dropped = inPlaceRef.current.takeDropped();
     if (!dropped) return;
+    const manager = managerRef.current;
     announce(
-      `${dropped.title} canceled · ${dropped.picks > 1 ? `${dropped.picks} picks` : 'its values were'} dropped`,
-      {
-        label: 'Undo',
-        run: () => {
-          if (interactionRef.current.mode === 'sketch') {
-            setStatus(
-              `Finish the sketch before going back to ${dropped.title}.`,
-              { refusal: true }
-            );
-            return;
-          }
-          const clear = () => {
+      ...droppedCommandNotice(dropped, {
+        canEdit: ensureCanEdit,
+        sketching: () => interactionRef.current.mode === 'sketch',
+        resume: () =>
+          managerRef.current === manager &&
+          inPlaceRef.current.resume(dropped, () => {
             cancelPanel();
             setMeasuring(false);
             clearMeasurementPicks();
-          };
-          if (!inPlaceRef.current.resume(dropped, clear)) {
-            setStatus(
-              `${dropped.title} can’t be brought back: the model has changed since.`,
-              { refusal: true }
-            );
-          }
-        }
-      }
+          }),
+        refuse: (message) => setStatus(message, { refusal: true })
+      })
     );
   }
 
@@ -22421,7 +22412,10 @@ export function App() {
     if (refuseHistoryElsewhere('undo', options?.announced ?? null)) return;
     if (!managerRef.current.canUndo) {
       // Nothing happened: the tool and the pick stay as they are.
-      setStatus(nothingToStepMessage('undo'), { neutral: true });
+      setStatus(
+        nothingToStepMessage('undo', managerRef.current.undoFloorTrimmed),
+        { neutral: true }
+      );
       return;
     }
     // Tweak mode locks modeling, not parameters: an undo entry that touched
@@ -42011,10 +42005,9 @@ export function App() {
           }
           return;
         }
-        if (!assistantHidden && assistantCollapsed) {
-          yieldStage();
-          // The bar is the stream's composer, so the next key types there.
-          setPaletteOpen(true);
+        if (!assistantHidden) {
+          if (assistantCollapsed) yieldStage();
+          setPaletteOpen(commandBarOpenAfterToggle(assistantCollapsed));
         }
         setPanelState((current) => ({
           ...current,

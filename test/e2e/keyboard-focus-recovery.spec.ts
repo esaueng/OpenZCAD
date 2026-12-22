@@ -17,9 +17,13 @@ import {
  *   has no instrument rail, leaving nothing that showed or ended the cut.
  */
 
-async function createProject(page: Page, name: string) {
+async function createProject(
+  page: Page,
+  name: string,
+  api: Parameters<typeof stubApi>[1] = {}
+) {
   page.setDefaultTimeout(15_000);
-  await stubApi(page);
+  await stubApi(page, api);
   await page.goto('/');
   await page.getByLabel('Project name').fill(name);
   await page.getByRole('button', { name: 'New project' }).click();
@@ -105,4 +109,50 @@ test('a cut turned on from command search in View mode shows there and turns off
   const turnOff = line.getByRole('button', { name: 'Turn off section view' });
   await turnOff.click();
   await expect(turnOff).toHaveCount(0);
+});
+
+test('Ctrl+J twice gives the next shortcut back to the workspace', async ({
+  page
+}) => {
+  await createProject(page, 'Assistant key', { assistantEnabled: true });
+  const field = page.getByRole('combobox', { name: 'Search commands' });
+  const panel = page.locator('.assistant-panel');
+  await page.keyboard.press('Control+j');
+  await expect(panel).toBeVisible();
+  await expect(field).toBeFocused();
+  await page.keyboard.press('Control+j');
+  await expect(panel).toBeHidden();
+  await expect(field).not.toBeFocused();
+  await page.keyboard.press('b');
+  await expect(field).toHaveValue('');
+  await expect(page.getByRole('group', { name: 'Box command' })).toBeVisible();
+});
+
+test('Undo on a dropped command waits for a workspace that can edit', async ({
+  page
+}) => {
+  await createProject(page, 'Dropped command');
+  const box = page.getByRole('group', { name: 'Box command' });
+  await page.keyboard.press('b');
+  await expect(box).toBeVisible();
+  await page.keyboard.type('35');
+  await page.keyboard.press('Enter');
+  await page
+    .getByRole('button', { name: /^Sphere/ })
+    .first()
+    .click();
+  const notice = page.locator('.toast', { hasText: 'Box canceled' });
+  await expect(notice).toBeVisible();
+  // Its Undo stays up while it is hovered or focused.
+  await page.keyboard.press('v');
+  const view = page
+    .getByRole('group', { name: 'Workspace mode' })
+    .getByRole('button', { name: 'View', exact: true });
+  await view.click();
+  await expect(view).toHaveAttribute('aria-pressed', 'true');
+  await notice.getByRole('button', { name: 'Undo' }).click();
+  await expect(page.getByRole('contentinfo')).toContainText(
+    'Cannot go back to Box'
+  );
+  await expect(box).toHaveCount(0);
 });

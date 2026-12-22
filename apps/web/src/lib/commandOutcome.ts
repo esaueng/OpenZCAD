@@ -7,6 +7,7 @@
  */
 
 import type { WorkspaceMode } from './panelState';
+import { UNDO_FLOOR_TRIMMED_REASON } from './toasts';
 
 export const PAST_TENSE: Readonly<Record<string, string>> = {
   add: 'Added',
@@ -116,9 +117,15 @@ export function historyStepMessage(
   return trimmed ? `${verb} ${trimmed}.` : `${verb} the last change.`;
 }
 
-/** Undo or Redo pressed with no step left: nothing happened, and it says so. */
-export function nothingToStepMessage(step: 'undo' | 'redo'): string {
-  return `Nothing to ${step}.`;
+/**
+ * Undo or Redo pressed with no step left: nothing happened, and it says so.
+ * `floorTrimmed`: older steps were dropped, so there was something to undo.
+ */
+export function nothingToStepMessage(
+  step: 'undo' | 'redo',
+  floorTrimmed = false
+): string {
+  return floorTrimmed ? `${UNDO_FLOOR_TRIMMED_REASON}.` : `Nothing to ${step}.`;
 }
 
 /**

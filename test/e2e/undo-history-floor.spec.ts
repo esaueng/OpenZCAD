@@ -82,4 +82,8 @@ test('says the undo history was trimmed only when undo reaches its floor', async
   await expect(page.getByLabel('Expression for p0')).toHaveCount(1);
   await page.waitForTimeout(500);
   await expect(notice).toHaveCount(0);
+  // The status line does not deny the steps that were dropped either.
+  await expect(page.getByRole('contentinfo')).toContainText(
+    'No older undo steps kept.'
+  );
 });
