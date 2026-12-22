@@ -560,7 +560,7 @@
   /* A parameter: its value a finger tall, its type a picker of the same
      size, and what it can do in the menu at the row's end. */
   .model-panel :is(.param-row, .param-clearance) {
-    grid-template-columns: minmax(0, 1fr) 64px minmax(0, max-content) 44px;
+    grid-template-columns: minmax(72px, 1fr) 64px minmax(0, max-content) 44px;
     column-gap: 2px;
     min-height: 44px;
   }
@@ -568,7 +568,7 @@
   @supports (field-sizing: content) {
     .model-panel :is(.param-row, .param-clearance) {
       grid-template-columns:
-        minmax(0, 1fr) minmax(64px, max-content) minmax(0, max-content)
+        minmax(72px, 1fr) minmax(64px, max-content) minmax(0, max-content)
         44px;
     }
   }
@@ -603,6 +603,44 @@
   .model-panel .param-quantity-chip.suggested::after {
     top: 11px;
     right: 7px;
+  }
+
+  /* A panel too narrow for a name beside the field, the type and the menu
+     (an iPad in Split View docks one at 175 to 220px, where the name had 0
+     to 43px and broke a letter to a line): the name takes a line of its own
+     over them. */
+  .model-panel-body {
+    container: model-panel-body / inline-size;
+  }
+
+  @container model-panel-body (max-width: 240px) {
+    .model-panel :is(.param-row, .param-clearance) {
+      grid-template-columns: minmax(0, 1fr) minmax(44px, max-content) 44px;
+      row-gap: 0;
+      padding-bottom: var(--sp-1);
+    }
+
+    .model-panel :is(.param-row, .param-clearance) > * {
+      grid-row: 2;
+    }
+
+    .model-panel :is(.param-row, .param-clearance) > :first-child {
+      grid-area: 1 / 1 / auto / -1;
+    }
+
+    .model-panel :is(.param-row, .param-clearance) > .row-more {
+      grid-column: 3;
+    }
+
+    /* The rest of the row is the field's; the row's menu renames too. */
+    .model-panel :is(.param-row, .param-clearance) > .param-expression {
+      width: 100%;
+      max-width: none;
+    }
+
+    .model-panel .param-name-button {
+      min-height: 32px;
+    }
   }
 
   .object-toolbar .object-filter :is(select, input) {
