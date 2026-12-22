@@ -155,7 +155,7 @@
     <main>
       <p><a href="/">← Back to OpenZCAD</a></p>
       <h1>Privacy policy</h1>
-      <p class="muted">Effective December 17, 2026</p>
+      <p class="muted">Effective December 22, 2026</p>
 
       <section class="summary" aria-labelledby="summary">
         <h2 id="summary" style="border-top: 0; margin-top: 12px">In short</h2>
@@ -216,7 +216,7 @@
           <li><a href="#processors">Who else processes your data</a></li>
           <li><a href="#retention">How long we keep data</a></li>
           <li><a href="#deletion">Deleting data and your rights</a></li>
-          <li><a href="#desktop">The macOS desktop app</a></li>
+          <li><a href="#desktop">The macOS, iPhone and iPad apps</a></li>
           <li><a href="#security">Security</a></li>
           <li><a href="#self-hosted">Self-hosted deployments</a></li>
           <li><a href="#transfers">International transfers</a></li>
@@ -230,9 +230,12 @@
       <p>
         OpenZCAD is a browser-based CAD application. This policy covers the
         hosted OpenZCAD service at <a href="https://zcad.app">zcad.app</a> and
-        the OpenZCAD desktop app for macOS when it is connected to that service.
-        The service is operated by Esau Engineering LLC (“we”, “us”). Contact us
-        by email at <a href="mailto:help@zcad.app">help@zcad.app</a>.
+        <a href="https://beta.zcad.app">beta.zcad.app</a>, and the OpenZCAD apps
+        for macOS, iPhone and iPad when they are connected to that service.
+        zcad.app and beta.zcad.app are separate: each has its own accounts,
+        projects, settings and privacy choices, even if you use the same email
+        address. The service is operated by Esau Engineering LLC (“we”, “us”).
+        Contact us by email at <a href="mailto:help@zcad.app">help@zcad.app</a>.
       </p>
       <p>
         This policy is governed by the laws of the State of Michigan, United
@@ -285,7 +288,10 @@
           <strong>Sessions.</strong> A random session token in a cookie; we
           store only a hash of it. A session lasts 30 days unless you sign out
           first. Using it extends it, but never beyond 90 days after you signed
-          in.
+          in. The macOS, iPhone and iPad apps use sign-in tokens instead of a
+          cookie, and we store only hashes of them. An app can stay signed in
+          for as long as it connects at least once every 30 days; the 90-day
+          limit does not apply to it.
         </li>
         <li>
           <strong>Abuse protection.</strong> The sign-in form uses Cloudflare
@@ -322,12 +328,12 @@
       <p>
         Unless a project is end-to-end encrypted, its document, name,
         parameters, sketches and text, feature history, saved revisions,
-        imported files, meshes, thumbnails, measurements and workspace view
-        state are stored in readable form. Cloudflare encrypts stored data at
-        rest, which protects against lost disks but not against us, anyone who
-        gains control of our Cloudflare account or server code, Cloudflare staff
-        with access, or legal demands. The server reads these projects to check
-        and convert them, merge live edits, serve share links and name the
+        imported files, meshes, thumbnails, measurements, comments and workspace
+        view state are stored in readable form. Cloudflare encrypts stored data
+        at rest, which protects against lost disks but not against us, anyone
+        who gains control of our Cloudflare account or server code, Cloudflare
+        staff with access, or legal demands. The server reads these projects to
+        check and convert them, merge live edits, serve share links and name the
         project in invitation emails.
       </p>
       <h3>End-to-end encrypted projects</h3>
@@ -358,9 +364,9 @@
       <p>
         For an encrypted project, the server stores only encrypted data for the
         project document and every saved version, its name, save-state names and
-        reasons, imported files and meshes, thumbnails, measurements, workspace
-        view state, archived exports and share-link snapshots. Invitation emails
-        for encrypted projects do not name the project.
+        reasons, imported files and meshes, thumbnails, measurements, comments,
+        workspace view state, archived exports and share-link snapshots.
+        Invitation emails for encrypted projects do not name the project.
       </p>
       <h3>What the server still sees</h3>
       <ul>
@@ -376,16 +382,21 @@
           which account and which device signed each saved version, and which
           encryption key generation it uses;
         </li>
+        <li>
+          which members wrote comments, from which device and when, and when a
+          share link’s visitors commented;
+        </li>
         <li>presence (active or idle) during live editing;</li>
         <li>
-          your device list: device labels, their public keys, and when devices
-          and unlock methods were added or removed;
+          your device list: device labels, their public keys, when devices and
+          unlock methods were added or removed, and the first and last day each
+          device was recorded using your encryption keys;
         </li>
         <li>your contacts list: whose keys you have verified, and when;</li>
         <li>
           the format fields of each encrypted item (its kind, size, format and
           schema version), your shelf state, and whether you allowed the
-          assistant on a project.
+          assistant or your own AI agent on a project.
         </li>
       </ul>
       <h3>What encryption does not protect against</h3>
@@ -399,6 +410,11 @@
           The AI assistant, which must send what it reads to an AI provider in
           readable form; it asks first (see
           <a href="#assistant">The AI assistant</a>).
+        </li>
+        <li>
+          An AI agent that you, or another member who can edit the project,
+          connect to it. It passes what it reads to the AI model it uses (see
+          <a href="#own-agent">Your own AI agent</a>).
         </li>
         <li>
           Copies a member made before being removed; removal protects only later
@@ -454,6 +470,16 @@
           project. Anyone who has the full link can. Visitors’ browsers trust a
           link only while its owner has confirmed sharing within the last 30
           days, and you can revoke it at any time.
+        </li>
+        <li>
+          <strong>Comments.</strong> Members can comment on a project. If you
+          let a share link take comments, its visitors can too, without an
+          account, under a name they type. We store each comment, the name on
+          it, when it was made, and who marked a thread resolved and when. On an
+          encrypted project, the text, any name a visitor types and who resolved
+          a thread are encrypted. Members can read every comment. Visitors of a
+          link that takes comments can read those made through it and, on a
+          standard project, may see the others as well.
         </li>
       </ul>
 
@@ -539,6 +565,19 @@
         counters for usage limits. What has been sent to a provider cannot be
         recalled.
       </p>
+      <p id="own-agent">
+        <strong>Your own AI agent.</strong> Separately, you can connect an AI
+        agent that runs on your computer to a project you can edit. It can then
+        read the whole project, your selection and a picture of the view, and
+        passes what it reads to the AI model it uses, under that provider’s
+        terms, not ours. On an encrypted project, it can read nothing until you
+        allow it for that project. The connection runs through our server
+        end-to-end encrypted, so we cannot read it. We see which account
+        connected, the network address that opened the connection, and the time
+        and size of its messages. We count how much data your connections use
+        each month. The count is cleared after the month ends, or when you
+        delete your cloud profile or all cloud data.
+      </p>
 
       <h2 id="analytics">10. Analytics</h2>
       <p>
@@ -557,16 +596,16 @@
           hosted browser app contributes one count when a loaded page first
           becomes visible. The request has an empty body and sends no sign-in
           cookie or referrer. With Cloud features off, Do Not Track or Global
-          Privacy Control enabled, or in the desktop app, this browser count is
-          skipped. Beta and stable have separate totals.
+          Privacy Control enabled, or in the desktop, iPhone or iPad app, this
+          browser count is skipped. Beta and stable have separate totals.
         </li>
         <li>
           <strong>Optional usage analytics</strong> (off unless you turn them on
           in Settings → Privacy &amp; data): fixed event names with fixed value
           ranges, such as which kind of feature was used and size and timing
           ranges. The choice applies to that browser only. Do Not Track and
-          Global Privacy Control turn them off, the desktop app never sends
-          them, and turning them off stops sending immediately.
+          Global Privacy Control turn them off, the desktop, iPhone and iPad
+          apps never send them, and turning them off stops sending immediately.
         </li>
         <li>
           <strong>Cloud account statistics</strong> (off unless you allow them):
@@ -587,10 +626,16 @@
 
       <h2 id="cookies">11. Cookies and browser storage</h2>
       <p>
-        The app sets one cookie, <code>__Host-openzcad_session</code>, when you
-        sign in. It keeps you signed in, is sent only to our server over HTTPS,
-        cannot be read by the page’s scripts, and expires after 30 days or when
-        you sign out. We use no advertising or cross-site tracking cookies.
+        The app sets two cookies when you sign in.
+        <code>__Host-openzcad_session</code> keeps you signed in. It lasts 30
+        days, extended as you use the app to at most 90 days after you signed
+        in, and is removed when you sign out.
+        <code>__Host-openzcad_known_device</code> holds a random ID that marks
+        this browser as one you have signed in from, so you can still get a
+        sign-in code when codes to your address are being limited. It lasts 180
+        days and stays after you sign out or delete your account. Both are sent
+        only to our server over HTTPS and cannot be read by the page’s scripts.
+        We use no advertising or cross-site tracking cookies.
       </p>
       <p>
         The app loads no third-party scripts except Cloudflare Turnstile on the
@@ -611,8 +656,10 @@
       <h2 id="email">12. Emails we send</h2>
       <p>
         We send sign-in codes to your address, and invitation emails to the
-        people you invite. We send no marketing email. Emails are sent through
-        Cloudflare’s email service.
+        people you invite. We also email account holders about significant
+        changes to our terms, and before the price of a paid plan changes. We
+        send no marketing email. Emails are sent through Cloudflare’s email
+        service.
       </p>
 
       <h2 id="payments">13. Payments</h2>
@@ -727,6 +774,13 @@
             </td>
           </tr>
           <tr>
+            <td>App Attest key records (iPhone and iPad)</td>
+            <td>
+              Kept without a set expiry; see
+              <a href="#desktop">The macOS, iPhone and iPad apps</a>
+            </td>
+          </tr>
+          <tr>
             <td>Invitations and share links</td>
             <td>
               Kept for the life of the project or until the relevant account is
@@ -781,7 +835,8 @@
       <h2 id="deletion">16. Deleting data and your rights</h2>
       <p>
         Signed in, open Settings → Privacy &amp; data → Delete cloud data. Each
-        choice asks you to confirm.
+        choice asks you to confirm. Deleting data at zcad.app does not delete
+        anything at beta.zcad.app, or the other way round.
       </p>
       <ul>
         <li>
@@ -800,12 +855,21 @@
           although deleting your encryption key records means your account
           cannot reopen those cloud copies. Their share links stop working. If
           you had turned Project sharing off, we keep that one setting, so their
-          collaborators stay blocked.
+          collaborators stay blocked. Comments you wrote stay. In unencrypted
+          projects, they and threads you marked resolved keep your display name
+          (the part of your email address before the “@”). In encrypted
+          projects, other members may no longer see them.
         </li>
         <li>
           <strong>Delete all cloud data:</strong> your profile and every project
           you own. Collaborators lose access to your projects, and your
-          memberships, invitations and share links are removed.
+          memberships, invitations and share links are removed, along with the
+          comments you wrote as a member of other people’s projects. A thread
+          you started goes with every reply in it, including other people’s; in
+          an encrypted project, their replies are hidden, not deleted. In other
+          people’s unencrypted projects, threads you marked resolved stay
+          resolved, without your name. Comments you made through someone else’s
+          share link stay, unless they are replies in a deleted thread.
         </li>
       </ul>
       <p>
@@ -824,14 +888,29 @@
         <a href="mailto:help@zcad.app">help@zcad.app</a>.
       </p>
 
-      <h2 id="desktop">17. The macOS desktop app</h2>
+      <h2 id="desktop">17. The macOS, iPhone and iPad apps</h2>
       <p>
-        The desktop app works on projects on your Mac. When you sign in, it
-        connects to the hosted service at zcad.app, and this policy applies. You
-        approve the sign-in in your browser; the app keeps its sign-in
-        credential and, if you set up encryption, its device keys in the macOS
-        Keychain, and the app’s web view never receives the private key bytes.
-        The desktop app never sends optional usage analytics.
+        The apps work on projects on your device. Unless you turn Cloud features
+        off, they contact zcad.app even while you are signed out, for example
+        each time they start, to check the service and its sign-in options. They
+        send your projects and account data only after you sign in. This policy
+        applies either way. The apps never send optional usage analytics.
+      </p>
+      <p>
+        On a Mac, you approve the sign-in in your browser; the app keeps its
+        sign-in credential and, if you set up encryption, its device keys in the
+        macOS Keychain, and the app’s web view never receives the private key
+        bytes.
+      </p>
+      <p>
+        On an iPhone or iPad, the app keeps its sign-in credential in the
+        device’s Keychain. If you set up encryption, its device keys are stored
+        as they are in a browser. To show that a sign-in comes from the genuine
+        app, your device asks Apple’s App Attest service to certify a key made
+        for that install. We store the key’s ID and public key, a use counter,
+        and when it was created and last used, and link the key to your
+        sign-ins. We keep this record without a set expiry: deleting your
+        profile removes its link to your account, not the record.
       </p>
 
       <h2 id="security">18. Security</h2>
