@@ -11842,7 +11842,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
             title={editDisabledReason ?? undefined}
             onClick={() => fitViews()}
           >
-            Fit views to sheet
+            Fit views
           </button>
         )}
         {exportReason === partRowReason && partRowMismatches[0]?.offer && (

@@ -3456,7 +3456,7 @@ describe('DrawingWorkspace QA fixes', () => {
 
     // The banner that names the way out offers it (J13).
     await userEvent.click(
-      within(banner).getByRole('button', { name: 'Fit views to sheet' })
+      within(banner).getByRole('button', { name: 'Fit views' })
     );
     // One command, so one undo puts the layout back.
     expect(onCommand).toHaveBeenCalledTimes(1);
