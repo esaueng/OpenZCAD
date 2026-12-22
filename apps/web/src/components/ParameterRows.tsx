@@ -17,6 +17,7 @@ import type {
 import { useLengthReadout } from '../lib/displayUnits';
 import { formatNumber } from '../lib/model';
 import { parameterDisplayName } from '../lib/parameterDisplayName';
+import { parameterUnit } from '../lib/parameterUnit';
 import {
   EXPRESSION_FIELD_PROPS,
   readTypedExpression,
@@ -60,6 +61,12 @@ export interface ParameterRowActions {
   label: string;
   /** Present where the row may be renamed: opens its name for editing. */
   rename?: () => void;
+  /** Present where the row's type may be changed (F05). */
+  type?: {
+    current: string;
+    options: readonly { value: string; label: string; detail?: string }[];
+    set(value: string): void;
+  };
   /** Present where the Tweak curation applies, with whether it is on. */
   tweak?: { shown: boolean; set(shown: boolean): void };
   /** Present where the row may be deleted. */
@@ -145,6 +152,12 @@ interface ParameterRowProps extends ToggleBindingProps {
   ) => void | Promise<string | null>;
   /** A unitless parameter's likely quantity, offered but never applied. */
   suggestedQuantity?: ParameterKind | null;
+  /**
+   * An untyped parameter only ever used as a length
+   * (`parametersMeasuringLength`): its number is labelled with the document's
+   * unit, as a typed length's is.
+   */
+  measuresLength?: boolean;
 }
 
 const QUANTITY_LABELS: Record<ParameterKind | 'unitless', string> = {
@@ -226,6 +239,7 @@ export function ParameterRow({
   readableName = false,
   onSetQuantity,
   suggestedQuantity = null,
+  measuresLength = false,
   parameter,
   value,
   onSet,
@@ -253,10 +267,14 @@ export function ParameterRow({
   // identifier, keep the exact spelling as the single visible name.
   const useIdentifier =
     displayName.toLowerCase() === parameter.name.toLowerCase();
+  // Only where an expression can be typed from it: Tweak reads as a panel of
+  // controls, each label in sentence case.
+  const exactSpelling = useIdentifier && (onRename || onDelete);
   const readableLabel = (
     <span className="param-readable-name">
-      <span>{useIdentifier ? parameter.name : displayName}</span>
-      {!useIdentifier && <code>{parameter.name}</code>}
+      <span>{exactSpelling ? parameter.name : displayName}</span>
+      {/* A touch row names it in its menu instead: one line a row. */}
+      {!useIdentifier && !Frame && <code>{parameter.name}</code>}
     </span>
   );
   const [expression, setExpression] = useState(parameter.expression);
@@ -430,6 +448,40 @@ export function ParameterRow({
     }
   }
 
+  /** F05: gives the parameter a type, from the row's picker or its menu. */
+  const chooseQuantity = (next: ParameterKind | 'unitless') => {
+    if (!onSetQuantity) return;
+    // Each choice supersedes the last: its refusal clears now, and a slower
+    // answer to an earlier choice is ignored.
+    const token = ++quantitySubmission.current;
+    // Choosing a type blurs the expression first, starting its commit; the
+    // retype would supersede it with the stored expression. It carries the
+    // draft instead, and the expression commit's own answer is dropped.
+    const draft =
+      submittingExpression.current ??
+      (changedByUser.current &&
+      expression.trim() &&
+      expression.trim() !== parameter.expression
+        ? expression.trim()
+        : undefined);
+    if (draft !== undefined) {
+      ++submission.current;
+      submittingExpression.current = null;
+      changedByUser.current = false;
+      setPending(false);
+    }
+    setError(null);
+    void (async () => {
+      const refusal = await onSetQuantity(
+        parameter.name,
+        next === 'unitless' ? null : next,
+        ...(draft !== undefined ? [draft] : [])
+      );
+      if (token !== quantitySubmission.current) return;
+      setError(refusal ? { message: refusal, detailsAvailable: false } : null);
+    })();
+  };
+
   const typeHint = parameterTypeHint(parameter.quantity, suggestedQuantity);
   const saveReproduction = error ? reproductionFor?.(error.message) : undefined;
   const describable = onDescribe && parameter.exposed === true;
@@ -446,6 +498,14 @@ export function ParameterRow({
   const formattedValue = value === undefined ? 'err' : formatQuantity(value);
   const showValue =
     value === undefined || formattedValue !== parameter.expression.trim();
+  // What the stored number is in, muted beside it: never in the field, whose
+  // text is the expression.
+  const unit = parameterUnit(parameter, units, measuresLength);
+  const valueText = !showValue
+    ? unit
+    : converted || value === undefined
+      ? formattedValue
+      : `${formattedValue}${unit === '°' ? '' : ' '}${unit}`.trim();
   const rowRef = useRef<HTMLDivElement | null>(null);
   const startRename = () => {
     setNameDraft(parameter.name);
@@ -466,8 +526,28 @@ export function ParameterRow({
   };
   const actions: ParameterRowActions = {
     name: parameter.name,
-    label: useIdentifier ? parameter.name : displayName,
+    label: useIdentifier
+      ? parameter.name
+      : `${displayName} · ${parameter.name}`,
     ...(onRename ? { rename: startRename } : {}),
+    ...(onSetQuantity && !parameter.toggle
+      ? {
+          type: {
+            current: parameter.quantity ?? 'unitless',
+            options: QUANTITY_OPTIONS.map((option) => ({
+              value: option,
+              label: QUANTITY_LABELS[option],
+              ...(option === 'unitless'
+                ? { detail: 'Any use' }
+                : option === suggestedQuantity && !parameter.quantity
+                  ? { detail: 'Suggested by its uses' }
+                  : {})
+            })),
+            set: (next: string) =>
+              chooseQuantity(next as ParameterKind | 'unitless')
+          }
+        }
+      : {}),
     ...(onExpose
       ? {
           tweak: {
@@ -637,15 +717,23 @@ export function ParameterRow({
           {/* In a touch frame its own element, so the row can set the
                 value under the field and the type beside it. */}
           {Frame ? (
-            <span className="param-value-text">
-              {showValue ? formattedValue : ''}
-            </span>
-          ) : showValue ? (
-            formattedValue
+            <>
+              <span className="param-value-text">
+                {showValue ? valueText : ''}
+              </span>
+              <span className="param-unit">{showValue ? '' : unit}</span>
+            </>
+          ) : onSetQuantity ? (
+            // The unit is the picker's own label here.
+            showValue ? (
+              formattedValue
+            ) : (
+              ''
+            )
           ) : (
-            ''
+            valueText
           )}
-          {onSetQuantity && (
+          {onSetQuantity && !Frame && (
             <span
               className={`param-quantity-chip${suggestedQuantity && !parameter.quantity ? ' suggested' : ''}`}
             >
@@ -653,9 +741,11 @@ export function ParameterRow({
                     reads as a picker. The select lies over them, unseen, and
                     lists the types by their full names. */}
               <span className="param-quantity-glyph" aria-hidden="true">
-                {QUANTITY_GLYPHS[
-                  (parameter.quantity ?? 'unitless') as ParameterKind
-                ] ?? parameter.quantity}
+                {unit ||
+                  (QUANTITY_GLYPHS[
+                    (parameter.quantity ?? 'unitless') as ParameterKind
+                  ] ??
+                    parameter.quantity)}
               </span>
               <ChevronDown size={9} aria-hidden="true" />
               <Tooltip
@@ -673,44 +763,11 @@ export function ParameterRow({
                   // show under the tooltip.
                   title=""
                   value={parameter.quantity ?? 'unitless'}
-                  onChange={(event) => {
-                    const next = event.target.value as
-                      ParameterKind | 'unitless';
-                    // Each choice supersedes the last: its refusal clears now,
-                    // and a slower answer to an earlier choice is ignored.
-                    const token = ++quantitySubmission.current;
-                    // Choosing a type blurs the expression first, starting its
-                    // commit; the retype would supersede it with the stored
-                    // expression. It carries the draft instead, and the
-                    // expression commit's own answer is dropped.
-                    const draft =
-                      submittingExpression.current ??
-                      (changedByUser.current &&
-                      expression.trim() &&
-                      expression.trim() !== parameter.expression
-                        ? expression.trim()
-                        : undefined);
-                    if (draft !== undefined) {
-                      ++submission.current;
-                      submittingExpression.current = null;
-                      changedByUser.current = false;
-                      setPending(false);
-                    }
-                    setError(null);
-                    void (async () => {
-                      const refusal = await onSetQuantity(
-                        parameter.name,
-                        next === 'unitless' ? null : next,
-                        ...(draft !== undefined ? [draft] : [])
-                      );
-                      if (token !== quantitySubmission.current) return;
-                      setError(
-                        refusal
-                          ? { message: refusal, detailsAvailable: false }
-                          : null
-                      );
-                    })();
-                  }}
+                  onChange={(event) =>
+                    chooseQuantity(
+                      event.target.value as ParameterKind | 'unitless'
+                    )
+                  }
                 >
                   {QUANTITY_OPTIONS.map((option) => (
                     <option key={option} value={option}>
@@ -791,6 +848,7 @@ export function ParameterRow({
               <span>
                 {sentence(
                   parameterRefusalText(error.message, {
+                    name: parameter.name,
                     label: displayName,
                     typed: expression,
                     ...(names ? { names } : {})

@@ -57,13 +57,15 @@ const LOST_PICK = /\blineage (?:no longer exists|resolves to|is missing)/;
 
 /**
  * A refused parameter value as its row says it. The row already names the
- * parameter, so the document's `Parameter "width":` goes; a refusal from the
+ * parameter, so its own `Parameter "width":` goes; a refusal from the
  * rebuild says what the value does to the model rather than what the kernel
  * checked. The full text stays in the activity log, which View details opens.
  */
 export function parameterRefusalText(
   message: string,
   row: {
+    /** The parameter's own name, where it has one yet. */
+    name?: string;
     /** What the row calls the parameter. */
     label: string;
     /** What was typed. */
@@ -72,7 +74,11 @@ export function parameterRefusalText(
     names?: readonly string[];
   }
 ): string {
-  const own = message.replace(/^Parameter "[^"]*": /, '');
+  const [prefix = '', about] = /^Parameter "([^"]*)": /.exec(message) ?? [];
+  const own = message.slice(prefix.length);
+  // The value broke another parameter that reads this one: which, stays said.
+  if (about !== undefined && row.name !== undefined && about !== row.name)
+    return `${prefix}${plainExpressionReason(own, row.names)}`;
   const feature = /^Feature "([^"]*)": /.exec(own)?.[1];
   if (feature === undefined) return plainExpressionReason(own, row.names);
   if (NO_SIZE.test(own)) {

@@ -161,7 +161,6 @@ describe('TweakPanel refusals', () => {
     );
     expect(field).toHaveValue('abc');
     expect(field).toHaveAttribute('aria-invalid', 'true');
-    expect(screen.getByText('Model units: mm')).toBeVisible();
   });
   function parameter(name: string, expression: string): ParameterNode {
     return {

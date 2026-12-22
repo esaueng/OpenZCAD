@@ -10,7 +10,7 @@ import {
   type ReactNode
 } from 'react';
 import { createPortal } from 'react-dom';
-import { Eye, EyeOff, Pencil, Trash2 } from 'lucide-react';
+import { Check, Eye, EyeOff, Pencil, Ruler, Trash2 } from 'lucide-react';
 import { isTouchLongPress } from '../../lib/touchLongPress';
 import type { ContextMenuItem } from '../ContextMenu';
 import type { ParameterMenuAt, ParameterRowFrameProps } from '../ParameterRows';
@@ -100,6 +100,8 @@ export function ParameterSwipeRow({
   const gesture = useRef<Gesture | null>(null);
   const [offset, setOffset] = useState<number | null>(null);
   const [menu, setMenu] = useState<ParameterMenuAt | null>(null);
+  /** The second sheet, opened from Type in the first. */
+  const [typeMenu, setTypeMenu] = useState<ParameterMenuAt | null>(null);
   const open: SwipeSide | null = list?.open === actions.name ? 'end' : null;
   const counts = {
     start: 0,
@@ -185,6 +187,20 @@ export function ParameterSwipeRow({
   const items: ContextMenuItem[] = [
     ...(actions.rename
       ? [{ id: 'rename', label: 'Rename', icon: <Pencil size={20} /> }]
+      : []),
+    ...(actions.type
+      ? [
+          {
+            id: 'type',
+            label: 'Type',
+            detail:
+              actions.type.options.find(
+                (option) => option.value === actions.type?.current
+              )?.label ?? actions.type.current,
+            icon: <Ruler size={20} />,
+            submenu: true
+          }
+        ]
       : []),
     ...(actions.tweak
       ? [
@@ -293,10 +309,38 @@ export function ParameterSwipeRow({
               }}
               onSelect={(id) => {
                 if (id === 'rename') actions.rename?.();
+                if (id === 'type') setTypeMenu(menu);
                 if (id === 'tweak') actions.tweak?.set(!actions.tweak.shown);
                 if (id === 'delete') actions.remove?.();
               }}
               onClose={() => setMenu(null)}
+            />,
+            document.body
+          )
+        : null}
+      {typeMenu && actions.type
+        ? createPortal(
+            <CompactActionSheet
+              menu={{
+                x: typeMenu.clientX,
+                y: typeMenu.clientY,
+                heading: `Type of ${actions.label}`,
+                items: actions.type.options.map((option) => ({
+                  id: option.value,
+                  label: option.label,
+                  ...(option.detail ? { detail: option.detail } : {}),
+                  icon:
+                    option.value === actions.type?.current ? (
+                      <Check size={20} />
+                    ) : (
+                      <span />
+                    )
+                }))
+              }}
+              onSelect={(id) => {
+                if (id !== actions.type?.current) actions.type?.set(id);
+              }}
+              onClose={() => setTypeMenu(null)}
             />,
             document.body
           )

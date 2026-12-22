@@ -67,6 +67,17 @@ describe('parameterRefusalText', () => {
     ).toBe('Finish the expression, for example 4 + 2.');
   });
 
+  it('keeps the name of another parameter the value breaks', () => {
+    expect(
+      parameterRefusalText(`Parameter "ratio": ${thrownBy('1 / 0')}`, {
+        ...row,
+        name: 'width'
+      })
+    ).toBe(
+      'Parameter "ratio": This has no result. Check for a division by zero.'
+    );
+  });
+
   it('says a size of zero or less is no size', () => {
     const message = 'Feature "Base plate": Box dimensions must be positive.';
     expect(parameterRefusalText(message, row)).toBe(

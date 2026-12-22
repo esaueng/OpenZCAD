@@ -22,6 +22,7 @@ export type ParametersPanelProps = Pick<
   | 'onParameterAddRefused'
   | 'onSetParameterQuantity'
   | 'parameterQuantitySuggestions'
+  | 'parametersInUnits'
   | 'onViewActivityLog'
   | 'refusalReproductionFor'
   | 'onPreviewParameter'
@@ -58,6 +59,7 @@ export function ParametersPanel({
   onParameterAddRefused,
   onSetParameterQuantity,
   parameterQuantitySuggestions,
+  parametersInUnits,
   onViewActivityLog,
   refusalReproductionFor,
   onPreviewParameter,
@@ -94,6 +96,7 @@ export function ParametersPanel({
             suggestedQuantity={
               parameterQuantitySuggestions?.[parameter.name] ?? null
             }
+            measuresLength={parametersInUnits?.has(parameter.name) ?? false}
             onViewDetails={onViewActivityLog}
             {...(refusalReproductionFor
               ? {

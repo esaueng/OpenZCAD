@@ -19,6 +19,8 @@ interface TweakPanelProps {
    */
   onPhoneSheetShown?(): void;
   units?: UnitSystem;
+  /** Untyped parameters only ever used as a length. */
+  parametersInUnits?: ReadonlySet<string>;
   parameters: ParameterNode[];
   parameterValues: Record<string, number>;
   canExport: boolean;
@@ -94,6 +96,7 @@ interface TweakPanelProps {
 export function TweakPanel({
   onPhoneSheetShown,
   units,
+  parametersInUnits,
   parameters,
   parameterValues,
   parameterMinimums,
@@ -349,13 +352,6 @@ export function TweakPanel({
             {parameters.length > 0 && (
               <p className="muted tweak-panel-intro">
                 Change a value and press Enter, or use an on/off toggle.
-                {units && (
-                  <span className="tweak-model-units">
-                    {/* The unit a typed parameter value is read in: the
-                        stored one, whatever the display unit (I03). */}
-                    Model units: {units}
-                  </span>
-                )}
               </p>
             )}
             {configuration && configuration.rows.length > 0 && (
@@ -390,6 +386,9 @@ export function TweakPanel({
                       value={parameterValues[parameter.name]}
                       minimum={parameterMinimums?.[parameter.name]}
                       {...(units ? { units } : {})}
+                      measuresLength={
+                        parametersInUnits?.has(parameter.name) ?? false
+                      }
                       onSet={onSetParameter}
                       onViewDetails={onViewActivityLog}
                       onPreview={onPreviewParameter}

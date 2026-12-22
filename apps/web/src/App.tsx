@@ -1406,6 +1406,7 @@ import type CompactPanelBodyComponent from './components/compact/CompactPanels';
 import type { ModelPanelSource } from './components/modelPanels/modelPanelProps';
 import { useBuildToolNavigation } from './hooks/useBuildToolNavigation';
 import { parameterDisplayName } from './lib/parameterDisplayName';
+import { parametersMeasuringLength } from './lib/parameterUnit';
 import { featurePaletteLabel, withDistinctLabels } from './lib/paletteLabels';
 import { DISPLAY_MODE_LABELS, DISPLAY_MODE_ORDER } from './lib/displayMode';
 import { ContextMenu, type ContextMenuState } from './components/ContextMenu';
@@ -11769,6 +11770,12 @@ export function App() {
   const parameterQuantitySuggestions = useMemo(
     (): Record<string, ParameterKind> =>
       doc ? suggestParameterQuantities(doc) : {},
+    [doc]
+  );
+  // Which untyped ones are only ever lengths: labelled with the unit.
+  const parametersInUnits = useMemo(
+    (): ReadonlySet<string> =>
+      doc ? parametersMeasuringLength(doc) : new Set(),
     [doc]
   );
   // What Tweak mode and a share link offer. An uncurated document offers
@@ -44856,6 +44863,7 @@ export function App() {
         : Promise.resolve(`Parameter ${name} does not exist.`);
     },
     parameterQuantitySuggestions,
+    parametersInUnits,
     onViewActivityLog: openActivityLog,
     refusalReproductionFor: (name, message) =>
       saveRefusalReproduction(
@@ -45577,6 +45585,7 @@ export function App() {
             parameters={exposedParameters}
             parameterValues={parameterScope.scope}
             parameterMinimums={liveParameterMinimums}
+            parametersInUnits={parametersInUnits}
             modelError={parameterModelError}
             onPreviewParameter={handlePreviewParameter}
             onSetParameter={(name, expression) =>
@@ -46045,6 +46054,7 @@ export function App() {
           <TweakPanel
             onPhoneSheetShown={requestClearStage}
             units={doc?.units}
+            parametersInUnits={parametersInUnits}
             modelError={parameterModelError}
             parameters={exposedParameters}
             parameterValues={parameterScope.scope}

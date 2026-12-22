@@ -1845,10 +1845,31 @@
       );
   }
 
-  .app-shell[data-shell='compact'] .numeric-keypad .keypad-key:last-child {
+  .app-shell[data-shell='compact'] .numeric-keypad .keypad-key.is-backspace {
     grid-column: 5;
     grid-row: 1 / span 4;
   }
+
+  /* With another value to type, the column is shared with Next. */
+  .app-shell[data-shell='compact']
+    .numeric-keypad
+    .keypad-key.is-backspace:not(:last-child) {
+    grid-row: 1 / span 2;
+  }
+
+  .app-shell[data-shell='compact'] .numeric-keypad .keypad-key.is-next {
+    grid-column: 5;
+    grid-row: 3 / span 2;
+  }
+}
+
+/* The command's Done, just above, is the one filled confirm: this tick only
+   puts the keypad away. */
+.app-shell[data-shell='compact']
+  .numeric-keypad[data-command-value]
+  .keypad-commit:not(:disabled) {
+  background: var(--color-surface);
+  color: var(--color-text);
 }
 
 /* A card whose work is a handle on the model (a region's Extrude) gives
@@ -4000,17 +4021,18 @@
   display: none;
 }
 
-.compact-panel-list .param-row .param-quantity-chip {
+/* What the number is in: its own column, so the fields stay in one line. */
+.compact-panel-list .param-unit {
   grid-area: type;
+  min-width: 2.2em;
+  color: var(--color-text-muted);
+  font-family: var(--font-ui);
+  font-size: 13px;
 }
 
 .compact-panel-list .param-name,
 .compact-panel-list .param-readable-name {
   font-size: 17px;
-}
-
-.compact-panel-list .param-readable-name code {
-  font-size: 13px;
 }
 
 /* The name is the row's menu: it reads as the row's title, not a link. */
@@ -4047,12 +4069,6 @@
 .compact-panel-list .param-toggle {
   height: var(--compact-target);
   font-size: 15px;
-}
-
-.compact-panel-list .param-quantity-chip {
-  /* Its picker fills the chip inside its 1px border. */
-  height: calc(var(--compact-target) + 2px);
-  min-width: calc(var(--compact-target) + 2px);
 }
 
 /* Show in Tweak under the swipe: on is the accent, as anything on is. */
@@ -4810,6 +4826,13 @@
 .compact-draw-run-button.is-done {
   background: var(--color-accent);
   color: var(--color-on-accent);
+}
+
+/* Nothing placed yet, so nothing for Done to keep. */
+.compact-draw-run-button.is-done:disabled {
+  background: var(--color-surface-2);
+  color: var(--color-text-subtle);
+  cursor: default;
 }
 
 .compact-draw-run-button:focus-visible,

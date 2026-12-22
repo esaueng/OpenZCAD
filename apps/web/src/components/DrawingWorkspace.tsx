@@ -35,6 +35,7 @@ import {
 import { createPortal } from 'react-dom';
 import { MoreText } from './MoreText';
 import { ANNOTATION_TOOL_ICONS } from './drawingToolIcons';
+import { TOUCH_ONLY_QUERY, useMediaQuery } from '../hooks/useMediaQuery';
 import { CompactTrayContext, useCompactTrayHost } from './compact/compactSlots';
 import type {
   CompactDrawRun,
@@ -5674,6 +5675,11 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   // pages, drawn into the tray slot's anchor. Null in the regular workspace.
   const compactHost = useCompactTrayHost();
   const compact = compactHost !== null;
+  const touchOnly = useMediaQuery(TOUCH_ONLY_QUERY);
+  /** The sheet as the running tool found it; null while none runs. */
+  const runSheet = useRef<{ sheet: DrawingSheet | null | undefined } | null>(
+    null
+  );
   /** A prompt's pointer words: a tap in the compact workspace (U12). */
   const pointerWords = (text: string) => (compact ? tapWording(text) : text);
   useEffect(() => {
@@ -11164,7 +11170,9 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       )}
       {!selectedView && (
         <p className="drawing-hint">
-          Select a view to edit it. Drag or use arrow keys (Shift: 10 mm).
+          {touchOnly
+            ? 'Tap a view to edit it. Drag to move it.'
+            : 'Select a view to edit it. Drag or use arrow keys (Shift: 10 mm).'}
         </p>
       )}
       <div className="drawing-field-row">
@@ -11447,6 +11455,12 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     setHover(null);
     props.onStatus('Placement finished.', { immediate: true });
   };
+  // Done keeps what the run placed, so it waits for the sheet to take
+  // something: lit from the first step, it offered to finish nothing.
+  const running = Boolean(tool || sectionTool || detailTool || auxiliaryTool);
+  if (!running) runSheet.current = null;
+  else runSheet.current ??= { sheet };
+  const placed = running && runSheet.current?.sheet !== sheet;
   const viewRun = (
     label: string,
     icon: ReactNode,
@@ -11458,6 +11472,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     step,
     hint,
     onCancel: () => chooseTool(null),
+    canFinish: placed,
     onDone: finishPlacement
   });
   const compactRun: CompactDrawRun | null = !compact
@@ -11469,6 +11484,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
           step: annotationToolStep(tool),
           hint: pointerWords(annotationToolHint(tool)),
           onCancel: () => chooseTool(null),
+          canFinish: placed,
           onDone: finishPlacement
         }
       : sectionTool

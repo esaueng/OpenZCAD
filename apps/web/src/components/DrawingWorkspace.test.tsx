@@ -6065,8 +6065,10 @@ describe('DrawingWorkspace in the compact workspace (U12 slice 9)', () => {
       'Point 1'
     );
     expect(screen.queryByRole('toolbar', { name: 'Draw tools' })).toBeNull();
-    fireEvent.click(within(run).getByRole('button', { name: 'Done' }));
-    expect(onStatus).toHaveBeenLastCalledWith('Placement finished.', {
+    // Nothing placed yet: Done would finish nothing, and Cancel leaves.
+    expect(within(run).getByRole('button', { name: 'Done' })).toBeDisabled();
+    fireEvent.click(within(run).getByRole('button', { name: 'Cancel' }));
+    expect(onStatus).toHaveBeenLastCalledWith('Placement canceled.', {
       immediate: true
     });
     expect(await tray()).toBeTruthy();

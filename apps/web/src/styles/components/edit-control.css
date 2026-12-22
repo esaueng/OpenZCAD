@@ -126,6 +126,12 @@
   cursor: help;
 }
 
+/* Said, not explained: this value takes no other unit. */
+.keypad-unit-note {
+  color: var(--color-text-muted);
+  font-size: var(--fs-xs);
+}
+
 .keypad-unit-help:hover,
 .keypad-unit-help[aria-expanded='true'] {
   color: var(--color-text);
@@ -300,9 +306,19 @@
   cursor: pointer;
 }
 
-/* Backspace closes the pad's last row on its own. */
-.keypad-key:last-child {
+/* Backspace closes the pad's last row, on its own or beside Next. */
+.keypad-key.is-backspace {
   grid-column: 1 / -1;
+}
+
+.keypad-key.is-backspace:not(:last-child) {
+  grid-column: 1 / span 2;
+}
+
+.keypad-key.is-next {
+  grid-column: span 2;
+  color: var(--color-accent);
+  font-family: var(--font-ui);
 }
 
 .keypad-key:hover:not(:disabled) {
