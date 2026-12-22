@@ -1,6 +1,9 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
-import { platformShortcutLabel } from '../lib/platformShortcut';
+import {
+  platformShortcutLabel,
+  referenceKeyShown
+} from '../lib/platformShortcut';
 import {
   liveKeyboardGroups,
   POINTER_CONTROL_GROUPS,
@@ -28,17 +31,6 @@ interface ShortcutsOverlayProps {
  * user who tries the obvious gesture clears their selection rather than
  * turning the model.
  */
-/**
- * A reference chord as the rest of the workspace writes it on this device:
- * "Ctrl+S" here (⌘S on a Mac), not the reference's "Ctrl/Cmd+S", which
- * disagreed with every tooltip and menu (I24).
- */
-function shownKey(key: string): string {
-  return key.includes('Ctrl/Cmd')
-    ? platformShortcutLabel(key.replaceAll('Ctrl/Cmd', 'Ctrl'))
-    : key;
-}
-
 function ControlSection({ group }: { group: ControlReferenceGroup }) {
   return (
     <section>
@@ -57,7 +49,9 @@ function ControlSection({ group }: { group: ControlReferenceGroup }) {
             <dd>
               <span className="shortcut-key-sequence">
                 {item.keys.length > 0
-                  ? item.keys.map((key) => <kbd key={key}>{shownKey(key)}</kbd>)
+                  ? item.keys.map((key) => (
+                      <kbd key={key}>{referenceKeyShown(key)}</kbd>
+                    ))
                   : 'Unassigned'}
               </span>
             </dd>
@@ -168,7 +162,11 @@ export function ShortcutsOverlay({
               ))}
             </ol>
             {onTour && (
-              <button type="button" className="secondary" onClick={onTour}>
+              <button
+                type="button"
+                className="secondary shortcuts-tour"
+                onClick={onTour}
+              >
                 {tourDeferred
                   ? 'Resume modeling guide after this command'
                   : 'Open modeling guide'}
@@ -182,11 +180,11 @@ export function ShortcutsOverlay({
               <ControlSection group={TOUCH_CONTROL_GROUP} />
               <details className="shortcuts-more">
                 <summary>Keyboard and mouse</summary>
-                <div className="shortcuts-more-body">{keySections}</div>
+                <div className="shortcuts-columns">{keySections}</div>
               </details>
             </>
           ) : (
-            keySections
+            <div className="shortcuts-columns">{keySections}</div>
           )}
         </div>
         {moreBelow && (

@@ -71,12 +71,13 @@ describe('keycaps', () => {
     }
   });
 
-  it('aligns settings bindings and gives reference groups one consistent key track', () => {
+  it('aligns settings bindings and ends every reference row with its keys', () => {
     expect(rule(sheet('settings.css'), '.settings-control-group dl')).toMatch(
       /grid-template-columns:\s*max-content/
     );
-    expect(rule(sheet('modals.css'), '.shortcuts-grid dl')).toMatch(
-      /grid-template-columns:\s*minmax\(0,\s*1fr\)\s+minmax\(180px,\s*300px\)/
+    // The name keeps over half the row, whatever its keys need.
+    expect(rule(sheet('modals.css'), '.shortcut-row')).toMatch(
+      /grid-template-columns:\s*minmax\(0,\s*1fr\)\s+fit-content\(45%\)/
     );
   });
 });

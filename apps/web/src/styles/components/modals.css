@@ -2632,7 +2632,7 @@ label.sharing-link-mode-option.is-checked {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: var(--sp-4) var(--sp-5);
-  padding: var(--sp-4) var(--sp-4) 40px;
+  padding: var(--sp-4) var(--sp-4) var(--sp-5);
   overflow-y: auto;
   scrollbar-gutter: stable;
 }
@@ -2643,17 +2643,26 @@ label.sharing-link-mode-option.is-checked {
   outline-offset: -2px;
 }
 
-/*
- * The key column is as wide as the section's longest binding and every row
- * shares it (subgrid). A fixed 148px column was too narrow for "Ctrl/Cmd+
- * Shift+Z" beside "Ctrl/Cmd+Y": the pair stacked and the label floated
- * between them. Bindings now stay on one line and the label takes the rest.
- */
+/* The sections run down two columns: one put a key 520px from its name. */
+.shortcuts-columns {
+  columns: 340px 2;
+  column-gap: var(--sp-6);
+}
+
+.shortcuts-columns > section {
+  break-inside: avoid;
+  padding-bottom: var(--sp-4);
+}
+
 .shortcuts-grid dl {
   margin: 0;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(180px, 300px);
-  gap: 5px var(--sp-3);
+  gap: 5px;
+}
+
+/* The grid spaces the sections, so both columns start level. */
+.shortcuts-grid .section-title {
+  margin-top: 0;
 }
 
 /* On touch the key and mouse lists fold under one line, laid out as the
@@ -2672,29 +2681,12 @@ label.sharing-link-mode-option.is-checked {
   cursor: pointer;
 }
 
-.shortcuts-more > summary::after {
-  content: '';
-  width: 6px;
-  height: 6px;
-  margin-inline-start: var(--sp-2);
-  border-right: 1.5px solid currentColor;
-  border-bottom: 1.5px solid currentColor;
-  transform: translateY(-2px) rotate(45deg);
-}
-
-.shortcuts-more[open] > summary::after {
-  transform: translateY(1px) rotate(-135deg);
-}
-
-.shortcuts-more-body {
-  display: grid;
-  gap: var(--sp-4) var(--sp-5);
-}
-
+/* The name takes the slack and its keys end the row, so a long pair
+   ("Ctrl+Shift+Z" beside "Ctrl+Y") stays on one line. */
 .shortcut-row {
   display: grid;
-  grid-column: 1 / -1;
-  grid-template-columns: subgrid;
+  grid-template-columns: minmax(0, 1fr) fit-content(45%);
+  gap: var(--sp-3);
   align-items: center;
 }
 
@@ -2707,6 +2699,7 @@ label.sharing-link-mode-option.is-checked {
   display: flex;
   gap: 3px;
   flex-wrap: wrap;
+  justify-content: flex-end;
 }
 
 .shortcuts-scroll-cue {
@@ -2723,28 +2716,18 @@ label.sharing-link-mode-option.is-checked {
   white-space: nowrap;
 }
 
+/* A gesture is a phrase, not a key: held on one line it left its name 11px
+   of a small phone's row. */
+@media (max-width: 480px) {
+  .shortcut-key-sequence kbd {
+    white-space: normal;
+  }
+}
+
 .shortcut-row dd {
   margin: 0;
   color: var(--color-text-muted);
   font-size: var(--fs-sm);
-}
-
-/* A longest-chord column leaves only 35px for descriptions on a 320px
-   phone. Keep each binding and its description together on separate lines. */
-@media (max-width: 600px) {
-  .shortcuts-grid dl {
-    grid-template-columns: minmax(0, 1fr);
-    row-gap: var(--sp-3);
-  }
-
-  .shortcuts-grid .shortcut-row {
-    grid-template-columns: minmax(0, 1fr);
-    gap: var(--sp-1);
-  }
-
-  .shortcuts-grid .shortcut-key-sequence {
-    flex-wrap: wrap;
-  }
 }
 
 /* Every dialog card settles in from just under full size, so it lands in

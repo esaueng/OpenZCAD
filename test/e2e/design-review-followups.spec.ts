@@ -960,11 +960,12 @@ for (const colorScheme of ['light', 'dark'] as const) {
         )
         .toBe(true);
       const descriptions = await list
-        .locator('dd')
+        .locator('.shortcut-row dt')
         .evaluateAll((elements) =>
           elements.map((element) => element.getBoundingClientRect().width)
         );
-      expect(Math.min(...descriptions)).toBeGreaterThan(150);
+      // Its keys share the row; the name keeps over half of it.
+      expect(Math.min(...descriptions)).toBeGreaterThan(110);
       await capture(page, testInfo, '320px-shortcut-descriptions');
       for (const size of [
         { width: 390, height: 844 },
