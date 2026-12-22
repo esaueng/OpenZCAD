@@ -49,10 +49,13 @@ afterEach(() => {
 const ORIGIN = 'https://beta.zcad.app';
 const TOKEN = 't'.repeat(43);
 const PREMIUM_TOKEN = 'p'.repeat(43);
+const IOS_TOKEN = 'i'.repeat(43);
 
 function tokenHash(token: string): string {
   return createHash('sha256').update(token).digest('hex');
 }
+
+const IOS_APP_ID = 'ABCDE12345.app.openzcad.test';
 
 function harness(options: { binding?: boolean } = {}) {
   const db = migratedDatabase();
@@ -75,6 +78,13 @@ function harness(options: { binding?: boolean } = {}) {
     AUTH_SESSION_DAYS: '30',
     AUTH_OTP_PEPPER: 'test-pepper',
     PREMIUM_USER_EMAILS: 'premium@example.com',
+    // Native sign-in is on only where email sign-in is fully configured.
+    DESKTOP_AUTH_ENABLED: 'true',
+    EMAIL: { send: async () => ({ messageId: 'unused' }) },
+    AUTH_EMAIL_FROM: 'login@auth.example.com',
+    TURNSTILE_SITE_KEY: 'site-key',
+    TURNSTILE_SECRET_KEY: 'turnstile-secret',
+    IOS_APP_ATTEST_APP_ID: IOS_APP_ID,
     DB: sqliteD1(db)
   };
   const relays = new RelayNamespaces(base);
@@ -282,6 +292,48 @@ describe('agent relay routes', () => {
       free: { sessions: 1, monthlyBytes: 1024 ** 3 },
       premium: { sessions: 3, monthlyBytes: 10 * 1024 ** 3 }
     });
+  });
+
+  it('admits the attested iOS app and refuses it once its key is not accepted', async () => {
+    const { db, env, relays } = harness();
+    const now = Math.floor(Date.now() / 1000);
+    db.prepare(
+      `INSERT INTO ios_app_attest_keys
+         (key_id, app_id, public_key, environment, sign_count, created_at,
+          last_used_at)
+       VALUES ('key_ios', ?, 'cHVibGlj', 'production', 0, ?, ?)`
+    ).run(IOS_APP_ID, now, now);
+    db.prepare(
+      `INSERT INTO desktop_access_tokens
+         (token_hash, session_id, user_id, client_id, created_at, expires_at,
+          app_attest_key_id)
+       VALUES (?, 'session_ios', 'user_free', 'openzcad-ios', ?, ?, 'key_ios')`
+    ).run(tokenHash(IOS_TOKEN), now, now + 3600);
+    const slot = slotId(12);
+    await worker.fetch(shimRequest(slot), env);
+    const response = await worker.fetch(
+      tabRequest(slot, null, { authorization: `Bearer ${IOS_TOKEN}` }),
+      env
+    );
+    expect(response.status).toBe(101);
+    const tab = globals.serverSockets.at(-1)!;
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(Date.now() + AGENT_RELAY_SESSION_RECHECK_MS);
+    await relays.relay(slot).alarm();
+    expect(tab.closed).toBeNull();
+
+    const credential = {
+      table: 'desktop_access_tokens' as const,
+      tokenHash: tokenHash(IOS_TOKEN)
+    };
+    const account = relays.account('user_free');
+    db.exec(`UPDATE ios_app_attest_keys SET environment = 'development'`);
+    await expect(
+      account.admit('user_free', slotId(13), 3, credential)
+    ).rejects.toThrow('no longer signed in');
+    vi.setSystemTime(Date.now() + AGENT_RELAY_SESSION_RECHECK_MS);
+    await relays.relay(slot).alarm();
+    expect(tab.closed?.code).toBe(AGENT_RELAY_CLOSE.sessionEnded);
   });
 
   it('refuses a second session for a Free account', async () => {

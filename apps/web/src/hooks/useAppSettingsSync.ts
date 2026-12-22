@@ -7,14 +7,17 @@ import {
 } from 'react';
 import type { AppSettings, AppSettingsResponse } from '@openzcad/shared';
 import {
+  assumedSettingsBase,
   defaultAppSettings,
   loadLocalAppSettingsRecord,
   saveLocalAppSettings
 } from '../lib/appSettings';
+import type { AccountSettingsRead } from '../lib/api';
 import {
   CloudSettingsAutosave,
   type CloudSettingsAutosaveOptions,
-  type CloudSettingsAutosaveStatus
+  type CloudSettingsAutosaveStatus,
+  type TakeAccountSettingsOptions
 } from '../lib/cloudSettingsAutosave';
 import { errorMessage } from '../lib/errors';
 import { subscribeAccountSettingsMerged } from '../lib/accountSettingsEvents';
@@ -84,11 +87,7 @@ export function useAppSettingsSync({
   onAccountSettings,
   setSettingsMessage
 }: AppSettingsSyncInput) {
-  /**
-   * What was on this device at mount, read once. The account fetch resolves
-   * long after the settings-persistence effect has already written to storage,
-   * so re-reading it there would always look locally-edited.
-   */
+  /** What was on this device at mount, read once. */
   const bootSettingsRef = useRef(loadLocalAppSettingsRecord());
   const [appSettings, setAppSettings] = useState<AppSettings>(
     () => bootSettingsRef.current?.settings ?? defaultAppSettings()
@@ -102,6 +101,10 @@ export function useAppSettingsSync({
    */
   const syncedRevisionRef = useRef<number | null>(
     bootSettingsRef.current?.syncedRevision ?? null
+  );
+  /** What this device's edits are edits of, persisted beside them. */
+  const settingsBaseRef = useRef(
+    bootSettingsRef.current?.base ?? assumedSettingsBase()
   );
   const cloudSettingsAutosaveRef = useRef<CloudSettingsAutosave | null>(null);
   /**
@@ -127,7 +130,11 @@ export function useAppSettingsSync({
   };
 
   useEffect(() => {
-    saveLocalAppSettings(appSettings, syncedRevisionRef.current);
+    saveLocalAppSettings(
+      appSettings,
+      syncedRevisionRef.current,
+      settingsBaseRef.current
+    );
     globalThis.document.documentElement.dataset.density =
       appSettings.appearance.density;
     globalThis.document.documentElement.dataset.reducedMotion = appSettings
@@ -202,13 +209,19 @@ export function useAppSettingsSync({
     const controller = new CloudSettingsAutosave({
       initialSettings: appSettingsRef.current,
       initialSyncedRevision: syncedRevisionRef.current,
+      initialBase: settingsBaseRef.current,
       api,
       onAccountSettings(response) {
         callbacksRef.current.onAccountSettings(response);
       },
-      onLocalSettings(settings, syncedRevision) {
+      onLocalSettings(settings, syncedRevision, base) {
         syncedRevisionRef.current = syncedRevision;
-        saveLocalAppSettings(settings, syncedRevision);
+        settingsBaseRef.current = base;
+        saveLocalAppSettings(settings, syncedRevision, base);
+      },
+      onSettings(settings) {
+        appSettingsRef.current = settings;
+        setAppSettings(settings);
       },
       onStatus(status) {
         setPreferencesSave(status.state);
@@ -291,17 +304,39 @@ export function useAppSettingsSync({
   }, []);
 
   /**
+   * Takes settings just read for `userId` under this device's edits, onto
+   * the page and into its next save. Returns whether something is left to
+   * save. Every account read the page acts on comes through here.
+   */
+  const takeAccountSettings = useCallback(
+    (
+      userId: string,
+      account: AccountSettingsRead,
+      options: Omit<TakeAccountSettingsOptions, 'settings'> = {}
+    ): boolean =>
+      cloudSettingsAutosaveRef.current?.takeAccountSettings(userId, account, {
+        ...options,
+        settings: appSettingsRef.current
+      }) ?? false,
+    []
+  );
+
+  /**
    * Keeps the autosave's session in step with the account: connects when a
-   * signed-in user with settings appears, ends when either goes away, and
-   * otherwise hands it the account copy it just learned about.
+   * signed-in user with settings appears, and ends when either goes away.
    */
   const syncCloudSettingsSession = useCallback(
-    (userId: string | null, accountSettings: AppSettingsResponse | null) => {
+    (userId: string | null, accountSettings: AccountSettingsRead | null) => {
       const controller = cloudSettingsAutosaveRef.current;
       if (!controller) {
         return;
       }
-      if (!userId || !accountSettings) {
+      if (
+        !userId ||
+        !accountSettings ||
+        // Read after another tab switched accounts.
+        (accountSettings.userId ?? userId) !== userId
+      ) {
         endCloudSettingsAutosave();
         return;
       }
@@ -312,9 +347,7 @@ export function useAppSettingsSync({
         setPreferencesSave(null);
         controller.connectSession(userId, accountSettings);
         cloudSettingsSessionUserRef.current = userId;
-        return;
       }
-      controller.updateAccountSettings(accountSettings);
     },
     [endCloudSettingsAutosave]
   );
@@ -329,7 +362,7 @@ export function useAppSettingsSync({
       controller.schedule(next);
     } else {
       syncedRevisionRef.current = null;
-      saveLocalAppSettings(next, null);
+      saveLocalAppSettings(next, null, settingsBaseRef.current);
     }
     if (isCloudEnabled() && hasAccountSession()) {
       setSettingsMessage(SAVING_TO_PROFILE);
@@ -360,7 +393,6 @@ export function useAppSettingsSync({
   }
 
   return {
-    bootSettingsRef,
     appSettings,
     setAppSettings,
     appSettingsRef,
@@ -370,6 +402,7 @@ export function useAppSettingsSync({
     handleAppSettingsChange,
     commitPanelWidth,
     endCloudSettingsAutosave,
+    takeAccountSettings,
     syncCloudSettingsSession
   };
 }

@@ -564,7 +564,7 @@ const DELETION_SCOPES: Record<
   },
   profile: {
     title: 'Delete cloud profile',
-    hint: 'Your profile, synced settings, AI credential and sessions. Projects stay anonymously owned. Sharing on unencrypted projects is revoked; encrypted-project collaborators keep access.',
+    hint: 'Your profile, synced settings, AI credential and sessions. Projects stay anonymously owned. Sharing on unencrypted projects is revoked. Share links stop working; collaborators on encrypted projects keep the access they have.',
     action: 'Delete profile',
     needsProjects: false
   },

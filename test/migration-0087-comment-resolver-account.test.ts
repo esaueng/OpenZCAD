@@ -27,8 +27,10 @@ describe('migration 0087 comment resolver account', () => {
       ['user_twin_b', 'sam@example.org'],
       // Its email went with its profile.
       ['user_profile_deleted', null],
-      // Never had access to the project.
-      ['user_stranger', 'zoe@example.com']
+      // Only ever had access to another project.
+      ['user_other_owner', 'zoe@example.com'],
+      ['user_other_member', 'kim@example.com'],
+      ['user_other_removed', 'lee@example.com']
     ] as const) {
       db.prepare(
         'INSERT INTO users (id, email, created_at) VALUES (?, ?, ?)'
@@ -59,6 +61,20 @@ describe('migration 0087 comment resolver account', () => {
          VALUES (?, 'user_owner', 'user_removed', 'member-removed', 'editor', 1)`
       ).run(id);
     }
+    db.exec(`
+      INSERT INTO projects
+          (id, user_id, name, document_json, updated_at, storage_format)
+        VALUES ('project_other', 'user_other_owner', 'B', '{}', '2026-12-22', 1);
+      INSERT INTO project_members
+          (project_id, user_id, role, added_by_user_id, created_at, updated_at)
+        VALUES ('project_other', 'user_other_member', 'editor',
+                'user_other_owner', 1, 1);
+      INSERT INTO project_access_events
+          (project_id, actor_user_id, subject_user_id, event_type,
+           previous_role, created_at)
+        VALUES ('project_other', 'user_other_owner', 'user_other_removed',
+                'member-removed', 'editor', 1);
+    `);
     const resolvers = {
       olive: 'user_owner',
       ed: 'user_editor',
@@ -66,7 +82,9 @@ describe('migration 0087 comment resolver account', () => {
       ann: 'user_author',
       sam: null,
       gone: null,
-      zoe: null
+      zoe: null,
+      kim: null,
+      lee: null
     };
     const thread = db.prepare(
       `INSERT INTO project_comments
@@ -104,13 +122,21 @@ describe('migration 0087 comment resolver account', () => {
       }
     }
     // Comments on an encrypted project still cannot be written or resolved.
-    for (const change of [
-      `body_text = 'x'`,
-      `resolved_at = NULL, resolved_by_name = NULL`
+    for (const column of [
+      'id',
+      'project_id',
+      'parent_id',
+      'author_user_id',
+      'author_name',
+      'body_text',
+      'anchor_json',
+      'created_at',
+      'resolved_at'
     ]) {
       const sql = (project: string) =>
-        `UPDATE project_comments SET ${change} WHERE project_id = '${project}'`;
-      expect(() => db.exec(sql('project_encrypting'))).toThrow(
+        `UPDATE project_comments SET ${column} = ${column}
+         WHERE project_id = '${project}'`;
+      expect(() => db.exec(sql('project_encrypting')), column).toThrow(
         /COMMENTS_PROJECT_NOT_PLAINTEXT/
       );
       db.exec(sql('project_plain'));

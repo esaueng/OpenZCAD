@@ -207,6 +207,7 @@
   "screw-coupling.spec.ts": 7,
   "selected-face-hole.spec.ts": 11,
   "settings-reload-cover.spec.ts": 2,
+  "settings-sync.spec.ts": 21,
   "settings.spec.ts": 19,
   "share-link-drawings.spec.ts": 9,
   "share-link-without-history.spec.ts": 5,

@@ -279,7 +279,11 @@ export function CloudDataDeletionDialog({
                     'retained end-to-end encrypted project',
                     'retained end-to-end encrypted projects'
                   )}
-                  .
+                  . Share links to{' '}
+                  {encryptedProjectCount === 1
+                    ? 'that project'
+                    : 'those projects'}{' '}
+                  will stop working.
                 </p>
               ) : null}
               {onDownloadFirst ? (

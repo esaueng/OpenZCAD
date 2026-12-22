@@ -1072,6 +1072,51 @@ describe('agent relay budgets', () => {
     expect(await account.usageNow()).toMatchObject({ sessions: 1 });
   });
 
+  it('erases an account whose claim is still being admitted', async () => {
+    let answer!: (row: { live: number }) => void;
+    const checked = new Promise<{ live: number }>((resolve) => {
+      answer = resolve;
+    });
+    const relays = new RelayNamespaces({
+      DB: { prepare: () => ({ bind: () => ({ first: () => checked }) }) }
+    });
+    const account = relays.account('user_a');
+    const admitted = account.admit('user_a', slotId(48), 1, {
+      table: 'auth_sessions',
+      tokenHash: 'a'.repeat(64)
+    });
+    // The claim read its sign-in as live just before the deletion began.
+    const erased = account.erase('user_a');
+    answer({ live: 1 });
+    await Promise.all([admitted, erased]);
+    expect(relays.accountContexts.get('user_a')!.values.size).toBe(0);
+  });
+
+  it('clears the month-start alarm with the account', async () => {
+    const relays = new RelayNamespaces();
+    const slot = slotId(49);
+    const { tab } = await pair(relays, slot);
+    await clientCloses(relays, slot, tab);
+    const context = relays.accountContexts.get('user_a')!;
+    expect(context.alarm()).not.toBeNull();
+    await relays.account('user_a').erase('user_a');
+    expect(context.alarm()).toBeNull();
+  });
+
+  it('refuses a claim it cannot check, or of another account', async () => {
+    const account = new RelayNamespaces().account('user_a');
+    await expect(
+      account.admit('user_a', slotId(50), 1, {
+        table: 'auth_sessions',
+        tokenHash: 'a'.repeat(64)
+      })
+    ).rejects.toThrow('no longer signed in');
+    expect(await account.admit('user_a', slotId(50), 1)).toBe(true);
+    await expect(account.admit('user_b', slotId(51), 1)).rejects.toThrow(
+      'account mismatch'
+    );
+  });
+
   it('starts no record for a claim whose sign-in ended on the way', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     let live = true;
