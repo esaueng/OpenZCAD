@@ -14,6 +14,7 @@ import {
   type ProjectComment
 } from '@openzcad/shared';
 import { useMediaQuery } from '../hooks/useMediaQuery';
+import { isTypingTarget } from '../lib/exactEntryShortcut';
 import { useCardFocus } from '../lib/useCardFocus';
 import { useInCompactShell } from './compact/compactSlots';
 
@@ -333,14 +334,16 @@ export function CommentsPanel(props: CommentsPanelProps) {
       aria-label="Comments"
       data-card-focus=""
       onKeyDown={(event) => {
-        // A draft or a pin being placed has Escape first (the workspace
-        // keymap and the draft's own field).
+        // A draft or a pin being placed has Escape first, and so does any
+        // field: closing the panel would drop the reply typed in it, and
+        // Escape there may only be putting away an input method's list.
         if (
           event.key !== 'Escape' ||
           event.defaultPrevented ||
           inSheet ||
           placing ||
-          hasDraft
+          hasDraft ||
+          isTypingTarget(event.target as HTMLElement)
         )
           return;
         event.preventDefault();
