@@ -587,9 +587,8 @@ export default function CompactWorkspace({
     }
   }, [dispatch, hasModeTray, hasSheetContent, trayPage]);
 
-  // Fit frames the solids: a sketch and a drawing bring their own.
-  const fitShown =
-    onFit !== undefined && !sketch && workspaceMode !== 'drawing';
+  // A drawing's sheet brings its own Fit.
+  const fitShown = onFit !== undefined && workspaceMode !== 'drawing';
 
   const shell = () => chromeRef.current?.closest('.app-shell') ?? null;
   const panelBar = () => {

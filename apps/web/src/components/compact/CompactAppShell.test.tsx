@@ -1442,6 +1442,25 @@ describe('AppShell in the compact workspace', () => {
     expect(screen.getByRole('group', { name: 'Panels' })).toBeVisible();
   });
 
+  it('offers Fit in a sketch too, and leaves it to the drawing’s own sheet', async () => {
+    const onFit = vi.fn();
+    const { rerender } = render(
+      shell(
+        chrome({
+          onFit,
+          sketch: { name: 'Sketch 01', solve: null, onFinish: vi.fn() }
+        })
+      )
+    );
+    await screen.findByRole('button', { name: 'Finish sketch' });
+    fireEvent.click(screen.getByRole('button', { name: 'Fit view' }));
+    expect(onFit).toHaveBeenCalledTimes(1);
+
+    rerender(shell(chrome({ onFit, workspaceMode: 'drawing' })));
+    await modePill('Draw');
+    expect(screen.queryByRole('button', { name: 'Fit view' })).toBeNull();
+  });
+
   it('puts the mode menu away when a sketch takes the header over', async () => {
     const { rerender } = render(shell(chrome()));
     await openModeMenu('Build');

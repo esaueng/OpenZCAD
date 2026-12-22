@@ -77,7 +77,7 @@ import { trackGpuLost } from '../lib/diagnosticSignal';
 import { InteractionShaderWarmup } from './viewer/interactionShaderWarmup';
 import { usePreparedBodies } from './viewer/usePreparedBodies';
 import { drawnScreenReach } from './viewer/drawnReach';
-import { meshBoundsStandIn } from './viewer/meshBoundsStandIn';
+import { boundsStandIn, meshBoundsStandIn } from './viewer/meshBoundsStandIn';
 import { SelectionRecede } from './viewer/selectionRecede';
 import { faceAheadOfLeadEdge, facesAheadOfEdges } from './viewer/faceSetPick';
 import { releasePreparedBodyGeometry } from '../../../../packages/viewport/src/render/preparedBody';
@@ -21972,6 +21972,19 @@ export function ModelViewer({
       ...(parameterPreviewController.current?.group.children ?? []),
       ...(regionGroupRef.current?.children ?? [])
     ].filter((child) => child.visible);
+    // The open sketch is drawn by its own rig, not with the finished ones: a
+    // line that ran off the stage stayed off it.
+    const openSketch = sketchRigRef.current;
+    const drawn = openSketch
+      ?.objectOutlines()
+      .flatMap((object) => object.runs.flat());
+    if (sketchSnapMarkerRef.current) {
+      // Left where a finger last lifted, it would name a point gone from it.
+      sketchSnapMarkerRef.current.hidden = true;
+    }
+    if (drawn?.length) {
+      fitTargets.push(boundsStandIn(new THREE.Box3().setFromPoints(drawn)));
+    }
     if (fitTargets.length === 0) {
       return;
     }
@@ -21980,13 +21993,15 @@ export function ModelViewer({
     // stage it fills that, short of its edges (`fitFill`).
     const canvas = context.renderer.domElement;
     const fill = fitFill(canvas);
+    const heldUp = context.camera.up;
     const pose = computeFitPose(
       context.camera,
       fitTargets,
       context.viewDirection(),
       fill.margin,
       measureFitFrame(canvas),
-      fill
+      // A sketch on a face stands rolled so its text reads: it stays so.
+      openSketch && heldUp.z !== 1 ? { ...fill, up: heldUp.clone() } : fill
     );
     noteAskedFit(stageCameraRef, canvas);
     context.startCameraTween(
