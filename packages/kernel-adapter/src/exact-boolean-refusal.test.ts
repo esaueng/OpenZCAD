@@ -61,12 +61,15 @@ function sliverContact(kernel: RemusKernel): [number, number] {
  * The e2e STEP export test previously asserted the old faceted-cut warning
  * for an r=14 cylinder severing an 18-deep box; the kernel then declined
  * that cut outright (through Remus 8d9ff1a), so the happy-path test uses the
- * clean r=6 tool. From Remus 2b99337 through 2026.3.8 the exact pipeline
- * built the r=14 cut. From 2026.3.22 it refuses r=12 and r=14 again while
- * the tool's cap is coplanar with the box's bottom face (esaueng/remus#2786),
- * so the closed-form check runs on r=10, which severs the box too.
+ * clean r=6 tool. The exact pipeline has built the r=14 cut since Remus
+ * 2b99337, except in 2026.3.18 through 2026.3.40. While the tool's cap was
+ * coplanar with the box's bottom face, whether a radius built came down to
+ * the last bit of a seam parameter: r=11, 12, 13, 14 and 16 refused and r=10
+ * did not (esaueng/remus#2786). Remus 2026.3.41 compares those parameters
+ * within tolerance (remus#2891), so every one of them is held to the closed
+ * form below.
  */
-describe('exact-only severing boolean refusal', () => {
+describe('exact-only severing boolean', () => {
   it('cuts cleanly with the default r=6 tool', () => {
     const kernel = new RemusKernel();
     const box = kernel.makeBox(60, 18, 24);
@@ -79,8 +82,7 @@ describe('exact-only severing boolean refusal', () => {
     expect(censusOfSolids(kernel, [cut]).curvedFaces).toBeGreaterThan(0);
   });
 
-  it('cuts the r=10 severing tool exactly, leaving the two ends apart', () => {
-    const R = 10;
+  it.each([10, 11, 12, 13, 14, 16])('cuts r=%i exactly into two ends', (R) => {
     const kernel = new RemusKernel();
     const box = kernel.makeBox(60, 18, 24);
     const tool = kernel.copyAndTransformSolid(
@@ -139,10 +141,10 @@ describe('exact-only severing boolean refusal', () => {
       kernel.classifyPoint(cut, x, y, 12, 1e-7);
     expect(material(5, 9)).toBe('inside');
     expect(material(55, 9)).toBe('inside');
-    expect(material(19.5, 9)).toBe('inside');
-    expect(material(40.5, 9)).toBe('inside');
+    expect(material(30 - R - 0.5, 9)).toBe('inside');
+    expect(material(30 + R + 0.5, 9)).toBe('inside');
     expect(material(30, 9)).toBe('outside');
-    expect(material(20.5, 9)).toBe('outside');
+    expect(material(30 - R + 0.5, 9)).toBe('outside');
     expect(material(25.5, 0.2)).toBe('outside');
     expect(material(34.5, 17.8)).toBe('outside');
     // Either side of each wall, 0.05 mm off the circle, across the strip.
@@ -154,25 +156,6 @@ describe('exact-only severing boolean refusal', () => {
       }
     }
   });
-
-  // esaueng/remus#2786: refused from Remus 2026.3.22. When the kernel builds
-  // it again, this fails; move it back under the closed-form test above.
-  it.each([12, 14])(
-    'refuses the r=%i severing tool with a coplanar cap as exact-only (remus#2786)',
-    (radius) => {
-      const kernel = new RemusKernel();
-      const box = kernel.makeBox(60, 18, 24);
-      const tool = kernel.copyAndTransformSolid(
-        kernel.makeCylinder(radius, 28),
-        translation(30, 9, 0)
-      );
-      const outcome = exactBooleanOutcome(kernel, 'cut', box, tool);
-      expect(outcome.status).toBe('refused');
-      if (outcome.status !== 'refused') return;
-      expect(outcome.refusal.category).toBe('quality_refused');
-      expect(outcome.refusal.kernelCode).toBe('exact_only_unattainable');
-    }
-  );
 });
 
 /**

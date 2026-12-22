@@ -692,7 +692,14 @@ export class AgentRelay extends DurableObject {
     let period = utcPeriod(now);
     const accounts = this.accounts(accountId);
     try {
-      if (!(await accounts.admit(accountId, record.slot, limits.sessions))) {
+      if (
+        !(await accounts.admit(
+          accountId,
+          record.slot,
+          limits.sessions,
+          credential
+        ))
+      ) {
         return refusal(
           429,
           'AGENT_RELAY_SESSION_LIMIT',
@@ -918,6 +925,10 @@ export class AgentRelay extends DurableObject {
         // nowhere (and must not end the session before what the closing
         // end sent has crossed). Its grant stays with the session, whose
         // end returns it.
+        return;
+      }
+      if (grant.unlisted) {
+        await this.end('session-ended', AGENT_RELAY_CLOSE.sessionEnded);
         return;
       }
       if (grant.granted <= 0) {
@@ -1167,7 +1178,8 @@ const REFUND_ID_PREFIX = 'refund:';
  * the account id, the slot ids of its live sessions, one month's byte count
  * and the ids of the refunds applied to that month (`refund:<id>`, so a
  * retried refund credits once); an account with no session clears it at the
- * next month's start, and older months' refund ids go then too.
+ * next month's start, and older months' refund ids go then too. Deleting the
+ * account clears it at once ({@link AgentRelayAccount.erase}).
  */
 export class AgentRelayAccount extends DurableObject {
   private readonly accountContext: RelayContext;
@@ -1187,13 +1199,16 @@ export class AgentRelayAccount extends DurableObject {
     return run;
   }
 
-  private async bind(accountId: string): Promise<void> {
+  /**
+   * Whether the account has a record here. Only {@link admit} starts one:
+   * what an ending session still reports after {@link erase} does not.
+   */
+  private async bound(accountId: string): Promise<boolean> {
     const stored = await this.accountContext.storage.get<string>('account');
-    if (stored === undefined) {
-      await this.accountContext.storage.put('account', accountId);
-    } else if (stored !== accountId) {
+    if (stored !== undefined && stored !== accountId) {
       throw new Error('Agent relay account mismatch.');
     }
+    return stored !== undefined;
   }
 
   private async sessions(): Promise<string[]> {
@@ -1226,10 +1241,29 @@ export class AgentRelayAccount extends DurableObject {
   async admit(
     accountId: string,
     slot: string,
-    maxSessions: number
+    maxSessions: number,
+    credential: Credential | null = null
   ): Promise<boolean> {
     return this.serial(async () => {
-      await this.bind(accountId);
+      // Checked in the step that writes: a claim that was on its way when
+      // the account was erased must not start its record again.
+      if (
+        credential &&
+        !(
+          this.accountEnv.DB &&
+          (await credentialIsLive(
+            this.accountEnv.DB,
+            credential,
+            accountId,
+            iosAppAttestPolicy(this.accountEnv)
+          ))
+        )
+      ) {
+        throw new Error('Agent relay claim is no longer signed in.');
+      }
+      if (!(await this.bound(accountId))) {
+        await this.accountContext.storage.put('account', accountId);
+      }
       const listed = await this.sessions();
       if (listed.includes(slot)) return true;
       let live = listed;
@@ -1260,7 +1294,8 @@ export class AgentRelayAccount extends DurableObject {
 
   /**
    * Charges up to `want` bytes (at least `min`, or nothing) of this month's
-   * `monthlyBytes` to a session of the account.
+   * `monthlyBytes` to a session of the account. A slot that is not one
+   * (`unlisted`) was erased with the account's record.
    */
   async reserve(
     accountId: string,
@@ -1268,13 +1303,13 @@ export class AgentRelayAccount extends DurableObject {
     min: number,
     want: number,
     monthlyBytes: number
-  ): Promise<{ granted: number; period: string }> {
+  ): Promise<{ granted: number; period: string; unlisted?: true }> {
     return this.serial(async () => {
-      await this.bind(accountId);
+      const bound = await this.bound(accountId);
       const now = Date.now();
       const usage = await this.usage(now);
-      if (!(await this.sessions()).includes(slot)) {
-        return { granted: 0, period: usage.period };
+      if (!bound || !(await this.sessions()).includes(slot)) {
+        return { granted: 0, period: usage.period, unlisted: true };
       }
       const remaining = Math.max(0, monthlyBytes - usage.bytes);
       if (remaining < min) return { granted: 0, period: usage.period };
@@ -1299,7 +1334,7 @@ export class AgentRelayAccount extends DurableObject {
     refundId?: string
   ): Promise<void> {
     await this.serial(async () => {
-      await this.bind(accountId);
+      if (!(await this.bound(accountId))) return;
       const now = Date.now();
       const usage = await this.usage(now);
       if (usage.period !== period || bytes <= 0) return;
@@ -1325,7 +1360,7 @@ export class AgentRelayAccount extends DurableObject {
   /** Ends `slot`'s session. */
   async finish(accountId: string, slot: string): Promise<void> {
     await this.serial(async () => {
-      await this.bind(accountId);
+      if (!(await this.bound(accountId))) return;
       const listed = await this.sessions();
       if (listed.includes(slot)) {
         await this.accountContext.storage.put(
@@ -1334,6 +1369,18 @@ export class AgentRelayAccount extends DurableObject {
         );
       }
       await this.scheduleCleanup(Date.now());
+    });
+  }
+
+  /**
+   * Forgets the account (its cloud data is being deleted). A live session's
+   * slot ends itself once its sign-in is gone.
+   */
+  async erase(accountId: string): Promise<void> {
+    await this.serial(async () => {
+      if (!(await this.bound(accountId))) return;
+      await this.accountContext.storage.deleteAll();
+      await this.accountContext.storage.deleteAlarm();
     });
   }
 

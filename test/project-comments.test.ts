@@ -7,6 +7,7 @@ import {
 import {
   createProjectComment,
   deleteProjectComment,
+  isCommentResolverStorageReady,
   isProjectCommentStorageReady,
   listProjectComments,
   parseCreateProjectCommentRequest,
@@ -172,6 +173,67 @@ describe('L08 comments (plaintext projects, migration 0058)', () => {
     });
     await deleteProjectComment(db, 'proj_a', mine.commentId, owner);
     expect(await listProjectComments(db, 'proj_a')).toEqual([]);
+  });
+
+  it('keeps the resolver’s account beside the name, or neither', async () => {
+    const { sqlite, db } = setup();
+    const { commentId } = await createProjectComment(db, 'proj_a', viewer, {
+      anchor,
+      text: 'Fillet here'
+    });
+    const resolver = () =>
+      sqlite
+        .prepare(
+          `SELECT resolved_by_name AS name, resolved_by_user_id AS account
+           FROM project_comments WHERE id = ?`
+        )
+        .get(commentId);
+    await resolveProjectComment(db, 'proj_a', commentId, editor, true);
+    expect(resolver()).toEqual({ name: 'Ed', account: 'user_editor' });
+    await resolveProjectComment(db, 'proj_a', commentId, editor, false);
+    expect(resolver()).toEqual({ name: null, account: null });
+
+    // A Worker from before migration 0087 writes only the name, which no
+    // erasure could find: the thread is resolved without it.
+    const older = sqlite.prepare(
+      `UPDATE project_comments SET resolved_at = ?, resolved_by_name = ?
+       WHERE id = ?`
+    );
+    older.run('2026-12-22', 'Ed', commentId);
+    expect(resolver()).toEqual({ name: null, account: null });
+    expect((await listProjectComments(db, 'proj_a'))[0]?.resolvedAt).toBe(
+      '2026-12-22'
+    );
+    // Reopened by it, or resolved again by someone else whose list still
+    // showed the thread open, a thread keeps no account either.
+    for (const [resolvedAt, name] of [
+      [null, null],
+      ['2026-12-23', 'Olive']
+    ] as const) {
+      await resolveProjectComment(db, 'proj_a', commentId, editor, true);
+      older.run(resolvedAt, name, commentId);
+      expect(resolver()).toEqual({ name: null, account: null });
+    }
+    // This Worker moves the pair to the new resolver.
+    await resolveProjectComment(db, 'proj_a', commentId, editor, true);
+    await resolveProjectComment(db, 'proj_a', commentId, owner, true);
+    expect(resolver()).toEqual({ name: 'Olive', account: 'user_owner' });
+  });
+
+  it('resolves before migration 0087 is applied', async () => {
+    const { sqlite, db } = setup();
+    sqlite.exec(`DROP TRIGGER project_comment_resolver_paired;
+      DROP TRIGGER clear_deleted_comment_resolver;
+      DROP INDEX project_comments_by_resolver;
+      ALTER TABLE project_comments DROP COLUMN resolved_by_user_id;`);
+    expect(await isCommentResolverStorageReady(db)).toBe(false);
+    const { commentId } = await createProjectComment(db, 'proj_a', viewer, {
+      anchor,
+      text: 'Fillet here'
+    });
+    expect(
+      await resolveProjectComment(db, 'proj_a', commentId, editor, true)
+    ).toMatchObject({ resolvedByName: 'Ed' });
   });
 
   it('holds at most the limit, and goes with its project', async () => {

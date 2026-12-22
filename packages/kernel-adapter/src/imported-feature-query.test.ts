@@ -1,6 +1,15 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi
+} from 'vitest';
 
 import { drillHole } from './exact-cylinder-ops';
+import { requireImportedBlindHole } from './exact-direct-edit-ops';
 import {
   collectRecognizedImportedFeatures,
   importedProofDisplayDimensions,
@@ -391,6 +400,77 @@ describe('live imported-feature recognition query', () => {
         height: 4
       });
       expect(recognized[0]).not.toHaveProperty('provenance');
+    });
+  });
+
+  describe('a face the kernel refuses to measure', () => {
+    const REFUSAL =
+      'check: integration did not converge: unresolved torus band: a hole winds a period';
+
+    function failMeasuring(failing: number, error: Error): void {
+      const faceArea = kernel.faceArea.bind(kernel);
+      vi.spyOn(kernel, 'faceArea').mockImplementation((face, deflection) => {
+        if (face === failing) throw error;
+        return faceArea(face, deflection);
+      });
+    }
+
+    /** Runs a hole edit's proof as a replay does, on the plate's real wall. */
+    function blindHole() {
+      const solid = plateWithHole('simple');
+      const faces = Array.from(kernel.getSolidFaces(solid));
+      const wall = faces.find(
+        (face) => kernel.getSurfaceType(face) === 'cylinder'
+      )!;
+      const recognition = recognizeImportedFeatureOnSolid(kernel, solid, wall);
+      if (
+        recognition.status !== 'recognized' ||
+        recognition.proof.kind !== 'blind-cylindrical-hole'
+      ) {
+        throw new Error('The plate has no provable blind hole.');
+      }
+      const requireHole = () =>
+        requireImportedBlindHole(kernel, solid, wall, {
+          kind: 'resize-imported-blind-hole',
+          faceHash: 1,
+          sourceOpeningPoint: { x: 10, y: 10, z: 8 },
+          sourceAxisDirection: { x: 0, y: 0, z: -1 },
+          sourceDiameter: 5,
+          sourceDepth: 6,
+          diameter: 6,
+          depth: 6
+        });
+      const recognize = () =>
+        collectRecognizedImportedFeatures(
+          kernel,
+          solid,
+          new Map(faces.map((face, index) => [face, { hash: index + 1 }]))
+        );
+      return { proof: recognition.proof, requireHole, recognize };
+    }
+
+    it.each(['wallFaceId', 'bottomFaceId', 'openingFaceId'] as const)(
+      'stops a hole edit whose %s it refuses, and recognizes nothing there',
+      (role) => {
+        const { proof, requireHole, recognize } = blindHole();
+        expect(requireHole()).toMatchObject({ diameter: 5, depth: 6 });
+        expect(recognize()).toHaveLength(1);
+
+        failMeasuring(Number(proof[role]), new Error(REFUSAL));
+        expect(requireHole).toThrow(
+          'The imported feature can no longer be proved: The exact recognition query failed before a complete proof was built.'
+        );
+        expect(recognize()).toEqual([]);
+      }
+    );
+
+    it('still fails recognition on anything but that refusal', () => {
+      const { proof, recognize } = blindHole();
+      failMeasuring(
+        Number(proof.wallFaceId),
+        new WebAssembly.RuntimeError('unreachable')
+      );
+      expect(recognize).toThrow('unreachable');
     });
   });
 });

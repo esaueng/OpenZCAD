@@ -557,11 +557,14 @@ export function MeasurementDock({
                           >
                             {entry.label}
                           </span>
-                          <span
-                            className={`measurement-quality ${entry.quality}`}
-                          >
-                            {formatted.quality}
-                          </span>
+                          {/* An unavailable row says so as its value. */}
+                          {entry.quality === 'unavailable' ? null : (
+                            <span
+                              className={`measurement-quality ${entry.quality}`}
+                            >
+                              {formatted.quality}
+                            </span>
+                          )}
                           {updating || entry.status !== 'current' ? (
                             <span
                               className={`measurement-status ${updating ? 'stale' : entry.status}`}

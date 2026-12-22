@@ -128,6 +128,28 @@ describe('MeasurementDock', () => {
     expect(onHover).toHaveBeenLastCalledWith(null);
   });
 
+  it('says a face it cannot measure is unavailable, with no number', () => {
+    const entry: Measurement = {
+      ...measurement(),
+      quality: 'unavailable',
+      status: 'stale'
+    };
+    renderDock({
+      measurements: [entry],
+      formattedMeasurements: {
+        [entry.id]: formatMeasurement(entry, {
+          unit: 'mm',
+          precision: 2,
+          radialDisplay: 'diameter'
+        })
+      }
+    });
+    const row = document.querySelector<HTMLElement>('.measurement-row-main')!;
+    expect(row).toHaveTextContent(
+      `${entry.label}staleUnavailableThis face can't be measured`
+    );
+  });
+
   it('asks for a pick before anything is picked, with no mode to choose', () => {
     renderDock();
     expect(
