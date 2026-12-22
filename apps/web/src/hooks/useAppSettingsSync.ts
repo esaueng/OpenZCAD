@@ -20,6 +20,7 @@ import { errorMessage } from '../lib/errors';
 import { subscribeAccountSettingsMerged } from '../lib/accountSettingsEvents';
 import { mergeSettingsOntoAccount, sameSettings } from '../lib/settingsMerge';
 import { savedPanelWidths } from '../lib/panelWidths';
+import { applyThemeColor } from '../lib/themeColor';
 
 export interface AppSettingsSyncInput {
   api: CloudSettingsAutosaveOptions['api'];
@@ -140,7 +141,8 @@ export function useAppSettingsSync({
     // hidden when the OS appearance changed painted its old palette until the
     // event caught up. The browser re-evaluates the media query as it paints,
     // so every screen follows the OS on the frame it changes. Set before
-    // paint, so an explicit choice never flashes the default first. The 3D
+    // paint, so an explicit choice never flashes the default first; the very
+    // first paint, before React runs, is theme/themeBoot.js's. The 3D
     // viewport keeps its dark stage either way — only the chrome tokens
     // switch.
     //
@@ -154,6 +156,7 @@ export function useAppSettingsSync({
     const switching =
       appliedThemeRef.current !== null && appliedThemeRef.current !== theme;
     appliedThemeRef.current = theme;
+    applyThemeColor(theme);
     if (!switching) {
       root.dataset.theme = theme;
       return;

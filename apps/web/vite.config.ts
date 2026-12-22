@@ -20,6 +20,7 @@ import {
 } from './build/remusArtifactGate';
 import { remusTranslatorRetry } from './build/remusTranslatorRetry';
 import { lazyChunkPrefetch } from './build/lazyChunkPrefetch';
+import { themeBoot } from './build/themeBoot';
 import { expandIsSelectors } from './build/expandIsSelectors';
 import {
   FONT_ASSET_BASE,
@@ -347,6 +348,8 @@ export default defineConfig(async ({ command, isPreview, mode }) => {
     remusTranslatorRetry(),
     pdfjsAssets(),
     textFontAssets(),
+    // Before the metadata, which lists every emitted script.
+    themeBoot(),
     buildMetadata(appVersion, commit, remus),
     lazyChunkPrefetch(),
     // Last: ties the stamp to the written output (emitted module paths and a
