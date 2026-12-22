@@ -639,6 +639,7 @@ import {
   type DatumAxisRigInput
 } from './viewer/datumAxisRig';
 import { AssemblyViewport } from './viewer/assemblyViewport';
+import { guardTapThrough } from './viewer/tapThroughGuard';
 import {
   createTouchNavigation,
   NO_TOUCH_MODIFIERS,
@@ -16207,6 +16208,7 @@ export function ModelViewer({
       host.addEventListener(type, preventPageGesture, { passive: false });
     }
 
+    const releaseTapThroughGuard = guardTapThrough(renderer.domElement);
     renderer.domElement.addEventListener('pointermove', routePointerMove, true);
     renderer.domElement.addEventListener('pointerdown', routePointerDown, true);
     renderer.domElement.addEventListener('pointerup', routePointerUp, true);
@@ -17093,6 +17095,7 @@ export function ModelViewer({
       cubeLink = null;
       cubeOverlay.dispose();
       touchNavigation.dispose();
+      releaseTapThroughGuard();
       renderer.domElement.removeEventListener(
         'webglcontextlost',
         handleContextLost

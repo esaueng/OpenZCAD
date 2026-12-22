@@ -293,6 +293,69 @@ test.describe('touch on the 3D viewport', () => {
     }
   );
 
+  for (const [layout, width, height] of [
+    ['compact', 393, 852],
+    ['tablet', 1194, 834]
+  ] as const) {
+    test(
+      `a tap that picks a face never presses the value it brings up, ${layout}`,
+      { tag: '@ci-smoke' },
+      async ({ page }) => {
+        test.setTimeout(120_000);
+        // The browser sends the tap's click to whatever stands under the
+        // finger once it lifts, and the pick has just put a value there, if
+        // it was drawn in time: on some of these taps, not on all.
+        await page.setViewportSize({ width, height });
+        await page.addInitScript(
+          ([key, value]) => localStorage.setItem(key!, value!),
+          [LAYOUT_PREFERENCE_STORAGE_KEY, layout]
+        );
+        const canvas = await openBlock(page, { compact: true });
+        const value = page
+          .locator('.handle-value-chip')
+          .filter({ visible: true });
+        const keypad = page.locator('.numeric-keypad');
+        const face = await canvas.evaluate(
+          (element) =>
+            new Promise<{ x: number; y: number }[]>((resolve) => {
+              element.dispatchEvent(
+                new CustomEvent('openzcad:e2e-project-points', {
+                  detail: {
+                    // The block's top, 40 × 30 at z 20: its near left
+                    // corner, where the value stands on the pick, and the
+                    // middle, where it stands beside it.
+                    points: [
+                      [-14, -10, 20],
+                      [-13, -8, 20],
+                      [-15, -11, 20],
+                      [-12, -11, 20],
+                      [0, 0, 20]
+                    ],
+                    resolve: (state: { points: { x: number; y: number }[] }) =>
+                      resolve(state.points)
+                  }
+                })
+              );
+            })
+        );
+        for (const { x, y } of face) {
+          await page.touchscreen.tap(x, y);
+          await expect(value.first()).toBeVisible();
+          await page.waitForTimeout(300);
+          await expect(keypad).toHaveCount(0);
+          await expect(page.getByText(/^Edit not applied/)).toHaveCount(0);
+          await page.keyboard.press('Escape');
+          await expect(value).toHaveCount(0);
+          await waitForStillViewport(page);
+        }
+        // Tapped for itself, the value opens.
+        await page.touchscreen.tap(face.at(-1)!.x, face.at(-1)!.y);
+        await value.first().tap();
+        await expect(keypad).toBeVisible();
+      }
+    );
+  }
+
   test(
     'two fingers spread apart zoom in and keep the view direction',
     { tag: '@ci-smoke' },
