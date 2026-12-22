@@ -59,6 +59,7 @@ import {
 } from '../lib/drawing/toolActions';
 import { ANNOTATION_TOOL_LABELS } from '../lib/drawing/annotationPicking';
 import { DrawingProjectionClient } from '../lib/drawing/projectionClient';
+import { viewPageBox, viewPlacementIssue } from '../lib/drawing/sheetPage';
 import { WHEEL_DEVICE_STORAGE_KEY } from '../lib/wheelDeviceMemory';
 import {
   ACTIVE_SHEET_STORAGE_KEY,
@@ -3524,43 +3525,65 @@ describe('DrawingWorkspace QA fixes', () => {
     ).toBe(false);
   });
 
-  it('stops a view at the edge of the sheet, with the views it carries (J13)', async () => {
-    // Centre X 900 became 420, half the view off the paper, and the status
-    // said only "Moved drawing view.".
-    const sheet = starter(fingerprint());
-    const front = sheet.views.find((view) => view.orientation === 'front')!;
-    const { onCommand, onStatus } = setup({ sheet });
-    const canvas = screen.getByRole('application', { name: 'Sheet Sheet 1' });
-    await userEvent.click(
-      within(canvas).getByRole('button', { name: 'Front view' })
-    );
-    const x = screen.getByLabelText('Centre X (mm)');
-    await userEvent.clear(x);
-    await userEvent.type(x, '900{Enter}');
-    const { centerMm } = onCommand.mock.calls[0]![0].payload as {
-      centerMm: { x: number; y: number };
-    };
-    expect(centerMm.y).toBeCloseTo(front.centerMm.y, 1);
-    // A3 landscape: 420 mm across.
-    const before = withSheets([sheet]);
-    const after = onCommand.mock.calls[0]![0].apply(before);
-    const k = drawingPaperPerModelUnit(sheet.scale, 'mm');
-    for (const view of after.drawings!.sheets[0]!.views) {
-      const extent = estimateViewExtent(
-        { [bodyId]: cube() },
-        [bodyId],
-        view.orientation
-      )!;
-      expect(
-        view.centerMm.x + ((extent.maxU - extent.minU) * k) / 2,
-        view.orientation
-      ).toBeLessThanOrEqual(420.05);
+  // Sizes whose edges fall between tenths of a millimetre on the paper too:
+  // rounded to the nearest, the view went back over the edge it had stopped
+  // at, and the sheet was not exported.
+  it.each([
+    [10, '900'],
+    [10.03, '900'],
+    [10.09, '-900']
+  ])(
+    'stops a %s mm view at the edge of the sheet, with the views it carries (J13), moved to %s',
+    async (size, to) => {
+      // Centre X 900 became 420, half the view off the paper, and the status
+      // said only "Moved drawing view.".
+      const sheet = starter(fingerprint());
+      const front = sheet.views.find((view) => view.orientation === 'front')!;
+      const { onCommand, onStatus } = setup({ sheet, size });
+      const canvas = screen.getByRole('application', { name: 'Sheet Sheet 1' });
+      await userEvent.click(
+        within(canvas).getByRole('button', { name: 'Front view' })
+      );
+      const x = screen.getByLabelText('Centre X (mm)');
+      await userEvent.clear(x);
+      await userEvent.type(x, `${to}{Enter}`);
+      const { centerMm } = onCommand.mock.calls[0]![0].payload as {
+        centerMm: { x: number; y: number };
+      };
+      expect(centerMm.y).toBeCloseTo(front.centerMm.y, 1);
+      // A3 landscape: 420 mm across.
+      const before = withSheets([sheet]);
+      const after = onCommand.mock.calls[0]![0].apply(before);
+      const boxes = after.drawings!.sheets[0]!.views.map((view) =>
+        viewPageBox(
+          view,
+          estimateViewExtent(
+            { [bodyId]: cube(size) },
+            [bodyId],
+            view.orientation
+          )!,
+          sheet,
+          'mm'
+        )
+      );
+      for (const box of boxes)
+        expect(['off-page', 'partly-off-page']).not.toContain(
+          viewPlacementIssue(box, sheet)
+        );
+      // Stopped at it, not well short of it.
+      const gap =
+        to === '900'
+          ? 420 - Math.max(...boxes.map((box) => box.x + box.width))
+          : Math.min(...boxes.map((box) => box.x));
+      expect(gap).toBeLessThan(0.11);
+      expect(Math.sign(centerMm.x - front.centerMm.x)).toBe(
+        Math.sign(Number(to))
+      );
+      expect(onStatus).toHaveBeenLastCalledWith(
+        `Moved to ${centerMm.x} mm, the edge of the sheet.`
+      );
     }
-    expect(centerMm.x).toBeGreaterThan(front.centerMm.x);
-    expect(onStatus).toHaveBeenLastCalledWith(
-      `Moved to ${centerMm.x} mm, the edge of the sheet.`
-    );
-  });
+  );
 
   it('hands focus on where a delete or a new sheet takes its button (J3)', async () => {
     const onCommand = vi.fn((_command: AnyCommand) => true);
