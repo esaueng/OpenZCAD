@@ -194,8 +194,13 @@ const APPROVED_LAZY_ASSETS = [
     // direction. Remus 2db76e4 (v2026.2.17) is 4,741,243 bytes: the kernel
     // fixes it links in (remus#2377, #2380, #2383) took it 22.1 KiB past
     // 4.5 MiB.
+    // 2026-12-22: raised from 4.75 MiB to 5 MiB at the maintainer's
+    // direction. Remus 86c5a12 (v2026.3.41) is 5,118,078 bytes. The torus
+    // band measurement (remus#2854) had already taken it past 4.75 MiB at
+    // v2026.3.35; the cylinder measurement (remus#2865) and the STEP
+    // face-bound limits (remus#2882) are most of the rest.
     pattern: TRANSLATOR_WASM_ASSET_PATTERN,
-    maxBytes: 4.75 * 1024 * 1024,
+    maxBytes: 5 * 1024 * 1024,
     reason:
       'Remus file-format translators, loaded only around an import or export'
   },
