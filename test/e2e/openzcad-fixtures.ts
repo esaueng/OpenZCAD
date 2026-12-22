@@ -1605,6 +1605,21 @@ export async function enterCommandValue(
   await expect(keypad).toHaveCount(0);
 }
 
+/**
+ * Clicks a row at the end of a History list longer than its panel. The panel
+ * keeps a "Show latest operation" button under the list until the end is in
+ * view, and removing it moves the end rows down by its height. A click that
+ * scrolls there itself can press one row and release on the next, which the
+ * browser gives to neither, so the scroll settles before the press.
+ */
+export async function clickHistoryEndRow(page: Page, row: Locator) {
+  await row.scrollIntoViewIfNeeded();
+  await expect(
+    page.getByRole('button', { name: 'Show latest operation', exact: true })
+  ).toHaveCount(0);
+  await row.click();
+}
+
 /** Waits for an in-place command's preview, then presses its Done. */
 export async function finishInPlaceCommand(page: Page, title: string) {
   const bar = page.getByRole('group', { name: `${title} command` });

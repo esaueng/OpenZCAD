@@ -1,5 +1,6 @@
 import type { Page } from '@playwright/test';
 import {
+  clickHistoryEndRow,
   expect,
   expectBodyCount,
   modelPanel,
@@ -226,7 +227,7 @@ test('shift-click selects a run of history rows that delete and undo together', 
   ).toBeVisible();
 
   const rows = page.locator('.history-timeline .feature-row-main');
-  await rows.nth(-3).click();
+  await clickHistoryEndRow(page, rows.nth(-3));
   await rows.nth(-1).click({ modifiers: ['Shift'] });
   const bar = page.getByRole('toolbar', { name: 'Selected steps' });
   await expect(bar).toContainText('3 selected');
@@ -284,7 +285,10 @@ test('going back to the projects leaves the workspace notice behind', async ({
     summary.getByLabel(/ · 17 features · 1 body\. Sync /)
   ).toBeVisible();
 
-  await page.locator('.history-timeline .feature-row-main').last().click();
+  await clickHistoryEndRow(
+    page,
+    page.locator('.history-timeline .feature-row-main').last()
+  );
   await page.keyboard.press('Delete');
   const confirm = page.getByRole('alertdialog', { name: /^Delete “/ });
   if (await confirm.isVisible().catch(() => false)) {
