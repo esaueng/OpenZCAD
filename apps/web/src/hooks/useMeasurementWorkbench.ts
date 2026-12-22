@@ -24,7 +24,10 @@ import type {
 import type * as MeasurementModule from '../lib/measurements';
 import {
   buildMeasurementRecord,
-  measurementRecordContentKey
+  measurementEditedAt,
+  measurementRecordContentKey,
+  NEVER_HELD_UPDATED_AT,
+  type StoredMeasurementRecord
 } from '../lib/measurementRecord';
 import { EMPTY_MEASURE_SESSION, nextEdgeRun } from '../lib/measureSession';
 import {
@@ -112,12 +115,16 @@ export function useMeasurementWorkbench({
   /** Advances whenever a persisted list replaces the in-memory measurement list. */
   const [measurementRestoreGeneration, setMeasurementRestoreGeneration] =
     useState(0);
-  const skipNextMeasurementPersistenceRef = useRef(false);
-  const applyStoredMeasurements = useCallback((restored: Measurement[]) => {
-    skipNextMeasurementPersistenceRef.current = true;
-    setMeasurements(restored);
-    setMeasurementRestoreGeneration((current) => current + 1);
-  }, []);
+  /** Set while a restored list is on its way in: the date of its record. */
+  const restoredUpdatedAtRef = useRef<string | null>(null);
+  const applyStoredMeasurements = useCallback(
+    (restored: Measurement[], updatedAt: string) => {
+      restoredUpdatedAtRef.current = updatedAt;
+      setMeasurements(restored);
+      setMeasurementRestoreGeneration((current) => current + 1);
+    },
+    []
+  );
   const [activeMeasurementId, setActiveMeasurementId] = useState<string | null>(
     null
   );
@@ -132,10 +139,11 @@ export function useMeasurementWorkbench({
    */
   const [measurementHydratedProjectId, setMeasurementHydratedProjectId] =
     useState<string | null>(null);
-  const measurementPersistedContentRef = useRef<{
-    projectId: string;
-    contentKey: string;
-  } | null>(null);
+  /**
+   * The record the shown list was last restored from or written as. A list
+   * that still matches it is not written; one that differs is dated from it.
+   */
+  const persistedMeasurementsRef = useRef<StoredMeasurementRecord | null>(null);
   const measurementDisplay = useMemo<MeasurementDisplayOptions>(
     () => ({
       unit: measurementUnit,
@@ -157,14 +165,20 @@ export function useMeasurementWorkbench({
     setActiveMeasurementId(null);
     clearMeasurementPicks();
     setMeasurementHydratedProjectId(null);
+    restoredUpdatedAtRef.current = null;
     if (!doc) {
       return;
     }
     const projectId = doc.projectId;
     // I03: a project measures in the unit it shows lengths in.
-    setMeasurementUnit(documentDisplayUnits(doc));
-    setMeasurementPrecision(2);
-    setRadialDisplay('diameter');
+    const initialDisplay: MeasurementDisplayOptions = {
+      unit: documentDisplayUnits(doc),
+      precision: 2,
+      radialDisplay: 'diameter'
+    };
+    setMeasurementUnit(initialDisplay.unit);
+    setMeasurementPrecision(initialDisplay.precision);
+    setRadialDisplay(initialDisplay.radialDisplay);
     let cancelled = false;
     void loadProjectMeasurements(projectId)
       .then((record) => {
@@ -172,16 +186,19 @@ export function useMeasurementWorkbench({
           return;
         }
         if (record) {
-          applyStoredMeasurements(record.measurements);
+          applyStoredMeasurements(record.measurements, record.updatedAt);
           setMeasurementUnit(record.display.unit);
           setMeasurementPrecision(record.display.precision);
           setRadialDisplay(record.display.radialDisplay);
-          measurementPersistedContentRef.current = {
-            projectId,
-            contentKey: measurementRecordContentKey(record)
-          };
         } else {
-          measurementPersistedContentRef.current = null;
+          // Nobody has changed this list. Written, its date would make it
+          // newer than the list the account may hold for this project.
+          persistedMeasurementsRef.current = buildMeasurementRecord(
+            projectId,
+            [],
+            initialDisplay,
+            NEVER_HELD_UPDATED_AT
+          );
         }
         setMeasurementHydratedProjectId(projectId);
       })
@@ -261,37 +278,42 @@ export function useMeasurementWorkbench({
     if (!doc || measurementHydratedProjectId !== doc.projectId) {
       return;
     }
-    if (skipNextMeasurementPersistenceRef.current) {
-      skipNextMeasurementPersistenceRef.current = false;
+    const projectId = doc.projectId;
+    if (restoredUpdatedAtRef.current !== null) {
+      persistedMeasurementsRef.current = buildMeasurementRecord(
+        projectId,
+        measurements,
+        measurementDisplay,
+        restoredUpdatedAtRef.current
+      );
+      restoredUpdatedAtRef.current = null;
       return;
     }
-    const projectId = doc.projectId;
     const write = (): Promise<boolean> => {
       if (pendingMeasurementWriteRef.current?.write === write)
         pendingMeasurementWriteRef.current = null;
+      const previous = persistedMeasurementsRef.current;
       const record = buildMeasurementRecord(
         projectId,
         measurements,
         measurementDisplay,
-        new Date().toISOString()
+        previous?.projectId === projectId
+          ? measurementEditedAt(previous, measurements)
+          : new Date().toISOString()
       );
-      const contentKey = measurementRecordContentKey(record);
-      const previous = measurementPersistedContentRef.current;
       if (
-        previous?.projectId === projectId &&
-        previous.contentKey === contentKey
+        previous &&
+        measurementRecordContentKey(previous) ===
+          measurementRecordContentKey(record)
       ) {
         return Promise.resolve(true);
       }
-      measurementPersistedContentRef.current = { projectId, contentKey };
+      persistedMeasurementsRef.current = record;
       const saving = saveProjectMeasurements(record).then(
         () => true,
         () => {
-          if (
-            measurementPersistedContentRef.current?.projectId === projectId &&
-            measurementPersistedContentRef.current.contentKey === contentKey
-          ) {
-            measurementPersistedContentRef.current = previous;
+          if (persistedMeasurementsRef.current === record) {
+            persistedMeasurementsRef.current = previous;
           }
           // Same as the read: a device that cannot store them still measures.
           return false;

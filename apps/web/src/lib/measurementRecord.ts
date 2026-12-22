@@ -18,10 +18,28 @@ export const MEASUREMENT_RECORD_MAX_ITEMS = 200;
 export interface StoredMeasurementRecord {
   projectId: string;
   version: number;
-  /** When this device last wrote it, for a human-readable sync decision. */
+  /** When the list was last changed (`measurementEditedAt`): the newer wins. */
   updatedAt: string;
   measurements: Measurement[];
   display: MeasurementDisplayOptions;
+}
+
+/** Dates the empty list of a device that never held one: older than any. */
+export const NEVER_HELD_UPDATED_AT = new Date(0).toISOString();
+
+/**
+ * The `updatedAt` of a record edited from `previous`. The newer record wins
+ * whole, so a display change on a list that was empty and stays empty is
+ * dated just after `previous`: it replaces that record, but never a list kept
+ * elsewhere since. Keeping, changing or clearing a measurement is dated now.
+ */
+export function measurementEditedAt(
+  previous: Pick<StoredMeasurementRecord, 'measurements' | 'updatedAt'>,
+  measurements: readonly Measurement[]
+): string {
+  return previous.measurements.length === 0 && measurements.length === 0
+    ? new Date(Date.parse(previous.updatedAt) + 1).toISOString()
+    : new Date().toISOString();
 }
 
 function stableJsonObjectOrder(_key: string, value: unknown): unknown {

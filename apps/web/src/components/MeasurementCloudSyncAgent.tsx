@@ -5,6 +5,8 @@ import type {
 } from '../lib/measurements';
 import {
   buildMeasurementRecord,
+  measurementEditedAt,
+  NEVER_HELD_UPDATED_AT,
   type StoredMeasurementRecord
 } from '../lib/measurementRecord';
 import {
@@ -18,7 +20,7 @@ export interface MeasurementCloudSyncAgentProps {
   projectId: string;
   measurements: readonly Measurement[];
   display: MeasurementDisplayOptions;
-  setMeasurements(measurements: Measurement[]): void;
+  setMeasurements(measurements: Measurement[], updatedAt: string): void;
   setUnit(unit: MeasurementDisplayOptions['unit']): void;
   setPrecision(precision: number): void;
   setRadialDisplay(display: MeasurementDisplayOptions['radialDisplay']): void;
@@ -43,25 +45,28 @@ export function MeasurementCloudSyncAgent({
   const contentKeyRef = useRef(contentKey);
   const recordRef = useRef<StoredMeasurementRecord>({
     ...draft,
-    updatedAt: new Date().toISOString()
+    updatedAt: NEVER_HELD_UPDATED_AT
   });
   const changedRef = useRef(false);
   const watcherRef = useRef<ProjectMeasurementWatcher | null>(null);
   const applyCloudRecordRef = useRef((record: StoredMeasurementRecord) => {
-    setMeasurements(record.measurements);
+    setMeasurements(record.measurements, record.updatedAt);
     setUnit(record.display.unit);
     setPrecision(record.display.precision);
     setRadialDisplay(record.display.radialDisplay);
   });
   applyCloudRecordRef.current = (record) => {
-    setMeasurements(record.measurements);
+    setMeasurements(record.measurements, record.updatedAt);
     setUnit(record.display.unit);
     setPrecision(record.display.precision);
     setRadialDisplay(record.display.radialDisplay);
   };
   if (contentKeyRef.current !== contentKey) {
     contentKeyRef.current = contentKey;
-    recordRef.current = { ...draft, updatedAt: new Date().toISOString() };
+    recordRef.current = {
+      ...draft,
+      updatedAt: measurementEditedAt(recordRef.current, measurements)
+    };
     changedRef.current = true;
   }
 
@@ -84,8 +89,14 @@ export function MeasurementCloudSyncAgent({
         if (!result.record) return;
         const cloudKey = measurementRecordContentKey(result.record);
         if (cloudKey === contentKeyRef.current) {
+          const redated =
+            recordRef.current.updatedAt !== result.record.updatedAt;
           changedRef.current = false;
           recordRef.current = result.record;
+          // The workbench dates its next change to an empty list from this
+          // record too; `measurementEditedAt`.
+          if (redated && result.record.measurements.length === 0)
+            applyCloudRecordRef.current(result.record);
           return;
         }
         if (
