@@ -1,4 +1,5 @@
 import { saveFile } from './saveFile';
+import { typedValueReason } from './valueRefusal';
 import {
   avoidWindowsReservedName,
   transformOperations
@@ -68,7 +69,11 @@ export function previewExpression(
     const undefinedParameter = undefinedParameterIn(trimmed, scope, quantity);
     return {
       ok: false,
-      text: error instanceof Error ? error.message : 'invalid',
+      text: typedValueReason(
+        trimmed,
+        error instanceof Error ? error.message : 'Not a number or expression.',
+        Object.keys(scope)
+      ),
       ...(undefinedParameter ? { undefinedParameter } : {})
     };
   }

@@ -219,6 +219,8 @@ export interface ModelPanelSource {
   ): void | Promise<string | null>;
   /** F05: each unitless parameter's suggested quantity, by name. */
   parameterQuantitySuggestions?: Readonly<Record<string, ParameterKind>>;
+  /** Untyped parameters only ever used as a length, to label with its unit. */
+  parametersInUnits?: ReadonlySet<string>;
   onViewActivityLog(): void;
   /** Saves the held refused rebuild as a reproduction; absent when none is. */
   refusalReproductionFor?:

@@ -257,6 +257,37 @@ test('a command started from the selection chip takes the face-drag rig down', a
   await expect(sizePill).toHaveCount(0);
 });
 
+test('builds the size a decimal comma means, and keeps one it cannot read', async ({
+  page
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await createBoxProject(page, 'Comma Size Part');
+  const facePoint = await findFacePoint(page);
+  await page.mouse.click(facePoint.x, facePoint.y);
+  const sizePill = page.locator('.dimension-callout');
+  await sizePill.getByRole('button').click();
+  const field = sizePill.getByRole('textbox');
+
+  // Two readings, so neither is built.
+  await field.fill('1,234');
+  await field.press('Enter');
+  await expect(field).toHaveValue('1,234');
+  await expect(field).toHaveAttribute('aria-invalid', 'true');
+  await expect(sizePill.getByRole('alert')).toHaveText(
+    '1,234 could mean 1.234 or 1234. Type one of those.'
+  );
+  await field.fill('-3');
+  await field.press('Enter');
+  await expect(sizePill.getByRole('alert')).toContainText(
+    'must be more than 0.'
+  );
+
+  // It read as far as it could and built 32.
+  await field.fill('32,5');
+  await field.press('Enter');
+  await expect(sizePill.getByRole('button')).toContainText('32.5 mm');
+});
+
 test('fits the face pick on the rail and in the bar at every width', async ({
   page
 }) => {

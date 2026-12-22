@@ -12,6 +12,8 @@ import type { ParameterNode, UnitSystem } from '@openzcad/shared';
 import { useLengthReadout } from '../../lib/displayUnits';
 import { formatNumber } from '../../lib/model';
 import { parameterDisplayName } from '../../lib/parameterDisplayName';
+import { parameterUnit } from '../../lib/parameterUnit';
+import { parameterRefusalText } from '../../lib/valueRefusal';
 import { NumericKeypad, type KeypadRequest } from '../NumericKeypad';
 import { useCompactTray } from './compactSlots';
 import {
@@ -31,6 +33,8 @@ export interface CompactTweakTrayProps {
   /** Measure has no verb in Tweak's tray; a workbench opened by M shows. */
   measure: CompactMeasure;
   units: UnitSystem;
+  /** Untyped parameters only ever used as a length. */
+  parametersInUnits?: ReadonlySet<string>;
   parameters: readonly ParameterNode[];
   parameterValues: Record<string, number>;
   parameterMinimums?: Record<string, number>;
@@ -123,6 +127,7 @@ export function CompactParameterRow({
   value,
   minimum,
   units,
+  measuresLength = false,
   scope,
   draftOwner,
   onSet,
@@ -132,6 +137,8 @@ export function CompactParameterRow({
   value: number | undefined;
   minimum?: number;
   units: UnitSystem;
+  /** Untyped, and only ever used as a length. */
+  measuresLength?: boolean;
   scope: Record<string, number>;
   /** Shared by the page's rows; a row alone keeps its own. */
   draftOwner?: ParameterDraftOwner;
@@ -174,16 +181,9 @@ export function CompactParameterRow({
     value === undefined
       ? '—'
       : formatNumber(converted ? readout.length(value) : value);
-  const unit =
-    parameter.quantity === 'length'
-      ? converted
-        ? readout.symbol
-        : units === 'inch'
-          ? 'in'
-          : units
-      : parameter.quantity === 'angle'
-        ? '°'
-        : null;
+  const unit = converted
+    ? readout.symbol
+    : parameterUnit(parameter, units, measuresLength);
 
   async function set(expression: string) {
     // An applied edit replaces whatever draft the model was previewing, and
@@ -194,7 +194,17 @@ export function CompactParameterRow({
     setPending(true);
     try {
       const refusal = await onSet(parameter.name, expression);
-      if (token === submission.current) setError(refusal ?? null);
+      if (token === submission.current)
+        setError(
+          refusal
+            ? parameterRefusalText(refusal, {
+                name: parameter.name,
+                label: name,
+                typed: expression,
+                names: Object.keys(scope)
+              })
+            : null
+        );
     } catch {
       if (token === submission.current) {
         setError('The parameter could not be updated.');
@@ -284,7 +294,8 @@ export function CompactParameterRow({
             label: name,
             initial: parameter.expression,
             selectInitial: true,
-            unitKind: keypadUnitKind(parameter)
+            unitKind: keypadUnitKind(parameter),
+            ...(unit && !converted ? { unitNote: unit } : {})
           }}
           units={units}
           scope={scope}
@@ -314,6 +325,7 @@ function ParametersPage(props: CompactTweakTrayProps) {
     parameterValues,
     parameterMinimums,
     units,
+    parametersInUnits,
     modelError,
     onSetParameter,
     onPreviewParameter
@@ -335,6 +347,7 @@ function ParametersPage(props: CompactTweakTrayProps) {
               value={parameterValues[parameter.name]}
               minimum={parameterMinimums?.[parameter.name]}
               units={units}
+              measuresLength={parametersInUnits?.has(parameter.name) ?? false}
               scope={parameterValues}
               draftOwner={draftOwner}
               onSet={onSetParameter}

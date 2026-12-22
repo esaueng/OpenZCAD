@@ -348,6 +348,11 @@
   background: var(--color-accent);
 }
 
+/* Nothing happened ("Nothing to undo."), so not the green of a success. */
+.workspace-toast.ready.is-neutral .workspace-toast-body > i {
+  background: var(--color-text-muted);
+}
+
 /* The regular stage's toast is one card (primitives.css, .oz-toast; U13
    owner decision 8): the line, then its actions as quiet links, and a close
    on a one-off message. The body and the actions drop their own pills. The

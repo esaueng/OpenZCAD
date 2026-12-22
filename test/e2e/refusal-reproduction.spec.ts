@@ -68,7 +68,7 @@ test(
       name: 'Save reproduction'
     });
     await expect(heightSave).toBeVisible();
-    await expect(height).toHaveValue('10');
+    await expect(height).toHaveValue('-1');
 
     // A second row can retain an error on screen. Only the latest attempt owns
     // the file; the first row must not download the second row's candidate.

@@ -19,6 +19,7 @@ import {
   extrudeIsToFace,
   extrudeIsToNext,
   extrudeNeedsTarget,
+  extrudeNoTargetText,
   extrudeOffersThroughAll,
   extrudeOffersToNext,
   extrudeShownExtent,
@@ -569,7 +570,8 @@ export function ExtrudeCommand({
       choices: bodies.map((body) => ({
         value: body.bodyId,
         label: body.name
-      }))
+      })),
+      empty: extrudeNoTargetText(draft.choice.operation)
     });
   }
   if (

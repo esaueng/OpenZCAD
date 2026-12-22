@@ -26,6 +26,13 @@ import type {
 import { useLengthReadout } from '../lib/displayUnits';
 import { formatNumber } from '../lib/model';
 import { parameterDisplayName } from '../lib/parameterDisplayName';
+import { parameterUnit } from '../lib/parameterUnit';
+import {
+  EXPRESSION_FIELD_PROPS,
+  readTypedExpression,
+  typedExpressionText
+} from '../lib/typedNumber';
+import { parameterRefusalText } from '../lib/valueRefusal';
 import {
   SAVE_REPRODUCTION_HINT,
   SAVE_REPRODUCTION_LABEL
@@ -64,6 +71,12 @@ export interface ParameterRowActions {
   label: string;
   /** Present where the row may be renamed: opens its name for editing. */
   rename?: () => void;
+  /** Present where the row's type may be changed (F05). */
+  type?: {
+    current: string;
+    options: readonly { value: string; label: string; detail?: string }[];
+    set(value: string): void;
+  };
   /** Present where the Tweak curation applies, with whether it is on. */
   tweak?: { shown: boolean; set(shown: boolean): void };
   /** Present where the row may be deleted. */
@@ -136,6 +149,8 @@ interface ParameterRowProps extends ToggleBindingProps {
    * clears, rather than piling up beside the edits that went through.
    */
   table?: string;
+  /** Every parameter's name, for a refusal to offer the one meant. */
+  names?: readonly string[];
   /**
    * F05: sets what the parameter measures (null: unitless). Absent hides the
    * picker: Tweak turns values, it does not retype them. The promise answers
@@ -152,6 +167,12 @@ interface ParameterRowProps extends ToggleBindingProps {
   ) => void | Promise<string | null>;
   /** A unitless parameter's likely quantity, offered but never applied. */
   suggestedQuantity?: ParameterKind | null;
+  /**
+   * An untyped parameter only ever used as a length
+   * (`parametersMeasuringLength`): its number is labelled with the document's
+   * unit, as a typed length's is.
+   */
+  measuresLength?: boolean;
 }
 
 const QUANTITY_LABELS: Record<ParameterKind | 'unitless', string> = {
@@ -224,10 +245,16 @@ export function parameterTypeHint(
   };
 }
 
+/** A reason with the full stop the sentence after it needs. */
+function sentence(text: string): string {
+  return /[.!?…]$/.test(text) ? text : `${text}.`;
+}
+
 export function ParameterRow({
   readableName = false,
   onSetQuantity,
   suggestedQuantity = null,
+  measuresLength = false,
   parameter,
   value,
   onSet,
@@ -244,6 +271,7 @@ export function ParameterRow({
   bodies = [],
   onConfigureToggle,
   table,
+  names,
   frame: Frame,
   actionsMenu = false
 }: ParameterRowProps) {
@@ -255,10 +283,14 @@ export function ParameterRow({
   // identifier, keep the exact spelling as the single visible name.
   const useIdentifier =
     displayName.toLowerCase() === parameter.name.toLowerCase();
+  // Only where an expression can be typed from it: Tweak reads as a panel of
+  // controls, each label in sentence case.
+  const exactSpelling = useIdentifier && (onRename || onDelete);
   const readableLabel = (
     <span className="param-readable-name">
-      <span>{useIdentifier ? parameter.name : displayName}</span>
-      {!useIdentifier && <code>{parameter.name}</code>}
+      <span>{exactSpelling ? parameter.name : displayName}</span>
+      {/* A touch row names it in its menu instead: one line a row. */}
+      {!useIdentifier && !Frame && <code>{parameter.name}</code>}
     </span>
   );
   const [expression, setExpression] = useState(parameter.expression);
@@ -326,7 +358,7 @@ export function ParameterRow({
     try {
       const refusal = await onRename?.(parameter.name, newName);
       if (refusal) {
-        setRenameError(`${refusal} No change applied.`);
+        setRenameError(`${sentence(refusal)} No change applied.`);
         keepRenaming();
         return;
       }
@@ -365,18 +397,41 @@ export function ParameterRow({
   if (table !== syncedTable || parameter.quantity !== syncedQuantity) {
     setSyncedTable(table);
     setSyncedQuantity(parameter.quantity);
+    // The draft a refusal kept goes with it, unless it is being corrected.
+    if (error && !editing) setExpression(parameter.expression);
     setError(null);
     // A type choice still in flight answers the old table: drop its reply.
     ++quantitySubmission.current;
   }
 
+  // Enter blurs the field to commit it; refused, the caret goes back to what
+  // was typed so it can be corrected without another click.
+  const refocusExpression = useRef(false);
+  const expressionRef = useRef<HTMLInputElement | null>(null);
+  /** The value did not go in: it stays in the field, with the reason. */
+  function refuse(message: string, detailsAvailable: boolean) {
+    setError({ message, detailsAvailable });
+    if (refocusExpression.current && document.activeElement === document.body)
+      expressionRef.current?.focus();
+    refocusExpression.current = false;
+  }
+
   async function commit() {
+    // Left as it was refused: it still says so.
+    if (!changedByUser.current && error) return;
     if (!changedByUser.current) {
       setExpression(parameter.expression);
       onPreview?.(parameter.name, null);
       return;
     }
-    const trimmed = expression.trim();
+    const reading = readTypedExpression(expression);
+    if (!reading.ok) {
+      changedByUser.current = false;
+      onPreview?.(parameter.name, null);
+      refuse(reading.reason, false);
+      return;
+    }
+    const trimmed = reading.text.trim();
     if (!trimmed || trimmed === parameter.expression) {
       changedByUser.current = false;
       setExpression(parameter.expression);
@@ -392,23 +447,56 @@ export function ParameterRow({
       const refusal = await onSet(parameter.name, trimmed);
       if (token !== submission.current) return;
       if (refusal) {
-        setError({ message: refusal, detailsAvailable: true });
-        setExpression(latestParameter.current.expression);
+        refuse(refusal, true);
+      } else if (trimmed !== expression.trim()) {
+        // Written as the document has it ("32,5" is 32.5 there).
+        setExpression(trimmed);
       }
     } catch {
       if (token !== submission.current) return;
-      setError({
-        message: 'The parameter could not be updated.',
-        detailsAvailable: false
-      });
-      setExpression(latestParameter.current.expression);
+      refuse('The parameter could not be updated.', false);
     } finally {
       if (token === submission.current) {
         setPending(false);
         submittingExpression.current = null;
+        refocusExpression.current = false;
       }
     }
   }
+
+  /** F05: gives the parameter a type, from the row's picker or its menu. */
+  const chooseQuantity = (next: ParameterKind | 'unitless') => {
+    if (!onSetQuantity) return;
+    // Each choice supersedes the last: its refusal clears now, and a slower
+    // answer to an earlier choice is ignored.
+    const token = ++quantitySubmission.current;
+    // Choosing a type blurs the expression first, starting its commit; the
+    // retype would supersede it with the stored expression. It carries the
+    // draft instead, and the expression commit's own answer is dropped.
+    const draft =
+      submittingExpression.current ??
+      (changedByUser.current &&
+      expression.trim() &&
+      expression.trim() !== parameter.expression
+        ? expression.trim()
+        : undefined);
+    if (draft !== undefined) {
+      ++submission.current;
+      submittingExpression.current = null;
+      changedByUser.current = false;
+      setPending(false);
+    }
+    setError(null);
+    void (async () => {
+      const refusal = await onSetQuantity(
+        parameter.name,
+        next === 'unitless' ? null : next,
+        ...(draft !== undefined ? [draft] : [])
+      );
+      if (token !== quantitySubmission.current) return;
+      setError(refusal ? { message: refusal, detailsAvailable: false } : null);
+    })();
+  };
 
   const typeHint = parameterTypeHint(parameter.quantity, suggestedQuantity);
   const saveReproduction = error ? reproductionFor?.(error.message) : undefined;
@@ -426,6 +514,14 @@ export function ParameterRow({
   const formattedValue = value === undefined ? 'err' : formatQuantity(value);
   const showValue =
     value === undefined || formattedValue !== parameter.expression.trim();
+  // What the stored number is in, muted beside it: never in the field, whose
+  // text is the expression.
+  const unit = parameterUnit(parameter, units, measuresLength);
+  const valueText = !showValue
+    ? unit
+    : converted || value === undefined
+      ? formattedValue
+      : `${formattedValue}${unit === '°' ? '' : ' '}${unit}`.trim();
   const rowRef = useRef<HTMLDivElement | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const menuButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -449,8 +545,28 @@ export function ParameterRow({
   };
   const actions: ParameterRowActions = {
     name: parameter.name,
-    label: useIdentifier ? parameter.name : displayName,
+    label: useIdentifier
+      ? parameter.name
+      : `${displayName} · ${parameter.name}`,
     ...(onRename ? { rename: startRename } : {}),
+    ...(onSetQuantity && !parameter.toggle
+      ? {
+          type: {
+            current: parameter.quantity ?? 'unitless',
+            options: QUANTITY_OPTIONS.map((option) => ({
+              value: option,
+              label: QUANTITY_LABELS[option],
+              ...(option === 'unitless'
+                ? { detail: 'Any use' }
+                : option === suggestedQuantity && !parameter.quantity
+                  ? { detail: 'Suggested by its uses' }
+                  : {})
+            })),
+            set: (next: string) =>
+              chooseQuantity(next as ParameterKind | 'unitless')
+          }
+        }
+      : {}),
     ...(onExpose
       ? {
           tweak: {
@@ -478,7 +594,7 @@ export function ParameterRow({
           ref={nameEditorRef}
           className="param-name-editor mono"
           value={nameDraft}
-          spellCheck={false}
+          {...EXPRESSION_FIELD_PROPS}
           autoFocus
           aria-label={`Rename parameter ${parameter.name}`}
           aria-invalid={renameError ? true : undefined}
@@ -556,12 +672,13 @@ export function ParameterRow({
         />
       ) : (
         <input
+          ref={expressionRef}
           className="param-expression mono"
           value={expression}
           // Where the cell is still too narrow, the whole expression is
           // one hover away.
           title={expression}
-          spellCheck={false}
+          {...EXPRESSION_FIELD_PROPS}
           aria-label={`Expression for ${parameter.name}`}
           aria-invalid={
             error && expression !== parameter.expression ? true : undefined
@@ -577,7 +694,10 @@ export function ParameterRow({
             setError(null);
             setPending(false);
             setExpression(event.target.value);
-            onPreview?.(parameter.name, event.target.value);
+            onPreview?.(
+              parameter.name,
+              typedExpressionText(event.target.value)
+            );
           }}
           onFocus={() => {
             changedByUser.current = false;
@@ -589,6 +709,7 @@ export function ParameterRow({
           }}
           onKeyDown={(event) => {
             if (event.key === 'Enter') {
+              refocusExpression.current = true;
               event.currentTarget.blur();
             }
             if (event.key === 'Escape') {
@@ -612,15 +733,23 @@ export function ParameterRow({
           {/* In a touch frame its own element, so the row can set the
                 value under the field and the type beside it. */}
           {Frame ? (
-            <span className="param-value-text">
-              {showValue ? formattedValue : ''}
-            </span>
-          ) : showValue ? (
-            formattedValue
+            <>
+              <span className="param-value-text">
+                {showValue ? valueText : ''}
+              </span>
+              <span className="param-unit">{showValue ? '' : unit}</span>
+            </>
+          ) : onSetQuantity ? (
+            // The unit is the picker's own label here.
+            showValue ? (
+              formattedValue
+            ) : (
+              ''
+            )
           ) : (
-            ''
+            valueText
           )}
-          {onSetQuantity && (
+          {onSetQuantity && !Frame && (
             <span
               className={`param-quantity-chip${suggestedQuantity && !parameter.quantity ? ' suggested' : ''}`}
             >
@@ -628,9 +757,11 @@ export function ParameterRow({
                     reads as a picker. The select lies over them, unseen, and
                     lists the types by their full names. */}
               <span className="param-quantity-glyph" aria-hidden="true">
-                {QUANTITY_GLYPHS[
-                  (parameter.quantity ?? 'unitless') as ParameterKind
-                ] ?? parameter.quantity}
+                {unit ||
+                  (QUANTITY_GLYPHS[
+                    (parameter.quantity ?? 'unitless') as ParameterKind
+                  ] ??
+                    parameter.quantity)}
               </span>
               <ChevronDown size={9} aria-hidden="true" />
               <Tooltip
@@ -648,44 +779,11 @@ export function ParameterRow({
                   // show under the tooltip.
                   title=""
                   value={parameter.quantity ?? 'unitless'}
-                  onChange={(event) => {
-                    const next = event.target.value as
-                      ParameterKind | 'unitless';
-                    // Each choice supersedes the last: its refusal clears now,
-                    // and a slower answer to an earlier choice is ignored.
-                    const token = ++quantitySubmission.current;
-                    // Choosing a type blurs the expression first, starting its
-                    // commit; the retype would supersede it with the stored
-                    // expression. It carries the draft instead, and the
-                    // expression commit's own answer is dropped.
-                    const draft =
-                      submittingExpression.current ??
-                      (changedByUser.current &&
-                      expression.trim() &&
-                      expression.trim() !== parameter.expression
-                        ? expression.trim()
-                        : undefined);
-                    if (draft !== undefined) {
-                      ++submission.current;
-                      submittingExpression.current = null;
-                      changedByUser.current = false;
-                      setPending(false);
-                    }
-                    setError(null);
-                    void (async () => {
-                      const refusal = await onSetQuantity(
-                        parameter.name,
-                        next === 'unitless' ? null : next,
-                        ...(draft !== undefined ? [draft] : [])
-                      );
-                      if (token !== quantitySubmission.current) return;
-                      setError(
-                        refusal
-                          ? { message: refusal, detailsAvailable: false }
-                          : null
-                      );
-                    })();
-                  }}
+                  onChange={(event) =>
+                    chooseQuantity(
+                      event.target.value as ParameterKind | 'unitless'
+                    )
+                  }
                 >
                   {QUANTITY_OPTIONS.map((option) => (
                     <option key={option} value={option}>
@@ -825,30 +923,38 @@ export function ParameterRow({
           ) : error ? (
             <>
               <span>
-                {error.message.replace(
-                  `Parameter "${parameter.name}"`,
-                  `Parameter “${displayName}”`
+                {sentence(
+                  parameterRefusalText(error.message, {
+                    name: parameter.name,
+                    label: displayName,
+                    typed: expression,
+                    ...(names ? { names } : {})
+                  })
                 )}{' '}
                 No change applied.
               </span>
-              {error.detailsAvailable && onViewDetails ? (
-                <button
-                  type="button"
-                  className="activity-log-link"
-                  onClick={onViewDetails}
-                >
-                  View details
-                </button>
-              ) : null}
-              {error.detailsAvailable && saveReproduction ? (
-                <button
-                  type="button"
-                  className="activity-log-link"
-                  title={SAVE_REPRODUCTION_HINT}
-                  onClick={saveReproduction}
-                >
-                  {SAVE_REPRODUCTION_LABEL}
-                </button>
+              {error.detailsAvailable && (onViewDetails || saveReproduction) ? (
+                <span className="parameter-feedback-actions">
+                  {error.detailsAvailable && onViewDetails ? (
+                    <button
+                      type="button"
+                      className="activity-log-link"
+                      onClick={onViewDetails}
+                    >
+                      View details
+                    </button>
+                  ) : null}
+                  {error.detailsAvailable && saveReproduction ? (
+                    <button
+                      type="button"
+                      className="activity-log-link"
+                      title={SAVE_REPRODUCTION_HINT}
+                      onClick={saveReproduction}
+                    >
+                      {SAVE_REPRODUCTION_LABEL}
+                    </button>
+                  ) : null}
+                </span>
               ) : null}
             </>
           ) : pending ? (
@@ -1043,10 +1149,15 @@ export function AddParameterRow({
 
   async function submit() {
     const trimmedName = name.trim();
-    const trimmedExpression = expression.trim();
+    const reading = readTypedExpression(expression);
+    const trimmedExpression = (reading.ok ? reading.text : expression).trim();
     if (!trimmedName) return;
     const toggle = type === 'toggle' && onConfigureToggle;
     if (!toggle && !trimmedExpression) return;
+    if (!toggle && !reading.ok) {
+      setError(`${reading.reason} Not added.`);
+      return;
+    }
     if (existingNames.includes(trimmedName)) {
       const message = `${trimmedName} already exists. Change it in its own row.`;
       setError(message);
@@ -1066,7 +1177,15 @@ export function AddParameterRow({
       if (submitted !== edits.current) return;
       // A refused add keeps what was typed, so it can be corrected.
       if (refusal) {
-        setError(`${refusal} Not added.`);
+        setError(
+          `${sentence(
+            parameterRefusalText(refusal, {
+              label: trimmedName,
+              typed: trimmedExpression,
+              names: existingNames
+            })
+          )} Not added.`
+        );
         return;
       }
     }
@@ -1102,7 +1221,8 @@ export function AddParameterRow({
           className="mono"
           placeholder={type === 'toggle' ? 'show_text' : 'name'}
           value={name}
-          spellCheck={false}
+          {...EXPRESSION_FIELD_PROPS}
+          enterKeyHint="next"
           aria-label="New parameter name"
           aria-invalid={error ? true : undefined}
           aria-describedby={error ? feedbackId : undefined}
@@ -1118,7 +1238,7 @@ export function AddParameterRow({
             className="mono"
             placeholder="expression"
             value={expression}
-            spellCheck={false}
+            {...EXPRESSION_FIELD_PROPS}
             aria-label="New parameter expression"
             aria-invalid={error ? true : undefined}
             aria-describedby={error ? feedbackId : undefined}

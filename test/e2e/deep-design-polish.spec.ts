@@ -272,8 +272,8 @@ test.describe('touch editing', () => {
         await expect(panel.getByRole('alert')).toContainText(
           'No change applied.'
         );
-        await expect(last).toHaveValue('3');
-        await expect(last).not.toHaveAttribute('aria-invalid', 'true');
+        await expect(last).toHaveValue('unknown_parameter');
+        await expect(last).toHaveAttribute('aria-invalid', 'true');
         const feedback = panel.getByRole('alert');
         const feedbackBounds = await feedback.boundingBox();
         expect(feedbackBounds!.y + feedbackBounds!.height).toBeLessThanOrEqual(
@@ -394,8 +394,8 @@ for (const width of [1440, 390]) {
       await field.fill('unknown_parameter');
       await field.press('Enter');
       await expect(page.getByRole('alert')).toContainText('No change applied.');
-      await expect(field).toHaveValue('8');
-      await expect(field).not.toHaveAttribute('aria-invalid', 'true');
+      await expect(field).toHaveValue('unknown_parameter');
+      await expect(field).toHaveAttribute('aria-invalid', 'true');
       await page.keyboard.press('ControlOrMeta+k');
       await page
         .getByRole('combobox', { name: 'Search commands', exact: true })

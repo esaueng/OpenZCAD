@@ -161,7 +161,18 @@ describe('workspace tour', () => {
     expect(tourStepTarget(1, signals({ featureCount: 1 }), true)).toBeNull();
     // And it names the route the compact workspace has.
     expect(
-      tourStepBody(WORKSPACE_TOUR_STEPS[3]!, () => 'B', true, true)
+      tourStepBody(WORKSPACE_TOUR_STEPS[3]!, () => 'B', true, 'phone')
+    ).toMatch(/^More › File › Export /);
+    // History is on the bottom bar of a phone and in a tablet's rail.
+    const history = WORKSPACE_TOUR_STEPS[2]!;
+    expect(tourStepBody(history, () => 'B', true, 'phone')).toMatch(
+      /^History, on the bottom bar,/
+    );
+    expect(tourStepBody(history, () => 'B', true, 'tablet')).toMatch(
+      /^History, on the left rail,/
+    );
+    expect(
+      tourStepBody(WORKSPACE_TOUR_STEPS[3]!, () => 'B', true, 'tablet')
     ).toMatch(/^More › File › Export /);
   });
 

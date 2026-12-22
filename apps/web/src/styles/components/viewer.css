@@ -1394,6 +1394,16 @@
   overflow: hidden;
 }
 
+/* A callout lets presses through to the model; this one is a button, and its
+   anchor taking them alone left the button itself unreachable. Only under a
+   mouse: a finger has the value chip and its keypad, and on a phone's stage
+   the callout lies against the arrow and took the drag meant for it. */
+@media (hover: hover) and (pointer: fine) {
+  .selection-callout.dimension-callout {
+    pointer-events: auto;
+  }
+}
+
 .callout-value {
   padding: 4px 11px;
   color: inherit;
@@ -1424,6 +1434,28 @@
 .callout-input:focus {
   outline: none;
   box-shadow: inset 0 0 0 1px var(--color-select);
+}
+
+/* The entry was refused (it could not be read, or is no size): the field
+   stays with what was typed and the reason stands under it. */
+.callout-input[aria-invalid='true'] {
+  box-shadow: inset 0 0 0 1px var(--color-viewport-warning);
+}
+
+/* A reason is read, so the callout stops lying along its dimension line. */
+.selection-callout.dimension-callout:has(.callout-refusal) {
+  background: rgba(16, 19, 22, 0.98);
+  transform: none;
+}
+
+.callout-refusal {
+  display: block;
+  max-width: 220px;
+  padding: 3px 9px 5px;
+  color: #f7c76f;
+  font-size: var(--fs-xs);
+  line-height: 1.35;
+  white-space: normal;
 }
 
 /* Transient notice at the top of the notice lane (quiet-stage.css): one at

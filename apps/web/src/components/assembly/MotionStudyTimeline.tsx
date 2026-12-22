@@ -31,6 +31,12 @@ import {
   type AssemblyTrack,
   type UnitSystem
 } from '@openzcad/shared';
+import {
+  EXPRESSION_FIELD_PROPS,
+  numberKeyboard,
+  readTypedNumber
+} from '../../lib/typedNumber';
+import { useTypedRefusal } from '../typedRefusal';
 import { unitSymbol } from '../../lib/assembly/assemblyUi';
 import { PlaybackControl } from './PlaybackControl';
 import {
@@ -1536,18 +1542,26 @@ function NumberField({
   const [text, setText] = useState(initial);
   // What was last committed or reverted: a field that blurs after Enter or
   // Escape (or as it is replaced) must not commit again.
-  const settledRef = useRef(initial);
+  const settledRef = useRef<string[]>([initial]);
+  const refusal = useTypedRefusal();
   function commitText() {
-    if (text === settledRef.current) return;
-    settledRef.current = text;
-    const parsed = Number(text.trim());
-    if (text.trim() === '' || !Number.isFinite(parsed)) {
-      settledRef.current = initial;
+    if (settledRef.current.includes(text)) return;
+    if (text.trim() === '') {
+      settledRef.current = [initial];
       setText(initial);
       return;
     }
-    if (String(parsed) !== initial && onCommit(parsed) === false) {
-      settledRef.current = initial;
+    const typed = readTypedNumber(text);
+    if (!typed.ok) {
+      refusal.refuse(typed.reason);
+      return;
+    }
+    const committed = String(typed.value);
+    // As typed and as read: a blur in the same frame still sees the former.
+    settledRef.current = [text, committed];
+    setText(committed);
+    if (committed !== initial && onCommit(typed.value) === false) {
+      settledRef.current = [initial];
       setText(initial);
     }
   }
@@ -1555,12 +1569,17 @@ function NumberField({
     <span className="motion-number">
       <input
         type="text"
-        inputMode="decimal"
+        inputMode={numberKeyboard({})}
+        {...EXPRESSION_FIELD_PROPS}
+        {...refusal.inputProps}
         className="motion-number-input"
         aria-label={ariaLabel}
         value={text}
         disabled={disabled}
-        onChange={(event) => setText(event.target.value)}
+        onChange={(event) => {
+          refusal.refuse(null);
+          setText(event.target.value);
+        }}
         onBlur={commitText}
         onKeyDown={(event) => {
           if (event.key === 'Enter') {
@@ -1568,12 +1587,14 @@ function NumberField({
             commitText();
           } else if (event.key === 'Escape') {
             event.preventDefault();
-            settledRef.current = text;
+            settledRef.current = [initial, text];
+            refusal.refuse(null);
             setText(initial);
           }
         }}
       />
       <span className="motion-number-unit">{unit}</span>
+      {refusal.note}
     </span>
   );
 }

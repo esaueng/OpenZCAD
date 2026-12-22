@@ -14,8 +14,10 @@ import {
   useCompactStatusHost,
   useInCompactShell
 } from './compact/compactSlots';
+import { touchWording } from '../lib/touchWording';
 import type { WorkspaceSaveState } from '../lib/cloudProjectAutosave';
 import { OVERLAY_EXIT_MS, useDelayedUnmount } from '../hooks/useDelayedUnmount';
+import { TOUCH_ONLY_QUERY, useMediaQuery } from '../hooks/useMediaQuery';
 import { usePacedStatus } from '../hooks/usePacedStatus';
 import {
   advanceStatusClock,
@@ -136,6 +138,8 @@ interface WorkspaceReadoutProps {
    */
   section?: SectionStatus | null;
   tone: StatusTone;
+  /** The status says nothing happened (StatusEntry.neutral): a grey dot. */
+  neutral?: boolean;
   /** A tool card is up and carries the message itself. */
   muted?: boolean;
   /** Opens Settings › Activity log. */
@@ -242,7 +246,7 @@ interface WorkspaceReadoutProps {
  * also a handle for the activity log, a page in Settings.
  */
 export function WorkspaceReadout({
-  status,
+  status: givenStatus,
   statusAt,
   statusSticky,
   statusRefusal = false,
@@ -251,13 +255,14 @@ export function WorkspaceReadout({
   geometryStatus = null,
   section = null,
   tone,
+  neutral = false,
   muted = false,
   onOpenLog,
   onUndo,
   statusAction = null,
-  prompt,
+  prompt: givenPrompt,
   promptResting = false,
-  step = null,
+  step: givenStep = null,
   instructionDetails = null,
   pick = null,
   notice: givenNotice = null,
@@ -275,6 +280,14 @@ export function WorkspaceReadout({
   searchBar,
   repeatingToast = null
 }: WorkspaceReadoutProps) {
+  // Every line this component says is worded for the device here, once: with
+  // no keys and no mouse, "click" is a tap and a clause that only names a
+  // key goes (touchWording). The log keeps the words as they were sent.
+  const touchOnly = useMediaQuery(TOUCH_ONLY_QUERY);
+  const status = touchOnly ? touchWording(givenStatus) : givenStatus;
+  const prompt =
+    touchOnly && givenPrompt ? touchWording(givenPrompt) : givenPrompt;
+  const step = touchOnly && givenStep ? touchWording(givenStep) : givenStep;
   const laneRef = useRef<HTMLDivElement>(null);
   // The compact workspace takes an in-place command's bar into its sheet
   // (U12); the lane then reads as one with no command row.
@@ -939,6 +952,8 @@ export function WorkspaceReadout({
             refusal ? ' is-refusal' : ''
           }${entering && refusal ? ' is-entering' : ''}${
             standing ? ' is-standing' : ''
+          }${
+            neutral && paced.status === line ? ' is-neutral' : ''
           }${hasAction ? ' has-action' : ''}${
             expanded && refusal ? ' is-expanded' : ''
           }`}

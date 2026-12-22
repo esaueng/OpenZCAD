@@ -777,6 +777,44 @@ describe('TopBar File menu', () => {
     expect(document.activeElement).toBe(items[0]);
   });
 
+  it('opens the project’s properties, where it is offered', () => {
+    const onOpenProperties = vi.fn();
+    renderTopBar();
+    fileMenu();
+    expect(screen.queryByText('Project properties…')).toBeNull();
+    cleanup();
+    renderTopBar({ useParentProps: () => ({ onOpenProperties }) });
+    const menu = fileMenu();
+    fireEvent.click(
+      within(menu).getByRole('button', { name: 'Project properties…' })
+    );
+    expect(onOpenProperties).toHaveBeenCalledTimes(1);
+    expect(menu).not.toHaveAttribute('open');
+  });
+
+  it('walks past Units without changing them', () => {
+    const onChange = vi.fn();
+    renderTopBar({
+      useParentProps: () => ({
+        displayUnits: { shown: 'mm', stored: 'mm', onChange }
+      })
+    });
+    const menu = fileMenu();
+    const summary = menu.querySelector('summary')!;
+    summary.focus();
+    fireEvent.keyDown(summary, { key: 'ArrowDown' });
+    const stops = new Set<Element | null>();
+    for (let press = 0; press < 40; press += 1) {
+      stops.add(document.activeElement);
+      fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' });
+    }
+    // The chosen unit is one stop on the way, and only that one.
+    expect(
+      [...stops].filter((stop) => stop?.getAttribute('role') === 'radio')
+    ).toEqual([menu.querySelector('[data-unit="mm"]')]);
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
   it('reaches Import CAD files from the keyboard', () => {
     const { onImportFiles } = renderTopBar();
     fileMenu().open = true;

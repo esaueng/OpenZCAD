@@ -199,4 +199,14 @@ describe('the tool drawer', () => {
     ]);
     expect(drawerGroups(IDLE, READY, 'all', 'no such tool')).toEqual([]);
   });
+
+  it('finds a tool by another name or a slip, its hint last', () => {
+    const search = (query: string) =>
+      drawerGroups(IDLE, READY, 'fits', query).flatMap((group) => group.tools);
+    expect(search('round')).toEqual(['fillet']);
+    expect(search('filet')).toEqual(['fillet']);
+    expect(search('drill')).toEqual(['hole']);
+    // Names first: "cut" used to list every tool whose hint mentions one.
+    expect(search('cut')).toEqual(['subtract']);
+  });
 });

@@ -25,6 +25,7 @@ import {
   Download,
   Files,
   FolderOpen,
+  Info,
   Link2,
   LoaderCircle,
   Pencil,
@@ -293,6 +294,8 @@ export interface TopBarProps {
   onOpenSharing(): void;
   /** L08: opens the project's review comments; absent hides the item. */
   onOpenComments?(): void;
+  /** The open project's facts: where it is saved, its size, its formats. */
+  onOpenProperties?(): void;
   /**
    * Where the sharing chip goes while signed out: Settings → Account, so the
    * one action it points at is a click away instead of a dead button.
@@ -507,6 +510,7 @@ export function TopBar({
   onGoHome,
   onOpenSharing,
   onOpenComments,
+  onOpenProperties,
   onSignIn,
   onOpenSettings,
   encryption = null
@@ -663,7 +667,8 @@ export function TopBar({
       menu.querySelectorAll<HTMLElement>(
         '.topbar-menu-panel :is(button, a[href]):not([disabled])'
       )
-    );
+      // The units are one stop, the chosen one, as they are to Tab.
+    ).filter((item) => item.tabIndex >= 0);
     if (items.length === 0) return;
     if ((event.target as Element).matches('summary')) {
       if (key !== 'ArrowDown' && key !== 'ArrowUp') return;
@@ -1399,6 +1404,20 @@ export function TopBar({
                   </kbd>
                 )}
               </button>
+              {onOpenProperties ? (
+                <button
+                  type="button"
+                  className="topbar-menu-item"
+                  disabled={!projectName}
+                  onClick={() => {
+                    closeFileMenuForDialog();
+                    onOpenProperties();
+                  }}
+                >
+                  <Info size={13} aria-hidden="true" />
+                  <span>Project properties…</span>
+                </button>
+              ) : null}
               {onOpenComments ? (
                 <>
                   <div className="topbar-menu-sep" />
@@ -1664,6 +1683,7 @@ export function TopBar({
               {displayUnits ? (
                 <DisplayUnitsRow
                   {...displayUnits}
+                  inMenu
                   {...(displayUnits.onConvertStored
                     ? {
                         onConvertStored: () => {
@@ -1757,13 +1777,20 @@ export function DisplayUnitsRow({
   disabledReason,
   onConvertStored,
   convertDisabledReason,
-  omitPlainNote = false
+  omitPlainNote = false,
+  inMenu = false
 }: NonNullable<TopBarProps['displayUnits']> & {
   /**
    * Leaves out the note while shown and stored units agree (the phone's
    * project sheet: the chosen unit already says what lengths read in).
    */
   omitPlainNote?: boolean;
+  /**
+   * In a menu whose items the up and down arrows walk (File): only left and
+   * right choose here, and they stop at the ends. Going down the menu used
+   * to change the project's units on the way through.
+   */
+  inMenu?: boolean;
 }) {
   const labelId = useId();
   const noteId = useId();
@@ -1781,19 +1808,21 @@ export function DisplayUnitsRow({
         aria-labelledby={labelId}
         aria-describedby={showNote ? noteId : undefined}
         // A native radio group's keys: Tab reaches the chosen unit only,
-        // and the arrows move to the next one and choose it.
+        // and the arrows move to the next one and choose it (`inMenu`).
         onKeyDown={(event) => {
           const step =
-            event.key === 'ArrowRight' || event.key === 'ArrowDown'
+            event.key === 'ArrowRight' || (!inMenu && event.key === 'ArrowDown')
               ? 1
-              : event.key === 'ArrowLeft' || event.key === 'ArrowUp'
+              : event.key === 'ArrowLeft' ||
+                  (!inMenu && event.key === 'ArrowUp')
                 ? -1
                 : 0;
           if (step === 0 || disabled) return;
           event.preventDefault();
           const count = DISPLAY_UNIT_CHOICES.length;
-          const at = DISPLAY_UNIT_CHOICES.indexOf(shown);
-          const next = DISPLAY_UNIT_CHOICES[(at + step + count) % count]!;
+          const at = DISPLAY_UNIT_CHOICES.indexOf(shown) + step;
+          if (inMenu && (at < 0 || at >= count)) return;
+          const next = DISPLAY_UNIT_CHOICES[(at + count) % count]!;
           onChange(next);
           event.currentTarget
             .querySelector<HTMLButtonElement>(`[data-unit="${next}"]`)

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { tapWording } from './touchWording';
+import { tapWording, touchWording } from './touchWording';
 
 describe('tapWording (U12)', () => {
   it('says tap where a prompt says click, keeping its case and ending', () => {
@@ -22,5 +22,50 @@ describe('tapWording (U12)', () => {
       'A clicker and clickable rows.'
     );
     expect(tapWording('Drag across a view.')).toBe('Drag across a view.');
+  });
+});
+
+describe('touchWording', () => {
+  it.each([
+    [
+      'Pick a plane or a flat face to sketch on · Esc cancels',
+      'Pick a plane or a flat face to sketch on'
+    ],
+    ['Click a face to reach · Esc cancels.', 'Tap a face to reach.'],
+    [
+      'Top face selected · pick the second target · Enter keeps · Esc clears',
+      'Top face selected · pick the second target'
+    ],
+    [
+      'Measure · pick geometry · Shift+Click totals edges · Esc exits',
+      'Measure · pick geometry'
+    ],
+    [
+      'Parameter preview · Press Enter to apply; Escape to cancel',
+      'Parameter preview'
+    ],
+    ['Distance 12 mm · Enter keeps it.', 'Distance 12 mm.'],
+    ['Enter keeps the reading', 'Keep the reading'],
+    [
+      'Enter keeps the reading · click to start over · Esc clears',
+      'Tap to start over'
+    ],
+    ['Measure · pick geometry · M exits', 'Measure · pick geometry'],
+    ['Enter creates · Esc cancels', 'Create'],
+    ['Clear picks (Esc)', 'Clear picks'],
+    ['Saved revision 3 (Ctrl+S)', 'Saved revision 3'],
+    ['', '']
+  ])('%s', (typed, expected) => {
+    expect(touchWording(typed)).toBe(expected);
+  });
+
+  it('keeps a message that only contains a key name', () => {
+    for (const text of [
+      'Added Space frame.',
+      'Renamed Enter plate to Tab plate.',
+      'Deleted Option A.',
+      'Shift the body 5 mm (A).'.replace(' (A)', '')
+    ])
+      expect(touchWording(text)).toBe(text);
   });
 });

@@ -762,6 +762,11 @@ const TRANSLATIONS: readonly Translation[] = [
     sentence: 'The exact kernel crashed on this operation.'
   },
   {
+    // The kernel's own words for a full turn; said as what to change.
+    pattern: /profile crosses the axis of a full revolution/i,
+    sentence: 'The axis crosses the profile. Pick an axis outside it.'
+  },
+  {
     pattern: /exact-only policy|approximate fallback/i,
     sentence: 'The exact kernel could not build this result.'
   },

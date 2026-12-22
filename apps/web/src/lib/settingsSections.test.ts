@@ -180,6 +180,17 @@ describe('closed groups in the search index', () => {
     ).toEqual(new Set(CONTROL_REFERENCE_SEARCH_TERMS));
   });
 
+  it('opens the key editor for its words only where it is folded', () => {
+    const controls = section('controls');
+    expect(settingsFoldForQuery(controls, 'fillet', context)).toBeNull();
+    expect(
+      settingsFoldForQuery(controls, 'fillet', {
+        ...context,
+        keyboardFolded: true
+      })
+    ).toEqual({ fold: 'Keyboard shortcuts', title: null });
+  });
+
   it('finds each drawn fold by its own title', () => {
     const ids = (query: string, rowContext = context) =>
       visibleSettingsSections({ query, rowContext }).map((meta) => meta.id);

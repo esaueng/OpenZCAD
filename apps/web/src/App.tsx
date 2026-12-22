@@ -270,6 +270,7 @@ import {
   FolderOpen,
   Grid3x3,
   History as HistoryIcon,
+  Info,
   Keyboard,
   Layers3,
   Maximize2,
@@ -623,7 +624,8 @@ import {
   commandOutcomeMessage,
   discardedRefusalMessage,
   historyStepElsewhere,
-  historyStepMessage
+  historyStepMessage,
+  nothingToStepMessage
 } from './lib/commandOutcome';
 import {
   historyEntryToStep,
@@ -1417,6 +1419,8 @@ import type CompactPanelBodyComponent from './components/compact/CompactPanels';
 import type { ModelPanelSource } from './components/modelPanels/modelPanelProps';
 import { useBuildToolNavigation } from './hooks/useBuildToolNavigation';
 import { parameterDisplayName } from './lib/parameterDisplayName';
+import { parametersMeasuringLength } from './lib/parameterUnit';
+import { SETTINGS_COMMANDS, settingsCommandId } from './lib/settingsCommands';
 import { featurePaletteLabel, withDistinctLabels } from './lib/paletteLabels';
 import { DISPLAY_MODE_LABELS, DISPLAY_MODE_ORDER } from './lib/displayMode';
 import { ContextMenu, type ContextMenuState } from './components/ContextMenu';
@@ -2002,6 +2006,11 @@ const LazyPinResetDialog = lazyWithStaleChunkNotice(() =>
   }))
 );
 // The project sheet's Properties (U12 slice 10), as the library tile's.
+const LazyAboutDialog = lazyWithStaleChunkNotice(() =>
+  import('./components/AboutDialog').then((module) => ({
+    default: module.AboutDialog
+  }))
+);
 const LazyProjectPropertiesDialog = lazyWithStaleChunkNotice(() =>
   import('./components/ProjectPropertiesDialog').then((module) => ({
     default: module.ProjectPropertiesDialog
@@ -3638,6 +3647,7 @@ const NO_MEASURE_HIGHLIGHTS: TopologySelection[] = [];
 // held to its size budget, and each repeat ships in it again.
 const ACCOUNT_COPY_REPAIR_STATUS =
   'The account copy needs repair. Your work remains saved on this device; click Repair needed to retry.';
+const EXTRUDE_BACK_IN_SKETCH = 'Extrude canceled · back in the sketch.';
 const OFFLINE_MODE_SETTINGS_MESSAGE =
   'Offline mode active · cloud functions are disabled on this device.';
 const CLOUD_UNAVAILABLE_SETTINGS_MESSAGE =
@@ -4384,6 +4394,7 @@ export function App() {
   const [commentsOpen, setCommentsOpen] = useState(false);
   // The open project's Properties, from the compact project sheet.
   const [projectPropertiesOpen, setProjectPropertiesOpen] = useState(false);
+  const [aboutOpen, setAboutOpen] = useState(false);
   const [projectComments, setProjectComments] = useState<{
     projectId: string;
     comments: ProjectComment[];
@@ -4824,6 +4835,8 @@ export function App() {
         unlogged?: boolean;
         immediate?: boolean;
         tone?: 'ready' | 'warning';
+        /** Nothing happened, and nothing was wrong (StatusEntry). */
+        neutral?: boolean;
         /** Set by a source that refused what was asked (StatusEntry). */
         refusal?: boolean;
         /** The refusal the tool card shows itself (StatusEntry.onCard). */
@@ -4837,6 +4850,7 @@ export function App() {
         ...(options?.detail ? { detail: options.detail } : {}),
         ...(options?.unlogged ? { unlogged: true } : {}),
         ...(options?.tone ? { tone: options.tone } : {}),
+        ...(options?.neutral ? { neutral: true } : {}),
         ...(options?.refusal ? { refusal: true } : {}),
         ...(options?.onCard ? { onCard: true } : {}),
         at,
@@ -9615,6 +9629,11 @@ export function App() {
   const editDisabledReason = projectOpenElsewhere
     ? projectEditDisabledReason
     : (workspaceEditDisabledReason ?? projectEditDisabledReason);
+  /** Why the project's stored units cannot be converted now, or null. */
+  const convertUnitsDisabledReason =
+    doc?.units === 'm'
+      ? 'Projects stored in meters cannot be converted yet'
+      : editDisabledReason;
   // #2233: Import CAD files is a model edit, refused at commit by the guard
   // above; its pickers say so before a file is chosen. A project open in
   // another tab keeps its takeover offer (the commit guard makes it, and a
@@ -11789,6 +11808,12 @@ export function App() {
   const parameterQuantitySuggestions = useMemo(
     (): Record<string, ParameterKind> =>
       doc ? suggestParameterQuantities(doc) : {},
+    [doc]
+  );
+  // Which untyped ones are only ever lengths: labelled with the unit.
+  const parametersInUnits = useMemo(
+    (): ReadonlySet<string> =>
+      doc ? parametersMeasuringLength(doc) : new Set(),
     [doc]
   );
   // What Tweak mode and a share link offer. An uncurated document offers
@@ -15116,7 +15141,7 @@ export function App() {
       sketchId: back.sketchId
     });
     sketchHistoryBoundaryRef.current = boundary;
-    setStatus('Extrude canceled · back in the sketch.');
+    setStatus(EXTRUDE_BACK_IN_SKETCH);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runs on the mode change alone
   }, [interaction.mode]);
 
@@ -15240,6 +15265,8 @@ export function App() {
       setStatus(holdReason, { unlogged: true });
       return;
     }
+    // Where the last command ended is stale over the next one's card.
+    if (status === EXTRUDE_BACK_IN_SKETCH) setStatus('');
     // S06: the Sketch tool follows the pick. Read here, before a running
     // command is cancelled or an armed face handle dropped, and refused
     // here, so a pick that is not ready yet leaves everything as it was.
@@ -17111,7 +17138,9 @@ export function App() {
     setStatus(
       next
         ? 'Measure ready · pick one thing to read it, or two to compare them.'
-        : 'Measure off · pinned results stay on the model.'
+        : measurements.length > 0
+          ? 'Measure off · pinned results stay on the model.'
+          : 'Measure off.'
     );
   }
 
@@ -22180,6 +22209,11 @@ export function App() {
     // A spent history shortcut must leave an armed hole alone.
     if (!managerRef.current.canUndo && captureHoleHistorySelection()) return;
     if (refuseHistoryElsewhere('undo', options?.announced ?? null)) return;
+    if (!managerRef.current.canUndo) {
+      // Nothing happened: the tool and the pick stay as they are.
+      setStatus(nothingToStepMessage('undo'), { neutral: true });
+      return;
+    }
     // Tweak mode locks modeling, not parameters: an undo entry that touched
     // parameter sets only is Tweak's own vocabulary and stays available, so
     // a typo made seconds ago is one keypress away. Anything else — a
@@ -22214,9 +22248,6 @@ export function App() {
         ? null
         : captureHoleHistorySelection();
     const label = managerRef.current.undoLabel;
-    // A spent ⌘Z still lands here and leaves the history where it was; only
-    // the undo that steps off the last kept entry reaches the floor.
-    const undid = managerRef.current.canUndo;
     try {
       const next = managerRef.current.undo();
       if (drawingOnly || folderOnly || imageOnly || assemblyOnly)
@@ -22243,7 +22274,7 @@ export function App() {
         version: restored.version
       };
     }
-    if (undid && managerRef.current.undoFloorTrimmed) {
+    if (managerRef.current.undoFloorTrimmed) {
       // Panels are Build's alone: Tweak, View and Draw render none, so the
       // action goes to Build first. Where Build is locked (a shared link, a
       // read-only seat) there is nowhere to show Revisions, so no action.
@@ -22274,6 +22305,10 @@ export function App() {
     // A spent history shortcut must leave an armed hole alone.
     if (!managerRef.current.canRedo && captureHoleHistorySelection()) return;
     if (refuseHistoryElsewhere('redo')) return;
+    if (!managerRef.current.canRedo) {
+      setStatus(nothingToStepMessage('redo'), { neutral: true });
+      return;
+    }
     // Same split as undo: redoing a parameter-only step is a parameter edit,
     // redoing anything else is modeling. Redo applies the entry at the
     // cursor, so its kinds decide — not the undo entry below it.
@@ -30279,10 +30314,10 @@ export function App() {
         undefined
     );
     setSketchEditError(constraintRefusalMessage(refused, culprits));
-    setStatus(
-      `${refused} was not added: it conflicts with ${culprits[0] ?? 'the existing constraints'}.`,
-      { refusal: true }
-    );
+    // The card has the reason in full; the readout cut it off mid-name.
+    setStatus(`${refused} was not added: it conflicts with the sketch.`, {
+      refusal: true
+    });
   }
 
   /**
@@ -33816,7 +33851,7 @@ export function App() {
         valueId,
         missing
           ? `${valueSpec.label}: ${missing} is not defined yet.`
-          : `${valueSpec.label} was not applied: ${(evaluation.error ?? 'not a number or expression').replace(/\.$/, '')}.`
+          : `${valueSpec.label} was not applied: ${(evaluation.error ?? 'Not a number or expression').replace(/\.$/, '')}.`
       );
       return false;
     }
@@ -41650,8 +41685,32 @@ export function App() {
 
       if (global === 'assistant-toggle') {
         event.preventDefault();
-        if (assistantAvailable && !assistantHidden && assistantCollapsed) {
+        if (!assistantAvailable) {
+          // The key did nothing at all here: say why, and offer the way on
+          // where there is one.
+          if (!cloudFunctionsEnabled) {
+            announce('The assistant needs cloud functions, which are off.');
+          } else if (!appSettings.assistant.enabled) {
+            announce('The assistant is off.', {
+              label: 'Turn on',
+              run: () => {
+                const current = appSettingsRef.current;
+                handleAppSettingsChange({
+                  ...current,
+                  assistant: { ...current.assistant, enabled: true }
+                });
+                setAssistantCollapsed(false);
+              }
+            });
+          } else {
+            announce('The assistant works in Build and Draw.');
+          }
+          return;
+        }
+        if (!assistantHidden && assistantCollapsed) {
           yieldStage();
+          // The bar is the stream's composer, so the next key types there.
+          setPaletteOpen(true);
         }
         setPanelState((current) => ({
           ...current,
@@ -43784,78 +43843,66 @@ export function App() {
       icon: <FolderOpen size={16} aria-hidden="true" />,
       run: () => void handleGoHome()
     },
-    // One palette entry per workspace the user is not already in: naming the
-    // destination beats a toggle whose meaning depends on where you stand.
-    ...(!viewMode
-      ? [
-          {
-            id: 'workspace-mode-view',
-            label: 'Switch to View mode',
-            group: 'General',
-            keywords: ['read', 'inspect', 'mode', 'workspace'],
-            shortcut: modeShortcut('view'),
-            icon: <Eye size={16} aria-hidden="true" />,
-            run: () => handleWorkspaceMode('view')
-          } satisfies PaletteCommand
+    // One palette entry per workspace, named by its destination: a toggle's
+    // meaning would depend on where you stand. The one you are in stays
+    // listed for a search and says so: "build" typed in Build found nothing
+    // that said Build, and read as a mode that did not exist.
+    ...(
+      [
+        ['view', 'View', viewMode, null, Eye, ['read', 'inspect']],
+        [
+          'tweak',
+          'Tweak',
+          tweakMode,
+          tweakModeDisabledReason,
+          SlidersHorizontal,
+          ['parameters']
+        ],
+        [
+          'build',
+          'Build',
+          resolvedWorkspaceMode === 'build',
+          buildModeDisabledReason,
+          Box,
+          ['model', 'modeling', 'edit']
+        ],
+        // The mode switch offers Assemble; the bar did not (I20).
+        [
+          'assemble',
+          'Assemble',
+          assembleMode,
+          assembleModeDisabledReason,
+          Cog,
+          ['assembly', 'joints', 'motion']
+        ],
+        [
+          'drawing',
+          'Draw',
+          drawingMode,
+          drawingModeDisabledReason,
+          DraftingCompass,
+          ['drawing', 'sheet', '2d']
         ]
-      : []),
-    ...(!tweakMode
-      ? [
-          {
-            id: 'workspace-mode-tweak',
-            label: 'Switch to Tweak mode',
-            group: 'General',
-            keywords: ['parameters', 'mode', 'workspace'],
-            shortcut: modeShortcut('tweak'),
-            icon: <SlidersHorizontal size={16} aria-hidden="true" />,
-            disabledReason: tweakModeDisabledReason,
-            run: () => handleWorkspaceMode('tweak')
-          } satisfies PaletteCommand
-        ]
-      : []),
-    ...(!(resolvedWorkspaceMode === 'build')
-      ? [
-          {
-            id: 'workspace-mode-build',
-            label: 'Switch to Build mode',
-            group: 'General',
-            keywords: ['model', 'modeling', 'edit', 'mode', 'workspace'],
-            shortcut: modeShortcut('build'),
-            icon: <Box size={16} aria-hidden="true" />,
-            disabledReason: buildModeDisabledReason,
-            run: () => handleWorkspaceMode('build')
-          } satisfies PaletteCommand
-        ]
-      : []),
-    // The mode switch offers Assemble; the bar did not (I20).
-    ...(!assembleMode
-      ? [
-          {
-            id: 'workspace-mode-assemble',
-            label: 'Switch to Assemble mode',
-            group: 'General',
-            keywords: ['assembly', 'joints', 'motion', 'mode', 'workspace'],
-            shortcut: modeShortcut('assemble'),
-            icon: <Cog size={16} aria-hidden="true" />,
-            disabledReason: assembleModeDisabledReason,
-            run: () => handleWorkspaceMode('assemble')
-          } satisfies PaletteCommand
-        ]
-      : []),
-    ...(!drawingMode
-      ? [
-          {
-            id: 'workspace-mode-drawing',
-            label: 'Switch to Draw mode',
-            group: 'General',
-            keywords: ['drawing', 'sheet', '2d', 'mode', 'workspace'],
-            shortcut: modeShortcut('drawing'),
-            icon: <DraftingCompass size={16} aria-hidden="true" />,
-            disabledReason: drawingModeDisabledReason,
-            run: () => handleWorkspaceMode('drawing')
-          } satisfies PaletteCommand
-        ]
-      : []),
+      ] as const
+    ).map(
+      ([
+        mode,
+        name,
+        current,
+        disabledReason,
+        Icon,
+        keywords
+      ]): PaletteCommand => ({
+        id: `workspace-mode-${mode}`,
+        label: `Switch to ${name} mode`,
+        group: 'General',
+        keywords: [...keywords, 'mode', 'workspace'],
+        shortcut: modeShortcut(mode),
+        icon: <Icon size={16} aria-hidden="true" />,
+        disabledReason: current ? `Already in ${name}` : disabledReason,
+        run: () => handleWorkspaceMode(mode)
+      })
+    ),
     {
       // The overlay the ? key opens, under the words people search for it
       // by (I20: "help", "shortcuts" and "keyboard" found nothing).
@@ -43903,6 +43950,30 @@ export function App() {
               if (!current) return;
               void handleDuplicateProject(openProjectSummary(current));
             }
+          } satisfies PaletteCommand,
+          {
+            id: 'project-properties',
+            label: 'Project properties…',
+            group: 'File',
+            icon: <Info size={16} aria-hidden="true" />,
+            run: () => setProjectPropertiesOpen(true)
+          } satisfies PaletteCommand,
+          {
+            id: 'project-history-text',
+            label: 'History as text',
+            group: 'File',
+            icon: <HistoryIcon size={16} aria-hidden="true" />,
+            run: () => {
+              if (!historyText.open) historyText.toggle();
+            }
+          } satisfies PaletteCommand,
+          {
+            id: 'project-convert-units',
+            label: 'Convert stored units…',
+            group: 'File',
+            icon: <Ruler size={16} aria-hidden="true" />,
+            disabledReason: convertUnitsDisabledReason,
+            run: () => setConvertUnitsStored(doc.units)
           } satisfies PaletteCommand
         ]
       : []),
@@ -43925,6 +43996,13 @@ export function App() {
       shortcut: keymap.label('app-settings'),
       icon: <SettingsIcon size={16} aria-hidden="true" />,
       run: actionHandlers['app-settings']
+    },
+    {
+      id: 'app-about',
+      label: 'About OpenZCAD',
+      group: 'General',
+      icon: <Info size={16} aria-hidden="true" />,
+      run: () => setAboutOpen(true)
     },
     // The model panels and Comments by name (U12 slice 5): the compact
     // workspace has no rail, and a search for "history" found nothing. Each
@@ -44018,7 +44096,15 @@ export function App() {
               }) satisfies PaletteCommand
           )
         ]
-      : [])
+      : []),
+    // Last, so "open" and the like find the other commands first.
+    ...SETTINGS_COMMANDS.map(({ id, label }): PaletteCommand => ({
+      id: settingsCommandId(id),
+      label: `Open settings: ${label}`,
+      group: 'Settings',
+      icon: <SettingsIcon size={16} aria-hidden="true" />,
+      run: () => openSettingsAt(id)
+    }))
   ]);
   // A planar face's menu offers this same command (#2101).
   const faceDxfCommand = paletteCommands.find(
@@ -44892,6 +44978,7 @@ export function App() {
         : Promise.resolve(`Parameter ${name} does not exist.`);
     },
     parameterQuantitySuggestions,
+    parametersInUnits,
     onViewActivityLog: openActivityLog,
     refusalReproductionFor: (name, message) =>
       saveRefusalReproduction(
@@ -45390,10 +45477,7 @@ export function App() {
             onChange: (units) => void handleSetDisplayUnits(units),
             disabledReason: projectRenameDisabledReason,
             onConvertStored: () => setConvertUnitsStored(doc.units),
-            convertDisabledReason:
-              doc.units === 'm'
-                ? 'Projects stored in meters cannot be converted yet'
-                : editDisabledReason
+            convertDisabledReason: convertUnitsDisabledReason
           },
           exportIges: {
             disabledReason: exactExportStartReason,
@@ -45613,6 +45697,7 @@ export function App() {
             parameters={exposedParameters}
             parameterValues={parameterScope.scope}
             parameterMinimums={liveParameterMinimums}
+            parametersInUnits={parametersInUnits}
             modelError={parameterModelError}
             onPreviewParameter={handlePreviewParameter}
             onSetParameter={(name, expression) =>
@@ -45693,10 +45778,18 @@ export function App() {
               searchOpen: paletteOpen,
               onCloseSearch: () => setPaletteOpen(false),
               // Rename opens the top bar's name field, which the compact
-              // header does not draw; the project sheet has its own.
+              // header does not draw; the project sheet has its own, and its
+              // own rows for the properties and the units. History has its
+              // text beside it.
               fileCommands: paletteCommands.filter(
                 (command) =>
-                  command.group === 'File' && command.id !== 'project-rename'
+                  command.group === 'File' &&
+                  ![
+                    'project-rename',
+                    'project-properties',
+                    'project-history-text',
+                    'project-convert-units'
+                  ].includes(command.id)
               ),
               project: compactProjectSheet,
               selectionLabel:
@@ -45901,10 +45994,7 @@ export function App() {
             onChange: (units) => void handleSetDisplayUnits(units),
             disabledReason: projectRenameDisabledReason,
             onConvertStored: () => setConvertUnitsStored(doc.units),
-            convertDisabledReason:
-              doc.units === 'm'
-                ? 'Projects stored in meters cannot be converted yet'
-                : editDisabledReason
+            convertDisabledReason: convertUnitsDisabledReason
           }}
           canExport={
             exportBodyIds.length > 0 &&
@@ -46020,6 +46110,9 @@ export function App() {
           {...(projectCommentsOffered(shareSession)
             ? { onOpenComments: openComments }
             : {})}
+          {...(shareSession
+            ? {}
+            : { onOpenProperties: () => setProjectPropertiesOpen(true) })}
           onSignIn={() => openSettingsAt('account')}
           onOpenSettings={openSettings}
           encryption={
@@ -46081,6 +46174,7 @@ export function App() {
           <TweakPanel
             onPhoneSheetShown={requestClearStage}
             units={doc?.units}
+            parametersInUnits={parametersInUnits}
             modelError={parameterModelError}
             parameters={exposedParameters}
             parameterValues={parameterScope.scope}
@@ -47970,6 +48064,11 @@ export function App() {
             <AssistantPanel
               effectiveAssistant={accountSettings?.effectiveAssistant}
               signedIn={Boolean(session)}
+              onSignIn={
+                session || accountResolving || settingsSessionUnavailable
+                  ? null
+                  : () => openSettingsAt('account')
+              }
               document={doc}
               selection={assistantSelection}
               drawingDigest={() =>
@@ -48210,6 +48309,7 @@ export function App() {
                 : null
             }
             tone={tone}
+            neutral={visibleStatus === status && statusEntry.neutral}
             // The plane chooser carries the Sketch tool's instruction too:
             // the toast under it said the same sentence a second time. The
             // status is still set, for the log and for assistive tech.
@@ -48386,6 +48486,7 @@ export function App() {
                   }
                   icon={inPlace.tool ? TOOL_META[inPlace.tool].icon : null}
                   hint={inPlace.hint}
+                  previewDetail={inPlace.previewDetail}
                   refusal={inPlace.refusal}
                   refusalClassification={inPlace.refusalClassification}
                   refusalFeatureName={inPlace.refusalFeatureName}
@@ -48488,7 +48589,10 @@ export function App() {
                   }
                   values={inPlacePanel?.values ?? []}
                   onValueCommit={commitInPlacePanelValue}
-                  onValueRestore={inPlace.dropRefusal}
+                  onValueRestore={(valueId, dropped) => {
+                    inPlace.dropRefusal(valueId);
+                    if (dropped) setStatus(dropped, { refusal: true });
+                  }}
                   onValuePreview={previewInPlacePanelValue}
                   scope={parameterScope.scope}
                   aside={
@@ -48899,6 +49003,9 @@ export function App() {
                 }
                 searchKey={commandPaletteKey}
                 askUnavailable={assistantActivity.unavailable}
+                assistantOpen={
+                  assistantAvailable && !assistantHidden && !assistantCollapsed
+                }
                 attachUnavailable={!assistantActivity.canAttach}
                 busy={assistantAvailable && assistantActivity.thinking}
                 unread={
@@ -49087,7 +49194,12 @@ export function App() {
             />
           ) : null}
           {compactShell ? null : commentsPanel}
-          {projectPropertiesOpen && compactShell && doc ? (
+          {aboutOpen ? (
+            <Suspense fallback={null}>
+              <LazyAboutDialog onClose={() => setAboutOpen(false)} />
+            </Suspense>
+          ) : null}
+          {projectPropertiesOpen && doc ? (
             <Suspense fallback={null}>
               <LazyProjectPropertiesDialog
                 project={openProjectSummary(doc)}

@@ -1690,6 +1690,37 @@ describe('the stream as a record', () => {
     expect(screen.queryByText(/offline/)).toBeNull();
   });
 
+  it('offers signing in, and only what works without it, to a signed-out ask', async () => {
+    window.localStorage.clear();
+    const onSignIn = vi.fn();
+    render(
+      <AssistantPanel
+        document={doc}
+        selection={{ bodyIds: [], featureIds: [], topologies: [] }}
+        onApply={vi.fn().mockResolvedValue(true)}
+        onPreview={vi.fn().mockResolvedValue({ ok: true })}
+        collapsed={false}
+        onCollapsedChange={vi.fn()}
+        confirmDestructive
+        onSignIn={onSignIn}
+      />
+    );
+    const signIn = await screen.findByRole('button', { name: 'Sign in' });
+    expect(screen.getByText('Sign in to use the assistant.')).toBeVisible();
+    expect(screen.queryByText(/can't be reached/)).toBeNull();
+    expect(screen.getByText('Works without signing in')).toBeVisible();
+    // Nothing offered is dead: each opener runs on this device.
+    const openers = Array.from(
+      window.document.querySelectorAll<HTMLButtonElement>(
+        '.assistant-suggestion'
+      )
+    );
+    expect(openers.length).toBeGreaterThan(0);
+    expect(openers.every((opener) => !opener.disabled)).toBe(true);
+    fireEvent.click(signIn);
+    expect(onSignIn).toHaveBeenCalledOnce();
+  });
+
   it('announces a reply once it lands, from a region that was already there', async () => {
     window.localStorage.clear();
     const reply = `data: ${JSON.stringify({

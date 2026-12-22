@@ -22,6 +22,10 @@ import {
   type ParameterNode
 } from '@openzcad/shared';
 import type { ConfigurationCellValue } from '@openzcad/document-core';
+import {
+  EXPRESSION_FIELD_PROPS,
+  readTypedExpression
+} from '../lib/typedNumber';
 import type { ConfigurationRowHealth } from '../lib/configurationRowHealth';
 import {
   rowHealthViews,
@@ -182,9 +186,12 @@ function TextCell({
   value,
   label,
   readOnly,
+  expression = false,
   onCommit
 }: {
   value: string;
+  /** Takes a value, not a name. */
+  expression?: boolean;
   label: string;
   readOnly: boolean;
   onCommit(value: string): Promise<boolean>;
@@ -201,7 +208,7 @@ function TextCell({
       className="mono configuration-cell-input"
       value={draft}
       aria-label={label}
-      spellCheck={false}
+      {...(expression ? EXPRESSION_FIELD_PROPS : { spellCheck: false })}
       readOnly={readOnly}
       onChange={(event) => setDraft(event.target.value)}
       onBlur={() => void commit()}
@@ -376,9 +383,16 @@ export function ConfigurationTable({
             value={row.parameters[column.parameterId] ?? ''}
             label={label}
             readOnly={readOnly}
-            onCommit={(value) =>
-              run(() => actions!.setCell(row.id, column, value))
-            }
+            expression
+            onCommit={async (value) => {
+              const reading = readTypedExpression(value);
+              if (reading.ok)
+                return run(() =>
+                  actions!.setCell(row.id, column, reading.text)
+                );
+              setError(reading.reason);
+              return false;
+            }}
           />
         );
       case 'suppression':

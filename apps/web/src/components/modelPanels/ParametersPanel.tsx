@@ -23,6 +23,7 @@ export type ParametersPanelProps = Pick<
   | 'onParameterAddRefused'
   | 'onSetParameterQuantity'
   | 'parameterQuantitySuggestions'
+  | 'parametersInUnits'
   | 'onViewActivityLog'
   | 'refusalReproductionFor'
   | 'onPreviewParameter'
@@ -59,6 +60,7 @@ export function ParametersPanel({
   onParameterAddRefused,
   onSetParameterQuantity,
   parameterQuantitySuggestions,
+  parametersInUnits,
   onViewActivityLog,
   refusalReproductionFor,
   onPreviewParameter,
@@ -77,6 +79,7 @@ export function ParametersPanel({
 }: ParametersPanelProps) {
   const table = parameterTable(parameters);
   const coarsePointer = useMediaQuery('(pointer: coarse)');
+  const names = parameters.map((parameter) => parameter.name);
   return (
     <>
       <div className="param-list">
@@ -95,6 +98,7 @@ export function ParametersPanel({
             suggestedQuantity={
               parameterQuantitySuggestions?.[parameter.name] ?? null
             }
+            measuresLength={parametersInUnits?.has(parameter.name) ?? false}
             onViewDetails={onViewActivityLog}
             {...(refusalReproductionFor
               ? {
@@ -111,12 +115,13 @@ export function ParametersPanel({
             bodies={bodies}
             onConfigureToggle={onConfigureToggle}
             table={table}
+            names={names}
             {...(rowFrame ? { frame: rowFrame } : {})}
             actionsMenu={coarsePointer}
           />
         ))}
         <AddParameterRow
-          existingNames={parameters.map((parameter) => parameter.name)}
+          existingNames={names}
           onSet={onSetParameter}
           {...(onParameterAddRefused
             ? { onRefused: onParameterAddRefused }

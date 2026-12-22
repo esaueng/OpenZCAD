@@ -35,6 +35,7 @@ function Bar({
   draft = null,
   context = null,
   askUnavailable = false,
+  assistantOpen = false,
   attachUnavailable = false,
   pick = null
 }: {
@@ -45,6 +46,7 @@ function Bar({
   draft?: { id: number; text: string } | null;
   context?: string | null;
   askUnavailable?: boolean;
+  assistantOpen?: boolean;
   attachUnavailable?: boolean;
   pick?: string | null;
 }) {
@@ -62,6 +64,7 @@ function Bar({
       draft={draft}
       context={context}
       askUnavailable={askUnavailable}
+      assistantOpen={assistantOpen}
       attachUnavailable={attachUnavailable}
       pick={pick}
     />
@@ -411,6 +414,14 @@ describe('CommandBar', () => {
     expect(run).not.toHaveBeenCalled();
     expect(search).toHaveAttribute('aria-expanded', 'true');
     expect(search).toHaveFocus();
+  });
+
+  it('invites a question first while the conversation stands over it', () => {
+    render(<Bar commands={[]} onAsk={vi.fn()} assistantOpen />);
+    expect(searchField()).toHaveAttribute(
+      'placeholder',
+      'Ask, or search commands'
+    );
   });
 
   it('sends plain words to the assistant on Enter', async () => {

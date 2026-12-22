@@ -124,6 +124,14 @@ describe('extrude draft rules', () => {
         true
       )
     ).toBe('Select a target before applying.');
+    // With no other body there is nothing to select.
+    expect(
+      extrudeDraftRefusal(
+        draft({ distance: '10', choice: { operation: 'cut' } }),
+        { ...ctx, bodies: [] },
+        true
+      )
+    ).toBe('No other body to cut. Choose New body instead.');
     expect(extrudeChoiceWith(cut, 'new-body', ctx.bodies)).toEqual({
       operation: 'new-body'
     });

@@ -40,6 +40,7 @@ import {
   refusedMirrorMember,
   type MirrorSetMember
 } from '../lib/inPlace/mirrorBodies';
+import { displayMeshGapsAdvisory } from '../../../../packages/kernel-adapter/src/exact-feature-warnings';
 
 const FRONT: PlaneBasis = {
   origin: { x: 0, y: 0, z: 0 },
@@ -130,6 +131,32 @@ function setup(overrides: Partial<UseInPlaceCommandOptions> = {}) {
   const hook = renderHook(() => useInPlaceCommand(options));
   return { hook, commit, publishPreview, built };
 }
+
+describe('useInPlaceCommand: a preview drawn with gaps', () => {
+  it('keeps the step clear of it, under Technical details', async () => {
+    const message = `Feature "Preview": ${displayMeshGapsAdvisory(false)}`;
+    const { hook } = setup({
+      derive: async () => ({
+        ...fakeDocument(true).derived,
+        warnings: [message],
+        featureWarnings: [
+          {
+            featureId: 'feature_preview' as FeatureId,
+            featureName: 'Preview',
+            kind: 'advisory' as const,
+            message
+          }
+        ]
+      })
+    });
+    act(() => hook.result.current.start('box'));
+    await waitFor(() => expect(hook.result.current.canFinish).toBe(true));
+    expect(hook.result.current.hint).not.toContain('Note:');
+    expect(hook.result.current.previewDetail).toContain(
+      'its display mesh has gaps'
+    );
+  });
+});
 
 describe('useInPlaceCommand: preview warning disposition', () => {
   const warning = (kind: FeatureWarning['kind']): FeatureWarning => ({

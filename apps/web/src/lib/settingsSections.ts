@@ -26,6 +26,24 @@ export const REMAPPABLE_REFERENCE_SEARCH_TERMS =
   );
 
 /**
+ * What the key editor under Controls is found by: every remappable command by
+ * name, so "fillet" finds where to give Fillet a key, and the words people
+ * use for remapping.
+ */
+const KEYBOARD_EDITOR_SEARCH_TERMS = [
+  'shortcuts',
+  'keyboard',
+  ...REMAPPABLE_REFERENCE_SEARCH_TERMS,
+  ...KEYMAP_COMMANDS.map((command) => command.label),
+  'remap',
+  'keymap',
+  'key binding',
+  'hotkey',
+  'customize shortcuts',
+  'Reset all shortcuts'
+];
+
+/**
  * The rest of the reference: the fixed keys and the pointer, which Settings
  * folds under Controls' "3D mouse and key reference". With
  * `REMAPPABLE_REFERENCE_SEARCH_TERMS` it covers every
@@ -100,6 +118,11 @@ export interface SettingsFoldMeta {
    * fixed keys). They find the section like its own `searchTerms` do.
    */
   searchTerms?: readonly string[];
+  /**
+   * For a group that folds only on some pages: drawn closed when this holds.
+   * What it holds is then only here, so its words win over the section's.
+   */
+  foldedWhen?(context: SettingRowContext): boolean;
 }
 
 /** Where a search lands inside a closed group: the group, and its row. */
@@ -130,6 +153,13 @@ export interface SettingRowContext {
    * leaves the row out. Left out, a device that can.
    */
   pencilAvailable?: boolean;
+  /**
+   * Whether this device has a touch screen (Controls' "Undo with two
+   * fingers" and the Pencil row). Left out, a device that has one.
+   */
+  touchAvailable?: boolean;
+  /** Controls folds its key editor (the touch-first phone page). */
+  keyboardFolded?: boolean;
 }
 
 type AssistantRowChoice = SettingRowContext['assistant'];
@@ -265,12 +295,11 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
     ],
     // No iPhone takes an Apple Pencil: the phone page draws no row for it.
     shownWhen: {
-      'Only Apple Pencil draws': ({ pencilAvailable }) =>
-        pencilAvailable !== false
+      'Only Apple Pencil draws': ({ pencilAvailable, touchAvailable }) =>
+        pencilAvailable !== false && touchAvailable !== false,
+      'Undo with two fingers': ({ touchAvailable }) => touchAvailable !== false
     },
     searchTerms: [
-      'shortcuts',
-      'keyboard',
       'mouse',
       'trackpad',
       'navigation',
@@ -279,18 +308,15 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
       'free orbit',
       'rotate',
       'upside down',
-      ...REMAPPABLE_REFERENCE_SEARCH_TERMS,
-      // Every remappable command by name, so "fillet" finds where to give
-      // Fillet a key, and the words people use for remapping.
-      ...KEYMAP_COMMANDS.map((command) => command.label),
-      'remap',
-      'keymap',
-      'key binding',
-      'hotkey',
-      'customize shortcuts',
-      'Reset all shortcuts'
+      ...KEYBOARD_EDITOR_SEARCH_TERMS
     ],
     folds: [
+      {
+        title: 'Keyboard shortcuts',
+        settings: [],
+        searchTerms: KEYBOARD_EDITOR_SEARCH_TERMS,
+        foldedWhen: ({ keyboardFolded }) => keyboardFolded === true
+      },
       {
         title: '3D mouse and key reference',
         settings: [
@@ -682,7 +708,9 @@ function drawnFolds(
   section: SettingsSectionMeta,
   context?: SettingRowContext
 ): readonly SettingsFoldMeta[] {
-  const folds = section.folds ?? [];
+  const folds = (section.folds ?? []).filter(
+    (fold) => !fold.foldedWhen || (context && fold.foldedWhen(context))
+  );
   if (!context) return folds;
   const shown = shownSettingTitles(section, context);
   return folds.filter(
@@ -736,6 +764,10 @@ export function settingsFoldForQuery(
   const titles = shownSettingTitles(section, context).filter(has);
   const first = titles[0];
   if (first === undefined) {
+    const closed = drawnFolds(section, context).find(
+      (fold) => fold.foldedWhen && foldSearchTerms(fold).some(has)
+    );
+    if (closed) return { fold: closed.title, title: null };
     const own = [section.label, section.detail, ...(section.searchTerms ?? [])];
     if (own.some(has)) return null;
     const fold = drawnFolds(section, context).find((candidate) =>

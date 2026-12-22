@@ -27,6 +27,20 @@ export function useLayoutPreference(): [
 }
 
 /**
+ * Room for the tablet frame (tools in a rail, panels at the side); a smaller
+ * window under the Tablet layout falls back to the phone's.
+ */
+export const TABLET_FRAME_QUERY = '(min-width: 600px) and (min-height: 600px)';
+
+/** Which touch frame is on screen, or null for the regular workspace. */
+export function useTouchFrame(): 'phone' | 'tablet' | null {
+  const { preference, shell } = useWorkspaceShell();
+  const roomy = useMediaQuery(TABLET_FRAME_QUERY);
+  if (shell !== 'compact') return null;
+  return preference === 'tablet' && roomy ? 'tablet' : 'phone';
+}
+
+/**
  * The workspace frame in force: re-rendered when the preference or the
  * window's size class changes.
  */

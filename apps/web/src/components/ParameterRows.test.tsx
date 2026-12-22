@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import type { ComponentProps } from 'react';
 import { toBodyId, type ParameterNode } from '@openzcad/shared';
 import { describe, expect, it, vi } from 'vitest';
 import { AddParameterRow, ParameterRow } from './ParameterRows';
@@ -23,10 +24,14 @@ describe('ParameterRow evaluated value', () => {
       readableName: true,
       parameter: parameter('80'),
       value: 80,
-      onSet: vi.fn()
+      onSet: vi.fn(),
+      onDelete: vi.fn()
     };
     const { container, rerender } = render(<ParameterRow {...props} />);
     expect(screen.getByText('width')).toBeVisible();
+    // Where nothing is named or removed it is a label, in sentence case.
+    rerender(<ParameterRow {...props} onDelete={undefined} />);
+    expect(screen.getByText('Width')).toBeVisible();
     rerender(
       <ParameterRow
         {...props}
@@ -455,6 +460,36 @@ describe('ParameterRow type picker (F05)', () => {
       );
       expect(picker).toHaveAttribute('aria-description', description);
     }
+  });
+
+  it('says what a number is in, beside the field and never in it', () => {
+    const row = (props: Partial<ComponentProps<typeof ParameterRow>>) => (
+      <ParameterRow
+        parameter={parameter('80')}
+        value={80}
+        units="inch"
+        onSet={vi.fn()}
+        {...props}
+      />
+    );
+    const { container, rerender } = render(row({}));
+    const cell = () => container.querySelector('.param-value')!.textContent;
+    // Not known to be a length: a count would be mislabelled.
+    expect(cell()).toBe('');
+    rerender(row({ measuresLength: true }));
+    expect(cell()).toBe('in');
+    expect(screen.getByRole('textbox')).toHaveValue('80');
+    rerender(row({ parameter: { ...parameter('80'), quantity: 'length' } }));
+    expect(cell()).toBe('in');
+    rerender(row({ parameter: { ...parameter('90'), quantity: 'angle' } }));
+    expect(cell()).toBe('80°');
+    rerender(row({ parameter: parameter('gap * 2'), measuresLength: true }));
+    expect(cell()).toBe('80 in');
+    // Beside a type picker the unit is the picker's own label.
+    rerender(row({ measuresLength: true, onSetQuantity: vi.fn() }));
+    expect(container.querySelector('.param-quantity-glyph')).toHaveTextContent(
+      /^in$/
+    );
   });
 
   it('offers a suggestion on a unitless parameter without applying it', () => {

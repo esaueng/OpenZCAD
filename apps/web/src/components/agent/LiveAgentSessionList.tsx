@@ -5,7 +5,7 @@ import { Group, SettingRow } from '../settingsControls';
 const SCOPE_WORDS = { read: 'Read', preflight: 'Preflight', edit: 'Edit' };
 
 /**
- * Settings › AI › Live agents (L21 slice B5): the agents connected to this
+ * Settings › AI › Connect an AI agent (L21 slice B5): the agents connected to this
  * tab, each with its scope, project and Disconnect.
  */
 export function LiveAgentSessionList() {
@@ -17,11 +17,11 @@ export function LiveAgentSessionList() {
     (view) => view.phase === 'connected' || view.phase === 'paused'
   );
   return (
-    <Group title="Live agents">
+    <Group title="Connect an AI agent">
       {live.length === 0 ? (
         <SettingRow
           title="No agent connected"
-          hint="Connect one with openzcad-mcp --live, or a connect code from the command palette."
+          hint="Search commands for “Connect an agent” to link your own agent to this tab with a code."
         />
       ) : (
         live.map((view) => (

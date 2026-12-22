@@ -1505,13 +1505,20 @@ export function topResidualConstraints(
       constraint.data
     ])
   );
-  return [...residuals]
-    .filter(
-      ({ constraintId, maxResidual }) =>
-        !exclude.has(String(constraintId)) &&
-        Number.isFinite(maxResidual) &&
-        maxResidual > 1e-10
-    )
+  const broken = residuals.filter(
+    ({ constraintId, maxResidual }) =>
+      !exclude.has(String(constraintId)) &&
+      Number.isFinite(maxResidual) &&
+      maxResidual > 1e-10
+  );
+  // Least squares spreads one conflict over every relation it runs through,
+  // and a corner joint can take the most of it. The number someone typed is
+  // what they can change, so the dimensions are named when there are any.
+  const dimensions = broken.filter(({ constraintId }) => {
+    const data = byId.get(String(constraintId));
+    return data !== undefined && constraintDrivingValues(data).length > 0;
+  });
+  return [...(dimensions.length > 0 ? dimensions : broken)]
     .sort((a, b) => b.maxResidual - a.maxResidual)
     .flatMap(({ constraintId }) => {
       const data = byId.get(String(constraintId));

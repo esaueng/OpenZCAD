@@ -1,6 +1,6 @@
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   createProjectDocument,
   listParameters,
@@ -15,7 +15,7 @@ const parameter = () =>
       expression: '58'
     })
   )[0]!;
-it('shows pending validation, explains refusal, and restores the committed value', async () => {
+it('shows pending validation, explains refusal, and keeps what was typed to correct', async () => {
   const user = userEvent.setup();
   let finish!: (message: string) => void;
   const onSet = vi.fn(
@@ -40,13 +40,17 @@ it('shows pending validation, explains refusal, and restores the committed value
   await user.type(input, '55{Enter}');
   expect(screen.getByText('Checking geometry…')).toBeTruthy();
   finish('holder_height must be at least 56.910504 mm.');
-  await waitFor(() => expect(input).toHaveValue('58'));
+  await waitFor(() => expect(screen.getByRole('alert')).toBeVisible());
+  expect(input).toHaveValue('55');
+  // Enter took the focus out to commit; the refusal gives it back.
+  expect(input).toHaveFocus();
   expect(screen.getByRole('alert')).toHaveTextContent(
     'holder_height must be at least 56.910504 mm. No change applied.'
   );
   await user.click(screen.getByRole('button', { name: 'View details' }));
   expect(onViewDetails).toHaveBeenCalledOnce();
-  expect(input).not.toHaveAttribute('aria-invalid', 'true');
+  expect(input).toHaveAttribute('aria-invalid', 'true');
+  expect(input).toHaveValue('55');
   await user.clear(input);
   await user.type(input, '60');
   expect(screen.queryByRole('alert')).toBeNull();
@@ -113,9 +117,16 @@ it('shows the refusing feature inline without requiring the activity log', async
   await user.clear(input);
   await user.type(input, '60{Enter}');
   await waitFor(() =>
-    expect(screen.getByRole('alert')).toHaveTextContent(refusal)
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      '“Round” no longer finds what it was picked on at this value. No change applied.'
+    )
   );
+  expect(input).toHaveValue('60');
+  // Escape gives it up.
+  await user.click(input);
+  await user.keyboard('{Escape}');
   expect(input).toHaveValue('58');
+  expect(screen.queryByRole('alert')).toBeNull();
   expect(screen.queryByRole('button', { name: 'View details' })).toBeNull();
 });
 
@@ -174,4 +185,48 @@ it('offers Save reproduction beside View details when the host holds one', async
     await screen.findByRole('button', { name: 'Save reproduction' })
   );
   expect(onSaveReproduction).toHaveBeenCalledOnce();
+});
+
+describe('a decimal comma', () => {
+  const row = (onSet: (name: string, expression: string) => Promise<null>) =>
+    render(<ParameterRow parameter={parameter()} value={58} onSet={onSet} />);
+
+  it('is stored with a point', async () => {
+    const user = userEvent.setup();
+    const onSet = vi.fn(async () => null);
+    row(onSet);
+    const input = screen.getByLabelText('Expression for holder_height');
+    await user.clear(input);
+    await user.type(input, '32,5{Enter}');
+    expect(onSet).toHaveBeenCalledWith('holder_height', '32.5');
+    await waitFor(() => expect(input).toHaveValue('32.5'));
+  });
+
+  it('keeps the commas between arguments', async () => {
+    const user = userEvent.setup();
+    const onSet = vi.fn(async () => null);
+    row(onSet);
+    const input = screen.getByLabelText('Expression for holder_height');
+    await user.clear(input);
+    await user.type(input, 'max(1, 2){Enter}');
+    expect(onSet).toHaveBeenCalledWith('holder_height', 'max(1, 2)');
+  });
+
+  it('is refused where it could mean two numbers, with what was typed kept', async () => {
+    const user = userEvent.setup();
+    const onSet = vi.fn(async () => null);
+    row(onSet);
+    const input = screen.getByLabelText('Expression for holder_height');
+    await user.clear(input);
+    await user.type(input, '1,234{Enter}');
+    expect(onSet).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      '1,234 could mean 1.234 or 1234. Type one of those. No change applied.'
+    );
+    expect(input).toHaveValue('1,234');
+    // Left alone, it still says so.
+    await user.click(document.body);
+    expect(input).toHaveValue('1,234');
+    expect(screen.getByRole('alert')).toBeVisible();
+  });
 });

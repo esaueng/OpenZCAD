@@ -49,6 +49,37 @@ describe('InPlaceCommandBar', () => {
     expect(turnOff).toHaveBeenCalledOnce();
   });
 
+  it('says why a row has nothing to choose, and what a preview only draws wrong', () => {
+    const { container } = render(
+      <InPlaceCommandBar
+        title="Extrude"
+        hint="Drag the arrow"
+        previewDetail="Its display mesh has gaps."
+        canFinish={false}
+        options={[
+          {
+            id: 'target',
+            label: 'Target body',
+            value: '',
+            choices: [],
+            empty: 'No other body to cut'
+          }
+        ]}
+        onOption={vi.fn()}
+        onDone={vi.fn()}
+        onCancel={vi.fn()}
+      />
+    );
+    expect(screen.getByText('No other body to cut')).toBeInTheDocument();
+    expect(container.querySelector('.in-place-param-segments')).toBeNull();
+    expect(container.querySelector('.in-place-command-hint')).toHaveTextContent(
+      /^Drag the arrow$/
+    );
+    expect(
+      screen.getByText('Technical details').closest('details')
+    ).toHaveTextContent('Its display mesh has gaps.');
+  });
+
   it('lists Boolean operands by role and removes the named tool pick', () => {
     const base = {
       bodyId: toBodyId('base'),
@@ -913,6 +944,40 @@ describe('InPlaceCommandBar', () => {
     expect(onValueCommit).not.toHaveBeenCalled();
     expect(onCancel).not.toHaveBeenCalled();
     expect(field).toHaveValue('20');
+  });
+
+  it('says why an entry left in the field was not taken, and asks for a keyboard with a minus where one is valid', () => {
+    const onValueRestore = vi.fn();
+    render(
+      <InPlaceCommandBar
+        title="Box"
+        hint="Drag a size"
+        canFinish
+        values={[
+          { id: 'x', label: 'X', text: '10', suffix: 'mm', value: 10, step: 1 },
+          { id: 'w', label: 'Width', text: '20', value: 20, step: 1, min: 0 }
+        ]}
+        onValueCommit={() => false}
+        onValueRestore={onValueRestore}
+        onDone={vi.fn()}
+        onCancel={vi.fn()}
+      />
+    );
+    const field = screen.getByRole('textbox', { name: 'X' });
+    // An iPhone's decimal pad has no minus.
+    expect(field).toHaveAttribute('inputmode', 'text');
+    expect(screen.getByRole('textbox', { name: 'Width' })).toHaveAttribute(
+      'inputmode',
+      'decimal'
+    );
+    fireEvent.focus(field);
+    fireEvent.change(field, { target: { value: '1,234' } });
+    fireEvent.blur(field);
+    expect(field).toHaveValue('10');
+    expect(onValueRestore).toHaveBeenLastCalledWith(
+      'x',
+      'X was not applied: 1,234 could mean 1.234 or 1234. Type one of those. It is still 10 mm.'
+    );
   });
 
   describe('a value shown rounded', () => {

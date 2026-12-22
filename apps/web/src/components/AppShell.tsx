@@ -14,7 +14,10 @@ import {
   type ParameterDefinition
 } from './forms/parameterDefinition';
 import { lazyWithStaleChunkNotice } from '../lib/staleChunk';
-import { useLayoutPreference } from '../hooks/useWorkspaceShell';
+import {
+  TABLET_FRAME_QUERY,
+  useLayoutPreference
+} from '../hooks/useWorkspaceShell';
 import { useMediaQuery } from '../hooks/useMediaQuery';
 import { markDocumentCompact } from '../lib/compactDocument';
 import { watchShellKeyboard } from '../lib/keyboardInset';
@@ -316,7 +319,7 @@ function CompactAppShell({
   // until there is room to put the inspector alongside it.
   // Only the chrome changes when a Split View pane crosses this boundary.
   const [layout] = useLayoutPreference();
-  const roomy = useMediaQuery('(min-width: 600px) and (min-height: 600px)');
+  const roomy = useMediaQuery(TABLET_FRAME_QUERY);
   const tablet = layout === 'tablet' && roomy;
   const tall = useMediaQuery('(min-height: 600px)');
   const floatingHeader =

@@ -165,10 +165,6 @@
   scroll-margin-block: 8px;
 }
 
-.parameter-feedback .activity-log-link {
-  padding-inline: 0;
-}
-
 /* Tweak shows neither the curation toggle nor delete: the row gives both
    slots back to the name and the expression. */
 .tweak-panel .param-row {
@@ -200,12 +196,28 @@
   line-height: var(--lh-normal);
 }
 
-.tweak-panel .param-row:has(> .param-value:empty) {
+/* Units or worked-out values beside the fields take one column down the
+   whole list, so every field ends in one line; with none, no column. */
+.tweak-panel .param-list:has(.param-value:not(:empty)) .param-row {
+  grid-template-columns: minmax(0, 1fr) minmax(100px, 1fr) minmax(
+      3ch,
+      max-content
+    );
+}
+
+.tweak-panel .param-list:not(:has(.param-value:not(:empty))) .param-row {
   grid-template-columns: minmax(0, 1fr) minmax(100px, 1fr);
 }
 
-.tweak-panel .param-value:empty {
+.tweak-panel
+  .param-list:not(:has(.param-value:not(:empty)))
+  .param-value:empty {
   display: none;
+}
+
+.tweak-panel .param-value {
+  min-width: 3ch;
+  justify-content: flex-start;
 }
 
 .param-name-button .param-readable-name {
@@ -220,12 +232,6 @@
 .tweak-panel .param-row input {
   height: 34px;
   font-size: var(--fs-sm);
-}
-
-.tweak-model-units {
-  display: block;
-  margin-top: 6px;
-  color: var(--color-text);
 }
 
 /* Read, not edited: in Tweak the gloss is prose under the control, and it is

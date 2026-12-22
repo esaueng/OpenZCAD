@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { createPortal } from 'react-dom';
 import type { UnitSystem } from '@openzcad/shared';
+import { EXPRESSION_FIELD_PROPS } from '../lib/typedNumber';
 import {
   appendKeypadKey,
   convertDimensionInput,
@@ -97,6 +98,11 @@ export interface KeypadRequest {
   initialIsStored?: boolean;
   /** A count is a plain whole number: no unit chips, no conversion. */
   unitKind: 'length' | 'angle' | 'count';
+  /**
+   * What a plain number typed here is in, for a value that takes no unit
+   * chips: an untyped parameter that is only ever used as a length.
+   */
+  unitNote?: string;
   /** Radial display/entry notation; committed values are always radii. */
   dimensionMode?: DimensionMode;
   /** Total extent whose entered value normalizes to a signed offset. */
@@ -1425,6 +1431,8 @@ function NumericKeypadControl({
       className="numeric-keypad"
       data-state={choosingRim ? 'choice-required' : state}
       data-grid={gridOpen ? 'open' : 'closed'}
+      // One of a command's values: its Done stands over the keypad.
+      data-command-value={overlayHost && onStep ? '' : undefined}
       // The tag at the pick steps aside while the control carries it.
       data-operation={operationShown === null ? undefined : ''}
       role="dialog"
@@ -1578,8 +1586,7 @@ function NumericKeypadControl({
           value={value}
           aria-invalid={unreadable || (state === 'refused' && !choosingRim)}
           aria-describedby={describedBy}
-          spellCheck={false}
-          enterKeyHint="done"
+          {...EXPRESSION_FIELD_PROPS}
           onChange={(event) => previewIfValid(event.target.value)}
         />
         <span className="keypad-expr-preview" aria-live="polite">
@@ -1605,6 +1612,9 @@ function NumericKeypadControl({
             {unitText}
           </button>
         )}
+        {!unitText && request.unitNote ? (
+          <span className="keypad-unit-note">{request.unitNote}</span>
+        ) : null}
         <button
           type="button"
           className="keypad-grid-toggle"
@@ -1837,12 +1847,23 @@ function NumericKeypadControl({
             ))}
             <button
               type="button"
-              className="keypad-key"
+              className="keypad-key is-backspace"
               aria-label="Backspace"
               onClick={() => typePadKey('⌫')}
             >
               <Delete size={14} aria-hidden="true" />
             </button>
+            {/* What Tab does, for a phone that has none. */}
+            {overlayHost && onStep ? (
+              <button
+                type="button"
+                className="keypad-key is-next"
+                aria-label="Next value"
+                onClick={() => step(1)}
+              >
+                Next
+              </button>
+            ) : null}
           </div>
         </div>
       )}

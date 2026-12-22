@@ -143,6 +143,7 @@ import { describeFailure } from '../lib/plainFailure';
 import { DataDownload } from './DataDownload';
 import { ActivityLogSettings } from './ActivityLogSettings';
 import { useLayoutPreference } from '../hooks/useWorkspaceShell';
+import { TOUCH_ONLY_QUERY, useMediaQuery } from '../hooks/useMediaQuery';
 import type { LayoutPreference } from '../lib/layoutPreference';
 import { useToolNamesMode } from '../hooks/useInspectPalette';
 import type { ToolNamesMode } from '../lib/inspectPalette';
@@ -917,8 +918,12 @@ export function SettingsPage({
   onClose
 }: SettingsPageProps) {
   // The save key as the user has it, for copy that tells them how to save.
+  // None where nothing but a finger is at hand (`touch-targets.css` hides
+  // the workspace's key hints there too).
+  const touchOnly = useMediaQuery(TOUCH_ONLY_QUERY);
   const saveChord = resolveKeymap(settings.keymap.overrides).label('file-save');
-  const saveKeyCopy = saveChord ? ` (${platformShortcutLabel(saveChord)})` : '';
+  const saveKeyCopy =
+    saveChord && !touchOnly ? ` (${platformShortcutLabel(saveChord)})` : '';
   const [initialViewState] = useState(loadSettingsViewState);
   const [aboutOpen, setAboutOpen] = useState(false);
   const [active, setActive] = useState<SectionId>(
@@ -932,6 +937,12 @@ export function SettingsPage({
   // switch is left out there. An iPad in the Phone layout keeps it.
   const phone = isApplePhone();
   const pencilAvailable = !phone && (!compact || isAppleTouchDevice());
+  // A desktop with no touch screen draws no switches for fingers. The touch
+  // layouts keep them: someone chose those for a finger.
+  const touchAvailable =
+    compact || phone || isAppleTouchDevice() || navigator.maxTouchPoints > 0;
+  // The touch-first Controls page folds its 90-odd keys under one line.
+  const keyboardFolded = compact || phone;
   // A caller-specified section is a task flow (currently desktop auth), so it
   // must not be hidden by a search left over from ordinary Settings browsing.
   const [query, setQuery] = useState(
@@ -1273,15 +1284,19 @@ export function SettingsPage({
       nativeApp: desktopApp,
       profileShown,
       assistant: { credentialSource, provider },
-      pencilAvailable
+      pencilAvailable,
+      touchAvailable,
+      keyboardFolded
     }),
     [
       credentialSource,
       desktopApp,
+      keyboardFolded,
       pencilAvailable,
       profileShown,
       provider,
-      signedIn
+      signedIn,
+      touchAvailable
     ]
   );
   const visibleSections = useMemo(
@@ -1578,6 +1593,16 @@ export function SettingsPage({
         }
       />
     </SettingRow>
+  );
+  const controlsKeyboardGroup = (
+    <Group title="Keyboard" note="Pause while you type">
+      <KeymapEditor
+        overrides={settings.keymap.overrides}
+        onChange={(overrides) =>
+          onChange({ ...settings, keymap: { overrides } })
+        }
+      />
+    </Group>
   );
   // A device habit, like the layout: kept in this browser, never the
   // account. The buttons never grow for words.
@@ -2115,8 +2140,8 @@ export function SettingsPage({
                   {controlsMiddleDragRow}
                   {controlsOrbitRow}
                   {controlsZoomToPointerRow}
-                  {controlsTouchHistoryRow}
-                  {controlsPencilRow}
+                  {touchAvailable ? controlsTouchHistoryRow : null}
+                  {touchAvailable ? controlsPencilRow : null}
                   {controlsToolNamesRow}
                 </Group>
               )}
@@ -2124,14 +2149,13 @@ export function SettingsPage({
                   one thing per context (C is Cylinder in the workspace and
                   Circle in a sketch); the editor's groups are those contexts.
                   The overrides follow the account, never a project. */}
-              <Group title="Keyboard" note="Pause while you type">
-                <KeymapEditor
-                  overrides={settings.keymap.overrides}
-                  onChange={(overrides) =>
-                    onChange({ ...settings, keymap: { overrides } })
-                  }
-                />
-              </Group>
+              {keyboardFolded ? (
+                <MoreGroups title="Keyboard shortcuts">
+                  {controlsKeyboardGroup}
+                </MoreGroups>
+              ) : (
+                controlsKeyboardGroup
+              )}
               {/* A 3D mouse and the fixed-key reference are for few
                   people, so they fold under one line at the foot. */}
               <MoreGroups title="3D mouse and key reference">

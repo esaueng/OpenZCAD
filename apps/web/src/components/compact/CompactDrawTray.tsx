@@ -55,6 +55,8 @@ export interface CompactDrawRun {
   /** The same, as the sentence the regular workspace shows. */
   hint: string;
   onCancel(): void;
+  /** Whether the run has placed anything for Done to keep. */
+  canFinish: boolean;
   onDone(): void;
 }
 
@@ -718,6 +720,7 @@ function RunRow({ run }: { run: CompactDrawRun }) {
         type="button"
         className="compact-draw-run-button is-done"
         aria-label="Done"
+        disabled={!run.canFinish}
         {...tapAction('done', run.onDone)}
       >
         <Check size={22} aria-hidden="true" />

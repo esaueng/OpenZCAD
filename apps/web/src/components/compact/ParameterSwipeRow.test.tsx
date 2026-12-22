@@ -1,4 +1,11 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within
+} from '@testing-library/react';
 import type { ComponentProps } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ParameterNode } from '@openzcad/shared';
@@ -257,5 +264,31 @@ describe('ParameterSwipeRow', () => {
       fireEvent.contextMenu(field);
       expect(screen.queryByRole('menu')).toBeNull();
     });
+  });
+
+  it('keeps the type and the code name in the menu, off the row', async () => {
+    const onSetParameterQuantity = vi.fn(async () => null);
+    const { container } = renderList({
+      parameters: [parameter('plate_t', '8')],
+      parameterValues: { plate_t: 8 },
+      parametersInUnits: new Set(['plate_t']),
+      onSetParameterQuantity
+    });
+    expect(screen.queryByRole('combobox', { name: /^Type of/ })).toBeNull();
+    expect(container.querySelector('.param-unit')).toHaveTextContent('mm');
+    expect(screen.queryByText('plate_t')).toBeNull();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'More actions for parameter plate_t' })
+    );
+    expect(
+      screen.getByRole('menu', { name: 'Plate t · plate_t' })
+    ).toBeVisible();
+    fireEvent.click(screen.getByRole('menuitem', { name: /^Type/ }));
+    const types = screen.getByRole('menu', {
+      name: 'Type of Plate t · plate_t'
+    });
+    fireEvent.click(within(types).getByRole('menuitem', { name: 'Length' }));
+    expect(onSetParameterQuantity).toHaveBeenCalledWith('plate_t', 'length');
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
   });
 });

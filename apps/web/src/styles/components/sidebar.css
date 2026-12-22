@@ -139,6 +139,12 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Kept as typed after a refusal: the reason is under the row. */
+.param-row .param-expression[aria-invalid='true'],
+.param-add input[aria-invalid='true'] {
+  border-color: var(--color-warning);
+}
+
 .param-row input,
 .param-add input {
   padding-inline: 6px;
@@ -1256,14 +1262,6 @@
   font-size: var(--fs-sm);
 }
 
-.parameter-feedback .activity-log-link {
-  display: block;
-  margin: 6px 0 0;
-  padding: 0;
-  min-height: 24px;
-  text-align: left;
-}
-
 /* At least as wide as the actions that open over it, so the name's button
    always ends short of them: a control under another control's target is
    what the 24px target audit (control-names.spec) refuses. */
@@ -1781,12 +1779,32 @@ button.history-row-blocked:hover {
   color: var(--color-text-subtle);
 }
 
+/* A refused value is not a failure: nothing broke and nothing was lost. It
+   takes the warning tone the status line gives the same refusal. */
 .parameter-feedback.error {
-  color: var(--color-error);
+  color: var(--color-warning);
+}
+
+/* What there is to do about it, on one line under the reason. */
+.parameter-feedback-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: var(--sp-1);
 }
 
 .parameter-feedback .activity-log-link {
-  margin-left: 6px;
+  min-height: 24px;
+  padding: 0;
+  text-align: left;
+}
+
+.parameter-feedback-actions > .activity-log-link + .activity-log-link::before {
+  content: '·';
+  display: inline-block;
+  margin-right: var(--sp-1);
+  color: var(--color-text-subtle);
+  text-decoration: none;
 }
 
 /* Rename in place, from the row's menu: the name becomes a field the size

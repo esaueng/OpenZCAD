@@ -405,6 +405,25 @@ describe('the File menu Units row', () => {
     expect(onChange).toHaveBeenLastCalledWith('m');
   });
 
+  it('in a menu leaves up and down to the menu, and stops at its ends', () => {
+    const onChange = vi.fn();
+    const onKeyDown = vi.fn();
+    render(
+      <div onKeyDown={onKeyDown}>
+        <DisplayUnitsRow shown="inch" stored="mm" inMenu onChange={onChange} />
+      </div>
+    );
+    const inch = screen.getByRole('radio', { name: 'Inches (in)' });
+    fireEvent.keyDown(inch, { key: 'ArrowDown' });
+    fireEvent.keyDown(inch, { key: 'ArrowUp' });
+    expect(onChange).not.toHaveBeenCalled();
+    expect(onKeyDown).toHaveBeenCalledTimes(2);
+    fireEvent.keyDown(inch, { key: 'ArrowRight' });
+    expect(onChange).not.toHaveBeenCalled();
+    fireEvent.keyDown(inch, { key: 'ArrowLeft' });
+    expect(onChange).toHaveBeenLastCalledWith('m');
+  });
+
   it('names a stored unit once, as the display unit', () => {
     render(
       <DisplayUnitsProvider units="inch">

@@ -141,7 +141,7 @@ describe('ExprInput defines a parameter where it is first used (G5)', () => {
     expect(field).toHaveAttribute('aria-invalid', 'true');
     expect(field).toHaveAccessibleDescription('width is not defined yet');
     // The bare error is replaced, not repeated.
-    expect(screen.queryByText(/Unknown identifier/)).toBeNull();
+    expect(screen.queryByText(/No parameter called/)).toBeNull();
   });
 
   it('defines it on Enter without submitting the card, then evaluates', async () => {
@@ -219,7 +219,7 @@ describe('ExprInput defines a parameter where it is first used (G5)', () => {
     // Defining `width` would not make it evaluate, so the field keeps the
     // evaluator's own error and offers nothing.
     render(<Harness initial="width +" />);
-    expect(screen.getByText(/Unknown identifier "width"/)).toHaveClass(
+    expect(screen.getByText(/No parameter called width/)).toHaveClass(
       'expr-preview',
       'error'
     );
@@ -232,7 +232,9 @@ describe('ExprInput defines a parameter where it is first used (G5)', () => {
   it('never offers to redefine a parameter whose expression is broken', () => {
     // A broken parameter is absent from the scope but present in the table.
     render(<Harness initial="width" broken={['width']} />);
-    expect(screen.getByText(/Unknown identifier "width"/)).toBeVisible();
+    expect(
+      screen.getByText('width has no value yet. Fix it in Parameters.')
+    ).toBeVisible();
     expect(screen.queryByText('is not defined yet')).toBeNull();
   });
 
@@ -245,6 +247,49 @@ describe('ExprInput defines a parameter where it is first used (G5)', () => {
         onChange={vi.fn()}
       />
     );
-    expect(screen.getByText(/Unknown identifier "width"/)).toBeVisible();
+    expect(screen.getByText(/No parameter called width/)).toBeVisible();
+  });
+
+  it('takes a decimal comma, keeping what was typed until the field is left', () => {
+    const onChange = vi.fn();
+    function Field() {
+      const [value, setValue] = useState('30');
+      return (
+        <ExprInput
+          label="Width"
+          value={value}
+          scope={{}}
+          onChange={(next) => {
+            onChange(next);
+            setValue(next);
+          }}
+        />
+      );
+    }
+    render(<Field />);
+    const field = screen.getByRole('textbox', { name: 'Width' });
+    fireEvent.change(field, { target: { value: '32,5' } });
+    expect(onChange).toHaveBeenLastCalledWith('32.5');
+    expect(field).toHaveValue('32,5');
+    expect(field).not.toHaveAttribute('aria-invalid');
+    fireEvent.blur(field);
+    expect(field).toHaveValue('32.5');
+
+    fireEvent.change(field, { target: { value: '1,234' } });
+    expect(field).toHaveAttribute('aria-invalid', 'true');
+    expect(
+      screen.getByText('1,234 could mean 1.234 or 1234. Type one of those.')
+    ).toBeVisible();
+
+    fireEvent.change(field, { target: { value: 'max(1, 2)' } });
+    expect(onChange).toHaveBeenLastCalledWith('max(1, 2)');
+    expect(screen.getByText('= 2')).toBeVisible();
+  });
+
+  it('asks a phone for neither a capital nor a correction', () => {
+    render(<ExprInput label="W" value="" scope={{}} onChange={vi.fn()} />);
+    const field = screen.getByRole('textbox', { name: 'W' });
+    expect(field).toHaveAttribute('autocapitalize', 'none');
+    expect(field).toHaveAttribute('autocorrect', 'off');
   });
 });

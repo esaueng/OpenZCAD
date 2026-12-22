@@ -1,3 +1,7 @@
+import {
+  EXPRESSION_FIELD_PROPS,
+  readTypedExpression
+} from '../lib/typedNumber';
 import { useEffect, useId, useRef, useState } from 'react';
 import { Check, X } from 'lucide-react';
 import type { ParamValue, UnitSystem } from '@openzcad/shared';
@@ -74,7 +78,12 @@ export function PrintClearanceRow({
       className="param-create"
       onSubmit={(event) => {
         event.preventDefault();
-        const text = draft.trim();
+        const reading = readTypedExpression(draft);
+        if (!reading.ok) {
+          setError(`${reading.reason} Not changed.`);
+          return;
+        }
+        const text = reading.text.trim();
         if (text === stored) return;
         const numeric = Number(text);
         void submit(
@@ -88,7 +97,7 @@ export function PrintClearanceRow({
           className="mono"
           placeholder={`none (${unit})`}
           value={draft}
-          spellCheck={false}
+          {...EXPRESSION_FIELD_PROPS}
           readOnly={!onSet}
           aria-label="Print clearance"
           aria-invalid={shown ? true : undefined}
