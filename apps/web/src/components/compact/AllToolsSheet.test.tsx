@@ -124,7 +124,7 @@ describe('the All tools sheet', () => {
         <AllToolsSheet
           build={build({
             availability: { ...READY, liveBodyCount: 0 },
-            recentTools: ['union']
+            recentTools: ['intersect']
           })}
           onLaunch={vi.fn()}
         />
@@ -144,11 +144,14 @@ describe('the All tools sheet', () => {
       const shown = within(bodies).getByRole('status');
       expect(scrolled).toHaveBeenCalledTimes(1);
       expect(scrolled.mock.contexts[0]).toBe(shown);
-      // The same tool tapped in the recent row says so there instead.
+      // A tool tapped in the recent row, its one place, says so there.
       const recent = screen.getByRole('region', { name: 'Recent' });
-      await tap(within(recent).getByRole('button', { name: 'Union' }));
+      expect(
+        within(bodies).queryByRole('button', { name: 'Intersect' })
+      ).toBeNull();
+      await tap(within(recent).getByRole('button', { name: 'Intersect' }));
       expect(within(recent).getByRole('status')).toHaveTextContent(
-        'Union: Needs at least two bodies'
+        'Intersect: Needs at least two bodies'
       );
       expect(within(bodies).queryByRole('status')).toBeNull();
       expect(scrolled).toHaveBeenCalledTimes(2);

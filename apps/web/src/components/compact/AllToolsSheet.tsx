@@ -32,8 +32,7 @@ export function AllToolsSheet({
 }) {
   const [query, setQuery] = useState('');
   const [reason, showReason, reasonTurn] = useTrayReason();
-  // The group the refused tile was tapped in. A recent tool stands in its
-  // own group as well; the reason goes under the tile that was tapped.
+  // The group the refused tile was tapped in: the reason goes under it.
   const [reasonSection, setReasonSection] = useState<string | null>(null);
   const reasonRef = useRef<HTMLParagraphElement | null>(null);
   useEffect(() => {

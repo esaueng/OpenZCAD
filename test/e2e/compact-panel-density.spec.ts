@@ -1,5 +1,6 @@
 import type { Locator, Page } from '@playwright/test';
 import {
+  allToolsTile,
   chooseCompactMode,
   compactModePill,
   expectReachable,
@@ -858,10 +859,7 @@ test('Tablet keeps its modes, tray and Undo in place in every mode', async ({
   // A sketch keeps them there too.
   await modes.getByRole('button', { name: 'Build', exact: true }).tap();
   await sheet.getByRole('button', { name: 'All tools' }).tap();
-  await sheet
-    .getByRole('region', { name: 'Create' })
-    .getByRole('button', { name: 'Sketch', exact: true })
-    .tap();
+  await allToolsTile(page, 'Create', 'Sketch').tap();
   await sheet.getByRole('button', { name: /^Top\b/ }).tap();
   await expect(
     page.getByRole('button', { name: 'Finish sketch' })

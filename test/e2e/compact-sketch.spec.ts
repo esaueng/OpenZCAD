@@ -1,6 +1,7 @@
 import type { Locator, Page } from '@playwright/test';
 import { COMPACT_ENTRIES } from '../../apps/web/src/lib/actions/registry';
 import {
+  allToolsTile,
   compactModePill,
   expectCompactWorkspace,
   expectReachable,
@@ -59,10 +60,7 @@ async function sketchOnTop(page: Page) {
     .getByRole('group', { name: 'Build tray' })
     .getByRole('button', { name: 'All tools' })
     .tap();
-  await sheet(page)
-    .getByRole('region', { name: 'Create' })
-    .getByRole('button', { name: 'Sketch', exact: true })
-    .tap();
+  await allToolsTile(page, 'Create', 'Sketch').tap();
   await sheet(page).getByRole('button', { name: 'Top (XY)' }).tap();
   await expect(sketchTools(page)).toBeVisible({ timeout: 30_000 });
 }
