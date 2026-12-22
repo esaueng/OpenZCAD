@@ -76,6 +76,7 @@ import { mark, measure, timed } from '../lib/perf';
 import { trackGpuLost } from '../lib/diagnosticSignal';
 import { InteractionShaderWarmup } from './viewer/interactionShaderWarmup';
 import { usePreparedBodies } from './viewer/usePreparedBodies';
+import { drawnScreenReach } from './viewer/drawnReach';
 import { meshBoundsStandIn } from './viewer/meshBoundsStandIn';
 import { SelectionRecede } from './viewer/selectionRecede';
 import { faceAheadOfLeadEdge, facesAheadOfEdges } from './viewer/faceSetPick';
@@ -20164,7 +20165,8 @@ export function ModelViewer({
   //
   // So are a running command's own handles, under the same rule: tapping a new
   // box's Width brought the keypad up over the box, and the value was typed
-  // for a shape out of sight.
+  // for a shape out of sight. Move's gizmo is one of them: its Options stood
+  // over the arrows its step says to drag.
   const footClearanceKey =
     regionClearanceKey ??
     (offsetHandle
@@ -20173,7 +20175,9 @@ export function ModelViewer({
         }|${offsetHandle.topologyId}`
       : commandHandles.length > 0
         ? `command|${commandHandles.map((handle) => handle.valueId).join(',')}`
-        : null);
+        : movePreview && !movePreview.pointPick
+          ? `command|move|${movePreview.bodyId}`
+          : null);
   useEffect(() => {
     const context = contextRef.current;
     if (!context || !footClearanceKey) return;
@@ -20204,7 +20208,9 @@ export function ModelViewer({
       frame = requestAnimationFrame(check);
     };
     const handleHeld = () =>
-      offsetDragActiveRef.current || commandDragRef.current !== null;
+      offsetDragActiveRef.current ||
+      moveDragActiveRef.current ||
+      commandDragRef.current !== null;
     function check() {
       if (
         context!.cameraGestureHeld() ||
@@ -20241,34 +20247,23 @@ export function ModelViewer({
       if (sheet!.hidden || sheet!.dataset.detent === 'full') return;
       // Held landscape the sheet stands beside the stage instead.
       if (compactSideSheetRect(canvas)) return;
-      const rigs = [
+      const handles = [
         regionRigRef.current,
         ...regionFollowerRigsRef.current,
         offsetRigRef.current?.kind === 'offset-face'
           ? offsetRigRef.current
           : null,
         ...[...commandRigsRef.current.values()].map((entry) => entry.rig)
-      ].filter((rig): rig is DragRig => rig !== null);
-      const handle = new THREE.Box3();
-      for (const rig of rigs) handle.expandByObject(rig.group);
-      if (handle.isEmpty()) return;
+      ].flatMap((rig) => (rig ? [rig.group] : []));
+      // Only while Move runs: the gizmo is emptied with it.
+      handles.push(context.moveGizmoGroup);
       const bounds = canvas.getBoundingClientRect();
       if (!(bounds.height > 0)) return;
       const camera = context.activeCamera;
-      const reach = { top: Infinity, bottom: -Infinity };
-      const corner = new THREE.Vector3();
-      for (let index = 0; index < 8; index += 1) {
-        corner
-          .set(
-            index & 1 ? handle.max.x : handle.min.x,
-            index & 2 ? handle.max.y : handle.min.y,
-            index & 4 ? handle.max.z : handle.min.z
-          )
-          .project(camera);
-        const y = bounds.top + ((1 - corner.y) / 2) * bounds.height;
-        reach.top = Math.min(reach.top, y);
-        reach.bottom = Math.max(reach.bottom, y);
-      }
+      const reach = drawnScreenReach(handles, camera, bounds);
+      if (!reach) return;
+      const handle = new THREE.Box3();
+      for (const group of handles) handle.expandByObject(group);
       const chips = [
         offsetChipRef.current,
         ...[...commandRigsRef.current.values()].map((entry) => entry.chip)

@@ -821,4 +821,64 @@ test.describe('the compact stage over a running Extrude (iPhone review)', () => 
       )
       .toBe(true);
   });
+
+  test('keeps Move’s gizmo clear of the Options its sheet rises for', async ({
+    page
+  }) => {
+    test.setTimeout(240_000);
+    const document = addPrimitiveFeature(
+      createProjectDocument('Compact move', toUserId('user_e2e')),
+      {
+        name: 'Block',
+        primitiveKind: 'box',
+        dimensions: { width: 20, height: 20, depth: 20 }
+      }
+    );
+    await openCompact(page, 'dark', document);
+    await sheet(page)
+      .getByRole('group', { name: 'Build tray' })
+      .getByRole('button', { name: 'All tools' })
+      .tap();
+    // In the suggestions too, once there is a body.
+    await sheet(page)
+      .getByRole('button', { name: 'Move', exact: true })
+      .first()
+      .tap();
+    const canvas = page.locator('.viewer-host canvas');
+    await expect(canvas).toHaveAttribute('data-e2e-move-gizmo-y', /.+/, {
+      timeout: 60_000
+    });
+    // The gizmo stands at the block's centre.
+    const centre = () =>
+      canvas.evaluate(
+        (element) =>
+          new Promise<{ x: number; y: number }>((resolve) => {
+            element.dispatchEvent(
+              new CustomEvent('openzcad:e2e-project-points', {
+                detail: {
+                  points: [[10, 10, 10]],
+                  resolve: (state: { points: { x: number; y: number }[] }) =>
+                    resolve(state.points[0]!)
+                }
+              })
+            );
+          })
+      );
+    await waitForSheetToSettle(page);
+    await waitForStillViewport(page);
+    await panHandleTo(page, centre, (await ridingTop(page)) - 60);
+    await sheet(page)
+      .locator('.compact-command-row')
+      .getByRole('button', { name: /^Move options/ })
+      .tap();
+    await expect(sheet(page)).toHaveAttribute('data-detent', 'half');
+    await waitForSheetToSettle(page);
+    // Its arrows and rings reach that far below the centre at any zoom.
+    await expect
+      .poll(async () => (await ridingTop(page)) - (await centre()).y, {
+        timeout: 10_000
+      })
+      .toBeGreaterThan(60);
+  });
+
 });
