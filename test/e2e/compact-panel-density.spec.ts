@@ -822,8 +822,9 @@ test('Tablet keeps its modes, tray and Undo in place in every mode', async ({
         })
       );
     return {
-      // Off the window's centre line, in whole pixels.
-      modesOff: Math.round((bar.left + bar.right) / 2 - width / 2),
+      // Off the window's centre line, in whole pixels. A sub-pixel to the
+      // left rounds to -0, which toEqual tells from 0.
+      modesOff: Math.round((bar.left + bar.right) / 2 - width / 2) + 0,
       // The header is the same floating row: nothing drawn behind it.
       header: await page
         .locator('.compact-header')
@@ -836,7 +837,7 @@ test('Tablet keeps its modes, tray and Undo in place in every mode', async ({
         ({ top, bottom }) => top < pill.top || bottom > pill.bottom
       ).length,
       height: pill.bottom - pill.top,
-      undoOff: Math.round((undo.top + undo.bottom) / 2 - middle)
+      undoOff: Math.round((undo.top + undo.bottom) / 2 - middle) + 0
     };
   };
   const still = {
