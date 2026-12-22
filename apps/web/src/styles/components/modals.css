@@ -1854,8 +1854,14 @@
 }
 
 .palette-row.disabled {
-  opacity: var(--opacity-disabled);
+  opacity: 1;
   cursor: not-allowed;
+}
+
+/* The command fades, not its reason: that line is what says how to get the
+   command back, as in the viewport's context menu. */
+.palette-row.disabled > :not(.palette-reason) {
+  opacity: var(--opacity-disabled);
 }
 
 .palette-icon {
@@ -1876,8 +1882,8 @@
 
 .palette-group,
 .palette-reason {
-  color: var(--color-text-subtle);
-  font-family: var(--font-mono);
+  color: var(--color-text-muted);
+  font-family: var(--font-ui);
   font-size: var(--fs-mini);
   white-space: nowrap;
 }
@@ -2578,7 +2584,11 @@ label.sharing-link-mode-option.is-checked {
 }
 
 .share-link-copy-caret.primary {
-  background: color-mix(in srgb, var(--color-accent-hi) 40%, var(--color-accent));
+  background: color-mix(
+    in srgb,
+    var(--color-accent-hi) 40%,
+    var(--color-accent)
+  );
 }
 
 .share-link-copy-main:hover:not(:disabled),
@@ -3259,6 +3269,7 @@ label.sharing-link-mode-option.is-checked {
 .modal-backdrop .secondary:not(.danger, :hover:not(:disabled), :focus-visible) {
   background: transparent;
   border-color: transparent;
+  box-shadow: none;
 }
 
 .conflict-choice-name {

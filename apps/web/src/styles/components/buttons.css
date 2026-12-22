@@ -168,6 +168,8 @@ button.command-rail:hover:not(:disabled, [aria-disabled='true'], .active),
 ):not(.is-primary, :hover, :focus-visible) {
   background: transparent;
   border-color: transparent;
+  /* The raised rim too: alone, it drew a hairline over the label. */
+  box-shadow: none;
 }
 
 /*
