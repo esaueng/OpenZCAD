@@ -623,6 +623,29 @@ describe('compact library head', () => {
   });
 });
 
+describe('library notices', () => {
+  const flat = css.replace(/\s+/g, ' ');
+
+  it('stand in the safe area, over the selection bar at its measured height', () => {
+    expect(rule(css, '.start-screen ~ .toast')).toMatch(
+      /bottom:\s*calc\(env\(safe-area-inset-bottom\) \+ var\(--sp-4\)\)/
+    );
+    for (const selector of [
+      '.start-screen.is-selecting ~ .toast',
+      ".start-screen.is-selecting[data-shell='compact'] ~ .toast"
+    ])
+      expect(rule(css, selector)).toContain('var(--start-selection-bar-h');
+  });
+
+  it('are as wide as their words, and wrap where the window is narrow', () => {
+    // Held by its centre, a shrink-to-fit box stops at half the window.
+    expect(rule(css, '.start-screen ~ .toast')).toMatch(/width:\s*max-content/);
+    expect(flat).toMatch(
+      /@media \(max-width: 900px\) \{ \.start-screen ~ \.toast \{[^}]*\} \.start-screen ~ \.toast \.oz-toast-message \{ white-space: normal; \}/
+    );
+  });
+});
+
 describe('phone library cards', () => {
   it("keeps a card's name and date clear of its 44px ⋯ button", () => {
     // The regular card's 40px right edge let a long name run under the

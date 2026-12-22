@@ -321,23 +321,50 @@
 }
 
 /* The library's notices stand over the shelf, below Settings: centred on
-   what they are about, not on the window with its column. */
+   what they are about, not on the window with its column, and clear of the
+   home indicator. As wide as their words up to the cap: held by its centre,
+   a box left to shrink on its own stops at half the window. */
 .start-screen ~ .toast {
-  bottom: var(--sp-4);
+  bottom: calc(env(safe-area-inset-bottom) + var(--sp-4));
   left: calc(50% + var(--start-column-w) / 2);
   z-index: calc(var(--z-start-screen) + 1);
+  width: max-content;
   max-width: min(560px, calc(100% - var(--start-column-w) - 32px));
 }
 
-/* Over the selection bar, never on it. */
+/* Over the selection bar, never on it, at whatever height the bar has
+   (LibrarySelectionBar publishes it: it wraps, and a phone's has two rows). */
 .start-screen.is-selecting ~ .toast {
-  bottom: calc(var(--sp-4) + 52px);
+  bottom: calc(
+    env(safe-area-inset-bottom) + var(--sp-4) +
+      var(--start-selection-bar-h, 40px) + var(--sp-3)
+  );
+}
+
+/* A phone's bar stands on the screen's edge and holds the inset itself. */
+.start-screen.is-selecting[data-shell='compact'] ~ .toast {
+  bottom: calc(var(--start-selection-bar-h, 98px) + var(--sp-3));
+}
+
+/* A notice steps aside while a menu or a phone's action sheet is open: it
+   stood over the last rows and took their press. */
+.start-screen:has(:is(.start-tile-menu, .compact-action-sheet)) ~ .toast {
+  visibility: hidden;
 }
 
 @media (max-width: 900px) {
   .start-screen ~ .toast {
     left: 50%;
-    max-width: calc(100% - 24px);
+    max-width: min(
+      560px,
+      calc(100% - 24px - env(safe-area-inset-left) - env(safe-area-inset-right))
+    );
+    padding-block: 4px;
+  }
+
+  /* Its end says where the project went, so it wraps rather than lose it. */
+  .start-screen ~ .toast .oz-toast-message {
+    white-space: normal;
   }
 }
 
@@ -3011,12 +3038,12 @@
    the shelf like the workspace's islands. */
 /* Room to scroll the last row clear of the floating selection bar. */
 .start-screen.is-selecting .start-body {
-  padding-bottom: calc(var(--sp-4) + 56px);
+  padding-bottom: calc(env(safe-area-inset-bottom) + var(--sp-4) + 56px);
 }
 
 .start-selection-bar {
   position: fixed;
-  bottom: var(--sp-4);
+  bottom: calc(env(safe-area-inset-bottom) + var(--sp-4));
   left: calc(50% + var(--start-column-w) / 2);
   z-index: 20;
   transform: translateX(-50%);
@@ -3563,7 +3590,6 @@
 
   .start-selection-bar {
     left: 50%;
-    bottom: var(--sp-2);
     max-width: calc(100vw - 16px);
   }
 

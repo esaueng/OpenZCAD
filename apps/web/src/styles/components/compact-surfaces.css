@@ -656,12 +656,6 @@
   color: var(--color-on-accent, #fff);
 }
 
-/* A status toast steps aside while an action sheet holds the screen's foot:
-   it stood over the sheet's last rows. It comes back when the sheet closes. */
-.start-screen[data-shell='compact']:has(.compact-action-sheet) ~ .toast {
-  visibility: hidden;
-}
-
 /* The selection bar is the screen's bottom toolbar. */
 .start-screen[data-shell='compact'] .start-selection-bar {
   left: 0;
