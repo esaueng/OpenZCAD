@@ -105,6 +105,21 @@ function matchesInitials(label: string, token: string): boolean {
     .startsWith(token);
 }
 
+/**
+ * "log in" typed whole is Account's own alias, not the Activity log that
+ * happens to hold both words: a name that begins with the whole query is
+ * worth another word start.
+ */
+function phraseScore(command: SearchableCommand, phrase: string): number {
+  return [
+    command.label,
+    ...(command.keywords ?? []),
+    ...(ownEntry(COMMAND_ALIASES, command.id) ?? [])
+  ].some((name) => name.toLowerCase().startsWith(phrase))
+    ? 3
+    : 0;
+}
+
 export function tokenScore(command: SearchableCommand, token: string): number {
   const label = command.label.toLowerCase();
   if (label.startsWith(token)) {
@@ -198,7 +213,10 @@ export function rankedCommands<T extends SearchableCommand>(
             {
               command,
               hasLabelMatch: scores.some((score) => score > 1),
-              score: scores.reduce((sum, score) => sum + score, 0),
+              score: scores.reduce(
+                (sum, score) => sum + score,
+                tokens.length > 1 ? phraseScore(command, tokens.join(' ')) : 0
+              ),
               offPick: command.offPick ? 1 : 0,
               recency: recency(command.id),
               sourceIndex

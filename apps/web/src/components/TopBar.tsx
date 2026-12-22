@@ -25,6 +25,7 @@ import {
   Download,
   Files,
   FolderOpen,
+  Info,
   Link2,
   LoaderCircle,
   Pencil,
@@ -293,6 +294,8 @@ export interface TopBarProps {
   onOpenSharing(): void;
   /** L08: opens the project's review comments; absent hides the item. */
   onOpenComments?(): void;
+  /** The open project's facts: where it is saved, its size, its formats. */
+  onOpenProperties?(): void;
   /**
    * Where the sharing chip goes while signed out: Settings → Account, so the
    * one action it points at is a click away instead of a dead button.
@@ -507,6 +510,7 @@ export function TopBar({
   onGoHome,
   onOpenSharing,
   onOpenComments,
+  onOpenProperties,
   onSignIn,
   onOpenSettings,
   encryption = null
@@ -1396,6 +1400,20 @@ export function TopBar({
                   </small>
                 )}
               </button>
+              {onOpenProperties ? (
+                <button
+                  type="button"
+                  className="topbar-menu-item"
+                  disabled={!projectName}
+                  onClick={() => {
+                    closeFileMenuForDialog();
+                    onOpenProperties();
+                  }}
+                >
+                  <Info size={13} aria-hidden="true" />
+                  <span>Project properties…</span>
+                </button>
+              ) : null}
               {onOpenComments ? (
                 <>
                   <div className="topbar-menu-sep" />

@@ -58,5 +58,16 @@ export const COMMAND_ALIASES: Readonly<Record<string, readonly string[]>> = {
   'view-show-all': ['unhide'],
   'edit-undo': ['back', 'revert'],
   'file-save': ['checkpoint', 'commit'],
-  'app-settings': ['preferences', 'options']
+  'project-properties': ['info', 'details', 'metadata'],
+  'project-history-text': ['script', 'code', 'source'],
+  'project-convert-units': ['inches', 'millimeters', 'imperial', 'metric'],
+  'app-about': ['version', 'license', 'credits', 'changelog', 'release'],
+  'app-settings': ['preferences', 'options'],
+  'settings-appearance': ['theme', 'dark mode', 'light mode', 'density'],
+  'settings-viewport': ['background', 'grid', 'camera'],
+  'settings-controls': ['mouse', 'trackpad', 'shortcuts', 'spacemouse'],
+  'settings-saving': ['autosave', 'backup', 'offline'],
+  'settings-account': ['sign in', 'sign out', 'log in', 'login', 'password'],
+  'settings-assistant': ['api key', 'chat'],
+  'settings-privacy': ['analytics', 'storage', 'delete data']
 };

@@ -777,6 +777,21 @@ describe('TopBar File menu', () => {
     expect(document.activeElement).toBe(items[0]);
   });
 
+  it('opens the project’s properties, where it is offered', () => {
+    const onOpenProperties = vi.fn();
+    renderTopBar();
+    fileMenu();
+    expect(screen.queryByText('Project properties…')).toBeNull();
+    cleanup();
+    renderTopBar({ useParentProps: () => ({ onOpenProperties }) });
+    const menu = fileMenu();
+    fireEvent.click(
+      within(menu).getByRole('button', { name: 'Project properties…' })
+    );
+    expect(onOpenProperties).toHaveBeenCalledTimes(1);
+    expect(menu).not.toHaveAttribute('open');
+  });
+
   it('walks past Units without changing them', () => {
     const onChange = vi.fn();
     renderTopBar({

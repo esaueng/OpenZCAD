@@ -268,6 +268,7 @@ import {
   FolderOpen,
   Grid3x3,
   History as HistoryIcon,
+  Info,
   Keyboard,
   Layers3,
   Maximize2,
@@ -1407,6 +1408,7 @@ import type { ModelPanelSource } from './components/modelPanels/modelPanelProps'
 import { useBuildToolNavigation } from './hooks/useBuildToolNavigation';
 import { parameterDisplayName } from './lib/parameterDisplayName';
 import { parametersMeasuringLength } from './lib/parameterUnit';
+import { SETTINGS_COMMANDS, settingsCommandId } from './lib/settingsCommands';
 import { featurePaletteLabel, withDistinctLabels } from './lib/paletteLabels';
 import { DISPLAY_MODE_LABELS, DISPLAY_MODE_ORDER } from './lib/displayMode';
 import { ContextMenu, type ContextMenuState } from './components/ContextMenu';
@@ -1992,6 +1994,11 @@ const LazyPinResetDialog = lazyWithStaleChunkNotice(() =>
   }))
 );
 // The project sheet's Properties (U12 slice 10), as the library tile's.
+const LazyAboutDialog = lazyWithStaleChunkNotice(() =>
+  import('./components/AboutDialog').then((module) => ({
+    default: module.AboutDialog
+  }))
+);
 const LazyProjectPropertiesDialog = lazyWithStaleChunkNotice(() =>
   import('./components/ProjectPropertiesDialog').then((module) => ({
     default: module.ProjectPropertiesDialog
@@ -4373,6 +4380,7 @@ export function App() {
   const [commentsOpen, setCommentsOpen] = useState(false);
   // The open project's Properties, from the compact project sheet.
   const [projectPropertiesOpen, setProjectPropertiesOpen] = useState(false);
+  const [aboutOpen, setAboutOpen] = useState(false);
   const [projectComments, setProjectComments] = useState<{
     projectId: string;
     comments: ProjectComment[];
@@ -9607,6 +9615,11 @@ export function App() {
   const editDisabledReason = projectOpenElsewhere
     ? projectEditDisabledReason
     : (workspaceEditDisabledReason ?? projectEditDisabledReason);
+  /** Why the project's stored units cannot be converted now, or null. */
+  const convertUnitsDisabledReason =
+    doc?.units === 'm'
+      ? 'Projects stored in meters cannot be converted yet'
+      : editDisabledReason;
   // #2233: Import CAD files is a model edit, refused at commit by the guard
   // above; its pickers say so before a file is chosen. A project open in
   // another tab keeps its takeover offer (the commit guard makes it, and a
@@ -43874,6 +43887,30 @@ export function App() {
               if (!current) return;
               void handleDuplicateProject(openProjectSummary(current));
             }
+          } satisfies PaletteCommand,
+          {
+            id: 'project-properties',
+            label: 'Project properties…',
+            group: 'File',
+            icon: <Info size={16} aria-hidden="true" />,
+            run: () => setProjectPropertiesOpen(true)
+          } satisfies PaletteCommand,
+          {
+            id: 'project-history-text',
+            label: 'History as text',
+            group: 'File',
+            icon: <HistoryIcon size={16} aria-hidden="true" />,
+            run: () => {
+              if (!historyText.open) historyText.toggle();
+            }
+          } satisfies PaletteCommand,
+          {
+            id: 'project-convert-units',
+            label: 'Convert stored units…',
+            group: 'File',
+            icon: <Ruler size={16} aria-hidden="true" />,
+            disabledReason: convertUnitsDisabledReason,
+            run: () => setConvertUnitsStored(doc.units)
           } satisfies PaletteCommand
         ]
       : []),
@@ -43896,6 +43933,13 @@ export function App() {
       shortcut: keymap.label('app-settings'),
       icon: <SettingsIcon size={16} aria-hidden="true" />,
       run: actionHandlers['app-settings']
+    },
+    {
+      id: 'app-about',
+      label: 'About OpenZCAD',
+      group: 'General',
+      icon: <Info size={16} aria-hidden="true" />,
+      run: () => setAboutOpen(true)
     },
     // The model panels and Comments by name (U12 slice 5): the compact
     // workspace has no rail, and a search for "history" found nothing. Each
@@ -43989,7 +44033,15 @@ export function App() {
               }) satisfies PaletteCommand
           )
         ]
-      : [])
+      : []),
+    // Last, so "open" and the like find the other commands first.
+    ...SETTINGS_COMMANDS.map(({ id, label }): PaletteCommand => ({
+      id: settingsCommandId(id),
+      label: `Open settings: ${label}`,
+      group: 'Settings',
+      icon: <SettingsIcon size={16} aria-hidden="true" />,
+      run: () => openSettingsAt(id)
+    }))
   ]);
   // A planar face's menu offers this same command (#2101).
   const faceDxfCommand = paletteCommands.find(
@@ -45362,10 +45414,7 @@ export function App() {
             onChange: (units) => void handleSetDisplayUnits(units),
             disabledReason: projectRenameDisabledReason,
             onConvertStored: () => setConvertUnitsStored(doc.units),
-            convertDisabledReason:
-              doc.units === 'm'
-                ? 'Projects stored in meters cannot be converted yet'
-                : editDisabledReason
+            convertDisabledReason: convertUnitsDisabledReason
           },
           exportIges: {
             disabledReason: exactExportStartReason,
@@ -45666,10 +45715,18 @@ export function App() {
               searchOpen: paletteOpen,
               onCloseSearch: () => setPaletteOpen(false),
               // Rename opens the top bar's name field, which the compact
-              // header does not draw; the project sheet has its own.
+              // header does not draw; the project sheet has its own, and its
+              // own rows for the properties and the units. History has its
+              // text beside it.
               fileCommands: paletteCommands.filter(
                 (command) =>
-                  command.group === 'File' && command.id !== 'project-rename'
+                  command.group === 'File' &&
+                  ![
+                    'project-rename',
+                    'project-properties',
+                    'project-history-text',
+                    'project-convert-units'
+                  ].includes(command.id)
               ),
               project: compactProjectSheet,
               selectionLabel:
@@ -45874,10 +45931,7 @@ export function App() {
             onChange: (units) => void handleSetDisplayUnits(units),
             disabledReason: projectRenameDisabledReason,
             onConvertStored: () => setConvertUnitsStored(doc.units),
-            convertDisabledReason:
-              doc.units === 'm'
-                ? 'Projects stored in meters cannot be converted yet'
-                : editDisabledReason
+            convertDisabledReason: convertUnitsDisabledReason
           }}
           canExport={
             exportBodyIds.length > 0 &&
@@ -45993,6 +46047,9 @@ export function App() {
           {...(projectCommentsOffered(shareSession)
             ? { onOpenComments: openComments }
             : {})}
+          {...(shareSession
+            ? {}
+            : { onOpenProperties: () => setProjectPropertiesOpen(true) })}
           onSignIn={() => openSettingsAt('account')}
           onOpenSettings={openSettings}
           encryption={
@@ -49065,7 +49122,12 @@ export function App() {
             />
           ) : null}
           {compactShell ? null : commentsPanel}
-          {projectPropertiesOpen && compactShell && doc ? (
+          {aboutOpen ? (
+            <Suspense fallback={null}>
+              <LazyAboutDialog onClose={() => setAboutOpen(false)} />
+            </Suspense>
+          ) : null}
+          {projectPropertiesOpen && doc ? (
             <Suspense fallback={null}>
               <LazyProjectPropertiesDialog
                 project={openProjectSummary(doc)}
