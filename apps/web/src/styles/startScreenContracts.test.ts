@@ -623,6 +623,57 @@ describe('compact library head', () => {
   });
 });
 
+describe('library notices', () => {
+  const flat = css.replace(/\s+/g, ' ');
+
+  it('stand in the safe area, over the selection bar at its measured height', () => {
+    expect(rule(css, '.start-screen ~ .toast')).toMatch(
+      /bottom:\s*calc\(env\(safe-area-inset-bottom\) \+ var\(--sp-4\)\)/
+    );
+    for (const selector of [
+      '.start-screen.is-selecting ~ .toast',
+      ".start-screen.is-selecting[data-shell='compact'] ~ .toast"
+    ])
+      expect(rule(css, selector)).toContain('var(--start-selection-bar-h');
+  });
+
+  it('are as wide as their words, and wrap where the window is narrow', () => {
+    // Held by its centre, a shrink-to-fit box stops at half the window.
+    expect(rule(css, '.start-screen ~ .toast')).toMatch(/width:\s*max-content/);
+    expect(flat).toMatch(
+      /@media \(max-width: 900px\) \{ \.start-screen ~ \.toast \{[^}]*\} \.start-screen ~ \.toast \.oz-toast-message \{ white-space: normal; \}/
+    );
+  });
+});
+
+describe('the examples column', () => {
+  it('fades its last row only while there is more below', () => {
+    // An iPad on its side cut the last example in half, with no sign that
+    // the column scrolls.
+    const column = rule(
+      css,
+      ".start-screen:not(.is-fresh, [data-shell='compact']) .start-learn"
+    );
+    expect(column).toMatch(/--learn-scroll:\s*scroll\(self block\)/);
+    expect(column).toMatch(/animation-timeline:\s*var\(--learn-scroll\)/);
+    // With no scroll there is no timeline, and this is the fade.
+    expect(column).toMatch(/--start-learn-fade:\s*0px/);
+  });
+});
+
+describe('Project properties counts', () => {
+  it('go two by two up to the width four across need', () => {
+    // At 507px (an iPad's narrow split view) "Parameters" was cut.
+    const modals = readFileSync(
+      join(resolve(__dirname, 'components'), 'modals.css'),
+      'utf8'
+    ).replace(/\/\*[\s\S]*?\*\//g, '');
+    expect(modals).toMatch(
+      /@media \(max-width: 560px\) \{\s*\.project-properties-counts \{\s*grid-template-columns:\s*repeat\(2, minmax\(0, 1fr\)\)/
+    );
+  });
+});
+
 describe('phone library cards', () => {
   it("keeps a card's name and date clear of its 44px ⋯ button", () => {
     // The regular card's 40px right edge let a long name run under the

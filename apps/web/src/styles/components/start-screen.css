@@ -321,23 +321,53 @@
 }
 
 /* The library's notices stand over the shelf, below Settings: centred on
-   what they are about, not on the window with its column. */
+   what they are about, not on the window with its column, and clear of the
+   home indicator. As wide as their words up to the cap: held by its centre,
+   a box left to shrink on its own stops at half the window. */
 .start-screen ~ .toast {
-  bottom: var(--sp-4);
+  bottom: calc(env(safe-area-inset-bottom) + var(--sp-4));
   left: calc(50% + var(--start-column-w) / 2);
   z-index: calc(var(--z-start-screen) + 1);
+  width: max-content;
   max-width: min(560px, calc(100% - var(--start-column-w) - 32px));
 }
 
-/* Over the selection bar, never on it. */
+/* Over the selection bar, never on it, at whatever height the bar has
+   (LibrarySelectionBar publishes it: it wraps, and a phone's has two rows). */
 .start-screen.is-selecting ~ .toast {
-  bottom: calc(var(--sp-4) + 52px);
+  bottom: calc(
+    env(safe-area-inset-bottom) + var(--sp-4) +
+      var(--start-selection-bar-h, 40px) + var(--sp-3)
+  );
+}
+
+/* A phone's bar stands on the screen's edge and holds the inset itself. */
+.start-screen.is-selecting[data-shell='compact'] ~ .toast {
+  bottom: calc(var(--start-selection-bar-h, 98px) + var(--sp-3));
+}
+
+/* A notice steps aside while a menu, a phone's action sheet or a swiped
+   row's actions are open: it stood over the last rows and took their press. */
+.start-screen:has(
+    :is(.start-tile-menu, .compact-action-sheet, .compact-swipe-actions)
+  )
+  ~ .toast {
+  visibility: hidden;
 }
 
 @media (max-width: 900px) {
   .start-screen ~ .toast {
     left: 50%;
-    max-width: calc(100% - 24px);
+    max-width: min(
+      560px,
+      calc(100% - 24px - env(safe-area-inset-left) - env(safe-area-inset-right))
+    );
+    padding-block: 4px;
+  }
+
+  /* Its end says where the project went, so it wraps rather than lose it. */
+  .start-screen ~ .toast .oz-toast-message {
+    white-space: normal;
   }
 }
 
@@ -734,6 +764,40 @@
   min-height: 0;
   padding: 0 10px 10px;
   overflow-y: auto;
+}
+
+/* More below: the column's last row fades out while there is something under
+   it, instead of ending in a cut-off row that reads as the last. A list that
+   fits has no scroll, so no fade. Not where it is laid out in the page
+   (a phone, the first run), which would only clip its focus rings. */
+@property --start-learn-fade {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
+@supports (animation-timeline: scroll()) {
+  @media (min-width: 901px) {
+    .start-screen:not(.is-fresh, [data-shell='compact']) .start-learn {
+      /* Through a property, as the dialog foot's (primitives.css). */
+      --learn-scroll: scroll(self block);
+      --start-learn-fade: 0px;
+      mask-image: linear-gradient(
+        to top,
+        transparent,
+        #000 var(--start-learn-fade)
+      );
+      animation: start-learn-more linear both;
+      animation-timeline: var(--learn-scroll);
+      animation-range: calc(100% - 24px) 100%;
+    }
+  }
+}
+
+@keyframes start-learn-more {
+  from {
+    --start-learn-fade: 40px;
+  }
 }
 
 .start-learn-head {
@@ -1868,6 +1932,12 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* A dash is the same mark under Size as under Edited: in the figures' face
+   and size it was a shorter one. */
+.start-tile-size.is-unmeasured {
+  font: inherit;
+}
+
 .start-tile-purge {
   color: var(--color-warning);
   font-size: var(--fs-xs);
@@ -2472,6 +2542,18 @@
   .start-tile-grid.is-list .start-tile-folder .start-tile-rev::before {
     content: '· ';
   }
+
+  /* An empty folder has no date, and here no column for a dash to hold. */
+  .start-tile-grid.is-list .start-tile-when.is-none {
+    display: none;
+  }
+
+  .start-tile-grid.is-list
+    .start-tile-folder
+    .start-tile-when.is-none
+    ~ .start-tile-rev::before {
+    content: none;
+  }
 }
 
 /* ── Tile actions ────────────────────────────────────────── */
@@ -3011,12 +3093,12 @@
    the shelf like the workspace's islands. */
 /* Room to scroll the last row clear of the floating selection bar. */
 .start-screen.is-selecting .start-body {
-  padding-bottom: calc(var(--sp-4) + 56px);
+  padding-bottom: calc(env(safe-area-inset-bottom) + var(--sp-4) + 56px);
 }
 
 .start-selection-bar {
   position: fixed;
-  bottom: var(--sp-4);
+  bottom: calc(env(safe-area-inset-bottom) + var(--sp-4));
   left: calc(50% + var(--start-column-w) / 2);
   z-index: 20;
   transform: translateX(-50%);
@@ -3341,25 +3423,31 @@
   pointer-events: auto;
 }
 
-/* Hung from the field: in the flow it made the row, and the shelf below it,
-   jump as the name was typed. */
-.start-tile-grid.is-list .start-rename-hint {
+/* Hung from the field: in the flow it made a list row, and the shelf below
+   it, jump as the name was typed, and pushed a card's field up its picture. */
+.start-rename-hint {
   position: absolute;
   top: 100%;
+  left: 0;
   z-index: 3;
-  margin-top: 0;
-  border: var(--border-thin);
-  box-shadow: var(--shadow-1);
-}
-
-.start-rename-hint {
-  display: block;
-  margin-top: 2px;
   padding: 2px 6px;
   font-size: var(--fs-xs);
   line-height: 1.3;
   background: var(--color-surface);
+  border: var(--border-thin);
   border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-1);
+}
+
+/* A row is taller than its field: 2px under the field's 30, not the row. */
+.start-tile-grid.is-list .start-rename-hint {
+  top: calc(50% + 17px);
+}
+
+/* A card's field stops short of its ⋯; the hint takes the card's width. */
+.start-tile-grid:not(.is-list) .start-rename-hint {
+  right: -28px;
+  width: fit-content;
 }
 
 .start-folder-rename {
@@ -3563,7 +3651,6 @@
 
   .start-selection-bar {
     left: 50%;
-    bottom: var(--sp-2);
     max-width: calc(100vw - 16px);
   }
 

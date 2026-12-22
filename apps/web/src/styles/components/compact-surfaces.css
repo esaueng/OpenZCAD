@@ -408,6 +408,12 @@
 
 .start-screen[data-shell='compact'] .start-tile-grid.is-list .start-tile-open {
   min-height: 64px;
+}
+
+/* The name's field takes the row's columns, so it ends where the name does. */
+.start-screen[data-shell='compact']
+  .start-tile-grid.is-list
+  :is(.start-tile-open, .start-folder-rename-field) {
   padding-right: calc(var(--compact-target) * 2 + var(--sp-3));
 }
 
@@ -598,6 +604,14 @@
   overflow: visible;
 }
 
+/* So does the one being renamed: what is wrong with the name hangs under
+   its field, over the row below. */
+.start-screen[data-shell='compact']
+  .start-tile-project:has(> .start-folder-rename-field) {
+  z-index: 3;
+  overflow: visible;
+}
+
 .start-screen[data-shell='compact']
   .start-tile-project
   > :not(.compact-swipe-actions) {
@@ -654,12 +668,6 @@
 .compact-swipe-action.is-danger {
   background: var(--color-error);
   color: var(--color-on-accent, #fff);
-}
-
-/* A status toast steps aside while an action sheet holds the screen's foot:
-   it stood over the sheet's last rows. It comes back when the sheet closes. */
-.start-screen[data-shell='compact']:has(.compact-action-sheet) ~ .toast {
-  visibility: hidden;
 }
 
 /* The selection bar is the screen's bottom toolbar. */

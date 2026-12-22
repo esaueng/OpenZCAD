@@ -774,6 +774,36 @@ input:disabled + .oz-segment {
   background: var(--color-surface-hover);
 }
 
+/* It waits for the pointer on the card's corner, as a Mac notification's
+   does: in the line it held an empty strip at the end of every toast. */
+@media (hover: hover) and (pointer: fine) {
+  .oz-toast {
+    position: relative;
+  }
+
+  .oz-toast > :nth-last-child(2):not(button) {
+    margin-inline-end: 6px;
+  }
+
+  .oz-toast-close {
+    position: absolute;
+    top: -10px;
+    right: -10px;
+    width: 20px;
+    height: 20px;
+    background: var(--color-surface-2);
+    border: var(--border-thin);
+    border-radius: 999px;
+    box-shadow: var(--shadow-1);
+  }
+
+  .oz-toast-close::after {
+    content: '';
+    position: absolute;
+    inset: -2px;
+  }
+}
+
 /* No hover to reveal it with. */
 @media (hover: none), (pointer: coarse) {
   .oz-toast-close {

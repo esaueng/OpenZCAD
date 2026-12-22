@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef } from 'react';
 import {
   Archive,
   ArchiveRestore,
@@ -14,6 +14,8 @@ import {
 } from 'lucide-react';
 import type { ProjectStatus } from '@openzcad/shared';
 import type { LibraryFolder } from '../lib/libraryFolders';
+
+const SELECTION_BAR_HEIGHT_PROPERTY = '--start-selection-bar-h';
 
 /**
  * What can be done to every selected project at once, floating over the shelf
@@ -63,7 +65,31 @@ export function LibrarySelectionBar({
   onMoveToShelf(status: ProjectStatus): void;
   onDeleteForever(): void;
 }) {
+  const barRef = useRef<HTMLDivElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
+
+  // The library's notices stand on the bar (start-screen.css). On the root,
+  // since they are the page's siblings; measured, since the bar wraps.
+  useLayoutEffect(() => {
+    const bar = barRef.current;
+    const root = globalThis.document.documentElement;
+    if (!bar) return;
+    const measure = () =>
+      root.style.setProperty(
+        SELECTION_BAR_HEIGHT_PROPERTY,
+        `${Math.ceil(bar.getBoundingClientRect().height)}px`
+      );
+    measure();
+    const observer =
+      typeof ResizeObserver === 'undefined'
+        ? null
+        : new ResizeObserver(measure);
+    observer?.observe(bar);
+    return () => {
+      observer?.disconnect();
+      root.style.removeProperty(SELECTION_BAR_HEIGHT_PROPERTY);
+    };
+  }, []);
 
   // The menu takes focus as it opens, however it was opened (its own button,
   // or a card's "Move to folder…"): its items are not tab stops.
@@ -93,6 +119,7 @@ export function LibrarySelectionBar({
   const targets = folders.filter((folder) => folder.id !== inFolderId);
   return (
     <div
+      ref={barRef}
       className="start-selection-bar"
       role="toolbar"
       aria-label={`${count} ${plural} selected`}
@@ -170,7 +197,8 @@ export function LibrarySelectionBar({
                   onClick={onNewFolder}
                 >
                   <FolderPlus size={13} aria-hidden="true" />
-                  New folder
+                  {/* Unlike a folder that kept the name "New folder". */}
+                  New folder…
                 </button>
                 {targets.map((folder) => (
                   <button

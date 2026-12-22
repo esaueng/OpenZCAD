@@ -30,11 +30,8 @@ import { measuredDocumentBytes, withSavedVersion } from './projectShelf';
 /** What a rename reports to, and changes in, the workspace. */
 export interface LibraryRenameRunHost {
   setStatus(message: string, options?: { refusal?: boolean }): void;
-  announce(
-    message: string,
-    action: undefined,
-    options: { tone: 'warning' }
-  ): void;
+  /** A warning toast that goes with the library. */
+  warn(message: string): void;
   reportLibraryFailure(error: unknown, fallback: string): void;
   setProjects: Dispatch<SetStateAction<ProjectSummary[]>>;
   /** The account version each project was last read or saved at. */
@@ -91,11 +88,11 @@ export async function renameInLibrary(
   } catch (error) {
     if (error instanceof LibraryRenameRefusal) {
       host.setStatus(error.message, { refusal: true });
-      host.announce(error.message, undefined, { tone: 'warning' });
+      host.warn(error.message);
     } else if (error instanceof ApiError && error.status === 409) {
       const message = `${project.name} changed in your account since this list was loaded. Open it to rename it.`;
       host.setStatus(message);
-      host.announce(message, undefined, { tone: 'warning' });
+      host.warn(message);
     } else {
       host.reportLibraryFailure(error, `Could not rename ${project.name}.`);
     }

@@ -250,7 +250,9 @@
   }
 }
 
-@media (max-width: 480px) {
+/* Up to where four across have room for it: an iPad's narrow split view
+   (507px) cut it as a phone did. */
+@media (max-width: 560px) {
   /* Two by two: "Parameters" ran past its tile, four across. */
   .project-properties-counts {
     grid-template-columns: repeat(2, minmax(0, 1fr));

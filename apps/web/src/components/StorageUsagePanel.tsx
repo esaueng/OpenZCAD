@@ -387,7 +387,7 @@ export function StorageUsagePanel({
                   ? 'No'
                   : signedIn
                     ? 'If space runs low'
-                    : 'If space runs low. Export or sign in to keep a copy.'}
+                    : `If space runs low. Export ${signInAvailable ? 'or sign in ' : ''}to keep a copy.`}
               </dd>
             </div>
           )}
