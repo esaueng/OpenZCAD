@@ -57,7 +57,7 @@ describe('the tablet stage on an iPad', () => {
       ".app-shell[data-tablet]:has(.compact-sheet[data-detent='half']) > .workspace"
     ).join('\n');
     expect(docked).toMatch(
-      /margin-bottom:\s*calc\(\s*var\(--tablet-foot\)\s*\+\s*env\(safe-area-inset-bottom\)\s*\)/
+      /margin-bottom:\s*calc\(\s*var\(--tablet-foot\)\s*\+\s*var\(--shell-safe-bottom\)\s*\)/
     );
   });
 

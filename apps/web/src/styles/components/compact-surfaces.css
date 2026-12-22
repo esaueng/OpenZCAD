@@ -1544,10 +1544,10 @@
   .workspace.with-assistant
   .command-bar-lane:not(:has(.command-bar.open)) {
   position: fixed;
-  inset: auto 0 0;
+  inset: auto 0 var(--keyboard-inset, 0px);
   z-index: calc(var(--z-panel-float) + 4);
   padding: var(--sp-2) max(var(--sp-2), env(safe-area-inset-right))
-    calc(var(--sp-2) + env(safe-area-inset-bottom))
+    calc(var(--sp-2) + var(--shell-safe-bottom))
     max(var(--sp-2), env(safe-area-inset-left));
   background: var(--color-bg);
 }
@@ -1556,7 +1556,8 @@
   position: fixed;
   inset: calc(var(--compact-header-h) + env(safe-area-inset-top)) 0
     calc(
-      var(--command-bar-h, 44px) + var(--sp-2) * 2 + env(safe-area-inset-bottom)
+      var(--command-bar-h, 44px) + var(--sp-2) * 2 + var(--shell-safe-bottom) +
+        var(--keyboard-inset, 0px)
     );
   z-index: calc(var(--z-panel-float) + 4);
   max-width: none;
@@ -1586,8 +1587,9 @@
    cannot run off-screen (I12). Folded, it is one chip with its step. */
 .app-shell[data-shell='compact'] .workspace-tour {
   --compact-guide-bottom: calc(
-    var(--compact-tabs-h) + env(safe-area-inset-bottom) +
-      var(--compact-sheet-h, 0px) + var(--compact-target) + var(--sp-2) * 2
+    var(--compact-tabs-h) + var(--shell-safe-bottom) +
+      var(--keyboard-inset, 0px) + var(--compact-sheet-h, 0px) +
+      var(--compact-target) + var(--sp-2) * 2
   );
   position: fixed;
   inset: auto max(var(--sp-2), env(safe-area-inset-right))

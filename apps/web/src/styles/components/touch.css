@@ -38,8 +38,15 @@ body {
     font-size: 17px !important;
   }
 
+  /* A pinch or a double tap that lands on the header, a toolbar or the
+     sheet zoomed the whole workspace in Safari and left it zoomed, its
+     controls cut off at the screen's edges; the native app pins the scale
+     for the same reason (WorkspaceIdiom.swift). Panels still scroll, and
+     the model's own gestures are the canvas's. The library, Settings and
+     dialogs outside the shell stay zoomable, as reading matter should. */
   .app-shell {
     -webkit-tap-highlight-color: transparent;
+    touch-action: pan-x pan-y;
   }
 
   .viewer-host {

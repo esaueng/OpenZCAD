@@ -13,10 +13,18 @@
   --compact-sheet-radius: 16px;
   /* The stage starts under the header, so its islands start at the top. */
   --stage-top: var(--island-gap);
+  /* The shell ends at the on-screen keyboard (watchShellKeyboard), which
+     stands over the home indicator, so that inset is spent by it first. */
+  --shell-safe-bottom: max(
+    0px,
+    env(safe-area-inset-bottom, 0px) - var(--keyboard-inset, 0px)
+  );
+  position: relative;
+  height: calc(100dvh - var(--keyboard-inset, 0px));
   grid-template-rows:
     calc(var(--compact-header-h) + env(safe-area-inset-top))
     minmax(0, 1fr)
-    calc(var(--compact-tabs-h) + env(safe-area-inset-bottom));
+    calc(var(--compact-tabs-h) + var(--shell-safe-bottom));
 }
 
 .app-shell[data-shell='compact']:has(
@@ -25,7 +33,7 @@
   grid-template-rows:
     calc(var(--compact-header-h) + env(safe-area-inset-top))
     minmax(0, 1fr)
-    env(safe-area-inset-bottom);
+    var(--shell-safe-bottom);
 }
 
 /* Typing into a sheet page on a touch screen (All tools' search, a
@@ -380,7 +388,7 @@
   align-items: stretch;
   justify-content: space-around;
   padding: 0 max(var(--sp-1), env(safe-area-inset-right))
-    env(safe-area-inset-bottom) max(var(--sp-1), env(safe-area-inset-left));
+    var(--shell-safe-bottom) max(var(--sp-1), env(safe-area-inset-left));
   /* The same surface as the sheet above it, with no rule between: the
      tool row and the panel bar read as one bar (the iPhone polish
      review). */
@@ -443,14 +451,14 @@
   left: 0;
   right: 0;
   top: calc(var(--compact-header-h) + env(safe-area-inset-top));
-  bottom: calc(var(--compact-tabs-h) + env(safe-area-inset-bottom));
+  bottom: calc(var(--compact-tabs-h) + var(--shell-safe-bottom));
   z-index: calc(var(--z-panel-float) + 1);
   pointer-events: none;
 }
 
 .app-shell[data-shell='compact']:has(> .compact-chrome > .compact-tabs.is-empty)
   .compact-stage-layer {
-  bottom: env(safe-area-inset-bottom);
+  bottom: var(--shell-safe-bottom);
 }
 
 .compact-stage-controls {
