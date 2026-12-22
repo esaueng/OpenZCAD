@@ -5,6 +5,7 @@ import { pageTitle, usePageTitle } from './usePageTitle';
 const library = {
   projectName: null,
   privateName: false,
+  share: null,
   settingsOpen: false
 };
 
@@ -27,6 +28,18 @@ describe('the page title', () => {
     expect(
       pageTitle({ ...library, projectName: 'Secret', privateName: true })
     ).toBe('OpenZCAD');
+  });
+
+  it('never puts an encrypted link’s project there either', () => {
+    // The visitor's device holds no pin and lists no project: only the link
+    // says so.
+    const shared = { ...library, projectName: 'Secret' };
+    for (const encryptedMode of ['view', 'tweak'] as const)
+      for (const settingsOpen of [false, true])
+        expect(
+          pageTitle({ ...shared, share: { encryptedMode }, settingsOpen })
+        ).toBe('OpenZCAD');
+    expect(pageTitle({ ...shared, share: {} })).toBe('Secret · OpenZCAD');
   });
 
   it('leaves a page that names itself alone', () => {

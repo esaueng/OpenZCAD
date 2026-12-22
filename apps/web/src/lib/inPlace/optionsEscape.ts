@@ -19,7 +19,13 @@ export function useOptionsEscape(
     if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
       const details = ref.current;
-      if (event.key !== 'Escape' || event.defaultPrevented || !details?.open)
+      if (
+        event.key !== 'Escape' ||
+        event.defaultPrevented ||
+        !details?.open ||
+        // Behind a dialog (Settings) the press is that dialog's.
+        details.closest('[inert]')
+      )
         return;
       event.preventDefault();
       event.stopPropagation();

@@ -117,7 +117,46 @@ describe('project-file gestures load their runs on the gesture', () => {
     const file = handler('handleImportFile');
     const stepArm = file.slice(file.lastIndexOf('await stepImportRun()'));
     expect(stepArm).toMatch(
-      /^await stepImportRun\(\);\s+await importCadFileFromHost\(\s+fileImportHost\(\),/
+      /^await stepImportRun\(\);\s+await importCadFileFromHost\(\s*host,/
+    );
+  });
+
+  // A library import that fails deletes the project made for it, so it is
+  // judged by its own card alone: every card an import shows comes from the
+  // host it was given, never from the workspace directly.
+  it('every import reports through the host it was started with', () => {
+    expect(app).toContain(
+      'async function handleImportFiles(files: File[], host = fileImportHost())'
+    );
+    const files = handler('handleImportFiles');
+    expect(files).toContain('await handleImportFile(files[0]!, host);');
+    for (const body of [
+      files.slice(files.indexOf('{')),
+      handler('handleImportFile')
+    ])
+      expect(body).not.toMatch(
+        /fileImportHost\(\)|(?<!host\.)(?:refuseImportOnCard|createImportProgressSink)\(/
+      );
+  });
+
+  it('a failed library import is deleted as the project closes, off the shelf first', () => {
+    const start = app.indexOf('  function discardFailedStartImport(');
+    const body = app.slice(start, app.indexOf('\n  }\n', start));
+    const order = [
+      'void handleGoHome(undefined, async () => {',
+      'setProjects((current) =>',
+      'await settleThumbnailUploads();',
+      'await destroyProjects([made])'
+    ].map((step) => body.indexOf(step));
+    expect(order.every((at) => at > 0)).toBe(true);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    // Only once the project is closed, and before the shelf is listed.
+    const home = handler('handleGoHome');
+    const closed = home.indexOf('onClosed?.()');
+    expect(closed).toBeGreaterThan(home.indexOf('setDoc(null)'));
+    expect(home.indexOf('await closed;')).toBeGreaterThan(closed);
+    expect(home.indexOf('await closed;')).toBeLessThan(
+      home.indexOf('await loadProjectSummaries(')
     );
   });
 

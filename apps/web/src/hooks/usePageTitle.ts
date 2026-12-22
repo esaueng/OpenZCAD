@@ -8,6 +8,12 @@ export interface PageTitleInput {
    * history, and may sync with it, so an encrypted project's never goes there.
    */
   privateName: boolean;
+  /**
+   * The share link the project is open from, or null. An encrypted link's
+   * visitor is no member of the project, so nothing on this device but the
+   * link itself says its name is encrypted.
+   */
+  share: { encryptedMode?: 'view' | 'tweak' } | null;
   settingsOpen: boolean;
 }
 
@@ -15,10 +21,11 @@ export interface PageTitleInput {
 export function pageTitle({
   projectName,
   privateName,
+  share,
   settingsOpen
 }: PageTitleInput): string {
   if (projectName !== null) {
-    return projectName && !privateName
+    return projectName && !privateName && !share?.encryptedMode
       ? `${projectName} · OpenZCAD`
       : 'OpenZCAD';
   }

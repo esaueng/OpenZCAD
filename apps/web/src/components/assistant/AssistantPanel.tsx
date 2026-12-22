@@ -211,6 +211,8 @@ interface AssistantPanelProps {
   effectiveAssistant?: AssistantStatus;
   /** Decides what an unconfigured assistant tells the user to do about it. */
   signedIn?: boolean;
+  /** False where the server has said it has no sign-in (`signInOffered`). */
+  signInOffered?: boolean;
   /**
    * Opens the account's sign-in, for a device where nobody is signed in and
    * the server answers only accounts. Null or absent where signing in would
@@ -478,6 +480,7 @@ export function AssistantPanel({
   document: sourceDoc,
   effectiveAssistant,
   signedIn = false,
+  signInOffered = true,
   onSignIn = null,
   selection,
   drawingDigest,
@@ -647,6 +650,7 @@ export function AssistantPanel({
   // The Worker turns a signed-out status check away, which is not the
   // network failing: say what gets an answer, and offer it.
   const signInRequired =
+    signInOffered &&
     onSignIn !== null &&
     !disabledReason &&
     !optInRequired &&
@@ -664,6 +668,7 @@ export function AssistantPanel({
           ? unconfiguredAssistantMessage({
               provider: status.provider,
               signedIn,
+              signInOffered,
               dev: import.meta.env.DEV
             })
           : statusError;

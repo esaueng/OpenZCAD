@@ -196,6 +196,12 @@ describe('a history step with nothing to step to', () => {
     expect(nothingToStepMessage('undo')).toBe('Nothing to undo.');
     expect(nothingToStepMessage('redo')).toBe('Nothing to redo.');
   });
+
+  it('does not deny the older steps the history dropped', () => {
+    expect(nothingToStepMessage('undo', true)).toBe(
+      'No older undo steps kept.'
+    );
+  });
 });
 
 describe('history step messages', () => {

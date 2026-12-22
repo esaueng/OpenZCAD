@@ -25,6 +25,20 @@ export const SETTINGS_COMMANDS: readonly {
   { id: 'advanced', label: 'Advanced' }
 ];
 
+/**
+ * The ones whose section Settings shows now, by the page's own conditions
+ * (`visibleSettingsSections`): run for a section it leaves out, a command
+ * opened General instead.
+ */
+export function settingsCommandsFor(shown: {
+  assistant: boolean;
+  encryption: boolean;
+}) {
+  return SETTINGS_COMMANDS.filter(
+    ({ id }) => (id !== 'assistant' && id !== 'encryption') || shown[id]
+  );
+}
+
 export function settingsCommandId(section: SettingsSectionId): string {
   return `settings-${section}`;
 }

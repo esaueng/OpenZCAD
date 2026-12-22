@@ -8,10 +8,13 @@
 export function unconfiguredAssistantMessage({
   provider,
   signedIn,
+  signInOffered = true,
   dev
 }: {
   provider: string;
   signedIn: boolean;
+  /** False once the server has said nobody can sign in to it from here. */
+  signInOffered?: boolean;
   dev: boolean;
 }): string {
   if (dev) {
@@ -21,5 +24,7 @@ export function unconfiguredAssistantMessage({
   }
   return signedIn
     ? 'The assistant is not configured for this deployment. Add a token in Settings → AI Assistant.'
-    : 'Sign in and add a personal token in Settings → AI Assistant to use the assistant.';
+    : !signInOffered
+      ? 'The assistant is not available on this server. Verified recipes still work.'
+      : 'Sign in and add a personal token in Settings → AI Assistant to use the assistant.';
 }

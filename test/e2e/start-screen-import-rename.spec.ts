@@ -370,6 +370,44 @@ test('a Library import that fails goes back to the library and leaves no project
   await expect(page.getByText('No projects yet')).toBeVisible();
 });
 
+// A 3MF that cannot be read ends its import in the status line, which left
+// the cleanup above waiting: the next file refused in that project deleted it.
+test('a Library import that leaves its project open never deletes it later', async ({
+  page
+}) => {
+  test.setTimeout(90_000);
+  await stubAnonymousApi(page);
+  await page.goto('/');
+  await expect(page.locator('.start-screen > .file-drop-target')).toHaveCount(
+    1
+  );
+  expect(await dropOnStartScreen(page, 'kept.3mf', 'not a mesh')).toBe(false);
+  const project = page.getByRole('button', { name: 'Rename project kept' });
+  await expect(project).toBeVisible();
+  // The file's own words, once its reader has turned it away.
+  await expect(page.getByRole('contentinfo')).toContainText(/3MF|kept\.3mf/);
+
+  await page.evaluate(() => {
+    const transfer = new DataTransfer();
+    transfer.items.add(new File(['not a mesh'], 'broken.stl'));
+    for (const type of ['dragenter', 'dragover', 'drop'])
+      document.querySelector('.viewer-host')!.dispatchEvent(
+        new DragEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          dataTransfer: transfer
+        })
+      );
+  });
+  await expect(page.locator('.activity-pill')).toContainText('broken.stl');
+  await expect(page.locator('.activity-pill')).toContainText('Not imported');
+  await expect(project).toBeVisible();
+  await page.getByTitle('Back to projects').click();
+  await expect(
+    page.locator('.start-tile-name', { hasText: 'kept' })
+  ).toBeVisible();
+});
+
 test('a file the import cannot take makes no project', async ({ page }) => {
   await stubApi(page);
   await page.goto('/');

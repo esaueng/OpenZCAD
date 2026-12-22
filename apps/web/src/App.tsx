@@ -1205,7 +1205,9 @@ import {
 } from './lib/libraryStatusToast';
 import { noticeName } from './lib/noticeName';
 import { signInOffered } from './lib/signInAvailability';
-import { startImportFate } from './lib/startImportDiscard';
+import { noteProjectUsed, runStartImport } from './lib/startImportDiscard';
+import { droppedCommandNotice } from './lib/droppedCommandNotice';
+import { commandBarOpenAfterToggle } from './lib/assistantToggle';
 import { useConfirm } from './components/ConfirmDialog';
 import {
   describeFailure as describePlainFailure,
@@ -1428,7 +1430,7 @@ import type { ModelPanelSource } from './components/modelPanels/modelPanelProps'
 import { useBuildToolNavigation } from './hooks/useBuildToolNavigation';
 import { parameterDisplayName } from './lib/parameterDisplayName';
 import { parametersMeasuringLength } from './lib/parameterUnit';
-import { SETTINGS_COMMANDS, settingsCommandId } from './lib/settingsCommands';
+import { settingsCommandId, settingsCommandsFor } from './lib/settingsCommands';
 import { featurePaletteLabel, withDistinctLabels } from './lib/paletteLabels';
 import { DISPLAY_MODE_LABELS, DISPLAY_MODE_ORDER } from './lib/displayMode';
 import { ContextMenu, type ContextMenuState } from './components/ContextMenu';
@@ -2915,7 +2917,10 @@ import {
   loadSettingsViewState,
   updateSettingsViewState
 } from './lib/settingsViewState';
-import { rememberAccountShape } from './lib/accountShapeHint';
+import {
+  loadAccountShapeHint,
+  rememberAccountShape
+} from './lib/accountShapeHint';
 import type { SettingsSectionId } from './lib/settingsSections';
 import {
   clampAssistantWidth,
@@ -5016,8 +5021,6 @@ export function App() {
    * CAD files dropped on the start screen, waiting for the project made for
    * them; `projectId` is that project's once it is on screen.
    */
-  /** The project a library import made, as it was when its file was read. */
-  const startImportMadeRef = useRef<ProjectDocument | null>(null);
   const pendingStartImportRef = useRef<{
     files: File[];
     projectId: string | null;
@@ -9766,27 +9769,25 @@ export function App() {
     }
     if (editDisabledReason) return;
     pendingStartImportRef.current = null;
-    startImportMadeRef.current = doc;
-    void handleImportFiles(pending.files);
+    // When that import fails, the empty project made for it goes too, and
+    // the library it came from says why.
+    const manager = managerRef.current;
+    void runStartImport({
+      made: doc,
+      host: fileImportHost(),
+      run: (host) => handleImportFiles(pending.files, host),
+      open: () =>
+        manager === managerRef.current && !editDisabledReasonRef.current
+          ? (manager?.document ?? null)
+          : null,
+      discard: (message) => discardStartImportRef.current(doc, message)
+    });
     // handleImportFiles is this render's, which holds the new document.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [doc?.projectId, editDisabledReason]);
-  // When that import fails, the empty project made for it goes too, and the
-  // library it came from says why.
-  useEffect(() => {
-    const made = startImportMadeRef.current;
-    if (!made) return;
-    const fate = startImportFate(made, doc, importRun);
-    if (fate === 'wait') return;
-    startImportMadeRef.current = null;
-    if (fate === 'discard' && importRun?.outcome)
-      void discardFailedStartImport(
-        made,
-        `${importRun.fileName} was not imported. ${importRun.outcome.message}`
-      );
-    // As above: this render's functions.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [doc, importRun]);
+  // The import can outlast this render, and with it who is signed in.
+  const discardStartImportRef = useRef(discardFailedStartImport);
+  discardStartImportRef.current = discardFailedStartImport;
   const parameterEditDisabledReasonRef = useRef(parameterEditDisabledReason);
   parameterEditDisabledReasonRef.current = parameterEditDisabledReason;
   const drawingEditDisabledReasonRef = useRef(drawingEditDisabledReason);
@@ -10400,6 +10401,7 @@ export function App() {
    * the asking tab sends the user back here instead of saying to wait.
    */
   async function prepareProjectYield(): Promise<boolean | 'save-failed'> {
+    noteProjectUsed();
     if (
       projectYieldBlockedRef.current ||
       projectYieldingRef.current ||
@@ -16647,31 +16649,20 @@ export function App() {
     // mistake is taken back from the toast, its picks and values as they were.
     const dropped = inPlaceRef.current.takeDropped();
     if (!dropped) return;
+    const manager = managerRef.current;
     announce(
-      `${dropped.title} canceled · ${dropped.picks > 1 ? `${dropped.picks} picks` : 'its values were'} dropped`,
-      {
-        label: 'Undo',
-        run: () => {
-          if (interactionRef.current.mode === 'sketch') {
-            setStatus(
-              `Finish the sketch before going back to ${dropped.title}.`,
-              { refusal: true }
-            );
-            return;
-          }
-          const clear = () => {
+      ...droppedCommandNotice(dropped, {
+        canEdit: ensureCanEdit,
+        sketching: () => interactionRef.current.mode === 'sketch',
+        resume: () =>
+          managerRef.current === manager &&
+          inPlaceRef.current.resume(dropped, () => {
             cancelPanel();
             setMeasuring(false);
             clearMeasurementPicks();
-          };
-          if (!inPlaceRef.current.resume(dropped, clear)) {
-            setStatus(
-              `${dropped.title} can’t be brought back: the model has changed since.`,
-              { refusal: true }
-            );
-          }
-        }
-      }
+          }),
+        refuse: (message) => setStatus(message, { refusal: true })
+      })
     );
   }
 
@@ -20835,7 +20826,9 @@ export function App() {
   }
 
   async function handleGoHome(
-    isCurrent: () => boolean = beginProjectNavigation()
+    isCurrent: () => boolean = beginProjectNavigation(),
+    /** Runs as the project closes, before the shelf without it is listed. */
+    onClosed?: () => Promise<void>
   ) {
     const endDeparture = departureEnd(isCurrent);
     try {
@@ -20905,11 +20898,13 @@ export function App() {
         sessionRef.current && !accountProjectListReached
       );
       if (listingPending) setAccountListingPending(true);
+      const closed = onClosed?.();
       try {
         // The flush above just started this project's card upload. The shelf
         // already shows the card; the listing behind it is read once the upload
         // settles, so it names that card rather than the one it replaced.
         await settleThumbnailUploads();
+        await closed;
         if (!isCurrent()) return;
         const listed = await loadProjectSummaries(
           sessionRef.current?.userId ?? null
@@ -22420,7 +22415,10 @@ export function App() {
     if (refuseHistoryElsewhere('undo', options?.announced ?? null)) return;
     if (!managerRef.current.canUndo) {
       // Nothing happened: the tool and the pick stay as they are.
-      setStatus(nothingToStepMessage('undo'), { neutral: true });
+      setStatus(
+        nothingToStepMessage('undo', managerRef.current.undoFloorTrimmed),
+        { neutral: true }
+      );
       return;
     }
     // Tweak mode locks modeling, not parameters: an undo entry that touched
@@ -23673,7 +23671,7 @@ export function App() {
     });
   }
 
-  async function handleImportFile(file: File) {
+  async function handleImportFile(file: File, host: FileImportHost) {
     if (!managerRef.current || !doc || !ensureCanEdit('import geometry')) {
       return;
     }
@@ -23695,7 +23693,7 @@ export function App() {
     if (lowerName.endsWith('.dxf')) {
       try {
         const { importDxfFile } = await fileImportRun();
-        await importDxfFile(fileImportHost(), file, importManager);
+        await importDxfFile(host, file, importManager);
       } catch (error) {
         setStatus(errorMessage(error, `Could not import ${file.name}.`));
       }
@@ -23704,7 +23702,7 @@ export function App() {
     if (!/\.(?:stl|step|stp|igs|iges|3mf|obj|glb|ply)$/i.test(file.name)) {
       const { unsupportedImportMessage } =
         await import('./lib/importFailureText');
-      refuseImportOnCard(file.name, unsupportedImportMessage(file.name));
+      host.refuseImportOnCard(file.name, unsupportedImportMessage(file.name));
       return;
     }
 
@@ -23723,7 +23721,7 @@ export function App() {
       // availability on the lock stranded the switch the e2e
       // outlive-its-project specs perform (PR #349 R-C2).
       const abort = startImportAbort();
-      const progress = createImportProgressSink();
+      const progress = host.createImportProgressSink();
       const cleanup: { failure: unknown } = { failure: null };
       progress.start({
         fileName: file.name,
@@ -23737,7 +23735,7 @@ export function App() {
         }
         progress.update({ phase: 'reading', fraction: null });
         const { importStlFile } = await fileImportRun();
-        await importStlFile(fileImportHost(), {
+        await importStlFile(host, {
           file,
           contentType,
           importManager,
@@ -23776,22 +23774,12 @@ export function App() {
         setStatus(errorMessage(error, `${file.name} import failed.`));
         return;
       }
-      await run.importMeshFile(
-        fileImportHost(),
-        file,
-        contentType,
-        importManager
-      );
+      await run.importMeshFile(host, file, contentType, importManager);
       return;
     }
 
     const { importCadFileFromHost } = await stepImportRun();
-    await importCadFileFromHost(
-      fileImportHost(),
-      file,
-      contentType,
-      importManager
-    );
+    await importCadFileFromHost(host, file, contentType, importManager);
   }
 
   /** What a DXF, STL or mesh import (`lib/fileImportRun`) reads and does. */
@@ -23950,22 +23938,22 @@ export function App() {
     );
   }
 
-  /** See `startImportFate`: back to the library, then the project is gone. */
-  async function discardFailedStartImport(
-    made: ProjectDocument,
-    message: string
-  ) {
-    await handleGoHome();
-    // Still open (its save failed), or another project is: nothing is lost
-    // by leaving an empty one listed.
-    if (managerRef.current) return;
-    setImportRun(null);
-    announce(message, undefined, { tone: 'warning', library: true });
-    try {
-      await destroyProjects([made]);
-    } catch {
-      // It stays on the shelf, where it can be deleted.
-    }
+  /**
+   * See `runStartImport`: back to the library, and the project is gone. It
+   * goes as it closes, off the shelf before the shelf is drawn, so nobody
+   * can open or rename it there first. Its save failing keeps it open.
+   */
+  function discardFailedStartImport(made: ProjectDocument, message: string) {
+    void handleGoHome(undefined, async () => {
+      setProjects((current) =>
+        current.filter((project) => project.projectId !== made.projectId)
+      );
+      setImportRun(null);
+      announce(message, undefined, { tone: 'warning', library: true });
+      await settleThumbnailUploads();
+      // One that cannot be deleted is listed again, and can be from there.
+      await destroyProjects([made]).catch(() => undefined);
+    });
   }
 
   /** Asks where a Library import's project goes; null when canceled. */
@@ -24028,7 +24016,8 @@ export function App() {
     return false;
   }
 
-  async function handleImportFiles(files: File[]) {
+  /** `host` is a library import's own, which hears how it ended. */
+  async function handleImportFiles(files: File[], host = fileImportHost()) {
     // The files belong to the project on screen now. Loading the naming
     // helper can outlast a switch to another project, whose manager the
     // import below would otherwise read and write. A newer revision of the
@@ -24046,13 +24035,13 @@ export function App() {
     const shaprFiles = files.filter((file) => /\.shapr$/i.test(file.name));
     if (shaprFiles.length === 0) {
       if (files.length !== 1) {
-        refuseImportOnCard(
+        host.refuseImportOnCard(
           countLabel(files.length, 'file', 'files'),
           'Select one STEP or mesh file, or one .shapr + STEP pair.'
         );
         return;
       }
-      await handleImportFile(files[0]!);
+      await handleImportFile(files[0]!, host);
       return;
     }
     const stepFiles = files.filter((file) =>
@@ -24076,7 +24065,7 @@ export function App() {
     ) {
       return;
     }
-    await run.previewShaprPair(fileImportHost(), shaprFiles[0]!, stepFiles[0]!);
+    await run.previewShaprPair(host, shaprFiles[0]!, stepFiles[0]!);
   }
 
   async function applyShaprImport() {
@@ -25616,6 +25605,7 @@ export function App() {
   }
 
   desktopMenuHandlerRef.current = (command) => {
+    noteProjectUsed();
     switch (command) {
       case 'open-model':
         // #2233: refused before the native picker, as the File menu is.
@@ -42018,10 +42008,9 @@ export function App() {
           }
           return;
         }
-        if (!assistantHidden && assistantCollapsed) {
-          yieldStage();
-          // The bar is the stream's composer, so the next key types there.
-          setPaletteOpen(true);
+        if (!assistantHidden) {
+          if (assistantCollapsed) yieldStage();
+          setPaletteOpen(commandBarOpenAfterToggle(assistantCollapsed));
         }
         setPanelState((current) => ({
           ...current,
@@ -43057,12 +43046,19 @@ export function App() {
       .filter((projectId) => hasUnresolvedConflict(projectId))
   );
 
+  const signInAvailable = signInOffered(
+    authConfig,
+    authConfigStatus,
+    isDesktopApp() || nativeSessionAvailable() || isIosShell()
+  );
+
   usePageTitle(
     sharePage
       ? null
       : pageTitle({
           projectName: doc?.name ?? null,
           privateName: encryptedProjectOpen || Boolean(assistantHeldEncrypted),
+          share: shareSession,
           settingsOpen
         })
   );
@@ -43332,11 +43328,7 @@ export function App() {
           conflictedProjectIds={conflictedProjectIds}
           recoveryCopies={recoveryCopies}
           signedIn={Boolean(session)}
-          signInAvailable={signInOffered(
-            authConfig,
-            authConfigStatus,
-            isDesktopApp() || nativeSessionAvailable() || isIosShell()
-          )}
+          signInAvailable={signInAvailable}
           cloudUnavailable={
             cloudFunctionsEnabled &&
             (authConfigStatus === 'unavailable' || sessionUnavailable)
@@ -44446,7 +44438,13 @@ export function App() {
         ]
       : []),
     // Last, so "open" and the like find the other commands first.
-    ...SETTINGS_COMMANDS.map(({ id, label }): PaletteCommand => ({
+    ...settingsCommandsFor({
+      assistant: cloudFunctionsEnabled,
+      encryption:
+        cloudFunctionsEnabled &&
+        Boolean(session) &&
+        (encryptedProjectOpen || loadAccountShapeHint().encryption)
+    }).map(({ id, label }): PaletteCommand => ({
       id: settingsCommandId(id),
       label: `Open settings: ${label}`,
       group: 'Settings',
@@ -48428,6 +48426,7 @@ export function App() {
             <AssistantPanel
               effectiveAssistant={accountSettings?.effectiveAssistant}
               signedIn={Boolean(session)}
+              signInOffered={signInAvailable}
               onSignIn={
                 session || accountResolving || settingsSessionUnavailable
                   ? null
