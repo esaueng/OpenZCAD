@@ -1,3 +1,4 @@
+import type { Page } from '@playwright/test';
 import { withoutDerivedProjection } from '@openzcad/document-core';
 import type {
   GeometryBodyRepresentation,
@@ -611,161 +612,208 @@ test(
   }
 );
 
+/**
+ * Opens the filleted union, 30 wide, on a fresh page whose release checks can
+ * be held: set `__holdChecks`, and `answerChecks` lets them go. Nothing is
+ * picked yet and there is nothing to undo.
+ */
+async function openHeldReleaseUnion(page: Page) {
+  const adapter = await createExactKernelAdapter();
+  let backup: Buffer;
+  try {
+    const { document } = await filletedUnion(adapter);
+    backup = Buffer.from(
+      JSON.stringify({
+        format: 'openzcad-project',
+        version: 1,
+        document: withoutDerivedProjection(document),
+        files: []
+      })
+    );
+  } finally {
+    adapter.dispose();
+  }
+  await stubApi(page);
+  // Holds each release's exact check in the page, so the hand provably
+  // takes the handle again before that check has answered.
+  await page.addInitScript(() => {
+    window.__heldChecks = [];
+    const send = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (message, transfer) {
+      const posted = message as { type?: string; requestId?: string } | null;
+      const forward = () =>
+        send.call(this, message, transfer as StructuredSerializeOptions);
+      if (posted?.type === 'sync' && !posted.requestId)
+        window.__liveSyncs = (window.__liveSyncs ?? 0) + 1;
+      if (posted?.type === 'preview-geometry') {
+        if (window.__heldChecks?.length) {
+          window.__framesBehindCheck = (window.__framesBehindCheck ?? 0) + 1;
+        } else if (window.__heldSideFrames) {
+          window.__heldSideFrames.push(forward);
+          return;
+        }
+      }
+      if (
+        window.__holdChecks &&
+        posted?.type === 'sync' &&
+        posted.requestId !== undefined
+      ) {
+        window.__heldChecks!.push(forward);
+        // The app replaces a worker that leaves a check unannounced for
+        // 15 s, and refuses the check with it. A slow machine can take
+        // longer than that to drag behind this one, so say what a worker
+        // busy with it would have said: that it is rebuilding.
+        if (window.__heldChecks!.length === 1)
+          setTimeout(() =>
+            this.dispatchEvent(
+              new MessageEvent('message', {
+                data: {
+                  type: 'state',
+                  phase: 'rebuilding',
+                  stale: true,
+                  requestId: posted.requestId
+                }
+              })
+            )
+          );
+        return;
+      }
+      return forward();
+    };
+  });
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto('/');
+  await page.getByLabel('Project name').fill('Retaken release');
+  await page.getByRole('button', { name: 'New project' }).click();
+  await page.getByLabel('Import project backup').setInputFiles({
+    name: 'filleted-union.openzcad',
+    mimeType: 'application/json',
+    buffer: backup
+  });
+  const canvas = page.locator('.viewer-host canvas');
+  const endX = () =>
+    canvas.evaluate((element) => {
+      let x: number | null = null;
+      element.dispatchEvent(
+        new CustomEvent('openzcad:e2e-render-policy', {
+          detail: {
+            resolve: (state: {
+              bodyFaces: {
+                visible: boolean;
+                worldBounds?: { max: number[] };
+              }[];
+            }) => {
+              const bounds = state.bodyFaces.filter(
+                (f) => f.visible && f.worldBounds
+              );
+              if (bounds.length)
+                x = Math.max(...bounds.map((f) => f.worldBounds!.max[0]!));
+            }
+          }
+        })
+      );
+      return x;
+    });
+  const pickSide = () =>
+    expect
+      .poll(
+        () =>
+          canvas.evaluate((element) => {
+            let name: string | null = null;
+            element.dispatchEvent(
+              new CustomEvent('openzcad:e2e-select-planar-face', {
+                detail: {
+                  normal: { x: 1, y: 0, z: 0 },
+                  resolve: (pick: { lineageName?: string } | null) => {
+                    name = pick?.lineageName ?? null;
+                  }
+                }
+              })
+            );
+            return name;
+          }),
+        { timeout: 60_000 }
+      )
+      .toBe('boolean.face.operand.1.primitive.box.face.x-max');
+  await expect.poll(endX, { timeout: 30_000 }).toBeCloseTo(30, 4);
+  const value = page.getByTestId('direct-manipulation-value');
+  const contentinfo = page.getByRole('contentinfo');
+  const heldChecks = () => page.evaluate(() => window.__heldChecks!.length);
+  const answerChecks = () =>
+    page.evaluate(() => {
+      window.__holdChecks = false;
+      const frames = window.__heldSideFrames;
+      window.__heldSideFrames = undefined;
+      for (const forward of frames ?? []) forward();
+      for (const forward of window.__heldChecks!.splice(0)) forward();
+    });
+  /**
+   * Presses the handle where it is drawn and drags it by `delta`. A handle
+   * whose release is still being checked is pressed where it was let go:
+   * the viewport keeps drawing that check, so it is never still.
+   */
+  const press = async (from: number, delta: number, checking = false) => {
+    // It still reads the Total chosen on that side.
+    await expect(page.getByTestId('direct-manipulation-mode')).toHaveText(
+      /^Total/
+    );
+    await expect(value).toContainText(String(from));
+    await expect(canvas).toHaveAttribute('data-e2e-handle-x', /.+/);
+    if (!checking) await waitForStillViewport(page);
+    const handle = await canvas.evaluate((element) => ({
+      x: Number(element.dataset.e2eHandleX),
+      y: Number(element.dataset.e2eHandleY),
+      dx: Number(element.dataset.e2eHandleDx),
+      dy: Number(element.dataset.e2eHandleDy),
+      scale: Number(element.dataset.e2eHandlePixelsPerUnit)
+    }));
+    const box = (await canvas.boundingBox())!;
+    const start = { x: box.x + handle.x, y: box.y + handle.y };
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+    await page.mouse.move(
+      start.x + handle.dx * handle.scale * delta,
+      start.y + handle.dy * handle.scale * delta,
+      { steps: 12 }
+    );
+    if (from + delta > 0)
+      await expect(value).toContainText(String(from + delta));
+    return start;
+  };
+  const undo = page.getByRole('button', { name: 'Undo', exact: true });
+  await expect(undo).toBeDisabled();
+  return {
+    canvas,
+    value,
+    contentinfo,
+    undo,
+    endX,
+    pickSide,
+    heldChecks,
+    answerChecks,
+    press
+  };
+}
+
 test(
   'a side taken again while its release validates lands once, where the hand last let go',
   { tag: '@ci-smoke' },
   async ({ page }) => {
     test.setTimeout(180_000);
-    const adapter = await createExactKernelAdapter();
-    let backup: Buffer;
-    try {
-      const { document } = await filletedUnion(adapter);
-      backup = Buffer.from(
-        JSON.stringify({
-          format: 'openzcad-project',
-          version: 1,
-          document: withoutDerivedProjection(document),
-          files: []
-        })
-      );
-    } finally {
-      adapter.dispose();
-    }
-    await stubApi(page);
-    // Holds each release's exact check in the page, so the hand provably
-    // takes the handle again before that check has answered.
-    await page.addInitScript(() => {
-      window.__heldChecks = [];
-      const send = Worker.prototype.postMessage;
-      Worker.prototype.postMessage = function (message, transfer) {
-        const posted = message as { type?: string; requestId?: string } | null;
-        const forward = () =>
-          send.call(this, message, transfer as StructuredSerializeOptions);
-        if (posted?.type === 'sync' && !posted.requestId)
-          window.__liveSyncs = (window.__liveSyncs ?? 0) + 1;
-        if (posted?.type === 'preview-geometry') {
-          if (window.__heldChecks?.length) {
-            window.__framesBehindCheck = (window.__framesBehindCheck ?? 0) + 1;
-          } else if (window.__heldSideFrames) {
-            window.__heldSideFrames.push(forward);
-            return;
-          }
-        }
-        if (
-          window.__holdChecks &&
-          posted?.type === 'sync' &&
-          posted.requestId !== undefined
-        ) {
-          window.__heldChecks!.push(forward);
-          return;
-        }
-        return forward();
-      };
-    });
-    await page.setViewportSize({ width: 1440, height: 1000 });
-    await page.goto('/');
-    await page.getByLabel('Project name').fill('Retaken release');
-    await page.getByRole('button', { name: 'New project' }).click();
-    await page.getByLabel('Import project backup').setInputFiles({
-      name: 'filleted-union.openzcad',
-      mimeType: 'application/json',
-      buffer: backup
-    });
-    const canvas = page.locator('.viewer-host canvas');
-    const endX = () =>
-      canvas.evaluate((element) => {
-        let x: number | null = null;
-        element.dispatchEvent(
-          new CustomEvent('openzcad:e2e-render-policy', {
-            detail: {
-              resolve: (state: {
-                bodyFaces: {
-                  visible: boolean;
-                  worldBounds?: { max: number[] };
-                }[];
-              }) => {
-                const bounds = state.bodyFaces.filter(
-                  (f) => f.visible && f.worldBounds
-                );
-                if (bounds.length)
-                  x = Math.max(...bounds.map((f) => f.worldBounds!.max[0]!));
-              }
-            }
-          })
-        );
-        return x;
-      });
-    const pickSide = () =>
-      expect
-        .poll(
-          () =>
-            canvas.evaluate((element) => {
-              let name: string | null = null;
-              element.dispatchEvent(
-                new CustomEvent('openzcad:e2e-select-planar-face', {
-                  detail: {
-                    normal: { x: 1, y: 0, z: 0 },
-                    resolve: (pick: { lineageName?: string } | null) => {
-                      name = pick?.lineageName ?? null;
-                    }
-                  }
-                })
-              );
-              return name;
-            }),
-          { timeout: 60_000 }
-        )
-        .toBe('boolean.face.operand.1.primitive.box.face.x-max');
-    await expect.poll(endX, { timeout: 30_000 }).toBeCloseTo(30, 4);
-    await pickSide();
-    await switchFaceOffsetToTotal(page);
-    const value = page.getByTestId('direct-manipulation-value');
-    const contentinfo = page.getByRole('contentinfo');
-    const heldChecks = () => page.evaluate(() => window.__heldChecks!.length);
-    const answerChecks = () =>
-      page.evaluate(() => {
-        window.__holdChecks = false;
-        const frames = window.__heldSideFrames;
-        window.__heldSideFrames = undefined;
-        for (const forward of frames ?? []) forward();
-        for (const forward of window.__heldChecks!.splice(0)) forward();
-      });
-    /**
-     * Presses the handle where it is drawn and drags it by `delta`. A handle
-     * whose release is still being checked is pressed where it was let go:
-     * the viewport keeps drawing that check, so it is never still.
-     */
-    const press = async (from: number, delta: number, checking = false) => {
-      // It still reads the Total chosen on that side.
-      await expect(page.getByTestId('direct-manipulation-mode')).toHaveText(
-        /^Total/
-      );
-      await expect(value).toContainText(String(from));
-      await expect(canvas).toHaveAttribute('data-e2e-handle-x', /.+/);
-      if (!checking) await waitForStillViewport(page);
-      const handle = await canvas.evaluate((element) => ({
-        x: Number(element.dataset.e2eHandleX),
-        y: Number(element.dataset.e2eHandleY),
-        dx: Number(element.dataset.e2eHandleDx),
-        dy: Number(element.dataset.e2eHandleDy),
-        scale: Number(element.dataset.e2eHandlePixelsPerUnit)
-      }));
-      const box = (await canvas.boundingBox())!;
-      const start = { x: box.x + handle.x, y: box.y + handle.y };
-      await page.mouse.move(start.x, start.y);
-      await page.mouse.down();
-      await page.mouse.move(
-        start.x + handle.dx * handle.scale * delta,
-        start.y + handle.dy * handle.scale * delta,
-        { steps: 12 }
-      );
-      if (from + delta > 0)
-        await expect(value).toContainText(String(from + delta));
-      return start;
-    };
+    const {
+      contentinfo,
+      undo,
+      endX,
+      pickSide,
+      heldChecks,
+      answerChecks,
+      press
+    } = await openHeldReleaseUnion(page);
 
     // Let go at 23 while its check is held, then take the handle again
     // before that check answers, and let go at 20.
+    await pickSide();
+    await switchFaceOffsetToTotal(page);
     await page.evaluate(() => {
       window.__holdChecks = true;
     });
@@ -781,11 +829,9 @@ test(
     });
     await expect.poll(endX, { timeout: 30_000 }).toBeCloseTo(20, 4);
     // One edit, not 23 then 20: a single undo returns to the start.
-    await page.getByRole('button', { name: 'Undo', exact: true }).click();
+    await undo.click();
     await expect.poll(endX, { timeout: 30_000 }).toBeCloseTo(30, 4);
-    await expect(
-      page.getByRole('button', { name: 'Undo', exact: true })
-    ).toBeDisabled();
+    await expect(undo).toBeDisabled();
 
     // Abandoning the retaken drag lands the release it set aside, from that
     // release's own check: no second one is asked for.
@@ -806,9 +852,26 @@ test(
     });
     await expect.poll(endX, { timeout: 30_000 }).toBeCloseTo(23, 4);
     expect(await heldChecks()).toBe(0);
-    const undo = page.getByRole('button', { name: 'Undo', exact: true });
     await undo.click();
     await expect.poll(endX, { timeout: 30_000 }).toBeCloseTo(30, 4);
+  }
+);
+
+test(
+  'a side taken again and let go where it was, or where it cannot be built, lands from the check already running',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    test.setTimeout(180_000);
+    const {
+      value,
+      contentinfo,
+      undo,
+      endX,
+      pickSide,
+      heldChecks,
+      answerChecks,
+      press
+    } = await openHeldReleaseUnion(page);
 
     // Let go again where the release was: it lands from the check already
     // running for it, and no second check is asked for.
@@ -858,6 +921,16 @@ test(
     await undo.click();
     await expect.poll(endX, { timeout: 30_000 }).toBeCloseTo(30, 4);
     await expect(undo).toBeDisabled();
+  }
+);
+
+test(
+  'a different pick waits behind a side whose release is still validating',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    test.setTimeout(180_000);
+    const { canvas, undo, endX, pickSide, heldChecks, answerChecks, press } =
+      await openHeldReleaseUnion(page);
 
     // A different pick waits behind the release. Building a frame on the
     // old document here would evict the checked result before re-planning.
