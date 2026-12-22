@@ -268,8 +268,9 @@ function declinesOf(
  * Run an `edit-feature` direct edit on `solid` at its resolved `face`:
  * the kernel reads the feature again, refuses it if it no longer matches
  * the recorded expectation, and checks its own result (strict validation,
- * a closed mesh, the volume changed by exactly the feature's). Returns the
- * new solid, or `solid` itself for a dimension set to the value it has.
+ * a closed mesh, the volume changed by exactly the feature's). A dimension
+ * set to the value it has keeps the input solid. A fitted blend resize also
+ * identifies the journal entry and the source patches it replaced.
  */
 export function editImportedFeature(
   kernel: RemusKernel,
@@ -277,7 +278,7 @@ export function editImportedFeature(
   face: number,
   operation: Extract<DirectEditOperation, { kind: 'edit-feature' }>,
   scope: Record<string, number>
-): number {
+): { solid: number; fittedBand?: { op: number; sources: number[] } } {
   const editFeature = binding<EditFeatureBinding>(kernel, 'editFeature');
   if (!editFeature) {
     throw new Error(
@@ -324,15 +325,38 @@ export function editImportedFeature(
     // kernel checks the reading before it refuses the value as unchanged,
     // so a stale reading still refuses as stale.
     if (unchanged && refusal?.kernelCode === 'feature:invalid_value') {
-      return solid;
+      return { solid };
     }
     throw refusal ?? error;
   }
-  const result = JSON.parse(raw) as { solid?: unknown };
+  const result = JSON.parse(raw) as {
+    solid?: unknown;
+    op?: number;
+    route?: string;
+    quality?: { kind?: string; sources?: number[] };
+  };
   if (typeof result.solid !== 'number') {
     throw new Error('The kernel returned no solid for the feature edit.');
   }
-  return result.solid;
+  const { op, quality } = result;
+  if (
+    expect.featureKind === 'fillet' &&
+    edit.kind === 'set-parameter' &&
+    edit.parameter === 'radius' &&
+    result.route === 'resize_blend' &&
+    typeof op === 'number' &&
+    Number.isSafeInteger(op) &&
+    op >= 0 &&
+    quality?.kind === 'approximate' &&
+    Array.isArray(quality.sources) &&
+    quality.sources.includes(face)
+  ) {
+    return {
+      solid: result.solid,
+      fittedBand: { op, sources: quality.sources }
+    };
+  }
+  return { solid: result.solid };
 }
 
 /**

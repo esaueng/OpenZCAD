@@ -146,14 +146,43 @@ export function isCarriedStepBlend(
   )
     return false;
   const face = resolveFace(body, { hash: selection.hash });
-  return (
-    face.ok &&
-    (selection.topologyId === undefined ||
-      selection.topologyId === face.entry.topologyId) &&
-    face.entry.geometry?.featureType === 'blend' &&
-    face.entry.geometry.surfaceType === 'bspline' &&
-    hasImportedStepFaceSource(document, face.entry)
-  );
+  if (
+    !face.ok ||
+    (selection.topologyId !== undefined &&
+      selection.topologyId !== face.entry.topologyId) ||
+    face.entry.geometry?.featureType !== 'blend' ||
+    face.entry.geometry.surfaceType !== 'bspline'
+  )
+    return false;
+
+  // A resized patch belongs to the edit that regenerated it. Follow only
+  // radius edits, each to a strictly earlier producer, back to the import.
+  const index = indexFeatures(document, true);
+  let producer = resolveFaceProducer(face.entry, index, true);
+  while (producer?.data.featureKind === 'direct-edit') {
+    const op = producer.data.operation;
+    if (
+      op.kind !== 'edit-feature' ||
+      op.expect.featureKind !== 'fillet' ||
+      op.edit.kind !== 'set-parameter' ||
+      op.edit.parameter !== 'radius' ||
+      !op.faceReference
+    )
+      return false;
+    const previous = resolveFaceProducer(
+      { hash: op.faceHash, reference: op.faceReference },
+      index,
+      true
+    );
+    if (
+      !previous ||
+      (index.order.get(previous.featureId) ?? Infinity) >=
+        (index.order.get(producer.featureId) ?? -1)
+    )
+      return false;
+    producer = previous;
+  }
+  return producer?.data.featureKind === 'imported-step';
 }
 
 function resolveFaceProducer(

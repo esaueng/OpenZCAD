@@ -28,6 +28,12 @@ editor only for a matching query. The model test also rounds the four arcs
 inside the bore to R2, then removes the imported outer fillet and checks
 that both inner patches and their volume change survive.
 
+A radius edit replaces the outer patches. The editor can follow the new
+faces when the construction journal accounts for every surviving face
+and the resized band. With the bore round added before or after the
+first resize, the model test changes R10 to R8, then R6, then removes
+the outer band. An incomplete journal leaves the new patches unnamed.
+
 The measured radius is 9.98752 mm. Rebuilding this fixture at exactly
 10 mm would reduce the added material despite the increase in radius.
 The volume check refuses that edit and preserves the original solid.

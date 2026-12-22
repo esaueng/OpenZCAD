@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { CommandManager, commandFactories } from '@openzcad/command-system';
 import {
   createProjectDocument,
@@ -495,10 +495,10 @@ describe.skipIf(!supportsFeatureModel)(
         }
       });
 
-      it('removes the imported outer fillet while keeping a later inner round', async () => {
+      async function roundBore(source: ProjectDocument) {
         // The bore intersection consists of four arcs between the Ø24 walls.
         const boreWalls = new Set(
-          faces(tee)
+          faces(source)
             .filter(
               ({ geometry }) =>
                 geometry?.surfaceType === 'cylinder' && geometry.radius === 12
@@ -506,7 +506,7 @@ describe.skipIf(!supportsFeatureModel)(
             .map(({ hash }) => hash)
         );
         const topology =
-          tee.derived.bodyRepresentations[bodyOf(tee)]!.topology!;
+          source.derived.bodyRepresentations[bodyOf(source)]!.topology!;
         const arcs = topology.edges.filter(
           ({ adjacentFaceHashes: pair, displayRole }) =>
             displayRole !== 'seam' &&
@@ -515,28 +515,30 @@ describe.skipIf(!supportsFeatureModel)(
             pair.every((hash) => boreWalls.has(hash))
         );
         expect(arcs).toHaveLength(4);
-        const manager = new CommandManager(tee);
+        const manager = new CommandManager(source);
         manager.execute(
           commandFactories.filletEdges({
             name: 'Round the bore',
-            targetBodyId: bodyOf(tee),
+            targetBodyId: bodyOf(source),
             edgeHashes: arcs.map((edge) => edge.hash),
             edgeReferences: arcs.map((edge) => edge.reference!),
             size: 2
           })
         );
         const derived = await adapter.syncDocument(manager.document);
-        const rounded = { ...manager.document, derived };
+        return { ...manager.document, derived };
+      }
+
+      function outerPatches(rounded: ProjectDocument) {
+        const { derived } = rounded;
         const body = requireExactBody(
           derived.bodyRepresentations[bodyOf(rounded)]!
         );
-        const innerCut = volumeOf(tee.derived, tee) - body.volume;
-        expect(innerCut).toBeGreaterThan(0);
         const patches = faces(rounded).filter(
           ({ geometry }) => geometry?.surfaceType === 'bspline'
         );
         expect(patches).toHaveLength(4);
-        const carried = patches.filter(({ hash, topologyId }) =>
+        return patches.filter(({ hash, topologyId }) =>
           isCarriedStepBlend(rounded, body, {
             kind: 'face',
             bodyId: body.bodyId,
@@ -544,6 +546,14 @@ describe.skipIf(!supportsFeatureModel)(
             topologyId
           })
         );
+      }
+
+      it('removes the imported outer fillet while keeping a later inner round', async () => {
+        const rounded = await roundBore(tee);
+        const innerCut =
+          volumeOf(tee.derived, tee) - volumeOf(rounded.derived, rounded);
+        expect(innerCut).toBeGreaterThan(0);
+        const carried = outerPatches(rounded);
         expect(carried).toHaveLength(2);
         const reading = requireRead(await read(rounded, carried[0]!));
         expect(reading.featureKind).toBe('fillet');
@@ -567,6 +577,95 @@ describe.skipIf(!supportsFeatureModel)(
             ({ geometry }) => geometry?.surfaceType === 'bspline'
           )
         ).toHaveLength(2);
+      });
+
+      it.each(['before', 'after'])(
+        'keeps the resized outer band editable with an inner round added %s the resize',
+        async (order) => {
+          const source = order === 'before' ? await roundBore(tee) : tee;
+          const patch =
+            order === 'before' ? outerPatches(source)[0]! : bands()[0]!;
+          const first = requireRead(await read(source, patch));
+          const resized = await apply(
+            source,
+            editOperation(patch, first, {
+              kind: 'set-parameter',
+              parameter: 'radius',
+              value: 8
+            })
+          );
+          const both =
+            order === 'before'
+              ? resized.document
+              : await roundBore(resized.document);
+          expect(volumeOf(both.derived, both)).toBeCloseTo(34255.668854, 3);
+          const current = outerPatches(both);
+          expect(current).toHaveLength(2);
+          const next = requireRead(await read(both, current[1]!));
+          expect(next.featureKind).toBe('fillet');
+          expect(
+            next.parameters.find((p) => p.name === 'radius')?.value
+          ).toBeCloseTo(8, 5);
+          const smaller = await apply(
+            both,
+            editOperation(current[1]!, next, {
+              kind: 'set-parameter',
+              parameter: 'radius',
+              value: 6
+            })
+          );
+          const again = outerPatches(smaller.document);
+          expect(again).toHaveLength(2);
+          const last = requireRead(await read(smaller.document, again[0]!));
+          expect(
+            last.parameters.find((p) => p.name === 'radius')?.value
+          ).toBeCloseTo(6, 5);
+          const sharp = await apply(
+            smaller.document,
+            editOperation(again[0]!, last, { kind: 'delete' })
+          );
+          const innerCut = 34281.381326 - volumeOf(both.derived, both);
+          expect(volumeOf(sharp.derived, sharp.document)).toBeCloseTo(
+            SHARP_TEE - innerCut,
+            3
+          );
+        }
+      );
+
+      it('does not name a resized patch from an incomplete journal', async () => {
+        const face = bands()[0]!;
+        const reading = requireRead(await read(tee, face));
+        const propagate = RemusKernel.prototype.propagateAttributesForOp;
+        const journal = vi
+          .spyOn(RemusKernel.prototype, 'propagateAttributesForOp')
+          .mockImplementation(function (this: RemusKernel, op, inferred) {
+            const report = JSON.parse(
+              propagate.call(this, op, inferred)
+            ) as Record<string, unknown>;
+            return JSON.stringify({ ...report, unresolvedOutputs: 1 });
+          });
+        try {
+          const result = await apply(
+            tee,
+            editOperation(face, reading, {
+              kind: 'set-parameter',
+              parameter: 'radius',
+              value: 8
+            })
+          );
+          expect(journal).toHaveBeenCalled();
+          expect(volumeOf(result.derived, result.document)).toBeCloseTo(
+            34281.381326,
+            3
+          );
+          const patches = faces(result.document).filter(
+            ({ geometry }) => geometry?.surfaceType === 'bspline'
+          );
+          expect(patches).toHaveLength(2);
+          expect(patches.every((patch) => !patch.reference)).toBe(true);
+        } finally {
+          journal.mockRestore();
+        }
       });
 
       it('keeps the fitted tee if a larger radius would reduce the blend volume', async () => {
