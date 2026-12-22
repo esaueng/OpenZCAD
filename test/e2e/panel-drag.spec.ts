@@ -363,7 +363,9 @@ test('the Move menu places a panel by keyboard: new columns, a named column and 
   await openWorkspace(page, 'Move by keys', {
     right: [['parameters', 'history']]
   });
-  await moveByKeys(page, 'History', 'New column left');
+  // An empty dock is one place, "Dock left"; one with panels in it is each
+  // of its columns by name, and a new column beside them.
+  await moveByKeys(page, 'History', 'Dock left');
   expect(await dockedTitles(page, 'left')).toEqual([['History']]);
   await moveByKeys(page, 'History', 'New column right');
   expect(await dockedTitles(page, 'left')).toEqual([]);
@@ -372,7 +374,7 @@ test('the Move menu places a panel by keyboard: new columns, a named column and 
     ['History']
   ]);
   // Into a named column, at its end, then up a slot.
-  await moveByKeys(page, 'History', 'Move to Right 1: Parameters');
+  await moveByKeys(page, 'History', 'Stack with Parameters');
   expect(await dockedTitles(page, 'right')).toEqual([
     ['Parameters', 'History']
   ]);
@@ -395,7 +397,7 @@ test('the Move menu places a panel by keyboard: new columns, a named column and 
   // Float, then stack another panel into that window.
   await moveByKeys(page, 'Parameters', 'Float');
   await expect(modelPanel(page, 'Parameters')).toHaveClass(/is-floating/);
-  await moveByKeys(page, 'History', 'Move to Window: Parameters');
+  await moveByKeys(page, 'History', 'Stack with Parameters');
   const window = page.locator('.panel-float');
   await expect(window).toHaveCount(1);
   await expect(window.locator('.model-panel')).toHaveCount(2);
@@ -404,7 +406,7 @@ test('the Move menu places a panel by keyboard: new columns, a named column and 
     right: [],
     floats: [{ panels: ['parameters', 'history'] }]
   });
-  // Dock right puts it at the end of the first right column.
+  // The dock it emptied is a place again.
   await moveByKeys(page, 'History', 'Dock right');
   expect(await dockedTitles(page, 'right')).toEqual([['History']]);
   await moveByKeys(page, 'Parameters', 'Dock left');

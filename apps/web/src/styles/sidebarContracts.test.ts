@@ -52,22 +52,24 @@ describe('revision list', () => {
     );
   });
 
-  it('wraps the actions rather than drawing them over the date', () => {
+  it('keeps the date whole, and lays the actions where the text gives way to them', () => {
     // An `auto` actions track squeezed the nowrap date in a narrow panel.
     const css = sheet('revisions.css');
     expect(rule(css, '\n.revision-row')).toMatch(
-      /grid-template-columns:\s*max-content minmax\(0, 1fr\)/
+      /grid-template-columns:\s*max-content minmax\(0, 1fr\) max-content/
     );
-    expect(rule(css, '\n.revision-actions')).toMatch(/flex-wrap:\s*wrap/);
-    // Level with the first action at the compact, finger-sized height too.
-    expect(
-      rule(sheet('compact-shell.css'), '\n.compact-panel-list .revision-time')
-    ).toMatch(/line-height:\s*var\(--compact-target\)/);
+    expect(rule(css, '\n.revision-actions')).toMatch(/position:\s*absolute/);
+    // Shown over the editor and device, never drawn through them.
+    expect(css).toMatch(
+      /:is\(:hover, :focus-within\):has\(> \.revision-actions\)\s*> \.revision-meta \{\s*opacity:\s*0;/
+    );
   });
 
-  it('shows Restore and Branch on touch screens, where nothing hovers', () => {
-    expect(touchBlock(sheet('revisions.css'))).toMatch(
-      /\.revision-actions\s*\{\s*opacity:\s*1;/
+  it('gives a finger a More button of its own, where nothing hovers', () => {
+    // Restore and Branch showed on hover alone; RevisionsPanel draws one
+    // button for them all under a coarse pointer, beside both lines.
+    expect(rule(sheet('revisions.css'), '\n.revision-row > .row-more')).toMatch(
+      /grid-row:\s*1 \/ 3/
     );
   });
 });

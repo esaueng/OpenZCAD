@@ -519,6 +519,7 @@ test('undo inside a text field edits the text, not the document', { tag: '@ci-sm
   await expect(rows.first()).toBeVisible();
   const featureCount = await rows.count();
   expect(featureCount).toBeGreaterThan(0);
+  await page.getByRole('button', { name: 'Add parameter' }).click();
   const name = page.getByRole('textbox', { name: 'New parameter name' });
   await name.click();
   await name.pressSequentially('abc');

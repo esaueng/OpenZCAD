@@ -84,11 +84,10 @@
 }
 
 /* Wider, File and Settings take the same squares where a project name is
-   too long to show beside their words and the mode labels (TopBar.tsx
-   measures it). Presence is already its glyph and count above 960px. */
+   too long to show beside their words (TopBar.tsx measures it). Presence is already its glyph and count above 960px. */
 @media (min-width: 960px) {
-  .topbar[data-label-room='glyph'] .file-menu > summary,
-  .topbar[data-label-room='glyph'] .topbar-actions .settings-action {
+  .topbar[data-action-room='glyph'] .file-menu > summary,
+  .topbar[data-action-room='glyph'] .topbar-actions .settings-action {
     width: 28px;
     min-width: 28px;
     height: 28px;
@@ -98,7 +97,7 @@
     font-size: 0;
   }
 
-  .topbar[data-label-room='glyph'] .file-menu-count {
+  .topbar[data-action-room='glyph'] .file-menu-count {
     position: absolute;
     top: -5px;
     right: -5px;

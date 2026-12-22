@@ -88,8 +88,8 @@ describe('PanelFrame in a dock', () => {
     ).toEqual([
       'Unpin History',
       'Pop out History',
+      // Float is Pop out: said once.
       'Dock left',
-      'FloatNot here',
       'Move upAlt+↑',
       'Close History'
     ]);

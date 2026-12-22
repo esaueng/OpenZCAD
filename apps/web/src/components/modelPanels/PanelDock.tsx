@@ -23,7 +23,6 @@ import {
   FLOAT_MIN_HEIGHT,
   FLOAT_MIN_WIDTH,
   findPanel,
-  finishDrag,
   gapRange,
   hitTest,
   isDragStart,
@@ -31,7 +30,6 @@ import {
   moveFloat,
   movePanelInStack,
   notePanelUsed,
-  PANEL_MAX_COLUMNS,
   PANEL_PHONE_MAX_WIDTH,
   PANEL_SLOT,
   placePanel,
@@ -45,7 +43,6 @@ import {
   unpinPanel,
   wouldExceedCap,
   type ColumnGeometry,
-  type DockSide,
   type GapGeometry,
   type PanelEntry,
   type PanelGeometry,
@@ -63,6 +60,12 @@ import {
   mutationMovesIsland,
   railBandParts
 } from '../../lib/railBand';
+import {
+  FULL_DOCKS,
+  LOCKED,
+  panelMoves,
+  type PanelMove
+} from '../../lib/panelMoveMenu';
 import type { ContextMenuItem } from '../ContextMenu';
 import type { PanelDockControls, PanelPlacement } from './PanelFrame';
 import { PANEL_ICONS, PANEL_TITLES } from './panelMeta';
@@ -128,8 +131,6 @@ function clamp(value: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, value));
 }
 
-const FULL_DOCKS = 'The docks are full at this width.';
-const LOCKED = 'Unlock the layout to change it';
 const LOCKED_STATUS =
   'The layout is locked. Unlock it in Panel layout to move or resize panels.';
 /** Keyboard steps for gaps and floating windows, in CSS pixels. */
@@ -140,11 +141,6 @@ const DROP_FLOAT_MAX_HEIGHT = 440;
 const CHIP_OFFSET = 14;
 /** Room the chip needs beside the cursor: the longest title, "Diagnostics". */
 const CHIP_ROOM = 160;
-
-const SIDE_NAMES: Readonly<Record<DockSide, string>> = {
-  left: 'Left',
-  right: 'Right'
-};
 
 /** A gap drag, or a floating window moved by its frame or resized. */
 interface LocalDrag {
@@ -898,67 +894,16 @@ export function PanelDock({
 
   // ── The Move menu, Pop out and the grip's keys ────────────
 
-  const moveTargets = (
-    id: PanelId
-  ): Array<{ id: string; label: string; target: PanelTarget }> => {
+  const moveTargets = (id: PanelId): PanelMove[] => {
     const { layout: current, stage: on } = latest.current;
     if (!on) return [];
-    const geometry = computePanelGeometry(current, on);
-    const location = findPanel(current, id);
-    const targets: Array<{ id: string; label: string; target: PanelTarget }> = [
-      {
-        id: 'dock-left',
-        label: 'Dock left',
-        target: { kind: 'column', side: 'left', column: 0 }
-      },
-      {
-        id: 'dock-right',
-        label: 'Dock right',
-        target: { kind: 'column', side: 'right', column: 0 }
-      },
-      {
-        id: 'new-left',
-        label: 'New column left',
-        target: { kind: 'newColumn', side: 'left' }
-      },
-      {
-        id: 'new-right',
-        label: 'New column right',
-        target: { kind: 'newColumn', side: 'right' }
-      },
-      {
-        id: 'float',
-        label: 'Float',
-        target: { kind: 'float', rect: popOutRect(geometry, id) }
+    return panelMoves(current, id, on, {
+      titles: titlesOf,
+      float: {
+        kind: 'float',
+        rect: popOutRect(computePanelGeometry(current, on), id)
       }
-    ];
-    for (const side of ['right', 'left'] as const) {
-      (side === 'right' ? current.right : current.left).forEach(
-        (entries, column) => {
-          if (
-            location?.kind === 'column' &&
-            location.side === side &&
-            location.column === column
-          ) {
-            return;
-          }
-          targets.push({
-            id: `to-${side}-${column}`,
-            label: `Move to ${SIDE_NAMES[side]} ${column + 1}: ${titlesOf(entries)}`,
-            target: { kind: 'column', side, column }
-          });
-        }
-      );
-    }
-    for (const group of current.floats) {
-      if (location?.kind === 'float' && location.groupId === group.id) continue;
-      targets.push({
-        id: `to-float-${group.id}`,
-        label: `Move to Window: ${titlesOf(group.panels)}`,
-        target: { kind: 'group', groupId: group.id }
-      });
-    }
-    return targets;
+    });
   };
 
   const moveItems = (id: PanelId): ContextMenuItem[] => {
@@ -966,8 +911,6 @@ export function PanelDock({
     if (!on) return [];
     const locked = current.options.locked;
     const location = findPanel(current, id);
-    // The columns each side would have with the panel lifted out of its own.
-    const lifted = finishDrag(beginDrag(current, id));
     const stack =
       location?.kind === 'column'
         ? (location.side === 'right' ? current.right : current.left)[
@@ -978,28 +921,9 @@ export function PanelDock({
               .panels
           : null;
     const index = location && location.kind !== 'unpinned' ? location.index : 0;
-    const items: ContextMenuItem[] = moveTargets(id).map((entry, k) => {
-      const full =
-        entry.target.kind === 'newColumn' &&
-        (entry.target.side === 'right' ? lifted.right : lifted.left).length >=
-          PANEL_MAX_COLUMNS[entry.target.side];
-      const refused =
-        !locked && !full && wouldExceedCap(current, id, entry.target, on);
-      return {
-        id: entry.id,
-        label: entry.label,
-        disabled: locked || full || refused,
-        detail: locked
-          ? LOCKED
-          : full
-            ? 'That dock has no room for another column'
-            : refused
-              ? FULL_DOCKS
-              : undefined,
-        // The placements, then the columns and windows to move to.
-        section: k === 5
-      };
-    });
+    const items: ContextMenuItem[] = moveTargets(id).map(
+      ({ target: _target, ...item }) => item
+    );
     items.push(
       {
         id: 'up',
@@ -1037,7 +961,7 @@ export function PanelDock({
       return;
     }
     const entry = moveTargets(id).find((candidate) => candidate.id === itemId);
-    if (!entry) return;
+    if (!entry?.target) return;
     const next = placePanel(current, id, entry.target, on);
     commit(
       current,

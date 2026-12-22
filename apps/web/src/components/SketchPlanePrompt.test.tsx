@@ -1,4 +1,5 @@
 import { fireEvent, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { addDatumPlane, createProjectDocument } from '@openzcad/document-core';
 import { toUserId } from '@openzcad/shared';
@@ -163,5 +164,38 @@ describe('SketchPlanePrompt on a phone', () => {
     const cancel = screen.getByRole('button', { name: 'Cancel sketch' });
     expect(cancel).toHaveAttribute('title', 'Cancel sketch (Esc)');
     expect(cancel.querySelector('kbd')).toHaveTextContent('Esc');
+  });
+});
+
+describe('SketchPlanePrompt from the keyboard', () => {
+  it('starts on the first plane, and the arrows walk the planes', async () => {
+    const user = userEvent.setup();
+    const onPickPlane = vi.fn();
+    const viewKeys = vi.fn();
+    window.addEventListener('keydown', viewKeys);
+    try {
+      render(
+        <SketchPlanePrompt
+          document={createProjectDocument('Keys', toUserId('user_keys'))}
+          offsetText="0"
+          datumsReady
+          onOffsetTextChange={vi.fn()}
+          onPickPlane={onPickPlane}
+          onEnterSketch={vi.fn()}
+          onCancel={vi.fn()}
+        />
+      );
+      expect(screen.getByText('Top').closest('button')).toHaveFocus();
+      await user.keyboard('{ArrowRight}');
+      expect(screen.getByText('Front').closest('button')).toHaveFocus();
+      await user.keyboard('{ArrowLeft}{ArrowLeft}');
+      expect(screen.getByText('Right').closest('button')).toHaveFocus();
+      // The view keeps its arrows: none of these reached it.
+      expect(viewKeys).not.toHaveBeenCalled();
+      await user.keyboard('{Enter}');
+      expect(onPickPlane).toHaveBeenCalledExactlyOnceWith('YZ');
+    } finally {
+      window.removeEventListener('keydown', viewKeys);
+    }
   });
 });

@@ -379,7 +379,7 @@ describe('the File menu Units row', () => {
     render(<DisplayUnitsRow shown="inch" stored="mm" onChange={onChange} />);
     const group = screen.getByRole('radiogroup', { name: 'Units' });
     expect(group).toHaveAccessibleDescription(
-      'Shown in in, stored in mm. Sizes stay exact.'
+      'Shown in inches, stored in millimeters. Sizes stay exact.'
     );
     expect(screen.getByRole('radio', { name: 'Inches (in)' })).toHaveAttribute(
       'aria-checked',
@@ -468,7 +468,7 @@ describe('the File menu Units row', () => {
     const item = screen.getByRole('button', {
       name: /^Convert stored units…/
     });
-    expect(item).toHaveTextContent('rare · rewrites the model’s numbers');
+    expect(item).toHaveTextContent('rewrites every stored length');
     fireEvent.click(item);
     expect(onConvertStored).toHaveBeenCalledTimes(1);
     rerender(

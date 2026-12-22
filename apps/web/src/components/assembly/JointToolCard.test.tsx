@@ -20,6 +20,13 @@ afterEach(() => {
 const AWAY: AssemblyFrame = { ...PIVOT, origin: { x: 50, y: 0, z: 0 } };
 
 describe('JointToolCard', () => {
+  it('takes the keyboard on its title, not on a field that eats its keys', () => {
+    const { live } = scissorsManager({ components: true });
+    act(() => assemblyRuntime.openJointTool());
+    render(<JointToolCard document={live()} />);
+    expect(screen.getByRole('heading', { name: 'Add joint' })).toHaveFocus();
+  });
+
   it('walks the picks, suggests a type and creates through the runtime', () => {
     const { a, b, live } = scissorsManager({ components: true });
     const createJoint = vi.fn();

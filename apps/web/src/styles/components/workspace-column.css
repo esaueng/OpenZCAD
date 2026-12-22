@@ -249,7 +249,7 @@
 }
 
 /* Undo for the commit the toast reports ("Added box."), a pill of its own
-   beside it: the toast's body is the activity log's button. */
+   beside it. */
 .workspace-toast-undo {
   height: 28px;
   margin-left: 6px;
@@ -308,8 +308,7 @@
    names: on one line the toast cut that off ("…already replaced…") at any
    desktop width (#2334). It wraps and is read whole, as every status already
    is on a phone (quiet-stage.css); the row above it lifts by its real height
-   (WorkspaceReadout). The body is a button here, so its lines start together
-   rather than centring. */
+   (WorkspaceReadout). */
 .workspace-toast.is-refusal .workspace-toast-body {
   box-sizing: border-box;
   height: auto;
@@ -396,7 +395,17 @@
   animation: none;
 }
 
-.workspace-toast .workspace-toast-pill .workspace-toast-body:hover {
+/* The counter is the way to the messages it counts. */
+.workspace-toast-pill .workspace-toast-more {
+  min-height: 24px;
+  margin-block: -4px;
+  padding: 0 4px;
+  border-radius: var(--radius-sm);
+  font: inherit;
+}
+
+.workspace-toast-pill .workspace-toast-more:hover {
+  color: var(--color-text);
   text-decoration: underline;
 }
 

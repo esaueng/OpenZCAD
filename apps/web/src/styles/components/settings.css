@@ -137,12 +137,12 @@
 
 .settings-nav nav button {
   width: 100%;
-  min-height: 32px;
+  min-height: 30px;
   display: grid;
   grid-template-columns: 20px minmax(0, 1fr);
   align-items: center;
   gap: var(--sp-2);
-  padding: 5px var(--sp-2);
+  padding: 0 var(--sp-2);
   font-size: var(--fs-base);
   color: var(--color-text-muted);
   border: 1px solid transparent;
@@ -156,15 +156,10 @@
   border-color: var(--color-border);
 }
 
-/* Selected: a soft accent tint with no outline or rail. */
 .settings-nav nav button.active {
   color: var(--color-on-accent);
   background: var(--color-accent);
   border-color: var(--color-accent);
-}
-
-.settings-nav nav button > svg {
-  color: var(--color-accent);
 }
 
 /* The sidebar's group labels: quiet captions over each run of sections, and a

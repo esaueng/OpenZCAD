@@ -140,6 +140,19 @@ describe('CommentsPanel', () => {
     expect(screen.queryByRole('button', { name: 'Add comment' })).toBeNull();
   });
 
+  it('takes the focus on open and closes on Escape, unless a draft has it', async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    const { rerender } = render(<CommentsPanel {...props({ onClose })} />);
+    expect(screen.getByRole('heading', { name: /Comments/ })).toHaveFocus();
+    rerender(<CommentsPanel {...props({ onClose, hasDraft: true })} />);
+    await user.keyboard('{Escape}');
+    expect(onClose).not.toHaveBeenCalled();
+    rerender(<CommentsPanel {...props({ onClose })} />);
+    await user.keyboard('{Escape}');
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
   it('places, writes and posts a new thread', async () => {
     const user = userEvent.setup();
     const onStartPlacing = vi.fn();

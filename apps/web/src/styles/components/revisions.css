@@ -11,39 +11,46 @@
 .revision-list {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 1px;
+  /* Between rows, so a name stands closer to its own time than to the row
+     before it. */
+  gap: 6px;
+  container: revisions / inline-size;
 }
 
+/* Two lines: the name, then when and where it was saved, with the row's
+   actions laid over the end of the second line while the row is in use. */
 .revision-row {
   position: relative;
   display: grid;
-  /* The date at full width; the actions wrap in what is left, never over it. */
-  grid-template-columns: max-content minmax(0, 1fr);
+  grid-template-columns: max-content minmax(0, 1fr) max-content;
   align-items: center;
-  gap: 2px 8px;
-  min-height: 44px;
-  padding: 4px 4px 4px 18px;
+  gap: 0 4px;
+  min-height: 40px;
+  padding: 2px 4px 2px 18px;
+  border-radius: var(--radius-sm);
   color: var(--color-text-muted);
   font-size: var(--fs-xs);
 }
 
-/* The rail connecting the dots, split at the first/last rows. */
+/* The rail connecting the dots, which stand by the names: across the gap to
+   the next row, from the first dot to the last. */
 .revision-row::before {
   content: '';
   position: absolute;
   top: 0;
-  bottom: 0;
+  bottom: -6px;
   left: 5px;
   width: 1px;
   background: var(--color-border);
 }
 
 .revision-row:first-child::before {
-  top: 50%;
+  top: 11px;
 }
 
 .revision-row:last-child::before {
-  bottom: 50%;
+  bottom: auto;
+  height: 11px;
 }
 
 .revision-row:only-child::before {
@@ -52,6 +59,7 @@
 
 .revision-dot {
   position: absolute;
+  top: 8px;
   left: 2px;
   width: 7px;
   height: 7px;
@@ -92,6 +100,7 @@
 .revision-reason:focus-visible {
   outline: 2px solid var(--color-accent);
   outline-offset: 1px;
+  border-radius: var(--radius-sm);
 }
 
 .revision-row {
@@ -102,10 +111,6 @@
    shown without hover (design review I82, I87). */
 .revision-row.is-open {
   background: var(--color-surface-raised);
-}
-
-.revision-row.is-open .revision-actions {
-  opacity: 1;
 }
 
 /* The save point the viewport is previewing (L03): marked in the list as
@@ -120,10 +125,10 @@
 }
 
 /* L03 versions-list columns: editor, device and where the save is stored,
-   on one wrapping line under the time. */
+   after the time. */
 .revision-meta {
-  grid-column: 1 / -1;
-  grid-row: 3;
+  grid-column: 2;
+  grid-row: 2;
   display: flex;
   flex-wrap: wrap;
   gap: 0 4px;
@@ -145,7 +150,7 @@
   justify-items: start;
   gap: 4px;
   grid-column: 1 / -1;
-  grid-row: 4;
+  grid-row: 3;
   margin: 0;
   color: var(--color-text-muted);
   font-size: var(--fs-mini);
@@ -201,47 +206,74 @@
 .revision-time {
   grid-column: 1;
   grid-row: 2;
-  /* Level with the first line of actions (24px) when they wrap. */
-  align-self: start;
-  line-height: 24px;
+  line-height: var(--lh-normal);
   white-space: nowrap;
   color: var(--color-text-subtle);
   font-size: var(--fs-mini);
 }
 
+.revision-time:has(~ .revision-meta)::after {
+  content: ' ·';
+}
+
 /* Restore and Branch. Held back until the row is engaged with: the timeline is
    read far more often than it is acted on, and two buttons on every row turn a
    quiet list into a wall of controls. Focus-within keeps them reachable by
-   keyboard, where "hover" has no meaning. */
+   keyboard, where "hover" has no meaning. Over the end of the row's second
+   line, whose text gives way, so nothing moves when they show. */
 .revision-actions {
+  position: absolute;
+  z-index: 1;
+  right: 4px;
+  /* Its 24px buttons, centred on the second line of a closed row. */
+  top: 18px;
   display: flex;
-  flex-wrap: wrap;
   gap: 2px;
   opacity: 0;
   transition: opacity var(--dur-base) var(--ease-out);
 }
 
-/* Right-aligned beside the date, whatever a row holds. */
-.revision-actions,
 .revision-unavailable {
-  grid-column: 2;
+  grid-column: 3;
   grid-row: 2;
-  min-width: 0;
-  justify-content: flex-end;
   text-align: right;
 }
 
-.revision-row:hover .revision-actions,
-.revision-row:focus-within .revision-actions {
+.revision-row:is(:hover, :focus-within, .is-open) .revision-actions {
   opacity: 1;
 }
 
-/* Touch: nothing hovers, and an invisible Restore still takes a tap. Shown,
-   for the reason in sidebar.css's row-controls note. */
-@media (hover: none) {
-  .revision-actions {
-    opacity: 1;
+.revision-row:not(.is-open):is(:hover, :focus-within):has(> .revision-actions)
+  > .revision-meta {
+  opacity: 0;
+}
+
+/* A name on more than one line pushes the second line down: the actions
+   follow it, level with the row's foot. */
+.revision-row:not(.is-open) > .revision-actions {
+  top: auto;
+  bottom: 0;
+}
+
+/* An opened row says more under its name; its actions take a line of their
+   own there. */
+.revision-row.is-open > .revision-actions {
+  position: static;
+  grid-column: 1 / -1;
+  grid-row: 4;
+}
+
+/* In a narrow panel the words stand alone. */
+@container revisions (max-width: 239px) {
+  .revision-row:not(.is-open) > .revision-actions svg {
+    display: none;
   }
+}
+
+/* The one More button of a row under a finger, beside both of its lines. */
+.revision-row > .row-more {
+  grid-column: 3;
+  grid-row: 1 / 3;
 }
 
 .revision-action {

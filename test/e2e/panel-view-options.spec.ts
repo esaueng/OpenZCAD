@@ -396,13 +396,11 @@ for (const viewport of VIEWPORTS) {
       .click();
     const move = page.getByRole('menu', { name: 'Move History' });
     for (const name of [
-      /^Dock left/,
-      /^Dock right/,
       /^New column left/,
       /^New column right/,
       /^Float/,
-      /^Move to Right 1/,
-      /^Move to Window/,
+      /^Stack with Parameters/,
+      /^Stack with Diagnostics/,
       /^Move up/,
       /^Move down/
     ]) {
@@ -477,7 +475,7 @@ for (const viewport of VIEWPORTS) {
     await expect(gap).not.toHaveAttribute('aria-disabled', 'true');
     await historyGrip.click();
     await expect(
-      move.getByRole('menuitem', { name: /^Dock right/ })
+      move.getByRole('menuitem', { name: /^New column right/ })
     ).toBeEnabled();
     await page.keyboard.press('Escape');
   });

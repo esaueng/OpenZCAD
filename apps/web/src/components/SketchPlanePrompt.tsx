@@ -1,3 +1,4 @@
+import { useRef, type KeyboardEvent } from 'react';
 import {
   displayLengthName,
   documentDisplayUnits,
@@ -9,6 +10,7 @@ import { earlierDatumPlanes } from '../lib/datumPlaneDisplay';
 import { PLANE_LABELS } from '../lib/model';
 import { isApplePhone } from '../lib/appleTouch';
 import { TOUCH_ONLY_QUERY, useMediaQuery } from '../hooks/useMediaQuery';
+import { useCardFocus } from '../lib/useCardFocus';
 import { useInCompactShell } from './compact/compactSlots';
 
 /** The view name each principal plane is known by; the id follows it. */
@@ -57,6 +59,24 @@ export function SketchPlanePrompt({
   // Cancel rather than a ×.
   const touchOnly = useMediaQuery(TOUCH_ONLY_QUERY);
   const touchFirst = useInCompactShell() || isApplePhone() || touchOnly;
+  // The first plane has the keyboard, so S, Enter starts a sketch. Canceled,
+  // focus goes back to what opened this; a sketch that starts has its own.
+  const started = useRef(false);
+  const firstPlane = useCardFocus<HTMLButtonElement>({
+    onClose: (opener) => (started.current ? null : opener)
+  });
+  const onTileKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const step =
+      event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
+    if (step === 0) return;
+    const tiles = [...event.currentTarget.querySelectorAll('button')];
+    const at = tiles.indexOf(event.target as HTMLButtonElement);
+    if (at < 0) return;
+    // The arrows orbit the view everywhere else.
+    event.preventDefault();
+    event.stopPropagation();
+    tiles[(at + step + tiles.length) % tiles.length]?.focus();
+  };
   // A datum reference holds no offset of its own, so a typed offset would be
   // dropped without a word: datum buttons wait until it is back to zero.
   const offset = Number(offsetText);
@@ -65,7 +85,7 @@ export function SketchPlanePrompt({
     (datum) => document.derived.datumFrames?.[datum.featureId]
   );
   return (
-    <div className="sketch-plane-prompt" role="status">
+    <div className="sketch-plane-prompt" role="status" data-card-focus="">
       <div className="sketch-plane-head">
         <strong>Pick a sketch plane</strong>
         {touchFirst ? (
@@ -95,14 +115,18 @@ export function SketchPlanePrompt({
           ? 'Tap a plane or flat face, or choose one here.'
           : 'Click a plane or flat face, or choose one here.'}
       </small>
-      <div className="sketch-plane-buttons">
-        {(['XY', 'XZ', 'YZ'] as const).map((plane) => (
+      <div className="sketch-plane-buttons" onKeyDown={onTileKeyDown}>
+        {(['XY', 'XZ', 'YZ'] as const).map((plane, index) => (
           <button
             key={plane}
+            ref={index === 0 ? firstPlane : undefined}
             type="button"
             className={`sketch-plane-tile is-${plane.toLowerCase()}`}
             aria-label={PLANE_LABELS[plane]}
-            onClick={() => onPickPlane(plane)}
+            onClick={() => {
+              started.current = true;
+              onPickPlane(plane);
+            }}
           >
             <span className="sketch-plane-swatch" aria-hidden="true" />
             <span className="sketch-plane-name">{PLANE_NAMES[plane]}</span>
@@ -126,12 +150,13 @@ export function SketchPlanePrompt({
                     ? `Offset is for principal planes only. Set it to 0 to use ${datum.name}.`
                     : `Sketch on the datum plane ${datum.name}`
               }
-              onClick={() =>
+              onClick={() => {
+                started.current = true;
                 onEnterSketch(
                   { type: 'datum', datumFeatureId: datum.featureId },
                   `Sketching on ${datum.name} · Finish sketch when done.`
-                )
-              }
+                );
+              }}
             >
               {datum.name}
             </button>

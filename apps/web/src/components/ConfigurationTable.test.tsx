@@ -179,6 +179,36 @@ describe('ConfigurationTable', () => {
     ).toHaveLength(1);
   });
 
+  it('hands a new configuration’s name field the focus, its name selected', async () => {
+    const table = (configurations: ConfigurationSet) => (
+      <ConfigurationTable
+        configurations={configurations}
+        parameters={[width]}
+        features={[lug]}
+        bodies={[lugBody]}
+        actions={run}
+      />
+    );
+    const run = actions();
+    const { rerender } = render(table(set));
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Add configuration' })
+      );
+    });
+    rerender(
+      table({
+        ...set,
+        rows: [...set.rows, { ...set.rows[0]!, id: 'third', name: 'Third' }]
+      })
+    );
+    const field = screen.getByLabelText<HTMLInputElement>('Name of Third');
+    expect(field).toHaveFocus();
+    expect(field.value.slice(field.selectionStart!, field.selectionEnd!)).toBe(
+      'Third'
+    );
+  });
+
   it('reverts a refused cell and says why', async () => {
     const run = actions();
     run.setCell = vi.fn().mockReturnValue('Configuration "Large": bad value');

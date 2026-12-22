@@ -1615,6 +1615,15 @@
   transform: none;
 }
 
+/* A tablet has the width for two lines of text at the stage's side rather
+   than one 800px long across the model. */
+@media (min-width: 600px) and (min-height: 600px) {
+  .app-shell[data-shell='compact'] .workspace-tour {
+    right: auto;
+    width: 420px;
+  }
+}
+
 /* While the sheet stands above peek it has the screen. */
 .app-shell[data-shell='compact']:has(
     .compact-sheet[data-detent='half'],

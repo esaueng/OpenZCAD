@@ -1,9 +1,10 @@
-import { render, screen } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
 import {
   addPrimitiveFeature,
   createProjectDocument,
-  filletEdges
+  filletEdges,
+  listFeaturesInOrder
 } from '@openzcad/document-core';
 import { toFeatureId, toUserId } from '@openzcad/shared';
 import {
@@ -17,7 +18,7 @@ describe('DiagnosticsPanel', () => {
     // An independent panel can be opened from the rail with nothing in it.
     expect(diagnosticCount([])).toBe(0);
     const { container } = render(<DiagnosticsPanel warnings={[]} />);
-    expect(container.querySelector('.diagnostic-row')).toBeNull();
+    expect(container.querySelectorAll('.diagnostic-row')).toHaveLength(1);
     expect(screen.getByText('No warnings in this model.')).toBeVisible();
   });
 
@@ -78,18 +79,25 @@ describe('DiagnosticsPanel', () => {
       edgeHashes: [11],
       size: 1
     });
-    const { container } = render(
-      <DiagnosticsPanel warnings={[]} document={document} />
+    const select = vi.fn();
+    render(
+      <DiagnosticsPanel
+        warnings={[]}
+        document={document}
+        onSelectFeature={select}
+      />
     );
-    expect(container.querySelector('.diagnostic-row')).toBeNull();
-    expect(screen.getByText('No warnings in this model.')).toBeVisible();
-    expect(
-      screen.getByText('1 step uses a fragile selection.')
-    ).toHaveAttribute(
-      'title',
-      'Fillet 2: these picks may need re-picking if earlier steps change.'
+    // "No warnings" straight above a note would read as denying it.
+    expect(screen.queryByText('No warnings in this model.')).toBeNull();
+    expect(screen.getByText('No problems found')).toBeVisible();
+    expect(screen.getByText('Fillet 2').parentElement).toHaveTextContent(
+      'Fillet 2 may need a new pick if earlier steps change.'
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Show Fillet 2' }));
+    expect(select).toHaveBeenCalledExactlyOnceWith(
+      listFeaturesInOrder(document).at(-1)!.id
     );
     render(<DiagnosticsPanel warnings={[]} document={box} />);
-    expect(screen.getAllByText(/fragile selection/)).toHaveLength(1);
+    expect(screen.getAllByText(/may need a new pick/)).toHaveLength(1);
   });
 });

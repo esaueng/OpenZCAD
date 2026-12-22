@@ -62,6 +62,8 @@ export function hashOnlySelections(data: FeatureData): number[] {
 
 export interface FragileSelectionStep {
   featureId: FeatureId;
+  /** The step's History row. */
+  nodeId: string;
   featureName: string;
   /** How many of the step's stored picks are hash-only. */
   count: number;
@@ -74,19 +76,16 @@ export function fragileSelectionSteps(
   return listFeaturesInOrder(document).flatMap((feature) => {
     const count = hashOnlySelections(feature.data).length;
     return count > 0
-      ? [{ featureId: feature.featureId, featureName: feature.name, count }]
+      ? [
+          {
+            featureId: feature.featureId,
+            nodeId: feature.id,
+            featureName: feature.name,
+            count
+          }
+        ]
       : [];
   });
-}
-
-/** The Diagnostics line for {@link fragileSelectionSteps}, or null. */
-export function fragileSelectionSummary(
-  steps: readonly FragileSelectionStep[]
-): string | null {
-  if (steps.length === 0) return null;
-  return steps.length === 1
-    ? '1 step uses a fragile selection.'
-    : `${steps.length} steps use fragile selections.`;
 }
 
 /**

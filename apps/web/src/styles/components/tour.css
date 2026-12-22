@@ -163,8 +163,8 @@
    review). It brightens twice as the step arrives, to be found, and then
    rests; with motion reduced it simply stands. */
 .tour-target {
-  outline: 1.5px solid color-mix(in srgb, var(--color-accent) 55%, transparent);
-  outline-offset: -1.5px;
+  outline: 2px solid color-mix(in srgb, var(--color-accent) 75%, transparent);
+  outline-offset: -2px;
   animation: tour-target-find 1.2s var(--ease-out) 2;
 }
 

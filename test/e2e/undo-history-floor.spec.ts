@@ -48,9 +48,9 @@ test('says the undo history was trimmed only when undo reaches its floor', async
   await expect(notice).toHaveCount(0);
   await expect(undo).toBeEnabled();
 
-  // The last kept step is a parameter edit, so Tweak can undo it — from the
-  // keyboard, since Tweak has no viewer bar — and Tweak draws no panels, so
-  // the notice's action has to bring Build back first.
+  // The last kept step is a parameter edit, so Tweak can undo it, here from
+  // the keyboard, and Tweak draws no panels, so the notice's action has to
+  // bring Build back first.
   const tweak = page.getByRole('button', { name: 'Tweak', exact: true });
   const build = page.getByRole('button', { name: 'Build', exact: true });
   await tweak.click();

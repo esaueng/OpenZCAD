@@ -614,7 +614,8 @@
   cursor: grabbing;
 }
 
-.drawing-zoom {
+.drawing-zoom,
+.drawing-history {
   display: flex;
   align-items: center;
   gap: 2px;
@@ -638,11 +639,19 @@
   cursor: pointer;
 }
 
-.drawing-zoom-button:hover:not(:disabled) {
+/* With no sheet there is no sheet bar: the pair stands where the bar's end
+   would be, over the empty stage. */
+.drawing-workspace > .drawing-history {
+  position: absolute;
+  top: var(--stage-top);
+  right: var(--island-gap);
+}
+
+.drawing-zoom-button:hover:not(:disabled, [aria-disabled='true']) {
   background: var(--color-surface-hover);
 }
 
-.drawing-zoom-button:disabled {
+.drawing-zoom-button:is(:disabled, [aria-disabled='true']) {
   color: var(--color-text-subtle);
   cursor: default;
 }

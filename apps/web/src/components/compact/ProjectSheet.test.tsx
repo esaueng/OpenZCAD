@@ -410,7 +410,9 @@ describe('the compact project sheet', () => {
       )
     );
     page = within(await openProjectSheet());
-    expect(page.getByText(/Shown in in, stored in mm/)).toBeVisible();
+    expect(
+      page.getByText(/Shown in inches, stored in millimeters/)
+    ).toBeVisible();
   });
 
   it('reaches the project sheet from More, beside the File drill-in', async () => {
