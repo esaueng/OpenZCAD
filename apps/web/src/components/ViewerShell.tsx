@@ -229,6 +229,8 @@ interface ViewerShellProps {
   /** Drag-phase body appearance patch; forwarded to the viewer's material. */
   appearancePreview: BodyAppearancePreview | null;
   modeOverlay?: ReactNode;
+  /** What the mode is working on, over the stage's top (the open sketch). */
+  stageHeading?: ReactNode;
   /**
    * The column layout's dock: one centred bar holding the viewer bar, the
    * caller's extras (selection filter, snap, activity log) and the scale.
@@ -373,6 +375,7 @@ interface ViewerShellProps {
   onDirectManipulationChange(dragging: boolean, source?: 'move'): void;
   sketchMode: SketchModeState | null;
   sketchFillet?: ModelViewerProps['sketchFillet'];
+  sketchEdit?: ModelViewerProps['sketchEdit'];
   /** Where the text card's live outline sits; the card's Place reads it. */
   sketchTextAnchorRef?: MutableRefObject<{ x: number; y: number } | null>;
   onSketchCommit(object: SketchObjectData): void;
@@ -609,6 +612,7 @@ export function ViewerShell({
   moveCommitHold,
   appearancePreview,
   modeOverlay,
+  stageHeading,
   hideViewerToolbar = false,
   selectionFilterAutomatic = true,
   dockLayout = false,
@@ -681,6 +685,7 @@ export function ViewerShell({
   onDirectManipulationChange,
   sketchMode,
   sketchFillet,
+  sketchEdit,
   sketchTextAnchorRef,
   onSketchCommit,
   onSketchCommitComposite,
@@ -1267,6 +1272,7 @@ export function ViewerShell({
         onDirectManipulationChange={onDirectManipulationChange}
         sketchMode={sketchMode}
         sketchFillet={sketchFillet}
+        sketchEdit={sketchEdit}
         sketchTextAnchorRef={sketchTextAnchorRef}
         onSketchCommit={onSketchCommit}
         onSketchCommitComposite={onSketchCommitComposite}
@@ -1429,6 +1435,7 @@ export function ViewerShell({
           {!viewMode && !dockLayout && viewerToolbar}
         </>
       )}
+      {stageHeading}
       {modeOverlay}
       {/* M09: the analysis the Display menu switched on, with its legend,
           provenance and limits; its own island over the stage's foot. */}

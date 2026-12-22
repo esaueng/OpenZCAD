@@ -593,7 +593,7 @@ test('places, retypes, solves, and undoes a driving angle dimension', async ({
     name: /^Edit driving angle:/
   });
   await expect(canvasDimension).toBeVisible();
-  await expect(canvasDimension).toContainText('Driving');
+  await expect(canvasDimension).toHaveText(/^-?[\d.]+°$/);
   await canvasDimension.click();
   const editor = page.getByRole('dialog', { name: 'Angle value' });
   const input = editor.getByRole('textbox');
@@ -1013,7 +1013,7 @@ test('shows profile readiness and preserves exact entity edits through extrude a
   const editor = page.getByRole('form', { name: 'Resize rectangle' });
   await expect(editor.getByLabel('Width', { exact: true })).toHaveValue('40');
   await editor.getByLabel('Width', { exact: true }).fill('50');
-  await editor.getByRole('button', { name: 'Resize', exact: true }).click();
+  await editor.getByRole('button', { name: 'Apply', exact: true }).click();
   await expect.poll(rectangleSize).toEqual({ width: 50, height: 20 });
   await page.keyboard.press('Control+z');
   await expect(editor.getByLabel('Width', { exact: true })).toHaveValue('40');
@@ -1041,7 +1041,7 @@ test('shows profile readiness and preserves exact entity edits through extrude a
   ).toHaveCount(0);
   await overview.getByLabel('Selected geometry').selectOption(first.id);
   await editor.getByLabel('Width', { exact: true }).fill('60');
-  await editor.getByRole('button', { name: 'Resize', exact: true }).click();
+  await editor.getByRole('button', { name: 'Apply', exact: true }).click();
   await expect.poll(rectangleSize).toEqual({ width: 60, height: 20 });
   await expect(overview).toContainText('1 closed profile ready to extrude');
   await page.screenshot({

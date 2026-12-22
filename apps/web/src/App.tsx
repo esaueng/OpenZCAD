@@ -258,7 +258,6 @@ import {
   Box,
   DraftingCompass,
   Camera,
-  Check,
   CirclePause,
   CirclePlay,
   Combine,
@@ -853,7 +852,8 @@ import {
   formatMeasuredQuantity,
   formatNumber,
   inferContentType,
-  previewExpression
+  previewExpression,
+  PLANE_LABELS
 } from './lib/model';
 import {
   flatPatternTarget,
@@ -1301,6 +1301,7 @@ import type {
   SketchPatternOptions
 } from './lib/sketch/edits';
 import type { SketchEditValidation } from './lib/sketch/editing';
+import { useSketchEditPreview } from './hooks/useSketchEditPreview';
 import { useSketchFilletDraft } from './lib/sketch/useSketchFilletDraft';
 import { planFaceOffset } from './lib/interaction/faceOffsetPlan';
 import {
@@ -2038,6 +2039,11 @@ const LazySketchToolRail = lazyWithStaleChunkNotice(() =>
     default: module.SketchToolRail
   }))
 );
+const LazySketchHeading = lazyWithStaleChunkNotice(() =>
+  import('./components/SketchToolRail').then((module) => ({
+    default: module.SketchHeading
+  }))
+);
 const LazySketchReferenceDimensions = lazyWithStaleChunkNotice(() =>
   import('./components/SketchReferenceDimensions').then((module) => ({
     default: module.SketchReferenceDimensions
@@ -2340,6 +2346,7 @@ const EditRefusal = withSuspense(LazyEditRefusal);
 const WorkspaceTour = withSuspense(LazyWorkspaceTour);
 
 const SketchToolRail = withSuspense(LazySketchToolRail);
+const SketchHeading = withSuspense(LazySketchHeading);
 
 const SketchReferenceDimensions = withSuspense(LazySketchReferenceDimensions);
 
@@ -15168,8 +15175,11 @@ export function App() {
     plane: SketchPlaneRef;
     version: number;
   } | null>(null);
+  /** The sketch a canceled Extrude went back to, seen as it was left. */
+  const [resumedSketch, setResumedSketch] = useState<SketchId | null>(null);
   const previousInteractionModeRef = useRef(interaction.mode);
   useEffect(() => {
+    if (interaction.mode !== 'sketch') setResumedSketch(null);
     const previous = previousInteractionModeRef.current;
     previousInteractionModeRef.current = interaction.mode;
     const back = extrudeReturnRef.current;
@@ -15189,6 +15199,7 @@ export function App() {
     // Back in the same sketch with nothing committed since: its history
     // starts where it did, so Undo still reaches what was drawn before.
     const boundary = sketchHistoryBoundaryRef.current;
+    setResumedSketch(back.sketchId);
     dispatchInteraction({
       type: 'enter-sketch',
       plane: back.plane,
@@ -25683,8 +25694,8 @@ export function App() {
       // keep it green. Only the "Esc exits" claim goes — the armed Line tool
       // makes it untrue on the first press.
       offset === 0
-        ? `Sketching on the ${plane} plane · Finish sketch when done.`
-        : `Sketching on the ${plane} plane offset ${formatDocumentLength(doc, offset)} · Finish sketch when done.`,
+        ? `Sketching on the ${plane} plane.`
+        : `Sketching on the ${plane} plane offset ${formatDocumentLength(doc, offset)}.`,
       { sticky: true }
     );
   }
@@ -25709,7 +25720,7 @@ export function App() {
       // Same reason as the revert pill: entering a sketch from the tree
       // changes what every key does, so it should say so rather than leaving
       // the previous message in place.
-      setStatus(`Editing ${sketch.name} · Finish sketch when done.`);
+      setStatus(`Editing ${sketch.name}.`);
     }
   }
 
@@ -25896,8 +25907,8 @@ export function App() {
     // contradictory promises on one status bar is worse than one honest one.
     setStatus(
       attachment.attachment === 'fixed'
-        ? `Sketching on a fixed plane at the selected face · ${attachment.note} Finish sketch when done.`
-        : 'Sketching on the selected face · Finish sketch when done.',
+        ? `Sketching on a fixed plane at the selected face · ${attachment.note}`
+        : 'Sketching on the selected face.',
       { sticky: true }
     );
     return attachment.planeRef;
@@ -27740,7 +27751,8 @@ export function App() {
       objects.length > 0
         ? {
             kind: 'content' as const,
-            points: sketchContentFramePoints(objects, resolve, sketchBasis)
+            points: sketchContentFramePoints(objects, resolve, sketchBasis),
+            resume: session.sketchId === resumedSketch
           }
         : session.plane.type === 'face'
           ? {
@@ -27822,7 +27834,8 @@ export function App() {
     sketchSolveDiagnosticObjectIds,
     textOutlineBudgetError,
     sketchDefinedObjectIds,
-    sketchEntityFreedom
+    sketchEntityFreedom,
+    resumedSketch
   ]);
 
   /** Where the text card's live outline sits; the viewport writes it. */
@@ -29380,6 +29393,11 @@ export function App() {
     anchor?: { x: number; y: number };
     documentVersion: number;
   } | null>(null);
+  // What its keypad reads now; null while it reads nothing usable.
+  const [sketchEditTyped, setSketchEditTyped] = useState<{
+    value: number;
+    raw: string;
+  } | null>(null);
   // The pill describes a solve of THIS session's sketch; leaving sketch mode
   // orphans it.
   useEffect(() => {
@@ -29422,6 +29440,26 @@ export function App() {
     filletKeypadOpen,
     geometryBusy || sketchSolving,
     setKeypad
+  );
+  // The tool whose value is open has given up its picks to the draft, but it
+  // is still the tool in hand: the rail keeps it lit until the value lands.
+  const sketchEditValueOpen =
+    keypad?.kind === 'sketch-edit' && !sketchSlotEntry ? sketchEditDraft : null;
+  const resolveSketchValue = useCallback(
+    (value: ParamValue) =>
+      evalParamValue(value, parameterScope.scope, doc?.units) ?? undefined,
+    [parameterScope.scope, doc?.units]
+  );
+  const sketchEditOverlay = useSketchEditPreview(
+    doc,
+    editingSketchNode,
+    // Fillet marks its own corners.
+    sketchFilletPending || interaction.mode !== 'sketch'
+      ? null
+      : interaction.session.pendingEdit,
+    sketchEditValueOpen,
+    sketchEditTyped,
+    resolveSketchValue
   );
   const selectedSketchConstraintId =
     interaction.mode === 'sketch'
@@ -30648,6 +30686,7 @@ export function App() {
           anchor,
           documentVersion: base.version
         });
+        setSketchEditTyped({ value: Number(initial), raw: initial });
         setKeypad({
           kind: 'sketch-edit',
           label,
@@ -42510,7 +42549,7 @@ export function App() {
               sketchExitArmedAtRef.current = step.armedAt;
               if (!step.leave) {
                 setStatus(
-                  'Press Esc again to leave the sketch, or choose Finish sketch. Your geometry is kept either way.'
+                  'Esc again leaves the sketch. Your geometry is kept.'
                 );
                 return;
               }
@@ -44702,6 +44741,12 @@ export function App() {
       }
       onToggleConstruction={() => void handleToggleSketchConstruction()}
       selectionCount={sketchSelectedObjectIds(interaction.session).length}
+      selectionKinds={sketchSelectedObjectIds(interaction.session).flatMap(
+        (id) => {
+          const node = doc?.nodes[id as EntityId];
+          return node?.kind === 'sketch-object' ? [node.data.objectKind] : [];
+        }
+      )}
       selectionConstruction={sketchSelectionConstruction}
       composite={selectedComposite}
       onResizeComposite={(size, expressions) => {
@@ -44726,6 +44771,9 @@ export function App() {
     hint?: string
   ) => {
     if (kind === 'fillet' || sketchFilletPending) sketchFillet.reset();
+    // A second press puts the tool down, and another tool takes its place:
+    // either way the value it was still asking for goes with it.
+    if (sketchEditValueOpen) cancelOpenKeypad();
     dispatchInteraction({ type: 'sketch-edit-tool', kind });
     if (kind === 'fillet') {
       setStatus('Pick the corners to round.');
@@ -44858,6 +44906,7 @@ export function App() {
         }
         canConstrain={Boolean(interaction.session.sketchId)}
         pendingEdit={interaction.session.pendingEdit}
+        valueTool={sketchEditValueOpen?.kind}
         modifyOptions={interaction.session.modifyOptions}
         onModifyOptions={(options) =>
           dispatchInteraction({ type: 'sketch-modify-options', options })
@@ -45240,21 +45289,23 @@ export function App() {
   // The sketch rail has no header: the sketch's name heads its palette
   // flyout and the status line says a sketch is open.
   const columnHeader = null;
-  // Finish closes the sketch card at its foot, where the eye ends up after
-  // the tools; every sketch edit is already committed, so there is nothing
-  // to discard.
-  const columnFooter = regularSketch ? (
-    <button
-      type="button"
-      className="workspace-column-finish"
-      title="Finish sketch"
-      aria-label="Finish sketch"
-      onClick={() => void finishSketchSession()}
-    >
-      <Check size={16} aria-hidden="true" />
-      <span className="workspace-column-finish-label">Finish sketch</span>
-    </button>
-  ) : null;
+  // Over the stage's top: what is being sketched, where, and Finish, which
+  // was an unlabelled tick at the tools' foot in the active tool's colour.
+  // Every sketch edit is already committed, so there is nothing to discard.
+  const sketchHeading =
+    regularSketch && interaction.mode === 'sketch' ? (
+      <SketchHeading
+        name={interaction.session.sketchId ? editingSketchName : 'New sketch'}
+        place={
+          sketchOverviewPlane?.type === 'canonical'
+            ? `${PLANE_LABELS[sketchOverviewPlane.plane].split(' ')[0]}${sketchOverviewOffset ? ` at ${formatDocumentLength(doc, sketchOverviewOffset)}` : ''}`
+            : sketchOverviewPlane?.type === 'face'
+              ? 'On a face'
+              : null
+        }
+        onFinish={() => void finishSketchSession()}
+      />
+    ) : null;
   // Direct-mode strips (plane picking, direct extrude) keep floating over
   // the viewport; the column shows the palette so the tool can be changed.
   const columnTools =
@@ -46440,11 +46491,7 @@ export function App() {
             }}
           />
         ) : (
-          <WorkspaceColumn
-            header={columnHeader}
-            tools={columnTools}
-            footer={columnFooter}
-          />
+          <WorkspaceColumn header={columnHeader} tools={columnTools} />
         )
       }
       viewer={
@@ -46828,6 +46875,7 @@ export function App() {
             }}
             sketchMode={modelingLocked ? null : sketchModeForViewer}
             sketchFillet={modelingLocked ? null : filletHud}
+            sketchEdit={modelingLocked ? null : sketchEditOverlay}
             sketchTextAnchorRef={sketchTextAnchorRef}
             onSketchCommit={handleSketchCommit}
             onSketchCommitComposite={handleSketchCommitComposite}
@@ -47244,6 +47292,7 @@ export function App() {
                 ? heldFaceSetBody(heldFaces)
                 : null
             }
+            stageHeading={sketchHeading}
             modeOverlay={
               modelingLocked ? (
                 <>
@@ -47485,6 +47534,13 @@ export function App() {
                               : undefined
                           }
                         : {})}
+                      {...(keypad.kind === 'sketch-edit'
+                        ? {
+                            onEntryError: (error: string | null) => {
+                              if (error) setSketchEditTyped(null);
+                            }
+                          }
+                        : {})}
                       // A value the kernel checks as it is typed is Ready
                       // only once the value on screen has built.
                       {...(keypad.kind === 'edge' ||
@@ -47494,10 +47550,12 @@ export function App() {
                         : {})}
                       onUiStateChange={setKeypadUi}
                       onPreview={(value, raw) => {
-                        if (
-                          keypad.kind === 'sketch-dimension' ||
-                          keypad.kind === 'sketch-edit'
-                        ) {
+                        if (keypad.kind === 'sketch-dimension') return;
+                        if (keypad.kind === 'sketch-edit') {
+                          setSketchEditTyped({
+                            value,
+                            raw: raw ?? String(value)
+                          });
                           return;
                         }
                         if (keypad.kind === 'extrude') {
@@ -47652,9 +47710,7 @@ export function App() {
                       // Every other way into a sketch says so; this one left
                       // whatever the last message was standing over a
                       // workspace that had just changed underneath it.
-                      setStatus(
-                        `Editing ${sketch.name} · Finish sketch when done.`
-                      );
+                      setStatus(`Editing ${sketch.name}.`);
                     }
                   }}
                 >

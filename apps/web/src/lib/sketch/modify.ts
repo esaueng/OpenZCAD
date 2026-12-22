@@ -385,7 +385,7 @@ export function curveCrossings(
 }
 
 /** Where a point sits along a curve: 0…1 on a line, radians on a round. */
-function curveParam(curve: Curve2, point: Point2): number {
+export function curveParam(curve: Curve2, point: Point2): number {
   if (curve.kind === 'line') {
     const ab = sub(curve.b, curve.a);
     return dot(sub(point, curve.a), ab) / dot(ab, ab);
@@ -394,6 +394,17 @@ function curveParam(curve: Curve2, point: Point2): number {
   return curve.kind === 'circle'
     ? normalizeAngle(angle)
     : normalizeAngle(angle - curve.start);
+}
+
+/** The part of a line or arc between two of its parameters. */
+function curveSpan(
+  curve: Exclude<Curve2, { kind: 'circle' }>,
+  from: number,
+  to: number
+): Curve2 {
+  return curve.kind === 'line'
+    ? { kind: 'line', a: pointOnCurve(curve, from), b: pointOnCurve(curve, to) }
+    : { ...curve, start: curve.start + from, sweep: to - from };
 }
 
 function pointOnCurve(curve: Curve2, param: number): Point2 {
@@ -428,7 +439,7 @@ function newEntityId(): EntityId {
 
 function withConstruction<T extends SketchObjectData>(
   data: T,
-  source: SketchObjectData
+  source: Pick<SketchObjectData, 'construction'>
 ): T {
   return source.construction ? { ...data, construction: true } : data;
 }
@@ -439,7 +450,7 @@ function lineObject(a: Point2, b: Point2): LineData {
 
 export function curveObject(
   curve: Curve2,
-  source: SketchObjectData
+  source: Pick<SketchObjectData, 'construction'>
 ): SketchObjectData {
   if (curve.kind === 'line') {
     return withConstruction(lineObject(curve.a, curve.b), source);
@@ -820,6 +831,8 @@ export type SketchModifyPlan =
       label: string;
       message: string;
       commands: AnyCommand[];
+      /** What Trim cuts away, so the pointer can show it before the click. */
+      removed?: Curve2;
       /**
        * Relations the tool would add unless the sketch already implies
        * them, appended after `commands`. Only a solve can tell, so the
@@ -948,7 +961,8 @@ function deleteWhole(
   sketch: SketchNode,
   sketchId: SketchId,
   objectId: EntityId,
-  kind: string
+  kind: string,
+  removed: Curve2
 ): SketchModifyPlan {
   if (referenceDimensionsOn(sketch, objectId)) {
     return {
@@ -963,6 +977,7 @@ function deleteWhole(
     status: 'commands',
     label: 'Trim',
     message: `Trim removed the whole ${kind}: nothing crosses it.${droppedNote(dropped)}`,
+    removed,
     commands: [
       commandFactories.deleteSketchObject(
         { sketchId, objectId },
@@ -1074,7 +1089,7 @@ export function planSketchTrim(
     .sort((a, b) => a.param - b.param)[0];
   const kindName = curve.kind;
   if (!below && !above) {
-    return deleteWhole(sketch, sketchId, id, kindName);
+    return deleteWhole(sketch, sketchId, id, kindName, curve);
   }
 
   const startRef: SketchPointRef = { objectId: id, point: 'start' };
@@ -1103,6 +1118,9 @@ export function planSketchTrim(
       status: 'commands',
       label: 'Trim',
       message: `Trim shortened the ${kindName}.${droppedNote(remap.dropped)}`,
+      removed: keepStart
+        ? curveSpan(curve, cut.param, span)
+        : curveSpan(curve, 0, cut.param),
       commands: [
         ...remap.release,
         commandFactories.updateSketchObject(
@@ -1187,6 +1205,7 @@ export function planSketchTrim(
     status: 'commands',
     label: 'Trim',
     message: `Trim split the ${kindName} in two.${droppedNote(remap.dropped)}`,
+    removed: curveSpan(curve, below.param, above.param),
     commands: [
       ...remap.release,
       commandFactories.updateSketchObject(
@@ -1470,7 +1489,7 @@ function trimCircle(
   }
   const kind = data.objectKind === 'arc' ? 'arc' : 'circle';
   if (distinct.length === 0) {
-    return deleteWhole(sketch, sketchId, id, kind);
+    return deleteWhole(sketch, sketchId, id, kind, curve);
   }
   if (distinct.length === 1) {
     return {
@@ -1492,6 +1511,13 @@ function trimCircle(
   const before =
     [...distinct].reverse().find((c) => c.param <= click) ?? distinct.at(-1)!;
   const after = distinct.find((c) => c.param > click) ?? distinct[0]!;
+  const removed: Curve2 = {
+    kind: 'arc',
+    c: curve.c,
+    r: curve.r,
+    start: before.param,
+    sweep: normalizeAngle(after.param - before.param)
+  };
   if (data.objectKind === 'arc') {
     // Already an arc: it keeps its identity and gets new ends; whatever
     // sat on the old seam goes with it.
@@ -1513,6 +1539,7 @@ function trimCircle(
       status: 'commands',
       label: 'Trim',
       message: `Trim opened the full arc.${droppedNote(remap.dropped)}`,
+      removed,
       commands: [
         ...remap.release,
         commandFactories.updateSketchObject(
@@ -1563,6 +1590,7 @@ function trimCircle(
     status: 'commands',
     label: 'Trim',
     message: `Trim turned the circle into an arc.${droppedNote(remap.dropped)}`,
+    removed,
     commands: [
       commandFactories.addSketchObjects(
         { sketchId, objects: [arc], ids: { objectNodeIds: [arcId] } },

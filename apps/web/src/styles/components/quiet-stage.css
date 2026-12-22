@@ -4511,7 +4511,7 @@ button.model-panel-grip[aria-expanded='true'] {
 
 /* In a sketch the column is the sketch rail, the verb rail's twin: draw,
    modify, solve and the utilities as one icon column, the palette button
-   at its foot and Finish under it. The overview, the settings and the
+   at its foot. The overview, the settings and the
    selected entity's editor open beside it as flyouts. */
 .workspace-column .sketch-rail {
   position: static;
@@ -4611,9 +4611,11 @@ button.model-panel-grip[aria-expanded='true'] {
    "4 DOF" just fits the rail's 30px on one line; a count of 10 or more
    wraps "DOF" under it, two 10px lines in the same 22px, rather than
    running "12 DOF" out past the chip's right border. */
-.workspace-column .sketch-rail button.sketch-dof-chip {
+.workspace-column .sketch-rail .sketch-dof-chip {
+  flex: none;
   width: 30px;
   height: 22px;
+  box-sizing: border-box;
   padding: 0;
   color: var(--color-accent);
   background: var(--color-accent-dim);
@@ -4625,6 +4627,15 @@ button.model-panel-grip[aria-expanded='true'] {
   letter-spacing: -0.02em;
   line-height: 10px;
   white-space: normal;
+}
+
+/* Nothing solved yet: the slot, without a claim. */
+.workspace-column .sketch-rail span.sketch-dof-chip {
+  display: grid;
+  place-items: center;
+  color: var(--color-text-subtle);
+  background: transparent;
+  border-color: var(--color-border);
 }
 
 .workspace-column .sketch-rail button.sketch-dof-chip[data-state='defined'] {
@@ -4741,29 +4752,72 @@ button.model-panel-grip[aria-expanded='true'] {
   font-weight: normal;
 }
 
-/* Finish is the column's foot, lit like the primary verb. */
-.workspace-column-footer {
+/* The open sketch, over the middle of the stage between the docks: its name
+   and plane, then Finish, the mode's one solid button besides the tool in
+   hand. The strip passes presses; only the card takes them. */
+.sketch-heading {
+  position: absolute;
+  top: var(--stage-top);
+  right: var(--lane-right);
+  left: var(--lane-inset);
+  z-index: calc(var(--z-viewer-overlay) + 2);
   display: flex;
   justify-content: center;
-  padding: 2px 0 5px;
-  border-top: 0;
+  container-type: inline-size;
+  pointer-events: none;
 }
 
-.workspace-column-footer .workspace-column-finish {
-  width: 30px;
-  height: 30px;
-  padding: 0;
-  justify-content: center;
-  border-radius: var(--radius-md);
-}
-
-.workspace-column-finish-label {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip: rect(0 0 0 0);
+.sketch-heading-card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: 3px 3px 3px 12px;
+  color: var(--color-text);
+  background: var(--color-surface);
+  border: var(--border-thin);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--surface-rim), var(--shadow-2);
+  font-size: var(--fs-sm);
   white-space: nowrap;
+  pointer-events: auto;
+}
+
+.sketch-heading-card > svg {
+  flex: none;
+  color: var(--color-text-muted);
+}
+
+.sketch-heading-name {
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+}
+
+.sketch-heading-place {
+  flex: none;
+  color: var(--color-text-muted);
+}
+
+.sketch-heading-place::before {
+  content: '· ';
+}
+
+.sketch-heading-card > .primary {
+  flex: none;
+  min-height: 28px;
+  margin-left: 4px;
+  padding: 0 10px 0 8px;
+  gap: 6px;
+}
+
+@container (max-width: 300px) {
+  .sketch-heading-place {
+    display: none;
+  }
 }
 
 /* The flyouts beside the rail: the selected entity's editor, then the
@@ -4868,30 +4922,54 @@ button.model-panel-grip[aria-expanded='true'] {
   overflow: visible;
 }
 
-/* A narrow editor also needs a separate row for Close when its heading
-   and the button no longer fit side by side. */
-.sketch-flyouts .sketch-entity-editor header {
-  flex-wrap: wrap;
-}
-
-.sketch-flyouts .sketch-entity-editor header > div {
+.sketch-flyouts .sketch-entity-editor header > :is(div, strong) {
   min-width: 0;
   overflow-wrap: anywhere;
 }
 
-/* A phone-width flyout puts Apply under Delete rather than past the edge. */
-.sketch-flyouts .sketch-entity-editor footer {
-  flex-wrap: wrap;
-}
-
+/* Delete, Construction, Apply on one line; only a phone-width flyout, with
+   no room for the words, puts Apply under the others. */
 .sketch-flyouts .sketch-entity-editor footer button {
   min-width: 0;
   max-width: 100%;
-  height: auto;
-  min-height: 32px;
-  flex-wrap: wrap;
-  white-space: normal;
-  overflow-wrap: anywhere;
+}
+
+@media (max-width: 640px) {
+  .sketch-flyouts .sketch-entity-editor :is(header, footer) {
+    flex-wrap: wrap;
+  }
+}
+
+/* The editor is beside the shape it edits, not over the stage: past this
+   height it scrolls. Text being placed keeps its height, for its own
+   fields and Place. */
+@media (min-width: 641px) {
+  .viewer-area
+    .workspace-column-float
+    .sketch-flyouts:has(> .sketch-entity-dock:only-child):not(
+      :has(.sketch-text-card)
+    ) {
+    max-height: min(456px, 52dvh);
+    padding: 0;
+    /* The surface is the scroller's: on the dock inside it, a cut left the
+       card with no bottom edge. */
+    background: var(--color-surface);
+    border: var(--border-thin);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--surface-rim), var(--shadow-2);
+    animation: oz-fade var(--dur-fast) var(--ease-out);
+  }
+
+  .viewer-area
+    .workspace-column-float
+    .sketch-flyouts:not(:has(.sketch-text-card))
+    > .sketch-entity-dock:only-child {
+    background: none;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    animation: none;
+  }
 }
 
 .sketch-flyouts .sketch-palette-header > span {

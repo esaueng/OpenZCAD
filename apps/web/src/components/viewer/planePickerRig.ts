@@ -39,8 +39,8 @@ const CHAMFER_PX = 16;
 /** Trim of the small fillet on each chamfer vertex; under half a chamfer edge. */
 const FILLET_PX = 5;
 const FILLET_SEGMENTS = 8;
-/** Height of the label's ink (cap height of the two letters). */
-const LABEL_INK_PX = 13;
+/** Cap height of the label. */
+const LABEL_INK_PX = 11;
 /**
  * Inset of the label's ink box from the two outer edges, chosen so its gap to
  * the chamfer equals its gap to the edges: (2m − c)/√2 = m.
@@ -66,6 +66,13 @@ const HOVER: PanelLook = { fill: 0.3, border: 1, label: 1 };
 const DIMMED: PanelLook = { fill: 0.04, border: 0.3, label: 0.3 };
 /** Hidden border opacity relative to the visible one. */
 const HIDDEN_BORDER_SCALE = 0.45;
+
+/** What each panel says: the plane chooser's own name for it, and its axes. */
+const PLANE_LABEL: Record<PlaneId, string> = {
+  XY: 'Top XY',
+  XZ: 'Front XZ',
+  YZ: 'Right YZ'
+};
 
 /** Axis colors, matching the viewport's origin axes. */
 const PLANE_COLOR: Record<PlaneId, number> = {
@@ -216,7 +223,7 @@ function panelOutline(): THREE.Vector2[] {
   return outline;
 }
 
-/** Ink box of the label text, centred on its canvas, as a texture. */
+/** The label's capitals, centred on its canvas, as a texture. */
 function labelTexture(plane: PlaneId): {
   texture: THREE.CanvasTexture;
   aspect: number;
@@ -225,7 +232,7 @@ function labelTexture(plane: PlaneId): {
 } | null {
   if (typeof document === 'undefined') return null;
   const canvas = document.createElement('canvas');
-  canvas.width = 256;
+  canvas.width = 512;
   canvas.height = 128;
   let context: CanvasRenderingContext2D | null;
   try {
@@ -239,27 +246,29 @@ function labelTexture(plane: PlaneId): {
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   const font = '700 88px "Geist Mono", ui-monospace, Menlo, monospace';
-  const result = { texture, aspect: 2, inkWidth: 0.5, inkHeight: 0.55 };
+  const result = { texture, aspect: 4, inkWidth: 0.5, inkHeight: 0.5 };
+  const text = PLANE_LABEL[plane];
   const draw = () => {
     g.clearRect(0, 0, canvas.width, canvas.height);
     g.font = font;
     g.textAlign = 'left';
     g.textBaseline = 'alphabetic';
-    const m = g.measureText(plane);
+    const m = g.measureText(text);
     const left = m.actualBoundingBoxLeft ?? 0;
     const right = m.actualBoundingBoxRight ?? m.width;
-    const ascent = m.actualBoundingBoxAscent ?? 64;
-    const descent = m.actualBoundingBoxDescent ?? 0;
+    // The axes' capitals, so the "p" of Top does not make that panel's
+    // label smaller than the other two.
+    const caps = g.measureText(plane).actualBoundingBoxAscent ?? 64;
     const x = canvas.width / 2 - (right - left) / 2;
-    const y = canvas.height / 2 + (ascent - descent) / 2;
+    const y = canvas.height / 2 + caps / 2;
     g.lineJoin = 'round';
     g.lineWidth = 14;
     g.strokeStyle = 'rgba(15, 18, 22, 0.85)';
-    g.strokeText(plane, x, y);
+    g.strokeText(text, x, y);
     g.fillStyle = `#${PLANE_COLOR[plane].toString(16).padStart(6, '0')}`;
-    g.fillText(plane, x, y);
+    g.fillText(text, x, y);
     result.inkWidth = (left + right) / canvas.width;
-    result.inkHeight = (ascent + descent) / canvas.height;
+    result.inkHeight = caps / canvas.height;
     texture.needsUpdate = true;
   };
   draw();

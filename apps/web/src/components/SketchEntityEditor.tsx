@@ -13,10 +13,18 @@ import {
 } from '@openzcad/shared';
 import type { SketchConstraintToolKind } from '../lib/interaction/machine';
 import { CONSTRAINT_ICONS } from './constraintIcons';
-import { Construction, Link2Off, Repeat2, Trash2, X } from 'lucide-react';
+import {
+  ChevronRight,
+  Construction,
+  Link2Off,
+  Repeat2,
+  Trash2,
+  X
+} from 'lucide-react';
 import { ExprInput } from './ExprInput';
 import { previewExpression } from '../lib/model';
 import { TextObjectFields, type TextAttributes } from './TextObjectFields';
+import { Tooltip } from './Tooltip';
 
 /**
  * I01: where a projected entity came from, for its card. A linked one is
@@ -101,6 +109,8 @@ interface SketchEntityEditorProps {
    * applies to all of them and says so.
    */
   selectionCount?: number;
+  /** What each of them is, for a card about several. */
+  selectionKinds?: readonly SketchObjectData['objectKind'][];
   /**
    * Whether the selected entities are construction: all, none, or `mixed`.
    * Absent reads the primary entity alone.
@@ -452,6 +462,17 @@ function entityTitle(data: SketchObjectData): string {
   return `${data.closed === true ? 'closed ' : ''}${data.method} spline`;
 }
 
+/** Several picked: "4 lines", or "3 entities" of more than one kind. */
+function selectionTitle(
+  count: number,
+  kinds: readonly SketchObjectData['objectKind'][] = []
+): string {
+  const [kind] = kinds;
+  return kind && kinds.every((other) => other === kind)
+    ? `${count} ${kind}s`
+    : `${count} entities`;
+}
+
 /** A refusal about particular fields, each marked with its own note. */
 interface FieldsError {
   message: string;
@@ -606,6 +627,7 @@ export function SketchEntityEditor({
   onDelete,
   onToggleConstruction,
   selectionCount = 1,
+  selectionKinds,
   selectionConstruction,
   onClose,
   constraints,
@@ -670,12 +692,59 @@ export function SketchEntityEditor({
 
   function submit(event: FormEvent) {
     event.preventDefault();
-    if (valid && !unchanged && !disabled && !linked) {
+    if (valid && !unchanged && !disabled && !linked && !several) {
       const authored =
         authoredData?.objectKind === data.objectKind ? authoredData : data;
       onApply(nextData(authored, values, textAttrs, data));
     }
   }
+
+  // Several picked: the values are one entity's, and typing into them moved
+  // that one alone. The card says what is picked and what acts on them all.
+  const several = selectionCount > 1;
+  const dimensions = constraints?.filter(({ editable }) => editable) ?? [];
+  const relations = constraints?.filter(({ editable }) => !editable) ?? [];
+  const constraintList = (items: readonly EntityConstraintItem[]) => (
+    <ul className="sketch-constraint-list">
+      {items.map(({ constraintId, kind, label, editable }) => {
+        const Icon = CONSTRAINT_ICONS[kind];
+        return (
+          <li key={constraintId}>
+            <Icon size={12} aria-hidden="true" />
+            {editable ? (
+              <button
+                type="button"
+                className="sketch-constraint-edit"
+                title={`Edit constraint: ${label}`}
+                aria-label={`Edit constraint: ${label}`}
+                disabled={disabled}
+                onClick={(event) =>
+                  onEditConstraint?.(constraintId, {
+                    x: event.clientX,
+                    y: event.clientY
+                  })
+                }
+              >
+                {label}
+              </button>
+            ) : (
+              <span title={label}>{label}</span>
+            )}
+            <button
+              type="button"
+              className="row-delete"
+              title={`Delete constraint: ${label}`}
+              aria-label={`Delete constraint: ${label}`}
+              disabled={disabled}
+              onClick={() => onDeleteConstraint?.(constraintId)}
+            >
+              <Trash2 size={12} aria-hidden="true" />
+            </button>
+          </li>
+        );
+      })}
+    </ul>
+  );
 
   // The constraints are a sibling card, not part of the form: the form's
   // label space belongs to its value fields, and a "Radius" tool inside it
@@ -688,10 +757,11 @@ export function SketchEntityEditor({
         onSubmit={submit}
       >
         <header>
-          <div>
-            <span className="eyebrow">Sketch entity</span>
-            <strong>{entityTitle(data)}</strong>
-          </div>
+          <strong>
+            {several
+              ? selectionTitle(selectionCount, selectionKinds)
+              : entityTitle(data)}
+          </strong>
           <button
             type="button"
             className="icon-button"
@@ -702,7 +772,7 @@ export function SketchEntityEditor({
           </button>
         </header>
         <fieldset disabled={disabled} className="sketch-entity-values">
-          {textAttrs && (
+          {textAttrs && !several && (
             <TextObjectFields value={textAttrs} onChange={setTextAttrs} />
           )}
           {promotionSource && (
@@ -714,31 +784,33 @@ export function SketchEntityEditor({
               Undo conversion to restore the parametric shape.
             </p>
           )}
-          <fieldset disabled={linked} className="sketch-entity-fields">
-            {fields.map(({ key, label, dimension = 'length' }) => (
-              <ExprInput
-                key={key}
-                // Every value says its unit (I11); the field keeps its
-                // plain name for assistive tech and the keyboard.
-                label={
-                  dimension === 'length'
-                    ? `${label} (${units === 'inch' ? 'in' : units})`
-                    : dimension === 'angle'
-                      ? `${label} (°)`
-                      : label
-                }
-                ariaLabel={dimension === 'number' ? undefined : label}
-                value={values[key] ?? ''}
-                scope={scope}
-                quantity={{ documentUnits: units, dimension }}
-                error={fieldErrors?.[key]}
-                onChange={(value) =>
-                  setValues((current) => ({ ...current, [key]: value }))
-                }
-              />
-            ))}
-          </fieldset>
-          {!valid && (
+          {!several && (
+            <fieldset disabled={linked} className="sketch-entity-fields">
+              {fields.map(({ key, label, dimension = 'length' }) => (
+                <ExprInput
+                  key={key}
+                  // Every value says its unit (I11); the field keeps its
+                  // plain name for assistive tech and the keyboard.
+                  label={
+                    dimension === 'length'
+                      ? `${label} (${units === 'inch' ? 'in' : units})`
+                      : dimension === 'angle'
+                        ? `${label} (°)`
+                        : label
+                  }
+                  ariaLabel={dimension === 'number' ? undefined : label}
+                  value={values[key] ?? ''}
+                  scope={scope}
+                  quantity={{ documentUnits: units, dimension }}
+                  error={fieldErrors?.[key]}
+                  onChange={(value) =>
+                    setValues((current) => ({ ...current, [key]: value }))
+                  }
+                />
+              ))}
+            </fieldset>
+          )}
+          {!valid && !several && (
             <p className="form-error" role="alert">
               {semanticMessage ??
                 'Fix invalid values before applying this edit.'}
@@ -752,15 +824,17 @@ export function SketchEntityEditor({
             </p>
           )}
           <footer>
-            <button
-              type="button"
-              className="secondary danger"
-              disabled={disabled}
-              onClick={onDelete}
-            >
-              <Trash2 size={13} aria-hidden="true" />
-              Delete
-            </button>
+            <Tooltip label="Delete">
+              <button
+                type="button"
+                className="icon-button danger"
+                aria-label="Delete"
+                disabled={disabled}
+                onClick={onDelete}
+              >
+                <Trash2 size={14} aria-hidden="true" />
+              </button>
+            </Tooltip>
             {onToggleConstruction && (
               <button
                 type="button"
@@ -786,13 +860,15 @@ export function SketchEntityEditor({
                   : 'Construction'}
               </button>
             )}
-            <button
-              type="submit"
-              className="primary"
-              disabled={!valid || unchanged || disabled || linked}
-            >
-              Apply
-            </button>
+            {!several && (
+              <button
+                type="submit"
+                className="primary"
+                disabled={!valid || unchanged || disabled || linked}
+              >
+                Apply
+              </button>
+            )}
           </footer>
           {promotionSource && onReleaseShapeConstraints && (
             <>
@@ -816,7 +892,7 @@ export function SketchEntityEditor({
               </button>
             </>
           )}
-          {convertible && (
+          {convertible && !several && (
             <>
               <p className="muted">
                 Turn this shape into editable lines. Undo restores it.
@@ -838,7 +914,7 @@ export function SketchEntityEditor({
           )}
         </fieldset>
       </form>
-      {projection && (
+      {projection && !several && (
         <section
           className="sketch-entity-constraints sketch-entity-projection"
           aria-label="Projection"
@@ -887,7 +963,7 @@ export function SketchEntityEditor({
           )}
         </section>
       )}
-      {composite && (
+      {composite && !several && (
         <SketchCompositeCard
           // A new stored size is a new card: the fields start from it.
           key={`${composite.compositeId}:${JSON.stringify(composite.size)}`}
@@ -900,53 +976,21 @@ export function SketchEntityEditor({
           }
         />
       )}
-      {constraints && constraints.length > 0 && (
+      {constraints && constraints.length > 0 && !several && (
         <section className="sketch-entity-constraints" aria-label="Constraints">
-          <span className="eyebrow">Constraints</span>
-          <p className="muted">
-            These constraints control this geometry.
-            {constraints.some(({ editable }) => editable) &&
-              ' Edit a driving dimension below to resize it.'}
-          </p>
-          <ul className="sketch-constraint-list">
-            {constraints.map(({ constraintId, kind, label, editable }) => {
-              const Icon = CONSTRAINT_ICONS[kind];
-              return (
-                <li key={constraintId}>
-                  <Icon size={12} aria-hidden="true" />
-                  {editable ? (
-                    <button
-                      type="button"
-                      className="sketch-constraint-edit"
-                      title={`Edit constraint: ${label}`}
-                      aria-label={`Edit constraint: ${label}`}
-                      disabled={disabled}
-                      onClick={(event) =>
-                        onEditConstraint?.(constraintId, {
-                          x: event.clientX,
-                          y: event.clientY
-                        })
-                      }
-                    >
-                      {label}
-                    </button>
-                  ) : (
-                    <span title={label}>{label}</span>
-                  )}
-                  <button
-                    type="button"
-                    className="row-delete"
-                    title={`Delete constraint: ${label}`}
-                    aria-label={`Delete constraint: ${label}`}
-                    disabled={disabled}
-                    onClick={() => onDeleteConstraint?.(constraintId)}
-                  >
-                    <Trash2 size={12} aria-hidden="true" />
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
+          {/* A driving dimension is a size to edit, so it stays in sight; the
+              relations drawn with the shape (five on a plain rectangle's
+              side) are counted, and open when they are wanted. */}
+          {dimensions.length > 0 && constraintList(dimensions)}
+          {relations.length > 0 && (
+            <details>
+              <summary>
+                <ChevronRight size={12} aria-hidden="true" />
+                Constraints · {relations.length}
+              </summary>
+              {constraintList(relations)}
+            </details>
+          )}
         </section>
       )}
     </div>
@@ -987,14 +1031,17 @@ function SketchCompositeCard({
           { key: 'width', label: 'Width' },
           { key: 'height', label: 'Height' }
         ];
-  const [values, setValues] = useState<Record<string, string>>(() =>
-    Object.fromEntries(
-      Object.entries(composite.size).map(([key, value]) => [
-        key,
-        composite.expressions?.[key as keyof typeof composite.expressions] ??
-          formatSize(value)
-      ])
-    )
+  const stored: Record<string, string> = Object.fromEntries(
+    Object.entries(composite.size).map(([key, value]) => [
+      key,
+      composite.expressions?.[key as keyof typeof composite.expressions] ??
+        formatSize(value)
+    ])
+  );
+  const [values, setValues] = useState(stored);
+  // As the entity's own Apply: nothing typed, nothing to write (#2209).
+  const unchanged = fields.every(
+    ({ key }) => values[key]?.trim() === stored[key]
   );
   const resolved = fields.map(({ key }) =>
     previewExpression(values[key] ?? '', scope, {
@@ -1008,7 +1055,7 @@ function SketchCompositeCard({
   const valid = numbers.every((value) => Number.isFinite(value) && value > 0);
   function submit(event: FormEvent) {
     event.preventDefault();
-    if (!valid || disabled) return;
+    if (!valid || unchanged || disabled) return;
     // A plain number moves the shape once, as a drag does; an expression
     // (a parameter, say) keeps driving it.
     const expressions = Object.fromEntries(
@@ -1031,12 +1078,10 @@ function SketchCompositeCard({
       onSubmit={submit}
     >
       <header>
-        <div>
-          <span className="eyebrow">
-            Side {composite.side} of {composite.sides}
-          </span>
-          <strong>{composite.title}</strong>
-        </div>
+        <strong>{composite.title}</strong>
+        <span className="muted">
+          Side {composite.side} of {composite.sides}
+        </span>
       </header>
       <fieldset disabled={disabled} className="sketch-entity-values">
         <div className="sketch-entity-fields">
@@ -1063,9 +1108,9 @@ function SketchCompositeCard({
           <button
             type="submit"
             className="primary"
-            disabled={!valid || disabled}
+            disabled={!valid || unchanged || disabled}
           >
-            Resize
+            Apply
           </button>
         </footer>
       </fieldset>

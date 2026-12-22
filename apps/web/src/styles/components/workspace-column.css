@@ -83,24 +83,6 @@
   white-space: nowrap;
 }
 
-.workspace-column-finish {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 28px;
-  padding: 0 9px 0 7px;
-  color: var(--color-on-accent);
-  background: var(--color-accent);
-  border-radius: var(--radius-md);
-  font-size: var(--fs-sm);
-  font-weight: var(--fw-medium);
-  white-space: nowrap;
-}
-
-.workspace-column-finish:hover {
-  background: var(--color-accent-hi);
-}
-
 .workspace-column-tools {
   /* The tools never take more than half the column: with every group open
      they ran to ~600px and left the model browser a 130px keyhole on a
@@ -533,6 +515,17 @@
 
 .workspace.column-layout .sketch-dim-label[data-editing='true']::after {
   content: 'Enter places · Backspace edits · Esc cancels';
+}
+
+.workspace.column-layout
+  .sketch-dim-label[data-editing='true'][data-tabs]::after {
+  content: 'Tab next · Enter places · Esc cancels';
+}
+
+.sketch-dim-label > .is-active {
+  text-decoration: underline 2px;
+  text-decoration-color: var(--color-accent);
+  text-underline-offset: 3px;
 }
 
 /* ── Narrow windows ── */

@@ -1410,15 +1410,34 @@
   margin-bottom: 10px;
 }
 
+/* "Rectangle   Side 3 of 4": two sizes of text on one line. */
+.sketch-entity-editor header:has(> .muted) {
+  align-items: baseline;
+}
+
 .sketch-entity-editor header > div {
   display: grid;
   gap: 2px;
 }
 
-/* Sentence case: the entity's kind (line, arc, …) starts with a capital.
-   Capitalising every word set the eyebrow as "Sketch Entity". */
-.sketch-entity-editor header > div > strong::first-letter {
+/* The entity's name and Close stand on one line. */
+.sketch-entity-editor header .icon-button {
+  margin: -4px -4px -4px 0;
+}
+
+/* Sentence case: the entity's kind (line, arc, …) starts with a capital. */
+.sketch-entity-editor header strong::first-letter {
   text-transform: uppercase;
+}
+
+/* Delete at the start, the construction toggle, Apply at the end. */
+.sketch-entity-editor footer > .primary {
+  margin-left: auto;
+}
+
+.sketch-entity-editor footer > .icon-button.danger {
+  flex: none;
+  color: var(--color-error-text);
 }
 
 .sketch-entity-editor .eyebrow {
@@ -1479,6 +1498,33 @@
   font-weight: var(--fw-medium);
   letter-spacing: var(--ls-eyebrow);
   text-transform: var(--tt-eyebrow);
+}
+
+.sketch-entity-constraints summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--color-text-muted);
+  cursor: pointer;
+  font-size: var(--fs-sm);
+  list-style: none;
+}
+
+.sketch-entity-constraints summary::-webkit-details-marker {
+  display: none;
+}
+
+.sketch-entity-constraints summary > svg {
+  flex: none;
+  transition: transform var(--dur-fast) var(--ease-out);
+}
+
+.sketch-entity-constraints details[open] > summary > svg {
+  transform: rotate(90deg);
+}
+
+.sketch-entity-constraints details[open] > .sketch-constraint-list {
+  margin-top: 6px;
 }
 
 /* I01: a projected entity's source and its link actions. */
@@ -1592,10 +1638,12 @@
  * a way out rather than a fourth plane to choose.
  */
 .sketch-plane-dismiss {
-  display: inline-flex;
-  gap: 6px;
-  align-items: center;
-  padding: 3px 6px;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  margin: -4px -4px -4px 0;
+  padding: 0;
   color: var(--color-text-muted);
   font-size: var(--fs-sm);
   line-height: 1;
@@ -1603,15 +1651,6 @@
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
   cursor: pointer;
-}
-
-.sketch-plane-dismiss kbd {
-  padding: 1px 4px;
-  color: var(--color-text-subtle);
-  font-family: var(--font-mono);
-  font-size: var(--fs-mini);
-  border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-sm);
 }
 
 .sketch-plane-dismiss:hover {
@@ -1623,7 +1662,10 @@
    a button, in place of a key a phone lacks and a × a finger can miss. The
    compact sheet gives it a finger's width and height. */
 .sketch-plane-dismiss.is-labelled {
+  width: auto;
+  height: auto;
   min-height: 44px;
+  margin: 0;
   padding: 0 var(--sp-3);
   color: var(--color-text);
   font-size: var(--fs-sm);

@@ -8,6 +8,7 @@
  */
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import type { ComponentProps } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import type { SketchObjectData } from '@openzcad/shared';
 import { SketchEntityEditor } from './SketchEntityEditor';
@@ -626,6 +627,14 @@ describe('textObjectFromPoint', () => {
     expect(
       screen.queryByRole('group', { name: 'Add a constraint from this entity' })
     ).not.toBeInTheDocument();
+    // The relation is counted, and opens; the dimension stands in sight.
+    const relations = screen.getByText('Constraints · 1').closest('details')!;
+    expect(relations.open).toBe(false);
+    expect(
+      within(relations).queryByRole('button', { name: /Distance 12 mm/ })
+    ).toBeNull();
+    await user.click(screen.getByText('Constraints · 1'));
+    expect(relations.open).toBe(true);
     await user.click(
       screen.getByRole('button', {
         name: 'Delete constraint: Tangent · line ○ circle'
@@ -724,49 +733,56 @@ describe('editor feedback', () => {
     ).toBeTruthy();
   });
 
-  it('offers a driving dimension to edit only when one holds the entity', () => {
+  it('says nothing about several entities it cannot edit together', () => {
+    const several: ComponentProps<typeof SketchEntityEditor> = {
+      data: LINE,
+      scope: {},
+      composite: {
+        compositeId: 'scmp_1',
+        kind: 'rectangle',
+        title: 'Rectangle',
+        side: 1,
+        sides: 4,
+        size: { width: 20, height: 12 },
+        anchor: 'Keeps corner 1.'
+      },
+      constraints: [
+        {
+          constraintId: 'c1',
+          kind: 'horizontal',
+          label: 'Horizontal · Line 1',
+          editable: false
+        }
+      ],
+      selectionCount: 3,
+      onApply: vi.fn(),
+      onDelete: vi.fn(),
+      onToggleConstruction: vi.fn(),
+      onResizeComposite: vi.fn(),
+      onClose: vi.fn()
+    };
     const { rerender } = render(
       <SketchEntityEditor
-        data={LINE}
-        scope={{}}
-        onApply={vi.fn()}
-        onDelete={vi.fn()}
-        onClose={vi.fn()}
-        constraints={[
-          {
-            constraintId: 'c1',
-            kind: 'horizontal',
-            label: 'Horizontal · Line 1',
-            editable: false
-          }
-        ]}
+        {...several}
+        selectionKinds={['line', 'line', 'line']}
       />
     );
-    const section = screen.getByRole('region', { name: 'Constraints' });
-    expect(section).toHaveTextContent(
-      'These constraints control this geometry.'
-    );
-    expect(section).not.toHaveTextContent('driving dimension');
+    // One side's coordinates under a title for one line read as everybody's.
+    expect(screen.getByText('3 lines')).toBeInTheDocument();
+    expect(screen.queryByRole('textbox')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Apply' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Constraints' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Delete' })).toBeEnabled();
+    expect(
+      screen.getByRole('button', { name: 'Construction (3)' })
+    ).toBeEnabled();
     rerender(
       <SketchEntityEditor
-        data={LINE}
-        scope={{}}
-        onApply={vi.fn()}
-        onDelete={vi.fn()}
-        onClose={vi.fn()}
-        constraints={[
-          {
-            constraintId: 'c2',
-            kind: 'distance',
-            label: 'Distance 10 mm',
-            editable: true
-          }
-        ]}
+        {...several}
+        selectionKinds={['line', 'circle', 'line']}
       />
     );
-    expect(
-      screen.getByRole('region', { name: 'Constraints' })
-    ).toHaveTextContent('Edit a driving dimension below to resize it.');
+    expect(screen.getByText('3 entities')).toBeInTheDocument();
   });
 });
 
@@ -1013,10 +1029,12 @@ describe('composite card (S04)', () => {
     expect(card).toHaveTextContent('Side 1 of 4');
     expect(card).toHaveTextContent('Keeps its center.');
     expect(within(card).getByLabelText('Width')).toHaveValue('20');
+    // Nothing typed yet, so there is nothing to apply.
+    expect(within(card).getByRole('button', { name: 'Apply' })).toBeDisabled();
     const height = within(card).getByLabelText('Height');
     await user.clear(height);
     await user.type(height, 'gap * 4');
-    await user.click(within(card).getByRole('button', { name: 'Resize' }));
+    await user.click(within(card).getByRole('button', { name: 'Apply' }));
     // The typed expression rides along, so it keeps driving the height; the
     // untouched plain width does not.
     expect(onResizeComposite).toHaveBeenCalledWith(
@@ -1051,10 +1069,10 @@ describe('composite card (S04)', () => {
     const radius = within(card).getByLabelText('Circumradius');
     await user.clear(radius);
     await user.type(radius, '0');
-    expect(within(card).getByRole('button', { name: 'Resize' })).toBeDisabled();
+    expect(within(card).getByRole('button', { name: 'Apply' })).toBeDisabled();
     await user.clear(radius);
     await user.type(radius, '15');
-    await user.click(within(card).getByRole('button', { name: 'Resize' }));
+    await user.click(within(card).getByRole('button', { name: 'Apply' }));
     expect(onResizeComposite).toHaveBeenCalledWith({ circumradius: 15 }, {});
   });
 });

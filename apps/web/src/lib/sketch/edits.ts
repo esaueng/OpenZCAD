@@ -133,20 +133,20 @@ export const SKETCH_EDIT_TOOL_SPECS: readonly SketchEditToolSpec[] = [
     kind: 'offset',
     label: 'Offset',
     picks: 1,
-    hint: 'Click a line, arc or circle on the side to offset towards, then enter the distance. Chain follows the curves joined to it.',
+    hint: 'Click a curve on its offset side, then enter the distance.',
     valueLabel: 'Offset distance'
   },
   {
     kind: 'trim',
     label: 'Trim',
     picks: 1,
-    hint: 'Click the part of a line, arc or circle to remove. It is cut back to the nearest crossings; Escape finishes.'
+    hint: 'Click the piece to remove, up to its nearest crossings.'
   },
   {
     kind: 'extend',
     label: 'Extend',
     picks: 1,
-    hint: 'Click a line or arc near the end to lengthen. It runs on to the first curve in its way; Escape finishes.'
+    hint: 'Click a line or arc near the end to run on to the next curve.'
   },
   {
     kind: 'mirror',
@@ -158,13 +158,13 @@ export const SKETCH_EDIT_TOOL_SPECS: readonly SketchEditToolSpec[] = [
     kind: 'linear-pattern',
     label: 'Linear pattern',
     picks: 2,
-    hint: 'Click the entity to repeat, then a line for the direction. Then enter the spacing (or the extent) and the count.'
+    hint: 'Click the entity to repeat, then a line for the direction.'
   },
   {
     kind: 'circular-pattern',
     label: 'Circular pattern',
     picks: 2,
-    hint: 'Click the entity to repeat, then a circle or arc (or snap to a line end) for the pivot. Then enter the count and the angle.'
+    hint: 'Click the entity to repeat, then a circle, arc or line end to turn about.'
   }
 ] as const;
 
@@ -661,11 +661,10 @@ export function sketchEditValueSteps(
           label: spec.valueLabel!,
           unitKind: 'length',
           initial: 1,
-          message: `${spec.label}: enter the distance. ${
-            offsetFollowsClick(resolved.source)
-              ? 'Positive goes to the side you clicked.'
-              : 'Positive is outward.'
-          }`
+          // The keypad names the distance; what it cannot say is its sign.
+          message: offsetFollowsClick(resolved.source)
+            ? 'Positive is the side you clicked.'
+            : 'Positive is outward.'
         }
       ];
     }
