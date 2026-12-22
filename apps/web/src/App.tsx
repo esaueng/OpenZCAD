@@ -41250,7 +41250,11 @@ export function App() {
         : null;
     const entries: Parameters<typeof openContextMenu>[2] = [
       {
-        item: { id: 'edit', label: 'Edit properties' },
+        item: {
+          id: 'edit',
+          label: 'Edit properties',
+          icon: <SlidersHorizontal size={13} aria-hidden="true" />
+        },
         run: () => {
           // In the compact workspace the edit form is the sheet's next page.
           if (compactShell) openCompactPanel(null);

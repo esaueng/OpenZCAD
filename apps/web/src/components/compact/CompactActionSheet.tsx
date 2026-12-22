@@ -1,4 +1,11 @@
-import { useEffect, useId, useRef, type ReactNode } from 'react';
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode
+} from 'react';
 import { useMenuKeyboard } from '../../lib/useMenuKeyboard';
 import type { ContextMenuState } from '../ContextMenu';
 
@@ -42,6 +49,10 @@ export function dismissActionSheet() {
  * right-click menu lists (`viewportMenu.ts` and App's menu builders), each a
  * full-width row a finger can hit; the heading names what they act on, and
  * Cancel, a tap outside or Escape puts it away.
+ *
+ * On an iPad it is a popover at the row or the press it belongs to, as iPadOS
+ * draws an action sheet: at the foot of the screen it stood a screen away
+ * from the ⋯ that opened it (the settings review).
  */
 export default function CompactActionSheet({
   menu,
@@ -56,6 +67,28 @@ export default function CompactActionSheet({
   const ref = useRef<HTMLDivElement | null>(null);
   const headingId = useId();
   useMenuKeyboard(ref);
+  const hasIcons = menu.items.some((item) => Boolean(item.icon));
+  const anchored = menu.x > 0 || menu.y > 0;
+  // The frame it opened over holds until it closes.
+  const [popover] = useState(
+    () => anchored && document.querySelector('.app-shell[data-tablet]') !== null
+  );
+  const [at, setAt] = useState({ left: menu.x, top: menu.y });
+  // Inside the window, as the pointer's menu keeps itself (ContextMenu).
+  useLayoutEffect(() => {
+    const element = ref.current;
+    if (!popover || !element) return;
+    const place = () => {
+      const { width, height } = element.getBoundingClientRect();
+      setAt({
+        left: Math.max(8, Math.min(menu.x, window.innerWidth - width - 8)),
+        top: Math.max(8, Math.min(menu.y, window.innerHeight - height - 8))
+      });
+    };
+    place();
+    window.addEventListener('resize', place);
+    return () => window.removeEventListener('resize', place);
+  }, [menu, popover]);
 
   useEffect(() => {
     if (closing) return;
@@ -75,7 +108,9 @@ export default function CompactActionSheet({
 
   return (
     <div
-      className={`compact-action-sheet-scrim${closing ? ' closing' : ''}`}
+      className={`compact-action-sheet-scrim${popover ? ' is-popover' : ''}${
+        closing ? ' closing' : ''
+      }`}
       inert={closing}
       onPointerDown={(event) => {
         if (!dismissOnClick && event.target === event.currentTarget) onClose();
@@ -91,6 +126,7 @@ export default function CompactActionSheet({
         aria-labelledby={!label && menu.heading ? headingId : undefined}
         aria-label={label ?? (menu.heading ? undefined : 'Actions')}
         tabIndex={-1}
+        style={popover ? at : undefined}
       >
         {menu.heading ? (
           <div
@@ -123,7 +159,7 @@ export default function CompactActionSheet({
                 if (onSelect(item.id) !== false) onClose();
               }}
             >
-              {item.icon ? (
+              {hasIcons ? (
                 <span className="compact-action-sheet-icon" aria-hidden="true">
                   {item.icon}
                 </span>
@@ -139,16 +175,18 @@ export default function CompactActionSheet({
             </button>
           ))}
         </div>
-        <button
-          type="button"
-          role="menuitem"
-          className="compact-action-sheet-item is-cancel"
-          onClick={onClose}
-        >
-          <span className="compact-action-sheet-label">
-            <span>Cancel</span>
-          </span>
-        </button>
+        {popover ? null : (
+          <button
+            type="button"
+            role="menuitem"
+            className="compact-action-sheet-item is-cancel"
+            onClick={onClose}
+          >
+            <span className="compact-action-sheet-label">
+              <span>Cancel</span>
+            </span>
+          </button>
+        )}
       </div>
     </div>
   );

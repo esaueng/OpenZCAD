@@ -34,6 +34,29 @@ describe('ContextMenu', () => {
     expect(onSelect).toHaveBeenCalledWith('delete');
   });
 
+  it('keeps every label on one line where only some items have an icon', () => {
+    const items = [
+      { id: 'edit', label: 'Edit', icon: <svg /> },
+      { id: 'select', label: 'Select other' }
+    ];
+    const slots = () =>
+      screen
+        .getAllByRole('menuitem')
+        .map((item) => item.querySelector('.context-menu-icon') !== null);
+    const menu = (with_: typeof items) => (
+      <ContextMenu
+        menu={{ x: 10, y: 10, heading: 'Face', items: with_ }}
+        onSelect={() => {}}
+        onClose={() => {}}
+      />
+    );
+    const { rerender } = render(menu(items));
+    expect(slots()).toEqual([true, true]);
+    // No icons at all: no empty slot either.
+    rerender(menu([items[1]!]));
+    expect(slots()).toEqual([false]);
+  });
+
   it('marks an item that opens another menu', () => {
     render(
       <ContextMenu

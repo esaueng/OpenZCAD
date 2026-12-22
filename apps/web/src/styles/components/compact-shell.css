@@ -4190,6 +4190,27 @@
   outline: none;
 }
 
+/* An iPad's: a popover where it was asked for, over a model left as it is. */
+.compact-action-sheet-scrim.is-popover {
+  background: transparent;
+}
+
+.compact-action-sheet-scrim.is-popover > .compact-action-sheet {
+  position: fixed;
+  width: 280px;
+  max-height: calc(100% - 2 * var(--sp-2));
+  gap: var(--sp-1);
+}
+
+.compact-action-sheet-scrim.is-popover .compact-action-sheet-heading {
+  text-align: left;
+}
+
+.compact-action-sheet-scrim.is-popover .compact-action-sheet-item {
+  min-height: var(--compact-target);
+  font-size: var(--fs-sm);
+}
+
 .compact-action-sheet-heading {
   padding: var(--sp-1) var(--sp-2) 0;
   color: var(--color-text-muted);
@@ -4305,9 +4326,16 @@
   color: var(--color-error);
 }
 
+/* Off, a row is still read before the line that says why: that line is
+   never the brighter of the two. */
 .compact-action-sheet-item:disabled {
-  color: var(--color-text-dim);
+  color: var(--color-text-muted);
   cursor: not-allowed;
+  opacity: 1;
+}
+
+.compact-action-sheet-item:disabled .compact-action-sheet-icon {
+  opacity: var(--opacity-disabled);
 }
 
 .compact-action-sheet-item.is-cancel {
@@ -4342,7 +4370,7 @@
 }
 
 .compact-action-sheet-detail {
-  color: var(--color-text-muted);
+  color: var(--color-text-subtle);
   font-size: var(--fs-xs);
 }
 
