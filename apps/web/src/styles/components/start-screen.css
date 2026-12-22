@@ -763,6 +763,40 @@
   overflow-y: auto;
 }
 
+/* More below: the column's last row fades out while there is something under
+   it, instead of ending in a cut-off row that reads as the last. A list that
+   fits has no scroll, so no fade. Not where it is laid out in the page
+   (a phone, the first run), which would only clip its focus rings. */
+@property --start-learn-fade {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
+@supports (animation-timeline: scroll()) {
+  @media (min-width: 901px) {
+    .start-screen:not(.is-fresh, [data-shell='compact']) .start-learn {
+      /* Through a property, as the dialog foot's (primitives.css). */
+      --learn-scroll: scroll(self block);
+      --start-learn-fade: 0px;
+      mask-image: linear-gradient(
+        to top,
+        transparent,
+        #000 var(--start-learn-fade)
+      );
+      animation: start-learn-more linear both;
+      animation-timeline: var(--learn-scroll);
+      animation-range: calc(100% - 24px) 100%;
+    }
+  }
+}
+
+@keyframes start-learn-more {
+  from {
+    --start-learn-fade: 40px;
+  }
+}
+
 .start-learn-head {
   display: flex;
   flex-wrap: wrap;

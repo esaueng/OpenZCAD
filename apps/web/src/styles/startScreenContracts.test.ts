@@ -646,6 +646,21 @@ describe('library notices', () => {
   });
 });
 
+describe('the examples column', () => {
+  it('fades its last row only while there is more below', () => {
+    // An iPad on its side cut the last example in half, with no sign that
+    // the column scrolls.
+    const column = rule(
+      css,
+      ".start-screen:not(.is-fresh, [data-shell='compact']) .start-learn"
+    );
+    expect(column).toMatch(/--learn-scroll:\s*scroll\(self block\)/);
+    expect(column).toMatch(/animation-timeline:\s*var\(--learn-scroll\)/);
+    // With no scroll there is no timeline, and this is the fade.
+    expect(column).toMatch(/--start-learn-fade:\s*0px/);
+  });
+});
+
 describe('phone library cards', () => {
   it("keeps a card's name and date clear of its 44px ⋯ button", () => {
     // The regular card's 40px right edge let a long name run under the

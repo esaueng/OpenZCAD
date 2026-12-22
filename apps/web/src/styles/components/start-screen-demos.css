@@ -282,7 +282,8 @@
 
 .demo-actions[data-open='true'] {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
   gap: var(--sp-1);
   padding-block-start: var(--sp-1);
 }
@@ -311,8 +312,19 @@
     min-height: 44px;
   }
 
+  /* A glyph at the row's end, as a phone's rows have it (compact-surfaces
+     .css), on the folder counts' edge: five framed squares down the column
+     outweighed the names, and without the frame the line of words reaches
+     almost to the glyph. */
   .start-screen:not(.is-fresh) .demo-actions-toggle {
     inset-block-start: 0;
+    inset-inline-end: -5px;
+    background: none;
+    border-color: transparent;
+  }
+
+  :where(.start-screen:not(.is-fresh)) .demo-item {
+    --demo-action-inset: 24px;
   }
 }
 
@@ -339,6 +351,11 @@
      not there, "Revolve, chamfer, bo…" never said the rest. */
   .demo-item {
     --demo-action-inset: 0px;
+    --demo-action-room: 28px;
+  }
+
+  /* An edited example has Reset beside Save a copy. */
+  .demo-item:has(.demo-action + .demo-action) {
     --demo-action-room: 54px;
   }
 

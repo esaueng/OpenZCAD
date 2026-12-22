@@ -472,7 +472,7 @@ test(
 
 // I14 and I17: a sample's copy was "Demo · Mounting Bracket (copy)", and a
 // copy showed the bare placeholder cube until it was opened.
-test('an unopened example exposes both actions and copies its original revisions', async ({
+test('an unopened example offers a copy of its original revisions, and no reset', async ({
   page
 }) => {
   test.setTimeout(120_000);
@@ -492,13 +492,7 @@ test('an unopened example exposes both actions and copies its original revisions
   await expect(saveCopy).toHaveCSS('pointer-events', 'none');
   await example.hover();
   await expect(saveCopy.locator('..')).toHaveCSS('opacity', '1');
-  await reset.click();
-  await expect(
-    page
-      .locator('.toast')
-      .getByText('Mounting Bracket is already at the original.')
-  ).toBeVisible();
-  await expect(page.getByRole('alertdialog')).toHaveCount(0);
+  await expect(reset).toHaveCount(0);
   await page.getByRole('heading', { name: 'Example projects' }).hover();
   await expect(saveCopy.locator('..')).toHaveCSS('opacity', '0');
   await example.focus();
@@ -512,9 +506,8 @@ test('an unopened example exposes both actions and copies its original revisions
   await expect(copy).toHaveCount(1);
   await expect(copy).not.toContainText('Demo ·');
   await expect(copy.locator('.start-tile-thumb img')).toHaveCount(1);
-  await example.hover();
-  await reset.click();
-  await expect(page.getByRole('alertdialog')).toHaveCount(0);
+  // A copy is a project of its own: the example is still the original.
+  await expect(reset).toHaveCount(0);
   await copy.locator('.start-tile-open').click();
   await expectBodyCount(page, 1);
   await expect(
@@ -592,11 +585,15 @@ test('example actions read the working copy after another tab opens or resets it
   await demo(page).click();
   await expectBodyCount(page, 1);
   await page.getByTitle('Back to projects').click();
+  const reset = (tab: Page) =>
+    tab.getByRole('button', { name: 'Reset Mounting Bracket to the original' });
+  await expect(reset(page)).toHaveCount(1);
 
+  // The other shelf offers the reset once it lists the saved copy.
+  await expect(reset(other)).toHaveCount(0);
+  await other.reload();
   await demo(other).hover();
-  await other
-    .getByRole('button', { name: 'Reset Mounting Bracket to the original' })
-    .click();
+  await reset(other).click();
   await other
     .getByRole('alertdialog', { name: 'Reset the Mounting Bracket sample?' })
     .getByRole('button', { name: 'Reset sample' })
@@ -607,7 +604,15 @@ test('example actions read the working copy after another tab opens or resets it
       .getByText('Reset Mounting Bracket. It opens as the original.')
   ).toBeVisible();
 
+  // This shelf still lists the copy the other tab discarded.
   await demo(page).hover();
+  await reset(page).click();
+  await expect(
+    page
+      .locator('.toast')
+      .getByText('Mounting Bracket is already at the original.')
+  ).toBeVisible();
+  await expect(page.getByRole('alertdialog')).toHaveCount(0);
   await page
     .getByRole('button', {
       name: 'Save a copy of Mounting Bracket to your projects'
