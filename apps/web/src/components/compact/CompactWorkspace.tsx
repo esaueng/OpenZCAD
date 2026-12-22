@@ -34,14 +34,10 @@ import { WORKSPACE_MODE_OPTIONS } from '../../lib/topBarPresentation';
 import { WORKSPACE_SAVE_STATE_PRESENTATION } from '../../lib/workspaceSaveStatePresentation';
 import type { WorkspaceSaveState } from '../../lib/cloudProjectAutosave';
 import { OWN_ENTER_ATTRIBUTE } from '../../lib/exactEntryShortcut';
+import { revealInside } from '../../lib/fieldReveal';
 import { AllToolsSheet } from './AllToolsSheet';
 import { BuildMeasurePage } from './CompactMeasurePage';
-import {
-  BottomSheet,
-  revealInside,
-  useSheet,
-  type SheetPageView
-} from './BottomSheet';
+import { BottomSheet, useSheet, type SheetPageView } from './BottomSheet';
 import {
   ANALYSIS_LABELS,
   analysisRuntime,

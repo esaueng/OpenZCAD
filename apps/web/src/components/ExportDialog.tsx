@@ -25,7 +25,9 @@ import {
   meshExportUnitsSentence
 } from '../lib/meshExportUnits';
 import { submitOnEnter } from '../lib/submitOnEnter';
+import { readTypedNumber } from '../lib/typedNumber';
 import { useModalFocus } from '../lib/useModalFocus';
+import { NumberInput } from './forms/NumberInput';
 import { StableLabel } from './StableLabel';
 import { describeFailure, type PlainFailure } from '../lib/plainFailure';
 import { FailureDetails } from './FailureDetails';
@@ -682,15 +684,15 @@ export function ExportDialog({
   const presetDeflection = QUALITY_PRESETS.find(
     (entry) => entry.id === preset
   )?.deflection;
-  const parsedCustom = Number(customDeflection);
+  const typedCustom = readTypedNumber(customDeflection);
   const customValid =
-    Number.isFinite(parsedCustom) &&
-    parsedCustom >= CUSTOM_DEFLECTION_MIN &&
-    parsedCustom <= CUSTOM_DEFLECTION_MAX;
+    typedCustom.ok &&
+    typedCustom.value >= CUSTOM_DEFLECTION_MIN &&
+    typedCustom.value <= CUSTOM_DEFLECTION_MAX;
   const deflection =
     preset === 'custom'
       ? customValid
-        ? parsedCustom
+        ? typedCustom.value
         : null
       : presetDeflection!;
 
@@ -1236,20 +1238,20 @@ export function ExportDialog({
           {preset === 'custom' ? (
             <label className="export-dialog-custom">
               <span>Max chord deviation (mm)</span>
-              <input
-                type="number"
+              <NumberInput
                 min={CUSTOM_DEFLECTION_MIN}
                 max={CUSTOM_DEFLECTION_MAX}
-                step="0.001"
+                step={0.001}
                 value={customDeflection}
-                onChange={(event) => setCustomDeflection(event.target.value)}
+                onText={setCustomDeflection}
               />
             </label>
           ) : null}
           {preset === 'custom' && !customValid ? (
             <p className="export-dialog-error" role="alert">
-              Enter a deviation between {CUSTOM_DEFLECTION_MIN} and{' '}
-              {CUSTOM_DEFLECTION_MAX} mm.
+              {typedCustom.ok || customDeflection.trim() === ''
+                ? `Enter a deviation between ${CUSTOM_DEFLECTION_MIN} and ${CUSTOM_DEFLECTION_MAX} mm.`
+                : typedCustom.reason}
             </p>
           ) : null}
           <div className="export-dialog-fields">

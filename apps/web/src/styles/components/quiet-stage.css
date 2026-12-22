@@ -2087,8 +2087,14 @@
 
 /* Two rows preserve project navigation on a phone: in one row the mode
    switch and the actions leave the name 26px at 390px and 66px at 430px.
+   Five finger-wide modes take 65px more than they do for a mouse, so an iPad
+   in Split View needs the second row up to 640px: at half its width the name
+   read "M…", or was gone with the save state under the modes. Under 735px
+   (its keyboard up, a mini in Safari) there is no height for it: the
+   instrument rail, 557px tall, would run over the search bar.
    The stage inherits the taller header clearance, including comfortable UI. */
-@media (max-width: 479px) {
+@media (max-width: 479px),
+  (pointer: coarse) and (max-width: 640px) and (min-height: 735px) {
   .app-shell {
     --phone-mode-h: 52px;
     --stage-top: calc(
@@ -6325,9 +6331,14 @@ button.model-panel-grip[aria-expanded='true'] {
   margin: 0;
 }
 
-/* Values that together make nothing say why under their fields. */
-.in-place-param-row > .in-place-param-error {
+/* Values that together make nothing say why under their fields, and so
+   does one coordinate of a point: its own field is a third of the row. */
+.in-place-param-row > :is(.in-place-param-error, .in-place-param-notes) {
   grid-column: 2;
+}
+
+.in-place-param-notes:not(:empty) {
+  display: grid;
 }
 
 /* Choices sit joined, as one control, and share the row's width. */

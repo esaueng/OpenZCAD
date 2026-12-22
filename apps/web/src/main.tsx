@@ -81,6 +81,13 @@ installRuntimeErrorCapture();
 installRuntimeDiagnostics();
 // A finger's hold opens context menus and help the chrome otherwise hides.
 installTouchLongPress();
+// A field low in a panel stays in view as the on-screen keyboard rises.
+if (window.matchMedia?.('(any-pointer: coarse)').matches) {
+  void import('./lib/fieldReveal').then(
+    (reveal) => reveal.installFieldReveal(),
+    () => undefined
+  );
+}
 // A rotated account key reseals the account's records under the new one.
 installAccountRecordRotation();
 mark('bundle.evaluated');

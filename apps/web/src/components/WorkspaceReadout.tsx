@@ -853,7 +853,7 @@ export function WorkspaceReadout({
   // read out, not drawn; a warning is read whole.
   const shownLine =
     compactShell && !refusal && paced.tone === 'ready'
-      ? statusLead(shownStatus)
+      ? statusLead(shownStatus, projectName ?? undefined)
       : { lead: shownStatus, rest: '' };
   const toastBody = (
     <>

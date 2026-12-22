@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
-import type { ComponentProps, MutableRefObject } from 'react';
+import { useState, type ComponentProps, type MutableRefObject } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { MoveOverlay } from './MoveOverlay';
 
@@ -47,7 +47,7 @@ describe('Move overlay', () => {
     expect(screen.queryByLabelText('Copies')).toBeNull();
     rerender(<MoveOverlay {...props} copy />);
     const copies = screen.getByLabelText('Copies');
-    expect(copies).toHaveValue(1);
+    expect(copies).toHaveValue('1');
     // One copy has nothing to link.
     expect(screen.queryByLabelText(/Link copies/)).toBeNull();
     // A half-typed or out-of-range count is held, not sent.
@@ -132,7 +132,7 @@ describe('Move overlay', () => {
         .getByRole('form', { name: 'Move controls' })
         .querySelector('.in-place-command-hint')?.textContent
     ).toContain('Pivot of Box');
-    expect(screen.getByLabelText('Pivot X in mm')).toHaveValue(20);
+    expect(screen.getByLabelText('Pivot X in mm')).toHaveValue('20');
     fireEvent.change(screen.getByLabelText('Pivot Y in mm'), {
       target: { value: '-4' }
     });
@@ -145,6 +145,56 @@ describe('Move overlay', () => {
     rerender(<MoveOverlay {...props} pivot={undefined} onPivot={undefined} />);
     expect(screen.queryByRole('button', { name: 'Pivot' })).toBeNull();
     expect(screen.queryByLabelText('Pivot X in mm')).toBeNull();
+  });
+
+  it('moves by a typed 2,5, and Done waits for an entry it cannot read', () => {
+    const onChange = vi.fn();
+    const onConfirm = vi.fn();
+    function Held() {
+      const [values, setValues] = useState({
+        translation: { x: 1, y: 0, z: 0 },
+        rotationDeg: zero
+      });
+      return (
+        <MoveOverlay
+          bodyName="Box"
+          targetBodyId="box"
+          values={values}
+          units="mm"
+          snap={null}
+          onChange={(next) => {
+            onChange(next);
+            setValues(next);
+          }}
+          onConfirm={onConfirm}
+          onCancel={vi.fn()}
+        />
+      );
+    }
+    const { container } = render(<Held />);
+    const x = screen.getByLabelText('Move X in mm');
+    fireEvent.change(x, { target: { value: '2,5' } });
+    expect(onChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({ translation: { x: 2.5, y: 0, z: 0 } })
+    );
+    fireEvent.change(x, { target: { value: '1,234' } });
+    fireEvent.blur(x);
+    // What was typed first is not kept either: the entry began at 1.
+    expect(onChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({ translation: { x: 1, y: 0, z: 0 } })
+    );
+    // Under the row's three fields, not in one's third of it.
+    const alert = screen.getByRole('alert');
+    expect(alert).toHaveTextContent('1.234 or 1234');
+    expect(alert.parentElement).toBe(
+      screen.getByRole('group', { name: 'Translation' })
+    );
+    fireEvent.submit(container.querySelector('form')!);
+    expect(onConfirm).not.toHaveBeenCalled();
+    expect(x).toHaveFocus();
+    fireEvent.change(x, { target: { value: '1.234' } });
+    fireEvent.submit(container.querySelector('form')!);
+    expect(onConfirm).toHaveBeenCalledTimes(1);
   });
 
   it('keeps streamed values when a parent recreates unchanged committed props', () => {
@@ -175,9 +225,15 @@ describe('Move overlay', () => {
         snap={{ move: 1, rotate: 15 }}
       />
     );
-    expect(screen.getByLabelText('Move X in mm')).toHaveValue(5);
-    expect(screen.getByLabelText('Move X in mm')).toHaveAttribute('step', '5');
-    expect(screen.getByLabelText('Rotate Z in degrees')).toHaveValue(10);
+    expect(screen.getByLabelText('Move X in mm')).toHaveValue('5');
+    expect(screen.getByLabelText('Rotate Z in degrees')).toHaveValue('10');
+    // The arrow keys move by the streamed snap.
+    fireEvent.keyDown(screen.getByLabelText('Move X in mm'), {
+      key: 'ArrowUp'
+    });
+    expect(props.onChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({ translation: { x: 10, y: 0, z: 0 } })
+    );
   });
 
   it.each<[string, Partial<ComponentProps<typeof MoveOverlay>>]>([
@@ -218,17 +274,26 @@ describe('Move overlay', () => {
       rerender(<MoveOverlay {...props} {...patch} />);
       const unit = patch.units === 'inch' ? 'inch' : 'mm';
       expect(screen.getByLabelText(`Move X in ${unit}`)).toHaveValue(
-        patch.values?.translation.x ?? 0
+        String(patch.values?.translation.x ?? 0)
       );
-      expect(screen.getByLabelText(`Move X in ${unit}`)).toHaveAttribute(
-        'step',
-        String(patch.snap?.move ?? 1)
+      // The arrow keys move by the snap in force.
+      fireEvent.keyDown(screen.getByLabelText(`Move X in ${unit}`), {
+        key: 'ArrowUp'
+      });
+      expect(props.onChange).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          translation: {
+            x: (patch.values?.translation.x ?? 0) + (patch.snap?.move ?? 1),
+            y: 0,
+            z: 0
+          }
+        })
       );
       if (patch.hideRotation) {
         expect(screen.queryByRole('group', { name: 'Rotation' })).toBeNull();
       } else {
         expect(screen.getByLabelText('Rotate Z in degrees')).toHaveValue(
-          patch.values?.rotationDeg.z ?? 0
+          String(patch.values?.rotationDeg.z ?? 0)
         );
       }
     }

@@ -84,6 +84,9 @@ import { Tooltip } from './Tooltip';
 import { SketchModifyFlyout } from './SketchModifyFlyout';
 import { RelationGlyphFilter } from './RelationGlyphFilter';
 import { useKeymap } from '../lib/keymap';
+import { readTypedNumber } from '../lib/typedNumber';
+import { LiveNumberInput, NumberInput } from './forms/NumberInput';
+import { useTypedRefusal } from './typedRefusal';
 import { platformShortcutLabel } from '../lib/platformShortcut';
 import { ICON_STROKE_WIDTH } from '../lib/iconStroke';
 
@@ -491,6 +494,12 @@ function validPolygonSides(sides: number): boolean {
   );
 }
 
+/** The count typed, or null where it is not one a polygon takes. */
+function typedPolygonSides(text: string): number | null {
+  const typed = readTypedNumber(text, { whole: true });
+  return typed.ok && validPolygonSides(typed.value) ? typed.value : null;
+}
+
 /**
  * The polygon's side count as typed: the draft stays in the field while it
  * is on its way to valid ("", "1" on the way to "12"), and only a whole
@@ -509,27 +518,22 @@ export function PolygonSidesField({
   const [draft, setDraft] = useState<string | null>(null);
   const errorId = useId();
   const invalid =
-    draft !== null && draft.trim() !== '' && !validPolygonSides(Number(draft));
+    draft !== null && draft.trim() !== '' && typedPolygonSides(draft) === null;
   return (
     <label className={`sketch-type-sides${invalid ? ' is-invalid' : ''}`}>
       <span>Sides</span>
-      <input
-        type="number"
+      <NumberInput
+        whole
         min={MIN_POLYGON_SIDES}
         max={MAX_SKETCH_POLYGON_SIDES}
-        step="1"
-        inputMode="numeric"
         value={draft ?? String(value)}
         aria-label="Polygon sides"
         aria-invalid={invalid || undefined}
         aria-describedby={invalid ? errorId : undefined}
-        onChange={(event) => {
-          const text = event.currentTarget.value;
+        onText={(text) => {
           setDraft(text);
-          const next = Number(text);
-          if (validPolygonSides(next)) {
-            onCommit(next);
-          }
+          const next = typedPolygonSides(text);
+          if (next !== null) onCommit(next);
         }}
         // An empty field goes back to the count in use; a refused one
         // keeps its message until it is corrected.
@@ -701,47 +705,6 @@ export function radioGroupKeyStep(
     ?.querySelectorAll<HTMLElement>('[role="radio"]');
   radios?.[next]?.focus();
   return next;
-}
-
-/**
- * The snap spacing as typed. While the field has focus it shows the draft,
- * so a value on its way to valid ("", "0.", "0.0") stays in the field: the
- * committed value written back over each refused keystroke turned "0.5"
- * typed over 1 into 1.5. Only a value in range is committed, and leaving
- * the field shows the committed value again.
- */
-function SnapSpacingField({
-  value,
-  onCommit
-}: {
-  value: number;
-  onCommit(value: number): void;
-}) {
-  const [draft, setDraft] = useState<string | null>(null);
-  return (
-    <input
-      type="number"
-      min="0.001"
-      max="10000"
-      step="0.1"
-      value={draft ?? String(value)}
-      aria-label="Sketch snap spacing"
-      onChange={(event) => {
-        const text = event.currentTarget.value;
-        setDraft(text);
-        const next = Number(text);
-        if (
-          text.trim() !== '' &&
-          Number.isFinite(next) &&
-          next >= 0.001 &&
-          next <= 10_000
-        ) {
-          onCommit(next);
-        }
-      }}
-      onBlur={() => setDraft(null)}
-    />
-  );
 }
 
 /** The sketch rail: the sketch's tools as one icon column, plus its flyouts. */
@@ -1831,6 +1794,7 @@ export function SketchPaletteContent({
       ? solveStatus.freeEntities
       : undefined;
   const solveExplanation = sketchSolveExplanation(solveStatus, constraints);
+  const snapRefusal = useTypedRefusal();
   const patchSettings = (patch: Partial<AppSettings['sketching']>) =>
     onSettings({ ...settings, ...patch });
   return (
@@ -1940,12 +1904,18 @@ export function SketchPaletteContent({
             <label className="sketch-palette-number">
               <span>Snap spacing</span>
               <span>
-                <SnapSpacingField
+                <LiveNumberInput
+                  min={0.001}
+                  max={10_000}
+                  step={0.1}
                   value={settings.linearSnap}
-                  onCommit={(linearSnap) => patchSettings({ linearSnap })}
+                  aria-label="Sketch snap spacing"
+                  refusal={snapRefusal}
+                  onValue={(linearSnap) => patchSettings({ linearSnap })}
                 />
                 <small>{units}</small>
               </span>
+              {snapRefusal.note}
             </label>
           </fieldset>
         </>

@@ -1,4 +1,6 @@
-import { useId, useState, type ReactNode } from 'react';
+import { useId, useRef, useState, type ReactNode } from 'react';
+import { readTypedNumber } from '../lib/typedNumber';
+import { NumberInput } from './forms/NumberInput';
 import { MoreText } from './MoreText';
 
 /**
@@ -265,41 +267,48 @@ export function NumberSetting({
 }) {
   const [draft, setDraft] = useState<string | null>(null);
   const [clamped, setClamped] = useState<string | null>(null);
+  // What was typed cannot be read: it stays, the status line says why, and
+  // what was kept on the way to it (1.23, before `1,234`) goes back.
+  const [refused, setRefused] = useState(false);
+  const before = useRef(value);
   const rangeId = useId();
+  const statusId = useId();
   const settle = (typed: number) => (integer ? Math.round(typed) : typed);
-  // The step grid starts at `min` when there is one. A floor off that grid
-  // (0.001 with step 0.1, 1024 with step 1000) made the default itself a step
-  // mismatch and sent the arrow keys to 1.001, so it is left off then and the
-  // clamp alone holds the floor.
-  const minOnStepGrid = Math.abs(min / step - Math.round(min / step)) < 1e-9;
   return (
     <div className="settings-number-setting">
       <div className="settings-unit-input">
-        <input
+        <NumberInput
           className="settings-number"
-          type="number"
-          min={minOnStepGrid ? min : undefined}
+          min={min}
           max={max}
           step={step}
           disabled={disabled}
           aria-label={label}
-          aria-describedby={rangeId}
+          aria-invalid={refused || undefined}
+          aria-describedby={refused ? statusId : rangeId}
           value={draft ?? String(value)}
-          onChange={(event) => {
-            const typed = event.currentTarget.valueAsNumber;
-            setDraft(event.currentTarget.value);
+          onText={(text) => {
+            const typed = readTypedNumber(text);
+            if (draft === null) before.current = value;
+            setDraft(text);
             setClamped(null);
-            if (Number.isFinite(typed) && typed >= min && typed <= max) {
-              onCommit(settle(typed));
+            setRefused(false);
+            if (typed.ok && typed.value >= min && typed.value <= max) {
+              onCommit(settle(typed.value));
             }
           }}
-          onBlur={(event) => {
-            const typed = event.currentTarget.valueAsNumber;
-            setDraft(null);
-            if (!Number.isFinite(typed)) {
+          onBlur={() => {
+            if (draft === null) return;
+            const typed = draft.trim() === '' ? null : readTypedNumber(draft);
+            if (typed && !typed.ok) {
+              setRefused(true);
+              setClamped(typed.reason);
+              if (value !== before.current) onCommit(before.current);
               return;
             }
-            const settled = settle(typed);
+            setDraft(null);
+            if (!typed) return;
+            const settled = settle(typed.value);
             const kept = Math.min(max, Math.max(min, settled));
             if (kept !== settled) {
               setClamped(
@@ -317,7 +326,7 @@ export function NumberSetting({
       <small id={rangeId} className="settings-number-range">
         {formatBound(min, unit)} – {formatBound(max, unit)}
       </small>
-      <small className="settings-number-clamped" role="status">
+      <small id={statusId} className="settings-number-clamped" role="status">
         {clamped}
       </small>
     </div>

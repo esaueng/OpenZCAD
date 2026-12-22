@@ -1,5 +1,6 @@
 import { avoidWindowsReservedName } from '@openzcad/shared';
-import { saveFile } from './saveFile';
+import { shownProjectName } from './demoDefinitions';
+import { saveFile, type SaveOutcome } from './saveFile';
 import {
   durationBucket,
   trackDetail,
@@ -525,8 +526,11 @@ export function backupUnresolved(projectId: string): ApiError {
   );
 }
 
-export function downloadBackupFile(name: string, contents: Blob): void {
-  void saveFile(name, contents);
+export function downloadBackupFile(
+  name: string,
+  contents: Blob
+): Promise<SaveOutcome> {
+  return saveFile(name, contents);
 }
 
 /**
@@ -545,7 +549,7 @@ export async function downloadProjectArtifact(
     : await archivedBytes(artifact.artifactId, undefined, artifact.projectId);
   // #2508: a stored name such as an imported `NUL.step` is saved with a
   // `_` after the device name, as every export is.
-  downloadBackupFile(
+  void downloadBackupFile(
     avoidWindowsReservedName(artifact.name),
     new Blob([bytes], { type: artifact.contentType })
   );
@@ -587,6 +591,7 @@ export async function exportProjectBackup(
 ): Promise<void> {
   const { snapshot, inAccount, localOnly, fileName, sink, analyticsStarted } =
     input;
+  const name = shownProjectName(snapshot.name);
   let retentionNote = '';
   const text = await createProjectBackup(
     snapshot,
@@ -600,7 +605,15 @@ export async function exportProjectBackup(
     }
   );
   sink.update({ phase: 'writing', fraction: null });
-  downloadBackupFile(fileName, new Blob([text], { type: 'application/json' }));
+  const saved = await downloadBackupFile(
+    fileName,
+    new Blob([text], { type: 'application/json' })
+  );
+  if (saved === 'cancelled') {
+    host.setStatus('Project export cancelled.');
+    sink.finish({ tone: 'cancelled', message: 'nothing was written' });
+    return;
+  }
   trackUsage('export_completed');
   if (analyticsStarted !== null) {
     trackSize('project_size', new Blob([text]).size);
@@ -611,7 +624,7 @@ export async function exportProjectBackup(
     // Only what this device holds: files kept only in the account
     // (archived exports, save states never opened here) are not in it.
     host.setStatus(
-      `Exported this device’s copy of ${snapshot.name}. Files stored only in your account are not included.${retentionNote}`
+      `Exported this device’s copy of ${name}. Files stored only in your account are not included.${retentionNote}`
     );
     sink.finish({
       tone: 'ok',
@@ -619,9 +632,7 @@ export async function exportProjectBackup(
       landed: true
     });
   } else {
-    host.setStatus(
-      `Exported complete project ${snapshot.name}.${retentionNote}`
-    );
+    host.setStatus(`Exported complete project ${name}.${retentionNote}`);
     sink.finish({ tone: 'ok', message: 'complete project', landed: true });
   }
 }

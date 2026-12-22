@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { useEffect, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { describe, expect, it, vi } from 'vitest';
-import { BottomSheet, revealInside, useSheet } from './BottomSheet';
+import { BottomSheet, useSheet } from './BottomSheet';
 import {
   CLOSED_SHEET,
   SHEET_PEEK_PX,
@@ -1725,35 +1725,5 @@ describe('BottomSheet focus reveal', () => {
     } finally {
       vi.useRealTimers();
     }
-  });
-});
-
-describe('revealInside', () => {
-  const box = (top: number, bottom: number) =>
-    ({
-      top,
-      bottom,
-      left: 0,
-      right: 0,
-      width: 0,
-      height: bottom - top
-    }) as DOMRect;
-  function scroller(view: DOMRect, item: DOMRect, scrollTop = 100) {
-    const outer = document.createElement('div');
-    const inner = document.createElement('input');
-    outer.append(inner);
-    outer.scrollTop = scrollTop;
-    vi.spyOn(outer, 'getBoundingClientRect').mockReturnValue(view);
-    vi.spyOn(inner, 'getBoundingClientRect').mockReturnValue(item);
-    revealInside(outer, inner);
-    return outer.scrollTop;
-  }
-
-  it('scrolls only as far as the element needs', () => {
-    expect(scroller(box(0, 200), box(50, 80))).toBe(100);
-    expect(scroller(box(0, 200), box(190, 230))).toBe(142);
-    expect(scroller(box(0, 200), box(-30, 0))).toBe(58);
-    // Taller than the view: its top stays in view.
-    expect(scroller(box(0, 100), box(150, 400))).toBe(238);
   });
 });

@@ -138,16 +138,27 @@ export type TypedNumber =
 /** A plain number with a sign, and nothing else around it. */
 const PLAIN_NUMBER = /^[-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?$/i;
 
-/** What was typed into a field that takes a plain number only. */
-export function readTypedNumber(typed: string): TypedNumber {
-  const reading = readTypedExpression(typed);
+/**
+ * What was typed into a field that takes a plain number only. `whole`: a
+ * count or a size in pixels, where the comma of `1,920` can only group.
+ */
+export function readTypedNumber(
+  typed: string,
+  { whole = false }: { whole?: boolean } = {}
+): TypedNumber {
+  const reading: TypedReading =
+    whole && GROUPED_COMMA.test(typed.trim())
+      ? { ok: true, text: typed.replaceAll(',', '') }
+      : readTypedExpression(typed);
   if (!reading.ok) return reading;
   const text = reading.text.trim();
   if (text === '') return { ok: false, reason: 'Enter a number.' };
   const value = PLAIN_NUMBER.test(text) ? Number(text) : Number.NaN;
-  return Number.isFinite(value)
-    ? { ok: true, value }
-    : { ok: false, reason: `“${typed.trim()}” is not a number.` };
+  if (!Number.isFinite(value))
+    return { ok: false, reason: `“${typed.trim()}” is not a number.` };
+  if (whole && !Number.isInteger(value))
+    return { ok: false, reason: 'Enter a whole number.' };
+  return { ok: true, value };
 }
 
 /**
@@ -165,10 +176,11 @@ export const EXPRESSION_FIELD_PROPS = {
 } as const;
 
 /**
- * The keyboard a number field asks for. The decimal pad is the quickest, but
- * an iPhone's has no minus and no way to another keyboard, so a value that
- * may go below zero could not be typed at all. Those fields take the full
- * keyboard, whose number page has one.
+ * The keyboard a plain number's field asks for. The decimal pad is the
+ * quickest, but an iPhone's has no minus and no way to another keyboard, so
+ * a value that may go below zero could not be typed at all. Those fields
+ * take the full keyboard, whose number page has one. So does every field
+ * that also takes parameter names and sums, whatever its range.
  */
 export function numberKeyboard(range: { min?: number }): 'decimal' | 'text' {
   return range.min !== undefined && range.min >= 0 ? 'decimal' : 'text';

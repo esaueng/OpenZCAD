@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
@@ -218,5 +219,61 @@ describe('SketchPlanePrompt from the keyboard', () => {
     } finally {
       window.removeEventListener('keydown', viewKeys);
     }
+  });
+});
+
+describe('SketchPlanePrompt offset', () => {
+  function setup() {
+    const onPickPlane = vi.fn();
+    const offset = { text: '0' };
+    function Prompt() {
+      const [text, setText] = useState('0');
+      offset.text = text;
+      return (
+        <SketchPlanePrompt
+          document={createProjectDocument('Offset', toUserId('user_offset'))}
+          offsetText={text}
+          datumsReady
+          onOffsetTextChange={setText}
+          onPickPlane={onPickPlane}
+          onEnterSketch={vi.fn()}
+          onCancel={vi.fn()}
+        />
+      );
+    }
+    render(<Prompt />);
+    return {
+      onPickPlane,
+      offset,
+      user: userEvent.setup(),
+      field: screen.getByRole('spinbutton', { name: 'Sketch plane offset' }),
+      top: () => screen.getByRole('button', { name: /XY/ })
+    };
+  }
+
+  it('keeps a typed decimal comma', async () => {
+    const { user, field, offset, onPickPlane, top } = setup();
+    await user.clear(field);
+    await user.type(field, '2,5');
+    expect(offset.text).toBe('2,5');
+    await user.click(top());
+    expect(onPickPlane).toHaveBeenCalledWith('XY');
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  // It used to start at zero, on another plane than the one asked for.
+  it('starts no sketch at an offset it cannot read, and says why', async () => {
+    const { user, field, onPickPlane, top } = setup();
+    await user.clear(field);
+    await user.type(field, '1,234');
+    await user.click(top());
+    expect(onPickPlane).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert')).toHaveTextContent('1.234 or 1234');
+    expect(field).toHaveValue('1,234');
+    await user.clear(field);
+    await user.type(field, '1.234');
+    expect(screen.queryByRole('alert')).toBeNull();
+    await user.click(top());
+    expect(onPickPlane).toHaveBeenCalledWith('XY');
   });
 });

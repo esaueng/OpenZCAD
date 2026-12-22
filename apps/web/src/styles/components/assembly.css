@@ -944,30 +944,6 @@
   outline: none;
 }
 
-/* A number that could not be read (typedRefusal.tsx): kept as typed, marked,
-   and explained under the field, at the field's own edge. The line may be
-   wider than the field it stands under. */
-:is(.assembly-number, .motion-number):has(> .typed-refusal) {
-  flex-wrap: wrap;
-  justify-content: flex-end;
-}
-
-:is(.assembly-number, .motion-number) input[aria-invalid='true'] {
-  border-color: var(--color-warning);
-}
-
-.typed-refusal {
-  flex: 1 0 100%;
-  width: 0;
-  min-width: 100%;
-  color: var(--color-warning);
-  font-size: var(--fs-xs);
-  line-height: 1.35;
-  overflow-wrap: anywhere;
-  text-align: right;
-  white-space: normal;
-}
-
 .assembly-unit {
   min-width: 18px;
   color: var(--color-text-subtle);

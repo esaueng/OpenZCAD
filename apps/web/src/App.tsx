@@ -2864,6 +2864,7 @@ import { refreshSettingsAfterRouteMismatch } from './lib/cloudSettingsAutosave';
 import { useCommandFold } from './hooks/useCommandFold';
 import { sketchEnterAction } from './lib/interaction/sketchEnter';
 import type * as SketchStart from './lib/sketchStart';
+import { readTypedNumber } from './lib/typedNumber';
 import { sketchExitEscape } from './lib/interaction/sketchExitConfirm';
 import {
   sketchObjectLabels,
@@ -4787,17 +4788,17 @@ export function App() {
   /**
    * Offset for the next canonical-plane sketch, as typed. Kept as text so a
    * half-entered value ("-", "1.") survives a keystroke; the ghost planes and
-   * the sketch itself both read the parsed number, and an unparseable entry
-   * simply means zero rather than blocking the pick.
+   * the sketch itself both read the parsed number. An emptied field means
+   * zero; one that cannot be read starts no sketch until it is put right.
    */
   const [sketchPlaneOffsetText, setSketchPlaneOffsetText] = useState('0');
   const sketchPlaneOffset = (() => {
-    const parsed = Number(sketchPlaneOffsetText);
-    if (!Number.isFinite(parsed)) return 0;
+    const typed = readTypedNumber(sketchPlaneOffsetText);
+    if (!typed.ok) return 0;
     // I03: typed in the display unit; the sketch stores document units.
     return doc
-      ? convertLength(parsed, documentDisplayUnits(doc), doc.units)
-      : parsed;
+      ? convertLength(typed.value, documentDisplayUnits(doc), doc.units)
+      : typed.value;
   })();
   const [sketchEditError, setSketchEditError] = useState<string | null>(null);
   const [sketchDiagnosticPoints, setSketchDiagnosticPoints] = useState<
@@ -25737,6 +25738,11 @@ export function App() {
    * the viewport's ghost planes so both produce the same session and status.
    */
   function startSketchOnPlane(plane: PlaneId) {
+    const typed = readTypedNumber(sketchPlaneOffsetText);
+    if (!typed.ok && sketchPlaneOffsetText.trim() !== '') {
+      setStatus(`Offset: ${typed.reason}`);
+      return;
+    }
     const offset = sketchPlaneOffset;
     dispatchInteraction({
       type: 'enter-sketch',

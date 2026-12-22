@@ -92,6 +92,24 @@ describe('DrawingNumberField', () => {
     expect(input().value).toBe('26');
   });
 
+  it('takes a decimal comma, and keeps an entry it cannot read with the reason', async () => {
+    const user = userEvent.setup();
+    const onCommit = vi.fn();
+    render(<Field initial={3} onCommit={onCommit} />);
+    await user.clear(input());
+    await user.type(input(), '2,5{Enter}');
+    expect(onCommit).toHaveBeenLastCalledWith(2.5);
+    expect(input().value).toBe('2.5');
+    // One thousand two hundred, or 1.234? Not guessed at.
+    await user.clear(input());
+    await user.type(input(), '1,234');
+    await user.tab();
+    expect(onCommit).toHaveBeenCalledTimes(1);
+    expect(input().value).toBe('1,234');
+    expect(input()).toHaveAttribute('aria-invalid', 'true');
+    expect(input()).toHaveAccessibleDescription(/1\.234 or 1234/);
+  });
+
   it('shows and takes a millimetre length in inches (#2231)', async () => {
     const user = userEvent.setup();
     const onCommit = vi.fn();
@@ -102,14 +120,18 @@ describe('DrawingNumberField', () => {
         field={modelLengthFieldProps('mm', 'inch')}
       />
     );
-    expect(input().step).toBe('0.02');
+    // An arrow key nudges what the field shows, in its own unit.
+    await user.click(input());
+    await user.keyboard('{ArrowUp}');
+    expect(input().value).toBe('0.175906');
     await user.clear(input());
     await user.type(input(), '0.5{Enter}');
     expect(onCommit).toHaveBeenCalledWith(12.7);
     expect(input().value).toBe('0.5');
   });
 
-  it('nudges a metre length by half a millimetre, not half a metre (#2232)', () => {
+  it('nudges a metre length by half a millimetre, not half a metre (#2232)', async () => {
+    const user = userEvent.setup();
     expect(modelLengthFieldProps('m', 'm')).toMatchObject({
       scale: 1,
       step: 0.0005
@@ -118,7 +140,9 @@ describe('DrawingNumberField', () => {
     expect(modelLengthFieldProps('inch', 'inch').step).toBe(0.02);
     render(<Field initial={0.00396} field={modelLengthFieldProps('m', 'm')} />);
     expect(input().value).toBe('0.00396');
-    expect(input().step).toBe('0.0005');
+    await user.click(input());
+    await user.keyboard('{ArrowDown}');
+    expect(input().value).toBe('0.00346');
   });
 
   it('commits an explicit zero over a value that shows as zero (review of #2462)', async () => {

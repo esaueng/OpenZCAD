@@ -25,6 +25,7 @@ import {
   type SheetState
 } from './sheetState';
 import { OWN_ENTER_ATTRIBUTE } from '../../lib/exactEntryShortcut';
+import { isTextField, revealInside } from '../../lib/fieldReveal';
 import { SHEET_INERT_ATTRIBUTE, SHEET_OVERLAY_ATTRIBUTE } from './compactSlots';
 import { SheetHeadActionHost } from './sheetHeadAction';
 import { useLiftTaps } from './liftTaps';
@@ -41,36 +42,6 @@ const SURFACE_DRAG_EXCLUDED =
  */
 const ROOT_HEADS =
   '.compact-tray, .compact-tray-row, .panel-header, .measurement-dock-head, .sketch-plane-head';
-
-/** Room left around a field scrolled into view in the sheet, in CSS px. */
-const REVEAL_MARGIN = 12;
-
-/**
- * Scrolls `scroller` just enough to show `element` whole, if it can, with
- * the name over it. What the scroller pins over its content (a running
- * tool's row, a form's Apply) is its scroll padding, as for the browser's
- * own scrolling: a field behind either was typed into blind.
- */
-export function revealInside(scroller: HTMLElement, element: HTMLElement) {
-  const box = scroller.getBoundingClientRect();
-  const rect = element.getBoundingClientRect();
-  const style = getComputedStyle(scroller);
-  const pinned = (value: string) => Number.parseFloat(value) || 0;
-  const top = box.top + pinned(style.scrollPaddingTop) + REVEAL_MARGIN;
-  const bottom = box.bottom - pinned(style.scrollPaddingBottom) - REVEAL_MARGIN;
-  // The field's name stands over it, in the same block, and comes along
-  // where both fit.
-  const block = element.closest('label, .field')?.getBoundingClientRect();
-  const from =
-    block && rect.bottom - block.top <= bottom - top
-      ? Math.min(block.top, rect.top)
-      : rect.top;
-  if (rect.bottom > bottom) {
-    scroller.scrollTop += Math.min(rect.bottom - bottom, from - top);
-  } else if (from < top) {
-    scroller.scrollTop -= Math.min(top - from, bottom - rect.bottom);
-  }
-}
 
 /** Holds the sheet's state; `hasRoot` is whether the workspace fills it. */
 export function useSheet(hasRoot: boolean) {
@@ -124,25 +95,6 @@ function focusables(root: HTMLElement): HTMLElement[] {
 }
 
 export { SHEET_OVERLAY_ATTRIBUTE };
-
-const TEXT_INPUT_TYPES = new Set([
-  'text',
-  'search',
-  'email',
-  'number',
-  'password',
-  'tel',
-  'url'
-]);
-
-function isTextField(element: HTMLElement): boolean {
-  return (
-    element instanceof HTMLTextAreaElement ||
-    (element instanceof HTMLInputElement &&
-      TEXT_INPUT_TYPES.has(element.type)) ||
-    element.isContentEditable
-  );
-}
 
 /** Whether focus is in a field in the sheet, which the keyboard serves. */
 function typingInActive(): boolean {

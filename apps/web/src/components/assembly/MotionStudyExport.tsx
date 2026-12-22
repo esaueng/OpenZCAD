@@ -6,7 +6,7 @@ import type {
   AnimationFormat,
   AnimationSize
 } from '../../lib/motionExport/animationExport';
-import { downloadBlob } from '../../lib/saveFile';
+import { saveFile } from '../../lib/saveFile';
 
 import type * as ExportModule from '../../lib/motionExport/animationExport';
 
@@ -112,11 +112,14 @@ function MotionExportDialog({
         (done, total) => setProgress({ done, total })
       );
       run.signal.throwIfAborted();
-      downloadBlob(
+      // Dismissing an iPad's share sheet leaves the dialog up, its choices
+      // as they were: nothing was saved, and Export offers it again.
+      const saved = await saveFile(
         encoder.animationFileName(target.projectName, study.name, format),
         file
       );
-      close();
+      if (saved !== 'cancelled') close();
+      else setProgress(null);
     } catch (cause) {
       if (!run.signal.aborted) {
         setError(
