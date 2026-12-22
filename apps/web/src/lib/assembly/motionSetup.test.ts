@@ -84,7 +84,7 @@ function toolPoint(set: AssemblySet, jointId: string, value: number) {
   return transformPoint(pose, { x: 10, y: 20, z: 30 });
 }
 
-describe('Set up motion defaults', () => {
+describe('Make it move defaults', () => {
   it('lifts the free part up Z, clear of the fixed base, back and forth', () => {
     const draft = defaultMotionSetup(contextFor(holderSet()));
     expect(draft).toEqual({
@@ -125,7 +125,7 @@ describe('Set up motion defaults', () => {
   });
 });
 
-describe('Set up motion joint', () => {
+describe('Make it move joint', () => {
   const draft = (
     partial: Partial<MotionSetupDraft> = {}
   ): MotionSetupDraft => ({
@@ -254,7 +254,7 @@ describe('Set up motion joint', () => {
   });
 });
 
-describe('Set up motion on a joined assembly (review I55)', () => {
+describe('Make it move on a joined assembly (review I55)', () => {
   /** The holder fixed, the tool already sliding on it, a free hook beside. */
   function joinedSet(withHook: boolean): AssemblySet {
     const set = holderSet();
@@ -295,7 +295,7 @@ describe('Set up motion on a joined assembly (review I55)', () => {
   });
 });
 
-describe('Set up motion in an inch project (review I56)', () => {
+describe('Make it move in an inch project (review I56)', () => {
   it('sizes the slide in the document unit, not in millimetres', () => {
     const inch = { ...contextFor(holderSet()), lengthUnit: 'inch' as const };
     // No size known: 2 in, not 50 (which would be 50 in).
@@ -316,7 +316,7 @@ describe('Set up motion in an inch project (review I56)', () => {
   });
 });
 
-describe('Set up motion preview and bounds', () => {
+describe('Make it move preview and bounds', () => {
   it('previews the exact sweep Create plays; once repeats while previewing', () => {
     const made = motionSetupJoint(
       contextFor(holderSet()),

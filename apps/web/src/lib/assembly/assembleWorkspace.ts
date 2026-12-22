@@ -128,7 +128,7 @@ export function createJointFromTool(
 }
 
 /**
- * Set up motion's Create: fixes the base first when nothing places it (its
+ * Make it move's Create: fixes the base first when nothing places it (its
  * own undo step), adds the as-built joint with the draft's range, and plays
  * it with the draft's cycle and speed. Playback stays transient.
  */

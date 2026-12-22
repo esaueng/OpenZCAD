@@ -136,7 +136,7 @@ export function toolPreviewValues(
 }
 
 /**
- * Set up motion's preview: the exact sweep Create will play, through the
+ * Make it move's preview: the exact sweep Create will play, through the
  * draft's range and cycle. "Once" repeats here so the preview stays visible.
  */
 export function motionSetupPreviewValues(

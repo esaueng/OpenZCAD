@@ -88,7 +88,7 @@ export type AssemblyPlaybackState =
       startedAtMs: number;
     };
 
-/** Set up motion's draft while its card is open (never saved until Create). */
+/** Make it move's draft while its card is open (never saved until Create). */
 export interface AssemblyMotionSetupState {
   draft: MotionSetupDraft;
   /** The joint Create would add, shown and swept in the viewport; null when invalid. */
@@ -778,7 +778,7 @@ export const assemblyRuntime = {
   closeJointTool(): void {
     if (state.jointTool) patch({ jointTool: null, editOverrides: new Map() });
   },
-  /** Opens Set up motion with a starting draft; stops playback and the joint tool. */
+  /** Opens Make it move with a starting draft; stops playback and the joint tool. */
   openMotionSetup(draft: MotionSetupDraft, previewing = true): void {
     patch({
       playback: null,

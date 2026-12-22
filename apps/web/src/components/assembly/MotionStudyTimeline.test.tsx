@@ -726,7 +726,7 @@ describe('MotionStudyTimeline', () => {
     fireEvent.blur(duration);
     expect(lastStudy(executed).durationS).toBe(1);
     expect(lastStudy(executed).tracks[0]?.keys.map((k) => k.t)).toEqual([0, 1]);
-    // The same Playback select a joint and Set up motion use (I57).
+    // The same Playback select a joint and Make it move use (I57).
     const playback = screen.getByRole('combobox', { name: 'Playback' });
     fireEvent.change(playback, { target: { value: 'ping-pong' } });
     expect(lastStudy(executed).playback).toBe('ping-pong');

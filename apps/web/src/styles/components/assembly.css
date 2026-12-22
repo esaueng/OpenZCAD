@@ -1180,7 +1180,7 @@
   flex: 0 0 5.5em;
 }
 
-/* ── Set up motion (takes the sidebar while open) ────────── */
+/* ── Make it move (takes the sidebar while open) ────────── */
 
 .assembly-setup-field {
   gap: var(--sp-1);
