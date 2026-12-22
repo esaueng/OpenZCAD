@@ -219,9 +219,7 @@ export function PlansPanel() {
               ))}
             </dl>
             {plan.key === 'premium' && (
-              <button type="button" className="primary about-upgrade" disabled>
-                Upgrade · coming soon
-              </button>
+              <span className="about-upgrade">Coming soon</span>
             )}
           </li>
         ))}

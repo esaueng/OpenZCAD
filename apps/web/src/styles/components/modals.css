@@ -306,14 +306,18 @@
   /* A phone gives the dialog the screen's height, not the 12vh drop the
      command palette sits under. */
   .modal-backdrop:has(> .project-properties-dialog) {
-    padding-top: 16px;
+    padding-top: calc(env(safe-area-inset-top) + 8px);
   }
 
   .project-properties-dialog {
-    max-height: calc(100dvh - 32px);
+    max-height: calc(
+      100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 24px
+    );
   }
 
+  /* Two by two: "Parameters" ran past its tile, four across. */
   .project-properties-counts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 6px;
   }
 
@@ -2595,7 +2599,11 @@ label.sharing-link-mode-option.is-checked {
 }
 
 .share-link-copy-caret.primary {
-  background: color-mix(in srgb, var(--color-accent-hi) 40%, var(--color-accent));
+  background: color-mix(
+    in srgb,
+    var(--color-accent-hi) 40%,
+    var(--color-accent)
+  );
 }
 
 .share-link-copy-main:hover:not(:disabled),
