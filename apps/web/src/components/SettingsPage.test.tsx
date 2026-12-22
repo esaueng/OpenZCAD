@@ -2722,7 +2722,7 @@ describe('settings privacy and data section', () => {
     ).toBeEnabled();
     expect(
       screen.getByText(
-        /Projects stay anonymously owned\. Sharing on unencrypted projects is revoked; encrypted-project collaborators keep access\./
+        /Projects stay anonymously owned\. Sharing on unencrypted projects is revoked; encrypted projects keep theirs\./
       )
     ).toBeVisible();
     await user.click(within(scope).getByText('Everything'));
