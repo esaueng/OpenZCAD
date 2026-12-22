@@ -43,6 +43,48 @@ export function watchKeyboardInset(
   };
 }
 
+/**
+ * Ends a full-height shell at the on-screen keyboard's top. The native app
+ * resizes its web view for the keyboard (`WorkspaceViewController`); Safari
+ * and an installed web app only shrink the visual viewport and pan the page,
+ * which pushed the shell's header offscreen to show a field in its sheet.
+ *
+ * `--keyboard-inset` on `shell` is the keyboard's whole height, whatever
+ * Safari has panned by: the shell sized by it fits above the keyboard, so the
+ * pan is undone and the field, now laid out higher, scrolled into view. Zero
+ * while the page is pinch-zoomed, which shrinks the visual viewport too.
+ */
+export function watchShellKeyboard(shell: HTMLElement): () => void {
+  const visual = window.visualViewport;
+  if (!visual) return () => undefined;
+  let inset = 0;
+  const update = () => {
+    const zoomed = Math.abs((visual.scale ?? 1) - 1) > 0.01;
+    const next = zoomed
+      ? 0
+      : Math.max(0, Math.round(window.innerHeight - visual.height));
+    if (next !== inset) {
+      inset = next;
+      shell.style.setProperty('--keyboard-inset', `${inset}px`);
+      const field = shell.ownerDocument.activeElement;
+      if (inset > 0 && field && shell.contains(field)) {
+        field.scrollIntoView?.({ block: 'nearest' });
+      }
+    }
+    if (inset > 0 && (visual.offsetTop > 0 || window.scrollY > 0)) {
+      window.scrollTo(0, 0);
+    }
+  };
+  update();
+  visual.addEventListener('resize', update);
+  visual.addEventListener('scroll', update);
+  return () => {
+    visual.removeEventListener('resize', update);
+    visual.removeEventListener('scroll', update);
+    shell.style.removeProperty('--keyboard-inset');
+  };
+}
+
 /** {@link watchKeyboardInset} for the mounted element behind `ref`. */
 export function useKeyboardInset(ref: RefObject<HTMLElement | null>): void {
   useLayoutEffect(() => {

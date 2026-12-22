@@ -17,6 +17,7 @@ import { lazyWithStaleChunkNotice } from '../lib/staleChunk';
 import { useLayoutPreference } from '../hooks/useWorkspaceShell';
 import { useMediaQuery } from '../hooks/useMediaQuery';
 import { markDocumentCompact } from '../lib/compactDocument';
+import { watchShellKeyboard } from '../lib/keyboardInset';
 import {
   CompactAnalysisSlotContext,
   CompactCommandRowContext,
@@ -347,6 +348,11 @@ function CompactAppShell({
   // marking the document too gives them the compact tokens while the compact
   // workspace is up, and nothing once it leaves.
   useLayoutEffect(() => markDocumentCompact(), []);
+  const shellRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(
+    () => (shellRef.current ? watchShellKeyboard(shellRef.current) : undefined),
+    []
+  );
   const commandRowSlot = useMemo(
     () => ({
       host: commandRowHost,
@@ -376,6 +382,7 @@ function CompactAppShell({
             <CompactTrayHostContext.Provider value={trayHostSlot}>
               <CompactNoticeHostContext.Provider value={noticeHost}>
                 <div
+                  ref={shellRef}
                   className="app-shell column-layout"
                   data-shell="compact"
                   data-tablet-layout={layout === 'tablet' || undefined}

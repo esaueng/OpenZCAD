@@ -962,22 +962,26 @@ export function TopBar({
             }}
           />
         ) : canRenameProject ? (
-          <button
-            ref={projectTitleButtonRef}
-            className="project-title-button"
-            type="button"
-            // Carries the name it shows (WCAG 2.5.3). The action leads: a
-            // project named after a command would otherwise answer to that
-            // command's name.
-            aria-label={`Rename project ${projectName}`}
-            title="Rename project"
-            onClick={beginProjectRename}
-          >
-            <strong>{projectName}</strong>
-            <Pencil size={11} aria-hidden="true" />
-          </button>
+          <h1 aria-label={projectName}>
+            <button
+              ref={projectTitleButtonRef}
+              className="project-title-button"
+              type="button"
+              // Carries the name it shows (WCAG 2.5.3). The action leads: a
+              // project named after a command would otherwise answer to that
+              // command's name.
+              aria-label={`Rename project ${projectName}`}
+              title="Rename project"
+              onClick={beginProjectRename}
+            >
+              <strong>{projectName}</strong>
+              <Pencil size={11} aria-hidden="true" />
+            </button>
+          </h1>
         ) : (
-          <strong>{projectName}</strong>
+          <h1>
+            <strong>{projectName}</strong>
+          </h1>
         )
       ) : (
         <strong>No project</strong>

@@ -16,6 +16,7 @@ import {
   X
 } from 'lucide-react';
 import { formatBytes } from '../lib/formatBytes';
+import { hostWords } from '../lib/hostWords';
 import { reducesMotion } from '../lib/reducedMotion';
 import { countLabel } from '../lib/toasts';
 import {
@@ -151,6 +152,7 @@ export function StorageUsagePanel({
     anchorRef.current?.focus();
   };
 
+  const host = hostWords();
   const used = usage ? storedBytes(usage) : 0;
   const limit = storageLimitOf(usage);
   const level = storageLevel(used, limit);
@@ -314,9 +316,7 @@ export function StorageUsagePanel({
           <span className="storage-panel-lead" aria-hidden="true">
             <Info size={14} />
           </span>
-          <span>
-            Projects stay in this browser. Sign in to use them anywhere.
-          </span>
+          <span>Projects stay {host.place}. Sign in to use them anywhere.</span>
         </div>
       )}
 
@@ -357,7 +357,7 @@ export function StorageUsagePanel({
                 <span className="storage-panel-lead" aria-hidden="true">
                   <Database size={14} />
                 </span>
-                Browser storage
+                {host.storage}
               </dt>
               <dd>{formatBytes(device.usage)}</dd>
             </div>
@@ -377,7 +377,9 @@ export function StorageUsagePanel({
               <dd>
                 {device.persisted
                   ? 'Until you clear it'
-                  : 'May be cleared if space runs low'}
+                  : signedIn
+                    ? 'May be cleared if space runs low'
+                    : 'May be cleared if space runs low. Export or sign in to keep a copy.'}
               </dd>
             </div>
           )}

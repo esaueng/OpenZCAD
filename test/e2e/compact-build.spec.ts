@@ -420,6 +420,56 @@ async function keypadEntry(page: Page, keypad: Locator, digits: string) {
 test.describe('Build in the compact workspace', () => {
   test.use({ hasTouch: true, isMobile: true });
 
+  test('ends at the on-screen keyboard while a sheet field is typed in', async ({
+    page
+  }) => {
+    test.setTimeout(120_000);
+    // Safari shrinks the visual viewport for the keyboard and leaves 100dvh
+    // alone; Playwright resizes both, so stand in one the test can drive.
+    await page.addInitScript(() => {
+      const viewport = Object.assign(new EventTarget(), {
+        width: innerWidth,
+        height: innerHeight,
+        offsetLeft: 0,
+        offsetTop: 0,
+        pageLeft: 0,
+        pageTop: 0,
+        scale: 1
+      });
+      Object.defineProperty(window, 'visualViewport', { value: viewport });
+    });
+    const size = { width: 393, height: 852 };
+    await openCompact(page, size, null);
+    const shell = page.locator('.app-shell');
+    // A pinch on the chrome must not zoom the page; the canvas has its own.
+    await expect(shell).toHaveCSS('touch-action', 'pan-x pan-y');
+    await openAllTools(page);
+    const search = sheet(page).getByRole('searchbox');
+    await search.tap();
+    const keyboard = async (height: number) =>
+      page.evaluate((covered) => {
+        const viewport = window.visualViewport as unknown as EventTarget & {
+          height: number;
+        };
+        viewport.height = innerHeight - covered;
+        viewport.dispatchEvent(new Event('resize'));
+      }, height);
+    await keyboard(336);
+    const bottom = async (locator: Locator) => {
+      const box = (await locator.boundingBox())!;
+      return Math.round(box.y + box.height);
+    };
+    await expect.poll(() => bottom(shell)).toBe(size.height - 336);
+    // The sheet follows it up, so its last rows can be scrolled into view.
+    await expect
+      .poll(() => bottom(sheet(page)))
+      .toBeLessThanOrEqual(size.height - 336);
+    await expect(search).toBeFocused();
+    await expect(page.locator('.compact-header')).toBeInViewport({ ratio: 1 });
+    await keyboard(0);
+    await expect.poll(() => bottom(shell)).toBe(size.height);
+  });
+
   for (const size of SIZES) {
     const smoke = size.width === 390 ? { tag: '@ci-smoke' } : {};
     test(

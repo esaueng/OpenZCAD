@@ -12,9 +12,12 @@
     <key>CFBundleVersion</key><string>$(CURRENT_PROJECT_VERSION)</string>
     <key>ITSAppUsesNonExemptEncryption</key><false/>
     <key>LSRequiresIPhoneOS</key><true/>
-    <key>UIFileSharingEnabled</key><true/>
+    <key>NSPhotoLibraryAddUsageDescription</key><string>OpenZCAD adds a picture to your photo library when you export one and choose Save Image.</string>
+    <key>UIFileSharingEnabled</key><false/>
     <key>LSSupportsOpeningDocumentsInPlace</key><true/>
-    <key>UILaunchScreen</key><dict/>
+    <key>UILaunchScreen</key><dict>
+        <key>UIColorName</key><string>LaunchBackground</string>
+    </dict>
     <key>UIApplicationSceneManifest</key><dict>
         <key>UIApplicationSupportsMultipleScenes</key><false/>
         <key>UISceneConfigurations</key><dict>

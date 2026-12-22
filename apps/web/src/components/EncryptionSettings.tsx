@@ -46,6 +46,7 @@ import {
   type EncryptionState,
   type NewDeviceApprovalStep
 } from '../lib/e2ee/accountKeys';
+import { hostWords } from '../lib/hostWords';
 import type { RemovalOutcome } from '../lib/e2ee/deviceRemoval';
 import { createE2eeApi } from '../lib/e2ee/e2eeApi';
 import { projectRemovalStep } from '../lib/e2ee/projectRemovalStep';
@@ -472,6 +473,8 @@ function ForgetEarlierKeys({
     };
   }, [ctx, state]);
   if (!offer) return null;
+  const host = hostWords();
+  const capitalized = `T${host.name.slice(1)}`;
   if (!confirming) {
     return (
       <Notice
@@ -483,15 +486,15 @@ function ForgetEarlierKeys({
             disabled={busy}
             onClick={() => setConfirming(true)}
           >
-            Forget on this browser…
+            Forget on {host.name}…
           </button>
         }
       >
-        This browser remembers encryption keys that your account no longer
+        {capitalized} remembers encryption keys that your account no longer
         shows.
         <MoreText summary="Details">
           If you erased this account and are setting it up again, forget them on
-          this browser. If you didn’t, stop and check: compare your fingerprint
+          {host.name}. If you didn’t, stop and check: compare your fingerprint
           on another device first.
         </MoreText>
       </Notice>
@@ -520,12 +523,12 @@ function ForgetEarlierKeys({
               void run(() => forgetEarlierAccountTrust(ctx, offer));
             }}
           >
-            Forget keys on this browser
+            Forget keys on {host.name}
           </button>
         </div>
       }
     >
-      This browser will trust whatever keys the server shows next, and its own
+      {capitalized} will trust whatever keys the server shows next, and its own
       device keys for this account are deleted. Do this only if you erased this
       account and set it up again, or are about to.
       <MoreText summary="Details">
@@ -1375,7 +1378,7 @@ function EnrollPanel({
       {passkey ? (
         <SettingRow
           title="Unlock with your passkey"
-          hint="One touch, if this browser can reach your passkey."
+          hint={`One touch, if ${hostWords().name} can reach your passkey.`}
         >
           <button
             className="primary"

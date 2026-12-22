@@ -419,12 +419,12 @@
 
   .app-shell[data-tablet]:has(.compact-sheet[data-detent='half']) {
     --tablet-reserve: 0px;
-    --tablet-foot: 40dvh;
+    --tablet-foot: calc((100dvh - var(--keyboard-inset, 0px)) * 0.4);
   }
 
   .app-shell[data-tablet]:has(.compact-sheet[data-detent='half']) > .workspace {
     /* Down to the docked sheet's top, which stands above the inset. */
-    margin-bottom: calc(var(--tablet-foot) + env(safe-area-inset-bottom));
+    margin-bottom: calc(var(--tablet-foot) + var(--shell-safe-bottom));
   }
 
   .app-shell[data-tablet] .compact-sheet[data-detent='half'] {

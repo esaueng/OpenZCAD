@@ -1,7 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render } from '@testing-library/react';
 import { useRef } from 'react';
-import { keyboardInset, useKeyboardInset } from './keyboardInset';
+import {
+  keyboardInset,
+  useKeyboardInset,
+  watchShellKeyboard
+} from './keyboardInset';
 
 const previous = Object.getOwnPropertyDescriptor(window, 'visualViewport');
 
@@ -55,6 +59,46 @@ describe('the keyboard inset', () => {
 
     unmount();
     expect(probe.style.getPropertyValue('--keyboard-inset')).toBe('');
+    vi.restoreAllMocks();
+  });
+});
+
+describe('the shell above the keyboard', () => {
+  it('takes the whole keyboard, undoes the pan and shows the field', () => {
+    vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(852);
+    const scrollTo = vi.spyOn(window, 'scrollTo').mockReturnValue(undefined);
+    const viewport = Object.assign(fakeVisualViewport(852), { scale: 1 });
+    const shell = document.body.appendChild(document.createElement('div'));
+    const field = shell.appendChild(document.createElement('input'));
+    field.scrollIntoView = vi.fn();
+    field.focus();
+    const stop = watchShellKeyboard(shell);
+    const inset = () => shell.style.getPropertyValue('--keyboard-inset');
+    expect(inset()).toBe('');
+
+    // Safari shrinks the visual viewport and pans it down to the field: the
+    // pan must not count as room above the keyboard.
+    viewport.height = 516;
+    viewport.offsetTop = 200;
+    viewport.dispatchEvent(new Event('resize'));
+    expect(inset()).toBe('336px');
+    expect(scrollTo).toHaveBeenCalledWith(0, 0);
+    expect(field.scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' });
+
+    viewport.offsetTop = 0;
+    viewport.height = 852;
+    viewport.dispatchEvent(new Event('resize'));
+    expect(inset()).toBe('0px');
+
+    // A pinch-zoomed page shows less of itself; no keyboard is up.
+    viewport.height = 426;
+    viewport.scale = 2;
+    viewport.dispatchEvent(new Event('resize'));
+    expect(inset()).toBe('0px');
+
+    stop();
+    expect(inset()).toBe('');
+    shell.remove();
     vi.restoreAllMocks();
   });
 });

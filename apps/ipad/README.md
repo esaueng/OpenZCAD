@@ -84,8 +84,11 @@ IndexedDB records remain intact. The copy preserves schemas, indexes, record
 keys, history, typed binary arrays, files, blobs, dates, and settings. An
 unsupported record or a copy above 64 MiB fails without altering the original.
 
-Exports use the native download delegate and Files export picker. The app's Documents folder is visible
-in Files. The workspace fills the screen in portrait and landscape and the
+Exports use the native download delegate and the system share sheet (Save to Files, AirDrop, a slicer);
+the page hears how the sheet ended through `openzcad-native-export` (`apps/web/src/lib/saveFile.ts`).
+Projects live in the web view's storage, so the app shows no folder in Files. The launch screen and the
+failure screen use the `LaunchBackground` colour, which matches the page's `theme-color`; the status bar
+follows the theme chosen in the app. The workspace fills the screen in portrait and landscape and the
 Home indicator auto-hides. The app adopts the scene lifecycle required by
 current iPadOS and iOS.
 

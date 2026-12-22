@@ -46,6 +46,16 @@ body {
     -webkit-tap-highlight-color: transparent;
   }
 
+  /* A pinch or a double tap that lands on the header, a toolbar or the
+     sheet zoomed the whole workspace in Safari and left it zoomed, its
+     controls cut off at the screen's edges; the native app pins the scale
+     for the same reason (WorkspaceIdiom.swift). Panels still scroll, and
+     the model's own gestures are the canvas's. The library, Settings and
+     dialogs outside the shell stay zoomable, as reading matter should. */
+  .app-shell {
+    touch-action: pan-x pan-y;
+  }
+
   /* Holding a control is a press, a drag or its own hold menu, never a
      request to select its label: WebKit's selection and callout arrive as
      the app's hold does (touchLongPress.ts), and took it. The bars around

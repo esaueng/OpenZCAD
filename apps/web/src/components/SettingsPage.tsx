@@ -87,6 +87,7 @@ import { APP_BUILD, appBuildDetail, appBuildLabel } from '../lib/appBuild';
 import { useCompactDocument } from '../lib/compactDocument';
 import { APP_SETTINGS_NUMBER_BOUNDS } from '../lib/appSettings';
 import { isDesktopApp } from '../lib/desktopBridge';
+import { hostWords } from '../lib/hostWords';
 import { isIosShell, nativeSessionAvailable } from '../lib/nativeShell';
 import { isApplePhone, isAppleTouchDevice } from '../lib/appleTouch';
 import { presentsPlans } from '../lib/storePolicy';
@@ -927,9 +928,6 @@ export function SettingsPage({
   // the iPhone and iPad app's Swift (ADR-026), never the web form.
   const desktopApp = isDesktopApp() || nativeSessionAvailable();
   const iosApp = isIosShell();
-  // Either native app keeps its records in the app on this device, not in
-  // a browser's tab (iPhone audit #8).
-  const nativeApp = desktopApp || iosApp;
   // The touch-first phone page: no iPhone takes an Apple Pencil, so its
   // switch is left out there. An iPad in the Phone layout keeps it.
   const phone = isApplePhone();
@@ -1133,8 +1131,7 @@ export function SettingsPage({
     if (signOutBusy) return;
     setSignOutBusy(true);
     setSignOutError(null);
-    let failureMessage =
-      "Could not check this browser's device keys. Try signing out again.";
+    let failureMessage = `Could not check ${hostWords().name}’s device keys. Try signing out again.`;
     try {
       const inspectedSession = session;
       const userId = inspectedSession?.userId;
@@ -3437,9 +3434,7 @@ export function SettingsPage({
                   hint={
                     // The app's own words for where its records live: Saving
                     // and Activity log say the same (iPhone audit #8).
-                    nativeApp
-                      ? 'Stays on this device until you empty Trash.'
-                      : 'Stays in this browser until you empty Trash.'
+                    `Stays ${hostWords().place} until you empty Trash.`
                   }
                   details={
                     session
@@ -3472,7 +3467,6 @@ export function SettingsPage({
           {active === 'activity' && sectionShown && (
             <ActivityLogSettings
               confirmDestructive={settings.general.confirmDestructiveActions}
-              nativeApp={nativeApp}
             />
           )}
 

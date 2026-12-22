@@ -863,6 +863,45 @@ test('System follows a light OS on the start screen and in the workspace alike',
   expect(await stage()).toBe(LIGHT_STAGE);
 });
 
+test('a chosen theme is painted before the app runs, and colours the browser bars', async ({
+  page
+}) => {
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await stubApi(page);
+  await page.goto('/');
+  const barColors = () =>
+    page
+      .locator('meta[name="theme-color"]')
+      .evaluateAll((metas) =>
+        metas.map((meta) => meta.getAttribute('content'))
+      );
+  expect(await barColors()).toEqual(['#18191c', '#f3f2ef']);
+  await page.getByRole('button', { name: 'Open settings' }).click();
+  await page.getByRole('button', { name: 'Appearance', exact: true }).click();
+  const theme = page.getByRole('radiogroup', { name: 'Theme' });
+  await theme.getByRole('radio', { name: 'Light' }).check();
+  expect(await barColors()).toEqual(['#f3f2ef', '#f3f2ef']);
+
+  // The app's own bundle held back: this is what a launch shows before it.
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route(/\/assets\/index-[^/]+\.js$/, async (route) => {
+    await held;
+    await route.continue();
+  });
+  await page.reload({ waitUntil: 'commit' });
+  await expect(page.locator('#root')).toBeAttached();
+  await expect(page.locator('#root > *')).toHaveCount(0);
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+  await expect(page.locator('body')).toHaveCSS(
+    'background-color',
+    'rgb(243, 242, 239)'
+  );
+  expect(await barColors()).toEqual(['#f3f2ef', '#f3f2ef']);
+  release();
+  await expect(page.locator('#root > *').first()).toBeAttached();
+});
+
 test('turns project sharing off without disabling cloud saves', async ({
   page
 }) => {

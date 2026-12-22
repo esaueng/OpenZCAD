@@ -101,7 +101,7 @@ for (const viewport of [
     });
     await page.setViewportSize({ width: 1440, height: 1000 });
     await openModel(page);
-    await expect(page).toHaveTitle('OpenZCAD');
+    await expect(page).toHaveTitle(/ · OpenZCAD$/);
     await expect(page.locator('vite-error-overlay')).toHaveCount(0);
     const objects = page.getByRole('list', { name: 'Objects' });
     await expect(objects.getByRole('listitem')).toHaveCount(4);

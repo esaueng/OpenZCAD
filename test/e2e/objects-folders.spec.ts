@@ -245,7 +245,7 @@ for (const operation of ['Union', 'Subtract', 'Intersect'] as const) {
     });
     await openDocument(page, threeBoxes(`Seeded ${operation}`));
     await expect(page).toHaveURL(/^http:\/\/127\.0\.0\.1:\d+\/$/);
-    await expect(page).toHaveTitle('OpenZCAD');
+    await expect(page).toHaveTitle(`Seeded ${operation} · OpenZCAD`);
     await expect(page.locator('vite-error-overlay')).toHaveCount(0);
     await objectsList(page)
       .getByRole('button', { name: 'Base', exact: true })

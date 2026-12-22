@@ -1269,7 +1269,7 @@ for (const surface of ['top-cap', 'wall'] as const) {
     await expect(page).toHaveURL(
       new URL('/', test.info().project.use.baseURL).href
     );
-    await expect(page).toHaveTitle('OpenZCAD');
+    await expect(page).toHaveTitle(/ · OpenZCAD$/);
     await canvas.evaluate(
       (element, surface) =>
         element.dispatchEvent(

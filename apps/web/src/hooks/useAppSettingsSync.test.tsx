@@ -191,10 +191,18 @@ describe('device persistence and chrome', () => {
       }
     });
     loadRecord.mockReturnValue({ settings: stored, syncedRevision: 7 });
+    const themeColor = document.createElement('meta');
+    themeColor.name = 'theme-color';
+    themeColor.media = '(prefers-color-scheme: dark)';
+    themeColor.content = '#18191c';
+    document.head.append(themeColor);
 
     render();
 
     expect(saveSettings).toHaveBeenCalledWith(stored, 7);
+    // The browser's bars and the iPhone's status bar take the choice too.
+    expect(themeColor.content).toBe('#f3f2ef');
+    themeColor.remove();
     expect(document.documentElement.dataset.density).toBe('comfortable');
     expect(document.documentElement.dataset.reducedMotion).toBe('true');
     expect(document.documentElement.dataset.theme).toBe('light');

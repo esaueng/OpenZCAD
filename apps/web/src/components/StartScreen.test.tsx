@@ -101,6 +101,15 @@ afterEach(() => {
   sessionStorage.removeItem('openzcad.start.draft');
 });
 
+describe('the library page', () => {
+  it('marks the projects as its main landmark', () => {
+    renderStartScreen();
+    expect(screen.getByRole('main')).toContainElement(
+      screen.getByRole('tabpanel')
+    );
+  });
+});
+
 describe('StartScreen properties', () => {
   it('loads details only on demand and returns focus to the card action button', async () => {
     const onOpen = vi.fn();

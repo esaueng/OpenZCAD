@@ -17,11 +17,7 @@
 import type { Dispatch, SetStateAction } from 'react';
 import type { CommandManager } from '@openzcad/command-system';
 import { withoutDerivedProjection } from '@openzcad/document-core';
-import type {
-  ProjectDocument,
-  ProjectSummary,
-  UserId
-} from '@openzcad/shared';
+import type { ProjectDocument, ProjectSummary, UserId } from '@openzcad/shared';
 import {
   api,
   ApiError,
@@ -54,6 +50,7 @@ import {
   withMatchingLocalDerived
 } from './localProjectStore';
 import type { AdoptLocalProjectResult } from './projectIdentityTransfer';
+import { hostWords } from './hostWords';
 import { mergeProjectSummaries, summarizeLocalDocument } from './projectShelf';
 import { describeSyncFailure, type SyncEntry } from './syncRun';
 import { countLabel } from './toasts';
@@ -516,7 +513,7 @@ export async function resolveAccountConflict(
             ?.adoptAccountVersion(restored.projectId, restored.version);
           host.setAccountConflict(null);
           host.setStatus(
-            `Kept this browser’s version${conflictCopyNote(outcome)}.`
+            `Kept ${hostWords().name}’s version${conflictCopyNote(outcome)}.`
           );
           return;
         }
@@ -529,7 +526,7 @@ export async function resolveAccountConflict(
         host.setAccountConflict(null);
         host.setSaveState('synced');
         host.setStatus(
-          `Kept this browser’s version${conflictCopyNote(outcome)}.`
+          `Kept ${hostWords().name}’s version${conflictCopyNote(outcome)}.`
         );
       }
     }
