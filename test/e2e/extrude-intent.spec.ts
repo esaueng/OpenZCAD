@@ -178,7 +178,7 @@ test('cuts two native profiles with explicit intent and retains it through undo 
   await allowance.fill('2');
   await allowance.press('Enter');
   await expect(page.getByRole('contentinfo')).toContainText(
-    'Checking allowance'
+    'Checking Allowance'
   );
   const [, handle] = await canvas.evaluate(
     (element) =>
@@ -210,7 +210,7 @@ test('cuts two native profiles with explicit intent and retains it through undo 
     ).release()
   );
   await expect(page.getByRole('contentinfo')).toContainText(
-    'Parameter allowance updated.'
+    'Parameter Allowance updated.'
   );
   await expect(auto).toContainText('Auto: Cut · Renamed plate', {
     timeout: 30_000

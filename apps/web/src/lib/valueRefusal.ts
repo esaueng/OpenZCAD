@@ -1,3 +1,4 @@
+import { plainRefusal } from './refusalLanguage';
 import { readTypedExpression, readTypedNumber } from './typedNumber';
 
 /**
@@ -55,6 +56,41 @@ const NO_SIZE = /must be (?:positive|greater than zero)/;
 /** A build refusal whose picked edge or face the new value took away. */
 const LOST_PICK = /\blineage (?:no longer exists|resolves to|is missing)/;
 
+/** A boolean the kernel refused, as the adapter words it. */
+const BOOLEAN_REFUSED = /^(Union|Subtract|Intersect) refused: /;
+const BOOLEAN_VERB: Readonly<Record<string, string>> = {
+  Union: 'joined',
+  Subtract: 'cut',
+  Intersect: 'intersected'
+};
+
+/**
+ * A step the new value stopped from building. A cut, a join or an
+ * intersection says so in one line with its cause, where one is known; the
+ * bodies it worked on, how the kernel tried and its codes are the details'.
+ * Any other step keeps its own first line: the text under it is the kernel's.
+ */
+function buildRefusalText(feature: string, body: string): string {
+  const line = body.split('\n', 1)[0]!.trim();
+  const operation = BOOLEAN_REFUSED.exec(line)?.[1];
+  if (operation) {
+    // A body's own name may hold any words.
+    const said = line.replace(/"[^"]*"/g, '""');
+    const cause = /\bbecause ([^.:]+)/.exec(said)?.[1]?.trim();
+    return `“${feature}” cannot be ${BOOLEAN_VERB[operation]} at this value${
+      cause && !cause.includes('""')
+        ? `, because ${cause}`
+        : / do not overlap/.test(said)
+          ? ', because the bodies no longer overlap'
+          : ''
+    }.`;
+  }
+  // The adapter's sentences open with a capital and are written to be read.
+  return `Feature "${feature}": ${
+    /^\p{Ll}/u.test(line) ? plainRefusal(line).message : line
+  }`;
+}
+
 /**
  * A refused parameter value as its row says it. The row already names the
  * parameter, so its own `Parameter "width":` goes; a refusal from the
@@ -89,5 +125,5 @@ export function parameterRefusalText(
   }
   if (LOST_PICK.test(own))
     return `“${feature}” no longer finds what it was picked on at this value.`;
-  return own;
+  return buildRefusalText(feature, own.replace(/^Feature "[^"]*": /, ''));
 }

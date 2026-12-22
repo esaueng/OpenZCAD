@@ -105,4 +105,40 @@ describe('parameterRefusalText', () => {
     ])
       expect(parameterRefusalText(text, row)).toBe(text);
   });
+
+  it('says a refused cut or join in one line, with its cause', () => {
+    // A hole typed past its plate read three lines of how the kernel tried.
+    expect(
+      parameterRefusalText(
+        'Feature "Mount hole L cut": Subtract refused: "Mount hole L" could not be subtracted from "Base plate" exactly. ' +
+          'Nothing was approximated.\nmodel: boolean result failed validation; the approximate fallback was declined.',
+        row
+      )
+    ).toBe('“Mount hole L cut” cannot be cut at this value.');
+    expect(
+      parameterRefusalText(
+        'Feature "Bore": Subtract refused: subtracting "Tool" from "Part: because." would leave nothing, because the tool covers the whole body. Make the tool smaller.',
+        row
+      )
+    ).toBe(
+      '“Bore” cannot be cut at this value, because the tool covers the whole body.'
+    );
+    expect(
+      parameterRefusalText(
+        'Feature "Rib": Union refused: "Rib" and "Plate" do not overlap.',
+        row
+      )
+    ).toBe(
+      '“Rib” cannot be joined at this value, because the bodies no longer overlap.'
+    );
+  });
+
+  it('keeps a step’s own sentence and drops the kernel’s lines under it', () => {
+    expect(
+      parameterRefusalText(
+        'Feature "Teeth": Copy 1 misses edge 12 of the body.\nkernel: BlendFailed',
+        row
+      )
+    ).toBe('Feature "Teeth": Copy 1 misses edge 12 of the body.');
+  });
 });

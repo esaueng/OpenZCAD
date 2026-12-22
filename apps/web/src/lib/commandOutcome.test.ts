@@ -219,6 +219,12 @@ describe('history step messages', () => {
     expect(historyStepMessage('redo', 'Set parameter width')).toBe(
       'Redid the width change.'
     );
+    // By the name its row shows, where the caller knows it.
+    expect(
+      historyStepMessage('undo', 'Set parameter hole_r', (name) =>
+        name === 'hole_r' ? 'Hole radius' : name
+      )
+    ).toBe('Undid the Hole radius change.');
     expect(historyStepMessage('undo', 'Show lengths in inches')).toBe(
       'Undid the change to inches.'
     );

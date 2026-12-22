@@ -911,7 +911,7 @@ test('View’s and Tweak’s panels hold their place while a value is edited', a
   // The caret stays through a commit, and undo there is the document's.
   await width.fill('90');
   await width.press('Enter');
-  await expect(page.getByText('Parameter width updated.')).toBeVisible();
+  await expect(page.getByText('Parameter Width updated.')).toBeVisible();
   await expect(table.getByRole('alert')).toHaveCount(0);
   await expect(width).toBeFocused();
   await page.keyboard.press('ControlOrMeta+z');

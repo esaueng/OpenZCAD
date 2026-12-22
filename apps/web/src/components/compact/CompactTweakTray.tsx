@@ -195,17 +195,20 @@ export function CompactParameterRow({
     setPending(true);
     try {
       const refusal = await onSet(parameter.name, expression);
-      if (token === submission.current)
-        setError(
-          refusal
-            ? parameterRefusalText(refusal, {
-                name: parameter.name,
-                label: name,
-                typed: expression,
-                names: Object.keys(scope)
-              })
-            : null
-        );
+      if (token !== submission.current) return;
+      if (!refusal) return setError(null);
+      const said = parameterRefusalText(refusal, {
+        name: parameter.name,
+        label: name,
+        typed: expression,
+        names: Object.keys(scope)
+      });
+      // The keypad took the refused value with it: the row says what stands.
+      setError(
+        `${/[.!?…]$/.test(said) ? said : `${said}.`} Still ${shownValue}${
+          unit ? ` ${unit}` : ''
+        }.`
+      );
     } catch {
       if (token === submission.current) {
         setError('The parameter could not be updated.');

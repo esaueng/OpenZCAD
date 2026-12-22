@@ -615,7 +615,7 @@ test('places, retypes, solves, and undoes a driving angle dimension', async ({
   await parameter.fill('45');
   await parameter.press('Enter');
   await expect(page.getByRole('contentinfo')).toContainText(
-    'Parameter angle_target updated',
+    'Parameter Angle target updated',
     { timeout: 30_000 }
   );
   const rebound = await readLiveSketch(canvas);
