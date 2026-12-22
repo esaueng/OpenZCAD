@@ -775,12 +775,16 @@ describe('compact Settings', () => {
     );
     expect(last).toMatch(/min-height:\s*calc\(100% \+ 1px\)/);
     expect(last).toMatch(/align-content:\s*start/);
-    // A row lights only for a press, not under a finger starting a scroll.
-    expect(
-      body(
-        ".settings-page[data-shell='compact']\n  .settings-nav\n  nav\n  button:not(.active):active"
-      )
-    ).toMatch(/transition-delay:\s*\d+ms/);
+    // A row lights only for a press, not under a finger starting a scroll:
+    // the shared press (pressed.css) holds back on every list row.
+    const pressed = readFileSync(
+      resolve(__dirname, '../styles/components/pressed.css'),
+      'utf8'
+    );
+    const held = pressed.slice(pressed.indexOf('@media (pointer: coarse)'));
+    expect(held).toMatch(
+      /\.settings-nav nav button,[^{}]*:active \{\s*transition-delay:\s*\d+ms/
+    );
     const select = body(
       ".settings-page[data-shell='compact'] .setting-control select"
     );
