@@ -586,6 +586,14 @@
   border-radius: var(--radius-md);
 }
 
+/* A phone wraps a line rather than hide its end, where the value is. */
+@media (max-width: 480px) {
+  .history-text-body {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+}
+
 .history-text-stale {
   display: flex;
   align-items: center;

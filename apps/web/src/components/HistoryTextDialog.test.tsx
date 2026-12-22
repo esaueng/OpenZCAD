@@ -9,7 +9,7 @@ import {
   setParameter
 } from '@openzcad/document-core';
 import type { CadPatchProposal } from '@openzcad/ai-contracts';
-import { readHistoryText } from '@openzcad/scripting';
+import { printHistory, readHistoryText } from '@openzcad/scripting';
 import { MAX_SKETCH_SPLINE_POINTS, toUserId } from '@openzcad/shared';
 import type { ProjectDocument } from '@openzcad/shared';
 import HistoryTextDialog from './HistoryTextDialog';
@@ -60,6 +60,20 @@ function Held({
   );
 }
 
+/** What selecting everything and copying puts on the clipboard. */
+function copied(): string {
+  let text = '';
+  textArea().setSelectionRange(0, textArea().value.length);
+  fireEvent.copy(textArea(), {
+    clipboardData: {
+      setData: (_type: string, value: string) => {
+        text = value;
+      }
+    }
+  });
+  return text;
+}
+
 function type(value: string) {
   fireEvent.change(textArea(), { target: { value } });
 }
@@ -72,14 +86,13 @@ describe('HistoryTextDialog', () => {
     expect(dialog).toHaveAccessibleDescription(
       /Every parameter and step of Bracket.*read only/
     );
-    expect(textArea().value).toMatch(
-      /param #param_\S+ width: length = `40 mm`/
-    );
-    expect(textArea().value).toMatch(
-      /primitive #feat_\S+ "Block" -> #body_\S+/
-    );
+    expect(textArea().value).toMatch(/param #\S+ width: length = `40 mm`/);
+    expect(textArea().value).toMatch(/primitive #\S+ "Block" -> #\S+/);
     expect(textArea()).toHaveAttribute('readonly');
-    expect(readHistoryText(textArea().value, document).diagnostics).toEqual([]);
+    // Drawn with short ids, copied with whole ones.
+    expect(textArea().value).toMatch(/param #[0-9a-f]{4} width/);
+    expect(copied()).toBe(printHistory(document));
+    expect(readHistoryText(copied(), document).diagnostics).toEqual([]);
     // Read only: no editing actions.
     expect(screen.queryByRole('button', { name: 'Apply' })).toBeNull();
   });
@@ -329,9 +342,11 @@ describe('HistoryTextDialog', () => {
       value: { writeText }
     });
     const onClose = vi.fn();
-    render(<HistoryTextDialog document={block('40 mm')} onClose={onClose} />);
+    const document = block('40 mm');
+    render(<HistoryTextDialog document={document} onClose={onClose} />);
     await user.click(screen.getByRole('button', { name: 'Copy' }));
-    expect(writeText).toHaveBeenCalledWith(textArea().value);
+    // The format's own text, whole ids included, not the short ones drawn.
+    expect(writeText).toHaveBeenCalledWith(printHistory(document));
     expect(screen.getByRole('status')).toHaveTextContent('Copied');
     await act(async () => {
       await user.keyboard('{Escape}');
