@@ -85,6 +85,8 @@ export interface InPlaceOption {
     /** Shown only as the choice's tooltip. */
     tip?: string;
   }[];
+  /** Said in the row's place when there are no choices ("No other body"). */
+  empty?: string;
 }
 
 /** An exact number too rare for a handle (a primitive's position). */
@@ -201,6 +203,8 @@ export interface InPlaceCommandBarProps {
    */
   icon?: ReactNode;
   hint: string;
+  /** What the preview is missing on screen only, under Technical details. */
+  previewDetail?: string | null;
   /** False until every required slot is filled and the preview is valid. */
   canFinish: boolean;
   /**
@@ -355,6 +359,7 @@ export function InPlaceCommandBar({
   profileOperation,
   icon = null,
   hint,
+  previewDetail = null,
   canFinish,
   previewPending = false,
   locked = false,
@@ -499,7 +504,11 @@ export function InPlaceCommandBar({
         .filter(Boolean)
         .join(' ')
     : sentence;
-  const technical = refusalSummary || plain?.detail ? refusal : null;
+  const technical = refusal
+    ? refusalSummary || plain?.detail
+      ? refusal
+      : null
+    : previewDetail;
   const smaller = refusal && onTrySize ? smallerSizeIn(refusal) : null;
   // In the compact sheet the bar is its tray (U12 slice 4): one pinned row
   // of the tool's icon, its step, Options, Cancel and Done; the rest lies
@@ -1158,7 +1167,12 @@ function OptionRow({
       <span className="in-place-option-label" id={labelId}>
         {option.label}
       </span>
-      {menu ? (
+      {option.choices.length === 0 ? (
+        // A row with nothing in it drew an empty track: say why it is empty.
+        <span className="in-place-option-empty" role="note">
+          {option.empty ?? 'Nothing to choose'}
+        </span>
+      ) : menu ? (
         <select
           className="in-place-param-select"
           aria-labelledby={labelId}

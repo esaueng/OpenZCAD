@@ -49,6 +49,37 @@ describe('InPlaceCommandBar', () => {
     expect(turnOff).toHaveBeenCalledOnce();
   });
 
+  it('says why a row has nothing to choose, and what a preview only draws wrong', () => {
+    const { container } = render(
+      <InPlaceCommandBar
+        title="Extrude"
+        hint="Drag the arrow"
+        previewDetail="Its display mesh has gaps."
+        canFinish={false}
+        options={[
+          {
+            id: 'target',
+            label: 'Target body',
+            value: '',
+            choices: [],
+            empty: 'No other body to cut'
+          }
+        ]}
+        onOption={vi.fn()}
+        onDone={vi.fn()}
+        onCancel={vi.fn()}
+      />
+    );
+    expect(screen.getByText('No other body to cut')).toBeInTheDocument();
+    expect(container.querySelector('.in-place-param-segments')).toBeNull();
+    expect(container.querySelector('.in-place-command-hint')).toHaveTextContent(
+      /^Drag the arrow$/
+    );
+    expect(
+      screen.getByText('Technical details').closest('details')
+    ).toHaveTextContent('Its display mesh has gaps.');
+  });
+
   it('lists Boolean operands by role and removes the named tool pick', () => {
     const base = {
       bodyId: toBodyId('base'),

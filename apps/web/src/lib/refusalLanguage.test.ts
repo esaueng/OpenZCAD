@@ -31,6 +31,17 @@ import {
   withFaceSweepReading
 } from './refusalLanguage';
 
+describe('a profile its own axis crosses', () => {
+  it('says what to change, keeping the kernel’s words as detail', () => {
+    const raw =
+      'invalid input: the profile crosses the axis of a full revolution';
+    expect(plainRefusal(raw)).toMatchObject({
+      message: 'The axis crosses the profile. Pick an axis outside it.',
+      detail: raw
+    });
+  });
+});
+
 describe('stepImportRefusal', () => {
   it('offers a fresh export while retaining the complete STEP parser diagnostic', () => {
     const raw =

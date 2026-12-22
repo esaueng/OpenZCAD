@@ -473,6 +473,8 @@ export interface InPlaceCommand {
   request: InPlaceRequest | null;
   inferredProfileOperation?: ProfileOperationData;
   hint: string;
+  /** What the preview is missing on screen only, for Technical details. */
+  previewDetail: string | null;
   refusal: string | null;
   /**
    * The kernel's typed record of {@link refusal}, when the rebuild that
@@ -710,6 +712,9 @@ function withPlane(latest: Session, plane: PlanePick | null): Session {
       : {})
   };
 }
+
+/** The kernel adapter's advisory for a valid solid drawn with gaps. */
+const DRAWN_GAPS = /is a valid solid, but its display mesh has gaps/;
 
 export function useInPlaceCommand(
   options: UseInPlaceCommandOptions
@@ -3239,6 +3244,28 @@ export function useInPlaceCommand(
     };
   }, [spec, targetMissingSentence]);
 
+  const previewNotes =
+    previewValid && previewedKey === requestKey ? (previewAdvisory ?? []) : [];
+  // Gaps in the drawing of a sound solid are nothing to act on, and the
+  // sentence buried the step it followed: it waits under Technical details.
+  const meshNotes = previewNotes.filter((note) =>
+    DRAWN_GAPS.test(note.message)
+  );
+  const stepNotes = previewNotes.filter((note) => !meshNotes.includes(note));
+  const previewNoteText = (warning: FeatureWarning) =>
+    blendRefusalText(
+      warning.message,
+      options.units
+        ? {
+            units: options.units,
+            ...(options.displayUnits
+              ? { displayUnits: options.displayUnits }
+              : {})
+          }
+        : null,
+      warning.featureName
+    );
+
   return {
     active: session !== null,
     sessionId: session?.id ?? null,
@@ -3256,28 +3283,15 @@ export function useInPlaceCommand(
     hint: spec
       ? [
           spec.hint(slots, chosen, ctx, request),
-          previewValid && previewedKey === requestKey && previewAdvisory
-            ? `Note: ${previewAdvisory
-                .map((warning) =>
-                  blendRefusalText(
-                    warning.message,
-                    options.units
-                      ? {
-                          units: options.units,
-                          ...(options.displayUnits
-                            ? { displayUnits: options.displayUnits }
-                            : {})
-                        }
-                      : null,
-                    warning.featureName
-                  )
-                )
-                .join(' · ')}`
+          stepNotes.length > 0
+            ? `Note: ${stepNotes.map(previewNoteText).join(' · ')}`
             : null
         ]
           .filter(Boolean)
           .join(' · ')
       : '',
+    previewDetail:
+      meshNotes.length > 0 ? meshNotes.map(previewNoteText).join(' ') : null,
     refusal:
       targetMissingSentence ??
       entryRefusal?.message ??

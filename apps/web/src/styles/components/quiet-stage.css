@@ -5662,6 +5662,13 @@ button.model-panel-grip[aria-expanded='true'] {
   font-size: var(--fs-xs);
 }
 
+/* In place of the choices, when there are none. */
+.in-place-option-empty {
+  align-self: center;
+  color: var(--color-text-muted);
+  font-size: var(--fs-xs);
+}
+
 /* What the chosen choice does, where a card had its explanation. */
 .in-place-option-note {
   flex: 0 0 100%;

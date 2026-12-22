@@ -3634,6 +3634,7 @@ const NO_MEASURE_HIGHLIGHTS: TopologySelection[] = [];
 // held to its size budget, and each repeat ships in it again.
 const ACCOUNT_COPY_REPAIR_STATUS =
   'The account copy needs repair. Your work remains saved on this device; click Repair needed to retry.';
+const EXTRUDE_BACK_IN_SKETCH = 'Extrude canceled · back in the sketch.';
 const OFFLINE_MODE_SETTINGS_MESSAGE =
   'Offline mode active · cloud functions are disabled on this device.';
 const CLOUD_UNAVAILABLE_SETTINGS_MESSAGE =
@@ -15116,7 +15117,7 @@ export function App() {
       sketchId: back.sketchId
     });
     sketchHistoryBoundaryRef.current = boundary;
-    setStatus('Extrude canceled · back in the sketch.');
+    setStatus(EXTRUDE_BACK_IN_SKETCH);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runs on the mode change alone
   }, [interaction.mode]);
 
@@ -15240,6 +15241,8 @@ export function App() {
       setStatus(holdReason, { unlogged: true });
       return;
     }
+    // Where the last command ended is stale over the next one's card.
+    if (status === EXTRUDE_BACK_IN_SKETCH) setStatus('');
     // S06: the Sketch tool follows the pick. Read here, before a running
     // command is cancelled or an armed face handle dropped, and refused
     // here, so a pick that is not ready yet leaves everything as it was.
@@ -30285,10 +30288,10 @@ export function App() {
         undefined
     );
     setSketchEditError(constraintRefusalMessage(refused, culprits));
-    setStatus(
-      `${refused} was not added: it conflicts with ${culprits[0] ?? 'the existing constraints'}.`,
-      { refusal: true }
-    );
+    // The card has the reason in full; the readout cut it off mid-name.
+    setStatus(`${refused} was not added: it conflicts with the sketch.`, {
+      refusal: true
+    });
   }
 
   /**
@@ -48447,6 +48450,7 @@ export function App() {
                   }
                   icon={inPlace.tool ? TOOL_META[inPlace.tool].icon : null}
                   hint={inPlace.hint}
+                  previewDetail={inPlace.previewDetail}
                   refusal={inPlace.refusal}
                   refusalClassification={inPlace.refusalClassification}
                   refusalFeatureName={inPlace.refusalFeatureName}
