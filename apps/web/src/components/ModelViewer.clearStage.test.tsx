@@ -1021,32 +1021,33 @@ describe('ModelViewer compact stage', () => {
   });
 
   // Top, chosen on the phone's Display page, stayed small in the top half of
-  // the stage once the page had closed. Fit pressed there did the same.
-  it.each(['Fit', 'a named view'])(
-    'fits again once the sheet %s was asked for under has gone',
-    (asked) => {
-      const props = viewerProps();
-      const stage = mount(props, true);
-      try {
-        const since = openSheet(stage);
-        clock += 5;
-        stage.rerender(
-          asked === 'Fit'
-            ? { ...props, fitSignal: 1 }
-            : {
-                ...props,
-                viewRequest: { view: 'top', nonce: 1, requestedAt: clock }
-              }
-        );
-        settle();
-        stage.glides.mockClear();
-        closeSheet(stage, since);
-        expect(stage.glides).toHaveBeenCalledTimes(1);
-      } finally {
-        stage.view.unmount();
-      }
+  // the stage once the page had closed. Fit is the user placing the view: it
+  // stays where they put it (compact-panel-density.spec.ts).
+  it.each([
+    ['a named view', 1],
+    ['Fit', 0]
+  ])('as the sheet closes, fits %s again %i times', (asked, times) => {
+    const props = viewerProps();
+    const stage = mount(props, true);
+    try {
+      const since = openSheet(stage);
+      clock += 5;
+      stage.rerender(
+        asked === 'Fit'
+          ? { ...props, fitSignal: 1 }
+          : {
+              ...props,
+              viewRequest: { view: 'top', nonce: 1, requestedAt: clock }
+            }
+      );
+      settle();
+      stage.glides.mockClear();
+      closeSheet(stage, since);
+      expect(stage.glides).toHaveBeenCalledTimes(times);
+    } finally {
+      stage.view.unmount();
     }
-  );
+  });
 
   // Fitted upright, the model stood in the middle fifth of a screen turned
   // to landscape; one the user had placed stays as placed.

@@ -40,9 +40,10 @@ export interface StageFit {
 /**
  * What a sheet is owed when the camera was fitted beside it for a reason of
  * its own, and the view from before that will not do: a turned screen, a box
- * typed wider than that view, or Fit or a named view asked for there. The room comes back as another fit. Owed
- * only to the sheet up as it was made (`stillOwed`): with none up, the next
- * to close has nothing to give back for it.
+ * typed wider than that view, or a named view asked for there. The room comes
+ * back as another fit. Owed only to the sheet up as it was made
+ * (`stillOwed`): with none up, the next to close has nothing to give back
+ * for it.
  */
 export interface OwedFit {
   readonly view: null;
@@ -106,8 +107,8 @@ export function sameCanvas(
 }
 
 /**
- * Whether the user has taken the camera from what is owed. A fit they asked
- * for beside a sheet is asked for, then made: that asking is not another.
+ * Whether the user has taken the camera from what is owed. A named view
+ * beside a sheet is asked for, then fitted: that asking is not another.
  */
 function superseded(held: HeldView | OwedFit, use: CameraUse): boolean {
   return held.view

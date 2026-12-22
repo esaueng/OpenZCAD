@@ -3298,11 +3298,13 @@ function noteFit(stage: StageCameraRef, canvas: HTMLElement) {
 }
 
 /**
- * Records a fit the user asked for. Made beside a sheet standing over the
+ * Records the fit a named view makes. Made beside a sheet standing over the
  * compact stage, it is owed the room that sheet leaves: Top, chosen on a
  * phone's Display page, stayed small in the top of the stage that page left.
+ * Fit itself is owed nothing: the view it makes is the user's, and stays as
+ * they put it when the sheet closes.
  */
-function noteAskedFit(stage: StageCameraRef, canvas: HTMLElement) {
+function noteNamedFit(stage: StageCameraRef, canvas: HTMLElement) {
   noteFit(stage, canvas);
   if (!compactSheetCovers(canvas)) return;
   stage.current = {
@@ -3461,7 +3463,7 @@ function stageNamedView(
   if (!wasFit && cornersClearOfStage(canvas, projectedCorners(box, camera)))
     return null;
   const fill = fitFill(canvas);
-  noteAskedFit(stage, canvas);
+  noteNamedFit(stage, canvas);
   return computeFitPose(
     context.camera,
     targets,
@@ -21923,7 +21925,7 @@ export function ModelViewer({
       measureFitFrame(canvas),
       fill
     );
-    noteAskedFit(stageCameraRef, canvas);
+    noteFit(stageCameraRef, canvas);
     context.startCameraTween(
       pose,
       () => {
