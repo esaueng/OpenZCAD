@@ -205,6 +205,8 @@ const MODE_MENU_HINTS: Readonly<
 
 /** A tray's page in the back stack: this prefix, then the tray's own key. */
 const TRAY_PAGE = 'tray:';
+/** Measure's page, which Measure goes off with (`useMeasurePage`). */
+const MEASURE_PAGE = `${TRAY_PAGE}measure`;
 
 /**
  * The compact workspace's chrome (U12 slice 2): a header, the mode tabs, the
@@ -546,8 +548,14 @@ export default function CompactWorkspace({
           detent: full ? 'full' : 'half'
         });
       },
-      closePage() {
-        dispatch({ type: 'close' });
+      closePage({ keepOver = false } = {}) {
+        const { stack } = stateRef.current;
+        const key = stack.find((page) => page.key.startsWith(TRAY_PAGE))?.key;
+        dispatch(
+          keepOver && key && key !== stack.at(-1)?.key
+            ? { type: 'withdraw', key }
+            : { type: 'close' }
+        );
       },
       stageHost: trayStageHost,
       holdWork
@@ -929,9 +937,10 @@ export default function CompactWorkspace({
       setEditedFrom(null);
     }
   }, [panelOpen]);
-  // The edit over: back to the panel it came from, unless a sketch or
-  // another mode took over from it.
+  // The edit over: back to the panel it came from, unless a sketch, Measure
+  // or another mode took over from it.
   const editing = hasSheetContent || Boolean(sketch);
+  const measureOn = build?.measure?.on === true;
   useEffect(() => {
     if (editedFrom === null) return;
     if (sketch || build === null) {
@@ -939,6 +948,11 @@ export default function CompactWorkspace({
       return;
     }
     if (editing) return;
+    // Measure ended the edit to take its place: the panel would cover it.
+    if (measureOn) {
+      setEditedFrom(null);
+      return;
+    }
     const top = panelScroll.current;
     onPanelOpen(editedFrom);
     // Two frames: the panel's page, then its rows.
@@ -954,7 +968,7 @@ export default function CompactWorkspace({
     // `onPanelOpen` is a new function each render: only the edit's end
     // brings the panel back.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [build === null, editedFrom, editing, sketch]);
+  }, [build === null, editedFrom, editing, measureOn, sketch]);
   useEffect(() => {
     if (panelsWereInStack.current && !panelsInStack) {
       panelsWereInStack.current = false;
@@ -990,7 +1004,11 @@ export default function CompactWorkspace({
       const active = current.open === id;
       const onTop = stack.at(-1)?.key === PANEL_SHEET_PAGE;
       if (active && onTop) {
-        current.onOpen(null);
+        // Shut over Measure's page, the panel goes back to it, as its Back
+        // does: shut with every page, it would switch Measure off.
+        if (stack.some((page) => page.key === MEASURE_PAGE)) {
+          dispatch({ type: 'pop' });
+        } else current.onOpen(null);
         return;
       }
       if (!onTop && stack.some((page) => page.key === PANEL_SHEET_PAGE)) {
@@ -1811,6 +1829,13 @@ export default function CompactWorkspace({
             />
           }
         >
+          {/* Outside the tray's slot, which goes while a docked panel pins
+              Build's tray to the stage: the page still follows Measure. */}
+          {build ? (
+            <CompactTrayContext.Provider value={trayValue}>
+              <BuildMeasurePage measure={build.measure} />
+            </CompactTrayContext.Provider>
+          ) : null}
           {/* The mode's tray first: the row the sheet shows at peek. A
               running command's bar brings its own row, and a card (an edit,
               Measure, the sketch's planes) its own heading, which stands in
@@ -1832,7 +1857,6 @@ export default function CompactWorkspace({
                 }`}
                 hidden={commandRowPresent || cardShown}
               >
-                {build ? <BuildMeasurePage measure={build.measure} /> : null}
                 {build ? (
                   commandRowPresent || cardShown ? null : (
                     <ContextTray

@@ -6,7 +6,8 @@ import { TrayPage } from './CompactTray';
  * Measure's page follows Measure: switched on (the tray, M, the command
  * bar) its page opens with the workbench; switched off, the page goes; and
  * leaving the page (Back, another page) switches Measure off, as closing
- * the workbench does on the regular stage. Pinned results stay either way.
+ * the workbench does on the regular stage. Pinned results stay either way,
+ * and so does a page standing over Measure's (History, Display).
  */
 export function useMeasurePage(measure: CompactMeasure) {
   const tray = useCompactTray();
@@ -26,7 +27,7 @@ export function useMeasurePage(measure: CompactMeasure) {
     if (measure.on && !was && current.page !== 'measure') {
       current.openPage('measure', 'Measure');
     } else if (!measure.on && was && current.page === 'measure') {
-      current.closePage();
+      current.closePage({ keepOver: true });
     }
   }, [measure.on]);
   const lastPage = useRef(page);

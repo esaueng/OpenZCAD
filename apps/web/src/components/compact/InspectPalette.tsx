@@ -183,11 +183,13 @@ export function InspectPalette({
   useLayoutEffect(() => {
     placementRef.current = stored;
     setChosenFold(stored.collapsed);
+    if (stored.collapsed) setRaised(false);
   }, [stored]);
   // Folded because the stage has no room for the rest, not by choice: it
   // opens again by itself with the room (`arrangePalette`).
   const [crampedFold, setCrampedFold] = useState(false);
-  // The row's folded button, tapped: open above the row until folded again.
+  // Opened by hand where there was no room for it: open until folded again,
+  // or until it has the room.
   const [raised, setRaised] = useState(false);
   const collapsed = chosenFold || crampedFold;
   const [barOpen, setBarOpen] = useState(false);
@@ -196,6 +198,8 @@ export function InspectPalette({
   // The bar outlives the fold it asked for: on a stage with room for one of
   // them, the palette is the one that gives way.
   const barShown = barOpen && cutOn && !chosenFold && !hidden;
+  // Unless the palette was opened after it: the one asked for last stays.
+  const barGivesWay = useRef(false);
 
   const roomRef = useRef<HTMLDivElement | null>(null);
   const paletteRef = useRef<HTMLDivElement | null>(null);
@@ -253,14 +257,14 @@ export function InspectPalette({
     };
     let at = arrangePalette(placementRef.current, options, stage);
     if (raised) {
-      // With room in the row again it stands there whole, not above it.
-      const docked = arrangePalette(
+      // With room for it again it stands in its own place, whole.
+      const rest = arrangePalette(
         placementRef.current,
         { ...options, raised: false },
         stage
       );
-      if (docked.inRow && !docked.folded) {
-        at = docked;
+      if (!rest.folded) {
+        at = rest;
         setRaised(false);
       }
     }
@@ -328,12 +332,17 @@ export function InspectPalette({
       };
       let beside = besideIt();
       if (!beside.clear && !options.moving) {
-        at = arrangePalette(
+        const gives = arrangePalette(
           placementRef.current,
-          { ...options, crowded: true },
+          { ...options, raised: false, crowded: true },
           stage
         );
-        beside = besideIt();
+        if (gives.folded && barGivesWay.current) setBarOpen(false);
+        else {
+          at = gives;
+          setRaised(false);
+          beside = besideIt();
+        }
       }
       placedBar = beside.placed;
       bar.style.left = `${Math.round(placedBar.left - layerRect.left)}px`;
@@ -480,28 +489,26 @@ export function InspectPalette({
   // Folding or opening keeps the grip where it was, under the finger,
   // rather than the fractions moving a palette of another size.
   const keepCorner = useRef<{ left: number; top: number } | null>(null);
+  const choose = (fold: boolean) => {
+    if (!placementRef.current.docked) {
+      const rect = paletteRef.current?.getBoundingClientRect();
+      keepCorner.current = rect ? { left: rect.left, top: rect.top } : null;
+    }
+    setChosenFold(fold);
+    persist({ collapsed: fold });
+  };
   const toggleCollapsed = () => {
-    // Opened from where the row had no room for it, and folded back there:
-    // neither is a choice to keep.
-    if (crampedFold) {
+    if (collapsed) {
+      // Opened, whatever the stage has room for: a fold for want of room
+      // would leave the button doing nothing.
       setRaised(true);
       setCrampedFold(false);
-      return;
-    }
-    if (raised) {
+      barGivesWay.current = true;
+      if (chosenFold) choose(false);
+    } else if (raised) {
+      // Folded back to where it had no room: not a choice to keep.
       setRaised(false);
-      return;
-    }
-    const next = !chosenFold;
-    if (placementRef.current.docked) {
-      setChosenFold(next);
-      persist({ collapsed: next });
-      return;
-    }
-    const rect = paletteRef.current?.getBoundingClientRect();
-    keepCorner.current = rect ? { left: rect.left, top: rect.top } : null;
-    setChosenFold(next);
-    persist({ collapsed: next });
+    } else choose(true);
   };
   useLayoutEffect(() => {
     const corner = keepCorner.current;
@@ -617,6 +624,7 @@ export function InspectPalette({
       section.onToggle();
       setBarOpen(true);
     } else setBarOpen((open) => !open);
+    barGivesWay.current = false;
   };
 
   const measureReason = measure.on

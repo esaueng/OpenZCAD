@@ -541,8 +541,11 @@ export interface CompactTraySlot {
   pageHost: HTMLElement | null;
   /** Opens a page over the tray at half height; `title` heads the sheet. */
   openPage(key: string, title: string): void;
-  /** Back to the tray, the sheet at peek. */
-  closePage(): void;
+  /**
+   * Back to the tray, the sheet at peek. With `keepOver`, a page standing
+   * over it (History, Display) stays, at its height.
+   */
+  closePage(options?: { keepOver?: boolean }): void;
   /**
    * Where the tray draws what stands on the stage just above the sheet
    * (the sketch's relations row), or null until the stage layer is up.

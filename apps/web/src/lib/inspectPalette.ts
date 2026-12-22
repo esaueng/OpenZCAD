@@ -454,8 +454,9 @@ function paletteSize(
  * goes to the row and an iPad's folds. A drag is the exception (`moving`):
  * it keeps its shape and follows the finger. `crowded` is a stage whose
  * section bar found no place beside the palette as it stands: it gives way
- * the same way. `raised` is the row's folded button tapped: the palette
- * opens above the row.
+ * the same way. `raised` is the button it folded to for want of room,
+ * tapped: it was asked for, so it always opens, along the stage where it
+ * has no better place.
  */
 export function arrangePalette(
   placement: InspectPalettePlacement,
@@ -538,6 +539,25 @@ export function arrangePalette(
   }
   const { fits, ...standing } = free(placement.collapsed);
   if (moving || (fits && !crowded)) return standing;
+  if (raised && !placement.collapsed) {
+    const size = paletteSize(unit, tools, true, false);
+    // At the stage's foot, or over the guide's card where the stage goes on
+    // above it: its buttons stay clear of the palette.
+    const feet = guide ? [room.bottom, guide.top - PALETTE_GAP] : [room.bottom];
+    const spots = feet.map((bottom) =>
+      placePalette(placement, size, { ...room, bottom }, cube)
+    );
+    const at =
+      spots.find((spot) => !guide || !overlaps({ ...spot, size }, guide)) ??
+      spots[0]!;
+    return {
+      inRow: false,
+      orientation: 'horizontal',
+      folded: false,
+      ...at,
+      ...size
+    };
+  }
   const { fits: _, ...folded } = free(true);
   return (frame === 'phone' ? inRow() : null) ?? folded;
 }

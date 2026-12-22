@@ -324,6 +324,68 @@ describe('arrangePalette', () => {
     expect(raised.top + raised.height).toBeLessThanOrEqual(628);
   });
 
+  // The folded button tapped: with no room under the cube the palette went
+  // straight back to its fold in the row, so the button did nothing.
+  it.each<[string, Partial<PaletteStage>]>([
+    [
+      'a phone held landscape',
+      {
+        room: { left: 8, top: 60, right: 560, bottom: 196 },
+        slot: { left: 104, top: 204, right: 244, bottom: 248 },
+        cube: { left: 472, top: 60, right: 560, bottom: 148 }
+      }
+    ],
+    [
+      'a landscape phone with a page beside the stage',
+      {
+        room: { left: 67, top: 60, right: 436, bottom: 300 },
+        slot: { left: 163, top: 308, right: 254, bottom: 352 },
+        cube: { left: 348, top: 60, right: 436, bottom: 148 }
+      }
+    ],
+    [
+      'an upright phone with a sheet at half',
+      {
+        room: { left: 8, top: 119, right: 385, bottom: 375 },
+        slot: { left: 104, top: 383, right: 194, bottom: 427 }
+      }
+    ]
+  ])('opens when its button is tapped on %s', (_, overrides) => {
+    const cramped = stage(overrides);
+    expect(arrangePalette(docked, phone, cramped)).toMatchObject({
+      inRow: true,
+      folded: true
+    });
+    const open = arrangePalette(docked, { ...phone, raised: true }, cramped);
+    expect(open).toMatchObject({
+      inRow: false,
+      folded: false,
+      orientation: 'horizontal'
+    });
+    const { room, cube } = cramped;
+    const box = boxOf(open);
+    expect(box.left).toBeGreaterThanOrEqual(room.left);
+    expect(box.top).toBeGreaterThanOrEqual(room.top);
+    expect(box.right).toBeLessThanOrEqual(room.right);
+    expect(box.bottom).toBeLessThanOrEqual(room.bottom);
+    expect(rectsOverlap(box, cube)).toBe(false);
+  });
+
+  it('opens over an iPad’s guide when its button is tapped', () => {
+    const guide = { left: 8, top: 330, right: 385, bottom: 628 };
+    const over = stage({ guide });
+    expect(arrangePalette(placed, tablet, over).folded).toBe(true);
+    const open = arrangePalette(placed, { ...tablet, raised: true }, over);
+    expect(open).toMatchObject({ inRow: false, folded: false });
+    expect(rectsOverlap(boxOf(open), guide)).toBe(false);
+    expect(rectsOverlap(boxOf(open), over.cube)).toBe(false);
+    // Room nowhere clear of it: open all the same, over the guide.
+    const tall = stage({ guide: { ...guide, top: 130 } });
+    expect(
+      arrangePalette(placed, { ...tablet, raised: true }, tall).folded
+    ).toBe(false);
+  });
+
   it('stands where it was dragged, clear of the cube', () => {
     const at = arrangePalette({ ...placed, y: 0 }, phone, stage());
     expect(at).toMatchObject({ inRow: false, orientation: 'vertical' });
