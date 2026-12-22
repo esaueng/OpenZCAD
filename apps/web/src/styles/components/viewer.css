@@ -1481,9 +1481,16 @@
   padding: 0;
   border-radius: var(--radius-md);
   overflow: hidden;
-  /* A callout lets presses through to the model; this one is a button, and
-     its anchor taking them alone left the button itself unreachable. */
-  pointer-events: auto;
+}
+
+/* A callout lets presses through to the model; this one is a button, and its
+   anchor taking them alone left the button itself unreachable. Only under a
+   mouse: a finger has the value chip and its keypad, and on a phone's stage
+   the callout lies against the arrow and took the drag meant for it. */
+@media (hover: hover) and (pointer: fine) {
+  .selection-callout.dimension-callout {
+    pointer-events: auto;
+  }
 }
 
 .callout-value {

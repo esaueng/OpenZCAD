@@ -122,6 +122,10 @@ function phraseScore(command: SearchableCommand, phrase: string): number {
 
 export function tokenScore(command: SearchableCommand, token: string): number {
   const label = command.label.toLowerCase();
+  // The whole name: "history" is the panel, before "History as text".
+  if (label === token) {
+    return 5;
+  }
   if (label.startsWith(token)) {
     return 4;
   }

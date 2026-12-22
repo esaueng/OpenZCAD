@@ -108,6 +108,17 @@ describe('command search', () => {
   });
 });
 
+describe('a name typed whole', () => {
+  it('comes before the longer names that begin with it', () => {
+    const rows = [
+      cmd('project-history-text', 'History as text', { group: 'File' }),
+      cmd('panel-history', 'History', { group: 'Panel' })
+    ];
+    expect(rankedCommands(rows, 'History')[0]?.id).toBe('panel-history');
+    expect(rankedCommands(rows, 'histor')[0]?.id).toBe('project-history-text');
+  });
+});
+
 describe('other names and slips', () => {
   const commands = [
     cmd('tool-extrude', 'Extrude', { description: 'Raise a sketch region' }),

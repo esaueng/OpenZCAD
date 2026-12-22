@@ -1230,6 +1230,13 @@ test('a direct mode hides the assistant without ending the conversation', async 
   await openAssistant(page);
 
   const panel = page.locator('.assistant-panel');
+  // Its key put the caret in the composer. Escape hides the proposal's
+  // preview, then hands the keys back to the workspace; the stream stays up.
+  await expect(promptField(page)).toBeFocused();
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  await expect(promptField(page)).not.toBeFocused();
+  await expect(panel).toBeVisible();
   await page.keyboard.press('m');
   await expect(page.getByRole('form', { name: 'Move controls' })).toBeVisible();
   // Hidden, not unmounted: the panel owns the conversation, so entering a
