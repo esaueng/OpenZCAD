@@ -211,6 +211,13 @@ test(
     await waitForStillViewport(page);
     const grip = (await commandHandle(canvas, 'spacing'))!;
     expect(grip.value).toBe(20);
+    // A copy's number, stepping off the spacing's chip, keeps off its arrow.
+    expect(
+      await page.evaluate(
+        ({ x, y }) => document.elementFromPoint(x, y)?.tagName,
+        grip
+      )
+    ).toBe('CANVAS');
     const centre = PLATE.x / 2;
     const target = await projected(canvas, [centre + 15, PLATE.y / 2, 5]);
     await page.mouse.move(grip.x, grip.y);

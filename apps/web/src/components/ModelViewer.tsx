@@ -380,7 +380,11 @@ import {
   type OffsetChipMode,
   type OffsetFaceIdentity
 } from '../lib/offsetChip';
-import { chipLeader, separateChips } from '../lib/commandChipLayout';
+import {
+  chipLeader,
+  COMMAND_CHIP_GRIP_CLEARANCE_PX,
+  separateChips
+} from '../lib/commandChipLayout';
 import {
   compactStageObstacleRects,
   INSPECT_PALETTE_PLACED_EVENT
@@ -1248,11 +1252,6 @@ function commandChipLift(chip: HTMLElement): number {
     ? INSTANCE_CHIP_LIFT
     : COMMAND_CHIP_LIFT;
 }
-/**
- * Clearance a chip keeps from its own handle's grip, in CSS pixels: past
- * the ball's drawn size, so the chip never takes the press meant for it.
- */
-const COMMAND_CHIP_GRIP_CLEARANCE_PX = 14;
 
 /** One command value's handle in the viewport: its rig, if it drags, and chip. */
 interface CommandRigEntry {
@@ -7257,7 +7256,19 @@ export function ModelViewer({
                   canvasCssHeight - COMMAND_CHIP_MARGIN_PX,
                   footTop - COMMAND_CHIP_MARGIN_PX
                 )
-        }
+        },
+        shown.flatMap(({ entry }) => {
+          if (!entry.rig) return [];
+          const grip = entry.rig.group.position
+            .clone()
+            .project(context.activeCamera);
+          return [
+            {
+              x: ((grip.x + 1) / 2) * canvasCssWidth,
+              y: ((1 - grip.y) / 2) * canvasCssHeight
+            }
+          ];
+        })
       );
       for (const { valueId, entry, x, y } of shown) {
         const { dx, dy } = separated.get(valueId) ?? { dx: 0, dy: 0 };

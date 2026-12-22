@@ -1450,7 +1450,9 @@ export const threadSpec: InPlaceToolSpec = {
       request?.tool === 'thread'
         ? threadSizeHint(face, geometry, request.thread, ctx)
         : null;
-    const action = 'Drag the arrow to stop the thread short · Enter to finish';
+    // No word of Enter: the bar's Done shows the key, and the line then runs
+    // onto a second row of the bar.
+    const action = 'Drag the arrow to stop the thread short';
     return size ? `${size} · ${action}` : action;
   },
   ready: (slots: InPlaceSlots) => slots.faces.length > 0,

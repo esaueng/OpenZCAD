@@ -399,11 +399,11 @@ describe('in-place thread: picks and the dragged end (U11)', () => {
       'External thread · Ø0.25 in nominal · 0.05 in pitch'
     );
     expect(threadSpec.hint(slots, options, CTX, request)).toBe(
-      'External thread · Drag the arrow to stop the thread short · Enter to finish'
+      'External thread · Drag the arrow to stop the thread short'
     );
     expect(
       threadSpec.hint({ ...SLOTS, faces: [BOSS] }, options, ctx, request)
-    ).toBe('Drag the arrow to stop the thread short · Enter to finish');
+    ).toBe('Drag the arrow to stop the thread short');
   });
 
   it('keeps different pitches distinct in metre documents', () => {
@@ -1892,7 +1892,7 @@ describe('multi-start pipe threads keep no standard designation (#2212)', () => 
     ({ profile, face, type, standard, pitch }) => {
       const one = read(profile, face, 1);
       expect(one.hint).toBe(
-        `${type} · ${standard} · ${pitch} pitch · Drag the arrow to stop the thread short · Enter to finish`
+        `${type} · ${standard} · ${pitch} pitch · Drag the arrow to stop the thread short`
       );
       expect(one.summary).toMatch(
         new RegExp(`^${standard.replace('/', '\\/')} from the Ø`, 'u')
@@ -1913,7 +1913,7 @@ describe('multi-start pipe threads keep no standard designation (#2212)', () => 
     ({ profile, face, type, standard, variant, pitch, lead }) => {
       const two = read(profile, face, 2);
       expect(two.hint).toBe(
-        `${type} · ${variant} · 2 starts · ${pitch} pitch · ${lead} lead · Drag the arrow to stop the thread short · Enter to finish`
+        `${type} · ${variant} · 2 starts · ${pitch} pitch · ${lead} lead · Drag the arrow to stop the thread short`
       );
       expect(two.summary).toMatch(
         new RegExp(`^${variant} from the Ø.* · 2 starts$`, 'u')

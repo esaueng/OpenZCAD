@@ -35,6 +35,11 @@ export interface ChipOffset {
 
 /** The clear space kept between two chips. */
 export const COMMAND_CHIP_GAP_PX = 4;
+/**
+ * Clearance a chip keeps from a handle's grip, in CSS pixels: past the
+ * ball's drawn size, so the chip never takes the press meant for it.
+ */
+export const COMMAND_CHIP_GRIP_CLEARANCE_PX = 14;
 
 interface Rect {
   left: number;
@@ -77,12 +82,25 @@ function inside(rect: Rect, bounds: ChipBounds): boolean {
  * the order given). A chip that overlaps nothing stays; one that no move
  * beside an earlier chip clears inside `bounds` stays too, rather than
  * leaving the stage.
+ *
+ * One that moves keeps off the `grips` too, the handles a hand drags: a
+ * pattern copy's number, stepping off the Spacing chip, landed on its arrow
+ * and took the press meant for it.
  */
 export function separateChips(
   chips: readonly ChipBox[],
   bounds: ChipBounds,
+  grips: readonly { x: number; y: number }[] = [],
   gap = COMMAND_CHIP_GAP_PX
 ): Map<string, ChipOffset> {
+  const held = grips.map(({ x, y }) =>
+    rectOf(
+      x,
+      y,
+      COMMAND_CHIP_GRIP_CLEARANCE_PX * 2,
+      COMMAND_CHIP_GRIP_CLEARANCE_PX * 2
+    )
+  );
   const offsets = new Map<string, ChipOffset>();
   const placed: Rect[] = [];
   for (const chip of chips) {
@@ -99,7 +117,7 @@ export function separateChips(
     // nearest that clears them all wins; chips are wide and short, so that
     // is usually a step up or down.
     let best: { x: number; y: number; distance: number } | null = null;
-    for (const other of placed) {
+    for (const other of [...placed, ...held]) {
       const candidates = [
         { x: chip.x, y: other.top - gap - height / 2 },
         { x: chip.x, y: other.bottom + gap + height / 2 },
@@ -109,6 +127,7 @@ export function separateChips(
       for (const candidate of candidates) {
         const rect = rectOf(candidate.x, candidate.y, width, height);
         if (!inside(rect, bounds) || blocked(rect)) continue;
+        if (held.some((grip) => overlaps(rect, grip, 0))) continue;
         const distance = Math.hypot(candidate.x - chip.x, candidate.y - chip.y);
         if (!best || distance < best.distance - EPSILON) {
           best = { ...candidate, distance };

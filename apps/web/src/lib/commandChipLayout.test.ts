@@ -56,6 +56,25 @@ describe('separateChips', () => {
     expect(offsets.get('countersinkDiameter')!.dx).toBe(0);
   });
 
+  it('keeps a chip that moves off the handles a hand drags', () => {
+    // A linear pattern's Spacing chip under its arrow, and the number of the
+    // copy it covered: the nearest clear place was the arrow itself.
+    const chips: ChipBox[] = [
+      { id: 'spacing', x: 954, y: 592, width: 103, height: 28 },
+      { id: 'instance:1', x: 923, y: 585, width: 22, height: 22 }
+    ];
+    const grip = { x: 923, y: 564 };
+    const away = separateChips(chips, STAGE, [grip]);
+    const [, tag] = boxes(chips, away);
+    expect(anyOverlap(boxes(chips, away))).toBe(false);
+    expect(
+      tag!.left < grip.x + 12 &&
+        tag!.right > grip.x - 12 &&
+        tag!.top < grip.y + 12 &&
+        tag!.bottom > grip.y - 12
+    ).toBe(false);
+  });
+
   it('leaves chips that already stand apart where they are', () => {
     const chips: ChipBox[] = [
       { id: 'a', x: 100, y: 100, width: 60, height: 20 },

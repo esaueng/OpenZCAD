@@ -1846,7 +1846,8 @@
 /* One card, one line ("Added box." and its Undo as a link): a phone's
    status says what happened, and WorkspaceReadout reads the advice after it
    out without drawing it. A refusal or a warning has no Why? here, so it is
-   read whole. */
+   read whole; and so is a line an action crowds, where a 320px phone cut
+   "Rebuilding geometry…" off beside Turn off section. */
 .app-shell[data-shell='compact'] .workspace-toast-pill {
   max-width: 100%;
 }
@@ -1859,7 +1860,7 @@
 }
 
 .app-shell[data-shell='compact']
-  .workspace-toast:is(.is-refusal, .warning)
+  .workspace-toast:is(.is-refusal, .warning, .has-action)
   .workspace-toast-pill
   .workspace-toast-body
   > span {

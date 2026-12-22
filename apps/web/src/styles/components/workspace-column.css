@@ -363,6 +363,24 @@
   pointer-events: auto;
 }
 
+/* Beside a running command the line stands over the model, by the arrow a
+   drag starts from: a thread's, at the foot of its boss, had "Selecting
+   face" on it, and the press meant for it selected the line's words. The
+   model takes the press, as on a phone; the line's own buttons keep theirs,
+   and its close shows for a pointer over it. */
+.viewer-area:has(.in-place-command)
+  .workspace-toast
+  :is(.workspace-toast-pill, .workspace-toast-body) {
+  pointer-events: none;
+}
+
+.viewer-area:has(.in-place-command)
+  .workspace-toast:not(.hidden)
+  .workspace-toast-pill
+  > :is(.oz-toast-action, .oz-toast-close) {
+  pointer-events: auto;
+}
+
 .workspace-toast .workspace-toast-pill .workspace-toast-body {
   min-width: 0;
   height: auto;
