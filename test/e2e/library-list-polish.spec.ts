@@ -248,7 +248,7 @@ test('Escape while naming a new folder unmakes it', async ({ page }) => {
   await expect(field).toBeFocused();
   await field.press('Escape');
   await expect(page.locator('.start-tile-folder')).toHaveCount(0);
-  await expect(page.locator('.start-folder-notice')).toHaveText(
+  await expect(page.locator('.toast .oz-toast-message')).toHaveText(
     'No folder made.'
   );
 });

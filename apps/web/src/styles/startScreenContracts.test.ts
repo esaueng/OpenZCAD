@@ -46,7 +46,12 @@ describe('start screen list names', () => {
     expect(columns).toBeDefined();
     expect(columns).toMatch(/minmax\(0,\s*1fr\)/);
     expect(columns).not.toMatch(/\b170px\s+160px\b/);
-    expect(columns!.match(/clamp\(/g)).toHaveLength(2);
+    expect(columns!.match(/clamp\(/g)).toHaveLength(1);
+    // Status is a column of its own only while a row has one to show.
+    expect(columns).toContain('var(--start-list-status,)');
+    expect(
+      rule(css, '.start-body:has(.is-list .start-tile-flags:not(:empty))')
+    ).toMatch(/--start-list-status:\s*clamp\(/);
   });
 
   it('gives the Size column back to the name on a narrower shelf', () => {

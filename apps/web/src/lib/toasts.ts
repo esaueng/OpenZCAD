@@ -32,6 +32,8 @@ export interface ToastModel {
    * offer, a failure).
    */
   repeatsStatusAt?: number;
+  /** Raised about the library: it goes when a project opens. */
+  library?: true;
 }
 
 /** Which status entry the status readout should treat the toast as repeating. */

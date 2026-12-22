@@ -436,7 +436,9 @@ test('an unopened example exposes both actions and copies its original revisions
   await expect(saveCopy.locator('..')).toHaveCSS('opacity', '1');
   await reset.click();
   await expect(
-    page.getByText('Mounting Bracket is already at the original.')
+    page
+      .locator('.toast')
+      .getByText('Mounting Bracket is already at the original.')
   ).toBeVisible();
   await expect(page.getByRole('alertdialog')).toHaveCount(0);
   await page.getByRole('heading', { name: 'Example projects' }).hover();
@@ -475,7 +477,7 @@ test('copying an edited example keeps the edits after resetting the example', as
   await example.click();
   await expectBodyCount(page, 1);
   await page
-    .getByRole('button', { name: 'Rename project Demo · Mounting Bracket' })
+    .getByRole('button', { name: 'Rename project Mounting Bracket' })
     .click();
   const field = page.getByRole('textbox', {
     name: 'Project name',
@@ -507,12 +509,14 @@ test('copying an edited example keeps the edits after resetting the example', as
     .getByRole('button', { name: 'Reset sample' })
     .click();
   await expect(
-    page.getByText('Reset Mounting Bracket. It opens as the original.')
+    page
+      .locator('.toast')
+      .getByText('Reset Mounting Bracket. It opens as the original.')
   ).toBeVisible();
   await expect(copy).toHaveCount(1);
   await example.click();
   await expect(
-    page.getByRole('button', { name: 'Rename project Demo · Mounting Bracket' })
+    page.getByRole('button', { name: 'Rename project Mounting Bracket' })
   ).toBeVisible();
 });
 
@@ -540,7 +544,9 @@ test('example actions read the working copy after another tab opens or resets it
     .getByRole('button', { name: 'Reset sample' })
     .click();
   await expect(
-    other.getByText('Reset Mounting Bracket. It opens as the original.')
+    other
+      .locator('.toast')
+      .getByText('Reset Mounting Bracket. It opens as the original.')
   ).toBeVisible();
 
   await demo(page).hover();

@@ -1315,47 +1315,73 @@ describe('StartScreen library shell', () => {
     expect(onSignIn).toHaveBeenCalledOnce();
   });
 
-  it('keeps mode texts off the status line but shows real news', () => {
-    const { rerender } = renderStartScreen({ status: 'Cloud profile ready' });
-    expect(document.querySelector('.start-status')).toBeNull();
-
+  // The status was a line in the column's foot, which a phone never showed
+  // and a desktop clipped; its news is a toast's now.
+  it('keeps mode texts out of the news but passes on what happened', async () => {
+    const onStatusNews = vi.fn();
+    const { rerender } = renderStartScreen({
+      status: 'Cloud profile ready',
+      onStatusNews
+    });
     rerender(
       <StartScreen
-        {...startScreenProps()}
+        {...startScreenProps({ onStatusNews })}
         status='"name" must be at most 200 characters.'
       />
     );
-    expect(document.querySelector('.start-status')).toHaveTextContent(
-      'at most 200 characters'
-    );
+    await waitFor(() => expect(onStatusNews).toHaveBeenCalled());
+    expect(onStatusNews.mock.calls).toEqual([
+      ['"name" must be at most 200 characters.']
+    ]);
+    // The page itself carries no copy of it.
+    expect(screen.queryByText(/at most 200 characters/)).toBeNull();
   });
 
-  it("leaves the closed project's status out and keeps news to one line", () => {
+  it("leaves the closed project's status out of the news", async () => {
     const carried =
       'Chamfer could not be created on 1 selected edge with distance 1. The modeling engine could not join this chamfer to the existing fillet or chamfer.';
+    const onStatusNews = vi.fn();
     const props = startScreenProps({
       status: carried,
-      previousWorkspaceStatus: carried
+      previousWorkspaceStatus: carried,
+      onStatusNews
     });
     const { rerender } = render(<StartScreen {...props} />);
-    expect(document.querySelector('.start-status')).toBeNull();
-    expect(screen.queryByText(/Chamfer could not/)).toBeNull();
-
     const news = 'Could not import part.openzcad: the file is not a backup.';
     rerender(<StartScreen {...props} status={news} />);
-    const line = document.querySelector('.start-status');
-    expect(line).toHaveTextContent(news);
-    expect(line).toHaveAttribute('title', news);
+    await waitFor(() => expect(onStatusNews).toHaveBeenCalled());
+    expect(onStatusNews.mock.calls).toEqual([[news]]);
   });
 
-  it('shows a creation refusal already present when the library remounts', () => {
+  it('passes on a creation refusal already present when the library remounts', async () => {
+    const onStatusNews = vi.fn();
     renderStartScreen({
       status: 'Creation refused for this test.',
-      previousWorkspaceStatus: 'Created Previous project.'
+      previousWorkspaceStatus: 'Created Previous project.',
+      onStatusNews
     });
-    expect(document.querySelector('.start-status')).toHaveTextContent(
-      'Creation refused for this test.'
+    await waitFor(() =>
+      expect(onStatusNews).toHaveBeenCalledWith(
+        'Creation refused for this test.'
+      )
     );
+  });
+
+  it('says a progress text only if it stands, and gives way to its outcome', () => {
+    vi.useFakeTimers();
+    try {
+      const onStatusNews = vi.fn();
+      const props = startScreenProps({ onStatusNews });
+      const { rerender } = render(
+        <StartScreen {...props} status="Importing plate.step…" />
+      );
+      vi.advanceTimersByTime(200);
+      rerender(<StartScreen {...props} status="Imported plate.step." />);
+      vi.advanceTimersByTime(1000);
+      expect(onStatusNews.mock.calls).toEqual([['Imported plate.step.']]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('turns the sentence over to a save run and its failures', () => {
@@ -1377,8 +1403,6 @@ describe('StartScreen library shell', () => {
     });
 
     expect(screen.getByText('1 not saved')).toBeInTheDocument();
-    // The run's own outcome is the sentence; the status echo is not repeated.
-    expect(document.querySelector('.start-status')).toBeNull();
     const retry = screen.getByRole('button', {
       name: `Retry ${localProject.name}`
     });
@@ -2567,7 +2591,8 @@ describe('StartScreen folders and selection', () => {
   // 13 November design review I17: Escape kept a folder called "New folder",
   // and the "Made a folder" notice stayed after the folder was named.
   it('unmakes a just-made folder on Escape, and keeps a named one', () => {
-    renderStartScreen({ projects: parts });
+    const onNotify = vi.fn();
+    renderStartScreen({ projects: parts, onNotify });
     fireEvent.click(
       screen.getByRole('checkbox', { name: 'Select Alpha plate' })
     );
@@ -2582,9 +2607,53 @@ describe('StartScreen folders and selection', () => {
       'Charlie plate',
       'Delta plate'
     ]);
+    expect(onNotify).toHaveBeenLastCalledWith(
+      'No folder made; the projects are back on the shelf.'
+    );
+  });
+
+  // Folder changes had a notice of their own, with no way back.
+  it('answers a folder change with an Undo', () => {
+    const onNotify =
+      vi.fn<(message: string, action?: { run(): void }) => void>();
+    renderStartScreen({ projects: parts, onNotify });
+    const undo = () => act(() => onNotify.mock.lastCall![1]!.run());
+    fireEvent.click(
+      screen.getByRole('checkbox', { name: 'Select Alpha plate' })
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Move to' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'New folder' }));
+    const field = screen.getByRole('textbox', { name: 'Folder name' });
+    fireEvent.change(field, { target: { value: 'Holders' } });
+    fireEvent.keyDown(field, { key: 'Enter' });
+    expect(onNotify.mock.lastCall![0]).toBe('Made Holders.');
+    // Enter leaves the focus on the folder it named, not on the page.
+    const folder = screen.getByRole('button', {
+      name: 'Open folder Holders, 1 project'
+    });
+    expect(folder).toHaveFocus();
+
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Actions for folder Holders' })
+    );
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Ungroup' }));
+    expect(onNotify.mock.lastCall![0]).toBe('Ungrouped Holders.');
+    expect(names()).not.toContain('Holders');
+    undo();
+    expect(names()).toContain('Holders');
+
+    fireEvent.click(
+      screen.getByRole('checkbox', { name: 'Select Bravo plate' })
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Move to' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Holders' }));
+    expect(onNotify.mock.lastCall![0]).toBe('Moved Bravo plate to Holders.');
+    // The moved project's control is gone: focus is on where it went.
     expect(
-      screen.getByText('No folder made; the projects are back on the shelf.')
-    ).toBeInTheDocument();
+      screen.getByRole('button', { name: 'Open folder Holders, 2 projects' })
+    ).toHaveFocus();
+    undo();
+    expect(names()).toContain('Bravo plate');
   });
 
   it('keeps an existing folder’s name on Escape', () => {

@@ -82,6 +82,8 @@ export interface AccountDuplicateOptions {
   recovered?: boolean;
   /** Told the sentence the status gives when measurements were not copied. */
   onMeasurementWarning?: (warning: string) => void;
+  /** Told the sentence the status gives about the copy's images. */
+  onPictureWarning?: (warning: string) => void;
 }
 
 /** Loaded on first use, as the workspace loads it. */
@@ -190,6 +192,7 @@ export async function duplicateInAccount(
         { toAccount: true, flushed: measurementsFlushed }
       );
   if (measurementWarning) options.onMeasurementWarning?.(measurementWarning);
+  if (pictureWarning) options.onPictureWarning?.(pictureWarning);
   // With the save states it lists, where this device holds them: the
   // account stores only the copy's own (F018). An encrypted copy
   // keeps the source's blob ids, which a re-homed save state would not.

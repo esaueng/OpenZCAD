@@ -312,7 +312,9 @@ for (const width of [1440, 390]) {
         .getByRole('button', { name: 'Reset sample' })
         .click();
       await expect(
-        page.getByText('Reset Scissors. It opens as the original.')
+        page
+          .locator('.toast')
+          .getByText('Reset Scissors. It opens as the original.')
       ).toBeVisible();
       await sample.click();
       await ready('30');

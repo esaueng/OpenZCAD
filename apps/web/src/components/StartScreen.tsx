@@ -1,5 +1,7 @@
 import { ProjectImportButton } from './ProjectImportButton';
 import { TileName } from './TileName';
+import { LibraryListHead } from './LibraryListHead';
+import { noticeName } from '../lib/noticeName';
 import { LibraryTileMenu, type LibraryMenuItem } from './LibraryTileMenu';
 import type { LibraryActionSheet } from './compact/CompactLibrary';
 import { labelWithKey, useKeymap } from '../lib/keymap';
@@ -105,9 +107,11 @@ import {
   reorderFolders,
   setFolderCover,
   setFolderPinned,
+  undoFolderChange,
   useLibraryFolders,
   MAX_FOLDER_NAME_LENGTH,
-  type LibraryFolder
+  type LibraryFolder,
+  type LibraryFolders
 } from '../lib/libraryFolders';
 import { useLibraryFolderCloudSync } from '../lib/useLibraryFolderCloudSync';
 import {
@@ -120,7 +124,11 @@ import { syncRunTotals, type SyncEntry } from '../lib/syncRun';
 import { useMigrationLockedProjects } from '../lib/migrationStatus';
 import { encryptedPinProblem, encryptionHeldHere } from '../lib/api';
 import { pinProblemText, useEncryptedPins } from './encryptedPinsState';
-import { demoBaseProjectId, type DemoDefinition } from '../lib/demoDefinitions';
+import {
+  demoBaseProjectId,
+  shownProjectName,
+  type DemoDefinition
+} from '../lib/demoDefinitions';
 import { BrandMark } from './BrandMark';
 import { ChannelTag } from './ChannelTag';
 import { DemoModelIcon } from './DemoModelIcon';
@@ -183,6 +191,12 @@ export const LibrarySelectionBar = preloadableSlot(
 interface StartScreenProps {
   projects: ProjectSummary[];
   status: string;
+  /** When `status` was set: the same words again are news again. */
+  statusAt?: number;
+  /** News the page does not otherwise show, for a toast. */
+  onStatusNews?(text: string): void;
+  /** A library change made here, with its way back, for a toast. */
+  onNotify?(message: string, action?: { label: string; run(): void }): void;
   /** Only a closed workspace's status is suppressed on library entry. */
   previousWorkspaceStatus?: string | null;
   /**
@@ -702,8 +716,8 @@ const REORDER_KEYS = 'Alt+ArrowLeft Alt+ArrowRight Alt+ArrowUp Alt+ArrowDown';
 const TILE_KEYS = 'ArrowRight ArrowLeft Shift+F10';
 /** How long a project is held over another's middle before they would merge. */
 const MERGE_HOLD_MS = 450;
-const FOLDER_MADE_NOTICE =
-  'Made a folder. Name it, or press Enter to keep the name.';
+/** How long a progress text stands before it is worth a toast of its own. */
+const PROGRESS_NEWS_MS = 400;
 const FOLDER_KEY_PREFIX = 'folder:';
 /** The column's folder rows, keyed apart from the shelf's folder tiles. */
 const SIDEBAR_FOLDER_PREFIX = 'sidebar-folder:';
@@ -758,7 +772,7 @@ function MergeHint({ armed }: { armed: boolean }) {
       aria-hidden="true"
     >
       <FolderPlus size={14} aria-hidden="true" />
-      {armed ? 'Release to make a folder' : 'Hold to make a folder'}
+      {armed ? 'Release to group' : 'Hold to make a folder'}
     </span>
   );
 }
@@ -853,6 +867,9 @@ interface CloudSentence {
 export function StartScreen({
   projects: discoveredProjects,
   status,
+  statusAt,
+  onStatusNews,
+  onNotify,
   previousWorkspaceStatus,
   onReloadForUpdate,
   onReloadForLoadFailure,
@@ -1014,7 +1031,11 @@ export function StartScreen({
   const renamingFolderRef = useRef<string | null>(null);
   renamingFolderRef.current = renamingFolderId;
   // A folder made a moment ago and not yet named: Escape unmakes it.
-  const justMadeFolderRef = useRef<string | null>(null);
+  const justMadeFolderRef = useRef<{
+    id: string;
+    before: LibraryFolders;
+    after: LibraryFolders;
+  } | null>(null);
   // Files dropped on the screen, held while the library is still loading:
   // a project made before discovery ends would be replaced by its result.
   const [droppedFiles, setDroppedFiles] = useState<File[] | null>(null);
@@ -1049,13 +1070,6 @@ export function StartScreen({
   // the selection a pending render (a hold's pick taken back) may change.
   const draggedAtPress = useRef<string[]>([]);
   const [moveMenuOpen, setMoveMenuOpen] = useState(false);
-  // A short line about a folder change, which the App's status never hears.
-  const [notice, setNotice] = useState('');
-  useEffect(() => {
-    if (!notice) return;
-    const timer = globalThis.setTimeout(() => setNotice(''), 4000);
-    return () => globalThis.clearTimeout(timer);
-  }, [notice]);
   const [layout, setLayout] = useState<ShelfLayout>(readShelfLayout);
   const [examplesCollapsed, setExamplesCollapsed] = useState(
     readExamplesCollapsed
@@ -1107,10 +1121,10 @@ export function StartScreen({
   const [propertiesProject, setPropertiesProject] =
     useState<ProjectSummary | null>(null);
   const tileRefs = useRef(new Map<string, HTMLElement>());
-  // A phone's tile can be remounted under the focus it holds: a project
-  // pinned from its ⋯ sheet moves to the Pinned group once the write lands,
-  // which can be frames later, and the first pin draws the Pinned and Others
-  // groups, which remounts every tile. The focused control unmounts with
+  // A tile can be remounted under the focus it holds: a pinned project moves
+  // to the Pinned group once the write lands, which can be frames later, and
+  // the first pin draws the Pinned and Others groups, which remounts every
+  // tile. The focused control unmounts with
   // its tile and focus falls to the page; it comes back to the same control
   // in the tile's new element, wherever focus last was among the tiles. A
   // press outside that tile forgets it.
@@ -1121,7 +1135,6 @@ export function StartScreen({
     visible: boolean;
   } | null>(null);
   useEffect(() => {
-    if (!compact) return;
     const doc = globalThis.document;
     const onFocusIn = (event: FocusEvent) => {
       const target = event.target;
@@ -1161,7 +1174,30 @@ export function StartScreen({
       doc.removeEventListener('pointerdown', onPointerDown, true);
       doc.removeEventListener('wheel', onWheel, { capture: true });
     };
-  }, [compact]);
+  }, []);
+  // Tiles to focus once a change has taken the focused control away: the
+  // folder projects went to, else the first tile still there. Before the
+  // restore below, which only knows the tile the control was on.
+  const focusNext = useRef<string[] | null>(null);
+  useLayoutEffect(() => {
+    const next = focusNext.current;
+    if (!next) return;
+    focusNext.current = null;
+    const active = globalThis.document.activeElement;
+    if (active && active !== globalThis.document.body) return;
+    for (const tileId of next) {
+      const open = tileRefs.current
+        .get(tileId)
+        ?.querySelector<HTMLElement>('.start-tile-open');
+      if (!open) continue;
+      tileFocus.current = null;
+      open.focus({ preventScroll: true });
+      if (matchesFocusVisible(open))
+        open.scrollIntoView?.({ block: 'nearest' });
+      return;
+    }
+    partsTitleRef.current?.focus({ preventScroll: true });
+  });
   useLayoutEffect(() => {
     const last = tileFocus.current;
     if (!last || last.element.isConnected) return;
@@ -1552,6 +1588,10 @@ export function StartScreen({
         return Boolean(original?.toLowerCase().includes(search));
       })
     : filteredProjects;
+  // "Last edited" in Trash is by when each was deleted, the date shown there.
+  const editedAt = (project: ProjectSummary) =>
+    (shelf === 'deleted' && projectOrganization(project).deletedAt) ||
+    project.updatedAt;
   // Pinned projects stay at the front whatever the order: pinning is the one
   // ordering a person chose on purpose.
   const matchingProjects =
@@ -1562,7 +1602,7 @@ export function StartScreen({
             Number(projectOrganization(b).pinned) -
             Number(projectOrganization(a).pinned);
           if (pinned !== 0) return pinned;
-          if (sort === 'edited') return b.updatedAt.localeCompare(a.updatedAt);
+          if (sort === 'edited') return editedAt(b).localeCompare(editedAt(a));
           if (sort === 'size') {
             const bySize = largestFirst(shownBytes(a), shownBytes(b));
             if (bySize !== 0) return bySize;
@@ -1725,36 +1765,58 @@ export function StartScreen({
     if (chosen.length === 0) return;
     setSelected(new Set());
     // The app answers a move to Trash or Archive with a toast that carries
-    // Undo; a notice here as well said the same thing twice.
+    // Undo.
     if (onMoveManyToShelf) onMoveManyToShelf(chosen, status);
     else chosen.forEach((project) => onMoveToShelf(project, status));
   }
 
+  /** Changes the folders and says so, with a way to take it back. */
+  function changeFolders(
+    message: string,
+    change: (state: LibraryFolders) => LibraryFolders
+  ) {
+    const { before, after } = updateFolders(change);
+    onNotify?.(message, {
+      label: 'Undo',
+      run: () => {
+        updateFolders((state) => undoFolderChange(state, before, after));
+      }
+    });
+  }
+
   function fileProjects(projectIds: string[], folderId: string | null) {
     const folder = folderId ? folderById.get(folderId) : undefined;
-    updateFolders((state) => moveProjectsToFolder(state, projectIds, folderId));
-    const what =
+    const one =
       projectIds.length === 1
-        ? (shelfProjects.find((project) => project.projectId === projectIds[0])
-            ?.name ?? '1 project')
-        : `${projectIds.length} projects`;
-    setNotice(
+        ? shelfProjects.find((project) => project.projectId === projectIds[0])
+        : undefined;
+    const what = one
+      ? noticeName(one.name)
+      : `${projectIds.length} ${projectIds.length === 1 ? 'project' : 'projects'}`;
+    focusNext.current = [
+      ...(folder ? [folderKey(folder.id)] : []),
+      ...visibleProjectIds().filter((id) => !projectIds.includes(id))
+    ];
+    changeFolders(
       folder
-        ? `Moved ${what} to ${folder.name}.`
-        : `Took ${what} out of the folder.`
+        ? `Moved ${what} to ${noticeName(folder.name)}.`
+        : `Took ${what} out of the folder.`,
+      (state) => moveProjectsToFolder(state, projectIds, folderId)
     );
     setSelected(new Set());
   }
 
   function makeFolder(projectIds: string[], pinned = false) {
     const id = newFolderId();
-    updateFolders((state) => createFolder(state, { id, projectIds, pinned }));
+    const made = updateFolders((state) =>
+      createFolder(state, { id, projectIds, pinned })
+    );
     showFolder(null);
     setFilter('all');
     setQuery('');
     setMoveMenuOpen(false);
     setRenamingFolderId(id);
-    justMadeFolderRef.current = id;
+    justMadeFolderRef.current = { id, ...made };
     return id;
   }
 
@@ -1826,7 +1888,6 @@ export function StartScreen({
         [other, ...moving.filter((id) => id !== other)],
         pinnedIds.has(other)
       );
-      setNotice(FOLDER_MADE_NOTICE);
     },
     onCommit: (ids, moved) => commitOrder(ids, moved),
     onTouchDrag: (id) => {
@@ -1847,13 +1908,14 @@ export function StartScreen({
     tileRefs: sidebarFolderRefs,
     groupOf: () => 'folders',
     axis: 'y',
-    onCommit: (ids) =>
+    onCommit: (ids) => {
       updateFolders((state) =>
         reorderFolders(
           state,
           ids.map((id) => id.slice(SIDEBAR_FOLDER_PREFIX.length))
         )
-      )
+      );
+    }
   });
   // As stored, or as a drag would leave them.
   const sidebarFolders = sidebarReorder.order
@@ -2217,23 +2279,41 @@ export function StartScreen({
   function ungroupFolder(folder: LibraryFolder) {
     setOpenMenu(null);
     if (openFolderId === folder.id) setOpenFolderId(null);
-    updateFolders((state) => deleteFolder(state, folder.id));
-    const count = folderMembers(folder).length;
-    setNotice(
-      count === 0
-        ? `Removed ${folder.name}.`
-        : `Removed ${folder.name}; its ${count === 1 ? 'project is' : `${count} projects are`} back on the shelf.`
+    const members = folderMembers(folder).map((project) => project.projectId);
+    focusNext.current = members;
+    changeFolders(
+      members.length === 0
+        ? `Removed ${noticeName(folder.name)}.`
+        : `Ungrouped ${noticeName(folder.name)}.`,
+      (state) => deleteFolder(state, folder.id)
     );
   }
 
-  function commitRename(folderId: string, name: string) {
+  /**
+   * `fromKey`: Enter ended the field, so focus goes to the folder it named
+   * rather than to the page. A click elsewhere keeps the focus it took.
+   */
+  function commitRename(folderId: string, name: string, fromKey = false) {
     if (renamingFolderRef.current !== folderId) return;
     renamingFolderRef.current = null;
+    const made = justMadeFolderRef.current;
     justMadeFolderRef.current = null;
     setRenamingFolderId(null);
-    // Named: the prompt to name it has done its work.
-    setNotice((current) => (current === FOLDER_MADE_NOTICE ? '' : current));
-    updateFolders((state) => renameFolder(state, folderId, name));
+    if (fromKey) focusNext.current = [folderKey(folderId)];
+    const { after } = updateFolders((state) =>
+      renameFolder(state, folderId, name)
+    );
+    if (made?.id !== folderId) return;
+    const folder = after.folders.find((entry) => entry.id === folderId);
+    if (!folder) return;
+    onNotify?.(`Made ${noticeName(folder.name)}.`, {
+      label: 'Undo',
+      run: () => {
+        updateFolders((state) =>
+          undoFolderChange(state, made.before, made.after)
+        );
+      }
+    });
   }
 
   /**
@@ -2245,10 +2325,13 @@ export function StartScreen({
     if (renamingFolderRef.current !== folder.id) return;
     renamingFolderRef.current = null;
     setRenamingFolderId(null);
-    if (justMadeFolderRef.current !== folder.id) return;
+    const made = justMadeFolderRef.current;
+    focusNext.current = [folderKey(folder.id)];
+    if (made?.id !== folder.id) return;
     justMadeFolderRef.current = null;
-    updateFolders((state) => deleteFolder(state, folder.id));
-    setNotice(
+    focusNext.current = folder.projectIds;
+    updateFolders((state) => undoFolderChange(state, made.before, made.after));
+    onNotify?.(
       folder.projectIds.length === 0
         ? 'No folder made.'
         : 'No folder made; the projects are back on the shelf.'
@@ -2338,7 +2421,7 @@ export function StartScreen({
           event.stopPropagation();
           if (event.key === 'Enter') {
             event.preventDefault();
-            commitRename(folder.id, event.currentTarget.value);
+            commitRename(folder.id, event.currentTarget.value, true);
           } else if (event.key === 'Escape') {
             event.preventDefault();
             cancelRename(folder);
@@ -2377,7 +2460,7 @@ export function StartScreen({
   ) {
     if (bytes === undefined || !Number.isFinite(bytes)) {
       return (
-        <span className="start-tile-size" title={unmeasured}>
+        <span className="start-tile-size is-unmeasured" title={unmeasured}>
           —
         </span>
       );
@@ -2564,8 +2647,8 @@ export function StartScreen({
           run: () => {
             closeMenu(id);
             updateFolders((state) => setFolderCover(state, openFolder.id, id));
-            setNotice(
-              `${project.name} is now the cover of ${openFolder.name}.`
+            onNotify?.(
+              `${noticeName(project.name)} is now the cover of ${noticeName(openFolder.name)}.`
             );
           }
         },
@@ -2994,6 +3077,17 @@ export function StartScreen({
       !locked &&
       !migrating;
 
+    const purge = trashed && (
+      <small className="start-tile-purge">
+        {daysLeft === 0
+          ? 'Deleting shortly'
+          : `Deletes in ${daysLeft} ${daysLeft === 1 ? 'day' : 'days'}`}
+      </small>
+    );
+    // Trash dates a project by when it was deleted, which is what its
+    // "Deletes in" counts from.
+    const shownDate = (trashed && organization.deletedAt) || project.updatedAt;
+
     const preview = (
       <>
         <span className="start-tile-thumb">
@@ -3103,20 +3197,20 @@ export function StartScreen({
                 </span>
               )}
               <time
-                dateTime={project.updatedAt}
-                title={`Last edited ${formatLastEditedExact(project.updatedAt)} · ${
+                dateTime={shownDate}
+                title={`${trashed ? 'Deleted' : 'Last edited'} ${formatLastEditedExact(shownDate)} · ${
                   project.revisionCount
                 } ${project.revisionCount === 1 ? 'save' : 'saves'}`}
               >
                 {recoveryOf === null
-                  ? formatLastEdited(project.updatedAt)
-                  : formatRecoveryDate(project.updatedAt)}
+                  ? formatLastEdited(shownDate)
+                  : formatRecoveryDate(shownDate)}
               </time>
               {/* The time is what tells a part's recovery copies apart, so
                   the date clips before it does. */}
               {recoveryOf !== null && (
                 <span className="start-tile-clock">
-                  {`· ${formatTime(new Date(project.updatedAt))}`}
+                  {`· ${formatTime(new Date(shownDate))}`}
                 </span>
               )}
             </span>
@@ -3141,17 +3235,12 @@ export function StartScreen({
               {PROJECT_UPDATE_REQUIRED_LABEL}
             </small>
           )}
-          {trashed && (
-            <small className="start-tile-purge">
-              {daysLeft === 0
-                ? 'Deleting shortly'
-                : `Deletes in ${daysLeft} ${daysLeft === 1 ? 'day' : 'days'}`}
-            </small>
-          )}
+          {layout !== 'list' && purge}
         </span>
         {/* Anything that wants a look: a dot in the card's corner, a word in
             the list's Status column. */}
         <span className="start-tile-flags">
+          {layout === 'list' && purge}
           {syncEntry && !trashed ? (
             <span
               className={`start-tile-badge is-sync-${syncEntry.state}`}
@@ -3794,6 +3883,19 @@ export function StartScreen({
     !isLibraryModeStatus(status)
       ? status
       : '';
+
+  // The library has no status bar, so its news goes to the toasts. A text
+  // that only says work is under way waits, and gives way to its outcome.
+  const onStatusNewsRef = useRef(onStatusNews);
+  onStatusNewsRef.current = onStatusNews;
+  useEffect(() => {
+    if (!statusLine) return;
+    const timer = window.setTimeout(
+      () => onStatusNewsRef.current?.(statusLine),
+      /(…|\.\.\.)$/.test(statusLine) ? PROGRESS_NEWS_MS : 0
+    );
+    return () => window.clearTimeout(timer);
+  }, [statusLine, statusAt]);
 
   function describeCloud(): CloudSentence {
     if (syncTotals) {
@@ -4527,10 +4629,14 @@ export function StartScreen({
                     </select>
                   </span>
                 )}
-                <div className="start-layout" role="group" aria-label="Layout">
+                <div
+                  className="start-layout oz-segmented"
+                  role="group"
+                  aria-label="Layout"
+                >
                   <button
                     type="button"
-                    className="start-layout-button"
+                    className="start-layout-button oz-segment"
                     aria-label="Grid"
                     aria-pressed={layout === 'grid'}
                     title="Grid"
@@ -4540,7 +4646,7 @@ export function StartScreen({
                   </button>
                   <button
                     type="button"
-                    className="start-layout-button"
+                    className="start-layout-button oz-segment"
                     aria-label="List"
                     aria-pressed={layout === 'list'}
                     title="List"
@@ -4593,13 +4699,7 @@ export function StartScreen({
                     )}
                     {/* Where the loaded list puts it: under the first label. */}
                     {layout === 'list' && groupIndex === 0 && (
-                      <div className="start-list-head" aria-hidden="true">
-                        <span>Name</span>
-                        <span>Status</span>
-                        <span>Edited</span>
-                        <span className="start-list-head-size">Size</span>
-                        <span>Saves</span>
-                      </div>
+                      <LibraryListHead sort={sort} />
                     )}
                     <div
                       className={`start-tile-grid ${layout === 'list' ? 'is-list' : `is-${cardSize}`}`}
@@ -4649,12 +4749,6 @@ export function StartScreen({
               </>
             )}
 
-            {notice && (
-              <p className="start-folder-notice" role="status">
-                {notice}
-              </p>
-            )}
-
             {openFolder && !loading && baseProjects.length === 0 && (
               <div className="start-empty start-folder-empty" role="status">
                 <FolderOpen size={28} aria-hidden="true" />
@@ -4682,13 +4776,11 @@ export function StartScreen({
                             (candidate) =>
                               candidate.items.length > 0 || reorder.draggingId
                           ) && (
-                          <div className="start-list-head" aria-hidden="true">
-                            <span>Name</span>
-                            <span>Status</span>
-                            <span>Edited</span>
-                            <span className="start-list-head-size">Size</span>
-                            <span>Saves</span>
-                          </div>
+                          <LibraryListHead
+                            sort={sort}
+                            onSort={setSort}
+                            trashed={shelf === 'deleted'}
+                          />
                         )}
                       <div
                         className={[
@@ -4850,9 +4942,6 @@ export function StartScreen({
               makeFolder(
                 selectedOnScreen().map((project) => project.projectId)
               );
-              setNotice(
-                'Made a folder. Name it, or press Enter to keep the name.'
-              );
             }}
             onRemoveFromFolder={() =>
               fileProjects(
@@ -4916,7 +5005,7 @@ export function StartScreen({
               (project) =>
                 demoBaseProjectId(project.projectId) === demo.projectId
             );
-            const title = demo.name.replace('Demo · ', '');
+            const title = shownProjectName(demo.name);
             const menuOpen = demoMenu === demo.key;
             const actionsId = `${instanceId}-demo-actions-${demo.key}`;
             const activateAction = (action: () => void | Promise<void>) => {
@@ -5203,37 +5292,30 @@ export function StartScreen({
               )}
             </div>
             {/* What the one-line readout cannot hold hangs below it. */}
-            {(syncFailures.length > 0 || statusLine) && (
+            {syncFailures.length > 0 && (
               <div className="start-account-details">
-                {syncFailures.length > 0 && (
-                  <ul className="start-sync-failures">
-                    {syncFailures.map((entry) => (
-                      <li key={entry.projectId} className="start-sync-failure">
-                        <span
-                          className="start-sync-failure-name"
-                          title={entry.detail ?? 'Could not be saved.'}
-                        >
-                          {entry.name}
-                        </span>
-                        <button
-                          type="button"
-                          className="start-account-action"
-                          aria-label={`Retry ${entry.name}`}
-                          title={entry.detail ?? 'Could not be saved.'}
-                          disabled={busy}
-                          onClick={() => onRetrySync(entry.projectId)}
-                        >
-                          Retry
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-                {statusLine && (
-                  <p className="start-status" title={statusLine}>
-                    {statusLine}
-                  </p>
-                )}
+                <ul className="start-sync-failures">
+                  {syncFailures.map((entry) => (
+                    <li key={entry.projectId} className="start-sync-failure">
+                      <span
+                        className="start-sync-failure-name"
+                        title={entry.detail ?? 'Could not be saved.'}
+                      >
+                        {entry.name}
+                      </span>
+                      <button
+                        type="button"
+                        className="start-account-action"
+                        aria-label={`Retry ${entry.name}`}
+                        title={entry.detail ?? 'Could not be saved.'}
+                        disabled={busy}
+                        onClick={() => onRetrySync(entry.projectId)}
+                      >
+                        Retry
+                      </button>
+                    </li>
+                  ))}
+                </ul>
               </div>
             )}
           </div>
