@@ -346,9 +346,12 @@
   bottom: calc(var(--start-selection-bar-h, 98px) + var(--sp-3));
 }
 
-/* A notice steps aside while a menu or a phone's action sheet is open: it
-   stood over the last rows and took their press. */
-.start-screen:has(:is(.start-tile-menu, .compact-action-sheet)) ~ .toast {
+/* A notice steps aside while a menu, a phone's action sheet or a swiped
+   row's actions are open: it stood over the last rows and took their press. */
+.start-screen:has(
+    :is(.start-tile-menu, .compact-action-sheet, .compact-swipe-actions)
+  )
+  ~ .toast {
   visibility: hidden;
 }
 
