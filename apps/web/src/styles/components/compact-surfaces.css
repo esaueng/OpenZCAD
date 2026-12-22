@@ -709,10 +709,6 @@
   transform: none;
 }
 
-.start-screen[data-shell='compact'] .demo-card:active:not(:disabled) {
-  background: var(--color-surface-hover);
-}
-
 .start-screen[data-shell='compact'] .demo-card:focus-visible {
   outline: 2px solid var(--color-accent);
   outline-offset: -2px;
@@ -822,10 +818,6 @@
   border-color: transparent;
 }
 
-.start-screen[data-shell='compact'] .start-account-open:active {
-  background: var(--color-surface-hover);
-}
-
 /* Closed, the readout is a card like the ones above it, so opening only
    extends it; the border stays the same width either way. */
 .start-screen[data-shell='compact'] .start-account {
@@ -851,12 +843,6 @@
 .start-screen[data-shell='compact'] .start-account.is-open .start-account-open {
   background: none;
   border-color: transparent;
-}
-
-.start-screen[data-shell='compact']
-  .start-account.is-open
-  .start-account-open:active {
-  background: var(--color-surface-hover);
 }
 
 /* The card's lower half. It unfolds from the readout and folds back into
@@ -1273,30 +1259,11 @@
   text-align: left;
 }
 
-/* A finger leaves :hover on the last row it touched, and a scroll drags it
-   from row to row; a touch screen shows only the press. */
-@media (hover: none) {
-  .settings-page[data-shell='compact']
-    .settings-nav
-    nav
-    button:not(.active):hover {
-    color: var(--color-text-muted);
-    background: transparent;
-    border-color: transparent;
-  }
-}
-
 .settings-page[data-shell='compact']
   .settings-nav
   nav
   button:not(.active):active {
   color: var(--color-text);
-  background: var(--color-surface-2);
-  /* A drag that starts on a row scrolls the list, and WebKit drops the
-     press as it does; held back a moment, the tint never lights a row the
-     finger only passed over (iPhone audit #10). A tap still shows it. */
-  transition-duration: 0s;
-  transition-delay: 90ms;
 }
 
 .settings-page[data-shell='compact'] .settings-nav nav button > span {

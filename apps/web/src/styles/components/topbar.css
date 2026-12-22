@@ -114,6 +114,7 @@
   padding-inline: 5px;
   margin-inline: -5px;
   color: var(--color-text);
+  border-radius: var(--radius-sm);
 }
 
 .project-title-button strong {
@@ -708,11 +709,6 @@ button.save-state:focus-visible,
   border-color: var(--color-border-strong);
 }
 
-button.save-state:active:not(:disabled),
-.collaboration-state:active:not(:disabled, [aria-disabled='true']) {
-  transform: translateY(1px);
-}
-
 /*
  * Only the states that need a decision are coloured. The rest — including
  * "saved on this device only" — are ordinary outcomes, and tinting them would
@@ -843,6 +839,7 @@ button.save-state:active:not(:disabled),
   background: transparent;
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
+  box-shadow: none;
   font-family: var(--font-ui);
   font-size: var(--fs-sm);
   font-weight: var(--fw-medium);

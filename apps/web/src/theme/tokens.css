@@ -56,6 +56,8 @@
   --color-surface: #202125;
   --color-surface-2: #2a2c31;
   --color-surface-hover: #32353c;
+  /* A control held down: one step past hover, in both themes. */
+  --color-surface-pressed: #3d3f45;
   --color-border: rgba(255, 255, 255, 0.06);
   --color-border-strong: #45464d;
   --color-text: #f2f2f4;
@@ -226,8 +228,13 @@
 
   /* ── Borders (composed) ───────────────────────────────── */
   /* One quiet rim for raised surfaces in either theme. */
-  --surface-rim: inset 0 1px 0 color-mix(in srgb, var(--color-text) 4%, transparent);
-  --warning-wash: color-mix(in srgb, var(--color-warning) 10%, var(--color-surface));
+  --surface-rim: inset 0 1px 0
+    color-mix(in srgb, var(--color-text) 4%, transparent);
+  --warning-wash: color-mix(
+    in srgb,
+    var(--color-warning) 10%,
+    var(--color-surface)
+  );
   --border-thin: 1px solid var(--color-border);
   --border-strong: 1px solid var(--color-border-strong);
 
@@ -236,13 +243,6 @@
      rails used to fade the dim colour as well, and went near-invisible. */
   --opacity-disabled: 0.45;
 
-  /* ── Elevation ────────────────────────────────────────── */
-  /* Three steps: a chip or card, a popover, then a dialog. With the
-     hairlines gone they carry the separation between surfaces. Light
-     surfaces use softer elevations below so stacked panels do not form
-     dark slabs. */
-  --shadow-1: 0 3px 10px rgba(0, 0, 0, 0.22), 0 1px 2px rgba(0, 0, 0, 0.18);
-  --shadow-2: 0 8px 24px rgba(0, 0, 0, 0.30), 0 2px 5px rgba(0, 0, 0, 0.2);
   /* ── Focus ────────────────────────────────────────────── */
   /* One ring for every control, in the accent, just clear of its edge. A
      host whose box clips (a scrolling list, a panel's header) sets
@@ -253,7 +253,14 @@
   --focus-ring-offset: 1px;
   --field-focus-ring: 0 0 0 1px var(--color-accent);
 
-  --shadow-3: 0 16px 40px rgba(0, 0, 0, 0.40), 0 4px 10px rgba(0, 0, 0, 0.24);
+  /* ── Elevation ────────────────────────────────────────── */
+  /* Three steps: a chip or card, a popover, then a dialog. With the
+     hairlines gone they carry the separation between surfaces. Light
+     surfaces use softer elevations below so stacked panels do not form
+     dark slabs. */
+  --shadow-1: 0 3px 10px rgba(0, 0, 0, 0.22), 0 1px 2px rgba(0, 0, 0, 0.18);
+  --shadow-2: 0 8px 24px rgba(0, 0, 0, 0.3), 0 2px 5px rgba(0, 0, 0, 0.2);
+  --shadow-3: 0 16px 40px rgba(0, 0, 0, 0.4), 0 4px 10px rgba(0, 0, 0, 0.24);
   --shadow-popover: var(--shadow-2);
 
   /* ── Layout dimensions ────────────────────────────────── */
@@ -354,6 +361,7 @@
   --color-surface: #ffffff;
   --color-surface-2: #f1f0ed;
   --color-surface-hover: #e9e8e4;
+  --color-surface-pressed: #dcdbd6;
   --color-border: rgba(30, 30, 40, 0.08);
   --color-border-strong: #c9c8c4;
   --color-text: #1d1d1f;
@@ -416,6 +424,7 @@
     --color-surface: #ffffff;
     --color-surface-2: #f1f0ed;
     --color-surface-hover: #e9e8e4;
+    --color-surface-pressed: #dcdbd6;
     --color-border: rgba(30, 30, 40, 0.08);
     --color-border-strong: #c9c8c4;
     --color-text: #1d1d1f;
@@ -490,6 +499,9 @@
   --fs-lg: 20px;
   --fs-xl: 24px;
 
+  /* Rounder and roomier controls stand their ring one pixel further off. */
+  --focus-ring-offset: 2px;
+
   /* Inherited from <body>, which resolved it with the regular size. */
   font-size: var(--fs-base);
 }
@@ -499,9 +511,6 @@ kbd {
   min-width: 16px;
   padding: 1px 5px;
   color: var(--color-text-muted);
-  /* Rounder and roomier controls stand their ring one pixel further off. */
-  --focus-ring-offset: 2px;
-
   background: var(--color-surface-2);
   border: var(--border-thin);
   border-bottom-width: 2px;

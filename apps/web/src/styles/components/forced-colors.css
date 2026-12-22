@@ -1,0 +1,67 @@
+/* A switch is its track and its knob, both of them fills a forced palette
+   drops: on and off drew the same empty pill, or nothing at all. The track
+   keeps an edge and the knob a colour, and on takes the highlight pair, as
+   every other chosen control does. */
+@media (forced-colors: active) {
+  .settings-toggle input + span,
+  .rail-section-switch,
+  .compact-switch {
+    forced-color-adjust: none;
+    background: Canvas;
+    border: 1px solid CanvasText;
+  }
+
+  .settings-toggle input + span::after,
+  .rail-section-switch[role='switch'] > span,
+  .compact-switch[role='switch'] > span {
+    background: CanvasText;
+    box-shadow: none;
+  }
+
+  .settings-toggle input:checked + span,
+  .rail-section-switch[aria-checked='true'],
+  .compact-switch[aria-checked='true'] {
+    background: Highlight;
+    border-color: Highlight;
+  }
+
+  .settings-toggle input:checked + span::after,
+  .rail-section-switch[aria-checked='true'] > span,
+  .compact-switch[aria-checked='true'] > span {
+    background: HighlightText;
+  }
+
+  /* A true/false parameter's dot: hollow, or filled. */
+  .param-toggle > span {
+    forced-color-adjust: none;
+    background: Canvas;
+    border: 1px solid CanvasText;
+  }
+
+  .param-toggle[aria-checked='true'] > span {
+    background: Highlight;
+    border-color: Highlight;
+  }
+
+  /* The cut's plane, chosen by a raised fill that is no fill here. */
+  .rail-section-plane[aria-pressed='true'],
+  .rail-section-pick[aria-pressed='true'] {
+    forced-color-adjust: none;
+    color: HighlightText;
+    background: Highlight;
+    border-color: Highlight;
+    box-shadow: none;
+  }
+
+  .rail-section-plane[aria-pressed='true'] :is(small, svg) {
+    color: inherit;
+  }
+
+  .rail-section-slider::-webkit-slider-runnable-track {
+    border: 1px solid CanvasText;
+  }
+
+  .rail-section-slider::-moz-range-track {
+    border: 1px solid CanvasText;
+  }
+}

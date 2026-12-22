@@ -125,6 +125,20 @@ describe.each([
     expect(failures).toEqual([]);
   });
 
+  it('keeps a label readable while its control is held down', () => {
+    // pressed.css: only ever under the text and muted tones, for a moment,
+    // and a visible step past the hover it follows.
+    const pressed = palette['--color-surface-pressed']!;
+    for (const fg of ['--color-text', '--color-text-muted']) {
+      expect(contrastRatio(palette[fg]!, pressed), fg).toBeGreaterThanOrEqual(
+        4.5
+      );
+    }
+    expect(
+      contrastRatio(pressed, palette['--color-surface-hover']!)
+    ).toBeGreaterThanOrEqual(1.1);
+  });
+
   it('keeps the focus ring visible against the surfaces it is drawn on', () => {
     // 2.4.11 wants the indicator to clear 3:1 against what it sits against.
     for (const bg of SURFACES) {

@@ -1,0 +1,220 @@
+/* ── Pressed ──────────────────────────────────────────────────
+   Every control answers the press itself, before its action lands. On a
+   touch screen it is the only answer there is: nothing hovers, and a hover
+   left standing by a tap is no longer drawn (build/guardHover.ts). Almost
+   nothing in the regular workspace had one, and what did moved 1px, dimmed
+   or scaled by turns. There are two answers, by what the control is:
+
+   - a control with a face of its own (a rail button, a tab, a menu row, an
+     icon button) fills with --color-surface-pressed, one step past hover;
+   - anything else (a text link, a card's title, a filled button, a colour
+     swatch, a chip on the stage's dark ground) keeps its paint and dims.
+
+   The press lands at once and eases away. Nothing moves, so reduced motion
+   changes nothing but the ease. Loaded after every layout's own paint. */
+
+/* Weightless, so a control with a press of its own keeps it. */
+:where(
+    button,
+    summary,
+    [role='button'],
+    [role='menuitem'],
+    [role='tab'],
+    [role='option']
+  ):where(
+    :active:not(
+        :disabled,
+        [aria-disabled='true'],
+        /* Held to be dragged, or drawn by the scene: a press that lasts. */
+        .sketch-dimension-label,
+        .handle-value-chip,
+        .motion-key,
+        .feature-row-grip,
+        .comment-pin,
+        .inspect-palette-grip,
+        .compact-sheet-grabber,
+        .orientation-cube *
+      )
+  ) {
+  filter: opacity(0.65);
+}
+
+/* A filled one (the primary, or one that is on) darkens instead: a fade
+   would let the ground through its fill. */
+:where(
+    .primary,
+    .is-primary,
+    .is-confirm,
+    .active,
+    .is-active,
+    .is-on,
+    [aria-pressed='true'],
+    [aria-selected='true'],
+    [aria-checked='true']
+  ):where(:is(button, [role='button'], [role='tab'], [role='option'])):where(
+    :active:not(:disabled, [aria-disabled='true'])
+  ) {
+  filter: brightness(0.9);
+}
+
+/* The fill outranks the resting, hover and focus paint of its host whatever
+   they weigh, which is what `!important` is for here: it is true only while
+   the control is held down. One that is on, or stands in a selected row,
+   sits on the accent and takes the rule above instead. */
+:is(
+    /* Rails and tool tiles */
+    .rail-button,
+    button.command-rail,
+    .view-rail > button,
+    .tweak-rail button,
+    .sketch-rail button,
+    .drawing-rail-button,
+    .view-mode-button,
+    .rail-section-flip,
+    .rail-section-plane,
+    .sketch-relation,
+    .sketch-point-relation,
+    .sketch-modify-item,
+    .sketch-type-tile,
+    .sketch-type-cycle,
+    .command-tile,
+    .stage-empty-action,
+    /* Modes, tabs and segments */
+    .mode-switch-option,
+    .oz-segment,
+    .drawing-sheet-tab,
+    .start-shelf-tabs button,
+    .tweak-sheet-tabs > button,
+    .about-tabs button,
+    .settings-nav nav button,
+    /* Menus and lists */
+    .context-menu-item,
+    .panel-overflow-item,
+    .topbar-menu-item,
+    .start-tile-menu button,
+    .motion-track-menu-item,
+    .encryption-menu-copy,
+    .share-link-copy-menu > button,
+    .rail-views-panel button,
+    .view-mode-views-panel button,
+    .command-bar-result,
+    .drawing-sheet-list-button,
+    .assistant-suggestion,
+    .feature-row-main,
+    .body-row-main,
+    .assembly-row-main,
+    .view-mode-rail-name,
+    .demo-card,
+    .start-account-open,
+    /* Icon and secondary buttons */
+    .icon-button,
+    .secondary,
+    .tool-button,
+    .topbar-action,
+    .topbar .topbar-menu > summary,
+    button.save-state,
+    .collaboration-state,
+    .corner-action,
+    .model-panel-action,
+    button.model-panel-grip,
+    .row-suppression,
+    .row-rollback,
+    .row-more,
+    .row-visibility,
+    .row-delete,
+    .param-add button,
+    .view-mode-rail-action,
+    .object-folder-new,
+    .object-folder-toggle,
+    .history-find-toggle,
+    .command-tile-pin,
+    .command-bar-attach,
+    .workspace-hint-help summary,
+    .assistant-head-action,
+    .assistant-card-actions button,
+    .assembly-icon-button,
+    .assembly-tool-button,
+    .motion-icon-button,
+    .drawing-zoom-button,
+    .drawing-sheet-new,
+    .oz-toast-close,
+    .settings-close,
+    .start-launch-import,
+    .start-layout-button,
+    .start-about-button,
+    .start-account-action,
+    .demo-action,
+    .demo-actions-toggle,
+    /* Phone and Tablet */
+    .compact-tab,
+    .compact-icon-button,
+    .compact-float-button,
+    .compact-mode-button,
+    .compact-project-button,
+    .compact-menu-row,
+    .compact-mode-item,
+    .compact-action-sheet-item,
+    .compact-sheet-close,
+    .compact-tray-button,
+    .compact-tool-tile,
+    .compact-round-button,
+    .compact-choice,
+    .compact-verb,
+    .compact-relation-chip,
+    .compact-row-main,
+    .tablet-modes button,
+    .inspect-palette-button,
+    .inspect-section-button,
+    .settings-compact-back,
+    .settings-compact-result
+  ):active:not(
+    :disabled,
+    [aria-disabled='true'],
+    .active,
+    .is-active,
+    .is-on,
+    .is-confirm,
+    [aria-pressed='true'],
+    [aria-selected='true'],
+    [aria-checked='true'],
+    :is(.selected, .is-selected, .in-batch, .active) *
+  ),
+/* On, or under the keyboard's cursor, these are a glyph's colour or a tint
+   on the panel, not a fill to darken. */
+:is(.param-expose, .model-panel-pin, .palette-row):active:not(:disabled) {
+  background-color: var(
+    --pressed-fill,
+    var(--color-surface-pressed)
+  ) !important;
+  filter: none;
+  transition-duration: 0s;
+}
+
+/* A segment that labels a radio is pressed through its input. */
+input:active:not(:checked, :disabled) + .oz-segment {
+  background-color: var(--color-surface-pressed);
+}
+
+/* What destroys presses in its own red, as it hovers. */
+:is(.danger, .is-destructive) {
+  --pressed-fill: color-mix(
+    in srgb,
+    var(--color-error) 20%,
+    var(--color-surface)
+  );
+}
+
+/* A finger that lands on a list row is as often about to scroll it, and
+   WebKit drops the press as the scroll starts: held back a moment, the fill
+   never lights a row the finger only passed over (iPhone audit #10). */
+@media (pointer: coarse) {
+  :is(
+    .settings-nav nav button,
+    .feature-row-main,
+    .body-row-main,
+    .compact-row-main,
+    .demo-card
+  ):active {
+    transition-delay: 90ms;
+  }
+}
