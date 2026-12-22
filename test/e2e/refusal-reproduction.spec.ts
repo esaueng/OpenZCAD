@@ -1,5 +1,6 @@
 import {
   addPrimitiveFeature,
+  booleanBodies,
   createProjectDocument,
   listParameters,
   setParameter
@@ -20,16 +21,29 @@ test(
     page.on('console', (message) => {
       if (message.type() === 'error') errors.push(message.text());
     });
-    let document = setParameter(
-      createProjectDocument('Private reproduction project', toUserId('local')),
-      { name: 'height', expression: '10' }
+    // Two boxes, each cut by another as wide as a parameter: a width that
+    // covers the box leaves nothing, a refusal of the build's own. A 0 or a
+    // negative size is the value's fault, and offers no file.
+    let document = createProjectDocument(
+      'Private reproduction project',
+      toUserId('local')
     );
-    document = setParameter(document, { name: 'width', expression: '10' });
-    document = addPrimitiveFeature(document, {
-      name: 'Private box',
-      primitiveKind: 'box',
-      dimensions: { width: 'width', depth: 10, height: 'height' }
-    });
+    for (const name of ['height', 'width']) {
+      document = setParameter(document, { name, expression: '4' });
+      const targetBodyIds = [10, name].map((width) => {
+        document = addPrimitiveFeature(document, {
+          name: 'Private box',
+          primitiveKind: 'box',
+          dimensions: { width, depth: 10, height: 10 }
+        });
+        return document.bodyOrder.at(-1)!;
+      });
+      document = booleanBodies(document, {
+        name: 'Private cut',
+        operation: 'subtract',
+        targetBodyIds
+      }).document;
+    }
     await page.goto('/');
     await page.getByLabel('Project name').fill('Reproduction check');
     await page.getByRole('button', { name: 'New project' }).click();
@@ -51,11 +65,21 @@ test(
     await expect(
       page.getByRole('button', { name: 'Rename project' })
     ).toContainText('Private reproduction project');
-    await expect(page.locator('.body-row')).toHaveCount(1);
+    await expect(page.locator('.body-row')).toHaveCount(2);
     await expect(page.getByRole('contentinfo')).toContainText('warnings0');
     const height = page.getByLabel('Expression for height');
     const width = page.getByLabel('Expression for width');
-    await height.fill('-1');
+    await height.fill('0');
+    await height.press('Enter');
+    await expect(
+      page
+        .locator('.parameter-feedback')
+        .filter({ hasText: 'Height must be more than 0. No change applied.' })
+    ).toHaveCount(1);
+    await expect(
+      page.getByRole('button', { name: 'Save reproduction' })
+    ).toHaveCount(0);
+    await height.fill('12');
     await height.press('Enter');
     const heightParameter = listParameters(document).find(
       (parameter) => parameter.name === 'height'
@@ -68,11 +92,11 @@ test(
       name: 'Save reproduction'
     });
     await expect(heightSave).toBeVisible();
-    await expect(height).toHaveValue('-1');
+    await expect(height).toHaveValue('12');
 
     // A second row can retain an error on screen. Only the latest attempt owns
     // the file; the first row must not download the second row's candidate.
-    await width.fill('-2');
+    await width.fill('14');
     await width.press('Enter');
     await expect(
       page
@@ -96,10 +120,10 @@ test(
     const parameters = listParameters(fixture.document!);
     expect(
       parameters.find((parameter) => parameter.name === 'height')?.expression
-    ).toBe('10');
+    ).toBe('4');
     expect(
       parameters.find((parameter) => parameter.name === 'width')?.expression
-    ).toBe('-2');
+    ).toBe('14');
     expect(JSON.stringify(fixture)).not.toContain('Private box');
     expect(JSON.stringify(fixture)).not.toContain(
       'Private reproduction project'
@@ -132,12 +156,12 @@ test(
         post.call(this, message, options as StructuredSerializeOptions);
       };
     });
-    await width.fill('12');
+    await width.fill('6');
     await width.press('Enter');
     await expect(
       page.getByRole('button', { name: 'Save reproduction' })
     ).toHaveCount(0);
-    await expect(width).toHaveValue('12');
+    await expect(width).toHaveValue('6');
     await expect
       .poll(() =>
         page.evaluate(() => {

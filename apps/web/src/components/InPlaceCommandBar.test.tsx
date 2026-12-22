@@ -447,6 +447,70 @@ describe('InPlaceCommandBar', () => {
     expect(disclosure?.textContent).toContain(diagnostic);
   });
 
+  it('answers Why? in plain words first, and Escape closes it before the command', () => {
+    // It opened on the kernel's text alone, and Escape over it ended the
+    // command.
+    const diagnostic = 'Empty result: cut target fully contained in tool';
+    const onCancel = vi.fn();
+    const onEscape = vi.fn();
+    window.addEventListener('keydown', onEscape);
+    render(
+      <InPlaceCommandBar
+        title="Hole"
+        hint="Drag the diameter"
+        refusal={diagnostic}
+        canFinish={false}
+        onDone={vi.fn()}
+        onCancel={onCancel}
+      />
+    );
+    const why = screen.getByText('Why?');
+    const disclosure = why.closest('details')!;
+    disclosure.open = true;
+    fireEvent(disclosure, new Event('toggle'));
+    const [explanation, unchanged, technical] = [
+      ...disclosure.querySelectorAll('p')
+    ].map((paragraph) => paragraph.textContent);
+    expect(explanation).toMatch(/^This cut would remove the entire target/);
+    expect(unchanged).toBe('The model is unchanged.');
+    expect(screen.getByText('Technical details')).toBeInTheDocument();
+    expect(technical).toBe(diagnostic);
+    fireEvent.keyDown(why, { key: 'Escape' });
+    expect(disclosure.open).toBe(false);
+    expect(onEscape).not.toHaveBeenCalled();
+    expect(onCancel).not.toHaveBeenCalled();
+    window.removeEventListener('keydown', onEscape);
+  });
+
+  it('puts a menu with nothing chosen on no entry of its own', () => {
+    const onOption = vi.fn();
+    render(
+      <InPlaceCommandBar
+        title="Move"
+        hint="Pick a body to move"
+        options={[
+          {
+            id: 'body',
+            label: 'Body',
+            value: '',
+            choices: ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'].map((name) => ({
+              value: name,
+              label: `Box ${name}`
+            }))
+          }
+        ]}
+        onOption={onOption}
+        canFinish={false}
+        onDone={vi.fn()}
+        onCancel={vi.fn()}
+      />
+    );
+    const menu = screen.getByRole('combobox', { name: 'Body', hidden: true });
+    expect(menu).toHaveDisplayValue('Choose…');
+    fireEvent.change(menu, { target: { value: 'A' } });
+    expect(onOption).toHaveBeenCalledWith('body', 'A');
+  });
+
   it('offers the rest of a refusal too long for its three lines', () => {
     // F014: an oversized fillet's "Try a smaller radius: radius 11.8 builds
     // here." sat past the one-line ellipsis, reachable only by tooltip.

@@ -2324,18 +2324,18 @@ export function toolCardFor(
       )?.note;
       const hint =
         state.op === 'edit-fillet'
-          ? 'Drag the arrow or tap R to edit · set R0 to remove.'
+          ? 'Drag the arrow or click R to edit · set R0 to remove.'
           : state.op === 'remove-face-feature'
             ? `R${state.target.blendRadius ?? '?'} is read-only; this imported blend can be removed.`
             : state.op === 'resize-cylinder-radius'
-              ? `Drag the radial handle or tap the value to set the ${dimensionMode}.`
+              ? `Drag the radial handle or click the value to set the ${dimensionMode}.`
               : state.target.extrudeFeatureId
-                ? 'Drag the arrow to set the depth, or tap the value · click away to finish.'
+                ? 'Drag the arrow to set the depth, or click the value · click away to finish.'
                 : state.target.resizeBodyFeatureId &&
                     !state.target.localFaceOffset
-                  ? 'Drag to resize · Tap the value to type.'
+                  ? 'Drag to resize · Click the value to type.'
                   : `${[
-                      'Drag the arrow to offset the face, or tap the value to type',
+                      'Drag the arrow to offset the face, or click the value to type',
                       keyHint(
                         activeKeymap(),
                         'view-normal-to-face',
@@ -2392,7 +2392,7 @@ export function toolCardFor(
           state,
           state.edges.length > 1
             ? `Drag to finish ${state.edges.length} edges together.`
-            : 'Drag the handle, or tap the value to type.'
+            : 'Drag the handle, or click the value to type.'
         )
       };
     }

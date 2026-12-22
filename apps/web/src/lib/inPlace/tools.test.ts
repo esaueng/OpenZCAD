@@ -825,10 +825,10 @@ describe('face tools build the card state', () => {
         .find((handle) => handle.valueId === 'teeth')?.kind
     ).toBe('chip');
     expect(spec.hint(slots, options)).toBe(
-      'Drag the teeth arrow to add teeth, or the face width · tap a chip to type'
+      'Drag the teeth arrow to add teeth, or the face width · click a chip to type'
     );
     expect(spec.hint(slots, { gearType: 'rack' })).toBe(
-      'Drag the face width · tap a chip to type'
+      'Drag the face width · click a chip to type'
     );
   });
 
@@ -3169,7 +3169,7 @@ describe('M02 feature patterns and skipped copies', () => {
     const options = { axis: 'x', extent: 'total' };
     const numbers = { count: 3, total: 40 };
     expect(spec.hint(slots, options, CTX)).toBe(
-      'Drag the last copy · tap a copy to skip it'
+      'Drag the last copy · click a copy to skip it'
     );
     expect(spec.request(slots, numbers, options, CTX, numbers)).toEqual({
       tool: 'pattern',

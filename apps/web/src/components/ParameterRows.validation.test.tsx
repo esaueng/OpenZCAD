@@ -187,6 +187,36 @@ it('offers Save reproduction beside View details when the host holds one', async
   expect(onSaveReproduction).toHaveBeenCalledOnce();
 });
 
+it('offers no reproduction of a value that is refused for what it is', async () => {
+  const user = userEvent.setup();
+  render(
+    <ParameterRow
+      parameter={parameter()}
+      value={58}
+      onSet={async (_name, expression) =>
+        expression === '0'
+          ? 'Feature "Holder": Box height must be positive.'
+          : 'Parameter "holder_height": Unknown identifier "foo" in expression.'
+      }
+      onViewDetails={vi.fn()}
+      reproductionFor={() => vi.fn()}
+    />
+  );
+  const input = screen.getByLabelText('Expression for holder_height');
+  for (const [typed, said] of [
+    ['0', 'Holder height must be more than 0. No change applied.'],
+    ['foo', 'No parameter called foo. No change applied.']
+  ] as const) {
+    await user.clear(input);
+    await user.type(input, `${typed}{Enter}`);
+    await screen.findByText(said);
+    expect(screen.getByRole('button', { name: 'View details' })).toBeVisible();
+    expect(
+      screen.queryByRole('button', { name: 'Save reproduction' })
+    ).toBeNull();
+  }
+});
+
 describe('a decimal comma', () => {
   const row = (onSet: (name: string, expression: string) => Promise<null>) =>
     render(<ParameterRow parameter={parameter()} value={58} onSet={onSet} />);

@@ -323,7 +323,7 @@ export function referenceAlignHint(
     }
   }
   return referenceAlignKindOf(moving) === 'plane'
-    ? 'Drag the offset, or tap it to type · follows both picks'
+    ? 'Drag the offset, or click it to type · follows both picks'
     : 'Done places it · follows both picks';
 }
 

@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import {
   createPrimitiveInPlace,
+  pickMoveBody,
   seedDismissedWorkspaceTour,
   seedOpenCommandFold
 } from './openzcad-fixtures';
@@ -532,6 +533,7 @@ test('move drag snap collection probe', async ({ page }) => {
     test.skip(true, 'Move tool is unavailable for the new box.');
   }
   await moveButton.click();
+  await pickMoveBody(page, 'Box 1');
   await page.waitForTimeout(400);
   const handle = await page.evaluate(() => {
     const canvas = document.querySelector<HTMLCanvasElement>(

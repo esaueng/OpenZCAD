@@ -7,6 +7,7 @@ import {
   finishInPlaceCommand,
   pickObjectsBody,
   openMoveOptions,
+  pickMoveBody,
   pressTool
 } from './openzcad-fixtures';
 import type { Download, Page } from '@playwright/test';
@@ -489,6 +490,7 @@ test('keeps a section hole in the exact DXF and shuts export during a posed prev
   ).toBeVisible();
 
   await page.getByRole('button', { name: /^Move \(M\)/ }).click();
+  await pickMoveBody(page, 'Bore tool 1');
   const move = page.getByRole('form', { name: 'Move controls' });
   await openMoveOptions(move);
   await move.getByLabel('Move X in mm').fill('20');

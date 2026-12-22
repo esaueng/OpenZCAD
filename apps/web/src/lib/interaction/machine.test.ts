@@ -1295,7 +1295,7 @@ describe('toolCardFor', () => {
       const card = toolCardFor(state, mode);
       expect(card?.title).toBe('Resize Hole');
       expect(card?.hint).toBe(
-        `Drag the radial handle or tap the value to set the ${mode}.`
+        `Drag the radial handle or click the value to set the ${mode}.`
       );
     }
   );

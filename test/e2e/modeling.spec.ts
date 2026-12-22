@@ -29,6 +29,7 @@ import {
   pickPlanarFace,
   blendEdgesInPlace,
   openMoveOptions,
+  pickMoveBody,
   barChoice,
   editExtrudeFromHistory,
   setBarValues,
@@ -2499,6 +2500,7 @@ test('rejects a disconnected Union proposed by the assistant before commit', asy
   await createPrimitiveInPlace(page, 'box', { name: 'Upper' });
 
   await page.getByRole('button', { name: /^Move \(M\)/ }).click();
+  await pickMoveBody(page, 'Upper 1');
   const separateMove = page.getByRole('form', { name: 'Move controls' });
   await openMoveOptions(separateMove);
   await separateMove.getByLabel('Name').fill('Separate upper');
@@ -3039,6 +3041,7 @@ test(
     // Move the cutter into the box instead of leaving it tangent to the box's
     // origin corner, which is a deliberately degenerate boolean setup.
     await page.getByRole('button', { name: /^Move \(M\)/ }).click();
+    await pickMoveBody(page, 'Cylinder 1');
     const moveOverlay = page.getByRole('form', { name: 'Move controls' });
     await openMoveOptions(moveOverlay);
     await moveOverlay.getByLabel('Move X in mm').fill('30');
@@ -3432,6 +3435,7 @@ test(
     });
 
     await page.getByRole('button', { name: /^Move \(M\)/ }).click();
+    await pickMoveBody(page, 'Upper 1');
     const liftMove = page.getByRole('form', { name: 'Move controls' });
     await openMoveOptions(liftMove);
     await liftMove.getByLabel('Name').fill('Lift upper');
@@ -3554,6 +3558,8 @@ test('opening a tool over an unapplied Move asks once and never stacks two cards
     await expect(ask).toContainText('before Union opens');
   };
 
+  await page.locator('.body-row-main', { hasText: 'Upper 1' }).first().click();
+
   // Cancel keeps the Move card, its value and nothing else.
   await openPendingMove();
   await ask.getByRole('button', { name: 'Cancel' }).click();
@@ -3620,6 +3626,14 @@ test('opening a history editor preserves an unapplied Move until its choice is s
   const selectedRows = page.locator('.feature-row-main[aria-pressed="true"]');
   const openPendingEdit = async () => {
     await moveTool.click();
+    // Two halves and neither selected: Move asks which, and Objects names it.
+    await expect(
+      page.getByRole('group', { name: 'Move command' })
+    ).toContainText('Pick a body to move');
+    await page
+      .locator('.body-row:not(.consumed) .body-row-main')
+      .last()
+      .click();
     await openMoveOptions(move);
     await move.getByLabel('Move X in mm').fill('3');
     await expect(moveTool).toHaveAttribute('aria-pressed', 'true');
@@ -3718,6 +3732,7 @@ test('opening a primitive history editor settles an unapplied Move before changi
   const selectedRows = page.locator('.feature-row-main[aria-pressed="true"]');
   const openPendingEdit = async () => {
     await moveTool.click();
+    await pickMoveBody(page, 'Other box 1');
     await openMoveOptions(move);
     await move.getByLabel('Move X in mm').fill('4');
     const target = await move
@@ -3799,6 +3814,7 @@ test('opening Measure over an unapplied Move settles the card from the ruler and
   const moveRows = page.locator('.feature-row', { hasText: /^Move/ });
   const openMove = async () => {
     await page.getByRole('button', { name: /^Move \(M\)/ }).click();
+    await pickMoveBody(page, 'Box 2');
     await openMoveOptions(move);
     await move.getByLabel('Move X in mm').fill('7');
   };
@@ -3857,6 +3873,7 @@ test('Remus resolves the former face-plane tangent-union refusal', async ({
   await createPrimitiveInPlace(page, 'box');
   await createPrimitiveInPlace(page, 'cylinder');
   await page.getByRole('button', { name: /^Move \(M\)/ }).click();
+  await pickMoveBody(page, 'Cylinder 1');
   const shift = page.getByRole('form', { name: 'Move controls' });
   await openMoveOptions(shift);
   await shift.getByLabel('Move X in mm').fill('15');
@@ -3890,6 +3907,7 @@ test('Remus resolves the former small-radius tangent-union fallback', async ({
 
   // Moving along X keeps the axis in the y = 0 face plane.
   await page.getByRole('button', { name: /^Move \(M\)/ }).click();
+  await pickMoveBody(page, 'Cylinder 1');
   const shiftX = page.getByRole('form', { name: 'Move controls' });
   await openMoveOptions(shiftX);
   await shiftX.getByLabel('Move X in mm').fill('15');
@@ -4096,10 +4114,15 @@ test('Move is one UI: the gizmo names the feature and picks the body', async ({
   await page.keyboard.press('Escape');
 
   await page.getByRole('button', { name: /^Move \(M\)/ }).click();
-  const move = page.getByRole('form', { name: 'Move controls' });
-  await expect(move).toBeVisible();
+  // It asks which body rather than taking the last one made; Options name
+  // them, for a pick without the pointer.
+  const waiting = page.getByRole('group', { name: 'Move command' });
+  await expect(waiting).toContainText('Pick a body to move');
   // The feature inspector must not offer a second, differently-labelled Move.
   await expect(inspector).toHaveCount(0);
+  await pickMoveBody(page, 'Lower 1');
+  await expect(waiting).toHaveCount(0);
+  const move = page.getByRole('form', { name: 'Move controls' });
 
   // Both things the retired form carried now live here: a Name and a body
   // picker. Choosing a body from the picker is what the form existed for.

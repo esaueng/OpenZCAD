@@ -636,6 +636,27 @@ describe('ParameterRow type picker (F05)', () => {
     }
   });
 
+  it('calls an untyped parameter used only as a length Automatic', () => {
+    // It read "10 mm" beside "Type: Unitless", with Length not chosen.
+    render(
+      <ParameterRow
+        parameter={parameter('80')}
+        value={80}
+        units="mm"
+        measuresLength
+        onSet={vi.fn()}
+        onSetQuantity={vi.fn()}
+      />
+    );
+    const picker = screen.getByLabelText('Type of width');
+    expect(picker).toHaveDisplayValue('Automatic (used as a length)');
+    expect(picker).toHaveAttribute(
+      'aria-description',
+      'Automatic. Used as a length. Choose Length to have its uses checked as one.'
+    );
+    expect(screen.queryByText(/Unitless/)).toBeNull();
+  });
+
   it('says what a number is in, beside the field and never in it', () => {
     const row = (props: Partial<ComponentProps<typeof ParameterRow>>) => (
       <ParameterRow
