@@ -328,7 +328,7 @@ test('A side’s card resizes its rectangle as one object, keeping the centre', 
   await expect(card.getByLabel('Width', { exact: true })).toHaveValue('30');
   await card.getByLabel('Width', { exact: true }).fill('50');
   await card.getByLabel('Height', { exact: true }).fill('24');
-  await card.getByRole('button', { name: 'Resize', exact: true }).click();
+  await card.getByRole('button', { name: 'Apply', exact: true }).click();
   await expect(page.getByRole('contentinfo')).toContainText(
     'Resized rectangle.'
   );

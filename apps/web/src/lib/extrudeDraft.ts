@@ -19,6 +19,7 @@ import type {
   UnitSystem
 } from '@openzcad/shared';
 import type { ExtrudeChoice } from './extrudeInference';
+import { NONZERO_DISTANCE } from './keypad';
 import { paramValueText, previewExpression } from './model';
 
 /**
@@ -652,9 +653,7 @@ export function extrudeDraftRefusal(
       return `Distance: ${distance.text}.`;
     }
     if (distance.value === 0) {
-      return distanceEdited
-        ? 'Distance cannot be zero — a zero-distance extrude builds no solid.'
-        : '';
+      return distanceEdited ? `${NONZERO_DISTANCE}.` : '';
     }
     if (!draft.symmetric) {
       const back = previewExpression(

@@ -28,6 +28,7 @@ import {
   keypadDockedPosition,
   keypadInPlacePosition,
   keypadKeptPosition,
+  NONZERO_DISTANCE,
   radialSizeError,
   type DimensionMode,
   type EditControlState,
@@ -40,6 +41,7 @@ import {
 import { unitLabel } from '../lib/measurements';
 import { watchKeyboardInset } from '../lib/keyboardInset';
 import { MODEL_PANEL_OBSTACLES } from '../lib/selectionCalloutView';
+import { foldCommandOptions } from '../lib/inPlace/optionsFold';
 import { formatNumber } from '../lib/model';
 import {
   fieldNumberText,
@@ -58,6 +60,7 @@ import type { SelectionCalloutOperation } from '../lib/selectionCallout';
 import { useMediaQuery } from '../hooks/useMediaQuery';
 import {
   COMPACT_OVERLAY_HOST_PENDING,
+  KEYPAD_HANDOFF_ATTRIBUTE,
   useCompactOverlayHost
 } from './compact/compactSlots';
 import { EditRefusal } from './EditRefusal';
@@ -103,6 +106,8 @@ export interface KeypadRequest {
    * chips: an untyped parameter that is only ever used as a length.
    */
   unitNote?: string;
+  /** Zero is no size here (an Extrude's distance): refused as it is typed. */
+  nonZero?: boolean;
   /** Radial display/entry notation; committed values are always radii. */
   dimensionMode?: DimensionMode;
   /** Total extent whose entered value normalizes to a signed offset. */
@@ -341,11 +346,11 @@ function dockedPanelBands(host: HTMLElement): KeypadExclusion[] {
   const hostRect = host.getBoundingClientRect();
   // The column on the left, the command card, the inspector and every model
   // panel drawn on the right (each docked column, the unpinned panel, the
-  // phone lane), and any direct-mode strip; the keypad keeps clear of all
-  // of them.
+  // phone lane), the view and relation rails beside them, and any
+  // direct-mode strip; the keypad keeps clear of all of them.
   return [
     ...area.querySelectorAll(
-      `.command-float, .inspector-float, ${MODEL_PANEL_OBSTACLES}, .palette-float, .workspace-column-float`
+      `.command-float, .inspector-float, ${MODEL_PANEL_OBSTACLES}, .palette-float, .workspace-column-float, .instrument-rail`
     )
   ].flatMap((panel) => {
     const rect = panel.getBoundingClientRect();
@@ -367,16 +372,7 @@ function valueChipBox(
   host: HTMLElement,
   commandValueId: string | undefined
 ): { left: number; top: number; right: number; bottom: number } | null {
-  const chip =
-    (commandValueId
-      ? host.querySelector<HTMLElement>(
-          `[data-testid="command-handle-${commandValueId}"]`
-        )
-      : null) ??
-    host.querySelector<HTMLElement>(
-      '[data-testid="direct-manipulation-value"]'
-    ) ??
-    host.querySelector<HTMLElement>('.handle-value-chip');
+  const chip = valueChipOf(host, commandValueId);
   const rect = chip?.getBoundingClientRect();
   if (!chip || !rect || rect.width <= 0 || rect.height <= 0) return null;
   if (getComputedStyle(chip).visibility === 'hidden') return null;
@@ -387,6 +383,24 @@ function valueChipBox(
     right: rect.right - hostRect.left,
     bottom: rect.bottom - hostRect.top
   };
+}
+
+/** The chip an entry stands in for: its own value's, or the handle's. */
+function valueChipOf(
+  host: HTMLElement,
+  commandValueId: string | undefined
+): HTMLElement | null {
+  return (
+    (commandValueId
+      ? host.querySelector<HTMLElement>(
+          `[data-testid="command-handle-${commandValueId}"]`
+        )
+      : null) ??
+    host.querySelector<HTMLElement>(
+      '[data-testid="direct-manipulation-value"]'
+    ) ??
+    host.querySelector<HTMLElement>('.handle-value-chip')
+  );
 }
 
 /** The operation tag the viewport draws beside a handle's value chip. */
@@ -645,7 +659,9 @@ function NumericKeypadControl({
     const sizeError =
       request.dimensionMode && mode && result.ok && result.value !== undefined
         ? radialSizeError(result.value, mode, unitLabel('length', shown))
-        : null;
+        : request.nonZero && result.ok && result.value === 0
+          ? NONZERO_DISTANCE
+          : null;
     return sizeError
       ? {
           ok: false,
@@ -716,6 +732,12 @@ function NumericKeypadControl({
           : undefined
       );
   }, [returnTarget, returnsToCommandBar]);
+  // A value typed from its chip in the model takes over from the command's
+  // open Options, as one pressed inside them does: the sheet stood over the
+  // field, with only its tick in sight.
+  useLayoutEffect(() => {
+    foldCommandOptions(document, KEYPAD_HANDOFF_ATTRIBUTE);
+  }, []);
   const selectInitial = useRef(request.selectInitial ?? true);
   const initialPreviewed = useRef(false);
   const untouchedPrefill = useRef(request.selectInitial !== false);
@@ -814,6 +836,13 @@ function NumericKeypadControl({
         height: Math.min(host.clientHeight, visual?.height ?? Infinity)
       };
     };
+    let covered: HTMLElement | null = null;
+    const coverChip = (chip: HTMLElement | null) => {
+      if (covered === chip) return;
+      if (covered) delete covered.dataset.editing;
+      if (chip) chip.dataset.editing = '';
+      covered = chip;
+    };
     const place = (placement: KeypadPlacement) => {
       sheetArea?.style.removeProperty('--keypad-sheet-h');
       const host = root.parentElement;
@@ -824,6 +853,13 @@ function NumericKeypadControl({
       root.style.top = `${y}px`;
       root.dataset.placement = placement.side;
       setPlacement(placement.side);
+      // The field is the chip while it stands in its place: the chip under
+      // it, moved on by the live preview, showed a letter beside the field.
+      coverChip(
+        host && placement.side === 'over'
+          ? valueChipOf(host, request.commandValueId)
+          : null
+      );
       placed = { ...placement, y };
       placedFor = host ? hostSize(host) : null;
     };
@@ -1023,6 +1059,7 @@ function NumericKeypadControl({
       observer?.disconnect();
       window.removeEventListener('resize', reposition);
       stopKeyboardInset();
+      coverChip(null);
       sheetArea?.style.removeProperty('--keypad-sheet-h');
       anchorRef.current = null;
     };
@@ -1106,7 +1143,13 @@ function NumericKeypadControl({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [evaluation.ok, evaluation.isExpression, normalizedValue, normalizedRaw]);
 
-  const entryError = evaluation.ok ? null : (evaluation.error ?? 'invalid');
+  // A new extrude's distance opens at zero, which nobody has entered yet: it
+  // cannot be applied, and is not called a mistake until it is typed or tried.
+  const [zeroTried, setZeroTried] = useState(false);
+  const zeroWaiting =
+    evaluation.error === NONZERO_DISTANCE && value === prefill && !zeroTried;
+  const entryError =
+    evaluation.ok || zeroWaiting ? null : (evaluation.error ?? 'invalid');
   // A name no parameter defines yet is offered for definition in place, as
   // an expression field offers it: "foo is not defined yet · Define foo =
   // [30]". It used to end at the bare "Unknown identifier" error.
@@ -1299,6 +1342,7 @@ function NumericKeypadControl({
   // the exact check on that value before anything is applied, so neither
   // path ever commits an earlier value's preview against newer input.
   const commit = () => {
+    if (zeroWaiting) setZeroTried(true);
     if (state === 'ready' || (state === 'checking' && !checking)) commitNow();
   };
 
@@ -1392,7 +1436,7 @@ function NumericKeypadControl({
       : '';
   // An empty field is waiting for a value, not wrong: Apply waits, but it
   // is not called an error until something unreadable is typed.
-  const unreadable = state === 'invalid' && value.trim() !== '';
+  const unreadable = state === 'invalid' && value.trim() !== '' && !zeroWaiting;
   // A face offset's number is either the Total size the face leaves or the
   // signed distance it moves, and the two read nothing alike: typing 5 for
   // a 24 mm body's top face moved it by -19 (QA 2026-11-14 finding #9). The
@@ -1584,6 +1628,11 @@ function NumericKeypadControl({
             event.currentTarget.focus();
           }}
           value={value}
+          // A handle still at rest opens empty: what it holds shows through.
+          {...(request.initial === '' &&
+          (request.kind === 'edge' || request.kind === 'offset')
+            ? { placeholder: '0' }
+            : {})}
           aria-invalid={unreadable || (state === 'refused' && !choosingRim)}
           aria-describedby={describedBy}
           {...EXPRESSION_FIELD_PROPS}

@@ -222,6 +222,9 @@ describe('SketchToolRail', () => {
       screen.getByRole('button', { name: 'Circle: Center circle' })
     ).toHaveAttribute('aria-pressed', 'true');
     const strip = screen.getByRole('radiogroup', { name: 'Circle type' });
+    // Its help opens beside the column, as the rail's own does: above, it
+    // covered the type before.
+    expect(strip.closest('[data-tooltip-rail]')).not.toBeNull();
     expect(within(strip).getByRole('radio', { name: 'Center' })).toBeChecked();
     expect(
       within(strip).getByRole('radio', { name: '3 points' })

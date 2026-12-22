@@ -306,7 +306,7 @@ describe('token reach', () => {
         'a status tag on a reading (its words come lower case from the model)',
       'viewer.css: .topology-pick-list-row small':
         'a face, edge or vertex tag, lower case in the model',
-      'direct-manipulation.css: .sketch-entity-editor header > div > strong::first-letter':
+      'direct-manipulation.css: .sketch-entity-editor header strong::first-letter':
         "starts the entity's kind with a capital"
     };
     const seen = new Set<string>();

@@ -1,3 +1,5 @@
+import { useEffect, useRef, type KeyboardEvent } from 'react';
+import { X } from 'lucide-react';
 import {
   displayLengthName,
   documentDisplayUnits,
@@ -64,6 +66,29 @@ export function SketchPlanePrompt({
   const datums = earlierDatumPlanes(document, null).filter(
     (datum) => document.derived.datumFrames?.[datum.featureId]
   );
+  // Started by its shortcut, the chooser takes the keys: they rested on the
+  // page, and the first Tab went to the brand button. A click on the rail
+  // or a menu keeps the focus it has.
+  const planesRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const group = planesRef.current;
+    const at = group?.ownerDocument.activeElement;
+    if (group && !touchFirst && (!at || at === group.ownerDocument.body)) {
+      group.querySelector('button')?.focus({ preventScroll: true });
+    }
+    // On opening only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const moveAlongPlanes = (event: KeyboardEvent<HTMLDivElement>) => {
+    const step =
+      event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
+    const tiles = [...event.currentTarget.querySelectorAll('button')];
+    const at = tiles.findIndex((tile) => tile === event.target);
+    if (step === 0 || at < 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    tiles[(at + step + tiles.length) % tiles.length]?.focus();
+  };
   return (
     <div className="sketch-plane-prompt" role="status">
       <div className="sketch-plane-head">
@@ -85,17 +110,23 @@ export function SketchPlanePrompt({
             title="Cancel sketch (Esc)"
             onClick={onCancel}
           >
-            <kbd>Esc</kbd>
-            <span aria-hidden="true">×</span>
+            <X size={14} aria-hidden="true" />
           </button>
         )}
       </div>
-      <small className="sketch-plane-hint">
-        {touchFirst
-          ? 'Tap a plane or flat face, or choose one here.'
-          : 'Click a plane or flat face, or choose one here.'}
-      </small>
-      <div className="sketch-plane-buttons">
+      {/* With a pointer the step's own words stand over the command bar. */}
+      {touchFirst ? (
+        <small className="sketch-plane-hint">
+          Tap a plane or flat face, or choose one here.
+        </small>
+      ) : null}
+      <div
+        ref={planesRef}
+        className="sketch-plane-buttons"
+        role="group"
+        aria-label="Planes"
+        onKeyDown={moveAlongPlanes}
+      >
         {(['XY', 'XZ', 'YZ'] as const).map((plane) => (
           <button
             key={plane}
@@ -129,7 +160,7 @@ export function SketchPlanePrompt({
               onClick={() =>
                 onEnterSketch(
                   { type: 'datum', datumFeatureId: datum.featureId },
-                  `Sketching on ${datum.name} · Finish sketch when done.`
+                  `Sketching on ${datum.name}.`
                 )
               }
             >

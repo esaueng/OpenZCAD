@@ -923,7 +923,7 @@ test.describe('Build in the compact workspace', () => {
     const keypad = sheet(page).getByRole('dialog', { name: /value$/ });
     await keypadEntry(page, keypad, '40');
     await expect(toolRow(page).locator('.compact-step-chip')).toHaveText(
-      'Needs attention',
+      'Not built',
       { timeout: 60_000 }
     );
     await expect(sheet(page)).toHaveAttribute('data-detent', /half|full/);

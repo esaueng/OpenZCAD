@@ -39,6 +39,8 @@ interface TooltipProps {
   description?: ReactNode;
   /** Put longer explanations on their own wrapping line. */
   multiline?: boolean;
+  /** One more fact about the control, on a quieter line of its own. */
+  note?: ReactNode;
 }
 
 interface TooltipPosition {
@@ -256,7 +258,8 @@ export function Tooltip({
   label,
   shortcut,
   description,
-  multiline = false
+  multiline = false,
+  note
 }: TooltipProps) {
   const tooltipId = useId();
   const trigger = children as ReactElement<TooltipTriggerProps>;
@@ -624,6 +627,9 @@ export function Tooltip({
               ) : null}
               {description && !position?.compact ? (
                 <span className="tooltip-description">{description}</span>
+              ) : null}
+              {note && !position?.compact ? (
+                <span className="tooltip-note">{note}</span>
               ) : null}
             </div>,
             document.body

@@ -8,6 +8,7 @@ import {
 } from '@openzcad/viewport';
 import type { PlaneBasis } from '@openzcad/geometry';
 import type { SketchObjectData } from '@openzcad/shared';
+import type { SketchEditPreview } from '../../lib/sketch/editPreview';
 import type { SketchFilletBatchPlan } from '../../lib/sketch/filletBatch';
 import {
   adaptiveGridSpacing,
@@ -37,6 +38,8 @@ const DIAGNOSTIC_COLOR = 0xff5d73;
 const SELECTED_COLOR = 0xf59e0b;
 const IN_PROGRESS_COLOR = 0xf59e0b;
 const INFERENCE_COLOR = 0x7da3fc;
+/** `--color-preview`, as a literal for the same reason as DEFINED_COLOR. */
+const PREVIEW_COLOR = 0x48cd8f;
 /**
  * Fully-defined sketch geometry. Mirrors `--color-success` in
  * `apps/web/src/theme/tokens.css` as a literal because WebGL materials
@@ -129,6 +132,12 @@ export interface SketchModeRig {
     plan: SketchFilletBatchPlan | null,
     firstLine?: string
   ): void;
+  /**
+   * What an armed modify tool is about to do: its sources in the selection
+   * colour, what it adds dashed in the preview colour, the span Trim cuts in
+   * the refusal red. Drawn over the committed curves, which stay pickable.
+   */
+  setEditPreview(preview: SketchEditPreview | null): void;
   /** Updates the adaptive sketch-local grid and returns its minor spacing. */
   setGrid(worldPerPixel: number, visible: boolean): number;
   /** Closed profiles derived from the canonical sketch objects. */
@@ -395,6 +404,11 @@ export function buildSketchModeRig(
   const filletGroup = new THREE.Group();
   filletGroup.name = 'sketch-fillet-preview';
   group.add(filletGroup);
+
+  const editPreviewGroup = new THREE.Group();
+  editPreviewGroup.name = 'sketch-edit-preview';
+  group.add(editPreviewGroup);
+  let editPreview: SketchEditPreview | null = null;
 
   const profileGroup = new THREE.Group();
   profileGroup.name = 'sketch-profiles';
@@ -931,6 +945,52 @@ export function buildSketchModeRig(
         dotsChanged = true;
       }
       if (dotsChanged) rebuildCommittedDots(state);
+    },
+    setEditPreview(preview) {
+      if (preview === editPreview) return;
+      editPreview = preview;
+      disposeChildren(editPreviewGroup);
+      const state = committed;
+      if (!preview || !state) return;
+      const draw = (
+        data: SketchObjectData,
+        color: number,
+        linewidth: number,
+        dashed = false
+      ) => {
+        let runs: SketchObjectPolyline[];
+        try {
+          runs = objectPolylines(data, state.resolve);
+        } catch {
+          return;
+        }
+        for (const run of runs) {
+          if (run.points.length < 2) continue;
+          const { material } = appendVisual(
+            editPreviewGroup,
+            run.points.map((point) => liftPoint(basis, point)),
+            { color, linewidth, opacity: 1 },
+            run.closed
+          );
+          // Over the curve it copies or covers, not flickering with it.
+          material.depthTest = false;
+          if (dashed) {
+            material.dashed = true;
+            material.dashSize = activeGridSpacing * 0.3;
+            material.gapSize = activeGridSpacing * 0.2;
+          }
+        }
+      };
+      for (const { id, data } of state.objects) {
+        if (preview.sources.includes(id))
+          draw(data, SELECTED_COLOR, SKETCH_LINE_WIDTH + 1.2);
+      }
+      for (const data of preview.added) {
+        draw(data, PREVIEW_COLOR, SKETCH_LINE_WIDTH, true);
+      }
+      if (preview.removed) {
+        draw(preview.removed, DIAGNOSTIC_COLOR, SKETCH_LINE_WIDTH + 1.8);
+      }
     },
     setGrid(worldPerPixel, visible) {
       const spacing = adaptiveGridSpacing(worldPerPixel);

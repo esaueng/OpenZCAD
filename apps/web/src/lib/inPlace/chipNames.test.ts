@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   commandChipName,
+  commandChipText,
   createChipEntryButton,
   nameCommandChip,
   prepareCommandChip,
@@ -15,6 +16,21 @@ describe('command chip names', () => {
     expect(spokenValueName('×')).toBe('Scale');
     expect(spokenValueName('Counterbore ⌀')).toBe('Counterbore diameter');
     expect(spokenValueName('Depth')).toBe('Depth');
+  });
+
+  it('writes every chip as name, value, unit', () => {
+    const text = (
+      label: string,
+      value: string,
+      unit: string,
+      vector?: string
+    ) => commandChipText(label, vector, value, unit, 'mm');
+    expect(text('Radius', '2', 'length')).toBe('Radius 2 mm');
+    expect(text('Count', '3', 'count')).toBe('Count 3');
+    expect(text('X', '0', 'count', 'Direction')).toBe('Direction X 0');
+    expect(text('X', '4', 'length', 'Point')).toBe('X 4 mm');
+    expect(text('×', '1.5', 'count')).toBe('Scale 1.5');
+    expect(text('Angle', '45', 'angle')).toBe('45°');
   });
 
   it('names the value and its unit', () => {

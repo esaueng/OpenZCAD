@@ -172,18 +172,26 @@
 }
 
 /* The sketch rail kept its desktop 30 px icons on a tablet: Rectangle,
-   Line and Finish were 30 × 30 targets packed 2 px apart on an iPad, in the
-   loop every model starts with. On a tablet they (and Finish, the column's
-   foot) are drawn at 44 px like the Build rail's, down to the 556 px page
+   Line and the rest were 30 × 30 targets packed 2 px apart on an iPad, in
+   the loop every model starts with. On a tablet they (and Finish, over the
+   stage) are drawn at 44 px like the Build rail's, down to the 556 px page
    an iPad at its largest text size lays out. A phone (520 px and narrower,
    or on its side) keeps the 30 px column, which is all its width and
    height have room for beside the stage. */
 @media (pointer: coarse) and (min-width: 521px) and (min-height: 541px) {
   .workspace-column .sketch-rail button,
-  .workspace-column .sketch-rail button.sketch-dof-chip,
-  .workspace-column-footer .workspace-column-finish {
+  .workspace-column .sketch-rail .sketch-dof-chip {
     width: 44px;
     height: 44px;
+  }
+
+  .sketch-heading-card > .primary {
+    min-height: 44px;
+    padding-inline: 14px;
+  }
+
+  .workspace.column-layout:has(.sketch-heading) {
+    --sketch-heading-h: calc(52px + var(--island-gap));
   }
 
   .workspace-column .sketch-rail button svg {
@@ -191,7 +199,7 @@
     height: 18px;
   }
 
-  .workspace-column .sketch-rail button.sketch-dof-chip {
+  .workspace-column .sketch-rail .sketch-dof-chip {
     font-size: 11px;
     line-height: 12px;
   }

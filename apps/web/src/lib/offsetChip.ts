@@ -481,7 +481,7 @@ const OFFSET_LIMIT_SENTENCE =
 
 /**
  * A refused face offset's limit sentence with the document's unit, signed
- * like the offset and like the "Keep −6.39 mm" beside it: "… shrink to
+ * like the offset and like the "Use −6.39 mm" beside it: "… shrink to
  * nothing past -6.4 mm. Try a smaller offset." The typed limit, when the
  * refusal carries one, wins over the sentence's rounded (and, from an older
  * adapter, unsigned) number; `formatLength` writes a stored-unit length in
@@ -536,7 +536,7 @@ const FILLET_RADIUS_IN_LIMIT =
 export interface OffsetRefusalReading {
   /** The refusal: its message, and the limit the kernel named, if any. */
   error: { message: string; headline?: string; limit?: number };
-  /** The way out's label ("Keep −18.99 mm"), when there is one. */
+  /** The way out's label ("Use −18.99 mm"), when there is one. */
   keepLabel: string | null;
 }
 
@@ -568,7 +568,7 @@ export function offsetRefusalInTotal<T extends OffsetRefusalReading['error']>(
 ): { error: T & { headline?: string }; keepLabel: string | null } {
   const { baseline, sense, formatLength } = reading;
   const total = (offset: number) => formatLength(baseline + sense * offset);
-  const keepLabel = keep === null ? null : `Keep Total ${total(keep)}`;
+  const keepLabel = keep === null ? null : `Use Total ${total(keep)}`;
   const limit = error.limit;
   if (limit === undefined || !Number.isFinite(limit) || limit === 0) {
     return {

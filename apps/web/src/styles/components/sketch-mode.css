@@ -2,59 +2,6 @@
    Split out of app.css; the cascade still depends on the import order
    in app.css, so this file is not free to move. ── */
 
-/* ── Move instruction ─────────────────────────────────────
-   A chrome island in the viewport's top overlay slot, like the revert-sketch
-   pill that shares it, so it re-themes with the other islands. It used to
-   paint its own dark stage and read the themed text tokens, which went
-   dark-on-dark in the light theme. */
-
-.extrude-instruction {
-  position: absolute;
-  top: 14px;
-  left: 50%;
-  z-index: calc(var(--z-viewer-overlay) + 2);
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: min(430px, calc(100% - 340px));
-  min-width: 280px;
-  padding: 8px 12px 8px 8px;
-  color: var(--color-text);
-  background: var(--color-surface);
-  border: var(--border-thin);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--surface-rim), var(--shadow-2);
-  transform: translateX(-50%);
-}
-
-.extrude-instruction-icon {
-  width: 32px;
-  height: 32px;
-  flex: 0 0 auto;
-  display: grid;
-  place-items: center;
-  color: var(--color-accent);
-  background: var(--color-accent-dim);
-  border: 1px solid var(--color-accent-border);
-  border-radius: var(--radius-md);
-}
-
-.extrude-instruction > span:last-child {
-  min-width: 0;
-  display: grid;
-  gap: 1px;
-}
-
-.extrude-instruction strong {
-  font-size: var(--fs-sm);
-  font-weight: var(--fw-medium);
-}
-
-.extrude-instruction small {
-  color: var(--color-text-muted);
-  font-size: var(--fs-xs);
-}
-
 /* ── Closed-profile selection + direct extrusion ───────── */
 
 /* A command card like the others: the first card of the right lane

@@ -346,6 +346,11 @@ for (const [units, mmPerUnit] of [
       }),
       contentType: 'image/png'
     });
+    // The open Options, then the edit.
+    await page.keyboard.press('Escape');
+    await expect(
+      edit.getByRole('button', { name: 'Distance', exact: true })
+    ).toBeHidden();
     await page.keyboard.press('Escape');
     await expect(edit).toHaveCount(0);
     sketch = await editSketch(page, canvas);

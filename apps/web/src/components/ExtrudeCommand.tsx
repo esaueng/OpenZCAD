@@ -1,4 +1,10 @@
-import { useEffect, useRef, useState, type MutableRefObject } from 'react';
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ComponentProps,
+  type MutableRefObject
+} from 'react';
 import type {
   BodyId,
   FeatureId,
@@ -35,6 +41,7 @@ import {
   type ExtrudeToFacePicking
 } from '../lib/extrudeDraft';
 import type { ExtrudeChoice, ResolvedExtrude } from '../lib/extrudeInference';
+import { NONZERO_DISTANCE } from '../lib/keypad';
 import { formatNumber, paramValueText } from '../lib/model';
 import {
   extrudeShownValues,
@@ -151,6 +158,9 @@ interface ExtrudeCommandProps {
   onRefusedValue?(valueId: ExtrudeValueId | null): void;
   onSubmit(value: ExtrudeFormValue): void;
   onCancel(): void;
+  /** The region's other tools (Revolve, Sweep, Loft), kept under Options. */
+  switches?: ComponentProps<typeof InPlaceCommandBar>['switches'];
+  onSwitch?(id: string): void;
 }
 
 const OPERATIONS: InPlaceOption['choices'] = [
@@ -242,7 +252,9 @@ export function ExtrudeCommand({
   onPreview,
   onRefusedValue,
   onSubmit,
-  onCancel
+  onCancel,
+  switches,
+  onSwitch
 }: ExtrudeCommandProps) {
   const [draft, setDraft] = useState<ExtrudeDraft>(() =>
     initialExtrudeDraft(initial, !editing)
@@ -472,7 +484,12 @@ export function ExtrudeCommand({
   }, [commandRef]);
 
   const draftRefusal = extrudeDraftRefusal(draft, ctx, distanceEdited);
-  const ownRefusal = entryRefusal ?? (draftRefusal || null) ?? note;
+  // A sentence of its own is not named for its value ("Distance: Enter a …").
+  const entry =
+    entryRefusal === `${VALUE_LABELS.distance}: ${NONZERO_DISTANCE}.`
+      ? `${NONZERO_DISTANCE}.`
+      : entryRefusal;
+  const ownRefusal = entry ?? (draftRefusal || null) ?? note;
   const refusal = ownRefusal ?? valueRefusal;
   const canFinish = !disabled && !entryRefusal && draftRefusal === null;
   const namedInput =
@@ -533,7 +550,7 @@ export function ExtrudeCommand({
       : choice.operation === 'new-body'
         ? 'New body'
         : `${OPERATIONS.find((item) => item.value === choice.operation)!.label}${target ? ` · ${target}` : ''}`;
-  const hintLead = `${inferred ? 'Preview: ' : ''}${operation} · `;
+  const hintLead = `${inferred ? 'Auto: ' : ''}${operation} · `;
   const hint = `${hintLead}${checking ? 'Checking preview…' : guidance}`;
   const recovery =
     onShowFullModel && !toFacePicking?.armed
@@ -848,6 +865,8 @@ export function ExtrudeCommand({
           toFacePicking?.onPick();
         }
       }}
+      switches={switches ?? []}
+      {...(onSwitch ? { onSwitch } : {})}
       onDone={() => {
         submit();
       }}

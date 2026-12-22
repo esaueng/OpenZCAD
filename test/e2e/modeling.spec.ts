@@ -994,17 +994,16 @@ test(
     await expect(page.getByRole('contentinfo')).toContainText(
       'Closed sketch profile selected'
     );
-    // The chip remains reachable when an off-centre profile projects beneath
-    // the taller Extrude editor.
+    // The chip remains reachable above the Extrude's bar.
     await expect
       .poll(async () => {
         const chip = await page
           .getByTestId('direct-manipulation-value')
           .boundingBox();
-        const card = await page
-          .getByRole('region', { name: 'Extrude operation', exact: true })
+        const bar = await page
+          .getByRole('group', { name: 'Extrude command' })
           .boundingBox();
-        return chip && card ? chip.x + chip.width - card.x : Infinity;
+        return chip && bar ? chip.y + chip.height - bar.y : Infinity;
       })
       .toBeLessThan(0);
     await page.getByTestId('direct-manipulation-value').click();
@@ -3491,7 +3490,9 @@ test(
     await page.keyboard.press('m');
     const overlay = page.getByRole('form', { name: 'Move controls' });
     await expect(overlay).toBeVisible();
-    await expect(page.getByText(/Drag an arrow to move/)).toBeVisible();
+    await expect(overlay.getByRole('status')).toContainText(
+      'drag the arrows or rings'
+    );
 
     // Exact values through the overlay commit one undoable Move feature.
     await openMoveOptions(overlay);
@@ -3520,7 +3521,7 @@ test(
 );
 
 /**
- * F15: opening Union over a Move card holding dX 60 left both cards open and
+ * F15: opening Union over a Move card holding X 60 left both cards open and
  * the move uncommitted. One command card holds the lane: an unapplied Move is
  * applied or discarded first (asked once, in-page — a native confirm is
  * answered Cancel unseen in embedded browsers), and a Move still at zero
@@ -3975,14 +3976,22 @@ test('the panel refuses a zero extrude and keeps a boolean name honest', async (
     page,
     page.locator('.feature-row-main', { hasText: 'Extrude' }).first()
   );
-  await setBarValues(page, edit, { Distance: '0' });
-  await expect(edit).toContainText('Distance cannot be zero');
+  // Refused as it is typed: Enter keeps the entry open with the reason, and
+  // the bar gives the same one.
+  await edit.locator('details.in-place-command-options summary').click();
+  await edit.getByRole('button', { name: 'Distance', exact: true }).click();
+  await extrudeKeypad.getByRole('textbox').fill('0');
+  await extrudeKeypad.getByRole('textbox').press('Enter');
+  await expect(extrudeKeypad).toContainText('Enter a distance other than 0');
+  await expect(edit).toContainText('Enter a distance other than 0');
   await expect(edit.getByRole('button', { name: 'Done' })).toBeDisabled();
+  await extrudeKeypad.getByRole('textbox').press('Escape');
+  await expect(extrudeKeypad).toHaveCount(0);
 
   // Negative is documented as valid — extrude below the plane — so the guard
   // must not swallow it.
   await setBarValues(page, edit, { Distance: '-8' });
-  await expect(edit).not.toContainText('Distance cannot be zero');
+  await expect(edit).not.toContainText('Enter a distance other than 0');
   await expect(edit.getByRole('button', { name: 'Done' })).toBeEnabled();
 });
 
@@ -4143,11 +4152,16 @@ test('types an exact rectangle while drawing it', async ({ page }) => {
   // Width, Tab, height, Enter. Tab swaps sides rather than converting, because
   // a rectangle's two sides are independent.
   await page.keyboard.type('40');
-  await expect(page.locator('.sketch-dim-label')).toContainText('Width: 40');
+  await expect(page.locator('.sketch-dim-label')).toContainText('Width 40 mm');
   await page.keyboard.press('Tab');
   await page.keyboard.type('20');
-  await expect(page.locator('.sketch-dim-label')).toContainText('Height: 20');
-  await expect(page.locator('.sketch-dim-label')).toContainText('Width: 40');
+  // Each side keeps its place and its unit; the keys go to the marked one.
+  await expect(page.locator('.sketch-dim-label')).toHaveText(
+    'Width 40 mm × Height 20 mm'
+  );
+  await expect(page.locator('.sketch-dim-label .is-active')).toHaveText(
+    'Height 20 mm'
+  );
   await page.keyboard.press('Enter');
 
   // Extruding is the honest check that the typed numbers reached the geometry:

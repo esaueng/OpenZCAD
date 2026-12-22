@@ -11,7 +11,8 @@ import {
   test,
   stubApi,
   blendEdgesInPlace,
-  switchFaceOffsetToTotal
+  switchFaceOffsetToTotal,
+  extrudeBar
 } from './openzcad-fixtures';
 
 /**
@@ -579,24 +580,24 @@ test('one Escape leaves a region extrude for nothing selected, not a profile pro
 
   await page.locator('.feature-row-main', { hasText: 'Boss outline' }).click();
   await page.keyboard.press('e');
-  const card = page.getByRole('region', { name: 'Extrude operation' });
-  await expect(card).toBeVisible();
-  // Escape from wherever focus landed: a field the card autofocused hands
+  const bar = extrudeBar(page);
+  await expect(bar).toBeVisible();
+  // Escape from wherever focus landed: a field the bar autofocused hands
   // the key to the form's own cancel, anything else to the workspace. Both
   // must land on the same clean state.
   await page.keyboard.press('Escape');
-  await expect(card).toHaveCount(0);
+  await expect(bar).toHaveCount(0);
   await expectNothingSelected(page, canvas);
   await expect(
     page.locator('.feature-row-main', { hasText: 'Extrude' })
   ).toHaveCount(0);
 
-  // The card's own close button releases the profiles the same way.
+  // The bar's own Cancel releases the profiles the same way.
   await page.locator('.feature-row-main', { hasText: 'Boss outline' }).click();
   await page.keyboard.press('e');
-  await expect(card).toBeVisible();
-  await page.getByRole('button', { name: 'Dismiss Extrude' }).click();
-  await expect(card).toHaveCount(0);
+  await expect(bar).toBeVisible();
+  await bar.getByRole('button', { name: 'Cancel' }).click();
+  await expect(bar).toHaveCount(0);
   await expectNothingSelected(page, canvas);
 });
 

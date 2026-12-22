@@ -927,7 +927,7 @@ test('Offset follows a rectangle, mitered then round, one undo step each', async
     'true'
   );
   await offsetBy(page, side, '1');
-  await expect(status).toContainText('Offset added 4 curves at 1.');
+  await expect(status).toContainText('Offset added 4 curves at 1 mm.');
   const mitered = await exportSketch(page);
   const miterLines = mitered.objects.slice(4);
   expect(kindsOf(miterLines)).toEqual(['line', 'line', 'line', 'line']);
@@ -939,7 +939,7 @@ test('Offset follows a rectangle, mitered then round, one undo step each', async
   await modifyTool(page, 'Offset');
   await strip.getByRole('radio', { name: 'Round' }).click();
   await offsetBy(page, side, '2');
-  await expect(status).toContainText('Offset added 8 curves at 2.');
+  await expect(status).toContainText('Offset added 8 curves at 2 mm.');
   const rounded = await exportSketch(page);
   const arcs = rounded.objects
     .slice(8)
@@ -967,7 +967,7 @@ test('the Offset distance stays a driving dimension that re-offsets every copy',
   const status = page.getByRole('contentinfo');
   await modifyTool(page, 'Offset');
   await offsetBy(page, { x: (a.x + b.x) / 2, y: b.y }, '1');
-  await expect(status).toContainText('Offset added 4 curves at 1.');
+  await expect(status).toContainText('Offset added 4 curves at 1 mm.');
 
   const palette = page.getByRole('button', {
     name: 'Sketch palette',
@@ -1110,7 +1110,7 @@ test('the Offset value prompt says Esc cancels it, not that Esc leaves the sketc
   // The ladder then asks before it leaves, and Finish leaves in one click
   // with the circle kept.
   await page.keyboard.press('Escape');
-  await expect(status).toContainText('Press Esc again to leave the sketch');
+  await expect(status).toContainText('Esc again leaves the sketch');
   await expect(finish).toBeVisible();
   await finish.click();
   await expect(finish).toBeHidden();

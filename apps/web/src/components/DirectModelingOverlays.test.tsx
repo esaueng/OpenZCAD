@@ -1,7 +1,6 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import type { ComponentProps, MutableRefObject } from 'react';
 import { describe, expect, it, vi } from 'vitest';
-import { MoveInstruction } from './DirectModelingOverlays';
 import { MoveOverlay } from './MoveOverlay';
 
 type LiveValues = MutableRefObject<
@@ -11,9 +10,6 @@ type LiveValues = MutableRefObject<
       snap: { move: number; rotate: number }
     ) => void)
   | null
->;
-type LiveSnap = MutableRefObject<
-  ((snap: { move: number; rotate: number }) => void) | null
 >;
 
 const zero = { x: 0, y: 0, z: 0 };
@@ -142,7 +138,7 @@ describe('Move overlay', () => {
     });
     expect(onPivot).toHaveBeenLastCalledWith({ x: 20, y: -4, z: 5 });
     fireEvent.click(
-      screen.getByRole('button', { name: 'Pivot to body centre' })
+      screen.getByRole('button', { name: 'Pivot to body center' })
     );
     expect(onPivot).toHaveBeenLastCalledWith(null);
     // A sketch move has no pivot to place.
@@ -238,61 +234,106 @@ describe('Move overlay', () => {
     }
   );
 
-  // The panel anchors in the right lane and the banner rides the viewport,
-  // so they are two elements; the one drag sink still reaches both.
-  it('renders the panel without the banner, and forwards live snaps to it', () => {
+  // The step, what the drag snaps to and how far it has gone are one line
+  // in the bar: a second card over the model said the first two again.
+  it('says the step, then the distance, with the live snap at the line’s end', () => {
     const liveValuesRef: LiveValues = { current: null };
-    const liveSnapRef: LiveSnap = { current: null };
     const { container } = render(
-      <>
-        <MoveInstruction units="mm" snap={null} liveSnapRef={liveSnapRef} />
-        <div className="lane">
-          <MoveOverlay
-            bodyName="Box"
-            values={{ translation: zero, rotationDeg: zero }}
-            units="mm"
-            snap={null}
-            onChange={() => {}}
-            onConfirm={() => {}}
-            onCancel={() => {}}
-            liveValuesRef={liveValuesRef}
-            liveSnapRef={liveSnapRef}
-          />
-        </div>
-      </>
+      <MoveOverlay
+        bodyName="Box"
+        values={{ translation: zero, rotationDeg: zero }}
+        units="mm"
+        snap={null}
+        onChange={() => {}}
+        onConfirm={() => {}}
+        onCancel={() => {}}
+        liveValuesRef={liveValuesRef}
+      />
     );
-    const lane = container.querySelector('.lane')!;
-    expect(lane.querySelector('.extrude-instruction')).toBeNull();
-    expect(
-      lane.querySelector('form.in-place-command.move-command')
-    ).not.toBeNull();
-    expect(screen.getByRole('status').textContent).toContain('whole steps');
+    expect(container.querySelector('.in-place-command-hint')).toHaveTextContent(
+      'Box · drag the arrows or rings · Shift moves freely'
+    );
+    expect(container.querySelector('.in-place-command-note')).toBeNull();
 
     act(() => {
-      liveValuesRef.current?.({ x: 5, y: 0, z: 0 }, zero, {
-        move: 5,
-        rotate: 15
-      });
+      liveValuesRef.current?.(
+        { x: 5, y: 0, z: 0 },
+        { ...zero, z: 30 },
+        { move: 5, rotate: 15 }
+      );
     });
-    expect(screen.getByRole('status').textContent).toContain('5 mm · 15°');
+    expect(container.querySelector('.in-place-command-hint')).toHaveTextContent(
+      'Box · X 5 mm · 30° about Z'
+    );
+    expect(
+      container.querySelector('.in-place-command-line .in-place-command-note')
+    ).toHaveTextContent('Snaps 5 mm · 15°');
     expect(screen.getByLabelText<HTMLInputElement>('Move X in mm').value).toBe(
       '5'
     );
+  });
+
+  it('holds Cancel and Done together, after everything else in the row', () => {
+    const { container } = render(
+      <MoveOverlay
+        bodyName="Box"
+        values={{ translation: zero, rotationDeg: zero }}
+        units="mm"
+        snap={null}
+        onChange={() => {}}
+        onConfirm={() => {}}
+        onCancel={() => {}}
+      />
+    );
+    const row = container.querySelector('.in-place-command-actions')!;
+    expect(row.lastElementChild).toHaveClass('in-place-command-finish');
+    expect(
+      [...row.lastElementChild!.querySelectorAll('button')].map((button) =>
+        button.textContent?.replace(/(Esc|Enter|⏎|↵)$/, '').trim()
+      )
+    ).toEqual(['Cancel', 'Done']);
+  });
+
+  // One Escape used to end the whole Move with its Options open.
+  it('closes open Options on Escape, and only then lets it cancel', () => {
+    const escaped = vi.fn();
+    window.addEventListener('keydown', escaped);
+    const { container } = render(
+      <MoveOverlay
+        bodyName="Box"
+        values={{ translation: zero, rotationDeg: zero }}
+        units="mm"
+        snap={null}
+        onChange={() => {}}
+        onConfirm={() => {}}
+        onCancel={() => {}}
+      />
+    );
+    const details = container.querySelector('details')!;
+    act(() => {
+      details.open = true;
+      details.dispatchEvent(new Event('toggle'));
+    });
+    const field = screen.getByLabelText('Move X in mm');
+    field.focus();
+    fireEvent.keyDown(field, { key: 'Escape' });
+    expect(details.open).toBe(false);
+    expect(details.querySelector('summary')).toHaveFocus();
+    expect(escaped).not.toHaveBeenCalled();
+    act(() => {
+      details.dispatchEvent(new Event('toggle'));
+    });
+    fireEvent.keyDown(details, { key: 'Escape' });
+    expect(escaped).toHaveBeenCalledOnce();
+    window.removeEventListener('keydown', escaped);
   });
 
   // `hidden` lost to `.move-grid { display: grid }`, so a sketch move showed
   // rotation fields its commit then silently dropped.
   it('leaves rotation out of a sketch move entirely', () => {
     const liveValuesRef: LiveValues = { current: null };
-    const liveSnapRef: LiveSnap = { current: null };
     render(
       <>
-        <MoveInstruction
-          units="mm"
-          snap={null}
-          hideRotation
-          liveSnapRef={liveSnapRef}
-        />
         <MoveOverlay
           bodyName="Sketch 1"
           values={{ translation: zero, rotationDeg: zero }}
@@ -303,7 +344,6 @@ describe('Move overlay', () => {
           onConfirm={() => {}}
           onCancel={() => {}}
           liveValuesRef={liveValuesRef}
-          liveSnapRef={liveSnapRef}
         />
       </>
     );
@@ -318,11 +358,9 @@ describe('Move overlay', () => {
         rotate: 15
       });
     });
-    const banner = screen.getByRole('status').textContent ?? '';
-    expect(banner).toContain(
-      'Snaps to 5 mm (finer when zoomed in) · Shift: free move'
+    expect(document.querySelector('.in-place-command-note')).toHaveTextContent(
+      /^Snaps 5 mm$/
     );
-    expect(banner).not.toContain('15°');
   });
 
   it('shows a body move its rotation fields', () => {
@@ -428,10 +466,8 @@ describe('Move overlay', () => {
 
   it('prints inch as in and drops float noise from live values', () => {
     const liveValuesRef: LiveValues = { current: null };
-    const liveSnapRef: LiveSnap = { current: null };
     const { container } = render(
       <>
-        <MoveInstruction units="inch" snap={null} liveSnapRef={liveSnapRef} />
         <MoveOverlay
           bodyName="Box"
           values={{ translation: zero, rotationDeg: zero }}
@@ -441,7 +477,6 @@ describe('Move overlay', () => {
           onConfirm={() => {}}
           onCancel={() => {}}
           liveValuesRef={liveValuesRef}
-          liveSnapRef={liveSnapRef}
         />
       </>
     );
@@ -452,8 +487,8 @@ describe('Move overlay', () => {
         { move: 0.1, rotate: 0.1 }
       );
     });
-    expect(screen.getByRole('status').textContent).toContain(
-      'Snaps to 0.1 in · 0.1°'
+    expect(container.querySelector('.in-place-command-note')).toHaveTextContent(
+      'Snaps 0.1 in · 0.1°'
     );
     expect(
       [...container.querySelectorAll('.extrude-distance-input b')].map(

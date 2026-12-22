@@ -37,6 +37,7 @@ import {
   inPlaceFaceMode,
   inPlaceFacePickSurfaces,
   inPlaceFacesOverEdges,
+  inPlaceTakesWholeBodies,
   takesFeatureFaces,
   toggledPatternSkip,
   patternCopyChip,
@@ -2018,7 +2019,19 @@ describe('body tools', () => {
     const spec = IN_PLACE_TOOL_SPECS.subtract;
     expect(spec.ready({ ...EMPTY, bodies: [BODY] })).toBe(false);
     const slots = { ...EMPTY, bodies: [BODY, OTHER] };
-    expect(spec.hint(slots)).toContain('2 bodies · Keep originals: None');
+    // Who is cut from whom, by name; a count while a body has none.
+    const named = {
+      ...CTX,
+      bodyName: (id: string) => ({ body_a: 'Block', body_b: 'Peg' })[id]
+    };
+    expect(spec.hint(slots, {}, named)).toBe('Cut Peg from Block · pick more');
+    expect(IN_PLACE_TOOL_SPECS.union.hint(slots, {}, named)).toBe(
+      'Join Block and Peg · pick more'
+    );
+    expect(IN_PLACE_TOOL_SPECS.intersect.hint(slots, {}, named)).toBe(
+      'Keep what Block and Peg share · pick more'
+    );
+    expect(spec.hint(slots)).toBe('2 bodies · pick more');
     for (const [value, label] of [
       ['target', 'Base body'],
       ['tools', 'Tool bodies'],
@@ -2375,6 +2388,21 @@ describe('M02 feature patterns and skipped copies', () => {
       })
     ).toBe(false);
     expect(inPlaceFacesOverEdges(null, {})).toBe(false);
+  });
+
+  it('lights whole bodies only for a command whose every click takes one', () => {
+    const whole = (id: keyof typeof IN_PLACE_TOOL_SPECS) =>
+      inPlaceTakesWholeBodies(IN_PLACE_TOOL_SPECS[id], {});
+    expect(whole('subtract')).toBe(true);
+    expect(whole('union')).toBe(true);
+    // A mirror stands on a face, a pattern runs along an edge or turns about
+    // a bore, and Hole and Fillet take no bodies at all.
+    expect(whole('mirror')).toBe(false);
+    expect(whole('linear-pattern')).toBe(false);
+    expect(whole('circular-pattern')).toBe(false);
+    expect(whole('hole')).toBe(false);
+    expect(whole('fillet')).toBe(false);
+    expect(inPlaceTakesWholeBodies(null, {})).toBe(false);
   });
 
   it('repeats the picked feature on its body, once however many faces name it', () => {

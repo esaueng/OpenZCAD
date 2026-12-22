@@ -169,7 +169,7 @@ function idleCandidates(availability: ToolAvailability): ToolId[] {
   if (bodies >= 2) tools.push('union', 'subtract');
   if (bodies >= 1) tools.push('fillet', 'hole', 'chamfer', 'shell');
   if (bodies === 0 && availability.sketchCount === 0) {
-    tools.push('sketch', 'box', 'cylinder', 'sphere');
+    tools.push('sketch', 'box', 'cylinder', 'sphere', 'cone', 'torus');
   }
   return tools;
 }
@@ -205,6 +205,25 @@ export function suggestedTools(
     out.push(tool);
   }
   return out;
+}
+
+/**
+ * The next suggestions laid over the ones already on the rail: a tool still
+ * suggested keeps its place, and a new one takes the place of one that went.
+ * The button just pressed used to jump to the head of the list, which put a
+ * different tool under the pointer for the second press.
+ */
+export function settleSuggestions(
+  shown: readonly ToolId[],
+  next: readonly ToolId[]
+): ToolId[] {
+  const fresh = next.filter((tool) => !shown.includes(tool));
+  const kept = shown.flatMap((tool) => {
+    if (next.includes(tool)) return [tool];
+    const replacement = fresh.shift();
+    return replacement ? [replacement] : [];
+  });
+  return [...kept, ...fresh].slice(0, next.length);
 }
 
 export interface DrawerGroup {

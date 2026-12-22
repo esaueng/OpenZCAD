@@ -14,7 +14,7 @@ export interface UnappliedCardDialogProps {
 
 /**
  * Asked once when a tool is opened over a command card that still holds a
- * change nobody applied. Opening Union over a Move with dX 60 used to leave
+ * change nobody applied. Opening Union over a Move with X 60 used to leave
  * both cards open and the move uncommitted; one card owns the lane, so the
  * pending one is applied or discarded first, or the switch is called off.
  *

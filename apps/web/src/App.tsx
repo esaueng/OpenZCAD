@@ -258,7 +258,6 @@ import {
   Box,
   DraftingCompass,
   Camera,
-  Check,
   CirclePause,
   CirclePlay,
   Combine,
@@ -647,7 +646,7 @@ import {
   chipEntryOpenedOver,
   type SlotPickCounts
 } from './lib/inPlace/chipEntrySlots';
-import { commandChipName } from './lib/inPlace/chipNames';
+import { commandChipName, commandChipText } from './lib/inPlace/chipNames';
 import { loneBodyFor } from './lib/inPlace/loneBody';
 import { foldCommandOptions } from './lib/inPlace/optionsFold';
 import {
@@ -854,7 +853,8 @@ import {
   formatMeasuredQuantity,
   formatNumber,
   inferContentType,
-  previewExpression
+  previewExpression,
+  PLANE_LABELS
 } from './lib/model';
 import {
   flatPatternTarget,
@@ -1110,10 +1110,7 @@ const MESH_EXPORT_FILE_INFO: Record<
     binaryFormat: 'ply'
   }
 };
-import {
-  MoveInstruction,
-  ProfileQuickAction
-} from './components/DirectModelingOverlays';
+import { ProfileQuickAction } from './components/DirectModelingOverlays';
 import {
   SELECTION_FILTERS,
   SELECTION_FILTER_LABELS
@@ -1300,6 +1297,7 @@ import type {
   SketchPatternOptions
 } from './lib/sketch/edits';
 import type { SketchEditValidation } from './lib/sketch/editing';
+import { useSketchEditPreview } from './hooks/useSketchEditPreview';
 import { useSketchFilletDraft } from './lib/sketch/useSketchFilletDraft';
 import { planFaceOffset } from './lib/interaction/faceOffsetPlan';
 import {
@@ -2040,6 +2038,11 @@ const LazySketchToolRail = lazyWithStaleChunkNotice(() =>
     default: module.SketchToolRail
   }))
 );
+const LazySketchHeading = lazyWithStaleChunkNotice(() =>
+  import('./components/SketchToolRail').then((module) => ({
+    default: module.SketchHeading
+  }))
+);
 const LazySketchReferenceDimensions = lazyWithStaleChunkNotice(() =>
   import('./components/SketchReferenceDimensions').then((module) => ({
     default: module.SketchReferenceDimensions
@@ -2343,6 +2346,7 @@ const EditRefusal = withSuspense(LazyEditRefusal);
 const WorkspaceTour = withSuspense(LazyWorkspaceTour);
 
 const SketchToolRail = withSuspense(LazySketchToolRail);
+const SketchHeading = withSuspense(LazySketchHeading);
 
 const SketchReferenceDimensions = withSuspense(LazySketchReferenceDimensions);
 
@@ -2567,6 +2571,7 @@ import {
   profileRegionLoops,
   isInPlacePatternTool,
   booleanOperandRoles,
+  inPlaceTakesWholeBodies,
   booleanOperationSwitch,
   inPlaceBodyMode,
   inPlaceFaceMode,
@@ -3030,6 +3035,14 @@ const E2E_SLOW_FRAME_MS =
   typeof window.__openzcadE2ESlowFrameMs === 'number'
     ? window.__openzcadE2ESlowFrameMs
     : undefined;
+
+/** What a tool switch opens, kept whole while an unapplied Move is asked about. */
+interface ToolSwitchRequest {
+  tool: ToolId | 'measure' | 'history' | 'selection';
+  historyFeature?: HistoryEditorRequest;
+  clearHistorySelection?: boolean;
+  moveSelection?: MoveSelectionRequest;
+}
 
 /** How long the model panels wait before calling the model "preparing". */
 const PANEL_PENDING_DELAY_MS = 400;
@@ -4712,12 +4725,8 @@ export function App() {
   selectedProfilesRef.current = selectedProfiles;
   const [movePreview, setMovePreview] = useState<MovePreview | null>(null);
   /** The entire tool/editor transition waiting on an unapplied Move. */
-  const [pendingToolSwitch, setPendingToolSwitch] = useState<{
-    tool: ToolId | 'measure' | 'history' | 'selection';
-    historyFeature?: HistoryEditorRequest;
-    clearHistorySelection?: boolean;
-    moveSelection?: MoveSelectionRequest;
-  } | null>(null);
+  const [pendingToolSwitch, setPendingToolSwitch] =
+    useState<ToolSwitchRequest | null>(null);
   const pendingToolSwitchRef = useRef(pendingToolSwitch);
   pendingToolSwitchRef.current = pendingToolSwitch;
   /**
@@ -6239,8 +6248,6 @@ export function App() {
       ) => void)
     | null
   >(null);
-  /** The Move banner's copy of the live drag snap, fed by the Move panel. */
-  const moveSnapSetterRef = useRef<((snap: MoveSnap) => void) | null>(null);
   /** Cancels the viewport's captured pointer session on keyboard Escape. */
   const cancelDirectManipulationRef = useRef<(() => boolean) | null>(null);
   /** Ends a running in-place command quietly (it is set once that exists). */
@@ -12463,6 +12470,14 @@ export function App() {
         interaction.op === 'resize-cylinder-radius' ||
         interaction.op === 'edit-fillet')) ||
     interaction.mode === 'edges';
+  // Let go on a value that did not build, the drag leaves the last one that
+  // did on screen (its refusal offers to use it). That is a preview again,
+  // not the part: in the part's own colour it read as the result.
+  const refusedDragHeld =
+    faceDragInteraction &&
+    isOperationState(interaction) &&
+    interaction.phase === 'failed' &&
+    keypad === null;
   const viewerBodies = useMemo<GeometryBodyRepresentation[]>(() => {
     const bodies = (
       currentFaceGeometryPreview
@@ -12479,7 +12494,8 @@ export function App() {
     // starts to grow read as a different part. A fillet or chamfer dragged
     // on its arrow is the same: the part keeps its own shading over a ghost
     // of its sharp edges, and the new blend faces carry the preview mark.
-    const faceDragPreview = currentFaceGeometryPreview && faceDragInteraction;
+    const faceDragPreview =
+      currentFaceGeometryPreview && faceDragInteraction && !refusedDragHeld;
     return !faceDragPreview &&
       (currentFaceGeometryPreview || (previewDoc && !currentGeometrySnapshot))
       ? tintPreviewResultBodies(bodies, representations)
@@ -12490,6 +12506,7 @@ export function App() {
     currentGeometrySnapshot,
     currentFaceGeometryPreview,
     faceDragInteraction,
+    refusedDragHeld,
     previewDoc,
     representations
   ]);
@@ -15169,8 +15186,11 @@ export function App() {
     plane: SketchPlaneRef;
     version: number;
   } | null>(null);
+  /** The sketch a canceled Extrude went back to, seen as it was left. */
+  const [resumedSketch, setResumedSketch] = useState<SketchId | null>(null);
   const previousInteractionModeRef = useRef(interaction.mode);
   useEffect(() => {
+    if (interaction.mode !== 'sketch') setResumedSketch(null);
     const previous = previousInteractionModeRef.current;
     previousInteractionModeRef.current = interaction.mode;
     const back = extrudeReturnRef.current;
@@ -15190,6 +15210,7 @@ export function App() {
     // Back in the same sketch with nothing committed since: its history
     // starts where it did, so Undo still reaches what was drawn before.
     const boundary = sketchHistoryBoundaryRef.current;
+    setResumedSketch(back.sketchId);
     dispatchInteraction({
       type: 'enter-sketch',
       plane: back.plane,
@@ -16605,15 +16626,42 @@ export function App() {
     completeToolSwitch(request, choice === 'apply');
   }
 
-  function completeToolSwitch(
-    request: {
-      tool: ToolId | 'measure' | 'history' | 'selection';
-      historyFeature?: HistoryEditorRequest;
-      clearHistorySelection?: boolean;
-      moveSelection?: MoveSelectionRequest;
-    },
-    applyMove = false
-  ) {
+  function completeToolSwitch(request: ToolSwitchRequest, applyMove = false) {
+    inPlaceRef.current.takeDropped();
+    runToolSwitch(request, applyMove);
+    // The switch ended a command with work in it: a shortcut pressed by
+    // mistake is taken back from the toast, its picks and values as they were.
+    const dropped = inPlaceRef.current.takeDropped();
+    if (!dropped) return;
+    announce(
+      `${dropped.title} canceled · ${dropped.picks > 1 ? `${dropped.picks} picks` : 'its values were'} dropped`,
+      {
+        label: 'Undo',
+        run: () => {
+          if (interactionRef.current.mode === 'sketch') {
+            setStatus(
+              `Finish the sketch before going back to ${dropped.title}.`,
+              { refusal: true }
+            );
+            return;
+          }
+          const clear = () => {
+            cancelPanel();
+            setMeasuring(false);
+            clearMeasurementPicks();
+          };
+          if (!inPlaceRef.current.resume(dropped, clear)) {
+            setStatus(
+              `${dropped.title} can’t be brought back: the model has changed since.`,
+              { refusal: true }
+            );
+          }
+        }
+      }
+    );
+  }
+
+  function runToolSwitch(request: ToolSwitchRequest, applyMove: boolean) {
     if (request.tool === 'selection') {
       const pick = request.moveSelection;
       const current = pick
@@ -25686,8 +25734,8 @@ export function App() {
       // keep it green. Only the "Esc exits" claim goes — the armed Line tool
       // makes it untrue on the first press.
       offset === 0
-        ? `Sketching on the ${plane} plane · Finish sketch when done.`
-        : `Sketching on the ${plane} plane offset ${formatDocumentLength(doc, offset)} · Finish sketch when done.`,
+        ? `Sketching on the ${plane} plane.`
+        : `Sketching on the ${plane} plane offset ${formatDocumentLength(doc, offset)}.`,
       { sticky: true }
     );
   }
@@ -25712,7 +25760,7 @@ export function App() {
       // Same reason as the revert pill: entering a sketch from the tree
       // changes what every key does, so it should say so rather than leaving
       // the previous message in place.
-      setStatus(`Editing ${sketch.name} · Finish sketch when done.`);
+      setStatus(`Editing ${sketch.name}.`);
     }
   }
 
@@ -25899,8 +25947,8 @@ export function App() {
     // contradictory promises on one status bar is worse than one honest one.
     setStatus(
       attachment.attachment === 'fixed'
-        ? `Sketching on a fixed plane at the selected face · ${attachment.note} Finish sketch when done.`
-        : 'Sketching on the selected face · Finish sketch when done.',
+        ? `Sketching on a fixed plane at the selected face · ${attachment.note}`
+        : 'Sketching on the selected face.',
       { sticky: true }
     );
     return attachment.planeRef;
@@ -27743,7 +27791,8 @@ export function App() {
       objects.length > 0
         ? {
             kind: 'content' as const,
-            points: sketchContentFramePoints(objects, resolve, sketchBasis)
+            points: sketchContentFramePoints(objects, resolve, sketchBasis),
+            resume: session.sketchId === resumedSketch
           }
         : session.plane.type === 'face'
           ? {
@@ -27825,7 +27874,8 @@ export function App() {
     sketchSolveDiagnosticObjectIds,
     textOutlineBudgetError,
     sketchDefinedObjectIds,
-    sketchEntityFreedom
+    sketchEntityFreedom,
+    resumedSketch
   ]);
 
   /** Where the text card's live outline sits; the viewport writes it. */
@@ -29383,6 +29433,11 @@ export function App() {
     anchor?: { x: number; y: number };
     documentVersion: number;
   } | null>(null);
+  // What its keypad reads now; null while it reads nothing usable.
+  const [sketchEditTyped, setSketchEditTyped] = useState<{
+    value: number;
+    raw: string;
+  } | null>(null);
   // The pill describes a solve of THIS session's sketch; leaving sketch mode
   // orphans it.
   useEffect(() => {
@@ -29425,6 +29480,26 @@ export function App() {
     filletKeypadOpen,
     geometryBusy || sketchSolving,
     setKeypad
+  );
+  // The tool whose value is open has given up its picks to the draft, but it
+  // is still the tool in hand: the rail keeps it lit until the value lands.
+  const sketchEditValueOpen =
+    keypad?.kind === 'sketch-edit' && !sketchSlotEntry ? sketchEditDraft : null;
+  const resolveSketchValue = useCallback(
+    (value: ParamValue) =>
+      evalParamValue(value, parameterScope.scope, doc?.units) ?? undefined,
+    [parameterScope.scope, doc?.units]
+  );
+  const sketchEditOverlay = useSketchEditPreview(
+    doc,
+    editingSketchNode,
+    // Fillet marks its own corners.
+    sketchFilletPending || interaction.mode !== 'sketch'
+      ? null
+      : interaction.session.pendingEdit,
+    sketchEditValueOpen,
+    sketchEditTyped,
+    resolveSketchValue
   );
   const selectedSketchConstraintId =
     interaction.mode === 'sketch'
@@ -30651,6 +30726,7 @@ export function App() {
           anchor,
           documentVersion: base.version
         });
+        setSketchEditTyped({ value: Number(initial), raw: initial });
         setKeypad({
           kind: 'sketch-edit',
           label,
@@ -32902,6 +32978,7 @@ export function App() {
           )
         : null,
     bodyBounds: (bodyId) => inPlaceBodyPick(bodyId),
+    bodyName: (bodyId) => representations[bodyId]?.name,
     // M17 (schema v71): the hole a standard part is inserted into.
     holeFeature: (featureId) =>
       doc ? standardPartHoleSource(doc, representations, featureId) : null,
@@ -33601,6 +33678,10 @@ export function App() {
         valueId === 'draftAngle' || valueId === 'backDraftAngle'
           ? 'angle'
           : 'length',
+      // Zero is a distance only where it says a direction, not a size.
+      nonZero:
+        valueId === 'distance' &&
+        (regionExtrudeState?.extent ?? 'blind') === 'blind',
       baseline: value,
       baselineRaw: text,
       ...(at ? { fixedClientAnchor: at } : {})
@@ -33751,6 +33832,20 @@ export function App() {
   );
   const creationFrameAnswered = useRef(0);
   const inPlaceCanFinish = inPlace.canFinish;
+  // A pattern's copies run on past the body it repeats: its first preview
+  // asks too, once, or the last copy opened under the rail and the bar.
+  const framedPattern = useRef<unknown>(null);
+  const patternStarting = inPlaceCreating && isInPlacePatternTool(inPlace.tool);
+  useEffect(() => {
+    if (
+      !patternStarting ||
+      !inPlaceCanFinish ||
+      framedPattern.current === inPlace.sessionId
+    )
+      return;
+    framedPattern.current = inPlace.sessionId;
+    setCreationFrameAsk((ask) => ask + 1);
+  }, [patternStarting, inPlace.sessionId, inPlaceCanFinish]);
   useEffect(() => {
     if (creationFrameAsk === creationFrameAnswered.current) return;
     if (!creating) {
@@ -33770,12 +33865,14 @@ export function App() {
     setCreationFrame({
       before: doc.derived.bodyRepresentations,
       after: previewDoc.derived.bodyRepresentations,
-      features: listFeaturesInOrder(previewDoc)
+      features: listFeaturesInOrder(previewDoc),
+      startsPattern: patternStarting
     });
   }, [
     creationFrameAsk,
     creating,
     inPlaceCreating,
+    patternStarting,
     inPlaceCanFinish,
     regionExtrudePreview,
     previewDoc,
@@ -34110,18 +34207,17 @@ export function App() {
         // U01: a value Done does not commit as shown (an untouched tapped
         // through-hole's whole-bore thread) reads what it commits instead.
         const reading = handle.reading;
+        // Every chip reads name, value, unit, in that order.
         const format = reading
           ? () => `${label} ${reading}`.trim()
-          : valueSpec?.unit === 'angle'
-            ? (value: number) => `${round(value)}°`
-            : valueSpec?.label === '×'
-              ? (value: number) => `× ${round(value)}`
-              : valueSpec?.unit === 'count'
-                ? handle.label
-                  ? (value: number) => `${label} ${round(value)}`
-                  : (value: number) => `${round(value)} ${label.toLowerCase()}`
-                : (value: number) =>
-                    `${label} ${round(value)} ${inPlaceShownName}`.trim();
+          : (value: number) =>
+              commandChipText(
+                label,
+                valueSpec?.vector,
+                round(value),
+                valueSpec?.unit,
+                inPlaceShownName
+              );
         const value = inPlace.values[handle.valueId] ?? valueSpec?.initial ?? 0;
         // A refused value the kept preview did not build from: its arrow
         // stands on the value that built, at the model, under the refusal.
@@ -35346,9 +35442,18 @@ export function App() {
 
   function handleHoverRegion(region: RegionPickData | null) {
     if (region) {
-      // A running command's bar already names what to pick next; a hover
-      // notice under it would only linger after the pick.
-      if (!inPlace.active)
+      // A running command's bar, or an armed sketch tool's step, already
+      // names what to pick next; a hover notice under it would only linger
+      // after the pick.
+      if (
+        !inPlace.active &&
+        !(
+          interaction.mode === 'sketch' &&
+          (interaction.session.pendingEdit ||
+            interaction.session.pendingConstraint ||
+            sketchEditValueOpen)
+        )
+      )
         setStatus('Closed sketch profile — click to select.');
       return;
     }
@@ -38804,7 +38909,7 @@ export function App() {
       (interaction.mode === 'face' &&
         (interaction.op === 'offset-face' || interaction.op === 'edit-fillet')))
       ? {
-          label: `Keep ${formatDocumentLength(doc, keepValue)}`,
+          label: `Use ${formatDocumentLength(doc, keepValue)}`,
           keep: () => {
             if (interaction.mode === 'edges' || interaction.mode === 'face') {
               if (
@@ -38826,7 +38931,7 @@ export function App() {
 
   /**
    * A refused face offset's limit sentence in the document's display unit
-   * ("past -6.4 mm"), signed like the Keep beside it: the adapter states the
+   * ("past -6.4 mm"), signed like the Use beside it: the adapter states the
    * limit without a unit, since it does not know the unit the document is
    * shown in.
    */
@@ -42530,7 +42635,7 @@ export function App() {
               sketchExitArmedAtRef.current = step.armedAt;
               if (!step.leave) {
                 setStatus(
-                  'Press Esc again to leave the sketch, or choose Finish sketch. Your geometry is kept either way.'
+                  'Esc again leaves the sketch. Your geometry is kept.'
                 );
                 return;
               }
@@ -44435,8 +44540,10 @@ export function App() {
   // The column's header already names the sketch and carries Finish, so the
   // card would say the same thing twice over the viewport. Only the card is
   // dropped: the entity editor, keypad and rail render in the same branch
-  // and must stay.
-  const hideSketchToolCard = interaction.mode === 'sketch';
+  // and must stay. A region's Extrude is its bar's in the same way: one
+  // command, said once, with nothing in the corner over the model.
+  const hideToolCard =
+    interaction.mode === 'sketch' || interaction.mode === 'region';
 
   // View mode writes its own hints rather than filtering the build chain below.
   // Selecting a cylinder still arms the radius interaction even with its handle
@@ -44723,6 +44830,12 @@ export function App() {
       }
       onToggleConstruction={() => void handleToggleSketchConstruction()}
       selectionCount={sketchSelectedObjectIds(interaction.session).length}
+      selectionKinds={sketchSelectedObjectIds(interaction.session).flatMap(
+        (id) => {
+          const node = doc?.nodes[id as EntityId];
+          return node?.kind === 'sketch-object' ? [node.data.objectKind] : [];
+        }
+      )}
       selectionConstruction={sketchSelectionConstruction}
       composite={selectedComposite}
       onResizeComposite={(size, expressions) => {
@@ -44747,6 +44860,9 @@ export function App() {
     hint?: string
   ) => {
     if (kind === 'fillet' || sketchFilletPending) sketchFillet.reset();
+    // A second press puts the tool down, and another tool takes its place:
+    // either way the value it was still asking for goes with it.
+    if (sketchEditValueOpen) cancelOpenKeypad();
     dispatchInteraction({ type: 'sketch-edit-tool', kind });
     if (kind === 'fillet') {
       setStatus('Pick the corners to round.');
@@ -44879,6 +44995,7 @@ export function App() {
         }
         canConstrain={Boolean(interaction.session.sketchId)}
         pendingEdit={interaction.session.pendingEdit}
+        valueTool={sketchEditValueOpen?.kind}
         modifyOptions={interaction.session.modifyOptions}
         onModifyOptions={(options) =>
           dispatchInteraction({ type: 'sketch-modify-options', options })
@@ -45261,21 +45378,23 @@ export function App() {
   // The sketch rail has no header: the sketch's name heads its palette
   // flyout and the status line says a sketch is open.
   const columnHeader = null;
-  // Finish closes the sketch card at its foot, where the eye ends up after
-  // the tools; every sketch edit is already committed, so there is nothing
-  // to discard.
-  const columnFooter = regularSketch ? (
-    <button
-      type="button"
-      className="workspace-column-finish"
-      title="Finish sketch"
-      aria-label="Finish sketch"
-      onClick={() => void finishSketchSession()}
-    >
-      <Check size={16} aria-hidden="true" />
-      <span className="workspace-column-finish-label">Finish sketch</span>
-    </button>
-  ) : null;
+  // Over the stage's top: what is being sketched, where, and Finish, which
+  // was an unlabelled tick at the tools' foot in the active tool's colour.
+  // Every sketch edit is already committed, so there is nothing to discard.
+  const sketchHeading =
+    regularSketch && interaction.mode === 'sketch' ? (
+      <SketchHeading
+        name={interaction.session.sketchId ? editingSketchName : 'New sketch'}
+        place={
+          sketchOverviewPlane?.type === 'canonical'
+            ? `${PLANE_LABELS[sketchOverviewPlane.plane].split(' ')[0]}${sketchOverviewOffset ? ` at ${formatDocumentLength(doc, sketchOverviewOffset)}` : ''}`
+            : sketchOverviewPlane?.type === 'face'
+              ? 'On a face'
+              : null
+        }
+        onFinish={() => void finishSketchSession()}
+      />
+    ) : null;
   // Direct-mode strips (plane picking, direct extrude) keep floating over
   // the viewport; the column shows the palette so the tool can be changed.
   const columnTools =
@@ -45290,7 +45409,11 @@ export function App() {
             ? clearSelection
             : undefined
         }
-        activeTool={tool ?? inPlace.tool}
+        activeTool={
+          tool ??
+          inPlace.tool ??
+          (interaction.mode === 'region' ? 'extrude' : null)
+        }
         availability={shownAvailability}
         onLaunchTool={(nextTool) => {
           // The rail's suggestions lead with what the hand last reached for.
@@ -45369,7 +45492,7 @@ export function App() {
   const commandCard = modelingLocked ? null : measurementDock ? (
     measurementDock
   ) : contextualToolCard ? (
-    hideSketchToolCard || calloutOperationModel ? null : (
+    hideToolCard || calloutOperationModel ? null : (
       <ToolCard
         model={contextualToolCard}
         selectAllEdges={
@@ -45391,17 +45514,6 @@ export function App() {
               }
             : undefined
         }
-        cancelableWhileValidating={interaction.mode === 'region'}
-        // A region's other profile tools, which take the same pick.
-        verbs={
-          interaction.mode === 'region' && tool === null
-            ? selectionCalloutVerbs({
-                kind: selectedProfiles.length > 1 ? 'regions' : 'region',
-                availability: shownAvailability
-              }).filter((verb) => verb.id !== 'tool:extrude')
-            : undefined
-        }
-        onVerb={(id) => launchTool(id.slice('tool:'.length) as ToolId)}
         onAction={handleSelectionAction}
         onEditCulprit={handleEditCulpritFeature}
         onViewDetails={openActivityLog}
@@ -45413,7 +45525,6 @@ export function App() {
         // Never up in sketch mode (the column header names the
         // sketch), so a close is always a clear.
         onClose={() => {
-          if (cancelPendingRegionExtrusion()) return;
           if (interaction.mode !== 'idle' && interaction.phase === 'dragging') {
             cancelDirectManipulationRef.current?.();
             if (interaction.mode === 'edges') {
@@ -46461,11 +46572,7 @@ export function App() {
             }}
           />
         ) : (
-          <WorkspaceColumn
-            header={columnHeader}
-            tools={columnTools}
-            footer={columnFooter}
-          />
+          <WorkspaceColumn header={columnHeader} tools={columnTools} />
         )
       }
       viewer={
@@ -46850,6 +46957,7 @@ export function App() {
             }}
             sketchMode={modelingLocked ? null : sketchModeForViewer}
             sketchFillet={modelingLocked ? null : filletHud}
+            sketchEdit={modelingLocked ? null : sketchEditOverlay}
             sketchTextAnchorRef={sketchTextAnchorRef}
             onSketchCommit={handleSketchCommit}
             onSketchCommitComposite={handleSketchCommitComposite}
@@ -47257,6 +47365,14 @@ export function App() {
                 ? inPlaceFacePickSurfaces(inPlaceSpec, inPlace.options)
                 : null
             }
+            wholeBodyPick={
+              inPlace.active &&
+              inPlaceTakesWholeBodies(
+                inPlaceSpec,
+                inPlace.options,
+                inPlace.editing !== null
+              )
+            }
             facePickOverEdges={
               inPlace.active &&
               inPlaceFacesOverEdges(inPlaceSpec, inPlace.options)
@@ -47266,6 +47382,7 @@ export function App() {
                 ? heldFaceSetBody(heldFaces)
                 : null
             }
+            stageHeading={sketchHeading}
             modeOverlay={
               modelingLocked ? (
                 <>
@@ -47507,6 +47624,13 @@ export function App() {
                               : undefined
                           }
                         : {})}
+                      {...(keypad.kind === 'sketch-edit'
+                        ? {
+                            onEntryError: (error: string | null) => {
+                              if (error) setSketchEditTyped(null);
+                            }
+                          }
+                        : {})}
                       // A value the kernel checks as it is typed is Ready
                       // only once the value on screen has built.
                       {...(keypad.kind === 'edge' ||
@@ -47516,10 +47640,12 @@ export function App() {
                         : {})}
                       onUiStateChange={setKeypadUi}
                       onPreview={(value, raw) => {
-                        if (
-                          keypad.kind === 'sketch-dimension' ||
-                          keypad.kind === 'sketch-edit'
-                        ) {
+                        if (keypad.kind === 'sketch-dimension') return;
+                        if (keypad.kind === 'sketch-edit') {
+                          setSketchEditTyped({
+                            value,
+                            raw: raw ?? String(value)
+                          });
                           return;
                         }
                         if (keypad.kind === 'extrude') {
@@ -47674,24 +47800,13 @@ export function App() {
                       // Every other way into a sketch says so; this one left
                       // whatever the last message was standing over a
                       // workspace that had just changed underneath it.
-                      setStatus(
-                        `Editing ${sketch.name} · Finish sketch when done.`
-                      );
+                      setStatus(`Editing ${sketch.name}.`);
                     }
                   }}
                 >
                   <PenLine size={14} aria-hidden="true" />
                   Edit sketch
                 </button>
-              ) : movePreview ? (
-                // The Move panel anchors in the right lane (`command` below);
-                // its instruction stays over the model it describes.
-                <MoveInstruction
-                  units={doc.units}
-                  snap={moveSnap}
-                  hideRotation={movePreview.target === 'sketch'}
-                  liveSnapRef={moveSnapSetterRef}
-                />
               ) : null
             }
             projection={projection}
@@ -48549,7 +48664,8 @@ export function App() {
             // (preview check and re-check of #2546).
             muted={statusMuted({
               cardUp:
-                (contextualToolCard !== null && !hideSketchToolCard) ||
+                (contextualToolCard !== null &&
+                  interaction.mode !== 'sketch') ||
                 sketchPlaneCardShown,
               cardShowsError: Boolean(contextualToolCard?.error),
               entry: statusEntry
@@ -48791,6 +48907,7 @@ export function App() {
                           bodies: inPlace.slots.bodies,
                           name: (id) => representations[id]?.name,
                           remove: inPlace.pickBody,
+                          swap: inPlace.swapBodies,
                           labels: {
                             shown: !booleanLabelsHidden,
                             onToggle: () =>
@@ -48952,6 +49069,27 @@ export function App() {
                     extrudeHiddenBySection ? turnSectionViewOff : undefined
                   }
                   key={`extrude-${interaction.target.sketchId}`}
+                  // The other profile tools, which take the same pick.
+                  switches={
+                    tool === null
+                      ? selectionCalloutVerbs({
+                          kind:
+                            selectedProfiles.length > 1 ? 'regions' : 'region',
+                          availability: shownAvailability
+                        })
+                          .filter((verb) => verb.id !== 'tool:extrude')
+                          .map((verb) => ({
+                            id: verb.id,
+                            label: verb.label,
+                            disabledReason: verb.disabled
+                              ? (verb.title ?? 'Not available for this pick')
+                              : undefined
+                          }))
+                      : []
+                  }
+                  onSwitch={(id) =>
+                    launchTool(id.slice('tool:'.length) as ToolId)
+                  }
                   initial={{
                     name: 'Extrude',
                     sketchId: interaction.target.sketchId as SketchId,
@@ -49194,7 +49332,6 @@ export function App() {
                     })
                   }
                   liveValuesRef={moveValuesSetterRef}
-                  liveSnapRef={moveSnapSetterRef}
                 />
               ) : null
             }

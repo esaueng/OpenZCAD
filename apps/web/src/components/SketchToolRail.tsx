@@ -9,6 +9,7 @@ import {
 } from 'react';
 import {
   ArrowRightToLine,
+  Check,
   Crosshair,
   Dot,
   RectangleHorizontal,
@@ -28,6 +29,7 @@ import {
   MousePointer2,
   Minus,
   Move,
+  PenLine,
   Play,
   Projector,
   Radius,
@@ -156,6 +158,11 @@ interface SketchToolRailProps {
   canConstrain: boolean;
   /** Armed modify tool, if any. */
   pendingEdit: PendingSketchEdit | null;
+  /**
+   * The modify tool whose picks are in and whose value is being typed: still
+   * the tool in hand, so it stays lit, with nothing left to set beside it.
+   */
+  valueTool?: SketchEditToolKind | null;
   /**
    * The modify tools' settings — Offset's corner join and chain, the
    * patterns' spacing and orientation; absent is the default.
@@ -749,6 +756,7 @@ export function SketchToolRail({
   onTogglePalette,
   canConstrain,
   pendingEdit,
+  valueTool = null,
   modifyOptions = DEFAULT_SKETCH_OFFSET_OPTIONS,
   onModifyOptions,
   constraints,
@@ -850,6 +858,7 @@ export function SketchToolRail({
 
   // Icon-only, like the verb rail: the name and key ride the tooltip, and
   // the accessible name is the tool's name alone.
+  const litEditTool = pendingEdit?.kind ?? valueTool;
   const drawTool = ({
     id,
     label,
@@ -859,7 +868,7 @@ export function SketchToolRail({
     // An armed modify tool picks through Select's hit-testing, so the
     // machine parks the tool there; the rail lights the modify tool alone
     // rather than Select beside it as a second live tool.
-    const on = tool === id && !(id === 'select' && pendingEdit);
+    const on = tool === id && !(id === 'select' && litEditTool);
     return (
       <Tooltip key={id} label={label} shortcut={keymap.label(command)}>
         <button
@@ -929,6 +938,9 @@ export function SketchToolRail({
           // one click to any type, and the strip leaves with the tool.
           <span
             className="sketch-type-strip oz-popover"
+            // A column of its own: help opens beside it, not over the next
+            // choice down.
+            data-tooltip-rail=""
             role="radiogroup"
             aria-label="Circle type"
             data-rail-flyout=""
@@ -1019,6 +1031,9 @@ export function SketchToolRail({
           // shape tool is live, and leave with it.
           <span
             className="sketch-type-strip oz-popover"
+            // A column of its own: help opens beside it, not over the next
+            // choice down.
+            data-tooltip-rail=""
             role="radiogroup"
             aria-label="Shape type"
             data-rail-flyout=""
@@ -1115,6 +1130,9 @@ export function SketchToolRail({
           // ellipse or spline tool is live, and leave with it.
           <span
             className="sketch-type-strip oz-popover"
+            // A column of its own: help opens beside it, not over the next
+            // choice down.
+            data-tooltip-rail=""
             role="radiogroup"
             aria-label="Curve type"
             data-rail-flyout=""
@@ -1193,6 +1211,9 @@ export function SketchToolRail({
         {tool === 'project' && stripOpen ? (
           <span
             className="sketch-type-strip oz-popover"
+            // A column of its own: help opens beside it, not over the next
+            // choice down.
+            data-tooltip-rail=""
             role="radiogroup"
             aria-label="Projection link"
             data-rail-flyout=""
@@ -1237,7 +1258,7 @@ export function SketchToolRail({
     inFold: boolean
   ) => {
     const Icon = EDIT_TOOL_ICONS[kind];
-    const active = pendingEdit?.kind === kind;
+    const active = litEditTool === kind;
     return (
       <Tooltip
         key={kind}
@@ -1263,7 +1284,13 @@ export function SketchToolRail({
             // An armed tool whose settings strip the canvas folded away
             // brings the strip back rather than disarming, so a pattern's
             // setting can still change after its first pick.
-            if (active && !stripOpen && STRIP_EDIT_TOOLS.has(kind)) return;
+            if (
+              pendingEdit &&
+              active &&
+              !stripOpen &&
+              STRIP_EDIT_TOOLS.has(kind)
+            )
+              return;
             if (active) onEditTool(null);
             else
               onEditTool(
@@ -1289,8 +1316,7 @@ export function SketchToolRail({
       </Tooltip>
     );
   };
-  const foldArmed =
-    pendingEdit !== null && FOLDED_EDIT_TOOLS.has(pendingEdit.kind);
+  const foldArmed = litEditTool !== null && FOLDED_EDIT_TOOLS.has(litEditTool);
   const modifyTools = (
     <>
       {SKETCH_EDIT_TOOL_SPECS.filter(
@@ -1338,6 +1364,9 @@ export function SketchToolRail({
           // while it is armed, and leave with it. They apply to the next pick.
           <span
             className="sketch-type-strip oz-popover"
+            // A column of its own: help opens beside it, not over the next
+            // choice down.
+            data-tooltip-rail=""
             role="group"
             aria-label="Offset options"
             data-rail-flyout=""
@@ -1412,6 +1441,9 @@ export function SketchToolRail({
           // like Offset's, and is read when the picks complete.
           <span
             className="sketch-type-strip oz-popover"
+            // A column of its own: help opens beside it, not over the next
+            // choice down.
+            data-tooltip-rail=""
             role="radiogroup"
             aria-label={
               pendingEdit.kind === 'linear-pattern'
@@ -1502,6 +1534,13 @@ export function SketchToolRail({
           role="status"
         >
           {solveStatus?.label ?? ''}
+        </span>
+      )}
+      {!solveStatus && (
+        // Its place, before the first solve: the rail is centred on the
+        // stage, so a chip that arrived later moved every tool above it.
+        <span className="sketch-dof-chip" aria-hidden="true">
+          –
         </span>
       )}
       {solveStatus && (
@@ -2218,6 +2257,38 @@ export function SketchRelationsRail({
           </div>
         )}
       </span>
+    </div>
+  );
+}
+
+/**
+ * The open sketch over the stage's top: its name, the plane it is on, and
+ * the way out. The rail's tools say what the hand does; this says what it is
+ * done to, and that finishing is a step of its own rather than one more tool.
+ */
+export function SketchHeading({
+  name,
+  place,
+  onFinish
+}: {
+  name: string;
+  /** "Top", "Top at 10 mm", "On a face"; null when the plane has no name. */
+  place: string | null;
+  onFinish(): void;
+}) {
+  return (
+    <div className="sketch-heading">
+      <div className="sketch-heading-card" role="group" aria-label="Sketch">
+        <PenLine size={14} aria-hidden="true" />
+        <span className="sketch-heading-name" title={name}>
+          {name}
+        </span>
+        {place && <span className="sketch-heading-place">{place}</span>}
+        <button type="button" className="primary" onClick={onFinish}>
+          <Check size={14} aria-hidden="true" />
+          Finish sketch
+        </button>
+      </div>
     </div>
   );
 }

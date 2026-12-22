@@ -65,7 +65,7 @@ async function preciseHole(page: Page) {
     )
     .toBe(true);
   const bar = page.getByRole('group', { name: 'Hole command' });
-  await bar.getByRole('button', { name: 'Precise values…' }).click();
+  await page.getByTestId('command-handle-diameter').click();
   const keypad = page.locator('.numeric-keypad');
   await expect(keypad.locator('input')).toHaveValue('6');
   await keypad.locator('input').fill('10');
@@ -184,7 +184,7 @@ test('precise hole creation, honest properties, recoverable errors and compact e
   await expect(edit.getByRole('button', { name: /Done/ })).toBeDisabled();
   const details = edit
     .locator('details')
-    .filter({ has: page.getByText('Technical details', { exact: true }) });
+    .filter({ has: page.getByText('Why?', { exact: true }) });
   await expect(details).not.toHaveAttribute('open');
   await page.screenshot({
     path: testInfo.outputPath('compact-hole-refusal.png')

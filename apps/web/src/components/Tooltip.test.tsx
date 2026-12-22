@@ -59,6 +59,24 @@ describe('Tooltip', () => {
     expect(onKeyDown).toHaveBeenCalledOnce();
   });
 
+  it('puts a second fact on a line of its own, described with the rest', () => {
+    render(
+      <Tooltip label="Shell" description="Hollow a body" note="Suggested">
+        <button type="button">Shell</button>
+      </Tooltip>
+    );
+    const trigger = screen.getByRole('button', { name: 'Shell' });
+    fireEvent.focus(trigger);
+    const help = screen.getByRole('tooltip');
+    expect(help.querySelector('.tooltip-description')).toHaveTextContent(
+      /^Hollow a body$/
+    );
+    expect(help.querySelector('.tooltip-note')).toHaveTextContent(
+      /^Suggested$/
+    );
+    expect(trigger).toHaveAttribute('aria-describedby', help.id);
+  });
+
   it('opens when the keyboard moves focus onto the trigger', () => {
     render(
       <Tooltip label="Rectangle" shortcut="R">

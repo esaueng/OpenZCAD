@@ -195,7 +195,7 @@ for (const units of ['mm', 'inch'] as const) {
       exact: true
     });
     await resize.getByLabel('Width', { exact: true }).fill(String(f.width * 2));
-    await resize.getByRole('button', { name: 'Resize', exact: true }).click();
+    await resize.getByRole('button', { name: 'Apply', exact: true }).click();
     const resized = page.getByRole('button', {
       name: `Reference horizontal distance, (H ${f.width * 2} ${unit})`,
       exact: true

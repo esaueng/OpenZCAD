@@ -57,7 +57,7 @@ describe('ExprInput', () => {
   it('takes an accessible name that says more than its visible label', () => {
     render(
       <ExprInput
-        label="dX"
+        label="X"
         ariaLabel="Move X in mm"
         value="r * 2"
         scope={{ r: 3 }}
@@ -65,7 +65,7 @@ describe('ExprInput', () => {
       />
     );
     const input = screen.getByRole('textbox', { name: 'Move X in mm' });
-    expect(screen.getByText('dX')).toBeVisible();
+    expect(screen.getByText('X')).toBeVisible();
     // The preview stays a description, never part of the name.
     expect(input).toHaveAccessibleDescription('= 6');
   });

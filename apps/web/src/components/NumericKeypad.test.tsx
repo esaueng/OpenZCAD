@@ -1199,9 +1199,9 @@ describe('a refusal on the control', () => {
 
   it('opens Why? in place, and Escape closes it before it cancels the edit', () => {
     const { onCancel, onPickAnother, op } = refused(structural, {
-      keepLastValidLabel: 'Keep 0.5 mm'
+      keepLastValidLabel: 'Use 0.5 mm'
     });
-    expect(screen.getByRole('button', { name: 'Keep 0.5 mm' })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Use 0.5 mm' })).toBeVisible();
     const why = screen.getByRole('button', { name: 'Why?' });
     fireEvent.click(why);
     expect(why).toHaveAttribute('aria-expanded', 'true');
@@ -1255,7 +1255,7 @@ describe('a refusal on the control', () => {
       }
     });
     expect(screen.getByRole('alert')).toHaveTextContent('Radius too large');
-    fireEvent.click(screen.getByRole('button', { name: 'Try 2.5 mm' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Use 2.5 mm' }));
     expect(onPreview).toHaveBeenLastCalledWith(2.5);
     expect(screen.getByRole('textbox', { name: 'Radius' })).toHaveValue('2.5');
   });
@@ -1312,7 +1312,7 @@ describe('a refusal on the control, shown in inches', () => {
       </DisplayUnitsProvider>
     );
     const { rerender } = render(keypad({ value: 12.7, status: 'refused' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Try 0.49996 in' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Use 0.49996 in' }));
     // The proved size itself, not its inch text read back
     // (12.698999999993399).
     expect(onPreview).toHaveBeenLastCalledWith(12.699);
@@ -2316,6 +2316,52 @@ describe('a face offset says what its number means', () => {
 // U01: a bore's Diameter or Radius of zero or less is no size. It used to
 // read as Ready (the host marked it unchecked), so Apply stayed live and
 // Enter handed −12 to a commit that dropped it without a word.
+describe('an Extrude distance of zero', () => {
+  it('is refused on the field, which stays open for another', () => {
+    const onCommit = vi.fn();
+    const onPreview = vi.fn();
+    const onEntryError = vi.fn();
+    render(
+      <NumericKeypad
+        request={{
+          kind: 'extrude',
+          label: 'Distance',
+          initial: '0',
+          selectInitial: true,
+          unitKind: 'length',
+          nonZero: true,
+          baseline: 0
+        }}
+        units="mm"
+        scope={{}}
+        anchorRef={{ current: null }}
+        onPreview={onPreview}
+        onCommit={onCommit}
+        onEntryError={onEntryError}
+        onCancel={() => undefined}
+      />
+    );
+    const input = screen.getByRole('textbox');
+    // The zero it opens on is nobody's mistake yet.
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(onEntryError).toHaveBeenLastCalledWith(null);
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Enter a distance other than 0'
+    );
+    expect(onCommit).not.toHaveBeenCalled();
+    fireEvent.change(input, { target: { value: '12' } });
+    expect(screen.queryByRole('alert')).toBeNull();
+    fireEvent.change(input, { target: { value: '0.0' } });
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Enter a distance other than 0'
+    );
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onCommit).not.toHaveBeenCalled();
+    expect(onPreview).not.toHaveBeenCalledWith(0);
+  });
+});
+
 describe('a radial size of zero or less', () => {
   function radial(dimensionMode: 'diameter' | 'radius', initial: string) {
     const onPreview = vi.fn();

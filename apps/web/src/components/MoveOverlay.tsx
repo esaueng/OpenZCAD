@@ -5,6 +5,8 @@ import {
   type UnitSystem
 } from '@openzcad/shared';
 import { moveHasFiniteValues } from '../lib/moveCard';
+import { formatNumber } from '../lib/model';
+import { useOptionsEscape } from '../lib/inPlace/optionsEscape';
 import { TOOL_META } from '../lib/tools';
 import {
   useEffect,
@@ -27,8 +29,7 @@ import {
  * Cancel / Done pill every command finishes on, with the exact numbers, the
  * name, the body and Copy behind its Options. Its own module, loaded only
  * once a Move starts, so its fields stay off the entry chunk (App.tsx
- * lazy-loads it); the banner and the closed-profile action stay in
- * DirectModelingOverlays.
+ * lazy-loads it); the closed-profile action stays in DirectModelingOverlays.
  */
 
 export interface MoveOverlayValues {
@@ -109,14 +110,6 @@ interface MoveOverlayProps {
         snap: { move: number; rotate: number }
       ) => void)
     | null
-  >;
-  /**
-   * Where the viewport's instruction banner (`MoveInstruction`) listens for
-   * the snap a live drag is using. The panel owns the one drag sink above and
-   * forwards the snap, so the banner and the panel never disagree mid-drag.
-   */
-  liveSnapRef?: MutableRefObject<
-    ((snap: { move: number; rotate: number }) => void) | null
   >;
 }
 
@@ -256,8 +249,7 @@ export function MoveOverlay({
   onPivot,
   pivotMode,
   onPivotMode,
-  liveValuesRef,
-  liveSnapRef
+  liveValuesRef
 }: MoveOverlayProps) {
   // Mirrors `values` except while a drag is streaming, when it runs ahead of
   // workspace state. Keyed off the props so a typed value, a body switch, or a
@@ -304,12 +296,11 @@ export function MoveOverlay({
     }
     liveValuesRef.current = (translation, rotationDeg, nextSnap) => {
       setLive({ values: { translation, rotationDeg }, snap: nextSnap });
-      liveSnapRef?.current?.(nextSnap);
     };
     return () => {
       liveValuesRef.current = null;
     };
-  }, [liveValuesRef, liveSnapRef]);
+  }, [liveValuesRef]);
   const values = live.values;
   const snap = live.snap;
   const unitText = displayLengthName(units as UnitSystem);
@@ -325,6 +316,21 @@ export function MoveOverlay({
       ...values,
       ...(hideRotation ? { target: 'sketch' as const } : {})
     });
+  // How far it has gone, said in the bar once it has: the gizmo's own label
+  // went back to the bare axis on release, and the distance was then to be
+  // read only behind Options.
+  const moved = [
+    ...MOVE_AXES.filter((axis) => fieldValue(values.translation[axis])).map(
+      (axis) =>
+        `${axis.toUpperCase()} ${formatNumber(values.translation[axis])} ${unitText}`
+    ),
+    ...(hideRotation
+      ? []
+      : MOVE_AXES.filter((axis) => fieldValue(values.rotationDeg[axis])).map(
+          (axis) =>
+            `${formatNumber(values.rotationDeg[axis])}° about ${axis.toUpperCase()}`
+        ))
+  ].join(' · ');
   const setValue = (
     group: 'translation' | 'rotationDeg',
     axis: (typeof MOVE_AXES)[number],
@@ -346,6 +352,7 @@ export function MoveOverlay({
   const optionsRef = useRef<HTMLDetailsElement>(null);
   const optionsId = useId();
   const [optionsOpen, setOptionsOpen] = useState(false);
+  useOptionsEscape(optionsRef, optionsOpen);
   const step = pointPick
     ? pointPick.from === null
       ? 'From point'
@@ -377,58 +384,20 @@ export function MoveOverlay({
       {tray ? null : <kbd aria-hidden="true">Enter</kbd>}
     </button>
   );
-  return (
-    <form
-      className={`in-place-command move-command${tray ? ' is-tray' : ''}`}
-      aria-label="Move controls"
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (canApply) {
-          onConfirm();
-        }
-      }}
-    >
-      {tray ? (
-        <div className="compact-tray-row">
-          <span className="compact-tray-tool" aria-hidden="true">
-            {TOOL_META.transform.icon}
-          </span>
-          <span className="oz-step-chip compact-step-chip" aria-hidden="true">
-            {step}
-          </span>
-          <button
-            type="button"
-            className="compact-tray-button compact-tray-options"
-            aria-label={`${title} options`}
-            aria-expanded={optionsOpen}
-            aria-controls={optionsId}
-            title="Options"
-            onClick={() => {
-              const details = optionsRef.current;
-              if (details) details.open = !details.open;
-            }}
-          >
-            <SlidersHorizontal size={20} aria-hidden="true" />
-          </button>
-          {cancelButton}
-          {doneButton}
-        </div>
-      ) : null}
-      {tray ? (
-        // The keypad, when a value's chip opens it: under the pinned row.
-        <div
-          ref={keypadSlot}
-          className="compact-keypad-host"
-          {...{ [SHEET_OVERLAY_ATTRIBUTE]: '' }}
-        />
-      ) : null}
+  const line = (
+    <>
       <span className="in-place-command-title">{title}</span>
       {/* The same state pill as every other command's: empty until there is
           a move to preview. */}
       <span className="in-place-command-state">{dirty ? 'Preview' : ''}</span>
       {/* The one place the step is said: it was also a toast, and the
           toast's guidance (rings, Shift) lives here now. */}
-      <span className="in-place-command-hint" title={bodyName}>
+      <span
+        className="in-place-command-hint"
+        role="status"
+        aria-live="polite"
+        title={bodyName}
+      >
         {pointPick ? (
           pointPick.from === null ? (
             <>
@@ -441,7 +410,7 @@ export function MoveOverlay({
         ) : pivotMode ? (
           <>
             Pivot of <span className="move-target-name">{bodyName}</span> · drag
-            the handle onto a corner or centre · Shift moves freely
+            the handle onto a corner or center · Shift moves freely
           </>
         ) : (
           <>
@@ -451,23 +420,28 @@ export function MoveOverlay({
                 : 'A copy of '
               : ''}
             <span className="move-target-name">{bodyName}</span> ·{' '}
-            {hideRotation ? 'drag the arrows' : 'drag the arrows or rings'} ·
-            Shift moves freely
+            {moved ||
+              `${hideRotation ? 'drag the arrows' : 'drag the arrows or rings'} · Shift moves freely`}
           </>
         )}
       </span>
+    </>
+  );
+  const toggles = (
+    <>
       {/* M10: translate by two picked points, snapped to corners, midpoints
           and centres; the second pick sets the move and ends the pick. */}
       {onPointPick ? (
         <button
           type="button"
           className="move-two-points"
+          aria-label="Two points"
           aria-pressed={pointPick != null}
           title="Move from one picked point to another"
           onClick={() => onPointPick(pointPick == null)}
         >
           <Spline size={14} aria-hidden="true" />
-          Two points
+          <span>Two points</span>
         </button>
       ) : null}
       {/* M10: the pivot handle. While it is on, the arrows and the centre
@@ -476,14 +450,19 @@ export function MoveOverlay({
         <button
           type="button"
           className="move-pivot-toggle"
+          aria-label="Pivot"
           aria-pressed={pivotMode === true}
           title="Place the point the rings turn about"
           onClick={() => onPivotMode(!pivotMode)}
         >
           <LocateFixed size={14} aria-hidden="true" />
-          Pivot
+          <span>Pivot</span>
         </button>
       ) : null}
+    </>
+  );
+  const options = (
+    <>
       {/* The gizmo is the Move: its exact numbers, name, body and copy are
           rare enough to sit behind Options, as every in-place command's. */}
       <details
@@ -534,10 +513,13 @@ export function MoveOverlay({
             </label>
           ) : null}
           <div className="move-grid" role="group" aria-label="Translation">
+            <span className="move-grid-name" aria-hidden="true">
+              Move
+            </span>
             {MOVE_AXES.map((axis) => (
               <label key={`t-${axis}`}>
                 <span className={`move-axis move-axis-${axis}`}>
-                  d{axis.toUpperCase()}
+                  {axis.toUpperCase()}
                 </span>
                 <span className="extrude-distance-input">
                   <MoveNumberInput
@@ -556,10 +538,13 @@ export function MoveOverlay({
           values its commit silently dropped. */}
           {hideRotation ? null : (
             <div className="move-grid" role="group" aria-label="Rotation">
+              <span className="move-grid-name" aria-hidden="true">
+                Rotate
+              </span>
               {MOVE_AXES.map((axis) => (
                 <label key={`r-${axis}`}>
                   <span className={`move-axis move-axis-${axis}`}>
-                    r{axis.toUpperCase()}
+                    {axis.toUpperCase()}
                   </span>
                   <span className="extrude-distance-input">
                     <MoveNumberInput
@@ -576,10 +561,13 @@ export function MoveOverlay({
           )}
           {pivot && onPivot ? (
             <div className="move-grid" role="group" aria-label="Pivot">
+              <span className="move-grid-name" aria-hidden="true">
+                Pivot
+              </span>
               {MOVE_AXES.map((axis) => (
                 <label key={`p-${axis}`}>
                   <span className={`move-axis move-axis-${axis}`}>
-                    p{axis.toUpperCase()}
+                    {axis.toUpperCase()}
                   </span>
                   <span className="extrude-distance-input">
                     <MoveNumberInput
@@ -600,7 +588,7 @@ export function MoveOverlay({
               className="move-pivot-reset"
               onClick={() => onPivot(null)}
             >
-              Pivot to body centre
+              Pivot to body center
             </button>
           ) : null}
           {copy !== undefined && onCopy ? (
@@ -631,8 +619,81 @@ export function MoveOverlay({
           ) : null}
         </div>
       </details>
-      {tray ? null : cancelButton}
-      {tray ? null : doneButton}
+    </>
+  );
+  return (
+    <form
+      className={`in-place-command move-command${tray ? ' is-tray' : ''}`}
+      aria-label="Move controls"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (canApply) {
+          onConfirm();
+        }
+      }}
+    >
+      {tray ? (
+        <div className="compact-tray-row">
+          <span className="compact-tray-tool" aria-hidden="true">
+            {TOOL_META.transform.icon}
+          </span>
+          <span className="oz-step-chip compact-step-chip" aria-hidden="true">
+            {step}
+          </span>
+          <button
+            type="button"
+            className="compact-tray-button compact-tray-options"
+            aria-label={`${title} options`}
+            aria-expanded={optionsOpen}
+            aria-controls={optionsId}
+            title="Options"
+            onClick={() => {
+              const details = optionsRef.current;
+              if (details) details.open = !details.open;
+            }}
+          >
+            <SlidersHorizontal size={20} aria-hidden="true" />
+          </button>
+          {cancelButton}
+          {doneButton}
+        </div>
+      ) : null}
+      {tray ? (
+        // The keypad, when a value's chip opens it: under the pinned row.
+        <div
+          ref={keypadSlot}
+          className="compact-keypad-host"
+          {...{ [SHEET_OVERLAY_ATTRIBUTE]: '' }}
+        />
+      ) : null}
+      {tray ? (
+        <>
+          {line}
+          {toggles}
+          {options}
+        </>
+      ) : (
+        <>
+          <div className="in-place-command-line">
+            {line}
+            {/* How far a drag jumps at this zoom, once a drag has said. */}
+            {snap ? (
+              <span className="in-place-command-note">
+                Snaps {formatNumber(snap.move)} {unitText}
+                {hideRotation ? '' : ` · ${formatNumber(snap.rotate)}°`}
+              </span>
+            ) : null}
+          </div>
+          <div className="in-place-command-actions">
+            {options}
+            {toggles}
+            <span className="in-place-command-finish">
+              {cancelButton}
+              {doneButton}
+            </span>
+          </div>
+        </>
+      )}
     </form>
   );
 }

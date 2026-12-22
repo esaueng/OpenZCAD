@@ -54,7 +54,7 @@ describe('SketchPlanePrompt datum planes (R01-C)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Sketch on Plane 1' }));
     expect(onEnterSketch).toHaveBeenCalledWith(
       { type: 'datum', datumFeatureId: featureId },
-      'Sketching on Plane 1 · Finish sketch when done.'
+      'Sketching on Plane 1.'
     );
   });
 
@@ -155,13 +155,31 @@ describe('SketchPlanePrompt on a phone', () => {
     }
   });
 
-  it('keeps Click and the Esc key on the regular workspace', () => {
+  it('leaves the instruction to the step chip on the regular workspace', () => {
     render(<SketchPlanePrompt {...props()} />);
-    expect(
-      screen.getByText('Click a plane or flat face, or choose one here.')
-    ).toBeInTheDocument();
+    expect(screen.queryByText(/flat face/)).toBeNull();
     const cancel = screen.getByRole('button', { name: 'Cancel sketch' });
     expect(cancel).toHaveAttribute('title', 'Cancel sketch (Esc)');
-    expect(cancel.querySelector('kbd')).toHaveTextContent('Esc');
+    expect(cancel.querySelector('svg')).not.toBeNull();
+  });
+
+  it('takes the keys when nothing else holds them, and arrows along the planes', () => {
+    const shown = props();
+    render(<SketchPlanePrompt {...shown} />);
+    const plane = (name: string) => screen.getByRole('button', { name });
+    expect(plane('Top (XY)')).toHaveFocus();
+    fireEvent.keyDown(plane('Top (XY)'), { key: 'ArrowRight' });
+    expect(plane('Front (XZ)')).toHaveFocus();
+    fireEvent.keyDown(plane('Front (XZ)'), { key: 'ArrowLeft' });
+    fireEvent.keyDown(plane('Top (XY)'), { key: 'ArrowLeft' });
+    expect(plane('Right (YZ)')).toHaveFocus();
+  });
+
+  it('leaves the focus on the control that opened it', () => {
+    const shown = props();
+    render(<button type="button">Sketch</button>);
+    screen.getByRole('button', { name: 'Sketch' }).focus();
+    render(<SketchPlanePrompt {...shown} />);
+    expect(screen.getByRole('button', { name: 'Sketch' })).toHaveFocus();
   });
 });

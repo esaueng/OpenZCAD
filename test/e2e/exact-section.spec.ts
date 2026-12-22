@@ -559,6 +559,9 @@ test('keeps a section hole in the exact DXF and shuts export during a posed prev
   await expect(page.locator('.rail-section-panel')).toBeVisible();
   await expect(page.locator('.rail-section-export')).toBeDisabled();
 
+  // The open Options, then the Move.
+  await page.keyboard.press('Escape');
+  await expect(move.getByLabel('Move X in mm')).toBeHidden();
   await page.keyboard.press('Escape');
   await expect(move).toBeHidden();
   await expect(page.locator('.rail-section-panel')).toBeVisible();

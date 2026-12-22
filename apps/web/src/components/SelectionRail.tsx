@@ -211,7 +211,8 @@ export function SelectionRail({
   content,
   summary,
   kind,
-  count = 1
+  count = 1,
+  running = null
 }: {
   content: SelectionCalloutContent;
   /** What is picked, in words: "1 face", "8 edges". */
@@ -223,6 +224,11 @@ export function SelectionRail({
   kind?: string | undefined;
   /** How many of that kind are picked; above one the heading counts them. */
   count?: number;
+  /**
+   * The verb whose command is running on the pick: it alone is lit, and the
+   * others step back, still there to change to.
+   */
+  running?: SelectionCalloutVerb['id'] | null;
 }) {
   const operation = content.operation;
   const validating = operation?.phase === 'validating';
@@ -310,6 +316,7 @@ export function SelectionRail({
         // A verb greyed by the hold says so; one the pick itself rules out
         // already carries its reason as its title.
         const reason = !enabled && !verb.disabled ? holdReason : null;
+        const lit = running === null ? verb.pressed : verb.id === running;
         return (
           <Tooltip
             key={verb.id}
@@ -318,11 +325,13 @@ export function SelectionRail({
           >
             <button
               type="button"
-              className={`command-rail selection-rail-verb${verb.pressed ? ' active' : ''}`}
+              className={`command-rail selection-rail-verb${
+                lit ? ' active' : running === null ? '' : ' is-dim'
+              }`}
               // Named for what it acts on, so it never shares a name with the
               // More tools tile or tool-card action of the same verb.
               aria-label={`Selection: ${verb.label}`}
-              aria-pressed={verb.pressed}
+              aria-pressed={lit}
               aria-disabled={!enabled}
               onClick={() => {
                 if (enabled) content.onVerb(verb.id);

@@ -145,7 +145,7 @@ test(
       'true'
     );
     await page.keyboard.press('Escape');
-    await expect(status).toContainText('Press Esc again to leave the sketch');
+    await expect(status).toContainText('Esc again leaves the sketch');
     await expect(rail).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(rail).toHaveCount(0);

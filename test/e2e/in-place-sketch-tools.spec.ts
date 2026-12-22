@@ -224,18 +224,24 @@ test('a picked region offers Loft, which takes it as the first section', async (
   await expect(canvas).toHaveAttribute('data-e2e-rendered-bodies', '1', {
     timeout: 30_000
   });
-  // A region pick arms Extrude; its card offers the other profile tools.
-  const card = page.getByRole('region', { name: 'Extrude operation' });
+  // A region pick arms Extrude; its Options offer the other profile tools.
+  const extrude = page.getByRole('group', { name: 'Extrude command' });
   await expect
     .poll(async () => {
       await pickProfile(canvas, 0);
-      return card.count();
+      return extrude.count();
     })
     .toBe(1);
-  await expect(card.getByRole('button', { name: 'Selection: Revolve' })).toBeVisible();
-  await expect(card.getByRole('button', { name: 'Selection: Sweep' })).toBeVisible();
-  await card.getByRole('button', { name: 'Selection: Loft' }).click();
-  await expect(card).toHaveCount(0);
+  await extrude.locator('details.in-place-command-options summary').click();
+  const others = extrude.getByRole('group', { name: 'Switch to' });
+  await expect(
+    others.getByRole('button', { name: 'Switch to Revolve' })
+  ).toBeVisible();
+  await expect(
+    others.getByRole('button', { name: 'Switch to Sweep' })
+  ).toBeVisible();
+  await others.getByRole('button', { name: 'Switch to Loft' }).click();
+  await expect(extrude).toHaveCount(0);
   const bar = page.locator('.in-place-command');
   await expect(bar).toContainText('next section');
   await pickProfile(canvas, 1);
@@ -355,7 +361,7 @@ test('Helical sweep runs in place: profile, then axis, then height and turns', a
   // the coil starts at the profile, along +X here, 2.5 apart, so three
   // turns end at (10, 0, 7.5) and 3.25 at (0, 10, 8.125).
   const turns = page.getByTestId('command-handle-turns');
-  await expect(turns).toHaveText('3 turns');
+  await expect(turns).toHaveText('Turns 3');
   // Framed on the coil, so its end and chip stand clear of the top bar.
   await page.keyboard.press('f');
   await waitForStillViewport(page);
@@ -380,7 +386,7 @@ test('Helical sweep runs in place: profile, then axis, then height and turns', a
     .poll(async () => (await commandHandles(canvas)).turns?.value ?? 0)
     .toBeGreaterThan(3.15);
   expect((await commandHandles(canvas)).turns!.value).toBeLessThan(3.35);
-  await expect(turns).not.toHaveText('3 turns');
+  await expect(turns).not.toHaveText('Turns 3');
   await expect(bar.getByRole('button', { name: /Done/ })).toBeEnabled({
     timeout: 30_000
   });
@@ -389,7 +395,7 @@ test('Helical sweep runs in place: profile, then axis, then height and turns', a
   await expect(keypad).toBeVisible();
   await keypad.locator('input').fill('5');
   await keypad.locator('input').press('Enter');
-  await expect(turns).toHaveText('5 turns');
+  await expect(turns).toHaveText('Turns 5');
   await expect(bar.getByRole('button', { name: /Done/ })).toBeEnabled({
     timeout: 30_000
   });

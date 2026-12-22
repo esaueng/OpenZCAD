@@ -837,10 +837,10 @@ test(
         )
       )
       .toBeCloseTo(lastValid, 4);
-    // The refusal and its Keep stand in the guidance row, no control open.
+    // The refusal and its Use stand in the guidance row, no control open.
     await page
       .locator('.edit-refusal.is-bar')
-      .getByRole('button', { name: /^Keep / })
+      .getByRole('button', { name: /^Use / })
       .click();
     await expect(page.getByRole('contentinfo')).toContainText(
       /Cylinder height set to \d+(\.\d+)? mm\./,
@@ -927,10 +927,10 @@ test(
       path: retainedPreview,
       contentType: 'image/png'
     });
-    // The refusal and its Keep stand in the guidance row, no control open.
+    // The refusal and its Use stand in the guidance row, no control open.
     await page
       .locator('.edit-refusal.is-bar')
-      .getByRole('button', { name: /^Keep / })
+      .getByRole('button', { name: /^Use / })
       .click();
     await expect(page.getByRole('contentinfo')).toContainText(
       'Cylinder height set to 33 mm.',
@@ -1115,11 +1115,12 @@ test('streams an exact extrude preview while a region drag is held', async ({
   await expect(canvas).toHaveAttribute('data-e2e-rendered-bodies', '1');
 
   // Create closes the extrude as every other create card closes (design
-  // review G15): no card, no selection callout, no handle and no chip are
-  // left up over the solid it just made.
+  // review G15): no card, no bar, no selection callout, no handle and no
+  // chip are left up over the solid it just made.
   await expect(
     page.getByRole('region', { name: 'Extrude operation' })
   ).toHaveCount(0);
+  await expect(extrudeBar(page)).toHaveCount(0);
   await expect(page.locator('.selection-callout-chip')).toHaveCount(0);
   await expect(chip).toBeHidden();
   await expect(canvas).not.toHaveAttribute('data-e2e-handle-x', /.+/);

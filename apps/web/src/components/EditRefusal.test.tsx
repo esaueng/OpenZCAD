@@ -124,11 +124,11 @@ describe('EditRefusal keeps Enter on its own buttons', () => {
   // armed, and the workspace's key handler took Enter on a focused Why? as
   // the pick's value entry: it opened the keypad and cancelled the press.
   it.each(['control', 'bar'] as const)(
-    'leaves Enter on Why? and Keep to them, %s variant',
+    'leaves Enter on Why? and Use to them, %s variant',
     (variant) => {
       render(
         <EditRefusal
-          operation={refused({ keepLastValidLabel: 'Keep 4 mm' })}
+          operation={refused({ keepLastValidLabel: 'Use 4 mm' })}
           variant={variant}
           unitLabel="mm"
         />
@@ -136,7 +136,7 @@ describe('EditRefusal keeps Enter on its own buttons', () => {
       const why = screen.getByRole('button', { name: 'Why?' });
       expect(enterSkipsExactEntry(why)).toBe(true);
       expect(
-        enterSkipsExactEntry(screen.getByRole('button', { name: 'Keep 4 mm' }))
+        enterSkipsExactEntry(screen.getByRole('button', { name: 'Use 4 mm' }))
       ).toBe(true);
       fireEvent.click(why);
       expect(
@@ -150,7 +150,7 @@ describe('EditRefusal keeps Enter on its own buttons', () => {
 
 // Preview check of #2466: in an inch view of a millimetre model the card
 // named a refused fillet's sizes in millimetres. They read in inches now,
-// and Try hands back the proved stored size itself.
+// and Use hands back the proved stored size itself.
 describe('EditRefusal in the display unit', () => {
   const inch = { units: 'mm', displayUnits: 'inch' } as const;
   const fillet = (refused: number, proven: number) =>
@@ -194,7 +194,7 @@ describe('EditRefusal in the display unit', () => {
       )
     ).toBeInTheDocument();
     fireEvent.click(
-      screen.getAllByRole('button', { name: 'Try 0.492 in' })[0]!
+      screen.getAllByRole('button', { name: 'Use 0.492 in' })[0]!
     );
     expect(onTrySize).toHaveBeenCalledWith(12.5);
   });
@@ -209,7 +209,7 @@ describe('EditRefusal in the display unit', () => {
       />
     );
     expect(
-      screen.getAllByRole('button', { name: 'Try 0.49996 in' }).length
+      screen.getAllByRole('button', { name: 'Use 0.49996 in' }).length
     ).toBeGreaterThan(0);
   });
 });

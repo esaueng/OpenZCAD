@@ -179,7 +179,7 @@ async function drawCenteredRectangle(page: Page, name: string) {
   await page.keyboard.press('5');
   await page.keyboard.press('0');
   await expect(page.locator('.sketch-dim-label')).toContainText(
-    'Height: 50 mm · Width: 80'
+    'Width 80 mm × Height 50 mm'
   );
   await page.keyboard.press('Enter');
   await expect(page.getByRole('contentinfo')).toContainText(
@@ -419,7 +419,7 @@ test(
         );
         await chooseBarOption(bar, 'Extent', 'Distance');
         await setBarValues(page, bar, { Distance: '10' });
-        await expect(bar).toContainText('Preview: New body', READY);
+        await expect(bar).toContainText('Auto: New body', READY);
         await finishInPlaceCommand(page, 'Extrude');
         await expect(canvas).toHaveAttribute(
           'data-e2e-rendered-bodies',

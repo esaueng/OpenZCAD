@@ -124,7 +124,7 @@ test('cuts two native profiles with explicit intent and retains it through undo 
   await page.keyboard.press('e');
   const auto = extrudeBar(page);
   await setInPlaceOptionValues(page, 'Extrude', { Distance: '5' });
-  await expect(auto).toContainText('Preview: New body', { timeout: 30_000 });
+  await expect(auto).toContainText('Auto: New body', { timeout: 30_000 });
   await page.evaluate(() => {
     (
       Reflect.get(window, '__extrudeValidationGate') as ExtrudeValidationGate
@@ -135,7 +135,7 @@ test('cuts two native profiles with explicit intent and retains it through undo 
   // cut checks, but its operation is no longer the one the bar promises.
   await expect(auto).toContainText('Checking preview');
   await expect(auto.getByText('Checking…', { exact: true })).toBeVisible();
-  await expect(auto).not.toContainText('Preview: New body');
+  await expect(auto).not.toContainText('Auto: New body');
   await expect
     .poll(() =>
       page.evaluate(
@@ -162,12 +162,12 @@ test('cuts two native profiles with explicit intent and retains it through undo 
       Reflect.get(window, '__extrudeValidationGate') as ExtrudeValidationGate
     ).release()
   );
-  await expect(auto).toContainText('Preview: Cut · Renamed plate', {
+  await expect(auto).toContainText('Auto: Cut · Renamed plate', {
     timeout: 30_000
   });
 
   await setInPlaceOptionValues(page, 'Extrude', { Distance: '5' });
-  await expect(auto).toContainText('Preview: New body', { timeout: 30_000 });
+  await expect(auto).toContainText('Auto: New body', { timeout: 30_000 });
   await revealModelPanel(page, 'Parameters');
   const allowance = page.getByLabel('Expression for allowance');
   await page.evaluate(() => {
@@ -196,9 +196,6 @@ test('cuts two native profiles with explicit intent and retains it through undo 
   const y = bounds.y + handle.y;
   await page.mouse.move(x, y);
   await page.mouse.down();
-  await expect(
-    page.getByRole('region', { name: 'Extrude operation' })
-  ).toHaveClass(/phase-dragging/);
   await page.keyboard.down('Shift');
   await page.mouse.move(
     x - handle.dx * handle.pixelsPerUnit * 11,
@@ -215,14 +212,14 @@ test('cuts two native profiles with explicit intent and retains it through undo 
   await expect(page.getByRole('contentinfo')).toContainText(
     'Parameter allowance updated.'
   );
-  await expect(auto).toContainText('Preview: Cut · Renamed plate', {
+  await expect(auto).toContainText('Auto: Cut · Renamed plate', {
     timeout: 30_000
   });
   await page.mouse.up();
   await auto.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(auto).toHaveCount(0);
 
-  for (const cancel of ['Escape', 'Dismiss'] as const) {
+  for (const cancel of ['Escape', 'Cancel'] as const) {
     await page.locator('.feature-row-main', { hasText: 'Bore layout' }).click();
     await page.keyboard.press('e');
     await chooseInPlaceOption(page, 'Extrude', 'Operation', 'Cut');
@@ -254,20 +251,16 @@ test('cuts two native profiles with explicit intent and retains it through undo 
         )
       )
       .toBeGreaterThan(0);
-    await expect(
-      page.getByRole('region', { name: 'Extrude operation' })
-    ).toHaveAttribute('aria-busy', 'true');
+    await expect(bar).toHaveAttribute('aria-busy', 'true');
     // The keypad goes with the Done it fed: nothing left to edit a value
     // that would not be the one committed.
     await expect(keypad).toHaveCount(0);
     if (cancel === 'Escape') await page.keyboard.press('Escape');
-    else await page.getByRole('button', { name: 'Dismiss Extrude' }).click();
+    else await bar.getByRole('button', { name: 'Cancel' }).click();
     await expect(page.getByRole('contentinfo')).toContainText(
       'Extrude canceled · the model is unchanged.'
     );
-    await expect(
-      page.getByRole('region', { name: 'Extrude operation' })
-    ).toHaveCount(0);
+    await expect(bar).toHaveCount(0);
     await page.evaluate(() =>
       (
         Reflect.get(window, '__extrudeValidationGate') as ExtrudeValidationGate
@@ -399,16 +392,16 @@ test('Auto uses the full typed distance to classify a thin overlap', async ({
 
   const bar = extrudeBar(page);
   await setInPlaceOptionValues(page, 'Extrude', { Distance: '0.01' });
-  await expect(bar).toContainText('Preview: New body', { timeout: 30_000 });
+  await expect(bar).toContainText('Auto: New body', { timeout: 30_000 });
   await setInPlaceOptionValues(page, 'Extrude', { Distance: '0.0104' });
-  await expect(bar).toContainText('Preview: Add', { timeout: 30_000 });
+  await expect(bar).toContainText('Auto: Add', { timeout: 30_000 });
   await setInPlaceOptionValues(page, 'Extrude', { Distance: 'reach' });
-  await expect(bar).toContainText('Preview: New body', { timeout: 30_000 });
+  await expect(bar).toContainText('Auto: New body', { timeout: 30_000 });
   await revealModelPanel(page, 'Parameters');
   const reach = page.getByLabel('Expression for reach');
   await reach.fill('0.0104 m');
   await reach.press('Enter');
-  await expect(bar).toContainText('Preview: Add', { timeout: 30_000 });
+  await expect(bar).toContainText('Auto: Add', { timeout: 30_000 });
   await setInPlaceOptionValues(page, 'Extrude', { Distance: '0.0104' });
   await bar.getByRole('button', { name: 'Done' }).click();
   await expect(bar).toHaveCount(0, { timeout: 30_000 });

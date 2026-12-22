@@ -167,7 +167,9 @@ test('Move: the edit card uses the gizmo card labels and closes after Apply', as
   await expect(gizmo).toBeVisible();
   await expect(row(page, /^Move/)).toHaveCount(0);
   await openMoveOptions(gizmo);
-  await expect(gizmo.getByText('dX', { exact: true })).toBeVisible();
+  await expect(
+    gizmo.getByRole('group', { name: 'Translation' }).getByText('X')
+  ).toBeVisible();
   await gizmo.getByLabel('Move X in mm').fill('10');
   await gizmo.getByRole('button', { name: 'Done' }).click();
   await expect(row(page, /^Move/)).toBeVisible();
@@ -176,12 +178,13 @@ test('Move: the edit card uses the gizmo card labels and closes after Apply', as
   const inspector = inspectorOf(page);
   // The same names the create card gave the same fields.
   for (const axis of ['X', 'Y', 'Z']) {
-    await expect(
-      inspector.getByText(`d${axis}`, { exact: true })
-    ).toBeVisible();
-    await expect(
-      inspector.getByText(`r${axis}`, { exact: true })
-    ).toBeVisible();
+    for (const row of ['Move', 'Rotate'] as const) {
+      await expect(
+        inspector
+          .getByRole('group', { name: row, exact: true })
+          .getByText(axis, { exact: true })
+      ).toBeVisible();
+    }
     await expect(
       inspector.getByRole('textbox', { name: `Rotate ${axis} in degrees` })
     ).toBeVisible();

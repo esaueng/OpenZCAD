@@ -291,7 +291,7 @@ describe('an in-place command drawn as the compact tray (U12 slice 4)', () => {
       )
     );
     expect(container.querySelector('.compact-step-chip')).toHaveTextContent(
-      'Needs attention'
+      'Not built'
     );
     expect(screen.getByRole('status')).toHaveTextContent(/too large/);
     expect(seen).toContain('half');

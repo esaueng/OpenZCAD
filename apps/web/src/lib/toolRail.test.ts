@@ -8,6 +8,7 @@ import {
   pinTool,
   railSections,
   recordRecentTool,
+  settleSuggestions,
   shiftPinnedTool,
   suggestedTools,
   unpinTool
@@ -116,7 +117,9 @@ describe('tool rail suggestions', () => {
     ]);
     // Pinned tools are already on the rail.
     expect(suggestedTools(IDLE, READY, DEFAULT_PINNED_TOOLS)).toEqual([
-      'sphere'
+      'sphere',
+      'cone',
+      'torus'
     ]);
   });
 
@@ -158,6 +161,35 @@ describe('tool rail suggestions', () => {
     expect(suggestedTools(edges, body, [], ['gear', 'chamfer'])).toEqual([
       'chamfer',
       'fillet'
+    ]);
+  });
+});
+
+describe('suggestions already on the rail', () => {
+  it('keeps each tool in its place while it is still suggested', () => {
+    // Shell was just used, so it now ranks first: it stays third.
+    expect(
+      settleSuggestions(
+        ['fillet', 'chamfer', 'shell'],
+        ['shell', 'fillet', 'chamfer']
+      )
+    ).toEqual(['fillet', 'chamfer', 'shell']);
+  });
+
+  it('puts a new tool where one went, and closes up a gap', () => {
+    expect(
+      settleSuggestions(
+        ['fillet', 'chamfer', 'shell'],
+        ['gear', 'fillet', 'chamfer']
+      )
+    ).toEqual(['fillet', 'chamfer', 'gear']);
+    expect(
+      settleSuggestions(['fillet', 'chamfer', 'shell'], ['shell'])
+    ).toEqual(['shell']);
+    expect(settleSuggestions([], ['box', 'sphere'])).toEqual(['box', 'sphere']);
+    expect(settleSuggestions(['revolve'], ['box', 'sphere'])).toEqual([
+      'box',
+      'sphere'
     ]);
   });
 });

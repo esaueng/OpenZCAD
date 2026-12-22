@@ -609,6 +609,8 @@ export interface InPlaceContext {
   linearSnap?: number | null;
   /** A body's bounding box, for references measured on it (a draft's base). */
   bodyBounds?(bodyId: BodyId): { min: Vector3; max: Vector3 } | null;
+  /** A body's name, for a line that says which body does what. */
+  bodyName?(bodyId: BodyId): string | undefined;
   /** The bodies already in the model (live, not hidden). */
   liveBodyIds?(): readonly BodyId[];
   /**
@@ -6650,6 +6652,27 @@ export function booleanOperandRoles(
   return roles;
 }
 
+/**
+ * What the picks come to, by name: which body is cut and which cuts it was
+ * nowhere in "2 bodies". Three bodies or more, or one with no name, count.
+ */
+function booleanSentence(
+  id: BooleanOperation,
+  names: readonly (string | undefined)[]
+): string {
+  const [base, tool] = names;
+  const count = `${names.length} bodies`;
+  if (id === 'subtract' && base) {
+    const tools = names.length === 2 ? tool : `${names.length - 1} bodies`;
+    if (tools) return `Cut ${tools} from ${base}`;
+  }
+  const pair =
+    names.length === 2 && base && tool ? `${base} and ${tool}` : null;
+  if (id === 'union') return `Join ${pair ?? count}`;
+  if (id === 'intersect') return `Keep what ${pair ?? count} share`;
+  return count;
+}
+
 const BOOLEAN_ORIGINAL_CHOICES = [
   { value: 'none', label: 'None' },
   { value: 'target', label: 'Base body' },
@@ -6690,7 +6713,7 @@ function booleanSpec(
         initial: 'none'
       }
     ],
-    hint(slots, options) {
+    hint(slots, options, ctx) {
       if (slots.bodies.length === 0) {
         return id === 'subtract'
           ? 'Click the body to cut from'
@@ -6704,7 +6727,12 @@ function booleanSpec(
       const keep = BOOLEAN_ORIGINAL_CHOICES.find(
         (choice) => choice.value === options?.keepOriginals
       );
-      return `${slots.bodies.length} bodies · Keep originals: ${keep?.label ?? 'None'} · pick more`;
+      const names = slots.bodies.map((body) => ctx?.bodyName?.(body.bodyId));
+      return `${booleanSentence(id, names)} · ${
+        keep && keep.value !== 'none'
+          ? `Keep originals: ${keep.label}`
+          : 'pick more'
+      }`;
     },
     ready: (slots) => slots.bodies.length >= 2,
     request(slots, _values, options) {
@@ -6848,6 +6876,30 @@ export function inPlaceBodyMode(
   if (!spec || takesFeatureFaces(spec, options)) return undefined;
   if (editing && spec.bodyMode && spec.editBodyMode) return spec.editBodyMode;
   return spec.bodyMode;
+}
+
+/**
+ * Whether every click the command takes names a whole body (a boolean, a
+ * scale), so the viewport preselects bodies rather than the face or edge
+ * under the pointer. A command that also reads a face or an edge, as a
+ * plane, an axis or a direction, keeps those.
+ */
+export function inPlaceTakesWholeBodies(
+  spec: InPlaceToolSpec | null | undefined,
+  options: Readonly<Record<string, string>> | undefined,
+  editing = false
+): boolean {
+  return Boolean(
+    spec &&
+    inPlaceBodyMode(spec, options, editing) &&
+    !spec.wantsPlane &&
+    !spec.wantsAxis &&
+    !spec.axisPicks &&
+    !spec.takeDirection &&
+    !spec.edgeMode &&
+    !inPlaceFaceMode(spec, options) &&
+    !inPlaceRefKinds(spec, options)?.length
+  );
 }
 
 /** Whether a face click names the feature that made it (M02). */

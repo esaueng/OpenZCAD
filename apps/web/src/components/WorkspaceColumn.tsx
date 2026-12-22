@@ -10,8 +10,6 @@ interface WorkspaceColumnProps {
    * browser in the drawer on the right, so Build passes none.
    */
   children?: ReactNode;
-  /** The mode's closing action (the sketch's Finish), at the column's foot. */
-  footer?: ReactNode;
 }
 
 /**
@@ -23,15 +21,13 @@ interface WorkspaceColumnProps {
 export function WorkspaceColumn({
   header,
   tools,
-  children,
-  footer
+  children
 }: WorkspaceColumnProps) {
   return (
     <div className="workspace-column">
       {header && <div className="workspace-column-header">{header}</div>}
       {tools && <div className="workspace-column-tools">{tools}</div>}
       {children && <div className="workspace-column-browser">{children}</div>}
-      {footer && <div className="workspace-column-footer">{footer}</div>}
     </div>
   );
 }

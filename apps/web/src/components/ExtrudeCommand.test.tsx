@@ -88,8 +88,55 @@ describe('in-place Extrude bar', () => {
         tolerance: 1e-6
       }
     });
+    expect(screen.getByRole('status')).toHaveTextContent(/^Auto: Cut · Plate/);
+  });
+
+  it('offers the region’s other tools under Options', () => {
+    const onSwitch = vi.fn();
+    setup({
+      switches: [
+        { id: 'tool:revolve', label: 'Revolve' },
+        {
+          id: 'tool:loft',
+          label: 'Loft',
+          disabledReason: 'Loft needs a second closed profile'
+        }
+      ],
+      onSwitch
+    });
+    const group = screen.getByRole('group', {
+      name: 'Switch to',
+      hidden: true
+    });
+    within(group)
+      .getByRole('button', { name: 'Switch to Revolve', hidden: true })
+      .click();
+    expect(onSwitch).toHaveBeenCalledExactlyOnceWith('tool:revolve');
+    const loft = within(group).getByRole('button', {
+      name: 'Switch to Loft',
+      hidden: true
+    });
+    expect(loft).toBeDisabled();
+    expect(loft).toHaveAttribute('title', 'Loft needs a second closed profile');
+  });
+
+  it('leaves for another tool while its check runs', () => {
+    const onSwitch = vi.fn();
+    setup({
+      disabled: true,
+      switches: [{ id: 'tool:revolve', label: 'Revolve' }],
+      onSwitch
+    });
+    screen
+      .getByRole('button', { name: 'Switch to Revolve', hidden: true })
+      .click();
+    expect(onSwitch).toHaveBeenCalledExactlyOnceWith('tool:revolve');
+  });
+
+  it('says a typed zero in a sentence of its own', () => {
+    setup({ entryRefusal: 'Distance: Enter a distance other than 0.' });
     expect(screen.getByRole('status')).toHaveTextContent(
-      /^Preview: Cut · Plate/
+      /^Enter a distance other than 0\.$/
     );
   });
 
@@ -113,7 +160,7 @@ describe('in-place Extrude bar', () => {
     const advisory = 'Section view hides this change';
     const status = screen.getByRole('status');
     expect(status).toHaveAttribute('aria-live', 'polite');
-    expect(status).toHaveTextContent(`Preview: Cut · Plate · ${advisory}`);
+    expect(status).toHaveTextContent(`Auto: Cut · Plate · ${advisory}`);
     expect(within(status).getByText(advisory, { exact: true }).tagName).toBe(
       'SPAN'
     );
@@ -127,7 +174,7 @@ describe('in-place Extrude bar', () => {
     await user.click(button);
 
     expect(showFullModel).toHaveBeenCalledOnce();
-    expect(status).toHaveTextContent(/^Preview: Cut · Plate/);
+    expect(status).toHaveTextContent(/^Auto: Cut · Plate/);
     expect(status).not.toHaveTextContent(advisory);
     expect(button).not.toBeInTheDocument();
     expect(commandRef.current?.text('distance')).toBe('2 - thickness');
@@ -188,7 +235,7 @@ describe('in-place Extrude bar', () => {
 
     act(() => commandRef.current?.setValue('distance', '10'));
     update({ resolvedChoice: cut });
-    expect(status).toHaveTextContent(/^Preview: Cut · Plate/);
+    expect(status).toHaveTextContent(/^Auto: Cut · Plate/);
 
     act(() => commandRef.current?.setValue('distance', '20'));
     update({ resolvedChoice: cut, previewPending: true });
@@ -204,7 +251,7 @@ describe('in-place Extrude bar', () => {
         tolerance: 1e-6
       }
     });
-    expect(status).toHaveTextContent(/^Preview: New body/);
+    expect(status).toHaveTextContent(/^Auto: New body/);
   });
 
   // U11: a value the kernel refuses is said in the bar after the input that
@@ -223,12 +270,12 @@ describe('in-place Extrude bar', () => {
       resolvedChoice: cut
     });
     const status = screen.getByRole('status');
-    expect(status).toHaveTextContent(/^Preview: Cut · Plate/);
+    expect(status).toHaveTextContent(/^Auto: Cut · Plate/);
 
     act(() => commandRef.current?.setValue('draftAngle', '40'));
     update({ valueRefusal: refusal });
     expect(status).toHaveTextContent(`Draft angle: ${refusal}`);
-    expect(status).not.toHaveTextContent('Preview: Cut');
+    expect(status).not.toHaveTextContent('Auto: Cut');
 
     // A later change does not take the blame for a refusal it did not cause.
     act(() => commandRef.current?.setValue('distance', '-3'));
@@ -242,7 +289,7 @@ describe('in-place Extrude bar', () => {
     expect(status).toHaveTextContent(`Distance: ${refusal}`);
 
     update({ valueRefusal: null, resolvedChoice: cut });
-    expect(status).toHaveTextContent(/^Preview: Cut · Plate/);
+    expect(status).toHaveTextContent(/^Auto: Cut · Plate/);
   });
 
   // Review of #1769: the region's arrow sets the distance only on release,

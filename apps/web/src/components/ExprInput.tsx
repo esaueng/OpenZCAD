@@ -34,8 +34,8 @@ interface ExprInputProps {
   error?: string;
   /**
    * Accessible name when it should say more than the visible label — the
-   * Move card shows "dX" and names the field "Move X in mm", as the gizmo
-   * that creates a Move does.
+   * Move card's Move row shows "X" and names the field "Move X in mm", as
+   * the gizmo that creates a Move does.
    */
   ariaLabel?: string;
   /**
