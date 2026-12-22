@@ -1941,6 +1941,61 @@ button.history-row-blocked:hover {
   padding: 12px;
 }
 
+/* On a phone: the foot of the screen, over the tabs, at a finger's size. */
+.object-appearance.is-sheet {
+  inset: auto 0 0;
+  width: auto;
+  max-height: 70dvh;
+  gap: var(--sp-3);
+  padding: var(--sp-3) max(var(--sp-4), env(safe-area-inset-right))
+    max(var(--sp-3), env(safe-area-inset-bottom))
+    max(var(--sp-4), env(safe-area-inset-left));
+  border-width: 1px 0 0;
+  border-radius: 16px 16px 0 0;
+  box-shadow: var(--shadow-3);
+}
+
+.object-appearance.is-sheet .object-appearance-heading {
+  font-size: var(--fs-md);
+  font-weight: var(--fw-semibold);
+}
+
+.object-appearance.is-sheet .object-appearance-heading small {
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-regular);
+}
+
+.object-appearance.is-sheet .color-picker {
+  gap: var(--sp-3);
+}
+
+.object-appearance.is-sheet .appearance-inputs,
+.object-appearance.is-sheet .appearance-inputs input[type='range'] {
+  flex: 1;
+}
+
+.object-appearance.is-sheet .color-picker-sv {
+  height: 160px;
+}
+
+.object-appearance.is-sheet .color-picker-hue {
+  height: 20px;
+}
+
+.object-appearance.is-sheet .color-picker-hue .color-picker-cursor {
+  width: 24px;
+  height: 24px;
+}
+
+/* Two even rows; filling the width left the last swatch on its own. */
+.object-appearance.is-sheet .color-picker-presets {
+  grid-template-columns: repeat(5, 1fr);
+}
+
+.object-appearance:focus {
+  outline: none;
+}
+
 .object-appearance-heading {
   display: flex;
   justify-content: space-between;

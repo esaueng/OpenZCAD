@@ -555,6 +555,14 @@
     width: 44px;
     height: 44px;
   }
+
+  .color-picker-hex input {
+    height: 44px;
+  }
+
+  .appearance-reset {
+    min-height: 44px;
+  }
 }
 
 /* The sketch relations, in two columns: thirteen of them in one would be
