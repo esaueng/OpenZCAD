@@ -20,6 +20,10 @@ import { whenSheetSettles, whenWindowTurns } from './CompactTray';
  * owed back is dropped as the next sheet rises: given back late, it ran
  * over the new sheet (the iPhone 17 Pro Max simulator review).
  *
+ * A sheet stands only as tall as what it holds, so it asks again as that
+ * grows: Joints' short page left the model in view, and the card its Add
+ * opened there covered the part it said to tap.
+ *
  * A screen turned (on an iPad, its window made wider or narrower) asks too,
  * with or without a sheet: the viewer fits again a view that was a fit, and
  * brings back a model the turn cropped or left off the screen.
@@ -61,13 +65,30 @@ export function useStageRoom({
   }, [request, root, stands]);
   useEffect(() => {
     if (!stands || !asks || !request) return;
-    const since = performance.now();
+    const sheet = sheetIn(root.current);
     let withdraw: (() => void) | undefined;
-    const stop = whenSheetSettles(sheetIn(root.current), () => {
-      withdraw = request({ since });
+    let stop: (() => void) | undefined;
+    // The tallest it has stood, once settled: null until it first has.
+    let tallest: number | null = null;
+    const ask = () => {
+      const since = performance.now();
+      stop = whenSheetSettles(sheet, () => {
+        stop = undefined;
+        const height = heightOf(sheet);
+        // Pulled up and let go, it came back to where it was.
+        if (tallest !== null && height <= tallest + GROWN_PX) return;
+        tallest = height;
+        withdraw?.();
+        withdraw = request({ since });
+      });
+    };
+    ask();
+    const grown = watchHeight(sheet, (height) => {
+      if (!stop && tallest !== null && height > tallest + GROWN_PX) ask();
     });
     return () => {
-      stop();
+      grown();
+      stop?.();
       withdraw?.();
     };
   }, [asks, request, root, stands]);
@@ -105,6 +126,24 @@ export function useStageRoom({
 
 function sheetIn(chrome: HTMLElement | null): Element | null {
   return chrome?.querySelector('.compact-sheet') ?? null;
+}
+
+/** More than a line's reflow: a sheet this much taller covers more model. */
+const GROWN_PX = 24;
+
+function heightOf(sheet: Element | null): number {
+  return sheet?.getBoundingClientRect().height ?? 0;
+}
+
+/** Runs `run` with the sheet's height as it changes. Returns a cancel. */
+function watchHeight(
+  sheet: Element | null,
+  run: (height: number) => void
+): () => void {
+  if (!sheet || typeof ResizeObserver === 'undefined') return () => {};
+  const observer = new ResizeObserver(() => run(heightOf(sheet)));
+  observer.observe(sheet);
+  return () => observer.disconnect();
 }
 
 /** Runs `run` as the window changes width, not as a keyboard shortens it. */

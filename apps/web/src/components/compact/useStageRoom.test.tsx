@@ -96,6 +96,45 @@ describe('useStageRoom', () => {
     expect(withdraws[0]).not.toHaveBeenCalled();
   });
 
+  // Joints' short page left the model in view; the card its Add opened in
+  // the same sheet covered the part it said to tap, and nothing asked again.
+  it('asks again as the sheet grows taller, not as it shrinks', async () => {
+    let height = 300;
+    let resized = () => {};
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(run: () => void) {
+          resized = run;
+        }
+        observe() {}
+        disconnect() {}
+      }
+    );
+    const box = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(() => new DOMRect(0, 0, 390, height));
+    try {
+      const { covering, request } = viewer();
+      render(<Chrome request={request} />);
+      await waitFor(() => expect(covering()).toHaveLength(1));
+      height = 430;
+      resized();
+      await waitFor(() => expect(covering()).toHaveLength(2));
+      expect(covering()[1]!.since!).toBeGreaterThan(covering()[0]!.since!);
+      height = 300;
+      resized();
+      // Pulled up by its grabber and let go, it stands where it was.
+      height = 460;
+      resized();
+      height = 430;
+      await settle();
+      expect(covering()).toHaveLength(2);
+    } finally {
+      box.mockRestore();
+    }
+  });
+
   // Review of #2712: put away while it still rose, the request fired anyway
   // and the viewer reframed for a sheet that was not there.
   it('never asks when the sheet goes before it settles', async () => {

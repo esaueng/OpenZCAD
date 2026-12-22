@@ -369,8 +369,12 @@ for (const width of [1440, 390]) {
       await page
         .getByRole('textbox', { name: 'Project name', exact: true })
         .fill('Design polish');
+      // A phone's start screen offers it once, from its first row.
       await page
-        .getByRole('button', { name: 'Create a project', exact: true })
+        .getByRole('button', {
+          name: width === 390 ? 'New project' : 'Create a project',
+          exact: true
+        })
         .click();
       await expect(
         page.getByRole('button', { name: 'Build', exact: true })
