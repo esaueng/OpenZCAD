@@ -30,7 +30,6 @@ import {
   unitSymbol
 } from '../../lib/assembly/assemblyUi';
 import { TOUCH_ONLY_QUERY, useMediaQuery } from '../../hooks/useMediaQuery';
-import { useCardFocus } from '../../lib/useCardFocus';
 import { JointKindIcon } from './JointKindIcon';
 import { useAssemblyModel } from './useAssemblyModel';
 
@@ -73,9 +72,6 @@ function JointToolForm({
 }) {
   const model = useAssemblyModel(document);
   const set = document.assembly;
-  // The title, not the part list under it: a focused list keeps J, Esc and
-  // the view keys for itself.
-  const heading = useCardFocus<HTMLHeadingElement>();
   // Until a type is chosen by hand, the picks choose it.
   const [chosen, setChosen] = useState(false);
   const suggested =
@@ -156,15 +152,9 @@ function JointToolForm({
   };
 
   return (
-    <section
-      className="assembly-joint-tool"
-      aria-label="Add joint"
-      data-card-focus=""
-    >
+    <section className="assembly-joint-tool" aria-label="Add joint">
       <header className="assembly-joint-tool-header">
-        <h2 ref={heading} tabIndex={-1} className="assembly-panel-title">
-          Add joint
-        </h2>
+        <h2 className="assembly-panel-title">Add joint</h2>
         <button
           type="button"
           className="assembly-icon-button"

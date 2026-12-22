@@ -6458,7 +6458,7 @@ describe('DrawingWorkspace in the compact workspace (U12 slice 9)', () => {
     expect(onStatus).not.toHaveBeenCalledWith(
       expect.stringMatching(/broken annotation/)
     );
-    fireEvent.click(page.getByRole('button', { name: 'Back' }));
+    fireEvent.click(page.getByRole('button', { name: 'Close sheet' }));
     page = await openPage('Views');
     fireEvent.click(
       within(
@@ -6468,7 +6468,7 @@ describe('DrawingWorkspace in the compact workspace (U12 slice 9)', () => {
     fireEvent.click(await page.findByRole('button', { name: 'Delete view' }));
     expect(onCommand.mock.calls.at(-1)![0].kind).toBe('drawing.view.delete');
     expect(onAnnounceUndoable).toHaveBeenCalledTimes(2);
-    fireEvent.click(page.getByRole('button', { name: 'Back' }));
+    fireEvent.click(page.getByRole('button', { name: 'Close sheet' }));
     page = await openPage('Sheets');
     fireEvent.click(page.getByRole('button', { name: 'Delete Sheet 2' }));
     expect(onCommand.mock.calls.at(-1)![0].kind).toBe('drawing.sheet.delete');
