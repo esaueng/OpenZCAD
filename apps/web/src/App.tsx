@@ -43063,6 +43063,7 @@ export function App() {
       : pageTitle({
           projectName: doc?.name ?? null,
           privateName: encryptedProjectOpen || Boolean(assistantHeldEncrypted),
+          share: shareSession,
           settingsOpen
         })
   );
