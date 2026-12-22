@@ -158,7 +158,10 @@ export function toolFits(
 /**
  * What the document is ready for with nothing picked, most telling first: a
  * closed profile wants a solid made from it, two bodies a boolean, one body
- * its edges finished, and an empty document something to start from.
+ * its edges finished, and a document with no body something to start from.
+ * Long enough to fill the rail's three places past the default pins: it
+ * holds them all whatever is in them, and with two the third read as a
+ * missing icon over the More button.
  */
 function idleCandidates(availability: ToolAvailability): ToolId[] {
   const closed =
@@ -167,8 +170,9 @@ function idleCandidates(availability: ToolAvailability): ToolId[] {
   const tools: ToolId[] = [];
   if (closed > 0) tools.push('extrude', 'revolve');
   if (bodies >= 2) tools.push('union', 'subtract');
-  if (bodies >= 1) tools.push('fillet', 'hole', 'chamfer', 'shell');
-  if (bodies === 0 && availability.sketchCount === 0) {
+  if (bodies >= 1) {
+    tools.push('fillet', 'hole', 'chamfer', 'shell', 'mirror', 'split');
+  } else {
     tools.push('sketch', 'box', 'cylinder', 'sphere', 'cone', 'torus');
   }
   return tools;

@@ -2589,11 +2589,19 @@ button.command-rail svg {
   div.command-rail .command-more {
     grid-column: 1 / -1;
   }
+
+  /* An odd suggestion stands over Tools, on the rail's middle: at the row's
+     start the place beside it read as a missing icon. */
+  .command-rail-suggested > button.command-rail:last-child:nth-child(odd) {
+    grid-column: var(--tool-rail-last, 1 / -1);
+  }
 }
 
 @media (pointer: coarse) and (max-height: 540px) {
   .workspace.column-layout:has(.command-rail) {
     --tool-rail-columns: 3;
+    /* Three fill a row of three. */
+    --tool-rail-last: auto;
   }
 }
 
@@ -3202,8 +3210,9 @@ button.command-rail.is-suggested {
 }
 
 /* A row is the tool's button and its pin. The pin shows on hover and
-   focus, over the row's own end, so a hint has the whole width until then,
-   and stays, filled, while the tool is pinned. */
+   focus, at the row's own end, and stays, filled, while the tool is pinned.
+   A hint has the whole width until then, and ends before the pin while it
+   shows. */
 .command-tile-row {
   position: relative;
   display: flex;
@@ -3215,13 +3224,15 @@ button.command-rail.is-suggested {
   opacity: 0;
 }
 
-.command-tile-row:not(.is-pinned) .command-tile-pin:not(:hover) {
-  background: var(--color-surface-hover);
-}
-
 .command-tile-row:not(.is-pinned) .command-tile-pin {
   position: absolute;
   right: 2px;
+}
+
+@media (hover: hover) {
+  .command-tile-row:not(.is-pinned):is(:hover, :focus-within) .command-tile {
+    padding-right: 30px;
+  }
 }
 
 .command-tile-row:hover .command-tile-pin,

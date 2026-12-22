@@ -63,7 +63,7 @@ const NOTHING: CommandSelection = {
 const TOOL_COUNT = Object.keys(TOOL_META).length;
 
 /** With one body and no sketch, nothing picked: what the rail suggests. */
-const IDLE_SUGGESTIONS: ToolId[] = ['chamfer', 'shell'];
+const IDLE_SUGGESTIONS: ToolId[] = ['chamfer', 'shell', 'mirror'];
 
 /** The rail with the drawer's state and the pins held the way App holds them. */
 function Harness({
