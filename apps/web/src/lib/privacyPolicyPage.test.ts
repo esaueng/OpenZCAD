@@ -293,9 +293,13 @@ describe('privacy policy page', () => {
     expect(sectionText('assistant')).toContain('Your own AI agent');
     // Deleting only the profile keeps the account's comments.
     expect(sectionText('deletion')).toContain('Comments you wrote stay');
-    // Nothing erases `resolved_by_name` on other people's threads.
+    // Migration 0087 clears the resolver with the account.
     expect(sectionText('deletion')).toContain(
-      'your name stays on threads others started'
+      'threads you marked resolved stay resolved, without your name'
+    );
+    // `AgentRelayAccount.erase`, for both the profile and all data.
+    expect(sectionText('assistant')).toContain(
+      'or when you delete your cloud profile or all cloud data'
     );
   });
 

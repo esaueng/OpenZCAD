@@ -44,12 +44,12 @@ without a new commitment. Review these before merge:
   deletion path for them.
 - App Attest key records (iPhone and iPad): "kept without a set expiry". The
   code has no deletion path for them, and deleting a profile leaves them.
-- Names on comments: deleting an account leaves its name on other people's
-  threads it marked resolved in standard projects. The table keeps no account
-  id for the resolver, so the code cannot find those rows. Comments made
-  through a share link have no account and stay too.
+- Names on comments: comments made through a share link have no account, so
+  deleting an account leaves them. Its name on threads it marked resolved goes
+  with "Delete all cloud data" (migration 0087) and stays when only the
+  profile is deleted.
 - Your own AI agent: the monthly data count is kept per account id until the
-  month ends. Deleting the account does not clear it.
+  month ends or the profile is deleted.
 - Emails about terms and prices (section 12): the app sends neither. They
   match the promises in the website's Terms. Send them through Cloudflare's
   email service, to the accounts of both channels, or change that section.
