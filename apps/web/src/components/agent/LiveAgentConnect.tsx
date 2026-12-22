@@ -304,7 +304,7 @@ function Modal({
     <div className="modal-backdrop confirm-backdrop">
       <div
         ref={ref}
-        className="live-agent-card"
+        className="live-agent-card oz-dialog"
         role="dialog"
         aria-modal="true"
         aria-label={label}
@@ -381,7 +381,7 @@ function ConnectCodeDialog({ requestId }: { requestId: number }) {
             {error}
           </p>
         ) : null}
-        <div className="live-agent-actions">
+        <div className="oz-dialog-footer">
           <button
             type="button"
             className="secondary"
@@ -538,7 +538,7 @@ function ConnectCard({
           </p>
         </>
       )}
-      <div className="live-agent-actions">
+      <div className="oz-dialog-footer">
         <button type="button" className="secondary" onClick={decline}>
           {view.phase === 'comparing' ? 'Codes differ' : 'Decline'}
         </button>

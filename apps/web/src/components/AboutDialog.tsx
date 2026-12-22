@@ -268,7 +268,7 @@ function DialogFrame({
     >
       <div
         ref={dialogRef}
-        className={`about-dialog ${className}`}
+        className={`about-dialog oz-dialog is-framed ${className}`}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}

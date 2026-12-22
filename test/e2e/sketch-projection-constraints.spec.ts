@@ -8,7 +8,8 @@ import {
 } from '@openzcad/geometry';
 import { createExactKernelAdapter } from '@openzcad/kernel-adapter/exact';
 import {
-  requireExactBody, PROJECT_DOCUMENT_SCHEMA_VERSION,
+  requireExactBody,
+  PROJECT_DOCUMENT_SCHEMA_VERSION,
   toUserId,
   type ProjectDocument,
   type SketchConstraintData,
@@ -230,7 +231,10 @@ async function plateGeometry(
     .poll(async () => {
       const body = (await stored(page)).derived.bodyRepresentations[f.plateId];
       return body
-        ? [rounded(requireExactBody(body).volume), rounded(body.bbox.max.x - body.bbox.min.x)]
+        ? [
+            rounded(requireExactBody(body).volume),
+            rounded(body.bbox.max.x - body.bbox.min.x)
+          ]
         : [];
     }, READY)
     .toEqual([width * 6 * 3, width]);
@@ -524,7 +528,7 @@ test('a linked edge rebuilds its constrained plate and SVG without a manual solv
     path: testInfo.outputPath('constrained-plate-sketch-resized.png')
   });
   await page
-    .getByRole('button', { name: 'Finish Sketch', exact: true })
+    .getByRole('button', { name: 'Finish sketch', exact: true })
     .click();
   await plate(page, f, 32);
   await page.getByRole('button', { name: 'Undo', exact: true }).click();
@@ -551,7 +555,7 @@ test('a linked edge rebuilds its constrained plate and SVG without a manual solv
     path: testInfo.outputPath('constrained-plate-unlinked.png')
   });
   await page
-    .getByRole('button', { name: 'Finish Sketch', exact: true })
+    .getByRole('button', { name: 'Finish sketch', exact: true })
     .click();
   await releasedPlate(page, f);
   await page.getByRole('button', { name: 'Undo', exact: true }).click();

@@ -685,7 +685,7 @@ test('places, retypes, solves, and undoes a driving angle dimension', async ({
 
   await page.screenshot({ path: '/tmp/openzcad-sketch-driving-dimension.png' });
   await page
-    .getByRole('button', { name: 'Finish Sketch', exact: true })
+    .getByRole('button', { name: 'Finish sketch', exact: true })
     .click();
   await expect(canvasDimension).toHaveCount(0);
 });
@@ -791,7 +791,7 @@ test('edits a canvas radius with expressions, refuses zero, and undoes the solve
   await expect(label).toContainText('R radius_target = 7 mm');
   await page.screenshot({ path: '/tmp/openzcad-sketch-radius.png' });
   await page
-    .getByRole('button', { name: 'Finish Sketch', exact: true })
+    .getByRole('button', { name: 'Finish sketch', exact: true })
     .click();
   await expect(label).toHaveCount(0);
   expect(pageErrors).toEqual([]);
@@ -842,7 +842,7 @@ test('clears every transient sketch HUD overlay when finishing a sketch', async 
   // Exact: the sketch status names this control, and the activity-log button
   // folds the status into its own accessible name.
   await page
-    .getByRole('button', { name: 'Finish Sketch', exact: true })
+    .getByRole('button', { name: 'Finish sketch', exact: true })
     .click();
   await expect(page.getByRole('toolbar', { name: 'Sketch tools' })).toHaveCount(
     0
@@ -1017,7 +1017,7 @@ test('shows profile readiness and preserves exact entity edits through extrude a
     path: test.info().outputPath('sketch-overview.png')
   });
   await page
-    .getByRole('button', { name: 'Finish Sketch', exact: true })
+    .getByRole('button', { name: 'Finish sketch', exact: true })
     .click();
   await expect(overview).toHaveCount(0);
   await expect(page.getByText('Editing Sketch:', { exact: false })).toHaveCount(

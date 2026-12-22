@@ -68,7 +68,7 @@
   display: none;
 }
 
-/* A region extrude's Edit Sketch is the desktop's shortcut, placed under
+/* A region extrude's Edit sketch is the desktop's shortcut, placed under
    its top bar's islands. The compact stage's top is the status line's
    (below), where it stood over "Extruded region…" and its Undo and then
    floated bare over the model (the iPhone review); the phone opens the
@@ -160,7 +160,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 17px;
+  font-size: var(--fs-base);
   font-weight: var(--fw-semibold);
   color: var(--color-text);
 }
@@ -259,7 +259,7 @@
   border-radius: 999px;
   background: var(--color-accent-dim);
   color: var(--color-accent);
-  font-size: 15px;
+  font-size: var(--fs-sm);
   font-weight: var(--fw-semibold);
   cursor: pointer;
 }
@@ -271,7 +271,7 @@
 }
 
 .compact-mode-chevron {
-  transition: transform 160ms ease-out;
+  transition: transform var(--dur-fast) var(--ease-out);
 }
 
 .compact-mode-button[aria-expanded='true'] .compact-mode-chevron {
@@ -294,7 +294,7 @@
   box-shadow: var(--shadow-popover);
   z-index: var(--z-popover);
   transform-origin: top right;
-  animation: compact-mode-menu-in 140ms ease-out;
+  animation: compact-mode-menu-in var(--dur-fast) var(--ease-out);
 }
 
 @keyframes compact-mode-menu-in {
@@ -356,7 +356,7 @@
 }
 
 .compact-mode-item-label {
-  font-size: 15px;
+  font-size: var(--fs-sm);
   font-weight: var(--fw-semibold);
   line-height: 1.2;
 }
@@ -386,7 +386,7 @@
      review). */
   background: var(--color-surface);
   z-index: calc(var(--z-panel-float) + 2);
-  transition: opacity 200ms ease-out;
+  transition: opacity var(--dur-base) var(--ease-out);
 }
 
 /* The panel bar stays live over a full sheet (it switches the sheet's
@@ -431,7 +431,7 @@
 }
 
 .compact-tab-label {
-  font-size: 11px;
+  font-size: var(--fs-tab);
   font-weight: var(--fw-semibold);
   line-height: 1.1;
 }
@@ -514,7 +514,7 @@
   gap: var(--sp-2);
   padding: var(--sp-1) var(--sp-3);
   border-radius: 22px;
-  font-size: 15px;
+  font-size: var(--fs-sm);
   text-align: start;
 }
 
@@ -541,7 +541,7 @@
   gap: var(--sp-2);
   padding: 0 var(--sp-2) 0 var(--sp-3);
   border-radius: 999px;
-  font-size: 15px;
+  font-size: var(--fs-sm);
 }
 
 .compact-selection-dot {
@@ -585,7 +585,7 @@
   pointer-events: auto;
   overflow: hidden;
   /* A short spring between heights. */
-  transition: height 320ms cubic-bezier(0.32, 1.25, 0.5, 1);
+  transition: height var(--dur-sheet) var(--ease-sheet);
 }
 
 /* A page lowered to peek keeps its head (Back, the title, Close) over a
@@ -773,7 +773,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 15px;
+  font-size: var(--fs-sm);
   font-weight: var(--fw-semibold);
   color: var(--color-text);
 }
@@ -807,7 +807,7 @@
 }
 
 .compact-sheet-head.is-top-level .compact-sheet-title {
-  font-size: 20px;
+  font-size: var(--fs-lg);
 }
 
 /* Close is a quiet 30px disc inside its 44px target, as an iOS sheet
@@ -848,11 +848,13 @@
    the leading edge (BottomSheet's data-nav), as a navigation stack does.
    A page a drag already drew (data-nav="drag") stands as it is. */
 .compact-sheet[data-nav='push'] > .compact-sheet-body[data-page] {
-  animation: compact-page-in-push 240ms cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
+  animation: compact-page-in-push var(--dur-base) var(--ease-emphasized)
+    backwards;
 }
 
 .compact-sheet[data-nav='pop'] > .compact-sheet-body {
-  animation: compact-page-in-pop 240ms cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
+  animation: compact-page-in-pop var(--dur-base) var(--ease-emphasized)
+    backwards;
 }
 
 @keyframes compact-page-in-push {
@@ -880,7 +882,7 @@
 /* All tools opened from its button: the grid comes in tile by tile, in
    reading order (AllToolsSheet's --i), the first sixteen staggered. */
 .compact-sheet[data-nav='push'] .compact-tool-grid > li {
-  animation: compact-tile-in 280ms cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
+  animation: compact-tile-in var(--dur-base) var(--ease-emphasized) backwards;
   animation-delay: calc(min(var(--i, 0), 16) * 12ms);
 }
 
@@ -1009,8 +1011,8 @@
 .compact-sheet-body[data-page] {
   touch-action: pan-y;
   transition:
-    transform 200ms cubic-bezier(0.2, 0.8, 0.2, 1),
-    opacity 200ms ease-out;
+    transform var(--dur-base) var(--ease-emphasized),
+    opacity var(--dur-base) var(--ease-out);
 }
 
 .compact-sheet-body[data-page].is-swiping {
@@ -1114,7 +1116,7 @@
   border-radius: var(--radius-md);
   background: transparent;
   color: var(--color-text);
-  font-size: 17px;
+  font-size: var(--fs-base);
   text-align: left;
   cursor: pointer;
 }
@@ -1292,7 +1294,7 @@
 }
 
 .compact-tray-label {
-  font-size: 13px;
+  font-size: var(--fs-xs);
   font-weight: var(--fw-semibold);
 }
 
@@ -1300,7 +1302,7 @@
   margin: 0;
   padding: 0 var(--sp-2) var(--sp-1);
   color: var(--color-text-muted);
-  font-size: 13px;
+  font-size: var(--fs-xs);
   line-height: 1.35;
 }
 
@@ -1326,7 +1328,7 @@
   border: 0;
   border-radius: 0;
   box-shadow: none;
-  font-size: 15px;
+  font-size: var(--fs-sm);
 }
 
 .app-shell[data-shell='compact']
@@ -1363,7 +1365,7 @@
   flex: 0 1 auto;
   margin-right: auto;
   padding: 6px 12px;
-  font-size: 15px;
+  font-size: var(--fs-sm);
 }
 
 .in-place-command.refused .compact-step-chip {
@@ -1381,7 +1383,7 @@
   gap: var(--sp-1);
   padding: 0 var(--sp-3);
   border-radius: 999px;
-  font-size: 15px;
+  font-size: var(--fs-sm);
 }
 
 .app-shell[data-shell='compact'] .compact-tray-row > .in-place-command-cancel {
@@ -1426,7 +1428,7 @@
   max-height: none;
   white-space: normal;
   overflow-wrap: anywhere;
-  font-size: 15px;
+  font-size: var(--fs-sm);
   line-height: 1.4;
 }
 
@@ -1443,7 +1445,7 @@
   min-height: var(--compact-target);
   justify-content: center;
   border-radius: 999px;
-  font-size: 15px;
+  font-size: var(--fs-sm);
 }
 
 .app-shell[data-shell='compact']
@@ -1541,12 +1543,12 @@
 .app-shell[data-shell='compact'] .in-place-param-field input {
   min-width: var(--compact-target);
   min-height: var(--compact-target);
-  font-size: 17px;
+  font-size: var(--fs-base);
 }
 
 .app-shell[data-shell='compact'] .numeric-keypad .keypad-value {
   min-height: var(--compact-target);
-  font-size: 17px;
+  font-size: var(--fs-base);
 }
 
 /* Fields and menus in the sheet (a Move's numbers and body, a feature
@@ -1987,7 +1989,7 @@
   margin: 0;
   padding: 0 var(--sp-1);
   color: var(--color-text-muted);
-  font-size: 15px;
+  font-size: var(--fs-sm);
   font-weight: var(--fw-semibold);
 }
 
@@ -2050,7 +2052,7 @@
   -webkit-line-clamp: 2;
   max-width: 100%;
   overflow: hidden;
-  font-size: 13px;
+  font-size: var(--fs-xs);
   line-height: 16px;
   text-align: center;
 }
@@ -2100,7 +2102,7 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: 13px;
+    font-size: var(--fs-xs);
   }
 
   /* Too narrow for "Parameters" beside its icon (a 360pt-wide phone held
@@ -2187,7 +2189,7 @@
 /* A mode chosen from the tabs: its tray rises into the row rather than
    swapping in one cut (CompactWorkspace replays it on each change). */
 .compact-tray-slot.is-entering {
-  animation: compact-tray-in 220ms cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
+  animation: compact-tray-in var(--dur-base) var(--ease-emphasized) backwards;
 }
 
 @keyframes compact-tray-in {
@@ -2278,8 +2280,7 @@
 .compact-tray-button:focus-visible,
 .compact-round-button:focus-visible,
 .compact-choice:focus-visible,
-.compact-param-value:focus-visible,
-.compact-switch:focus-visible {
+.compact-param-value:focus-visible {
   outline: 2px solid var(--color-accent);
   outline-offset: 2px;
 }
@@ -2361,7 +2362,7 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: 11px;
+    font-size: var(--fs-tab);
     font-weight: var(--fw-semibold);
     line-height: 13px;
   }
@@ -2497,7 +2498,7 @@
 
 .compact-page-note {
   margin: 0;
-  font-size: 15px;
+  font-size: var(--fs-sm);
   color: var(--color-text-muted);
 }
 
@@ -2525,7 +2526,7 @@
   border-radius: var(--radius-md);
   background: var(--color-surface-raised);
   color: var(--color-text);
-  font-size: 15px;
+  font-size: var(--fs-sm);
   cursor: pointer;
 }
 
@@ -2608,6 +2609,7 @@
 }
 
 /* The sheet's title names the page; the panel's own heading repeats it. */
+.compact-tray-page .rail-section-heading > :is(.rail-section-glyph, strong),
 .compact-tray-page > .measurement-dock > .measurement-dock-head > h2,
 .compact-tray-page > .view-mode-rail > .view-mode-rail-head {
   display: none;
@@ -2693,27 +2695,6 @@
   height: 18px;
 }
 
-/* The cut's switch: a larger pill in a thumb-high strip. */
-.compact-tray-page .rail-section-switch {
-  box-sizing: border-box;
-  width: 60px;
-  height: var(--compact-target);
-  padding: 6px 0;
-  background-clip: content-box;
-}
-
-.compact-tray-page .rail-section-switch > span {
-  top: 10px;
-  right: 4px;
-  width: 24px;
-  height: 24px;
-}
-
-.compact-tray-page .rail-section-switch[aria-checked='false'] > span {
-  right: auto;
-  left: 4px;
-}
-
 /* ── Tweak's parameters ── */
 
 .compact-param-list {
@@ -2740,7 +2721,7 @@
 .compact-param-name {
   min-width: 0;
   overflow-wrap: anywhere;
-  font-size: 17px;
+  font-size: var(--fs-base);
   color: var(--color-text);
 }
 
@@ -2764,7 +2745,7 @@
   background: transparent;
   color: var(--color-text);
   font-family: var(--font-mono);
-  font-size: 17px;
+  font-size: var(--fs-base);
   cursor: pointer;
 }
 
@@ -2777,45 +2758,14 @@
 }
 
 .compact-param-unit {
-  font-size: 15px;
+  font-size: var(--fs-sm);
   color: var(--color-text-muted);
 }
 
 .compact-param-error {
   grid-column: 1 / -1;
   margin: 0;
-  font-size: 13px;
-}
-
-/* An on/off parameter: one switch, a thumb's width. */
-.compact-switch {
-  box-sizing: border-box;
-  width: 60px;
-  height: var(--compact-target);
-  display: inline-flex;
-  align-items: center;
-  padding: 0 6px;
-  border: 0;
-  border-radius: 999px;
-  background: var(--color-border-strong);
-  cursor: pointer;
-}
-
-.compact-switch > span {
-  width: 28px;
-  height: 28px;
-  border-radius: 999px;
-  background: var(--color-surface);
-  box-shadow: var(--shadow-1, 0 1px 2px rgb(0 0 0 / 0.2));
-  transition: transform var(--dur-base) var(--ease-out);
-}
-
-.compact-switch[aria-checked='true'] {
-  background: var(--color-accent);
-}
-
-.compact-switch[aria-checked='true'] > span {
-  transform: translateX(20px);
+  font-size: var(--fs-xs);
 }
 
 /* ── The sketch (U12 slice 6) ────────────────────────────────
@@ -2856,7 +2806,7 @@
   border-radius: 999px;
   background: var(--color-accent);
   color: var(--color-on-accent);
-  font-size: 15px;
+  font-size: var(--fs-sm);
   font-weight: var(--fw-semibold);
   cursor: pointer;
 }
@@ -2974,7 +2924,7 @@
   border: var(--border-thin);
   border-radius: var(--radius-md);
   box-shadow: var(--surface-rim), var(--shadow-2);
-  font-size: 15px;
+  font-size: var(--fs-sm);
   pointer-events: auto;
 }
 
@@ -3025,7 +2975,7 @@
   background: var(--color-surface);
   color: var(--color-text);
   box-shadow: var(--surface-rim), var(--shadow-2);
-  font-size: 15px;
+  font-size: var(--fs-sm);
   white-space: nowrap;
   cursor: pointer;
   pointer-events: auto;
@@ -3061,7 +3011,7 @@
 
 .compact-sketch-heading {
   margin: 0;
-  font-size: 15px;
+  font-size: var(--fs-sm);
   font-weight: var(--fw-semibold);
   color: var(--color-text-muted);
 }
@@ -3096,7 +3046,7 @@
 
 .compact-sketch-palette label {
   min-height: var(--compact-target);
-  font-size: 15px;
+  font-size: var(--fs-sm);
 }
 
 /* Every control in a sketch page takes a thumb either way. */
@@ -3206,7 +3156,7 @@
 }
 
 .compact-warning-count {
-  font-size: 15px;
+  font-size: var(--fs-sm);
   font-weight: var(--fw-semibold);
 }
 
@@ -3241,7 +3191,7 @@
 
 .compact-refusal-text {
   white-space: nowrap;
-  font-size: 13px;
+  font-size: var(--fs-xs);
   font-weight: var(--fw-semibold);
 }
 
@@ -3268,7 +3218,7 @@
   }
 
   .compact-warning-count {
-    font-size: 13px;
+    font-size: var(--fs-xs);
   }
 }
 
@@ -3389,14 +3339,14 @@
    threads parted by hairlines rather than boxes. */
 .compact-panel-body > .comments-panel {
   gap: var(--sp-3);
-  font-size: 17px;
+  font-size: var(--fs-base);
 }
 
 .compact-panel-body .comments-add {
   justify-self: stretch;
   justify-content: center;
   min-height: var(--compact-target);
-  font-size: 17px;
+  font-size: var(--fs-base);
   border-radius: var(--radius-lg);
 }
 
@@ -3425,7 +3375,7 @@
 .compact-panel-body .comment-number {
   min-width: 24px;
   height: 24px;
-  font-size: 13px;
+  font-size: var(--fs-xs);
   border-radius: 12px 12px 12px 3px;
 }
 
@@ -3434,16 +3384,16 @@
 }
 
 .compact-panel-body .comment-author {
-  font-size: 15px;
+  font-size: var(--fs-sm);
 }
 
 .compact-panel-body :is(.comment-time, .comment-meta) {
-  font-size: 13px;
+  font-size: var(--fs-xs);
 }
 
 .compact-panel-body :is(.comment-action, .comments-resolved-toggle) {
   min-height: var(--compact-target);
-  font-size: 15px;
+  font-size: var(--fs-sm);
 }
 
 .compact-panel-body .comment-action {
@@ -3495,7 +3445,7 @@
   flex-direction: column;
   gap: var(--sp-1);
   min-width: 0;
-  font-size: 17px;
+  font-size: var(--fs-base);
 }
 
 .compact-panel-empty {
@@ -3571,7 +3521,7 @@
 }
 
 .compact-row-action-label {
-  font-size: 13px;
+  font-size: var(--fs-xs);
   font-weight: var(--fw-semibold);
 }
 
@@ -3626,7 +3576,7 @@
   border: 0;
   background: transparent;
   color: var(--color-text);
-  font-size: 17px;
+  font-size: var(--fs-base);
   text-align: left;
   cursor: pointer;
 }
@@ -3678,7 +3628,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--color-text-muted);
-  font-size: 15px;
+  font-size: var(--fs-sm);
   /* A step's value in the row's own type, its digits even width: code
      type inside a sans row read as a second voice (the iPhone polish
      review). */
@@ -3751,7 +3701,7 @@
   align-items: center;
   gap: var(--sp-1);
   color: var(--color-error);
-  font-size: 13px;
+  font-size: var(--fs-xs);
   font-weight: var(--fw-semibold);
   white-space: nowrap;
 }
@@ -3793,7 +3743,7 @@
   background: transparent;
   color: var(--color-text-subtle);
   font-family: var(--font-mono);
-  font-size: 13px;
+  font-size: var(--fs-xs);
   white-space: nowrap;
   cursor: pointer;
 }
@@ -3830,7 +3780,7 @@
 .compact-row-pending-state {
   flex: 0 0 auto;
   color: var(--color-error);
-  font-size: 15px;
+  font-size: var(--fs-sm);
 }
 
 /* ── The regular panels' bodies as touch rows ──
@@ -3846,7 +3796,7 @@
 .compact-panel-list .body-row-main,
 .compact-panel-list .feature-row-main {
   min-height: var(--compact-target);
-  font-size: 17px;
+  font-size: var(--fs-base);
   color: var(--color-text);
 }
 
@@ -3907,7 +3857,7 @@
   gap: var(--sp-2);
   padding: 0 6px;
   color: var(--color-text-muted);
-  font-size: 15px;
+  font-size: var(--fs-sm);
 }
 
 .compact-panel-list.is-objects .object-toolbar {
@@ -3987,7 +3937,7 @@
   padding-inline-end: var(--sp-2);
   color: var(--color-text-muted);
   font-family: var(--font-ui);
-  font-size: 13px;
+  font-size: var(--fs-xs);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -4006,11 +3956,11 @@
 
 .compact-panel-list .param-name,
 .compact-panel-list .param-readable-name {
-  font-size: 17px;
+  font-size: var(--fs-base);
 }
 
 .compact-panel-list .param-readable-name code {
-  font-size: 13px;
+  font-size: var(--fs-xs);
 }
 
 /* The name is the row's menu: it reads as the row's title, not a link. */
@@ -4045,8 +3995,7 @@
 }
 
 .compact-panel-list .param-toggle {
-  height: var(--compact-target);
-  font-size: 15px;
+  justify-self: end;
 }
 
 .compact-panel-list .param-quantity-chip {
@@ -4082,7 +4031,7 @@
    actions shown without a hover. */
 .compact-panel-list .revision-reason {
   min-height: var(--compact-target);
-  font-size: 17px;
+  font-size: var(--fs-base);
 }
 
 /* Level with the first finger-sized action, as revisions.css's 24px is.
@@ -4092,7 +4041,7 @@
   line-height: var(--compact-target);
   color: var(--color-text-muted);
   font-family: var(--font-ui);
-  font-size: 15px;
+  font-size: var(--fs-sm);
   font-variant-numeric: tabular-nums;
 }
 
@@ -4102,11 +4051,11 @@
   margin: 0;
   padding: 0 var(--sp-1);
   color: var(--color-text-muted);
-  font-size: 13px;
+  font-size: var(--fs-xs);
 }
 
 .compact-panel-list .revision-meta {
-  font-size: 13px;
+  font-size: var(--fs-xs);
 }
 
 .compact-panel-list .revision-actions {
@@ -4125,7 +4074,7 @@
 /* With nothing beside it, the time sits close under the name. */
 .compact-panel-list .revision-row:not(.is-open) .revision-time {
   line-height: var(--lh-normal);
-  font-size: 13px;
+  font-size: var(--fs-xs);
 }
 
 .compact-panel-list .revision-row:not(.is-open) {
@@ -4141,7 +4090,7 @@
   height: var(--compact-target);
   padding: 0 var(--sp-2);
   gap: 6px;
-  font-size: 15px;
+  font-size: var(--fs-sm);
 }
 
 .compact-panel-list .revision-action svg {
@@ -4153,23 +4102,6 @@
 .compact-panel-list .revision-rename-input {
   min-height: var(--compact-target);
   font-size: 16px;
-}
-
-/* The confirmations these panels ask (a step's dependents, a reset): their
-   answers at a finger's size, side by side or one over the other. */
-[data-shell='compact'] :is(.confirm-dialog-actions, .delete-feature-actions) {
-  flex-wrap: wrap;
-}
-
-[data-shell='compact']
-  :is(.confirm-dialog-actions, .delete-feature-actions)
-  > button {
-  flex: 1 1 auto;
-  /* Portalled to the body, outside the shell that sets the target. */
-  min-width: var(--compact-target, 44px);
-  height: auto;
-  min-height: var(--compact-target, 44px);
-  font-size: 15px;
 }
 
 /* ── The selection sheet (slice 5) ── */
@@ -4222,7 +4154,7 @@
 
 .compact-verb-label {
   max-width: 100%;
-  font-size: 13px;
+  font-size: var(--fs-xs);
   line-height: 1.2;
   text-align: center;
   overflow-wrap: anywhere;
@@ -4241,7 +4173,7 @@
   min-width: 0;
   min-height: var(--compact-target);
   padding: 0 var(--sp-1);
-  font-size: 15px;
+  font-size: var(--fs-sm);
   cursor: pointer;
 }
 
@@ -4292,7 +4224,7 @@
 .compact-action-sheet-heading {
   padding: var(--sp-1) var(--sp-2) 0;
   color: var(--color-text-muted);
-  font-size: 13px;
+  font-size: var(--fs-xs);
   text-align: center;
 }
 
@@ -4323,7 +4255,7 @@
   border-radius: var(--radius-md);
   background: transparent;
   color: var(--color-text);
-  font-size: 17px;
+  font-size: var(--fs-base);
   text-align: left;
   cursor: pointer;
 }
@@ -4379,7 +4311,7 @@
 
 .compact-action-sheet-detail {
   color: var(--color-text-muted);
-  font-size: 13px;
+  font-size: var(--fs-xs);
 }
 
 @keyframes compact-action-sheet-in {
@@ -4411,7 +4343,7 @@
    guidance line gives, which the compact stage leaves out. Its explanation
    opens in the sheet's flow, and its remedies take a finger. */
 .compact-command-row .edit-refusal {
-  font-size: 15px;
+  font-size: var(--fs-sm);
 }
 
 .compact-command-row .edit-refusal-card {
@@ -4456,7 +4388,7 @@
   border: 0;
   background: transparent;
   box-shadow: none;
-  font-size: 15px;
+  font-size: var(--fs-sm);
 }
 
 .compact-assemble-page .assembly-panel-body,
@@ -4465,11 +4397,11 @@
 }
 
 .compact-assemble-page .assembly-section-title {
-  font-size: 15px;
+  font-size: var(--fs-sm);
 }
 
 .compact-assemble-page .assembly-count {
-  font-size: 13px;
+  font-size: var(--fs-xs);
 }
 
 .compact-assemble-page :is(.assembly-row-line, .assembly-row-main) {
@@ -4607,7 +4539,7 @@
 
 .compact-assemble-page .motion-track-name {
   min-height: var(--compact-target);
-  font-size: 15px;
+  font-size: var(--fs-sm);
 }
 
 .compact-assemble-page :is(.motion-ruler, .motion-lane) {
@@ -4772,7 +4704,7 @@
   background: var(--color-surface-raised);
   box-shadow: var(--shadow-2);
   color: var(--color-text);
-  font-size: 15px;
+  font-size: var(--fs-sm);
   white-space: nowrap;
   cursor: pointer;
 }
@@ -4847,14 +4779,14 @@
 .compact-draw-section .drawing-panel-section h3,
 .compact-draw-section .drawing-selection-title {
   color: var(--color-text-muted);
-  font-size: 15px;
+  font-size: var(--fs-sm);
   font-weight: var(--fw-semibold);
   letter-spacing: normal;
   text-transform: none;
 }
 
 .compact-draw-section :is(.drawing-field, .drawing-check, .drawing-hint) {
-  font-size: 15px;
+  font-size: var(--fs-sm);
 }
 
 .compact-draw-section .drawing-field-row {
@@ -4878,7 +4810,7 @@
 }
 
 .compact-draw-section .drawing-sheet-item {
-  font-size: 17px;
+  font-size: var(--fs-base);
 }
 
 /* A check box's target is its whole row. */

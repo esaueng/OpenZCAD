@@ -790,7 +790,7 @@ export function InPlaceCommandBar({
       {technical && (
         <details className="in-place-command-options">
           <summary>Technical details</summary>
-          <div className="in-place-command-options-panel">
+          <div className="in-place-command-options-panel oz-popover">
             <p>{technical}</p>
           </div>
         </details>
@@ -867,7 +867,7 @@ export function InPlaceCommandBar({
             )}
             <span>{operationLabel ?? 'Options'}</span>
           </summary>
-          <div className="in-place-command-options-panel in-place-params">
+          <div className="in-place-command-options-panel oz-popover in-place-params">
             {profileOptions && (
               <PanelSection label={undefined} compact boxed collapsed={false}>
                 {profileOptions.rows.map((option) => (
@@ -1024,7 +1024,7 @@ export function InPlaceCommandBar({
                   <button
                     key={action.id}
                     type="button"
-                    className="in-place-option-choice"
+                    className="secondary"
                     disabled={locked}
                     onClick={() => onAction?.(action.id)}
                   >

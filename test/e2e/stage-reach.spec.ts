@@ -165,7 +165,7 @@ test('UI-07: the More tools list scrolls to its last tile in short windows', asy
   await expect(page.locator('.feature-row-main')).toHaveCount(1);
 });
 
-test('UI-02: Finish Sketch and every relation stay reachable in short windows', async ({
+test('UI-02: Finish sketch and every relation stay reachable in short windows', async ({
   page
 }) => {
   await page.setViewportSize({ width: 1366, height: 768 });

@@ -447,6 +447,26 @@ describe.each([
     expect(failures).toEqual([]);
   });
 
+  it('shows an off switch on every surface, and its knob on the track', () => {
+    const failures: string[] = [];
+    const track = theme['--color-switch-off'];
+    expect(track, '--color-switch-off not declared').toBeDefined();
+    for (const ground of SURFACES) {
+      const ratio = contrastRatio(track!, palette[ground]!);
+      if (ratio < 3) failures.push(`${ground}: ${ratio.toFixed(2)}`);
+    }
+    expect(failures).toEqual([]);
+  });
+
+  it("draws a menu's chevron in the theme's own muted ink", () => {
+    // A data URI cannot read a token, so the colour is repeated in it.
+    const start = tokens.indexOf(selectors.at(-1)!);
+    const block = tokens.slice(start, tokens.indexOf('\n}', start));
+    expect(
+      /--select-chevron:[^;]*?stroke='%23([0-9a-f]{6})'/.exec(block)?.[1]
+    ).toBe(palette['--color-text-muted']!.slice(1));
+  });
+
   it('labels the primary action and the tinted selection at WCAG AA', () => {
     expect(
       contrastRatio(palette['--color-on-accent']!, palette['--color-accent']!)

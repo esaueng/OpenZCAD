@@ -334,7 +334,8 @@
   pointer-events: none;
 }
 
-.start-screen > * {
+/* A dialog's backdrop is fixed to the window, not laid out in the page. */
+.start-screen > :where(:not(.modal-backdrop)) {
   position: relative;
   min-width: 0;
 }
@@ -513,12 +514,12 @@
 /* Name and units in one box, the units as its suffix behind a hairline.
    The box takes the focus ring for whichever of the two has focus. */
 .start-launch-field {
+  background: var(--field-bg);
+  border: var(--field-border);
+  border-radius: var(--radius-md);
   display: flex;
   align-items: stretch;
   min-width: 0;
-  background: var(--color-bg);
-  border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-sm);
 }
 
 .start-launch-field:focus-within {
@@ -550,7 +551,7 @@
 /* The box draws the edge and the focus for both. */
 .start-launch-field .start-field :is(input, select),
 .start-launch-field .start-field :is(input, select):is(:hover, :focus) {
-  background: transparent;
+  background-color: transparent;
   border: 0;
   box-shadow: none;
   outline: none;
@@ -560,10 +561,7 @@
   font-size: var(--fs-base);
 }
 
-/* Drawn rather than native: each engine put its own arrow flush against the
-   right border (Firefox's read as clipped), and the box sized to the text
-   left no room for it. The chevron is the label's, masked so it follows the
-   theme's text colour. The hairline before it is the label's too. */
+/* The name field's suffix, behind the label's own hairline. */
 .start-field-units {
   position: relative;
   flex: none;
@@ -580,11 +578,9 @@
 }
 
 .start-launch-field .start-field-units select {
-  appearance: none;
-  padding: 0 26px 0 10px;
+  padding-left: 10px;
   color: var(--color-text-muted);
   font-size: var(--fs-sm);
-  cursor: pointer;
 }
 
 .start-launch-field .start-field-units select:hover {
@@ -592,32 +588,12 @@
 }
 
 /* The box's ring is shared, so a keyboard focus on the units also marks the
-   units themselves: a wash on the suffix and an accent chevron. Without it,
+   units themselves: a wash on the suffix. Without it,
    tabbing from the name left the same ring and only lost the caret. */
 .start-launch-field .start-field-units select:focus-visible {
   color: var(--color-text);
-  background: var(--color-surface-hover);
-  border-radius: 0 calc(var(--radius-sm) - 1px) calc(var(--radius-sm) - 1px) 0;
-}
-
-.start-field-units:has(select:focus-visible)::after {
-  background: var(--color-accent);
-}
-
-/* Centred on the select, which is the label's whole height at any size. */
-.start-field-units::after {
-  content: '';
-  position: absolute;
-  right: 10px;
-  top: calc(50% - 3px);
-  width: 10px;
-  height: 6px;
-  background: var(--color-text-muted);
-  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")
-    center / contain no-repeat;
-  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")
-    center / contain no-repeat;
-  pointer-events: none;
+  background-color: var(--color-surface-hover);
+  border-radius: 0 calc(var(--radius-md) - 1px) calc(var(--radius-md) - 1px) 0;
 }
 
 .start-launch-form .start-launch-error,
@@ -788,7 +764,7 @@
 
 .start-learn-chevron {
   flex: none;
-  transition: rotate 120ms ease;
+  transition: rotate var(--dur-fast) var(--ease-out);
 }
 
 .start-learn-toggle[aria-expanded='true'] .start-learn-chevron {
@@ -1210,19 +1186,11 @@
 
 .start-sort select {
   min-height: 30px;
-  padding-block: 0;
-  color: var(--color-text);
   font-size: var(--fs-sm);
-  background-color: transparent;
-  border-color: transparent;
 }
 
 .start-sort.is-reserved {
   visibility: hidden;
-}
-
-.start-sort select:hover {
-  border-color: var(--color-border);
 }
 
 .start-layout {
@@ -1268,7 +1236,6 @@
 
 .start-section-note {
   color: var(--color-text-subtle);
-  font-family: var(--font-mono);
   font-size: var(--fs-mini);
 }
 
@@ -2310,11 +2277,10 @@
     }
 
     .start-sort select {
-      appearance: none;
       width: 30px;
       padding: 0;
       color: transparent;
-      cursor: pointer;
+      background-image: none;
     }
 
     .start-sort option {
@@ -2542,13 +2508,7 @@
   z-index: 2;
   display: grid;
   min-width: 168px;
-  padding: 4px;
   overflow-y: auto;
-  /* The one menu style: the context and inspector overflow menus match. */
-  background: var(--color-surface);
-  border: var(--border-thin);
-  border-radius: var(--radius-md);
-  box-shadow: var(--shadow-popover);
 }
 
 /* The tile whose menu is open rides above its neighbours (below a dragged
@@ -2566,12 +2526,15 @@
   display: flex;
   align-items: center;
   gap: 8px;
+  text-align: left;
+}
+
+.start-tile-footer button {
   min-height: 28px;
   padding: 3px 8px;
   color: var(--color-text-muted);
   border-radius: var(--radius-sm);
   font-size: var(--fs-sm);
-  text-align: left;
 }
 
 .start-tile-menu button:hover:not(:disabled),
@@ -3607,12 +3570,7 @@
   padding: var(--sp-3);
   overflow-y: auto;
   overscroll-behavior: contain;
-  color: var(--color-text);
   font-size: var(--fs-sm);
-  background: var(--color-surface-raised);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-popover);
   animation: oz-rise var(--dur-fast) var(--ease-out);
 }
 

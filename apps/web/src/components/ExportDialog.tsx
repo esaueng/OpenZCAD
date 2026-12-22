@@ -1137,7 +1137,7 @@ export function ExportDialog({
           and the app's own range message stands in for the browser's. */}
       <form
         ref={dialogRef}
-        className="export-dialog"
+        className="export-dialog oz-dialog"
         role="dialog"
         aria-modal="true"
         aria-labelledby="export-dialog-title"
@@ -1160,7 +1160,7 @@ export function ExportDialog({
           <Download size={16} aria-hidden="true" />
           Export mesh
         </h2>
-        <p className="export-dialog-scope">{scopeSentence}</p>
+        <p>{scopeSentence}</p>
         {configuration && (
           <label className="export-dialog-configuration">
             <span>Configuration</span>
@@ -1209,22 +1209,24 @@ export function ExportDialog({
 
         <fieldset className="export-dialog-group">
           <legend>Mesh quality</legend>
-          <div className="export-dialog-presets">
+          <div className="export-dialog-presets oz-segmented">
             {QUALITY_PRESETS.map((entry) => (
               <button
                 key={entry.id}
                 type="button"
-                className={preset === entry.id ? 'active' : undefined}
+                className="oz-segment"
                 aria-pressed={preset === entry.id}
                 onClick={() => setPreset(entry.id)}
               >
                 {entry.label}
-                <small>{entry.deflection} mm</small>
+                <small className="oz-segment-detail">
+                  {entry.deflection} mm
+                </small>
               </button>
             ))}
             <button
               type="button"
-              className={preset === 'custom' ? 'active' : undefined}
+              className="oz-segment"
               aria-pressed={preset === 'custom'}
               onClick={() => setPreset('custom')}
             >
@@ -1314,23 +1316,25 @@ export function ExportDialog({
               <span>OBJ colors (.mtl)</span>
             </label>
             <p className="export-dialog-hint">Also export as</p>
-            {extraChoices.map((option) => (
-              <label key={option.format} className="export-dialog-option">
-                <input
-                  type="checkbox"
-                  aria-label={`Also export ${option.label}`}
-                  checked={extraFormats.includes(option.format)}
-                  onChange={(event) =>
-                    setExtraFormats((current) =>
-                      event.target.checked
-                        ? [...current, option.format]
-                        : current.filter((entry) => entry !== option.format)
-                    )
-                  }
-                />
-                <span aria-hidden="true">{option.label}</span>
-              </label>
-            ))}
+            <div className="export-dialog-extras">
+              {extraChoices.map((option) => (
+                <label key={option.format} className="export-dialog-option">
+                  <input
+                    type="checkbox"
+                    aria-label={`Also export ${option.label}`}
+                    checked={extraFormats.includes(option.format)}
+                    onChange={(event) =>
+                      setExtraFormats((current) =>
+                        event.target.checked
+                          ? [...current, option.format]
+                          : current.filter((entry) => entry !== option.format)
+                      )
+                    }
+                  />
+                  <span aria-hidden="true">{option.label}</span>
+                </label>
+              ))}
+            </div>
             {packaged && (
               <p className="export-dialog-hint">
                 The files download together as one .zip.
@@ -1595,7 +1599,7 @@ export function ExportDialog({
           ) : null}
         </div>
 
-        <div className="export-dialog-actions">
+        <div className="oz-dialog-footer">
           <button type="button" className="secondary" onClick={onClose}>
             Cancel
           </button>

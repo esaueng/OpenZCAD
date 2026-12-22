@@ -19435,7 +19435,7 @@ export function ModelViewer({
   }, [offsetSetTicks, ticksShown]);
 
   // The picked regions' Extrude card opens at the head of the right lane,
-  // over the stage's right third, and a profile there — where Finish Sketch
+  // over the stage's right third, and a profile there — where Finish sketch
   // tends to leave one — had its arrow and preview drawn under the card.
   // Once the card is laid out, glide the view sideways (no orbit, no zoom)
   // just far enough to put the regions and their arrows in the stage the

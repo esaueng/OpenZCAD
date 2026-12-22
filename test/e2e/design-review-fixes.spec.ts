@@ -126,7 +126,7 @@ test('open panels survive choosing and reopening a sketch plane', async ({
   ).toBeVisible();
   await expect(history).toBeVisible();
   await page
-    .getByRole('button', { name: 'Finish Sketch', exact: true })
+    .getByRole('button', { name: 'Finish sketch', exact: true })
     .click();
   await expect(history).toBeVisible();
   await page.getByRole('button', { name: /^Sketch \(S\)/ }).click();

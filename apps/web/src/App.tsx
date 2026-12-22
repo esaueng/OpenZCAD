@@ -25463,8 +25463,8 @@ export function App() {
       // keep it green. Only the "Esc exits" claim goes — the armed Line tool
       // makes it untrue on the first press.
       offset === 0
-        ? `Sketching on the ${plane} plane · Finish Sketch when done.`
-        : `Sketching on the ${plane} plane offset ${formatDocumentLength(doc, offset)} · Finish Sketch when done.`,
+        ? `Sketching on the ${plane} plane · Finish sketch when done.`
+        : `Sketching on the ${plane} plane offset ${formatDocumentLength(doc, offset)} · Finish sketch when done.`,
       { sticky: true }
     );
   }
@@ -25489,7 +25489,7 @@ export function App() {
       // Same reason as the revert pill: entering a sketch from the tree
       // changes what every key does, so it should say so rather than leaving
       // the previous message in place.
-      setStatus(`Editing ${sketch.name} · Finish Sketch when done.`);
+      setStatus(`Editing ${sketch.name} · Finish sketch when done.`);
     }
   }
 
@@ -25676,8 +25676,8 @@ export function App() {
     // contradictory promises on one status bar is worse than one honest one.
     setStatus(
       attachment.attachment === 'fixed'
-        ? `Sketching on a fixed plane at the selected face · ${attachment.note} Finish Sketch when done.`
-        : 'Sketching on the selected face · Finish Sketch when done.',
+        ? `Sketching on a fixed plane at the selected face · ${attachment.note} Finish sketch when done.`
+        : 'Sketching on the selected face · Finish sketch when done.',
       { sticky: true }
     );
     return attachment.planeRef;
@@ -28187,7 +28187,7 @@ export function App() {
   }
 
   /**
-   * Every sketch edit runs through here, so Finish Sketch can wait for the
+   * Every sketch edit runs through here, so Finish sketch can wait for the
    * ones still rebuilding (#2471) rather than call a sketch finished while
    * its last edit may yet be refused.
    */
@@ -28215,7 +28215,7 @@ export function App() {
   }
 
   /**
-   * Holds Finish Sketch on `opening` until `work` settles (#2471). The
+   * Holds Finish sketch on `opening` until `work` settles (#2471). The
    * opening is the one the edit was made in (#2998).
    */
   function trackSketchEdit<T>(work: Promise<T>, opening: number): Promise<T> {
@@ -28326,7 +28326,7 @@ export function App() {
       return;
     }
     // #2471: this sketch may be open in the viewport too. A refused Apply is
-    // that sketch's unsaved edit, which Finish Sketch then reports.
+    // that sketch's unsaved edit, which Finish sketch then reports.
     const generation = sketchSessionGenerationRef.current;
     const entry = sketchEntryRef.current;
     const base = managerRef.current?.document;
@@ -42253,7 +42253,7 @@ export function App() {
             }
             // Read the rung before climbing it. Escape out of a sketch left
             // the "Sketching on ..." message standing over a workspace the
-            // sketch had already been left — only Finish Sketch said
+            // sketch had already been left — only Finish sketch said
             // anything. Both dispatch the same exit, so both can say so.
             const leftSketch = escapeTarget(interaction) === 'exit-sketch';
             if (leftSketch) {
@@ -42266,7 +42266,7 @@ export function App() {
               sketchExitArmedAtRef.current = step.armedAt;
               if (!step.leave) {
                 setStatus(
-                  'Press Esc again to leave the sketch, or choose Finish Sketch. Your geometry is kept either way.'
+                  'Press Esc again to leave the sketch, or choose Finish sketch. Your geometry is kept either way.'
                 );
                 return;
               }
@@ -44928,12 +44928,12 @@ export function App() {
     <button
       type="button"
       className="workspace-column-finish"
-      title="Finish Sketch"
-      aria-label="Finish Sketch"
+      title="Finish sketch"
+      aria-label="Finish sketch"
       onClick={() => void finishSketchSession()}
     >
       <Check size={16} aria-hidden="true" />
-      <span className="workspace-column-finish-label">Finish Sketch</span>
+      <span className="workspace-column-finish-label">Finish sketch</span>
     </button>
   ) : null;
   // Direct-mode strips (plane picking, direct extrude) keep floating over
@@ -47308,7 +47308,7 @@ export function App() {
               ) : revertPill ? (
                 <button
                   type="button"
-                  className="revert-sketch-pill"
+                  className="revert-sketch-pill secondary"
                   onClick={() => {
                     const sketch = doc
                       ? listNodesByKind(doc, 'sketch').find(
@@ -47327,13 +47327,13 @@ export function App() {
                       // whatever the last message was standing over a
                       // workspace that had just changed underneath it.
                       setStatus(
-                        `Editing ${sketch.name} · Finish Sketch when done.`
+                        `Editing ${sketch.name} · Finish sketch when done.`
                       );
                     }
                   }}
                 >
                   <PenLine size={14} aria-hidden="true" />
-                  Edit Sketch
+                  Edit sketch
                 </button>
               ) : movePreview ? (
                 // The Move panel anchors in the right lane (`command` below);

@@ -626,7 +626,7 @@ describe('SketchToolRail', () => {
     expect(rail.querySelectorAll('.sketch-rail-divider')).toHaveLength(3);
     // Finish belongs to the column's foot, not the rail.
     expect(
-      screen.queryByRole('button', { name: 'Finish Sketch' })
+      screen.queryByRole('button', { name: 'Finish sketch' })
     ).not.toBeInTheDocument();
     // The palette starts closed and opens beside the rail, headed by the
     // sketch's name, with the settings inside.

@@ -174,7 +174,7 @@ for (const kind of ['rectangle', 'polygon'] as const) {
     const f = fixture(kind);
     await open(page, f.manager.document);
     await page
-      .getByRole('button', { name: 'Finish Sketch', exact: true })
+      .getByRole('button', { name: 'Finish sketch', exact: true })
       .click();
     const beforeVolume = await volume(page);
     await enter(page);
@@ -254,7 +254,7 @@ for (const kind of ['rectangle', 'polygon'] as const) {
       contentType: 'image/png'
     });
     await page
-      .getByRole('button', { name: 'Finish Sketch', exact: true })
+      .getByRole('button', { name: 'Finish sketch', exact: true })
       .click();
     await expect(page.locator('.save-state')).toHaveClass(SAVED, READY);
     expect(await volume(page)).toBe(beforeVolume);
@@ -386,7 +386,7 @@ test('converts a hole inside a real projected constrained plate without replacin
   const sketchName = 'Constrained linked plate';
   await open(page, f.manager.document, sketchName);
   await page
-    .getByRole('button', { name: 'Finish Sketch', exact: true })
+    .getByRole('button', { name: 'Finish sketch', exact: true })
     .click();
   const originalVolume = await volume(page);
   expect(originalVolume).toMatch(/^564(?:\.|\s)/);
@@ -432,7 +432,7 @@ test('converts a hole inside a real projected constrained plate without replacin
     path: testInfo.outputPath('qualified-conversion-desktop.png')
   });
   await page
-    .getByRole('button', { name: 'Finish Sketch', exact: true })
+    .getByRole('button', { name: 'Finish sketch', exact: true })
     .click();
   await expect(page.locator('.save-state')).toHaveClass(SAVED, READY);
   expect(await volume(page)).toBe(originalVolume);

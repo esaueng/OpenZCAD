@@ -1486,7 +1486,7 @@ function TrackMenu({
   const menu = (
     <div
       ref={ref}
-      className="motion-track-menu"
+      className="motion-track-menu oz-popover oz-menu"
       role="menu"
       aria-label="Joint motions"
       tabIndex={-1}

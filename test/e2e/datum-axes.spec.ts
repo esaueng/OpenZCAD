@@ -203,7 +203,7 @@ test('datum axes drive a revolve, a rotate about axis and a circular pattern', a
     .poll(async () => (await liveSketch(canvas)).objects.length)
     .toBe(1);
   await page
-    .getByRole('button', { name: 'Finish Sketch', exact: true })
+    .getByRole('button', { name: 'Finish sketch', exact: true })
     .click();
   // U09: Revolve runs in place. The circle is the profile; Axis 1 lies
   // along the sketch's vertical axis, so its line stands in for that axis

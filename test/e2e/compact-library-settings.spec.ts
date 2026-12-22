@@ -119,13 +119,14 @@ async function backToLibrary(page: Page) {
 /** Every finite animation at rest: a sheet fading in reads as transparent. */
 function settled(page: Page) {
   return page.waitForFunction(() =>
-    document
-      .getAnimations()
-      .every(
-        (animation) =>
-          animation.playState !== 'running' ||
-          animation.effect?.getComputedTiming().iterations === Infinity
-      )
+    document.getAnimations().every(
+      (animation) =>
+        animation.playState !== 'running' ||
+        // Tied to a scroll, not the clock (a dialog's more-below cue): it
+        // stands where the reader scrolled and never finishes.
+        !(animation.timeline instanceof DocumentTimeline) ||
+        animation.effect?.getComputedTiming().iterations === Infinity
+    )
   );
 }
 

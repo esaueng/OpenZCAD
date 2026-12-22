@@ -211,13 +211,11 @@ export function CompactParameterRow({
         <button
           type="button"
           role="switch"
-          className="compact-switch"
+          className="oz-switch"
           aria-label={`Toggle ${name}`}
           aria-checked={value === 1}
           onClick={() => void set(value === 1 ? '0' : '1')}
-        >
-          <span aria-hidden="true" />
-        </button>
+        />
       </li>
     );
   }

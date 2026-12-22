@@ -161,7 +161,7 @@ export function StorageUsagePanel({
     <div
       ref={panelRef}
       id={id}
-      className={`storage-panel${inline ? ' is-inline' : ''}`}
+      className={`storage-panel oz-popover${inline ? ' is-inline' : ''}`}
       role={inline ? 'region' : 'dialog'}
       aria-label="Storage"
       tabIndex={-1}

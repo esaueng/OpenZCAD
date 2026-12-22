@@ -660,7 +660,7 @@ export function AnalysisPanel({
   return (
     <section
       ref={panelRef}
-      className="analysis-panel"
+      className="analysis-panel oz-popover"
       role="region"
       aria-label={`${ANALYSIS_LABELS[request.kind]} analysis`}
       style={placement}

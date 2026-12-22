@@ -154,7 +154,7 @@ test(
     await page.getByRole('button', { name: /^Sketch \(S\)/ }).click();
     await page.getByRole('button', { name: 'Top (XY)' }).click();
     await page
-      .getByRole('button', { name: 'Finish Sketch', exact: true })
+      .getByRole('button', { name: 'Finish sketch', exact: true })
       .click();
     await expect(rail).toHaveCount(0);
     await expect(status).toContainText('Sketch closed.');
@@ -171,7 +171,7 @@ test('a value prompt in a sketch says Esc cancels it, and its Escape stays in th
   const edges = await drawRectangle(page);
   const status = page.getByRole('contentinfo');
   const finish = page.getByRole('button', {
-    name: 'Finish Sketch',
+    name: 'Finish sketch',
     exact: true
   });
 

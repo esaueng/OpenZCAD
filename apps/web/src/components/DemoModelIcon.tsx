@@ -1,4 +1,5 @@
 import { GraduationCap, Scissors } from 'lucide-react';
+import { ICON_STROKE_WIDTH } from '../lib/iconStroke';
 
 /**
  * A line drawing of the part each demo builds, so the entry is recognisable
@@ -13,13 +14,13 @@ export function DemoModelIcon({ demoKey }: { demoKey: string }) {
     viewBox: '0 0 24 24',
     fill: 'none',
     stroke: 'currentColor',
-    strokeWidth: 1.4,
+    strokeWidth: ICON_STROKE_WIDTH,
     strokeLinejoin: 'round' as const,
     'aria-hidden': true
   };
   switch (demoKey) {
     case 'scissors':
-      return <Scissors size={20} strokeWidth={1.4} aria-hidden="true" />;
+      return <Scissors size={20} aria-hidden="true" />;
     case 'bracket':
       return (
         <svg {...common}>

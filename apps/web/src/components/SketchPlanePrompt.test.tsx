@@ -54,7 +54,7 @@ describe('SketchPlanePrompt datum planes (R01-C)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Sketch on Plane 1' }));
     expect(onEnterSketch).toHaveBeenCalledWith(
       { type: 'datum', datumFeatureId: featureId },
-      'Sketching on Plane 1 · Finish Sketch when done.'
+      'Sketching on Plane 1 · Finish sketch when done.'
     );
   });
 

@@ -165,7 +165,7 @@ test('a linked projection follows an upstream resize and shows its deleted sourc
   ).toBe(true);
   expect(maxProjectedX(stored)).toBeCloseTo(20, 6);
   await page
-    .getByRole('button', { name: 'Finish Sketch', exact: true })
+    .getByRole('button', { name: 'Finish sketch', exact: true })
     .click();
 
   // Objects names the sketch's projected entities and their role.

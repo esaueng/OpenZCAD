@@ -58,7 +58,7 @@ export class TopologyPickList {
 
   constructor(options: TopologyPickListOptions) {
     this.options = options;
-    this.element = options.hud.create('topology-pick-list');
+    this.element = options.hud.create('topology-pick-list oz-popover oz-menu');
     this.element.dataset.testid = 'topology-pick-list';
     this.element.setAttribute('role', 'menu');
     this.element.setAttribute('aria-label', 'Select other');
@@ -70,7 +70,9 @@ export class TopologyPickList {
       if (buttons.length === 0) {
         return;
       }
-      const current = buttons.indexOf(document.activeElement as HTMLButtonElement);
+      const current = buttons.indexOf(
+        document.activeElement as HTMLButtonElement
+      );
       if (
         event.key === 'Enter' &&
         current >= 0 &&
@@ -167,9 +169,7 @@ export class TopologyPickList {
       return button;
     });
     this.element.replaceChildren(title, ...rows);
-    if (
-      !this.options.hud.showAtPointerClamped(this.element, event, 12, 12)
-    ) {
+    if (!this.options.hud.showAtPointerClamped(this.element, event, 12, 12)) {
       this.hide();
       return false;
     }

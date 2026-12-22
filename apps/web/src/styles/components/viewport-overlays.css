@@ -153,11 +153,6 @@
   /* A menu taller than the window scrolls rather than running off it. */
   max-height: calc(100dvh - 16px);
   overflow-y: auto;
-  padding: 4px;
-  background: var(--color-surface);
-  border: var(--border-thin);
-  border-radius: var(--radius-md);
-  box-shadow: var(--shadow-popover);
 }
 
 /* Names what the actions apply to. Set like the status bar's selection chip,
@@ -184,15 +179,10 @@
 
 .context-menu-item {
   width: 100%;
-  min-height: 28px;
   display: flex;
   align-items: center;
   gap: 9px;
-  padding: 3px 8px;
-  color: var(--color-text-muted);
-  border-radius: var(--radius-sm);
   text-align: left;
-  font-size: var(--fs-sm);
 }
 
 .context-menu-item:hover:not(:disabled),

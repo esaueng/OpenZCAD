@@ -117,7 +117,11 @@ describe('model panels', () => {
       /overflow-y:\s*auto/
     );
     // Not scrolling, the column clips; the panels themselves scroll inside.
-    expect(rule(stage, '\n.panel-column')).toMatch(/overflow:\s*hidden/);
+    // The clip stands off the edge, so a panel's shadow is not cut to a
+    // hard line at the column's sides.
+    expect(rule(stage, '\n.panel-column')).toMatch(
+      /overflow:\s*clip;\s*overflow-clip-margin:\s*24px/
+    );
     expect(rule(stage, '\n.model-panel-body')).toMatch(/overflow-y:\s*auto/);
   });
 

@@ -94,7 +94,7 @@ export function SketchModifyFlyout({
     <div
       ref={ref}
       id={id}
-      className="sketch-modify-flyout"
+      className="sketch-modify-flyout oz-popover"
       role="group"
       aria-label="More modify tools"
       tabIndex={-1}

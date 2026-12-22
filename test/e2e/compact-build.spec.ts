@@ -1212,7 +1212,7 @@ function sketchTools(page: Page) {
 async function expectSketchReachable(page: Page) {
   await expect(sketchTools(page)).toBeVisible();
   const finish = page.getByRole('button', {
-    name: 'Finish Sketch',
+    name: 'Finish sketch',
     exact: true
   });
   await expectReachable(finish);
@@ -1260,7 +1260,7 @@ test.describe('Sketch in the compact workspace', () => {
         })
       ).toBeEnabled({ timeout: 30_000 });
       await page
-        .getByRole('button', { name: 'Finish Sketch', exact: true })
+        .getByRole('button', { name: 'Finish sketch', exact: true })
         .tap();
       await expect(sketchTools(page)).toHaveCount(0);
 
@@ -1308,7 +1308,7 @@ test.describe('Sketch in the compact workspace', () => {
       await sheet(page).getByRole('button', { name: 'Top (XY)' }).tap();
       await expectSketchReachable(page);
       await page
-        .getByRole('button', { name: 'Finish Sketch', exact: true })
+        .getByRole('button', { name: 'Finish sketch', exact: true })
         .tap();
       await expect(sketchTools(page)).toHaveCount(0);
       await expect(buildTray(page)).toBeVisible();
@@ -1360,7 +1360,7 @@ test.describe('Sketch in the compact workspace', () => {
         ).toHaveAttribute('aria-pressed', 'true');
       }
       await expectReachable(
-        page.getByRole('button', { name: 'Finish Sketch', exact: true })
+        page.getByRole('button', { name: 'Finish sketch', exact: true })
       );
     });
   }
@@ -1383,7 +1383,7 @@ test.describe('Sketch in the compact workspace', () => {
       // Finish is the header's, in reach over any page; the tools are the
       // tray's, back as More goes.
       await expectReachable(
-        page.getByRole('button', { name: 'Finish Sketch', exact: true })
+        page.getByRole('button', { name: 'Finish sketch', exact: true })
       );
       await expectLargeTargets(page);
       await sheet(page)
@@ -1391,7 +1391,7 @@ test.describe('Sketch in the compact workspace', () => {
         .tap();
       await expectSketchReachable(page);
       await page
-        .getByRole('button', { name: 'Finish Sketch', exact: true })
+        .getByRole('button', { name: 'Finish sketch', exact: true })
         .tap();
       await expect(sketchTools(page)).toHaveCount(0);
     });
@@ -1439,7 +1439,7 @@ test.describe('Sketch in the compact workspace', () => {
       .tap();
     await expectSketchReachable(page);
     await page
-      .getByRole('button', { name: 'Finish Sketch', exact: true })
+      .getByRole('button', { name: 'Finish sketch', exact: true })
       .tap();
     await expect(sketchTools(page)).toHaveCount(0);
     await expect(buildTray(page)).toBeVisible();

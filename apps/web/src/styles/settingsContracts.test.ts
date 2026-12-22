@@ -33,15 +33,10 @@ describe('settings switches', () => {
     expect(input).toMatch(/height:\s*100%/);
   });
 
-  it('draws the focus ring at the app-wide two pixels', () => {
-    expect(rule('.settings-toggle input:focus-visible + span')).toMatch(
-      /outline:\s*2px solid var\(--color-accent\)/
-    );
-  });
-
-  it('dims a disabled switch and field instead of drawing them live', () => {
+  it('dims a disabled field instead of drawing it live', () => {
+    // The switch itself is the shared one: primitivesContracts.test.ts.
     expect(css).toMatch(
-      /\.settings-toggle input:disabled \+ span,\s*\.settings-page :is\(input:not\(\[type='checkbox'\]\), select, textarea\):disabled \{\s*opacity:\s*0\.45;/
+      /\.settings-page :is\(input:not\(\[type='checkbox'\]\), select, textarea\):disabled \{\s*opacity:\s*var\(--opacity-disabled\);/
     );
   });
 });

@@ -115,7 +115,7 @@ export function Toggle({
         aria-label={label}
         onChange={(event) => onChange(event.target.checked)}
       />
-      <span aria-hidden="true" />
+      <span className="oz-switch" aria-hidden="true" />
     </label>
   );
 }

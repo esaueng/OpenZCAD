@@ -80,7 +80,7 @@ describe('compact panel sheet density', () => {
     );
     expect(
       rules(css, '.compact-panel-list.is-objects .consumed-toggle').join('')
-    ).toMatch(/font-size:\s*15px/);
+    ).toMatch(/font-size:\s*var\(--fs-sm\)/);
   });
 
   it('lets a step’s value give way before its name (N10)', () => {
@@ -221,7 +221,7 @@ describe('compact polish', () => {
       rules(css, '.compact-sheet-head.is-top-level .compact-sheet-title').join(
         ''
       )
-    ).toMatch(/font-size:\s*20px/);
+    ).toMatch(/font-size:\s*var\(--fs-lg\)/);
     // Close keeps a finger's 44px target around its 30px disc.
     const close = rules(css, '.compact-sheet-close').join('');
     expect(close).toMatch(/padding:\s*7px/);

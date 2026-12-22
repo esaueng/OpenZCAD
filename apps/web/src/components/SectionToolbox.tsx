@@ -635,7 +635,7 @@ export function SectionToolbox({
     <div
       ref={panelRef}
       id={id}
-      className={`rail-section-panel${active ? '' : ' is-off'}${
+      className={`rail-section-panel oz-popover${active ? '' : ' is-off'}${
         inline ? ' is-inline' : ''
       }`}
       {...(inline ? {} : { 'data-rail-flyout': '' })}
@@ -665,18 +665,16 @@ export function SectionToolbox({
           <button
             type="button"
             role="switch"
-            className="rail-section-switch"
+            className="rail-section-switch oz-switch"
             aria-checked={active}
             aria-label="Section cut"
             onClick={onSwitch}
-          >
-            <span aria-hidden="true" />
-          </button>
+          />
         </Tooltip>
       </div>
       <div className="rail-section-planes-row">
         <div
-          className="rail-section-planes"
+          className="rail-section-planes oz-segmented"
           role="group"
           aria-label="Section plane"
         >
@@ -684,7 +682,7 @@ export function SectionToolbox({
             <button
               key={id}
               type="button"
-              className="rail-section-plane"
+              className="rail-section-plane oz-segment"
               data-axis={axis}
               aria-label={`${name} (${id} plane)`}
               aria-pressed={
@@ -699,7 +697,7 @@ export function SectionToolbox({
             >
               <span className="rail-section-swatch" aria-hidden="true" />
               <span>{name}</span>
-              <small>{id}</small>
+              <small className="oz-segment-detail">{id}</small>
             </button>
           ))}
         </div>

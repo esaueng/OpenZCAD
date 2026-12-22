@@ -125,7 +125,7 @@ export function LibrarySelectionBar({
             {moveMenuOpen && (
               <div
                 ref={menuRef}
-                className="start-tile-menu start-selection-menu"
+                className="start-tile-menu oz-popover oz-menu start-selection-menu"
                 role="menu"
                 aria-label="Move to folder"
                 onKeyDown={(event) => {

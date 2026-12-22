@@ -928,7 +928,7 @@ export function SketchToolRail({
           // The type rides beside the rail while the circle tool is live:
           // one click to any type, and the strip leaves with the tool.
           <span
-            className="sketch-type-strip"
+            className="sketch-type-strip oz-popover"
             role="radiogroup"
             aria-label="Circle type"
             data-rail-flyout=""
@@ -1018,7 +1018,7 @@ export function SketchToolRail({
           // Like the circle's strip: the types ride beside the rail while a
           // shape tool is live, and leave with it.
           <span
-            className="sketch-type-strip"
+            className="sketch-type-strip oz-popover"
             role="radiogroup"
             aria-label="Shape type"
             data-rail-flyout=""
@@ -1114,7 +1114,7 @@ export function SketchToolRail({
           // Like the shape slot: the types ride beside the rail while the
           // ellipse or spline tool is live, and leave with it.
           <span
-            className="sketch-type-strip"
+            className="sketch-type-strip oz-popover"
             role="radiogroup"
             aria-label="Curve type"
             data-rail-flyout=""
@@ -1192,7 +1192,7 @@ export function SketchToolRail({
         </Tooltip>
         {tool === 'project' && stripOpen ? (
           <span
-            className="sketch-type-strip"
+            className="sketch-type-strip oz-popover"
             role="radiogroup"
             aria-label="Projection link"
             data-rail-flyout=""
@@ -1337,7 +1337,7 @@ export function SketchToolRail({
           // Like the circle's types: Offset's settings ride beside its slot
           // while it is armed, and leave with it. They apply to the next pick.
           <span
-            className="sketch-type-strip"
+            className="sketch-type-strip oz-popover"
             role="group"
             aria-label="Offset options"
             data-rail-flyout=""
@@ -1411,7 +1411,7 @@ export function SketchToolRail({
           // The pattern's setting rides beside its slot while it is armed,
           // like Offset's, and is read when the picks complete.
           <span
-            className="sketch-type-strip"
+            className="sketch-type-strip oz-popover"
             role="radiogroup"
             aria-label={
               pendingEdit.kind === 'linear-pattern'

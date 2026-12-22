@@ -33,7 +33,7 @@ export function EncryptionDialog({
     <div className="modal-backdrop confirm-backdrop">
       <div
         ref={ref}
-        className={`encryption-dialog${tone ? ` ${tone}` : ''}`}
+        className={`encryption-dialog oz-dialog${tone ? ` ${tone}` : ''}`}
         role="dialog"
         aria-modal="true"
         aria-labelledby={`${id}-title`}
@@ -68,7 +68,7 @@ export function EncryptionDialog({
           ) : null}
         </div>
         <div className="encryption-dialog-body">{children}</div>
-        <div className="encryption-dialog-actions">{footer}</div>
+        <div className="oz-dialog-footer">{footer}</div>
       </div>
     </div>
   );

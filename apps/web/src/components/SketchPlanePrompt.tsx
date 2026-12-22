@@ -126,7 +126,7 @@ export function SketchPlanePrompt({
               onClick={() =>
                 onEnterSketch(
                   { type: 'datum', datumFeatureId: datum.featureId },
-                  `Sketching on ${datum.name} · Finish Sketch when done.`
+                  `Sketching on ${datum.name} · Finish sketch when done.`
                 )
               }
             >

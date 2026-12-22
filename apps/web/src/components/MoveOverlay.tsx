@@ -508,7 +508,7 @@ export function MoveOverlay({
           <SlidersHorizontal size={14} aria-hidden="true" />
           <span>Options</span>
         </summary>
-        <div className="in-place-command-options-panel move-options">
+        <div className="in-place-command-options-panel oz-popover move-options">
           {name !== undefined && onName ? (
             <label className="field move-name">
               <span>Name</span>

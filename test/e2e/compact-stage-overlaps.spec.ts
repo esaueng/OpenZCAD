@@ -114,7 +114,7 @@ async function circleSketch(page: Page) {
   await sketchTools(page)
     .getByRole('button', { name: 'Select', exact: true })
     .tap();
-  await page.getByRole('button', { name: 'Finish Sketch', exact: true }).tap();
+  await page.getByRole('button', { name: 'Finish sketch', exact: true }).tap();
   await expect(sketchTools(page)).toHaveCount(0);
 }
 
@@ -455,7 +455,7 @@ test.describe('the compact stage over a running Extrude (iPhone review)', () => 
         );
 
         // N1: the result's status line stands alone at the stage's top: the
-        // desktop's Edit Sketch shortcut is not drawn over it, nor left bare
+        // desktop's Edit sketch shortcut is not drawn over it, nor left bare
         // on the model after it.
         const status = page.locator('.workspace-toast:not(.hidden)');
         await expect(status).toContainText('Extruded');

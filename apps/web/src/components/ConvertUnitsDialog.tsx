@@ -327,7 +327,7 @@ export function ConvertUnitsDialog({
     <div className="modal-backdrop">
       <div
         ref={dialogRef}
-        className="export-dialog convert-units-dialog"
+        className="convert-units-dialog oz-dialog"
         role="dialog"
         aria-modal="true"
         aria-labelledby="convert-units-title"
@@ -345,7 +345,7 @@ export function ConvertUnitsDialog({
           <Ruler size={16} aria-hidden="true" />
           Convert stored units
         </h2>
-        <p id="convert-units-scope" className="export-dialog-scope">
+        <p id="convert-units-scope">
           {phase.kind === 'done' ? (
             // The stored unit has already changed: the pending-tense intro
             // would name the new unit as the one being converted from.
@@ -448,7 +448,7 @@ export function ConvertUnitsDialog({
           </section>
         ) : null}
 
-        <div className="export-dialog-actions">
+        <div className="oz-dialog-footer">
           {phase.kind === 'done' ? (
             <button type="button" className="primary" onClick={onClose}>
               Done

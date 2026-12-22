@@ -36,7 +36,7 @@ export function SharedLinkCopyDialog({
   return (
     <div className="modal-backdrop">
       <div
-        className="save-revision-dialog"
+        className="save-revision-dialog oz-dialog"
         ref={ref}
         role="dialog"
         aria-modal="true"
@@ -79,7 +79,7 @@ export function SharedLinkCopyDialog({
             Retry account check
           </button>
         ) : null}
-        <div className="save-revision-actions">
+        <div className="oz-dialog-footer">
           <button
             type="button"
             className="secondary"

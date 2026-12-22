@@ -178,7 +178,7 @@ export function ImageExportDialog({
           size guard, whose message stands in for the browser's. */}
       <form
         ref={dialogRef}
-        className="export-dialog"
+        className="export-dialog oz-dialog"
         role="dialog"
         aria-modal="true"
         aria-labelledby="image-export-title"
@@ -258,20 +258,18 @@ export function ImageExportDialog({
 
         {kind === 'png' ? (
           <>
-            <p className="export-dialog-scope">
+            <p>
               Renders {viewScopeLabel} from the current camera, without gizmos
               or selection highlights.
             </p>
             <fieldset className="export-dialog-group">
               <legend>Size</legend>
-              <div className="export-dialog-presets">
+              <div className="export-dialog-presets oz-segmented">
                 {presets.map((preset) => (
                   <button
                     key={preset.id}
                     type="button"
-                    className={
-                      activePreset === preset.id ? 'active' : undefined
-                    }
+                    className="oz-segment"
                     aria-pressed={activePreset === preset.id}
                     onClick={() => {
                       setWidth(String(preset.width));
@@ -280,7 +278,7 @@ export function ImageExportDialog({
                   >
                     {preset.label}
                     {preset.id.startsWith('view') ? (
-                      <small>
+                      <small className="oz-segment-detail">
                         {preset.width} × {preset.height}
                       </small>
                     ) : null}
@@ -333,7 +331,7 @@ export function ImageExportDialog({
           </>
         ) : (
           <>
-            <p className="export-dialog-scope">
+            <p>
               {kind === 'dxf'
                 ? 'Exact lines, arcs and circles, as a DXF R12 drawing in millimeters.'
                 : `Exact lines, arcs and circles at 1:1 in ${UNIT_NAMES[units]}.`}
@@ -377,7 +375,7 @@ export function ImageExportDialog({
           ) : null}
         </div>
 
-        <div className="export-dialog-actions">
+        <div className="oz-dialog-footer">
           <button type="button" className="secondary" onClick={onClose}>
             Cancel
           </button>

@@ -46,7 +46,7 @@ function sketchTools(page: Page) {
 }
 
 function finish(page: Page) {
-  return page.getByRole('button', { name: 'Finish Sketch', exact: true });
+  return page.getByRole('button', { name: 'Finish sketch', exact: true });
 }
 
 function status(page: Page) {

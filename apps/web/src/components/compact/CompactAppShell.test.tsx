@@ -1458,7 +1458,7 @@ describe('AppShell in the compact workspace', () => {
       sketch: { name: 'Sketch 01', solve: null, onFinish: vi.fn() }
     });
     const { container, rerender } = render(shell(props));
-    await screen.findByRole('button', { name: 'Finish Sketch' });
+    await screen.findByRole('button', { name: 'Finish sketch' });
     expect(
       screen.queryByRole('button', { name: /^Workspace mode/ })
     ).toBeNull();

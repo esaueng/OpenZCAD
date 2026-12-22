@@ -17,7 +17,7 @@ export function ResumeSessionDialog({
   return (
     <div className="modal-backdrop">
       <div
-        className="save-revision-dialog"
+        className="save-revision-dialog oz-dialog"
         ref={ref}
         role="dialog"
         aria-modal="true"
@@ -39,7 +39,7 @@ export function ResumeSessionDialog({
           Your latest project and undo history open with either choice.
         </MoreText>
         {alsoOpen && <p>This project is also open in another session.</p>}
-        <div className="save-revision-actions">
+        <div className="oz-dialog-footer">
           <button
             type="button"
             className="secondary"
