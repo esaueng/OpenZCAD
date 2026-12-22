@@ -1210,8 +1210,14 @@ test.describe('Build in the compact workspace', () => {
       { timeout: 60_000 }
     );
 
-    // Move, from All tools, to Done with its Options open.
+    // Move, from All tools, to Done with its Options open. Of the two bodies
+    // it asks which: the tapped one, here the new disc's top.
     await launchFromAllTools(page, 'Bodies', 'Move');
+    await expect(
+      sheet(page).getByRole('group', { name: 'Move command' })
+    ).toContainText('Pick a body');
+    const [top] = await projected(page, [[40, 0, 8]]);
+    await page.touchscreen.tap(top!.x, top!.y);
     const move = sheet(page).getByRole('form', { name: 'Move controls' });
     await expect(move).toBeVisible();
     await expectTrayBudget(page);

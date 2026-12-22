@@ -5279,8 +5279,10 @@
 }
 
 /* A checkbox's box stays its size, centred in a thumb-sized target: the
-   transparent border is the target, the inset ring the box. */
-.compact-assemble-page input[type='checkbox'] {
+   transparent border is the target, the inset ring the box. Move's Keep
+   original and Link copies are the same box in its Options. */
+:is(.compact-assemble-page, .compact-sheet .transform-copy)
+  input[type='checkbox'] {
   appearance: none;
   box-sizing: border-box;
   flex: 0 0 auto;
@@ -5294,14 +5296,16 @@
   cursor: pointer;
 }
 
-.compact-assemble-page input[type='checkbox']:checked {
+:is(.compact-assemble-page, .compact-sheet .transform-copy)
+  input[type='checkbox']:checked {
   background: var(--color-accent) content-box
     url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12.5l4.5 4.5L19 7.5'/%3E%3C/svg%3E")
     center / 16px 16px no-repeat;
   box-shadow: none;
 }
 
-.compact-assemble-page input[type='checkbox']:focus-visible {
+:is(.compact-assemble-page, .compact-sheet .transform-copy)
+  input[type='checkbox']:focus-visible {
   outline: 2px solid var(--color-accent);
   outline-offset: -9px;
 }

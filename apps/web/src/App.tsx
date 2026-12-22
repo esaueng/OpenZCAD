@@ -4728,6 +4728,8 @@ export function App() {
   const selectedProfilesRef = useRef(selectedProfiles);
   selectedProfilesRef.current = selectedProfiles;
   const [movePreview, setMovePreview] = useState<MovePreview | null>(null);
+  /** The body an open Move last took from a click, and when. */
+  const moveTakenRef = useRef<{ bodyId: string; at: number } | null>(null);
   /** The entire tool/editor transition waiting on an unapplied Move. */
   const [pendingToolSwitch, setPendingToolSwitch] =
     useState<ToolSwitchRequest | null>(null);
@@ -4755,6 +4757,8 @@ export function App() {
     useState<BodyAppearancePreview | null>(null);
   const [moveSnap, setMoveSnap] = useState<MoveSnap | null>(null);
   const [tool, setTool] = useState<ToolId | null>(null);
+  /** Move was started with nothing selected and waits for what to move. */
+  const movePicking = tool === 'transform' && movePreview === null;
   /** A primitive's footprint is being drawn: its arrows wait for the release. */
   const [footprintDragging, setFootprintDragging] = useState(false);
   /**
@@ -16983,31 +16987,69 @@ export function App() {
       // asked for — the gizmo had a live preview, the form had a Name field
       // and a body picker, and they committed through differently labelled
       // buttons. The gizmo now carries both, so it is the only Move UI. With
-      // nothing selected in a multi-body document it opens on the first body
-      // and the picker changes it, which is what the form's picker was for.
-      // `.at(-1)`, not `[0]`: the retired form defaulted to the last live body
-      // — the one you most likely just made — and changing which body an
-      // unselected Move lands on would silently rewrite existing flows.
+      // nothing selected it takes the only body there is; of several it asks
+      // for one (`movePicking`), as every in-place command does. It used to
+      // start on the last body made, whichever one was wanted.
+      setMoveName('Move');
+      setMovePreview(null);
+      setMoveSnap(null);
+      setTool('transform');
       const targetBodyId =
         selectedBodyIdsRef.current.at(-1) ??
-        viewerBodies.at(-1)?.bodyId ??
-        null;
-      if (targetBodyId) {
-        setMoveName('Move');
-        setSelectedBodyIds([targetBodyId]);
-        setMovePreview({
-          bodyId: targetBodyId,
-          translation: { x: 0, y: 0, z: 0 },
-          rotationDeg: { x: 0, y: 0, z: 0 }
-        });
-        setMoveSnap(null);
-        setTool('transform');
-        retireStatusMessage();
-        return true;
-      }
+        (viewerBodies.length > 1 ? null : viewerBodies[0]?.bodyId);
+      if (targetBodyId) retargetMove(targetBodyId);
+      retireStatusMessage();
+      return true;
     }
     // Selection is kept on purpose.
     setTool(nextTool);
+    return true;
+  }
+
+  /** Puts the open Move on a body, at rest. */
+  function retargetMove(bodyId: BodyId) {
+    setSelectedBodyIds([bodyId]);
+    setMoveSnap(null);
+    setMovePreview((current) => ({
+      ...current,
+      bodyId,
+      // Values are relative to the body's own centre, so carrying them to a
+      // different body would apply a move nobody asked for. So is a placed
+      // pivot.
+      translation: { x: 0, y: 0, z: 0 },
+      rotationDeg: { x: 0, y: 0, z: 0 },
+      pivot: undefined
+    }));
+  }
+
+  /**
+   * A body clicked, or pressed in Objects, while Move is open: the body it
+   * waits for, or another one before anything has moved. False leaves the
+   * pick an ordinary selection, which ends the Move.
+   */
+  function moveTakesBody(bodyId: string): boolean {
+    if (tool !== 'transform') return false;
+    // The second half of a double-click falls on the body just taken.
+    const taken = moveTakenRef.current;
+    if (
+      movePreview?.bodyId === bodyId &&
+      taken?.bodyId === bodyId &&
+      performance.now() - taken.at < 500
+    )
+      return true;
+    if (
+      movePreview &&
+      (movePreview.target === 'sketch' ||
+        movePreview.bodyId === bodyId ||
+        moveHasUnappliedChange(movePreview))
+    )
+      return false;
+    const body = representations[bodyId as BodyId];
+    if (!body || body.consumed) return false;
+    setSelectedTopology(null);
+    setSelectedEdges([]);
+    moveTakenRef.current = { bodyId, at: performance.now() };
+    retargetMove(body.bodyId);
     return true;
   }
 
@@ -25997,7 +26039,7 @@ export function App() {
     pendingBlendRearmRef.current = null;
     // A later Move owns the lane. An automatic re-pick must neither ask a
     // user-selection question nor replace the values that card now holds.
-    if (movePreview) return;
+    if (movePreview || movePicking) return;
     const pick = newBlendFacePick(
       pending.bodyId,
       pending.before,
@@ -26591,9 +26633,11 @@ export function App() {
       );
       return true;
     }
-    if (movePreview) {
+    if (movePreview || movePicking) {
       // An empty click, like an empty box sweep, costs the Move nothing.
       if (!selection) return false;
+      if (!additive && !contextMenu && moveTakesBody(selection.bodyId))
+        return true;
       if (
         deferMoveSelection({
           kind: 'viewport',
@@ -27296,7 +27340,8 @@ export function App() {
     ) {
       return;
     }
-    if (movePreview) {
+    if (movePreview || movePicking) {
+      if (moveTakesBody(selections[0]!.bodyId)) return;
       setMovePreview(null);
       setTool(null);
     }
@@ -27394,12 +27439,13 @@ export function App() {
     // selection out from under the Move panel, leaving the panel and the
     // gizmo on screen still naming a body that was no longer selected. The
     // near miss should cost nothing, not the selection.
-    if (movePreview && bodyIds.length === 0) {
+    if ((movePreview || movePicking) && bodyIds.length === 0) {
       return;
     }
+    if (bodyIds.length === 1 && moveTakesBody(bodyIds[0]!)) return;
     // A sweep that does pick something is a change of intent, so the move goes
     // rather than staying armed on a body the user has just selected away from.
-    if (movePreview) {
+    if (movePreview || movePicking) {
       setMovePreview(null);
       setTool(null);
     }
@@ -27511,7 +27557,7 @@ export function App() {
       ) {
         return;
       }
-      if (movePreview) {
+      if (movePreview || movePicking) {
         setMovePreview(null);
         setTool(null);
       }
@@ -27529,7 +27575,7 @@ export function App() {
       setStatus('Apply or cancel the Move before selecting faces with a box.');
       return;
     }
-    if (movePreview) {
+    if (movePreview || movePicking) {
       setMovePreview(null);
       setTool(null);
     }
@@ -35291,6 +35337,19 @@ export function App() {
 
   /** A zero-valued Move ends before a new pick; its hidden sketch hides again. */
   function settleZeroMoveSketchPick(pick: MoveSelectionPick): boolean {
+    if (
+      movePicking &&
+      (pick.kind === 'region' || pick.kind === 'sketch-profile')
+    ) {
+      // Move takes a sketch as it takes a body: this one is what it waited for.
+      setMovePreview({
+        bodyId: pick.kind === 'region' ? pick.region.sketchId : pick.sketchId,
+        target: 'sketch',
+        translation: { x: 0, y: 0, z: 0 },
+        rotationDeg: { x: 0, y: 0, z: 0 }
+      });
+      return true;
+    }
     if (!movePreview) return false;
     const rehidden =
       moveSketchPickVisibility(pick, movePreview, hiddenSketchIds) ===
@@ -39444,7 +39503,8 @@ export function App() {
       return;
     }
     if (deferMoveSelection({ kind: 'body-tree', bodyId, additive })) return;
-    if (movePreview) {
+    if (!additive && moveTakesBody(bodyId)) return;
+    if (movePreview || movePicking) {
       setMovePreview(null);
       setTool(null);
     }
@@ -39980,7 +40040,7 @@ export function App() {
         setStatus('Apply or cancel the move before selecting a folder.');
         return;
       }
-      if (movePreview) {
+      if (movePreview || movePicking) {
         setMovePreview(null);
         setTool(null);
       }
@@ -42210,7 +42270,7 @@ export function App() {
         if (!cancelOpenKeypad()) cancelExtrudeEdit();
         return;
       }
-      if (movePreview) {
+      if (movePreview || movePicking) {
         if (event.key === 'Escape') {
           event.preventDefault();
           cancelMove();
@@ -44460,8 +44520,7 @@ export function App() {
     (command) => command.id === 'file-export-face-dxf'
   );
 
-  const directMode =
-    tool === 'sketch' || (tool === 'transform' && movePreview !== null);
+  const directMode = tool === 'sketch' || tool === 'transform';
   // The setting is the only gate on the assistant's presence: rendering nothing
   // also means no /api/assistant/status probe, since that fetch lives in the
   // rail's mount effect. A direct-manipulation mode only hides it — the panel
@@ -49204,6 +49263,36 @@ export function App() {
                     cancelPanel();
                   }}
                 />
+              ) : movePicking && !modelingLocked && !measurementDock ? (
+                <InPlaceCommandBar
+                  title="Move"
+                  icon={TOOL_META.transform.icon}
+                  hint={
+                    viewerBodies.length > 0
+                      ? 'Pick a body to move'
+                      : 'Pick a sketch to move'
+                  }
+                  canFinish={false}
+                  // The bodies by name, for a pick without the pointer.
+                  options={
+                    viewerBodies.length === 0
+                      ? undefined
+                      : [
+                          {
+                            id: 'body',
+                            label: 'Body',
+                            value: '',
+                            choices: viewerBodies.map(({ bodyId }) => ({
+                              value: bodyId,
+                              label: representations[bodyId]?.name ?? bodyId
+                            }))
+                          }
+                        ]
+                  }
+                  onOption={(_id, bodyId) => moveTakesBody(bodyId)}
+                  onDone={() => undefined}
+                  onCancel={cancelMove}
+                />
               ) : movePreview &&
                 !modelingLocked &&
                 !measurementDock &&
@@ -49234,24 +49323,7 @@ export function App() {
                         }))
                   }
                   targetBodyId={movePreview.bodyId}
-                  onTargetBody={(bodyId) => {
-                    setSelectedBodyIds([bodyId as BodyId]);
-                    setMoveSnap(null);
-                    setMovePreview((current) =>
-                      current
-                        ? {
-                            ...current,
-                            bodyId,
-                            // Values are relative to the body's own centre, so
-                            // carrying them to a different body would apply a
-                            // move nobody asked for. So is a placed pivot.
-                            translation: { x: 0, y: 0, z: 0 },
-                            rotationDeg: { x: 0, y: 0, z: 0 },
-                            pivot: undefined
-                          }
-                        : current
-                    );
-                  }}
+                  onTargetBody={(bodyId) => retargetMove(bodyId as BodyId)}
                   values={{
                     translation: movePreview.translation,
                     rotationDeg: movePreview.rotationDeg
