@@ -1243,6 +1243,7 @@ export function buildSketchModeRig(
       disposeChildren(committedGroup);
       disposeChildren(previewGroup);
       disposeChildren(filletGroup);
+      disposeChildren(editPreviewGroup);
       disposeChildren(profileGroup);
       disposeChildren(textPreviewGroup);
       disposeGrid();
