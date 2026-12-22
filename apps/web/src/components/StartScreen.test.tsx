@@ -2699,7 +2699,7 @@ describe('StartScreen folders and selection', () => {
       screen.getByRole('checkbox', { name: 'Select Delta plate' })
     );
     fireEvent.click(screen.getByRole('button', { name: 'Move to' }));
-    fireEvent.click(screen.getByRole('menuitem', { name: 'New folder' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'New folder…' }));
     const field = screen.getByRole('textbox', { name: 'Folder name' });
     fireEvent.change(field, { target: { value: 'Holders' } });
     fireEvent.keyDown(field, { key: 'Enter' });
@@ -2718,7 +2718,7 @@ describe('StartScreen folders and selection', () => {
       screen.getByRole('checkbox', { name: 'Select Alpha plate' })
     );
     fireEvent.click(screen.getByRole('button', { name: 'Move to' }));
-    fireEvent.click(screen.getByRole('menuitem', { name: 'New folder' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'New folder…' }));
     const field = screen.getByRole('textbox', { name: 'Folder name' });
     fireEvent.keyDown(field, { key: 'Escape' });
     fireEvent.blur(field);
@@ -2743,7 +2743,7 @@ describe('StartScreen folders and selection', () => {
       screen.getByRole('checkbox', { name: 'Select Alpha plate' })
     );
     fireEvent.click(screen.getByRole('button', { name: 'Move to' }));
-    fireEvent.click(screen.getByRole('menuitem', { name: 'New folder' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'New folder…' }));
     const field = screen.getByRole('textbox', { name: 'Folder name' });
     fireEvent.change(field, { target: { value: 'Holders' } });
     fireEvent.keyDown(field, { key: 'Enter' });
@@ -2801,6 +2801,17 @@ describe('StartScreen folders and selection', () => {
     expect(screen.getByRole('menuitem', { name: 'Ungroup' })).not.toHaveClass(
       'is-destructive'
     );
+  });
+
+  // A phone's list has no Edited column, and read "— · Empty": it hides the
+  // date by this class (start-screen.css).
+  it('marks an empty folder’s missing date', () => {
+    seedFolder([]);
+    renderStartScreen({ projects: parts });
+    fireEvent.click(screen.getByRole('button', { name: 'List' }));
+    const folder = document.querySelector('.start-tile-folder')!;
+    expect(folder.querySelector('.start-tile-when')).toHaveClass('is-none');
+    expect(folder.querySelector('.start-tile-rev')).toHaveTextContent('Empty');
   });
 
   // I15: a folder row put "2 projects · date" in Status and left Edited and
@@ -2991,7 +3002,7 @@ describe('StartScreen folders and selection', () => {
         screen.getByRole('checkbox', { name: 'Select Alpha plate' })
       );
       fireEvent.click(screen.getByRole('button', { name: 'Move to' }));
-      fireEvent.click(screen.getByRole('menuitem', { name: 'New folder' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: 'New folder…' }));
       expect(
         screen.getByRole('textbox', { name: 'Folder name' })
       ).toHaveFocus();
@@ -3122,7 +3133,7 @@ describe('StartScreen selection edge cases', () => {
       screen.getByRole('checkbox', { name: 'Select Echo block' })
     );
     fireEvent.click(screen.getByRole('button', { name: 'Move to' }));
-    const item = screen.getByRole('menuitem', { name: 'New folder' });
+    const item = screen.getByRole('menuitem', { name: 'New folder…' });
     fireEvent.keyDown(item, { key: 'Escape' });
     expect(screen.queryByRole('menu', { name: 'Move to folder' })).toBeNull();
     expect(screen.getByRole('toolbar')).toBeInTheDocument();

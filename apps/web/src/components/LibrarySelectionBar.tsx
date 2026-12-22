@@ -197,7 +197,8 @@ export function LibrarySelectionBar({
                   onClick={onNewFolder}
                 >
                   <FolderPlus size={13} aria-hidden="true" />
-                  New folder
+                  {/* Unlike a folder that kept the name "New folder". */}
+                  New folder…
                 </button>
                 {targets.map((folder) => (
                   <button

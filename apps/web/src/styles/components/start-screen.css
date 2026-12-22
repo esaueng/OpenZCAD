@@ -1929,6 +1929,12 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* A dash is the same mark under Size as under Edited: in the figures' face
+   and size it was a shorter one. */
+.start-tile-size.is-unmeasured {
+  font: inherit;
+}
+
 .start-tile-purge {
   color: var(--color-warning);
   font-size: var(--fs-xs);
@@ -2532,6 +2538,18 @@
 
   .start-tile-grid.is-list .start-tile-folder .start-tile-rev::before {
     content: '· ';
+  }
+
+  /* An empty folder has no date, and here no column for a dash to hold. */
+  .start-tile-grid.is-list .start-tile-when.is-none {
+    display: none;
+  }
+
+  .start-tile-grid.is-list
+    .start-tile-folder
+    .start-tile-when.is-none
+    ~ .start-tile-rev::before {
+    content: none;
   }
 }
 

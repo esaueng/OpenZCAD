@@ -2958,7 +2958,9 @@ export function StartScreen({
               <>
                 <span className="start-tile-flags" />
                 <small className="start-tile-meta">
-                  <span className="start-tile-when">
+                  <span
+                    className={`start-tile-when${edited ? '' : ' is-none'}`}
+                  >
                     {edited ? formatLastEdited(edited) : '—'}
                   </span>
                   {renderSize(
