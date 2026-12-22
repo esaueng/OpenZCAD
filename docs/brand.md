@@ -17,11 +17,14 @@ The web app serves the following files from `apps/web/public/`:
 | `brand/app-icon.svg`               | Editable vector master for the dark app-icon tile |
 | `favicon.svg`                      | Compact browser-tab mark                          |
 | `favicon-16.png`, `favicon-32.png` | Raster favicon fallbacks                          |
-| `apple-touch-icon.png`             | 180px home-screen icon                            |
+| `apple-touch-icon.png`             | 180px Home Screen icon, full bleed and opaque     |
+| `brand/app-icon-*.png`             | Installed-app icons the web manifest lists        |
 
 The desktop shell uses `apps/desktop/src-tauri/icons/icon.png` and `icon.icns`,
 rendered from the same app-icon master. Keep the surrounding tile and padding
-when using an app icon. Use the standalone mark for toolbar and brand lockups.
+when using an app icon, except on a phone's or tablet's Home Screen: the system
+cuts its own corners and iOS fills transparency with black, so those icons are
+full bleed. Use the standalone mark for toolbar and brand lockups.
 
 The logo wordmark is outlined from the project's existing Geist Sans Medium
 font, so exported SVGs do not depend on a font being installed. In the app,
@@ -45,7 +48,7 @@ pnpm brand:check
 
 Generation uses the existing pinned OpenType parser, Geist font and Tauri icon
 renderer. No additional dependency or platform icon utility is required. The
-generator writes the SVG masters, favicon PNGs, touch icon and desktop PNG/ICNS;
+generator writes the SVG masters, favicon PNGs, Home Screen icons and desktop PNG/ICNS;
 temporary outputs for other platforms are removed. `brand:check` checks exported
 SVGs against the canonical source and the outlined wordmark. It does not render
 or compare the PNG/ICNS files.
