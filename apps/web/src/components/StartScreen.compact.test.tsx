@@ -400,6 +400,42 @@ describe('the compact library', () => {
     );
   });
 
+  it('names what a ⋯ sheet acts on, and turns it to the folders', async () => {
+    const { container } = await renderCompact();
+    fireEvent.click(
+      within(tileOf('Bracket')).getByRole('button', {
+        name: 'Actions for Bracket'
+      })
+    );
+    const sheet = screen.getByRole('menu', { name: 'Actions for Bracket' });
+    expect(sheet).toHaveClass('compact-action-sheet');
+    expect(
+      sheet.querySelector('.compact-action-sheet-title')
+    ).toHaveTextContent('Bracket');
+    expect(
+      within(sheet).getByRole('menuitem', { name: 'Cancel' })
+    ).toBeVisible();
+    fireEvent.click(
+      within(sheet).getByRole('menuitem', { name: 'Move to folder…' })
+    );
+    const move = screen.getByRole('menu', { name: 'Move to folder' });
+    expect(move).toHaveTextContent('Move “Bracket”');
+    // Nothing is picked: the selection bar stood behind the old menu.
+    expect(container.querySelector('.is-selecting')).toBeNull();
+    // A press outside leaves it to the click, which would otherwise land on
+    // the tile behind.
+    const scrim = container.querySelector('.compact-action-sheet-scrim')!;
+    fireEvent.pointerDown(scrim);
+    expect(screen.getByRole('menu')).toBeVisible();
+    fireEvent.click(scrim);
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(
+      within(tileOf('Bracket')).getByRole('button', {
+        name: 'Actions for Bracket'
+      })
+    ).toHaveFocus();
+  });
+
   const pinnedOf = (entry: ProjectSummary) => ({
     ...entry,
     organization: { status: 'active' as const, pinned: true, sortOrder: 0 }

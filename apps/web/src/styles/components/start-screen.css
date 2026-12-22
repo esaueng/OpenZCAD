@@ -2161,12 +2161,6 @@
   display: inline;
 }
 
-.start-tile-grid.is-list .start-tile-menu {
-  grid-area: auto;
-  top: 32px;
-  bottom: auto;
-}
-
 /* The menu carries Restore and Delete forever; a row has no footer. */
 .start-tile-grid.is-list .start-tile-footer {
   display: none;
@@ -2533,15 +2527,18 @@
   border-color: transparent;
 }
 
-/* Opens upward over the card from its button, inside the card's own cell. */
+/* LibraryTileMenu places it from the card's corner: beside the ⋯ that opened
+   it and never over it, or at the pointer that right-clicked the card. */
 .start-tile-menu {
   position: absolute;
-  grid-area: 1 / 1;
-  bottom: 38px;
-  right: 6px;
+  grid-area: auto;
+  top: 0;
+  left: 0;
   z-index: 2;
   display: grid;
+  width: max-content;
   min-width: 168px;
+  max-width: 260px;
   padding: 4px;
   overflow-y: auto;
   /* The one menu style: the context and inspector overflow menus match. */
@@ -2578,6 +2575,30 @@
 .start-tile-footer button:hover:not(:disabled) {
   color: var(--color-text);
   background: var(--color-surface-hover);
+}
+
+.start-tile-menu-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.start-tile-menu button > svg {
+  flex: 0 0 auto;
+}
+
+/* What sends the project away, apart from what works on it. */
+.start-tile-menu button.is-section {
+  position: relative;
+  margin-top: 9px;
+}
+
+.start-tile-menu button.is-section::before {
+  position: absolute;
+  inset: -5px 4px auto;
+  border-top: var(--border-thin);
+  content: '';
 }
 
 /* The text-grade red: --color-error is under AA on the menu's surface-2 and
@@ -3027,9 +3048,8 @@
 /* The Move menu opens upward from its button, over the shelf. */
 .start-tile-menu.start-selection-menu {
   grid-area: auto;
+  top: auto;
   bottom: calc(100% + 6px);
-  left: 0;
-  right: auto;
   max-height: min(320px, 50vh);
   min-width: 200px;
   max-width: 280px;

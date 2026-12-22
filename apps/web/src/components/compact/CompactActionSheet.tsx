@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef } from 'react';
+import { useEffect, useId, useRef, type ReactNode } from 'react';
 import { useMenuKeyboard } from '../../lib/useMenuKeyboard';
 import type { ContextMenuState } from '../ContextMenu';
 
@@ -6,7 +6,20 @@ interface CompactActionSheetProps {
   menu: ContextMenuState;
   /** Fading out after it closed: still drawn, but deaf to input. */
   closing?: boolean;
-  onSelect(itemId: string): void;
+  /** The menu's name, where the heading alone does not say what it is. */
+  label?: string;
+  /** What the actions apply to, pictured beside the heading. */
+  media?: ReactNode;
+  /** A second line under the heading. */
+  detail?: string;
+  /**
+   * Closes on the click outside rather than its press. A sheet that leaves
+   * in the same frame as the press lets the finger's click fall through to
+   * what is behind it (a library tile, which opens a project).
+   */
+  dismissOnClick?: boolean;
+  /** `false` leaves the sheet standing: the item closed or turned it itself. */
+  onSelect(itemId: string): unknown;
   onClose(): void;
 }
 
@@ -33,6 +46,10 @@ export function dismissActionSheet() {
 export default function CompactActionSheet({
   menu,
   closing = false,
+  label,
+  media,
+  detail,
+  dismissOnClick = false,
   onSelect,
   onClose
 }: CompactActionSheetProps) {
@@ -61,20 +78,34 @@ export default function CompactActionSheet({
       className={`compact-action-sheet-scrim${closing ? ' closing' : ''}`}
       inert={closing}
       onPointerDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
+        if (!dismissOnClick && event.target === event.currentTarget) onClose();
+      }}
+      onClick={(event) => {
+        if (dismissOnClick && event.target === event.currentTarget) onClose();
       }}
     >
       <div
         ref={ref}
         className="compact-action-sheet"
         role="menu"
-        aria-labelledby={menu.heading ? headingId : undefined}
-        aria-label={menu.heading ? undefined : 'Actions'}
+        aria-labelledby={!label && menu.heading ? headingId : undefined}
+        aria-label={label ?? (menu.heading ? undefined : 'Actions')}
         tabIndex={-1}
       >
         {menu.heading ? (
-          <div id={headingId} className="compact-action-sheet-heading">
-            {menu.heading}
+          <div
+            id={headingId}
+            className={`compact-action-sheet-heading${media ? ' has-media' : ''}`}
+          >
+            {media ? (
+              <span className="compact-action-sheet-media" aria-hidden="true">
+                {media}
+              </span>
+            ) : null}
+            <span className="compact-action-sheet-title">{menu.heading}</span>
+            {detail ? (
+              <span className="compact-action-sheet-detail">{detail}</span>
+            ) : null}
           </div>
         ) : null}
         <div className="compact-action-sheet-items">
@@ -89,8 +120,7 @@ export default function CompactActionSheet({
               disabled={item.disabled}
               aria-haspopup={item.submenu ? 'menu' : undefined}
               onClick={() => {
-                onSelect(item.id);
-                onClose();
+                if (onSelect(item.id) !== false) onClose();
               }}
             >
               {item.icon ? (

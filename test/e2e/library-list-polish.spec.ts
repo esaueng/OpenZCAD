@@ -273,3 +273,41 @@ test('a click into the suggested name selects it, so typing replaces it', async 
   await page.keyboard.type(' v2');
   await expect(field).toHaveValue('Pump housing v2');
 });
+
+test('a double-click on a first-row ⋯ opens its menu clear of the pointer', async ({
+  page
+}) => {
+  // "Move to trash" opened exactly under the pointer that pressed ⋯, and the
+  // second press of a double-click trashed the project.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openLibrary(page, false);
+  const opener = page.getByRole('button', {
+    name: 'Actions for Bracket A',
+    exact: true
+  });
+  await page.locator('[data-tile-id="polish-1"]').hover();
+  await opener.dblclick();
+  const menu = page.getByRole('menu', { name: 'Actions for Bracket A' });
+  await expect(menu).toBeVisible();
+  const [button, box] = await Promise.all([
+    opener.boundingBox(),
+    menu.boundingBox()
+  ]);
+  expect(
+    box!.y >= button!.y + button!.height ||
+      box!.y + box!.height <= button!.y ||
+      box!.x >= button!.x + button!.width ||
+      box!.x + box!.width <= button!.x
+  ).toBe(true);
+  await expect(page.locator('[data-tile-id="polish-1"]')).toBeVisible();
+  await expect(page.locator('.toast')).toHaveCount(0);
+
+  // Right-clicked, the same menu opens at the pointer.
+  await page.keyboard.press('Escape');
+  const tile = (await page.locator('[data-tile-id="polish-1"]').boundingBox())!;
+  await page.mouse.click(tile.x + 40, tile.y + 40, { button: 'right' });
+  await expect(menu).toBeVisible();
+  await expect
+    .poll(async () => Math.round((await menu.boundingBox())!.x - tile.x))
+    .toBe(40);
+});

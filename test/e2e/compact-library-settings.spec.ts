@@ -442,8 +442,9 @@ for (const size of SIZES) {
       const sheet = page.getByRole('menu', { name: 'Actions for Beta part' });
       await settled(page);
       const box = await expectOnScreen(page, sheet);
-      expect(box.y + box.height).toBeGreaterThan(size.height - 4);
-      await expectTouchSized(page, '.start-tile-menu');
+      // A card 8px in from the foot, as the head's ⋯ sheet is.
+      expect(box.y + box.height).toBeGreaterThan(size.height - 12);
+      await expectTouchSized(page, '.compact-action-sheet');
       await sheet.getByRole('menuitem', { name: 'Archive' }).tap();
       await expect(tile(page, 'Beta part')).toHaveCount(0);
 

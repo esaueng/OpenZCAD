@@ -3250,8 +3250,84 @@ describe('StartScreen selection order', () => {
   });
 });
 
-describe('StartScreen move menu from a card', () => {
-  it('puts focus in the Move menu opened from a card menu', () => {
+describe('StartScreen tile menu', () => {
+  const openMenu = (name = localProject.name) => {
+    fireEvent.click(
+      screen.getByRole('button', { name: `Actions for ${name}` })
+    );
+    return screen.getByRole('menu', { name: `Actions for ${name}` });
+  };
+
+  it('takes no choice from the second press of a double-click on ⋯', () => {
+    // The first-row menu opened under the pointer, "Move to trash" beneath
+    // it, and a double-click trashed the project.
+    const onMoveToShelf = vi.fn();
+    renderStartScreen({ onMoveToShelf });
+    const trash = within(openMenu()).getByRole('menuitem', {
+      name: 'Move to trash'
+    });
+    fireEvent.click(trash, { detail: 2 });
+    expect(onMoveToShelf).not.toHaveBeenCalled();
+    fireEvent.click(trash, { detail: 1 });
+    expect(onMoveToShelf).toHaveBeenCalledWith(localProject, 'deleted');
+  });
+
+  it('stays open through a double-click on ⋯, and closes on a second click', () => {
+    renderStartScreen();
+    openMenu();
+    const opener = screen.getByRole('button', {
+      name: `Actions for ${localProject.name}`
+    });
+    fireEvent.click(opener, { detail: 2 });
+    expect(screen.getByRole('menu')).toBeVisible();
+    fireEvent.click(opener, { detail: 1 });
+    expect(screen.queryByRole('menu')).toBeNull();
+  });
+
+  it('opens on a right-click, but not on a finger held down', () => {
+    renderStartScreen();
+    const tile = document.querySelector<HTMLElement>('.start-tile-open')!;
+    const press = (pointerType: string, button: number) => {
+      const at = { pointerId: 3, isPrimary: true, pointerType, button };
+      fireEvent.pointerDown(tile, at);
+      fireEvent.pointerUp(tile, at);
+    };
+    press('touch', 0);
+    fireEvent.contextMenu(tile);
+    expect(screen.queryByRole('menu')).toBeNull();
+    press('mouse', 2);
+    // False: the browser's own menu was stopped.
+    expect(fireEvent.contextMenu(tile)).toBe(false);
+    const menu = screen.getByRole('menu', {
+      name: `Actions for ${localProject.name}`
+    });
+    expect(
+      within(menu)
+        .getAllByRole('menuitem')
+        .map((item) => item.textContent)
+    ).toEqual([
+      'Open',
+      'Pin',
+      'Properties',
+      'Save to my account',
+      'Duplicate',
+      'Move to folder…',
+      'Archive',
+      'Move to trash'
+    ]);
+  });
+
+  it('opens and pins from the menu', () => {
+    const onOpen = vi.fn();
+    const onTogglePin = vi.fn();
+    renderStartScreen({ onOpen, onTogglePin });
+    fireEvent.click(within(openMenu()).getByRole('menuitem', { name: 'Open' }));
+    expect(onOpen).toHaveBeenCalledWith(localProject.projectId);
+    fireEvent.click(within(openMenu()).getByRole('menuitem', { name: 'Pin' }));
+    expect(onTogglePin).toHaveBeenCalledWith(localProject);
+  });
+
+  it('turns to its folders in place, picking nothing', () => {
     renderStartScreen();
     fireEvent.click(
       screen.getByRole('button', { name: `Actions for ${localProject.name}` })
@@ -3259,7 +3335,13 @@ describe('StartScreen move menu from a card', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: 'Move to folder…' }));
     const menu = screen.getByRole('menu', { name: 'Move to folder' });
     expect(
-      within(menu).getByRole('menuitem', { name: 'New folder' })
+      within(menu).getByRole('menuitem', { name: 'New folder…' })
+    ).toHaveFocus();
+    expect(screen.queryByRole('toolbar')).toBeNull();
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(
+      screen.getByRole('button', { name: `Actions for ${localProject.name}` })
     ).toHaveFocus();
   });
 });

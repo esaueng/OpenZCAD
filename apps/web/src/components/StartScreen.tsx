@@ -1,5 +1,7 @@
 import { ProjectImportButton } from './ProjectImportButton';
 import { TileName } from './TileName';
+import { LibraryTileMenu, type LibraryMenuItem } from './LibraryTileMenu';
+import type { LibraryActionSheet } from './compact/CompactLibrary';
 import { labelWithKey, useKeymap } from '../lib/keymap';
 import {
   Fragment,
@@ -9,7 +11,8 @@ import {
   useLayoutEffect,
   useRef,
   useState,
-  type KeyboardEvent as ReactKeyboardEvent
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent
 } from 'react';
 import { useDissolveOnUnmount } from '../hooks/useDissolveOnUnmount';
 import { useScrollMemory } from '../hooks/useScrollMemory';
@@ -806,6 +809,12 @@ function focusTileMenuItem(
   }
 }
 
+function pinMenuIcon(pinned: boolean) {
+  return (
+    <Pin size={13} fill={pinned ? 'currentColor' : 'none'} aria-hidden="true" />
+  );
+}
+
 /** One tile on the shelf: a folder or a project. */
 interface ShelfItem {
   key: string;
@@ -999,7 +1008,6 @@ export function StartScreen({
     folderAccountId === undefined ? thumbnailAccountId : folderAccountId
   );
   useLibraryFolderCloudSync(thumbnailAccountId, folderState);
-  const [folderMenu, setFolderMenu] = useState<string | null>(null);
   const [renamingFolderId, setRenamingFolderId] = useState<string | null>(null);
   // Read synchronously: Enter and Escape end the field, and the blur that
   // follows must not name the folder (or bring it back) a second time.
@@ -1034,6 +1042,8 @@ export function StartScreen({
   // it, and dragging it takes the pick back, as moving a held icon puts its
   // menu away. Cleared by the next press on a card.
   const heldPick = useRef<string | null>(null);
+  // What last pressed a tile, for the context menu that may follow it.
+  const tilePressType = useRef('');
   // The projects a card's drag carries, read at its press: the picked set
   // when the card is picked, else that card alone. A drop reads this, not
   // the selection a pending render (a hold's pick taken back) may change.
@@ -1051,7 +1061,13 @@ export function StartScreen({
     readExamplesCollapsed
   );
   const [previousLayout] = useState(readLibraryLayout);
+  // The tile whose menu is open, by its tile id: a project's, or a folder's
+  // `folderKey`. Its move page lists the folders a project can go to.
   const [openMenu, setOpenMenu] = useState<string | null>(null);
+  const [menuPage, setMenuPage] = useState<'main' | 'move'>('main');
+  const [menuPoint, setMenuPoint] = useState<{ x: number; y: number } | null>(
+    null
+  );
   const [demoMenu, setDemoMenu] = useState<string | null>(null);
   const demoMenuButton = useRef<HTMLButtonElement>(null);
   const [demoActionPending, setDemoActionPending] = useState(false);
@@ -1132,7 +1148,7 @@ export function StartScreen({
     const onWheel = (event: WheelEvent) => {
       if (
         event.target instanceof Element &&
-        event.target.closest('.start-tile-menu')
+        event.target.closest('.start-tile-menu, .compact-action-sheet')
       )
         return;
       tileFocus.current = null;
@@ -1271,53 +1287,12 @@ export function StartScreen({
     if (!unitsEdited.current) setUnits(defaultUnits);
   }, [defaultUnits]);
 
-  // An upward-opening menu on the first row can extend behind the shelf's
-  // toolbar. Keep both card and list menus inside the visible scrolling body,
-  // including after a resize or scroll, before moving focus into an item.
-  useLayoutEffect(() => {
-    const screen = screenRef.current;
-    // The compact library's menu is an action sheet at the screen's foot.
-    if (!screen || compact || (!openMenu && !folderMenu)) return;
-    const menus = [...screen.querySelectorAll<HTMLElement>('.start-tile-menu')];
-    const place = () => {
-      for (const menu of menus) {
-        const body = menu.closest('.start-body') ?? screen;
-        const bounds = body.getBoundingClientRect();
-        const top = Math.max(8, bounds.top + 4);
-        const bottom = Math.min(window.innerHeight - 8, bounds.bottom - 4);
-        menu.style.maxHeight = `${Math.max(0, bottom - top)}px`;
-        // The drop animation owns `translate`; keep placement independent.
-        menu.style.transform = '';
-        const rect = menu.getBoundingClientRect();
-        const offset = Math.max(
-          top - rect.top,
-          Math.min(0, bottom - rect.bottom)
-        );
-        menu.style.transform = `translateY(${offset}px)`;
-      }
-    };
-    place();
-    const observer =
-      typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(place);
-    for (const menu of menus) {
-      observer?.observe(menu);
-      const body = menu.closest('.start-body');
-      if (body) observer?.observe(body);
-    }
-    window.addEventListener('resize', place);
-    screen.addEventListener('scroll', place, { capture: true, passive: true });
-    return () => {
-      observer?.disconnect();
-      window.removeEventListener('resize', place);
-      screen.removeEventListener('scroll', place, { capture: true });
-    };
-  }, [openMenu, folderMenu, layout, compact]);
-
   // A tile menu is a transient overlay: any click that is not inside it, and
   // Escape from anywhere, dismisses it. It takes focus as it opens, so the
   // arrow keys work on it straight away.
   useEffect(() => {
-    if (!openMenu) {
+    // A phone's is an action sheet, which keeps its own keyboard and close.
+    if (!openMenu || compact) {
       return;
     }
     focusTileMenuItem(tileRefs.current.get(openMenu), menuFocusEnd.current);
@@ -1351,7 +1326,7 @@ export function StartScreen({
       globalThis.document.removeEventListener('pointerdown', dismiss, true);
       globalThis.document.removeEventListener('keydown', onKeyDown, true);
     };
-  }, [openMenu]);
+  }, [openMenu, menuPage, compact]);
 
   const demoIds = new Set<string>(demos.map((demo) => demo.projectId));
   const userProjects = projects.filter(
@@ -1969,9 +1944,7 @@ export function StartScreen({
       (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10'))
     ) {
       event.preventDefault();
-      menuFocusEnd.current = 'first';
-      if (folderIdOf(menuId)) setFolderMenu(folderIdOf(menuId));
-      else setOpenMenu(menuId);
+      openTileMenu(menuId);
       return;
     }
     if (event.shiftKey) return;
@@ -2015,10 +1988,55 @@ export function StartScreen({
     return shelves[status].length;
   }
 
+  /** Opens a tile's menu from its ⋯, or at the pointer that right-clicked. */
+  function openTileMenu(
+    tileId: string,
+    {
+      end = 'first',
+      point = null
+    }: { end?: 'first' | 'last'; point?: { x: number; y: number } | null } = {}
+  ) {
+    menuFocusEnd.current = end;
+    // Safari focuses no tapped button, and the sheet hands focus back to
+    // whatever held it.
+    if (compact)
+      tileMenuOpener(tileRefs.current.get(tileId))?.focus({
+        preventScroll: true
+      });
+    setMenuPage('main');
+    setMenuPoint(point);
+    setOpenMenu(tileId);
+  }
+
+  /** ⋯ opens its menu or puts it away; a double-click leaves it open. */
+  function onTileMenuButton(
+    tileId: string,
+    event: ReactMouseEvent<HTMLElement>
+  ) {
+    if (openMenu !== tileId) openTileMenu(tileId);
+    else if (event.detail <= 1) setOpenMenu(null);
+  }
+
   /** Closes a tile's menu with focus back on its opener, not on the page. */
-  function closeMenu(projectId: string) {
-    tileMenuOpener(tileRefs.current.get(projectId))?.focus();
+  function closeMenu(tileId: string) {
+    tileMenuOpener(tileRefs.current.get(tileId))?.focus();
     setOpenMenu(null);
+  }
+
+  /** A right-click on a tile opens its ⋯ menu where the pointer is. */
+  function onTileContextMenu(
+    tileId: string,
+    event: ReactMouseEvent<HTMLElement>
+  ) {
+    const target = event.target;
+    // A name being typed keeps the browser's own text menu.
+    if (!(target instanceof Element) || target.closest('input')) return;
+    // A finger's hold lifts the card instead (useTileReorder). Read from its
+    // press: the event Chromium makes of the hold names no pointer.
+    if (tilePressType.current === 'touch') return;
+    event.preventDefault();
+    if (busy || target.closest('.start-tile-menu')) return;
+    openTileMenu(tileId, { point: { x: event.clientX, y: event.clientY } });
   }
 
   /** Runs an action that takes the project off this shelf (see `departure`). */
@@ -2047,7 +2065,6 @@ export function StartScreen({
     setShelf('active');
     setOpenFolderId(folderId);
     setOpenMenu(null);
-    setFolderMenu(null);
     setSelected(new Set());
   }
 
@@ -2150,7 +2167,6 @@ export function StartScreen({
         selecting &&
         !openMenu &&
         !demoMenu &&
-        !folderMenu &&
         // An open dialog takes its own Escape.
         !propertiesProject &&
         !coverFolderId &&
@@ -2194,41 +2210,12 @@ export function StartScreen({
 
   // ── Folders ────────────────────────────────────────────────────────────
 
-  // A folder's menu closes like a tile's: a click elsewhere, or Escape.
-  useEffect(() => {
-    if (!folderMenu) return;
-    const tile = tileRefs.current.get(folderKey(folderMenu));
-    focusTileMenuItem(tile, 'first');
-    const dismiss = (event: Event) => {
-      if (
-        event.target instanceof Element &&
-        event.target.closest('.start-tile-menu, .start-tile-menu-button')
-      ) {
-        return;
-      }
-      setFolderMenu(null);
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.stopPropagation();
-        tileMenuOpener(tile)?.focus();
-        setFolderMenu(null);
-      }
-    };
-    globalThis.document.addEventListener('pointerdown', dismiss, true);
-    globalThis.document.addEventListener('keydown', onKeyDown, true);
-    return () => {
-      globalThis.document.removeEventListener('pointerdown', dismiss, true);
-      globalThis.document.removeEventListener('keydown', onKeyDown, true);
-    };
-  }, [folderMenu]);
-
   function newEmptyFolder() {
     makeFolder([]);
   }
 
   function ungroupFolder(folder: LibraryFolder) {
-    setFolderMenu(null);
+    setOpenMenu(null);
     if (openFolderId === folder.id) setOpenFolderId(null);
     updateFolders((state) => deleteFolder(state, folder.id));
     const count = folderMembers(folder).length;
@@ -2407,12 +2394,317 @@ export function StartScreen({
     );
   }
 
+  /** What a folder's ⋯, or a right-click on it, offers. */
+  function folderMenuItems(folder: LibraryFolder): LibraryMenuItem[] {
+    const key = folderKey(folder.id);
+    const pinnedNow = shownFolderPinned(folder);
+    return [
+      {
+        id: 'open',
+        label: 'Open',
+        icon: <FolderOpen size={13} aria-hidden="true" />,
+        run: () => showFolder(folder.id)
+      },
+      {
+        id: 'pin',
+        label: pinnedNow ? 'Unpin' : 'Pin',
+        icon: pinMenuIcon(pinnedNow),
+        run: () => {
+          closeMenu(key);
+          updateFolders((state) =>
+            setFolderPinned(state, folder.id, !pinnedNow)
+          );
+        }
+      },
+      {
+        id: 'rename',
+        label: 'Rename',
+        icon: <Pencil size={13} aria-hidden="true" />,
+        run: () => {
+          setOpenMenu(null);
+          setRenamingFolderId(folder.id);
+        }
+      },
+      {
+        id: 'cover',
+        label: 'Choose cover…',
+        icon: <ImageIcon size={13} aria-hidden="true" />,
+        disabled: folderMembers(folder).length === 0,
+        run: () => {
+          closeMenu(key);
+          setCoverFolderId(folder.id);
+        }
+      },
+      {
+        id: 'ungroup',
+        label: 'Ungroup',
+        icon: <FolderMinus size={13} aria-hidden="true" />,
+        section: true,
+        run: () => ungroupFolder(folder)
+      }
+    ];
+  }
+
+  /** What a project's ⋯, or a right-click on it, offers on this shelf. */
+  function projectMenuItems(project: ProjectSummary): LibraryMenuItem[] {
+    const id = project.projectId;
+    const locked = projectNeedsUpdate(project);
+    const pinnedNow = shownPinned(project);
+    const properties: LibraryMenuItem = {
+      id: 'properties',
+      label: 'Properties',
+      icon: <Info size={13} aria-hidden="true" />,
+      run: () => {
+        // Keep a mounted opener for the modal's focus restoration.
+        closeMenu(id);
+        setPropertiesProject(project);
+      }
+    };
+    if (shelf === 'deleted') {
+      return [
+        ...(locked ? [] : [properties]),
+        {
+          id: 'restore',
+          label: 'Restore',
+          icon: <RotateCcw size={13} aria-hidden="true" />,
+          run: () => leaveShelf(project, () => onMoveToShelf(project, 'active'))
+        },
+        {
+          id: 'delete-forever',
+          label: 'Delete forever',
+          icon: <Trash2 size={13} aria-hidden="true" />,
+          danger: true,
+          section: true,
+          run: () => leaveShelf(project, () => onDeleteForever(project))
+        }
+      ];
+    }
+    const active = shelf === 'active';
+    const items: LibraryMenuItem[] = [];
+    if (!locked) {
+      items.push({
+        id: 'open',
+        label: 'Open',
+        icon: <Box size={13} aria-hidden="true" />,
+        run: () => {
+          closeMenu(id);
+          onOpen(id);
+        }
+      });
+    }
+    if (active) {
+      items.push({
+        id: 'pin',
+        label: pinnedNow ? 'Unpin' : 'Pin',
+        icon: pinMenuIcon(pinnedNow),
+        disabled: busy,
+        run: () => {
+          // Focus follows the tile to its new group (`tileFocus`).
+          closeMenu(id);
+          onTogglePin(project);
+        }
+      });
+    }
+    if (!locked) items.push(properties);
+    if (
+      !locked &&
+      signedIn &&
+      accountProjectListReached &&
+      !cloudProjectIds.has(id) &&
+      !encryptionHeldHere(id)
+    ) {
+      items.push({
+        id: 'save',
+        label: 'Save to my account',
+        icon: <CloudUpload size={13} aria-hidden="true" />,
+        run: () => {
+          closeMenu(id);
+          onSaveToAccount(project);
+        }
+      });
+    }
+    if (!locked) {
+      items.push({
+        id: 'duplicate',
+        label: 'Duplicate',
+        icon: <Copy size={13} aria-hidden="true" />,
+        run: () => {
+          closeMenu(id);
+          onDuplicate(project);
+        }
+      });
+      if (onRename) {
+        items.push({
+          id: 'rename',
+          label: 'Rename',
+          icon: <Pencil size={13} aria-hidden="true" />,
+          run: () => {
+            closeMenu(id);
+            setRenamingProject({ projectId: id, draft: project.name });
+          }
+        });
+      }
+    }
+    if (active) {
+      items.push({
+        id: 'move',
+        label: 'Move to folder…',
+        icon: <FolderInput size={13} aria-hidden="true" />,
+        // The menu turns to its list of folders, in place: it used to pick
+        // the project and open the selection bar's menu, far from the tile.
+        run: () => setMenuPage('move')
+      });
+    }
+    if (openFolder) {
+      items.push(
+        {
+          id: 'cover',
+          label: 'Use as folder cover',
+          icon: <ImageIcon size={13} aria-hidden="true" />,
+          run: () => {
+            closeMenu(id);
+            updateFolders((state) => setFolderCover(state, openFolder.id, id));
+            setNotice(
+              `${project.name} is now the cover of ${openFolder.name}.`
+            );
+          }
+        },
+        {
+          id: 'take-out',
+          label: 'Take out of folder',
+          icon: <FolderMinus size={13} aria-hidden="true" />,
+          run: () => {
+            closeMenu(id);
+            fileProjects([id], null);
+          }
+        }
+      );
+    }
+    items.push(
+      active
+        ? {
+            id: 'archive',
+            label: 'Archive',
+            icon: <Archive size={13} aria-hidden="true" />,
+            section: true,
+            run: () =>
+              leaveShelf(project, () => onMoveToShelf(project, 'archived'))
+          }
+        : {
+            id: 'unarchive',
+            label: 'Move to projects',
+            icon: <ArchiveRestore size={13} aria-hidden="true" />,
+            section: true,
+            run: () =>
+              leaveShelf(project, () => onMoveToShelf(project, 'active'))
+          },
+      {
+        id: 'trash',
+        label: 'Move to trash',
+        icon: <Trash2 size={13} aria-hidden="true" />,
+        danger: true,
+        run: () => leaveShelf(project, () => onMoveToShelf(project, 'deleted'))
+      }
+    );
+    return items;
+  }
+
+  /** The folders projects can be filed in, from a tile or the selection. */
+  function moveMenuItems(projectIds: string[]): LibraryMenuItem[] {
+    return [
+      {
+        id: 'new-folder',
+        // Unlike a folder that kept the name "New folder", below it.
+        label: 'New folder…',
+        icon: <FolderPlus size={13} aria-hidden="true" />,
+        run: () => {
+          makeFolder(projectIds);
+        }
+      },
+      ...folders
+        .filter((folder) => folder.id !== openFolder?.id)
+        .map((folder, index) => ({
+          id: folder.id,
+          label: folder.name,
+          icon: <Folder size={13} aria-hidden="true" />,
+          section: index === 0,
+          run: () => {
+            setOpenMenu(null);
+            setMoveMenuOpen(false);
+            fileProjects(projectIds, folder.id);
+          }
+        }))
+    ];
+  }
+
+  /** The action sheet a phone shows for the open tile, or the selection. */
+  function compactActionSheet(): LibraryActionSheet | null {
+    if (moveMenuOpen && selecting) {
+      const chosen = selectedOnScreen();
+      const one = chosen.length === 1 ? chosen[0] : undefined;
+      return {
+        key: 'move-selection',
+        label: 'Move to folder',
+        heading: one ? `Move “${one.name}”` : `Move ${chosen.length} projects`,
+        items: moveMenuItems(chosen.map((project) => project.projectId)),
+        onClose: () => setMoveMenuOpen(false)
+      };
+    }
+    if (!openMenu) return null;
+    const onClose = () => closeMenu(openMenu);
+    const folder = folderById.get(folderIdOf(openMenu) ?? '');
+    if (folder) {
+      const count = folderMembers(folder).length;
+      return {
+        key: openMenu,
+        label: `Actions for folder ${folder.name}`,
+        heading: folder.name,
+        detail:
+          count === 0
+            ? 'Empty'
+            : `${count} ${count === 1 ? 'project' : 'projects'}`,
+        media: <Folder aria-hidden="true" />,
+        items: folderMenuItems(folder),
+        onClose
+      };
+    }
+    const project = shelfById.get(openMenu);
+    if (!project) return null;
+    if (menuPage === 'move') {
+      return {
+        key: `${openMenu}:move`,
+        label: 'Move to folder',
+        heading: `Move “${project.name}”`,
+        items: moveMenuItems([project.projectId]),
+        onClose
+      };
+    }
+    return {
+      key: openMenu,
+      label: `Actions for ${project.name}`,
+      heading: project.name,
+      detail: formatLastEdited(project.updatedAt),
+      media: projectNeedsUpdate(project) ? (
+        <Lock aria-hidden="true" />
+      ) : (
+        <PartThumbnail
+          project={project}
+          accountId={thumbnailAccountId}
+          loadThumbnail={loadThumbnail}
+          publishThumbnail={publishThumbnail}
+        />
+      ),
+      items: projectMenuItems(project),
+      onClose
+    };
+  }
+
   function renderFolderTile(folder: LibraryFolder) {
     const key = folderKey(folder.id);
     const members = folderMembers(folder);
     const coverId = folderCover(folder, shelfIds);
     const cover = members.find((project) => project.projectId === coverId);
-    const menuOpen = folderMenu === folder.id;
+    const menuOpen = openMenu === key;
     const pinnedNow = shownFolderPinned(folder);
     const dropping = reorder.dropTarget?.target === key;
     const edited = latestEdit(folder);
@@ -2443,8 +2735,10 @@ export function StartScreen({
           .join(' ')}
         onPointerDown={(event) => {
           heldPick.current = null;
+          tilePressType.current = event.pointerType;
           if (!renaming) reorder.onPointerDown(key, event);
         }}
+        onContextMenu={(event) => onTileContextMenu(key, event)}
         onDragStart={(event) => event.preventDefault()}
       >
         <button
@@ -2593,82 +2887,19 @@ export function StartScreen({
             disabled={busy}
             tabIndex={-1}
             onKeyDown={walkTile}
-            onClick={() => setFolderMenu(menuOpen ? null : folder.id)}
+            onClick={(event) => onTileMenuButton(key, event)}
           >
-            <MoreHorizontal size={12} aria-hidden="true" />
+            <MoreHorizontal size={compact ? 18 : 12} aria-hidden="true" />
           </button>
         </div>
 
-        {menuOpen && (
-          <div
-            className="start-tile-menu"
-            role="menu"
-            aria-label={`Actions for folder ${folder.name}`}
-            onKeyDown={(event) => {
-              const items = Array.from(
-                event.currentTarget.querySelectorAll<HTMLElement>(
-                  '[role="menuitem"]:not(:disabled)'
-                )
-              );
-              const at = items.indexOf(
-                globalThis.document.activeElement as HTMLElement
-              );
-              const next =
-                event.key === 'ArrowDown'
-                  ? (at + 1) % items.length
-                  : event.key === 'ArrowUp'
-                    ? (at <= 0 ? items.length : at) - 1
-                    : -1;
-              if (next >= 0) {
-                event.preventDefault();
-                items[next]?.focus();
-              }
-            }}
-          >
-            <button
-              type="button"
-              role="menuitem"
-              tabIndex={-1}
-              onClick={() => showFolder(folder.id)}
-            >
-              <FolderOpen size={13} aria-hidden="true" />
-              Open
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              tabIndex={-1}
-              onClick={() => {
-                setFolderMenu(null);
-                setRenamingFolderId(folder.id);
-              }}
-            >
-              <Pencil size={13} aria-hidden="true" />
-              Rename
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              tabIndex={-1}
-              disabled={members.length === 0}
-              onClick={() => {
-                setFolderMenu(null);
-                setCoverFolderId(folder.id);
-              }}
-            >
-              <ImageIcon size={13} aria-hidden="true" />
-              Choose cover…
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              tabIndex={-1}
-              onClick={() => ungroupFolder(folder)}
-            >
-              <FolderMinus size={13} aria-hidden="true" />
-              Ungroup
-            </button>
-          </div>
+        {menuOpen && !compact && (
+          <LibraryTileMenu
+            label={`Actions for folder ${folder.name}`}
+            items={folderMenuItems(folder)}
+            point={menuPoint}
+            onClose={() => closeMenu(key)}
+          />
         )}
       </div>
     );
@@ -3034,7 +3265,6 @@ export function StartScreen({
       ctrlKey: boolean;
       shiftKey: boolean;
     }) => selecting || event.metaKey || event.ctrlKey || event.shiftKey;
-    const inFolder = openFolder !== null;
     return (
       <div
         key={project.projectId}
@@ -3064,6 +3294,7 @@ export function StartScreen({
           .join(' ')}
         onPointerDown={(event) => {
           heldPick.current = null;
+          tilePressType.current = event.pointerType;
           // Only the press the drag takes says what it carries: a second
           // pointer (a finger beside a mouse's drag) changes nothing.
           if (
@@ -3072,6 +3303,7 @@ export function StartScreen({
           )
             draggedAtPress.current = draggedProjectIds(project.projectId);
         }}
+        onContextMenu={(event) => onTileContextMenu(project.projectId, event)}
         // The preview picture is an image, which the browser would otherwise
         // drag out on its own instead of moving the card.
         onDragStart={(event) => event.preventDefault()}
@@ -3189,7 +3421,7 @@ export function StartScreen({
             aria-label={`Actions for ${project.name}`}
             disabled={busy}
             tabIndex={-1}
-            onClick={() => setOpenMenu(menuOpen ? null : project.projectId)}
+            onClick={(event) => onTileMenuButton(project.projectId, event)}
             onKeyDown={(event) => {
               if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') {
                 walkTile(event);
@@ -3200,263 +3432,31 @@ export function StartScreen({
               if (menuOpen) {
                 focusTileMenuItem(tileRefs.current.get(project.projectId), end);
               } else {
-                menuFocusEnd.current = end;
-                setOpenMenu(project.projectId);
+                openTileMenu(project.projectId, { end });
               }
             }}
           >
-            <MoreHorizontal size={12} aria-hidden="true" />
+            <MoreHorizontal size={compact ? 18 : 12} aria-hidden="true" />
           </button>
         </div>
 
-        {menuOpen && (
-          <div
-            className="start-tile-menu"
-            role="menu"
-            aria-label={`Actions for ${project.name}`}
-            onKeyDown={(event) => {
-              if (event.key === 'Tab') {
-                // The items are not tab stops: Tab leaves the menu from its
-                // opener, onward to the next control or back to the opener.
-                closeMenu(project.projectId);
-                if (event.shiftKey) {
-                  event.preventDefault();
-                }
-                return;
-              }
-              const items = Array.from(
-                event.currentTarget.querySelectorAll<HTMLElement>(
-                  '[role="menuitem"]'
-                )
-              );
-              const at = items.findIndex(
-                (item) => item === globalThis.document.activeElement
-              );
-              const next =
-                event.key === 'ArrowDown'
-                  ? (at + 1) % items.length
-                  : event.key === 'ArrowUp'
-                    ? (at <= 0 ? items.length : at) - 1
-                    : event.key === 'Home'
-                      ? 0
-                      : event.key === 'End'
-                        ? items.length - 1
-                        : -1;
-              if (next < 0) {
-                return;
-              }
-              event.preventDefault();
-              items[next]?.focus();
-            }}
-          >
-            {!locked && (
-              <button
-                type="button"
-                role="menuitem"
-                tabIndex={-1}
-                onClick={() => {
-                  // Keep a mounted opener for the modal's focus restoration.
-                  closeMenu(project.projectId);
-                  setPropertiesProject(project);
-                }}
-              >
-                <Info size={13} aria-hidden="true" />
-                Properties
-              </button>
-            )}
-            {/* A phone shows a tile's pin only once it is pinned, so the
-                sheet is where a project is pinned from. */}
-            {compact && shelf === 'active' && (
-              <button
-                type="button"
-                role="menuitem"
-                tabIndex={-1}
-                disabled={busy}
-                onClick={() => {
-                  // Focus follows the tile to its new group (`tileFocus`).
-                  closeMenu(project.projectId);
-                  onTogglePin(project);
-                }}
-              >
-                <Pin
-                  size={13}
-                  fill={pinnedNow ? 'currentColor' : 'none'}
-                  aria-hidden="true"
-                />
-                {pinnedNow ? 'Unpin' : 'Pin'}
-              </button>
-            )}
-            {trashed ? (
-              <>
-                <button
-                  type="button"
-                  role="menuitem"
-                  tabIndex={-1}
-                  onClick={() =>
-                    leaveShelf(project, () => onMoveToShelf(project, 'active'))
-                  }
-                >
-                  <RotateCcw size={13} aria-hidden="true" />
-                  Restore
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  tabIndex={-1}
-                  className="is-destructive"
-                  onClick={() =>
-                    leaveShelf(project, () => onDeleteForever(project))
-                  }
-                >
-                  <Trash2 size={13} aria-hidden="true" />
-                  Delete forever
-                </button>
-              </>
-            ) : (
-              <>
-                {localOnly && !locked && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    tabIndex={-1}
-                    onClick={() => {
-                      closeMenu(project.projectId);
-                      onSaveToAccount(project);
-                    }}
-                  >
-                    <CloudUpload size={13} aria-hidden="true" />
-                    Save to my account
-                  </button>
-                )}
-                {!locked && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    tabIndex={-1}
-                    onClick={() => {
-                      closeMenu(project.projectId);
-                      onDuplicate(project);
-                    }}
-                  >
-                    <Copy size={13} aria-hidden="true" />
-                    Duplicate
-                  </button>
-                )}
-                {!locked && onRename && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    tabIndex={-1}
-                    onClick={() => {
-                      closeMenu(project.projectId);
-                      setRenamingProject({
-                        projectId: project.projectId,
-                        draft: project.name
-                      });
-                    }}
-                  >
-                    <Pencil size={13} aria-hidden="true" />
-                    Rename
-                  </button>
-                )}
-                {shelf === 'active' && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    tabIndex={-1}
-                    onClick={() => {
-                      closeMenu(project.projectId);
-                      // The selection bar's Move menu, for just this project.
-                      setSelected(new Set([project.projectId]));
-                      selectionAnchor.current = project.projectId;
-                      setMoveMenuOpen(true);
-                    }}
-                  >
-                    <FolderInput size={13} aria-hidden="true" />
-                    Move to folder…
-                  </button>
-                )}
-                {inFolder && openFolder && (
-                  <>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      tabIndex={-1}
-                      onClick={() => {
-                        closeMenu(project.projectId);
-                        updateFolders((state) =>
-                          setFolderCover(
-                            state,
-                            openFolder.id,
-                            project.projectId
-                          )
-                        );
-                        setNotice(
-                          `${project.name} is now the cover of ${openFolder.name}.`
-                        );
-                      }}
-                    >
-                      <ImageIcon size={13} aria-hidden="true" />
-                      Use as folder cover
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      tabIndex={-1}
-                      onClick={() => {
-                        closeMenu(project.projectId);
-                        fileProjects([project.projectId], null);
-                      }}
-                    >
-                      <FolderMinus size={13} aria-hidden="true" />
-                      Take out of folder
-                    </button>
-                  </>
-                )}
-                {shelf === 'active' ? (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    tabIndex={-1}
-                    onClick={() =>
-                      leaveShelf(project, () =>
-                        onMoveToShelf(project, 'archived')
-                      )
-                    }
-                  >
-                    <Archive size={13} aria-hidden="true" />
-                    Archive
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    tabIndex={-1}
-                    onClick={() =>
-                      leaveShelf(project, () =>
-                        onMoveToShelf(project, 'active')
-                      )
-                    }
-                  >
-                    <ArchiveRestore size={13} aria-hidden="true" />
-                    Move to projects
-                  </button>
-                )}
-                <button
-                  type="button"
-                  role="menuitem"
-                  tabIndex={-1}
-                  className="is-destructive"
-                  onClick={() =>
-                    leaveShelf(project, () => onMoveToShelf(project, 'deleted'))
-                  }
-                >
-                  <Trash2 size={13} aria-hidden="true" />
-                  Move to trash
-                </button>
-              </>
-            )}
-          </div>
+        {menuOpen && !compact && (
+          <LibraryTileMenu
+            // Remounted for the move page, so it is placed for its own size.
+            key={menuPage}
+            label={
+              menuPage === 'move'
+                ? 'Move to folder'
+                : `Actions for ${project.name}`
+            }
+            items={
+              menuPage === 'move'
+                ? moveMenuItems([project.projectId])
+                : projectMenuItems(project)
+            }
+            point={menuPoint}
+            onClose={() => closeMenu(project.projectId)}
+          />
         )}
 
         {copies > 0 && !trashed && (
@@ -4000,6 +4000,7 @@ export function StartScreen({
             onLayout={selectLayout}
             onOpenSettings={onOpenSettings}
             swipeActions={compactSwipeActions}
+            actionSheet={compactActionSheet()}
             dropShelves={canReorder}
             dropTarget={reorder.dropTarget?.target}
             onHold={(projectId) => {
@@ -4835,6 +4836,7 @@ export function StartScreen({
             )}
             moveMenuOpen={moveMenuOpen}
             onMoveMenuOpenChange={setMoveMenuOpen}
+            moveMenuInSheet={compact}
             onSelectAll={() => setSelected(new Set(visibleProjectIds()))}
             onClear={clearSelection}
             onMoveToFolder={(folderId) => {

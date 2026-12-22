@@ -22,7 +22,9 @@ import { createPortal } from 'react-dom';
 import { TOUCH_HOLD_MS } from '../../hooks/useTileReorder';
 import { useMenuKeyboard } from '../../lib/useMenuKeyboard';
 import { BrandMark } from '../BrandMark';
+import type { LibraryMenuItem } from '../LibraryTileMenu';
 import { ProjectImportInput } from '../ProjectImportButton';
+import CompactActionSheet from './CompactActionSheet';
 import { SwipeActionTaps } from './swipeActionTap';
 
 /** The compact library's shelves: the three stores, and Shared beside them. */
@@ -38,6 +40,20 @@ export interface CompactSwipeAction {
   tone?: 'danger';
   disabled?: boolean;
   run(): void;
+}
+
+/** A tile's actions, or the folders to move to, as an action sheet. */
+export interface LibraryActionSheet {
+  /** A new key is a new sheet (a tile's actions turning to its folders). */
+  key: string;
+  /** The menu's accessible name. */
+  label: string;
+  heading: string;
+  detail?: string;
+  media?: ReactNode;
+  /** Each closes the sheet itself, or turns it to another. */
+  items: readonly LibraryMenuItem[];
+  onClose(): void;
 }
 
 /** The library's orders, as the regular toolbar's select offers them. */
@@ -79,6 +95,7 @@ export interface CompactLibraryProps {
   onOpenSettings(): void;
   /** What a project's row offers when swiped; empty offers nothing. */
   swipeActions(projectId: string): readonly CompactSwipeAction[];
+  actionSheet?: LibraryActionSheet | null;
   /** A press held on a row: picks it, as the hover checkbox does. */
   onHold(projectId: string): void;
   /**
@@ -575,6 +592,7 @@ export default function CompactLibrary({
   onLayout,
   onOpenSettings,
   swipeActions,
+  actionSheet = null,
   onHold,
   dropShelves = false,
   dropTarget = null
@@ -677,6 +695,26 @@ export default function CompactLibrary({
             // user's gesture (WebKit drops a picker opened later).
             onImport={() => importInput.current?.click()}
             onClose={() => setOptionsOpen(false)}
+          />
+        ) : null}
+        {actionSheet ? (
+          <CompactActionSheet
+            key={actionSheet.key}
+            menu={{
+              x: 0,
+              y: 0,
+              heading: actionSheet.heading,
+              items: actionSheet.items.map(({ run: _run, ...item }) => item)
+            }}
+            label={actionSheet.label}
+            {...(actionSheet.detail && { detail: actionSheet.detail })}
+            media={actionSheet.media}
+            dismissOnClick
+            onSelect={(id) => {
+              actionSheet.items.find((item) => item.id === id)?.run();
+              return false;
+            }}
+            onClose={actionSheet.onClose}
           />
         ) : null}
         <SwipeLayer
