@@ -76,6 +76,11 @@ export type SheetAction =
    * (More under the panel it opened) is not on top, and stays too.
    */
   | { type: 'drop'; keys: readonly string[] }
+  /**
+   * The page with this key goes from under the page on show, which stays
+   * as it is: Measure switched off with History open over its page.
+   */
+  | { type: 'withdraw'; key: string }
   | { type: 'close' }
   /**
    * The workspace took the sheet for its own content (an edit, a tool or an
@@ -255,6 +260,10 @@ function reduceSheet(
         { type: 'pop' },
         hasRoot
       );
+    }
+    case 'withdraw': {
+      const stack = state.stack.filter((page) => page.key !== action.key);
+      return stack.length === state.stack.length ? state : { ...state, stack };
     }
     case 'close':
       return {

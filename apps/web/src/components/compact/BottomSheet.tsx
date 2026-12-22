@@ -477,6 +477,14 @@ export function BottomSheet({
     previousStackRef.current = current;
     const sheet = sheetRef.current;
     if (!sheet) return;
+    // A page gone from under the one on show: that one neither comes in
+    // again nor gives its focus up.
+    if (current.length > 0 && current.at(-1) === previous.at(-1)) {
+      for (const key of previous) {
+        if (!current.includes(key)) openersRef.current.delete(key);
+      }
+      return;
+    }
     // The entrance of what now shows: a page pushed slides in from the
     // trailing edge, one popped back to from the leading edge, and one a
     // drag already drew stays as it is.
