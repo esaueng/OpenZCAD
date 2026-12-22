@@ -1039,7 +1039,8 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   border: 0;
-  border-radius: var(--radius-md);
+  /* The pill it stands in on an iPad is round: so is what lights in it. */
+  border-radius: 999px;
   background: transparent;
   color: inherit;
   font: inherit;
@@ -1611,8 +1612,71 @@
   transform: none;
 }
 
+/* Its rows stand in a card of their own under the field, not on its top
+   edge (quiet-stage.css), so the field keeps all four of its corners. */
+.app-shell[data-shell='compact'] .command-bar.open:has(> .command-bar-float) {
+  border-radius: var(--radius-lg);
+}
+
+.command-bar-search {
+  display: block;
+  color: var(--color-text-muted);
+}
+
+.app-shell[data-shell='compact'] .command-bar-lead {
+  width: 18px;
+}
+
 .app-shell[data-shell='compact'] .command-bar .palette-list {
   max-height: none;
+}
+
+/* A row's group, in the size of the phone's small text; a tap needs no
+   line saying to tap. */
+.app-shell[data-shell='compact'] .command-bar .palette-group {
+  font-size: var(--fs-xs);
+}
+
+.app-shell[data-shell='compact'] .palette-list + .command-bar-keys {
+  display: none;
+}
+
+/* An iPad has the width for a search over the model rather than instead of
+   it: 1168px rows held each group's name 1000px from its command (the iPad
+   review). Centred under the header, as wide as the desktop's. */
+.app-shell[data-tablet] .command-bar-lane:has(.command-bar.open) {
+  inset: calc(var(--compact-header-h) + env(safe-area-inset-top)) 0 auto;
+  width: min(640px, 100% - 2 * var(--sp-4));
+  margin-inline: auto;
+  padding: var(--sp-2) 0 0;
+  background: transparent;
+}
+
+.app-shell[data-tablet] .command-bar.open .command-bar-float {
+  position: absolute;
+  inset: calc(100% + var(--sp-2)) 0 auto;
+  max-height: calc((100dvh - var(--keyboard-inset, 0px)) * 0.6);
+}
+
+/* A phone held landscape with its keyboard up has about 190px: under the
+   header the search showed one clipped row. It starts at the top there,
+   over the header, and its rows run down to the keyboard. */
+@media (orientation: landscape) and (max-height: 300px) {
+  .app-shell[data-shell='compact']:not([data-tablet])
+    .command-bar-lane:has(.command-bar.open) {
+    inset: 0;
+    z-index: var(--z-popover);
+    padding-top: calc(env(safe-area-inset-top) + var(--sp-1));
+  }
+
+  .app-shell[data-shell='compact']:not([data-tablet])
+    .command-bar.open
+    .command-bar-float {
+    inset-block: calc(
+        env(safe-area-inset-top) + var(--command-bar-h, 44px) + var(--sp-2)
+      )
+      0;
+  }
 }
 
 .app-shell[data-shell='compact'] .command-bar .palette-row {

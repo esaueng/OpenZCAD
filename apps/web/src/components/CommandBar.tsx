@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Check, CircleHelp, Paperclip, X } from 'lucide-react';
+import { Check, CircleHelp, Paperclip, Search, X } from 'lucide-react';
 import { EXPRESSION_FIELD_PROPS } from '../lib/typedNumber';
 import {
   platformShortcutLabel,
@@ -18,6 +18,7 @@ import {
 } from '../lib/commandSearch';
 import { ShortcutKeys } from './ShortcutKeys';
 import { TOUCH_ONLY_QUERY, useMediaQuery } from '../hooks/useMediaQuery';
+import { useInCompactShell } from './compact/compactSlots';
 
 const LIST_ID = 'command-palette-list';
 const ASK_HINT_ID = 'command-bar-ask-hint';
@@ -204,6 +205,7 @@ export function CommandBar({
   // match.
   const [activeIndex, setActiveIndex] = useState<number | null>(null);
   const touchOnly = useMediaQuery(TOUCH_ONLY_QUERY);
+  const inCompactShell = useInCompactShell();
   const keysRun = touchOnly ? TOUCH_RUN : KEYS_RUN;
   // Most recent first; read once, then kept in step with what runs here.
   const [recentIds, setRecentIds] = useState(loadRecentCommands);
@@ -522,51 +524,56 @@ export function CommandBar({
         )}
         <span className="command-bar-lead" aria-hidden="true">
           {/* The chevron as a two-line sketch with its three points, so the
-              assistant's working state can redraw it point by point. */}
-          <svg
-            className="command-bar-glyph"
-            viewBox="0 0 16 16"
-            width="16"
-            height="16"
-          >
-            <line
-              className="command-bar-stroke command-bar-stroke-in"
-              pathLength={100}
-              x1="6"
-              y1="4"
-              x2="10"
-              y2="8"
-            />
-            <line
-              className="command-bar-stroke command-bar-stroke-out"
-              pathLength={100}
-              x1="10"
-              y1="8"
-              x2="6"
-              y2="12"
-            />
-            <rect
-              className="command-bar-point command-bar-point-start"
-              x="5"
-              y="3"
-              width="2"
-              height="2"
-            />
-            <rect
-              className="command-bar-point command-bar-point-tip"
-              x="9"
-              y="7"
-              width="2"
-              height="2"
-            />
-            <rect
-              className="command-bar-point command-bar-point-end"
-              x="5"
-              y="11"
-              width="2"
-              height="2"
-            />
-          </svg>
+              assistant's working state can redraw it point by point. The
+              compact shell opens this as a search: a magnifier there. */}
+          {inCompactShell && !busy && !assistantOpen ? (
+            <Search className="command-bar-search" size={18} />
+          ) : (
+            <svg
+              className="command-bar-glyph"
+              viewBox="0 0 16 16"
+              width="16"
+              height="16"
+            >
+              <line
+                className="command-bar-stroke command-bar-stroke-in"
+                pathLength={100}
+                x1="6"
+                y1="4"
+                x2="10"
+                y2="8"
+              />
+              <line
+                className="command-bar-stroke command-bar-stroke-out"
+                pathLength={100}
+                x1="10"
+                y1="8"
+                x2="6"
+                y2="12"
+              />
+              <rect
+                className="command-bar-point command-bar-point-start"
+                x="5"
+                y="3"
+                width="2"
+                height="2"
+              />
+              <rect
+                className="command-bar-point command-bar-point-tip"
+                x="9"
+                y="7"
+                width="2"
+                height="2"
+              />
+              <rect
+                className="command-bar-point command-bar-point-end"
+                x="5"
+                y="11"
+                width="2"
+                height="2"
+              />
+            </svg>
+          )}
         </span>
         <span className="command-bar-field">
           {completion && (
