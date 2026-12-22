@@ -5,8 +5,10 @@ import type {
   FaceTopology,
   FeatureId,
   FeatureNode,
-  ProjectDocument
+  ProjectDocument,
+  TopologySelection
 } from '@openzcad/shared';
+import { resolveFace } from './topologyResolution';
 import { faceLabel, faceNameRank, ownedTopologyName } from './topologyLabels';
 
 /**
@@ -125,6 +127,32 @@ export function hasImportedStepFaceSource(
   return (
     resolveFaceProducer(face, indexFeatures(document, true), true)?.data
       .featureKind === 'imported-step'
+  );
+}
+
+/** A later edge round can leave an imported blend on its result. Require
+ * the actual picked patch to still belong to the STEP import. A new native
+ * band has the modifier as its producer, even if both neighbours are STEP. */
+export function isCarriedStepBlend(
+  document: ProjectDocument,
+  body: GeometryBodyRepresentation,
+  selection: TopologySelection
+): boolean {
+  if (
+    (body.source !== 'fillet' && body.source !== 'chamfer') ||
+    selection.kind !== 'face' ||
+    selection.bodyId !== body.bodyId ||
+    selection.hash === undefined
+  )
+    return false;
+  const face = resolveFace(body, { hash: selection.hash });
+  return (
+    face.ok &&
+    (selection.topologyId === undefined ||
+      selection.topologyId === face.entry.topologyId) &&
+    face.entry.geometry?.featureType === 'blend' &&
+    face.entry.geometry.surfaceType === 'bspline' &&
+    hasImportedStepFaceSource(document, face.entry)
   );
 }
 

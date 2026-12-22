@@ -147,7 +147,7 @@ describe('direct resize of a seam-filleted boss on a sphere', () => {
       .volume;
   }
 
-  it.each([7, 5, 6.3, 12])(
+  it.each([7, 5, 6.3, 12, 1])(
     'resizes r 6 → %d, re-filleting the seam at its approximate quality, disclosed',
     async (radius) => {
       const derived = await adapter.syncDocument(resized(radius));
@@ -190,9 +190,9 @@ describe('direct resize of a seam-filleted boss on a sphere', () => {
     600_000
   );
 
-  it('refuses typed when the ball no longer rolls on the new seam, keeping the body', async () => {
+  it('refuses an R0.1 boss when the rebuilt seam leaves the rolling-ball envelope, keeping the body', async () => {
     const before = await adapter.syncDocument(document);
-    const derived = await adapter.syncDocument(resized(1));
+    const derived = await adapter.syncDocument(resized(0.1));
     const warning = derived.featureWarnings?.find(
       (entry) => entry.featureName === 'Resize Cylinder'
     );

@@ -1361,7 +1361,8 @@ import {
 import { useLineageDemand } from './lib/lineageDemand';
 import {
   faceProducingFeature,
-  hasImportedStepFaceSource
+  hasImportedStepFaceSource,
+  isCarriedStepBlend
 } from './lib/faceProducerName';
 import { persistsKernelSession } from './lib/kernelSessionPolicy';
 import {
@@ -12742,10 +12743,21 @@ export function App() {
   const importedFeatureReadingCache = useRef(
     new Map<string, ImportedFeatureReading>()
   ).current;
+  const carriedStepBlend = useMemo(
+    () =>
+      !!(
+        doc &&
+        !previewDoc &&
+        selectedBody &&
+        renderedSelectedTopology &&
+        isCarriedStepBlend(doc, selectedBody, renderedSelectedTopology)
+      ),
+    [doc, previewDoc, selectedBody, renderedSelectedTopology]
+  );
   const importedFaceRecognitionQuery =
     renderedSelectedTopology?.kind === 'face' &&
     renderedSelectedTopology.hash !== undefined &&
-    selectedBody?.source === 'imported-step' &&
+    (selectedBody?.source === 'imported-step' || carriedStepBlend) &&
     !previewDoc
       ? {
           bodyId: renderedSelectedTopology.bodyId,
@@ -13793,7 +13805,8 @@ export function App() {
       return null;
     }
     const body = renderedRepresentations[renderedSelectedTopology.bodyId];
-    if (body?.source !== 'imported-step') return null;
+    if (!body || (body.source !== 'imported-step' && !carriedStepBlend))
+      return null;
     if (commandSessionFor(interaction) !== null) return null;
     const featureType = body.topology?.faces.find(
       (face) => face.hash === renderedSelectedTopology.hash

@@ -1156,7 +1156,7 @@ function ImportedFeaturePanel({
   const quality =
     reading.quality.kind === 'exact'
       ? 'Exact'
-      : `Approximate, within ${formatNumber(reading.quality.maxDeviation)} ${lengthUnit} (${reading.quality.tier})`;
+      : `Approximate, within ${formatNumber(reading.quality.maxDeviation)} ${lengthUnit}${reading.quality.tier === 'recognized' ? ' (recognized)' : ''}`;
   const readOnly = reading.parameters.filter(
     (dimension) => !dimension.editable
   );
@@ -1588,6 +1588,37 @@ export function Inspector(props: InspectorProps) {
   // geometry is from: a saved version previewed in place of the project
   // keeps its own, also while a feature of the project is selected.
   const geometryUnits = props.massPropertiesDocument?.units ?? units;
+  // A later edge modifier can carry the imported band through untouched.
+  // App only sends a recognition query for the verified STEP pick.
+  const importedFace =
+    selectedTopology?.kind === 'face' &&
+    selectedBody &&
+    (selectedBody.source === 'imported-step' ||
+      (props.recognitionQuery?.bodyId === selectedBody.bodyId &&
+        props.recognitionQuery.bodyId === selectedTopology.bodyId &&
+        props.recognitionQuery.faceHash === selectedTopology.hash &&
+        props.recognitionQuery.topologyId === selectedTopology.topologyId));
+  const importedFaceEditor = importedFace ? (
+    <FaceDirectEdit
+      key={`${selectedBody.bodyId}:${selectedTopology.hash ?? selectedTopology.topologyId}`}
+      body={selectedBody}
+      selection={selectedTopology}
+      scope={scope}
+      units={geometryUnits}
+      onResizeThroughHole={props.onResizeThroughHole}
+      onRemoveFaceFeature={props.onRemoveFaceFeature}
+      recognition={props.recognition}
+      recognitionPending={props.recognitionPending}
+      recognitionError={props.recognitionError}
+      recognitionDocument={props.recognitionDocument}
+      recognitionQuery={props.recognitionQuery}
+      recognitionCache={props.recognitionCache}
+      recognitionWorker={props.recognitionWorker}
+      onEditImportedFeature={props.onEditImportedFeature}
+      featureReading={props.featureReading}
+      featureReadingCache={props.featureReadingCache}
+    />
+  ) : null;
   const editPanelKey =
     tool === null
       ? (selectedFeature?.featureId ??
@@ -2149,28 +2180,7 @@ export function Inspector(props: InspectorProps) {
           </button>
         )}
         {form}
-        {selectedTopology?.kind === 'face' &&
-          selectedBody?.source === 'imported-step' && (
-            <FaceDirectEdit
-              key={`${selectedBody.bodyId}:${selectedTopology.hash ?? selectedTopology.topologyId}`}
-              body={selectedBody}
-              selection={selectedTopology}
-              scope={scope}
-              units={geometryUnits}
-              onResizeThroughHole={props.onResizeThroughHole}
-              onRemoveFaceFeature={props.onRemoveFaceFeature}
-              recognition={props.recognition}
-              recognitionPending={props.recognitionPending}
-              recognitionError={props.recognitionError}
-              recognitionDocument={props.recognitionDocument}
-              recognitionQuery={props.recognitionQuery}
-              recognitionCache={props.recognitionCache}
-              recognitionWorker={props.recognitionWorker}
-              onEditImportedFeature={props.onEditImportedFeature}
-              featureReading={props.featureReading}
-              featureReadingCache={props.featureReadingCache}
-            />
-          )}
+        {importedFaceEditor}
         {statsBody && (
           <>
             {splitHalf && <h3 className="section-title">{statsBody.name}</h3>}
@@ -2234,30 +2244,7 @@ export function Inspector(props: InspectorProps) {
         ) : null}
         {/* Opened by the rail's Edit face: the imported face's own
             edits are what was asked for, not just its provenance. */}
-        {props.directPickDetails &&
-          !commandSession &&
-          selectedTopology?.kind === 'face' &&
-          selectedBody?.source === 'imported-step' && (
-            <FaceDirectEdit
-              key={`${selectedBody.bodyId}:${selectedTopology.hash ?? selectedTopology.topologyId}`}
-              body={selectedBody}
-              selection={selectedTopology}
-              scope={scope}
-              units={geometryUnits}
-              onResizeThroughHole={props.onResizeThroughHole}
-              onRemoveFaceFeature={props.onRemoveFaceFeature}
-              recognition={props.recognition}
-              recognitionPending={props.recognitionPending}
-              recognitionError={props.recognitionError}
-              recognitionDocument={props.recognitionDocument}
-              recognitionQuery={props.recognitionQuery}
-              recognitionCache={props.recognitionCache}
-              recognitionWorker={props.recognitionWorker}
-              onEditImportedFeature={props.onEditImportedFeature}
-              featureReading={props.featureReading}
-              featureReadingCache={props.featureReadingCache}
-            />
-          )}
+        {props.directPickDetails && !commandSession && importedFaceEditor}
         {statsBody && (
           <BodyStats
             body={statsBody}
@@ -2333,29 +2320,7 @@ export function Inspector(props: InspectorProps) {
             ? 'Drag a face handle, or edit its feature in History.'
             : `To change this ${selectionNoun}, edit its feature in History.`}
         </p>
-        {!commandSession &&
-          selectedTopology.kind === 'face' &&
-          selectedBody.source === 'imported-step' && (
-            <FaceDirectEdit
-              key={`${selectedBody.bodyId}:${selectedTopology.hash ?? selectedTopology.topologyId}`}
-              body={selectedBody}
-              selection={selectedTopology}
-              scope={scope}
-              units={geometryUnits}
-              onResizeThroughHole={props.onResizeThroughHole}
-              onRemoveFaceFeature={props.onRemoveFaceFeature}
-              recognition={props.recognition}
-              recognitionPending={props.recognitionPending}
-              recognitionError={props.recognitionError}
-              recognitionDocument={props.recognitionDocument}
-              recognitionQuery={props.recognitionQuery}
-              recognitionCache={props.recognitionCache}
-              recognitionWorker={props.recognitionWorker}
-              onEditImportedFeature={props.onEditImportedFeature}
-              featureReading={props.featureReading}
-              featureReadingCache={props.featureReadingCache}
-            />
-          )}
+        {!commandSession && importedFaceEditor}
         <BodyStats
           body={selectedBody}
           units={geometryUnits}
