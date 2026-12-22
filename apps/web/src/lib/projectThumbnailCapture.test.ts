@@ -393,6 +393,25 @@ describe('createThumbnailCapture', () => {
     );
   });
 
+  it('redraws a card stored with its old black ground, unless the account holds it', async () => {
+    const opaque = `data:image/webp;base64,${btoa(`RIFF\0\0\0\0WEBPVP8 ${'\0'.repeat(30)}`)}`;
+    for (const artifactId of [undefined, toArtifactId('artifact_old')]) {
+      const capture = createThumbnailCapture();
+      const h = host({
+        load: vi.fn<ThumbnailCaptureHost['load']>().mockResolvedValue({
+          projectId: PROJECT,
+          source: opaque,
+          ...(artifactId ? { artifactId } : {}),
+          version: 3,
+          updatedAt: '2026-09-04T21:00:03.000Z'
+        })
+      });
+      capture.stage(staged(3), h);
+      await capture.flush();
+      expect(h.render).toHaveBeenCalledTimes(artifactId ? 0 : 1);
+    }
+  });
+
   it('flushes with nothing staged, and with the staged version written', async () => {
     const capture = createThumbnailCapture();
     await expect(capture.flush()).resolves.toBeUndefined();
