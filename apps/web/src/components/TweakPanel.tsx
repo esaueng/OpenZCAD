@@ -1,4 +1,4 @@
-import { Copy, Download, SlidersHorizontal, X } from 'lucide-react';
+import { Copy, FileAxis3d, FileBox, SlidersHorizontal, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import type { ParameterNode, UnitSystem } from '@openzcad/shared';
 import { ParameterRow, parameterTable } from './ParameterRows';
@@ -239,7 +239,7 @@ export function TweakPanel({
             disabled={!canExportStep}
             onClick={onExportStep}
           >
-            <Download size={16} aria-hidden="true" />
+            <FileBox size={16} aria-hidden="true" />
           </button>
         </Tooltip>
         <Tooltip
@@ -252,10 +252,7 @@ export function TweakPanel({
             disabled={!canExport}
             onClick={onOpenMeshExport}
           >
-            <Download size={16} aria-hidden="true" />
-            <span className="tweak-rail-badge" aria-hidden="true">
-              3D
-            </span>
+            <FileAxis3d size={16} aria-hidden="true" />
           </button>
         </Tooltip>
         {share && (
@@ -322,7 +319,10 @@ export function TweakPanel({
           </div>
         )}
         {showParts && parts?.list && (
-          <PartsListModeProvider mode="tweak">
+          <PartsListModeProvider
+            mode="tweak"
+            onClose={() => parts.onOpenChange?.(false)}
+          >
             {parts.list}
           </PartsListModeProvider>
         )}
@@ -332,8 +332,23 @@ export function TweakPanel({
             className="sidebar tweak-panel"
             aria-label="Parameters"
           >
-            <div className="tweak-panel-heading">
-              <div className="sidebar-label">Parameters</div>
+            <header className="model-panel-header tweak-panel-heading">
+              <SlidersHorizontal
+                className="model-panel-icon"
+                size={13}
+                aria-hidden="true"
+              />
+              <h2 className="model-panel-title">
+                <span className="model-panel-name">Parameters</span>
+                {parameters.length > 0 && (
+                  <>
+                    {' '}
+                    <span className="model-panel-count">
+                      {parameters.length}
+                    </span>
+                  </>
+                )}
+              </h2>
               <button
                 type="button"
                 className="model-panel-action"
@@ -345,9 +360,9 @@ export function TweakPanel({
                   );
                 }}
               >
-                <X size={16} aria-hidden="true" />
+                <X size={14} aria-hidden="true" />
               </button>
-            </div>
+            </header>
             {/* How to change a value only where there is one to change. */}
             {parameters.length > 0 && (
               <p className="muted tweak-panel-intro">

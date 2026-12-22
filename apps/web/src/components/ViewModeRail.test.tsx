@@ -1,6 +1,12 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within
+} from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { BodyRepresentation } from '@openzcad/shared';
 import { PartsList, PartsListModeProvider, ViewModeRail } from './ViewModeRail';
@@ -57,10 +63,24 @@ describe('ViewModeRail', () => {
     expect(within(list).getAllByRole('listitem')).toHaveLength(2);
     fireEvent.click(within(list).getByRole('button', { name: 'Hide Boss' }));
     expect(onToggleVisibility).toHaveBeenCalledWith('b2');
-    // No collapse control in the list: the rail button is the toggle.
+  });
+
+  it("closes from its header, as Build's panels do, and hands focus back to the rail", async () => {
+    const { onOpenChange } = renderRail(true);
+    const list = screen.getByRole('complementary', { name: 'Parts' });
+    // A model panel's header: the name with its count, then Close.
     expect(
-      within(list).queryByRole('button', { name: /parts list/ })
-    ).toBeNull();
+      within(list).getByRole('heading', { name: 'Parts 2' }).closest('header')
+    ).toHaveClass('model-panel-header');
+    const close = within(list).getByRole('button', { name: 'Close parts' });
+    close.focus();
+    fireEvent.click(close);
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    await waitFor(() =>
+      expect(
+        screen.getByRole('button', { name: 'Hide the parts list' })
+      ).toHaveFocus()
+    );
   });
 
   it('offers Show all on the rail only while something is hidden', () => {

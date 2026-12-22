@@ -168,7 +168,6 @@ function tweakProps(
     exportScope: null,
     onExportStep: vi.fn(),
     onOpenMeshExport: vi.fn(),
-    onViewActivityLog: vi.fn(),
     onStageCovered: vi.fn(),
     ...overrides
   };
@@ -857,8 +856,15 @@ describe('the compact Tweak tray', () => {
     expect(props.onExportStep).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole('button', { name: /^Export mesh…/ }));
     expect(props.onOpenMeshExport).toHaveBeenCalledTimes(1);
-    fireEvent.click(screen.getByRole('button', { name: 'Activity log' }));
-    expect(props.onViewActivityLog).toHaveBeenCalledTimes(1);
+    // Each format says what it is for, as its description.
+    expect(
+      screen.getByRole('button', { name: 'Export STEP — all bodies' })
+    ).toHaveAccessibleDescription('Exact solid, for other CAD');
+    expect(
+      screen.getByRole('button', { name: /^Export mesh…/ })
+    ).toHaveAccessibleDescription('STL or 3MF, for printing');
+    // The activity log is no export: it is a page in Settings.
+    expect(screen.queryByRole('button', { name: 'Activity log' })).toBeNull();
     // Make a copy is the header's More page's, for every mode (CompactAppShell).
     expect(screen.queryByRole('button', { name: 'Make a copy' })).toBeNull();
   });
