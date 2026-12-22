@@ -2589,6 +2589,12 @@ button.command-rail.is-dragging {
   border-top: 1px dotted var(--color-border-strong);
 }
 
+/* Room for three (MAX_SUGGESTED_TOOLS), used or not: the rail is centred on
+   the stage, so one suggestion more or less moved every button on it. */
+.command-rail-suggested {
+  min-height: 94px;
+}
+
 button.command-rail.is-suggested {
   background-image: radial-gradient(
     circle at calc(100% - 4px) 4px,
@@ -5324,6 +5330,15 @@ button.model-panel-grip[aria-expanded='true'] {
   white-space: nowrap;
   transform: translateY(-50%);
   pointer-events: none;
+}
+
+/* The names of what fits the pick come out while the pointer or the
+   keyboard is on the rail. Left out all the time, six of them stood over
+   the sketch they were for. An armed relation keeps its own. */
+.sketch-relations:not(:hover, :has(:focus-visible))
+  .sketch-relation:not(.active)
+  .sketch-relation-name {
+  opacity: 0;
 }
 
 /* The name hangs outside the button on its own surface, so it keeps

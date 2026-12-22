@@ -45320,7 +45320,11 @@ export function App() {
             ? clearSelection
             : undefined
         }
-        activeTool={tool ?? inPlace.tool}
+        activeTool={
+          tool ??
+          inPlace.tool ??
+          (interaction.mode === 'region' ? 'extrude' : null)
+        }
         availability={shownAvailability}
         onLaunchTool={(nextTool) => {
           // The rail's suggestions lead with what the hand last reached for.
