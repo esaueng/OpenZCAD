@@ -176,7 +176,7 @@
 .compact-library-search-count {
   flex: none;
   color: var(--color-text-muted);
-  font-size: 13px;
+  font-size: var(--fs-xs);
   font-variant-numeric: tabular-nums;
 }
 
@@ -690,12 +690,12 @@
 .start-screen[data-shell='compact'] .start-selection-count {
   flex: 1 1 auto;
   padding-left: var(--sp-2);
-  font-size: 15px;
+  font-size: var(--fs-sm);
 }
 
 .start-screen[data-shell='compact'] .start-selection-link {
   padding: 0 var(--sp-2);
-  font-size: 15px;
+  font-size: var(--fs-sm);
 }
 
 .start-screen[data-shell='compact'] .start-selection-divider {

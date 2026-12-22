@@ -3930,7 +3930,7 @@
   min-width: 2.2em;
   color: var(--color-text-muted);
   font-family: var(--font-ui);
-  font-size: 13px;
+  font-size: var(--fs-xs);
 }
 
 .compact-panel-list .param-name,
@@ -4213,7 +4213,7 @@
   align-self: end;
   overflow: hidden;
   color: var(--color-text);
-  font-size: 17px;
+  font-size: var(--fs-base);
   font-weight: var(--fw-semibold);
   text-overflow: ellipsis;
   white-space: nowrap;

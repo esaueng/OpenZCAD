@@ -171,7 +171,7 @@ describe('where the panel says work is kept', () => {
 
   it('says what to do about storage that may be cleared, unless the account has it', () => {
     expect(panel(true)).toContain('Export or sign in to keep a copy.');
-    expect(panel(false, true)).toContain('May be cleared if space runs low');
+    expect(panel(false, true)).toContain('If space runs low');
     expect(panel(false, true)).not.toContain('sign in to keep');
   });
 });

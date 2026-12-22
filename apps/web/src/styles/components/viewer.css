@@ -1444,7 +1444,7 @@
 
 /* A reason is read, so the callout stops lying along its dimension line. */
 .selection-callout.dimension-callout:has(.callout-refusal) {
-  background: rgba(16, 19, 22, 0.98);
+  background: var(--hud-bg);
   transform: none;
 }
 
