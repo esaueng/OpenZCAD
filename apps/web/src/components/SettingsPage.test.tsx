@@ -2097,6 +2097,60 @@ describe('settings desktop account section', () => {
     }
   });
 
+  // The refusal stood beside the page's heading, 270px above the form.
+  it('says under the email field that no code was sent', async () => {
+    const user = userEvent.setup();
+    const onRequestLoginCode = vi
+      .fn()
+      .mockRejectedValue(
+        Object.assign(new Error('Authentication required.'), { status: 401 })
+      );
+    renderSettings(null, {
+      initialSection: 'account',
+      authConfigStatus: 'ready',
+      authConfig: {
+        mode: 'email-code',
+        emailCodeEnabled: true,
+        turnstileSiteKey: 'site-key',
+        qaTurnstileBypassEmail: 'qa@esau.bot'
+      },
+      onRequestLoginCode
+    });
+    const email = screen.getByLabelText('Email address');
+    await user.type(email, 'qa@esau.bot');
+    await user.click(screen.getByRole('button', { name: 'Email me a code' }));
+    const alert = await screen.findByText(
+      'We couldn’t send a code. Try again.'
+    );
+    expect(alert).toHaveAttribute('role', 'alert');
+    expect(email).toHaveAccessibleDescription(alert.textContent);
+    await user.type(email, 'x');
+    expect(screen.queryByText(/couldn’t send a code/)).toBeNull();
+  });
+
+  it('puts the caret in the email field when a Sign in button opened it', () => {
+    vi.spyOn(window, 'matchMedia').mockImplementation(
+      (query) =>
+        ({
+          matches: query.includes('pointer: fine'),
+          media: query,
+          addEventListener: () => undefined,
+          removeEventListener: () => undefined
+        }) as unknown as MediaQueryList
+    );
+    renderSettings(null, {
+      initialSection: 'account',
+      signInRequested: true,
+      authConfigStatus: 'ready',
+      authConfig: {
+        mode: 'email-code',
+        emailCodeEnabled: true,
+        turnstileSiteKey: 'site-key'
+      }
+    });
+    expect(screen.getByLabelText('Email address')).toHaveFocus();
+  });
+
   it('uses the provisioned QA capability only for its email, including resend', async () => {
     const user = userEvent.setup();
     const timeouts = vi.spyOn(window, 'setTimeout');

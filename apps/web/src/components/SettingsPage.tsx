@@ -26,9 +26,9 @@ import {
   Cpu,
   Database,
   Download,
+  ExternalLink,
   Eye,
   EyeOff,
-  ExternalLink,
   HardDrive,
   ImageUp,
   Info,
@@ -46,6 +46,7 @@ import {
   Settings2,
   ShieldCheck,
   Trash2,
+  TriangleAlert,
   UserRound,
   X
 } from 'lucide-react';
@@ -232,6 +233,8 @@ interface SettingsPageProps {
   onSaveCredential(token: string): void;
   onDeleteCredential(): void;
   onTestAssistant(): void;
+  /** Opened by a Sign in button, so its email field takes the focus. */
+  signInRequested?: boolean;
   onRequestLoginCode(
     email: string,
     turnstileToken: string
@@ -676,6 +679,18 @@ type TurnstileApi = {
 
 type TurnstileState = 'loading' | 'ready' | 'verified' | 'expired' | 'error';
 
+/**
+ * Why no code was sent. A bare refusal's words ("Authentication required.")
+ * said nothing about the email; a limit or an outage keeps its own.
+ */
+function codeNotSentMessage(error: unknown): string {
+  const status = (error as { status?: unknown } | null)?.status;
+  const fallback = 'We couldn’t send a code. Try again.';
+  return status === 401 || status === 403
+    ? fallback
+    : describeFailure(error, { fallback }).message;
+}
+
 function TurnstileWidget({
   siteKey,
   resetSignal,
@@ -897,6 +912,7 @@ export function SettingsPage({
   onSaveCredential,
   onDeleteCredential,
   onTestAssistant,
+  signInRequested = false,
   onRequestLoginCode,
   onVerifyLoginCode,
   onRefreshAuthConfig,
@@ -969,6 +985,10 @@ export function SettingsPage({
   // A refused code is said at the field, not only in the page's status
   // line beside the title (13 November review I4).
   const [loginCodeError, setLoginCodeError] = useState<string | null>(null);
+  const [loginEmailError, setLoginEmailError] = useState<string | null>(null);
+  // State, not a ref: the field arrives once the account check settles.
+  const [loginEmailField, setLoginEmailField] =
+    useState<HTMLInputElement | null>(null);
   const [loginChallengeId, setLoginChallengeId] = useState<string | null>(null);
   const loginCodeRef = useRef<HTMLInputElement>(null);
   // A new code can be asked for a short while after the last one was sent,
@@ -1215,6 +1235,20 @@ export function SettingsPage({
     }
     headingRef.current?.focus();
   }, []);
+
+  // Opened by a Sign in button: straight to the field, once the server has
+  // said it takes one. Not on touch, where focus raises the keyboard over
+  // what the page has to say, and not over anything focused meanwhile.
+  useEffect(() => {
+    if (!signInRequested || !loginEmailField) return;
+    if (!window.matchMedia?.('(hover: hover) and (pointer: fine)').matches)
+      return;
+    const current = document.activeElement;
+    if (current && current !== document.body && current !== headingRef.current)
+      return;
+    loginEmailField.focus({ preventScroll: true });
+    loginEmailField.scrollIntoView?.({ block: 'center' });
+  }, [signInRequested, loginEmailField]);
 
   useLayoutEffect(() => {
     const content = contentRef.current;
@@ -1722,7 +1756,9 @@ export function SettingsPage({
             className="settings-save-message"
             // Compact shows this line too; while a field's own alert says
             // what went wrong (a refused email code), it is not read again.
-            aria-live={compact && loginCodeError ? 'off' : 'polite'}
+            aria-live={
+              compact && (loginCodeError ?? loginEmailError) ? 'off' : 'polite'
+            }
             // Two lines of the head hold most messages; a longer one (an
             // outage, offline mode) is cut there, and reads whole on hover.
             title={message || undefined}
@@ -3201,7 +3237,10 @@ export function SettingsPage({
                                           response.challengeId
                                         );
                                       })
-                                      .catch(() => {
+                                      .catch((error: unknown) => {
+                                        setLoginCodeError(
+                                          codeNotSentMessage(error)
+                                        );
                                         if (qaTurnstileBypass)
                                           setQaBypassRefused(true);
                                       })
@@ -3225,6 +3264,7 @@ export function SettingsPage({
                           className="settings-auth-form"
                           onSubmit={(event) => {
                             event.preventDefault();
+                            setLoginEmailError(null);
                             void onRequestLoginCode(
                               loginEmail.trim(),
                               loginSecurityToken
@@ -3232,7 +3272,8 @@ export function SettingsPage({
                               .then((response) =>
                                 setLoginChallengeId(response.challengeId)
                               )
-                              .catch(() => {
+                              .catch((error: unknown) => {
+                                setLoginEmailError(codeNotSentMessage(error));
                                 if (qaTurnstileBypass) setQaBypassRefused(true);
                               })
                               .finally(() => {
@@ -3245,7 +3286,10 @@ export function SettingsPage({
                             <strong>Email sign-in</strong>
                             <small>
                               No password. We email you a code.{' '}
-                              <ExternalAnchor href={privacyPolicyHref()}>
+                              <ExternalAnchor
+                                className="settings-auth-policy"
+                                href={privacyPolicyHref()}
+                              >
                                 Privacy policy
                               </ExternalAnchor>
                             </small>
@@ -3259,19 +3303,39 @@ export function SettingsPage({
                                 filling it. "username" is the token they fill
                                 a saved login's address into. */}
                               <input
+                                ref={setLoginEmailField}
                                 type="email"
                                 name="email"
+                                aria-invalid={
+                                  loginEmailError ? true : undefined
+                                }
+                                aria-describedby={
+                                  loginEmailError
+                                    ? 'settings-login-email-error'
+                                    : undefined
+                                }
                                 value={loginEmail}
                                 autoComplete="username"
                                 autoCapitalize="none"
                                 spellCheck={false}
                                 aria-label="Email address"
                                 placeholder="you@example.com"
-                                onChange={(event) =>
-                                  setLoginEmail(event.target.value)
-                                }
+                                onChange={(event) => {
+                                  setLoginEmailError(null);
+                                  setLoginEmail(event.target.value);
+                                }}
                               />
                             </label>
+                            {loginEmailError ? (
+                              <small
+                                id="settings-login-email-error"
+                                className="settings-field-error has-glyph"
+                                role="alert"
+                              >
+                                <TriangleAlert size={13} aria-hidden="true" />
+                                {loginEmailError}
+                              </small>
+                            ) : null}
                             {qaTurnstileBypass ? (
                               <small role="status">
                                 QA security check enabled for this browser.

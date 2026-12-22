@@ -1195,12 +1195,11 @@ import {
 } from './lib/libraryStatusToast';
 import { noticeName } from './lib/noticeName';
 import { signInOffered } from './lib/signInAvailability';
+import { startImportFate } from './lib/startImportDiscard';
 import { useConfirm } from './components/ConfirmDialog';
 import {
   describeFailure as describePlainFailure,
-  describeProjectImportFailure,
-  describeShareOpenFailure,
-  unsupportedImportMessage
+  UNREACHABLE_FAILURE_MESSAGE
 } from './lib/plainFailure';
 import {
   commandPaletteShortcut,
@@ -4981,6 +4980,8 @@ export function App() {
    * CAD files dropped on the start screen, waiting for the project made for
    * them; `projectId` is that project's once it is on screen.
    */
+  /** The project a library import made, as it was when its file was read. */
+  const startImportMadeRef = useRef<ProjectDocument | null>(null);
   const pendingStartImportRef = useRef<{
     files: File[];
     projectId: string | null;
@@ -6792,7 +6793,7 @@ export function App() {
           token={sharedInvitation}
           userId={sessionUserId}
           shown={!settingsOpen}
-          onSignIn={() => openSettingsAt('account')}
+          onSignIn={openSignIn}
           onOpenEncryptionSettings={() => openSettingsAt('encryption')}
           onOpenProject={(projectId) => {
             setSharedInvitation(null);
@@ -9711,10 +9712,27 @@ export function App() {
     }
     if (editDisabledReason) return;
     pendingStartImportRef.current = null;
+    startImportMadeRef.current = doc;
     void handleImportFiles(pending.files);
     // handleImportFiles is this render's, which holds the new document.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [doc?.projectId, editDisabledReason]);
+  // When that import fails, the empty project made for it goes too, and the
+  // library it came from says why.
+  useEffect(() => {
+    const made = startImportMadeRef.current;
+    if (!made) return;
+    const fate = startImportFate(made, doc, importRun);
+    if (fate === 'wait') return;
+    startImportMadeRef.current = null;
+    if (fate === 'discard' && importRun?.outcome)
+      void discardFailedStartImport(
+        made,
+        `${importRun.fileName} was not imported. ${importRun.outcome.message}`
+      );
+    // As above: this render's functions.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [doc, importRun]);
   const parameterEditDisabledReasonRef = useRef(parameterEditDisabledReason);
   parameterEditDisabledReasonRef.current = parameterEditDisabledReason;
   const drawingEditDisabledReasonRef = useRef(drawingEditDisabledReason);
@@ -19073,7 +19091,16 @@ export function App() {
   }
 
   /** Settings at one section, fresh: a task flow, not a return visit. */
+  /** Settings opened by a Sign in button: its email field takes the focus. */
+  const [signInRequested, setSignInRequested] = useState(false);
+
+  function openSignIn() {
+    openSettingsAt('account');
+    setSignInRequested(true);
+  }
+
   function openSettingsAt(section: SettingsSectionId | null) {
+    setSignInRequested(false);
     updateSettingsViewState(
       section
         ? { open: true, activeSection: section, query: '', scrollTop: 0 }
@@ -19267,7 +19294,8 @@ export function App() {
       setSettingsMessage('Code sent. Check your email.');
       return response;
     } catch (error) {
-      setSettingsMessage(errorMessage(error, 'Could not send a sign-in code.'));
+      // The form says what went wrong, under the field it is about.
+      setSettingsMessage('');
       throw error;
     } finally {
       setSettingsBusy(false);
@@ -20301,8 +20329,7 @@ export function App() {
         title: 'This share link is incomplete',
         message:
           'Part of the link is missing or was changed, so the model can’t be opened.',
-        guidance:
-          'Ask the owner to send it again, and copy everything after #share=.',
+        guidance: 'Ask the owner to send it again, then open the whole link.',
         retryable: false
       });
       return;
@@ -20320,6 +20347,10 @@ export function App() {
     const finishBusy = startNavigationBusy();
     // An encrypted link's failures are worded by its loader (slice 5-11).
     let describeFailure: ((error: unknown) => string) | null = null;
+    const failureText = import('./lib/shareOpenFailure').then(
+      (module) => module.describeShareOpenFailure,
+      () => null
+    );
     void (async () => {
       try {
         let shared: {
@@ -20448,11 +20479,17 @@ export function App() {
             setStatus(error.message);
             return;
           }
+          // Loaded with the attempt, so an unreachable server still finds it.
+          const describe = await failureText;
+          if (!isCurrent()) return;
           setSharePage({
             phase: 'error',
             title: 'We couldn’t open this shared model',
-            ...describeShareOpenFailure(error, describeFailure),
-            retryable: true
+            retryable: true,
+            ...(describe?.(error, describeFailure) ?? {
+              message: UNREACHABLE_FAILURE_MESSAGE,
+              guidance: 'Check your connection and try again.'
+            })
           });
         }
       } finally {
@@ -22013,7 +22050,9 @@ export function App() {
   }
 
   /** Destroys projects in both stores. There is no undo past this point. */
-  async function destroyProjects(targets: ProjectSummary[]): Promise<void> {
+  async function destroyProjects(
+    targets: ReadonlyArray<Pick<ProjectSummary, 'projectId'>>
+  ): Promise<void> {
     const outcomes = await Promise.all(
       targets.map(async (project) => {
         let failure: unknown;
@@ -23539,6 +23578,8 @@ export function App() {
       return;
     }
     if (!/\.(?:stl|step|stp|igs|iges|3mf|obj|glb|ply)$/i.test(file.name)) {
+      const { unsupportedImportMessage } =
+        await import('./lib/importFailureText');
       refuseImportOnCard(file.name, unsupportedImportMessage(file.name));
       return;
     }
@@ -23783,6 +23824,24 @@ export function App() {
       },
       files
     );
+  }
+
+  /** See `startImportFate`: back to the library, then the project is gone. */
+  async function discardFailedStartImport(
+    made: ProjectDocument,
+    message: string
+  ) {
+    await handleGoHome();
+    // Still open (its save failed), or another project is: nothing is lost
+    // by leaving an empty one listed.
+    if (managerRef.current) return;
+    setImportRun(null);
+    announce(message, undefined, { tone: 'warning', library: true });
+    try {
+      await destroyProjects([made]);
+    } catch {
+      // It stays on the shelf, where it can be deleted.
+    }
   }
 
   /** Asks where a Library import's project goes; null when canceled. */
@@ -24272,7 +24331,13 @@ export function App() {
         trackDetail('error_import');
         // A STEP or STL picked through "All files" used to fail with the JSON
         // parser's words; say what the file is and where it goes instead.
-        const plain = await describeProjectImportFailure(error, file);
+        const plain = await import('./lib/importFailureText').then(
+          (module) => module.describeProjectImportFailure(error, file),
+          () =>
+            describePlainFailure(error, {
+              fallback: `${file.name} could not be imported.`
+            })
+        );
         if (isCurrent()) {
           setStatus(
             `Project import failed. ${plain.message}`,
@@ -42790,6 +42855,8 @@ export function App() {
   const shareDestination = sharePage ? (
     <SharePage
       state={sharePage}
+      hasProjects={projects.length > 0}
+      compact={compactShell}
       onRetry={
         pendingShareToken !== null &&
         shareLinkFromHash(`#share=${pendingShareToken}`)
@@ -42885,6 +42952,7 @@ export function App() {
           onDeleteCredential={() => void handleDeleteAssistantCredential()}
           onTestAssistant={() => void handleTestAssistantConnection()}
           onRequestLoginCode={handleRequestLoginCode}
+          signInRequested={signInRequested}
           onVerifyLoginCode={handleVerifyLoginCode}
           onRefreshAuthConfig={
             settingsSessionUnavailable
@@ -43011,7 +43079,7 @@ export function App() {
           onCopyDemo={handleCopyDemo}
           onOpenIntent={() => geometry.prepareKernel?.()}
           onOpenSettings={openSettings}
-          onSignIn={() => openSettingsAt('account')}
+          onSignIn={openSignIn}
           onDuplicate={(project) => {
             const warnings: string[] = [];
             const warn = (text: string) => void warnings.push(text);
@@ -46123,7 +46191,7 @@ export function App() {
           {...(projectCommentsOffered(shareSession)
             ? { onOpenComments: openComments }
             : {})}
-          onSignIn={() => openSettingsAt('account')}
+          onSignIn={openSignIn}
           onOpenSettings={openSettings}
           encryption={
             encryptedProjectOpen

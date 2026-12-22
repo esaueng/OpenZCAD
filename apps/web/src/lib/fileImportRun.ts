@@ -35,7 +35,7 @@ import type { holdMeshImport } from './importedMeshPayload';
 import {
   describeShaprImportFailure,
   unsupportedImportMessage
-} from './plainFailure';
+} from './importFailureText';
 import type * as ShaprMigration from './shaprMigration';
 import type { ShaprPairInspection } from './shaprImportWorkerClient';
 import { settleOwnShaprPreview } from './shaprPreviewSettle';

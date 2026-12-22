@@ -82,7 +82,7 @@ for (const action of ['create', 'demo', 'import'] as const) {
       page.getByRole('main', { name: 'Shared model' })
     ).toBeVisible();
     await page
-      .getByRole('button', { name: 'Back to projects', exact: true })
+      .getByRole('button', { name: 'Go to OpenZCAD', exact: true })
       .click();
     const expected =
       action === 'demo'
