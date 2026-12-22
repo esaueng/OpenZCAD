@@ -3072,7 +3072,7 @@ describe('StartScreen folders and selection', () => {
     expect(screen.queryByRole('toolbar')).toBeNull();
   });
 
-  it('offers Reset once an example has a saved copy, and passes it on', async () => {
+  it('offers copy and reset before first open and passes the saved copy afterwards', async () => {
     const demo = {
       key: 'bracket',
       projectId: toProjectId('proj_demo_mounting_bracket'),
@@ -3098,16 +3098,19 @@ describe('StartScreen folders and selection', () => {
     const copy = screen.getByRole('button', {
       name: 'Save a copy of Mounting Bracket to your projects'
     });
-    // Never opened, it is the original: a reset has nothing to undo.
-    const resetName = { name: 'Reset Mounting Bracket to the original' };
-    expect(screen.queryByRole('button', resetName)).toBeNull();
+    const reset = screen.getByRole('button', {
+      name: 'Reset Mounting Bracket to the original'
+    });
     await act(async () => {
       fireEvent.click(copy);
     });
     expect(onCopyDemo).toHaveBeenCalledWith(demo, undefined);
+    await act(async () => {
+      fireEvent.click(reset);
+    });
+    expect(onResetDemo).toHaveBeenCalledWith(demo, undefined);
 
     rerender(<StartScreen {...props} projects={[localProject, edited]} />);
-    const reset = screen.getByRole('button', resetName);
     await act(async () => {
       fireEvent.click(copy);
     });

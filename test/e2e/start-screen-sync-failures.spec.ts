@@ -269,10 +269,13 @@ test('resetting an example preserves the project moved to the account', async ({
     );
   };
 
-  // The copy is the account's project now: the example is the original again,
-  // and nothing offers to discard the project.
   await example.hover();
-  await expect(reset).toHaveCount(0);
+  await reset.click();
+  await expect(
+    page
+      .locator('.toast')
+      .getByText('Mounting Bracket is already at the original.')
+  ).toBeVisible();
   expect(deletedIds).toEqual([]);
   await expect(accountCopy).toHaveCount(1);
   await retireDuringLookup(1);

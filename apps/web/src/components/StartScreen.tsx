@@ -5295,31 +5295,28 @@ export function StartScreen({
                     <Copy size={16} aria-hidden="true" />
                     <span className="demo-action-label">Save a copy</span>
                   </button>
-                  {/* Never opened, an example is already the original. */}
-                  {opened && (
-                    <button
-                      type="button"
-                      className="demo-action"
-                      aria-label={`Reset ${title} to the original`}
-                      title="Reset to the original"
-                      disabled={busy}
-                      aria-disabled={demoActionPending || undefined}
-                      onClick={() =>
-                        activateAction(async () => {
-                          const removed = await onResetDemo(demo, opened);
-                          if (removed) {
-                            // A reset example reuses its id and starts outside any folder.
-                            updateFolders((state) =>
-                              forgetProjects(state, [removed])
-                            );
-                          }
-                        })
-                      }
-                    >
-                      <RotateCcw size={16} aria-hidden="true" />
-                      <span className="demo-action-label">Reset</span>
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    className="demo-action"
+                    aria-label={`Reset ${title} to the original`}
+                    title="Reset to the original"
+                    disabled={busy}
+                    aria-disabled={demoActionPending || undefined}
+                    onClick={() =>
+                      activateAction(async () => {
+                        const removed = await onResetDemo(demo, opened);
+                        if (removed) {
+                          // A reset example reuses its id and starts outside any folder.
+                          updateFolders((state) =>
+                            forgetProjects(state, [removed])
+                          );
+                        }
+                      })
+                    }
+                  >
+                    <RotateCcw size={16} aria-hidden="true" />
+                    <span className="demo-action-label">Reset</span>
+                  </button>
                 </div>
               </div>
             );

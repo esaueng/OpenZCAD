@@ -351,11 +351,6 @@
      not there, "Revolve, chamfer, bo…" never said the rest. */
   .demo-item {
     --demo-action-inset: 0px;
-    --demo-action-room: 28px;
-  }
-
-  /* An edited example has Reset beside Save a copy. */
-  .demo-item:has(.demo-action + .demo-action) {
     --demo-action-room: 54px;
   }
 
