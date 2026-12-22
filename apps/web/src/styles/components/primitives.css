@@ -109,7 +109,7 @@
 
 /* A touch leaves :hover standing, so only a pointer that hovers lights an
    unchosen item it is over. */
-@media (hover: hover) {
+@media (any-hover: hover) {
   .oz-segment:hover:not(
       [aria-pressed='true'],
       [aria-selected='true'],

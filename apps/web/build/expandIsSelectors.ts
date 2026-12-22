@@ -94,14 +94,15 @@ const LEGACY_PSEUDO_ELEMENTS = new Set([
   'first-letter'
 ]);
 
-class Unsupported extends Error {}
+/** A selector outside what the readers here understand. */
+export class Unsupported extends Error {}
 
 function isIdentChar(char: string): boolean {
   return /[A-Za-z0-9_-]/.test(char) || char.charCodeAt(0) > 0x7f;
 }
 
 /** Index just past the `)` or `]` closing the group opened at `open`. */
-function closeGroup(text: string, open: number): number {
+export function closeGroup(text: string, open: number): number {
   const stack: string[] = [];
   for (let index = open; index < text.length; index += 1) {
     const char = text[index]!;
@@ -142,7 +143,7 @@ export function splitTopLevel(text: string, separator = ','): string[] {
   return parts.map((part) => part.trim());
 }
 
-function readIdent(text: string, start: number): number {
+export function readIdent(text: string, start: number): number {
   let index = start;
   while (index < text.length && isIdentChar(text[index]!)) index += 1;
   if (index === start) throw new Unsupported(`identifier at ${start}`);
@@ -259,7 +260,7 @@ export function selectorSpecificity(selector: string): Specificity | null {
  * Every reader here splits on `\s`, so a selector holding one is left as
  * written rather than cut where a browser would not cut it.
  */
-const NON_CSS_SPACE = /[^\S \t\n\r\f]/;
+export const NON_CSS_SPACE = /[^\S \t\n\r\f]/;
 
 /**
  * Whether `argument` uses only selectors every supported browser parses, so
@@ -392,7 +393,7 @@ function hasTopLevelCombinator(selector: string): boolean {
   return false;
 }
 
-function difference(a: Specificity, b: Specificity): Specificity {
+export function difference(a: Specificity, b: Specificity): Specificity {
   return [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 }
 
@@ -424,7 +425,7 @@ function weightlessTypes(selector: string): string {
 }
 
 /** The no-op `:not()` selectors that raise a selector by `delta`. */
-function padding(delta: Specificity): string {
+export function padding(delta: Specificity): string {
   return (
     `:not(#${SPECIFICITY_PAD})`.repeat(delta[0]) +
     `:not(.${SPECIFICITY_PAD})`.repeat(delta[1]) +

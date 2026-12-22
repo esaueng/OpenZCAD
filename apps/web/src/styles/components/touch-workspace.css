@@ -675,7 +675,7 @@
   color: var(--color-text-dim);
 }
 
-@media (hover: hover) {
+@media (any-hover: hover) {
   .inspect-palette-button:hover:not(
       [aria-pressed='true'],
       [aria-disabled='true']
