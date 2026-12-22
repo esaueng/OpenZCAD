@@ -25015,7 +25015,9 @@ export function App() {
   /** The file stem of an export, naming a configuration that is not active. */
   function exportStemFor(rowName: string | null): string {
     return exportFileStem(
-      rowName && doc ? `${doc.name} ${rowName}` : (doc?.name ?? '')
+      rowName && doc
+        ? `${shownProjectName(doc.name)} ${rowName}`
+        : (doc?.name ?? '')
     );
   }
 
@@ -43056,7 +43058,7 @@ export function App() {
     sharePage
       ? null
       : pageTitle({
-          projectName: doc?.name ?? null,
+          projectName: doc ? shownProjectName(doc.name) : null,
           privateName: encryptedProjectOpen || Boolean(assistantHeldEncrypted),
           share: shareSession,
           settingsOpen
@@ -45962,7 +45964,7 @@ export function App() {
           // the tray's pages, in place of the sidebar and the View bar.
           <LazyCompactAssembleTray
             animationExport={{
-              projectName: doc.name,
+              projectName: shownProjectName(doc.name),
               source: viewportImageRef
             }}
             measure={{
@@ -47436,7 +47438,7 @@ export function App() {
                   {assembleMode && !compactModeTray && (
                     <MotionStudyTimelineSlot
                       animationExport={{
-                        projectName: doc.name,
+                        projectName: shownProjectName(doc.name),
                         source: viewportImageRef
                       }}
                       resetKey={doc.projectId}
@@ -49355,7 +49357,7 @@ export function App() {
                 />
               ) : null
             }
-            projectName={doc.name}
+            projectName={shownProjectName(doc.name)}
             featureCount={features.length}
             bodyCount={visibleCommittedBodyCount}
             previewActive={Boolean(
@@ -49432,7 +49434,7 @@ export function App() {
               ? { statusTone: statusEntry.tone }
               : {})}
             workspace={workspaceModeLabel(resolvedWorkspaceMode)}
-            project={doc.name}
+            project={shownProjectName(doc.name)}
           />
           {/* Over the stage, not the window: it stands clear of the right
               dock, whose width is known here. */}

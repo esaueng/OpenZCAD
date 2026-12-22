@@ -1,3 +1,4 @@
+import { shownProjectName } from './demoDefinitions';
 import { saveFile } from './saveFile';
 import { typedValueReason } from './valueRefusal';
 import {
@@ -299,11 +300,12 @@ export function downloadText(
 }
 
 /**
- * File-safe stem derived from the project name (e.g. for exports): ASCII,
- * never empty and never a Windows reserved device name (#2508).
+ * File-safe stem derived from the project name (e.g. for exports), as the
+ * app shows it: ASCII, never empty and never a Windows reserved device name
+ * (#2508).
  */
 export function exportFileStem(projectName: string): string {
-  const cleaned = projectName
+  const cleaned = shownProjectName(projectName)
     .trim()
     .replace(/[^a-zA-Z0-9._ -]+/g, '')
     .replace(/\s+/g, '-');

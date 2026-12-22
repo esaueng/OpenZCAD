@@ -406,6 +406,7 @@ import {
   viewNamedRows,
   type ProjectionView
 } from '../lib/drawing/viewConfigurations';
+import { shownProjectName } from '../lib/demoDefinitions';
 import { stalledFor, type LiveStall } from '../lib/liveStall';
 import {
   NO_ROW_BUILD,
@@ -5374,6 +5375,9 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   // and a sheet's fingerprint and layout must never read them.
   const geometryPending = props.geometryPending || hasDraftDisplay(bodies);
   const sheets = document.drawings?.sheets ?? NO_SHEETS;
+  // As the top bar shows it: a sample's title block read "Demo · …" beside a
+  // bar without it. A title typed on the sheet is kept as it is.
+  const projectName = shownProjectName(document.name);
   const [selectedSheetId, setSelectedSheetId] = useState<DrawingSheetId | null>(
     () => shownSheetFor(document.projectId)
   );
@@ -8457,7 +8461,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       sheet,
       drawn,
       {
-        projectName: document.name,
+        projectName,
         units: document.units,
         sheetNumber,
         date: autoDate,
@@ -8475,7 +8479,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       refuse(crowded);
       return;
     }
-    const fileName = drawingExportFileName(document.name, sheet.name, format);
+    const fileName = drawingExportFileName(projectName, sheet.name, format);
     try {
       // D02 (v92): the pictures the page shows, read from the project's
       // store for this export only. DXF leaves them out (R12 has no
@@ -8678,7 +8682,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     if (drawnViews.length === 0 && ghostViews.length > 0)
       return {
         page: composeSheetPage(shownSheet, ghostViews, {
-          projectName: document.name,
+          projectName,
           units: document.units,
           sheetNumber,
           date: autoDate,
@@ -8699,7 +8703,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         shownSheet,
         drawnViews,
         {
-          projectName: document.name,
+          projectName,
           units: document.units,
           sheetNumber,
           date: autoDate,
@@ -8717,7 +8721,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     drawnViews,
     ghostViews,
     resolutions,
-    document.name,
+    projectName,
     document.units,
     sheetNumber,
     autoDate,
@@ -10226,14 +10230,11 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         if (cancelled) return;
         if (images.length > 0 && !pictures)
           throw new SheetPictureUnavailableError();
-        const name = drawingExportFileName(
-          pdfBatch.document.name,
-          'all-sheets',
-          'pdf'
-        );
+        const batchName = shownProjectName(pdfBatch.document.name);
+        const name = drawingExportFileName(batchName, 'all-sheets', 'pdf');
         const bytes = sheetPagesToPdf(
           pdfBatch.pages,
-          pdfBatch.document.name,
+          batchName,
           pictures ?? undefined
         );
         const saved = await saveCadBinaryFile(
@@ -11576,7 +11577,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
           value={sheet.titleBlock[key] ?? ''}
           placeholder={
             key === 'title'
-              ? document.name
+              ? projectName
               : key === 'date'
                 ? autoDate
                 : undefined

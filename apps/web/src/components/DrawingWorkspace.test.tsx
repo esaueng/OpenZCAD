@@ -249,9 +249,13 @@ function setup(
     onToolBridge?: Parameters<typeof DrawingWorkspace>[0]['onToolBridge'];
     /** Inside the compact workspace, whose tray holds Draw's actions. */
     compact?: boolean;
+    projectName?: string;
   } = {}
 ) {
-  const base = createProjectDocument('Bracket', toUserId('test'));
+  const base = createProjectDocument(
+    options.projectName ?? 'Bracket',
+    toUserId('test')
+  );
   const document: ProjectDocument = {
     ...base,
     bodyOrder: [bodyId],
@@ -3722,6 +3726,20 @@ describe('DrawingWorkspace QA fixes', () => {
           added.y1 <= existing.y0 ||
           added.y0 >= existing.y1
       ).toBe(true);
+  });
+
+  it('titles an example’s sheet with the name the top bar shows', () => {
+    // The seeded name carries "Demo ·", which the sheet and its files kept.
+    setup({
+      sheet: starter(fingerprint()),
+      projectName: 'Demo · Mounting Bracket'
+    });
+    expect(screen.getByRole('textbox', { name: 'Title' })).toHaveAttribute(
+      'placeholder',
+      'Mounting Bracket'
+    );
+    expect(document.body.textContent).toContain('Mounting Bracket');
+    expect(document.body.textContent).not.toContain('Demo ·');
   });
 
   it('warns, without refusing, about sheet text the PDF font prints as "?"', () => {
