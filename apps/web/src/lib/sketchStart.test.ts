@@ -48,7 +48,7 @@ describe('idleSketchStart', () => {
       featureId: 'f-plane',
       name: 'Plane 1',
       plane: { type: 'datum', datumFeatureId: 'f-plane' },
-      status: 'Sketching on Plane 1 · Finish Sketch when done.'
+      status: 'Sketching on Plane 1 · Finish sketch when done.'
     });
     for (const pick of [
       { datum: { ...datum, resolved: false }, exactReady: true },

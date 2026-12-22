@@ -56,7 +56,7 @@ test('creating a project while sketching clears the old session and accepts a fr
   await expect(page.getByRole('contentinfo')).toContainText('Sketch 01');
   await expect(page.getByRole('contentinfo')).not.toContainText('not found');
   await page
-    .getByRole('button', { name: 'Finish Sketch', exact: true })
+    .getByRole('button', { name: 'Finish sketch', exact: true })
     .click();
   await expect(page.getByRole('toolbar', { name: 'Sketch tools' })).toHaveCount(
     0

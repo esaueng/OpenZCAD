@@ -257,7 +257,7 @@ test(
 
     // Leaving the sketch glides back cleanly.
     await page
-      .getByRole('button', { name: 'Finish Sketch', exact: true })
+      .getByRole('button', { name: 'Finish sketch', exact: true })
       .click();
     await expect(
       page.getByRole('toolbar', { name: 'Sketch tools' })

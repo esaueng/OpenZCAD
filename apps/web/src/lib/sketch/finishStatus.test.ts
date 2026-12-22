@@ -216,7 +216,7 @@ describe('commitSolvedSketchEdit (#3193)', () => {
   });
 });
 
-describe('Finish Sketch wiring (#2471)', () => {
+describe('Finish sketch wiring (#2471)', () => {
   const app = readFileSync(resolve(__dirname, '../../App.tsx'), 'utf8');
   const between = (from: string, to: string) =>
     app.slice(app.indexOf(from), app.indexOf(to, app.indexOf(from)));

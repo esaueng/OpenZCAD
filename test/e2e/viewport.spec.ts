@@ -2382,9 +2382,9 @@ test('the sketch status does not promise an exit Escape will not make', async ({
   await page.getByRole('button', { name: /^Sketch \(S\)/ }).click();
   await page.getByRole('button', { name: 'Top (XY)' }).click();
   // Exact: the status message now names this control, so the activity-log
-  // button that echoes the status matches a loose "Finish Sketch" too.
+  // button that echoes the status matches a loose "Finish sketch" too.
   const finish = page.getByRole('button', {
-    name: 'Finish Sketch',
+    name: 'Finish sketch',
     exact: true
   });
   await expect(finish).toBeVisible();
@@ -2439,7 +2439,7 @@ test(
     await page.getByRole('button', { name: /^Sketch \(S\)/ }).click();
     await page.getByRole('button', { name: 'Top (XY)' }).click();
     await expect(
-      page.getByRole('button', { name: 'Finish Sketch', exact: true })
+      page.getByRole('button', { name: 'Finish sketch', exact: true })
     ).toBeVisible();
     // Off the armed Line tool, so the drags below are navigation gestures.
     await page.keyboard.press('Escape');

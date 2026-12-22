@@ -1,5 +1,5 @@
 /**
- * What the status line says when a sketch session ends with Finish Sketch
+ * What the status line says when a sketch session ends with Finish sketch
  * (#2471). A sketch edit whose downstream rebuild fails is refused and the
  * previous model stays; History files it as "Edit not saved". Finishing
  * that sketch afterwards must not read as a completion: the status says the

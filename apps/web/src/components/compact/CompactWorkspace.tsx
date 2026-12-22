@@ -1524,7 +1524,7 @@ export default function CompactWorkspace({
           <button
             type="button"
             className="compact-finish-button"
-            aria-label="Finish Sketch"
+            aria-label="Finish sketch"
             onClick={sketch.onFinish}
           >
             <Check size={20} aria-hidden="true" />

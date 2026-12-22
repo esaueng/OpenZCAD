@@ -206,7 +206,7 @@ for (const [units, mmPerUnit] of [
     await page.getByRole('button', { name: 'Redo', exact: true }).click();
     await expect(width).toHaveValue(WIDTH);
     await page
-      .getByRole('button', { name: 'Finish Sketch', exact: true })
+      .getByRole('button', { name: 'Finish sketch', exact: true })
       .click();
 
     // History owns a different sketch form. A unit expression authored in the
@@ -355,7 +355,7 @@ for (const [units, mmPerUnit] of [
       .poll(async () => (await sketchObjects(canvas))[0]?.data, READ_TIMEOUT)
       .toMatchObject({ width: WIDTH, height: 12.7 / mmPerUnit });
     await page
-      .getByRole('button', { name: 'Finish Sketch', exact: true })
+      .getByRole('button', { name: 'Finish sketch', exact: true })
       .click();
     await expectPlate(canvas, mmPerUnit);
     await expect(page.getByRole('contentinfo')).toContainText('warnings0');

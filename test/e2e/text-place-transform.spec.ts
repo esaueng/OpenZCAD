@@ -366,7 +366,7 @@ test('text placed on a face engraves exactly, and a re-entry edit rebuilds it', 
   const editor = page.getByRole('form', { name: 'Edit text' });
   await expect(editor).toBeVisible();
   await expect(page.locator('.sketch-grab-handle')).toBeVisible();
-  await page.getByRole('button', { name: 'Finish Sketch' }).click();
+  await page.getByRole('button', { name: 'Finish sketch' }).click();
   await expect(sketchTools).toBeHidden();
 
   // A glyph pick takes the whole word; one drag into the plate engraves it.
@@ -436,7 +436,7 @@ test('text placed on a face engraves exactly, and a re-entry edit rebuilds it', 
   // Back into the sketch: the existing text selects to the same handles and
   // the same editor.
   await page.keyboard.press('Escape');
-  await page.getByRole('button', { name: 'Edit Sketch', exact: true }).click();
+  await page.getByRole('button', { name: 'Edit sketch', exact: true }).click();
   await expect(sketchTools).toBeVisible();
   await sketchTools.getByRole('button', { name: 'Select' }).click();
   await waitForStillViewport(page);
@@ -504,7 +504,7 @@ test('text placed on a face engraves exactly, and a re-entry edit rebuilds it', 
   });
 
   // The engrave follows the new string, still exact.
-  await page.getByRole('button', { name: 'Finish Sketch' }).click();
+  await page.getByRole('button', { name: 'Finish sketch' }).click();
   await expect(sketchTools).toBeHidden();
   await expect
     .poll(() => plateVolume(page), { timeout: 60_000 })

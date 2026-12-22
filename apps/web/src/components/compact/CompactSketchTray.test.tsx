@@ -190,7 +190,7 @@ describe('the compact sketch', () => {
       screen.queryByRole('button', { name: /^Workspace mode/ })
     ).toBeNull();
     expect(screen.queryByRole('group', { name: 'Panels' })).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Finish Sketch' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Finish sketch' }));
     expect(onFinish).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(detent()).toBe('peek'));
   });
@@ -201,7 +201,7 @@ describe('the compact sketch', () => {
       await screen.findByRole('button', { name: 'Workspace mode: Build' })
     ).toBeVisible();
     expect(screen.getByRole('group', { name: 'Panels' })).toBeVisible();
-    expect(screen.queryByRole('button', { name: 'Finish Sketch' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Finish sketch' })).toBeNull();
     expect(
       screen.getByRole('heading', { level: 1, name: 'Bracket' })
     ).toBeVisible();

@@ -762,7 +762,7 @@ test('Circular pattern turns an entity about a picked circle’s centre', async 
     expect(Number(copy.centerY) - cy).toBeCloseTo(expected[index]![1]!, 6);
   }
   // The pivot click was the tool's: it left no hub region selected behind.
-  await page.getByRole('button', { name: 'Finish Sketch' }).click();
+  await page.getByRole('button', { name: 'Finish sketch' }).click();
   await expect(page.getByRole('contentinfo')).toContainText(
     'Sketch 01 finished.'
   );
@@ -1088,7 +1088,7 @@ test('the Offset value prompt says Esc cancels it, not that Esc leaves the sketc
   await drawCircle(page, center, 40);
   const status = page.getByRole('contentinfo');
   const finish = page.getByRole('button', {
-    name: 'Finish Sketch',
+    name: 'Finish sketch',
     exact: true
   });
 

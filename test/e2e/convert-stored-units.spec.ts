@@ -196,7 +196,7 @@ test(
       })
     ).toBeVisible(READY);
     await page
-      .getByRole('button', { name: 'Finish Sketch', exact: true })
+      .getByRole('button', { name: 'Finish sketch', exact: true })
       .click();
 
     // One undo step puts millimetres back; redo converts again.
