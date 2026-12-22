@@ -6149,8 +6149,19 @@ had their access to encrypted projects back (#3343 closed two of the ways).
 - **The same field on two devices.** The later save wins. Turning sharing on
   again on purpose therefore works from any device.
 - **An unanswered save.** It may have landed, so what it sent is kept beside
-  the base until an answer comes: a field set back to its old value
-  meanwhile is still an edit.
+  the base until the device takes the account at a later revision: a field
+  set back to its old value meanwhile is still an edit. Sharing turned on is
+  the exception. Once the account is past the revision that save would have
+  left, sharing may have been on and been turned off since, so an account
+  that has it off keeps it off. The switch then shows off, and turning it on
+  again works. A refused save counts as unanswered too, unless the device
+  read the account right after: forgetting it would also forget an "off"
+  chosen while it was on its way.
+- **Another tab.** Tabs of one browser share the stored copy, so a tab can
+  open with an unsaved "sharing on" that the other one then saves and
+  undoes. A tab that is not connected withdraws its own "on" when the stored
+  copy was taken from a later revision than its base and has sharing off. Its
+  other edits stay edits.
 - **Another account.** Settings left on a device by one account, saved or
   not, never go to the next one that signs in there. That account's own
   settings replace them.
@@ -6171,4 +6182,12 @@ had their access to encrypted projects back (#3343 closed two of the ways).
 
 - A browser tab still running an earlier version uploads its whole copy
   until it reloads.
+- A tab that opened with another tab's unsaved edit sends it too, even after
+  that tab has undone it, for anything but sharing turned on.
+- An "on" that never reached the account is still sent after another device
+  turned sharing on and off, as the later save. So is one set back after an
+  "off" whose answer was lost, when the account moved by one revision: that
+  "off" may be either device's.
+- A tab that stores its copy replaces an edit another tab left unsaved. The
+  edit is lost if that tab was closed.
 - A list, such as the hidden relation glyphs, is one field.

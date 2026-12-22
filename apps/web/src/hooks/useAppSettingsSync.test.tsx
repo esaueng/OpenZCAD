@@ -522,17 +522,21 @@ describe('cloud session lifecycle', () => {
     expect(controller.endSession).toHaveBeenCalledTimes(2);
   });
 
-  it('hands an account read to the autosave with what the page shows', () => {
+  it('hands an account read to the autosave with what the page shows and storage holds', () => {
     const { result } = render();
     const controller = latestController();
     const account = accountResponse(3);
+    // Another tab may have stored it since this one opened.
+    const stored = { settings: settings(), syncedRevision: 2 };
+    loadRecord.mockReturnValue(stored);
 
     expect(
       result.current.takeAccountSettings('u1', account, { refresh: true })
     ).toBe(true);
     expect(controller.takeAccountSettings).toHaveBeenCalledWith('u1', account, {
       refresh: true,
-      settings: result.current.appSettings
+      settings: result.current.appSettings,
+      stored
     });
 
     // Another device's changes, merged under this one's: the page shows

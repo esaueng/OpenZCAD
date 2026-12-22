@@ -15,7 +15,8 @@ import {
   assumedSettingsBase,
   defaultAppSettings,
   normalizeAppSettings,
-  type AccountSettingsBase
+  type AccountSettingsBase,
+  type LocalAppSettingsRecord
 } from './appSettings';
 import { mergeSettingsOntoAccount, sameSettings } from './settingsMerge';
 
@@ -84,6 +85,8 @@ export interface TakeAccountSettingsOptions {
    * even when they add nothing, so the page can say that they are.
    */
   signIn?: boolean;
+  /** The device copy as stored now, perhaps by another tab. */
+  stored?: LocalAppSettingsRecord | null;
   /**
    * A later read for an account already taken here. One no newer than the
    * autosave's own last answer changes nothing.
@@ -140,6 +143,13 @@ function heldSettings(
       ? withAccountServerSettings(known, account.settings)
       : account.settings
   );
+}
+
+function withSharingOff(settings: AppSettings): AppSettings {
+  return {
+    ...settings,
+    collaboration: { ...settings.collaboration, enabled: false }
+  };
 }
 
 /**
@@ -292,6 +302,8 @@ export class CloudSettingsAutosave {
       return true;
     }
     if (options.settings) this.#currentSettings = options.settings;
+    if (options.stored && !this.#session)
+      this.#withdrawSharing(userId, options.stored);
     const { revision } = this.#base;
     const nothingNewer =
       options.refresh === true &&
@@ -311,6 +323,30 @@ export class CloudSettingsAutosave {
   }
 
   /**
+   * Withdraws "sharing on" from this tab's edits when the copy in storage
+   * was taken from the account after this tab's base and has sharing off:
+   * another tab may have sent this edit, and it was undone since.
+   */
+  #withdrawSharing(userId: string, stored: LocalAppSettingsRecord): void {
+    const { settings, revision, sent } = this.#base;
+    const saved = stored.base?.revision ?? null;
+    if (
+      !this.#currentSettings.collaboration.enabled ||
+      settings.collaboration.enabled ||
+      stored.settings.collaboration.enabled ||
+      stored.base?.userId !== userId ||
+      revision === null ||
+      saved === null ||
+      saved <= revision
+    )
+      return;
+    this.rebaseUnsent(withSharingOff);
+    // Nor is "off" an edit: the account may be shared again.
+    if (sent) this.#base = { ...this.#base, sent: withSharingOff(sent) };
+    this.#options.onSettings?.(this.#currentSettings);
+  }
+
+  /**
    * Makes `account` the base (null: it stays), and queues this device's
    * settings when they differ from it, when the account may hold none, or
    * when asked to (`save`).
@@ -326,6 +362,8 @@ export class CloudSettingsAutosave {
       foreign ||
       (!save &&
         account?.synced !== false &&
+        // What an unanswered save sent may be what the account holds.
+        !this.#base.sent &&
         sameSettings(this.#currentSettings, this.#base.settings));
     if (settled) {
       const waited = this.#pending !== null;
@@ -352,9 +390,14 @@ export class CloudSettingsAutosave {
   /**
    * Makes what `account` holds the base, and moves every setting not
    * changed on this device to it. Returns whether the settings here were
-   * another account's, in which case all of them moved.
+   * another account's, in which case all of them moved. `unanswered` is what
+   * saves without an answer sent.
    */
-  #rebaseOnto(userId: string, account: AccountSettingsRead): boolean {
+  #rebaseOnto(
+    userId: string,
+    account: AccountSettingsRead,
+    unanswered: AppSettings | null = this.#base.sent ?? null
+  ): boolean {
     const base = this.#base;
     // Settings the person has changed from these are edits whatever the base
     // says: it only guesses which stored settings are, or a save it does not
@@ -367,13 +410,25 @@ export class CloudSettingsAutosave {
       foreign ? defaultAppSettings() : base.settings
     );
     const holdsNone = !account.synced || account.revision === 0;
+    // An unanswered save that landed left the revision after the base's. Past
+    // that one, sharing may have been on and been turned off since, so an
+    // account that has it off keeps it off.
+    const keepsSharingOff =
+      unanswered !== null &&
+      base.revision !== null &&
+      account.revision !== base.revision &&
+      account.revision !== base.revision + 1 &&
+      (base.settings.collaboration.enabled ||
+        unanswered.collaboration.enabled) &&
+      !held.collaboration.enabled;
     const rebase = (settings: AppSettings): AppSettings => {
       if (foreign) return held;
       if (holdsNone) return settings;
       const merged = mergeSettingsOntoAccount(base.settings, settings, held);
-      const next = since
+      const edited = since
         ? mergeSettingsOntoAccount(since, settings, merged)
         : merged;
+      const next = keepsSharingOff ? withSharingOff(edited) : edited;
       return sameSettings(next, settings) ? settings : next;
     };
     const shown = this.#currentSettings;
@@ -382,7 +437,12 @@ export class CloudSettingsAutosave {
       userId,
       revision: account.revision,
       settings: held,
-      ...(account.sealedSettings ? { sealed: true } : {})
+      ...(account.sealedSettings ? { sealed: true } : {}),
+      // Read before that save landed, if it did. What it left as it was
+      // follows the account, so it never reads as an edit.
+      ...(!foreign && unanswered && account.revision === base.revision
+        ? { sent: mergeSettingsOntoAccount(base.settings, unanswered, held) }
+        : {})
     };
     accountSettingsAdopted(userId, account);
     if (this.#currentSettings !== shown)
@@ -602,6 +662,7 @@ export class CloudSettingsAutosave {
       return { state: 'stale' };
     }
     const { userId } = this.#session!;
+    const { sent: unanswered = null } = this.#base;
 
     try {
       let response: AppSettingsResponse;
@@ -626,7 +687,8 @@ export class CloudSettingsAutosave {
           );
         }
         this.#options.onAccountSettings?.(currentAccount);
-        this.#rebaseOnto(userId, currentAccount);
+        // Without this save: refused, it did not land.
+        this.#rebaseOnto(userId, currentAccount, unanswered);
         response = await this.#send(next);
       }
 

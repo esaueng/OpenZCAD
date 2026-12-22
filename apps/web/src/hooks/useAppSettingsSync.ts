@@ -306,11 +306,12 @@ export function useAppSettingsSync({
     (
       userId: string,
       account: AccountSettingsRead,
-      options: Omit<TakeAccountSettingsOptions, 'settings'> = {}
+      options: Omit<TakeAccountSettingsOptions, 'settings' | 'stored'> = {}
     ): boolean =>
       cloudSettingsAutosaveRef.current?.takeAccountSettings(userId, account, {
         ...options,
-        settings: appSettingsRef.current
+        settings: appSettingsRef.current,
+        stored: loadLocalAppSettingsRecord()
       }) ?? false,
     []
   );

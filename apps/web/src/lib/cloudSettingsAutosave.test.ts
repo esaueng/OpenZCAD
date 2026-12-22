@@ -12,7 +12,11 @@ import {
   SettingsSealDeferredError,
   type AccountSettingsRead
 } from './api';
-import { assumedSettingsBase, type AccountSettingsBase } from './appSettings';
+import {
+  assumedSettingsBase,
+  type AccountSettingsBase,
+  type LocalAppSettingsRecord
+} from './appSettings';
 import {
   CloudSettingsAutosave,
   refreshSettingsAfterRouteMismatch,
@@ -808,6 +812,293 @@ describe('saving only what this device changed (ADR-024 amendment 2026-12-22)', 
       expect(remote.row.settings.collaboration.enabled).toBe(false);
     }
   );
+
+  it.each(['the page stays open', 'the page reloads first'])(
+    'never turns sharing on again after a save whose answer was lost (%s)',
+    async (name) => {
+      const remote = server(changed(settings(0), sharing(false)), 5);
+      const tab = syncedDevice(remote);
+      tab.updateSettings.mockImplementationOnce(async (request) => {
+        remote.save(request);
+        throw new TypeError('Failed to fetch');
+      });
+      tab.edit(sharing(true));
+      await tab.settle();
+      expect(remote.row.settings.collaboration.enabled).toBe(true);
+
+      remote.change(sharing(false));
+      let page = tab;
+      if (name === 'the page reloads first') {
+        tab.autosave.dispose();
+        page = device(remote, { ...tab.local });
+        page.open();
+      }
+      await vi.advanceTimersByTimeAsync(100);
+      await page.settle();
+      expect(remote.row.settings.collaboration.enabled).toBe(false);
+      expect(page.page.settings.collaboration.enabled).toBe(false);
+      expect(
+        remote.saves.slice(1).map(({ collaboration }) => collaboration.enabled)
+      ).not.toContain(true);
+
+      // On purpose, it still can.
+      page.edit(sharing(true));
+      await page.settle();
+      expect(remote.row.settings.collaboration.enabled).toBe(true);
+    }
+  );
+
+  it.each([
+    ['turned off elsewhere, stays off', false],
+    ['turned off here again, is saved off', true]
+  ])(
+    'keeps what a lost answer sent through a read from before it: sharing %s',
+    async (_name, offHere) => {
+      // An unlocked device: every read opens the account's sealed settings.
+      const remote = server(changed(settings(0), sharing(false)), 5);
+      const read = remote.read.bind(remote);
+      remote.read = () => ({
+        ...read(),
+        sealedSettings: 'AQ',
+        held: remote.row.settings
+      });
+      const tab = syncedDevice(remote);
+      const crossing = remote.read();
+      tab.updateSettings.mockImplementationOnce(async (request) => {
+        remote.save(request);
+        throw new TypeError('Failed to fetch');
+      });
+      tab.edit(sharing(true));
+      await tab.settle();
+      if (offHere) tab.edit(sharing(false));
+      else remote.change(sharing(false));
+
+      tab.autosave.takeAccountSettings('user_a', crossing, {
+        settings: tab.page.settings,
+        refresh: true
+      });
+      expect(tab.autosave.syncedRevision).toBeNull();
+      await vi.advanceTimersByTimeAsync(100);
+      await tab.settle();
+      expect(remote.row.settings.collaboration.enabled).toBe(false);
+      expect(tab.page.settings.collaboration.enabled).toBe(false);
+    }
+  );
+
+  it('never sends a private setting it only read, after a save whose answer was lost', async () => {
+    const remote = server(settings(0), 5);
+    const read = remote.read.bind(remote);
+    const locked = (): AccountSettingsRead => ({
+      ...read(),
+      sealedSettings: 'AQ',
+      held: null
+    });
+    remote.read = locked;
+    const tab = syncedDevice(remote);
+    tab.updateSettings.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    tab.edit(sharing(false));
+    await tab.settle();
+
+    // Unlocked: the same revision now shows what is sealed.
+    const opened = changed(settings(0), theme('light'));
+    tab.autosave.takeAccountSettings(
+      'user_a',
+      { ...locked(), held: opened },
+      { settings: tab.page.settings, refresh: true }
+    );
+    expect(tab.page.settings.appearance.theme).toBe('light');
+    const newer = changed(settings(0), theme('dark'));
+    remote.row.settings = newer;
+    remote.row.revision += 1;
+    remote.read = () => ({ ...locked(), held: newer });
+    await tab.settle();
+    expect(remote.row.settings).toEqual(changed(newer, sharing(false)));
+  });
+
+  it('never turns sharing on again after an off that may have been saved was set back', async () => {
+    const remote = server(settings(0), 5);
+    const tab = syncedDevice(remote);
+    tab.updateSettings.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    tab.edit(sharing(false));
+    await tab.settle();
+    tab.edit(sharing(true));
+    tab.autosave.dispose();
+
+    remote.change(sharing(false));
+    remote.change(theme('light'));
+    const reopened = device(remote, { ...tab.local });
+    reopened.open();
+    await reopened.settle();
+    expect(remote.row.settings).toEqual(
+      changed(settings(0), sharing(false), theme('light'))
+    );
+  });
+
+  it('turns sharing on from a device several saves behind', async () => {
+    const remote = server(changed(settings(0), sharing(false)), 5);
+    const tab = syncedDevice(remote);
+    remote.change(units);
+    remote.change(theme('light'));
+    // Refused at first, so known not to have landed.
+    tab.edit(sharing(true));
+    await tab.settle();
+    expect(tab.getSettings).toHaveBeenCalledOnce();
+    expect(remote.row.settings).toEqual(
+      changed(settings(0), units, theme('light'))
+    );
+  });
+
+  it('keeps sharing off when it is switched back while the save is being refused', async () => {
+    const remote = server(changed(settings(0), sharing(false)), 5);
+    const tab = syncedDevice(remote);
+    const refused = deferred<void>();
+    tab.updateSettings.mockImplementationOnce(async (request) => {
+      await refused.promise;
+      return remote.save(request);
+    });
+    tab.edit(sharing(true));
+    await vi.advanceTimersByTimeAsync(25);
+    remote.change(sharing(true));
+    tab.edit(sharing(false));
+    refused.resolve();
+    await vi.advanceTimersByTimeAsync(100);
+    await tab.settle();
+    expect(remote.row.settings.collaboration.enabled).toBe(false);
+    expect(tab.page.settings.collaboration.enabled).toBe(false);
+  });
+
+  describe('with another tab of the same browser', () => {
+    /** Reads the account and connects, with `stored` in the shared storage. */
+    function connect(
+      tab: ReturnType<typeof device>,
+      remote: ReturnType<typeof server>,
+      stored: LocalAppSettingsRecord
+    ) {
+      const read = remote.read();
+      tab.autosave.takeAccountSettings('user_a', read, {
+        settings: tab.page.settings,
+        stored
+      });
+      tab.autosave.connectSession('user_a', read);
+    }
+    const off = sharing(false);
+
+    it.each([
+      ['nothing changed in it', []],
+      ['another setting changed in it', [units]]
+    ])(
+      'never repeats an "on" that tab has saved and undone (%s)',
+      async (_name, edits: Change[]) => {
+        const remote = server(changed(settings(0), off), 5);
+        const first = syncedDevice(remote);
+        first.edit(sharing(true));
+        // Opened while the "on" is unsaved.
+        const second = device(remote, { ...first.local });
+        if (edits.length > 0) second.edit(...edits);
+        await first.settle();
+        first.edit(off);
+        await first.settle();
+        // What the first tab has not saved makes no difference.
+        first.autosave.endSession();
+        first.edit(theme('light'));
+
+        connect(second, remote, { ...first.local });
+        await second.settle();
+        const expected = changed(settings(0), off, ...edits);
+        expect(remote.row.settings).toEqual(expected);
+        expect(second.page.settings).toEqual(expected);
+        expect(remote.saves).toHaveLength(edits.length > 0 ? 3 : 2);
+      }
+    );
+
+    it('takes an "on" from another device after withdrawing its own', async () => {
+      const remote = server(changed(settings(0), off), 5);
+      const first = syncedDevice(remote);
+      first.updateSettings.mockRejectedValueOnce(
+        new TypeError('Failed to fetch')
+      );
+      first.edit(sharing(true));
+      await first.settle();
+      const second = device(remote, { ...first.local });
+      await vi.advanceTimersByTimeAsync(100);
+      first.edit(off);
+      await first.settle();
+      expect(remote.row.revision).toBe(7);
+      remote.change(sharing(true));
+
+      connect(second, remote, { ...first.local });
+      await second.settle();
+      expect(remote.row).toMatchObject({
+        revision: 8,
+        settings: { collaboration: { enabled: true } }
+      });
+      expect(second.page.settings.collaboration.enabled).toBe(true);
+    });
+
+    it('keeps its "on" beside a copy older than its own', async () => {
+      const remote = server(changed(settings(0), off), 5);
+      const older = syncedDevice(remote);
+      older.autosave.endSession();
+      remote.change(theme('light'));
+      const tab = syncedDevice(remote);
+      tab.autosave.endSession();
+      tab.edit(sharing(true));
+      older.edit(units);
+
+      connect(tab, remote, { ...older.local });
+      await tab.settle();
+      expect(remote.row.settings).toEqual(
+        changed(settings(0), theme('light'), sharing(true))
+      );
+    });
+
+    it('nor after signing out and in again', async () => {
+      const remote = server(changed(settings(0), off), 5);
+      const first = syncedDevice(remote);
+      first.autosave.endSession();
+      first.edit(sharing(true));
+      const second = device(remote, { ...first.local });
+      second.open();
+      await second.settle();
+      second.edit(off);
+      await second.settle();
+
+      connect(first, remote, { ...second.local });
+      await first.settle();
+      expect(remote.row.settings.collaboration.enabled).toBe(false);
+      expect(first.page.settings.collaboration.enabled).toBe(false);
+    });
+
+    it('keeps an "off" that tab never saw', async () => {
+      const remote = server(settings(0), 5);
+      const older = syncedDevice(remote);
+      older.autosave.endSession();
+      const tab = syncedDevice(remote);
+      tab.autosave.endSession();
+      tab.edit(off, theme('light'));
+      const reloaded = device(remote, { ...tab.local });
+      older.edit(units);
+
+      connect(reloaded, remote, { ...older.local });
+      await reloaded.settle();
+      const expected = changed(settings(0), off, theme('light'));
+      expect(remote.row.settings).toEqual(expected);
+      expect(reloaded.page.settings).toEqual(expected);
+    });
+
+    it('leaves an "on" to the tab that has not saved it, which may undo it', async () => {
+      const remote = server(changed(settings(0), off), 5);
+      const first = syncedDevice(remote);
+      const second = device(remote, { ...first.local });
+      first.edit(sharing(true));
+      connect(second, remote, { ...first.local });
+      expect(second.autosave.hasPendingChanges).toBe(false);
+      first.edit(off);
+      await first.settle();
+      expect(remote.row.settings.collaboration.enabled).toBe(false);
+      expect(first.page.settings.collaboration.enabled).toBe(false);
+    });
+  });
 
   it('merges edits made offline once the device is back online', async () => {
     const remote = server(settings(0), 5);
