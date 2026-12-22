@@ -4,7 +4,7 @@ import {
   KEYMAP_LIMITS,
   type KeymapOverrides
 } from '@openzcad/shared';
-import { platformShortcutLabel } from './platformShortcut';
+import { platformShortcutLabel, referenceKeyShown } from './platformShortcut';
 import { TOOL_GROUPS, TOOL_META, type ToolId } from './tools';
 
 /**
@@ -355,7 +355,7 @@ export function bindingRefusal(
   id: string,
   chord: string
 ): string | null {
-  const shown = referenceKeyLabel(chord);
+  const shown = referenceKeyShown(referenceKeyLabel(chord));
   const key = chord.slice(chord.lastIndexOf('+') + 1) || '+';
   const reserved = RESERVED_KEYS[key];
   if (reserved) return `${shown} is kept for ${reserved}.`;
@@ -367,7 +367,7 @@ export function bindingRefusal(
   }
   const clash = bindingConflict(keymap, id, chord);
   if (clash) {
-    return `${shown} is already ${clash.label}. Remove it there first.`;
+    return `${shown} is used by ${clash.label}.`;
   }
   if (keymap.bindings(id).length >= KEYMAP_LIMITS.chordsPerCommand) {
     return `A command takes at most ${KEYMAP_LIMITS.chordsPerCommand} shortcuts.`;

@@ -41,6 +41,7 @@ import {
   Palette,
   PencilRuler,
   RefreshCcw,
+  RotateCcw,
   ScrollText,
   Search,
   Settings2,
@@ -1645,6 +1646,7 @@ export function SettingsPage({
     <Group title="Keyboard" note="Pause while you type">
       <KeymapEditor
         overrides={settings.keymap.overrides}
+        confirmDestructive={settings.general.confirmDestructiveActions}
         onChange={(overrides) =>
           onChange({ ...settings, keymap: { overrides } })
         }
@@ -3808,7 +3810,7 @@ export function SettingsPage({
                     type="button"
                     onClick={onReset}
                   >
-                    <RefreshCcw size={14} aria-hidden="true" />
+                    <RotateCcw size={14} aria-hidden="true" />
                     Reset settings
                   </button>
                 </SettingRow>

@@ -8,7 +8,7 @@ import {
   type ReactNode
 } from 'react';
 import { createPortal } from 'react-dom';
-import { CircleAlert, Trash2 } from 'lucide-react';
+import { CircleAlert, RotateCcw, Trash2 } from 'lucide-react';
 import { useModalFocus } from '../lib/useModalFocus';
 
 export interface ConfirmRequest {
@@ -21,9 +21,10 @@ export interface ConfirmRequest {
   cancelLabel?: string;
   /**
    * `danger` (the default) paints the confirming button red and shows the
-   * bin; `default` is for a confirm that discards nothing for good.
+   * bin; `reset` is as red, but puts something back to how it began, so it
+   * has no bin; `default` is for a confirm that discards nothing for good.
    */
-  tone?: 'danger' | 'default';
+  tone?: 'danger' | 'reset' | 'default';
 }
 
 export interface ConfirmDialogProps extends ConfirmRequest {
@@ -60,7 +61,7 @@ export function ConfirmDialog({
   const cancelRef = useRef<HTMLButtonElement | null>(null);
   const id = useId();
   useModalFocus(dialogRef, { autoFocus: true, initialFocusRef: cancelRef });
-  const Icon = tone === 'danger' ? Trash2 : CircleAlert;
+  const Icon = { danger: Trash2, reset: RotateCcw, default: CircleAlert }[tone];
 
   return createPortal(
     <div className="modal-backdrop confirm-backdrop">
@@ -99,7 +100,7 @@ export function ConfirmDialog({
           </button>
           <button
             type="button"
-            className={tone === 'danger' ? 'confirm-dialog-danger' : 'primary'}
+            className={tone === 'default' ? 'primary' : 'confirm-dialog-danger'}
             onClick={onConfirm}
           >
             {confirmLabel}

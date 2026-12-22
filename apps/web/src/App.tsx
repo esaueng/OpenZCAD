@@ -19631,7 +19631,8 @@ export function App() {
       !(await confirmInPage({
         title: 'Reset settings on this device?',
         body: 'Every setting goes back to its default. Projects are not deleted.',
-        confirmLabel: 'Reset settings'
+        confirmLabel: 'Reset settings',
+        tone: 'reset'
       }))
     ) {
       return;
@@ -22250,7 +22251,8 @@ export function App() {
       !(await confirmInPage({
         title: `Reset the ${name} sample?`,
         body: 'Your changes to it are discarded. Save a copy first to keep them.',
-        confirmLabel: 'Reset sample'
+        confirmLabel: 'Reset sample',
+        tone: 'reset'
       }))
     ) {
       return null;

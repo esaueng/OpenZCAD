@@ -1222,14 +1222,55 @@
   min-width: 0;
 }
 
+/* The card clips its corners without becoming a scroller of its own, so the
+   filter can stay in reach over 90 commands. */
+.settings-card:has(> .keymap-editor) {
+  overflow: clip;
+}
+
 .keymap-editor-bar {
+  position: sticky;
+  top: calc(-1 * var(--settings-top));
+  z-index: 1;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: var(--sp-3);
+  gap: var(--sp-2) var(--sp-3);
   padding: 10px var(--sp-4);
+  background: var(--color-surface);
   border-bottom: var(--border-thin);
+}
+
+.keymap-filter {
+  flex: 1 1 200px;
+  max-width: 300px;
+  min-width: 0;
+  min-height: 30px;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding-inline: var(--sp-2);
+  color: var(--color-text-subtle);
+  background: var(--color-bg);
+  border: var(--border-thin);
+  border-radius: var(--radius-md);
+}
+
+.keymap-filter input {
+  min-width: 0;
+  flex: 1;
+  padding-inline: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.keymap-empty {
+  margin: 0;
+  padding: var(--sp-4);
+  color: var(--color-text-muted);
+  font-size: var(--fs-sm);
 }
 
 .keymap-editor-bar > button {
@@ -1238,7 +1279,7 @@
 }
 
 .keymap-editor-bar p {
-  margin: 0;
+  margin: 0 0 0 auto;
   color: var(--color-text-muted);
   font-size: var(--fs-sm);
 }
@@ -1250,8 +1291,8 @@
 }
 
 .keymap-chip .icon-button {
-  width: 32px;
-  height: 32px;
+  width: 26px;
+  height: 26px;
 }
 
 @media (pointer: coarse) {
@@ -1267,6 +1308,15 @@
 
 .keymap-editor .settings-control-groups {
   grid-template-columns: repeat(auto-fit, minmax(min(600px, 100%), 1fr));
+}
+
+/* One rhythm down the list, a key bound or not. */
+.keymap-editor .settings-control-row {
+  min-height: 40px;
+  box-sizing: border-box;
+  /* The found row's tint runs the card's width. */
+  margin-inline: calc(-1 * var(--sp-4));
+  padding: 4px var(--sp-4);
 }
 
 .keymap-editor .keymap-actions {
@@ -1326,7 +1376,26 @@
 }
 
 .keymap-refusal {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px var(--sp-2);
+}
+
+.keymap-editor .settings-control-row .keymap-refusal small {
   color: var(--color-warning);
+}
+
+.keymap-refusal button {
+  padding: 2px 4px;
+  color: var(--color-accent);
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-mini);
+  font-weight: var(--fw-semibold);
+}
+
+.keymap-refusal button:hover {
+  background: var(--color-accent-dim);
 }
 
 .keymap-actions {

@@ -29,7 +29,7 @@ test('a remapped shortcut works, refuses a taken key by name and survives a relo
   // F is Fit view's: refused, with the holder named, and still listening.
   await page.keyboard.press('f');
   await expect(settings.getByRole('alert')).toHaveText(
-    'F is already Fit view. Remove it there first.'
+    'F is used by Fit view.'
   );
   await page.keyboard.press('h');
   await settings
