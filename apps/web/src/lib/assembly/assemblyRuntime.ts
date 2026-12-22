@@ -57,6 +57,11 @@ export interface AssemblyJointToolState {
    * null leaves a value unlimited. Cleared when the kind changes.
    */
   limits?: (AssemblyDofLimit | null)[];
+  /**
+   * The limit fields that hold text they refused, by label: `limits` still
+   * has the number before it, so nothing is created until it is put right.
+   */
+  refusedLimits?: readonly string[];
 }
 
 export type AssemblyPlaybackState =

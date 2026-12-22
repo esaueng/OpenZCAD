@@ -165,6 +165,31 @@ describe('Make it move card', () => {
     expect(getAnimatePrefs()).toEqual({ mode: 'loop', sweepS: 3 });
   });
 
+  it('creates nothing while the range shows text it could not read', () => {
+    const { commands } = renderSetup();
+    fireEvent.click(screen.getByRole('button', { name: 'Make it move' }));
+    const form = card();
+    const to = within(form).getByRole('textbox', { name: 'Slide to' });
+    const create = within(form).getByRole('button', {
+      name: 'Create and play'
+    });
+    fireEvent.change(to, { target: { value: '45x' } });
+    fireEvent.blur(to);
+    expect(to).toHaveValue('45x');
+    expect(create).toBeDisabled();
+    expect(create).toHaveAttribute('title', 'Correct “Slide to” first');
+    // Another motion starts the range afresh.
+    fireEvent.click(within(form).getByRole('button', { name: /Turn/ }));
+    expect(within(form).getByRole('textbox', { name: 'Turn to' })).toHaveValue(
+      '90'
+    );
+    expect(create).toBeEnabled();
+    fireEvent.click(create);
+    expect(commands.at(-1)?.payload).toMatchObject({
+      joint: { limits: [{ min: 0, max: 90 }] }
+    });
+  });
+
   it('leaves a fixed part out of Moves, and says why nothing can move', () => {
     renderSetup();
     fireEvent.click(screen.getByRole('button', { name: 'Make it move' }));
