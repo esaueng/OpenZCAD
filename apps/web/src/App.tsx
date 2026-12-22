@@ -666,7 +666,6 @@ import { DeferredExactEntry } from './lib/deferredExactEntry';
 import type { SketchSolveStatus } from './components/SketchToolRail';
 import type { SharedLinkCopyDestination } from './components/SharedLinkCopyDialog';
 import {
-  accountSettingsAdopted,
   ApiError,
   api,
   assistantHeldUnsettled,
@@ -2818,11 +2817,7 @@ import {
   adoptAccountCopyLocally,
   stampLegacyViewUnits
 } from './lib/adoptAccountCopy';
-import {
-  defaultAppSettings,
-  saveLocalAppSettings,
-  shouldAdoptAccountSettings
-} from './lib/appSettings';
+import { defaultAppSettings, localAppSettingsBase } from './lib/appSettings';
 import { refreshSettingsAfterRouteMismatch } from './lib/cloudSettingsAutosave';
 import { useCommandFold } from './hooks/useCommandFold';
 import { sketchEnterAction } from './lib/interaction/sketchEnter';
@@ -3936,13 +3931,12 @@ export function App() {
   // The callbacks read refs and setters declared further down; they only run
   // from effects and handlers, long after this render has declared them.
   const {
-    bootSettingsRef,
     appSettings,
     setAppSettings,
     appSettingsRef,
-    syncedRevisionRef,
     cloudSettingsAutosaveRef,
     preferencesSave,
+    settleAccountSettings,
     handleAppSettingsChange,
     commitPanelWidth,
     endCloudSettingsAutosave,
@@ -11070,7 +11064,6 @@ export function App() {
     void (async () => {
       try {
         const keySessionRevision = getKeySessionRevision();
-        const startupSettings = appSettingsRef.current;
         const ownsCloudMode = cloudConfigurationReads.current.captureMode();
         const ownsHealthRead = cloudConfigurationReads.current.begin('health');
         const ownsAuthRead = cloudConfigurationReads.current.begin('auth');
@@ -11406,44 +11399,17 @@ export function App() {
         void remoteSettingsPromise.then((remoteSettings) => {
           if (
             !remoteSettings ||
+            !activeSession ||
             !isCurrent() ||
-            sessionRef.current?.userId !== activeSession?.userId
+            sessionRef.current?.userId !== activeSession.userId
           )
             return;
           accountSettingsRef.current = remoteSettings;
           setAccountSettings(remoteSettings);
-          // Adopting the account copy over an unsaved local change would revert
-          // it silently — for the assistant switch, that reads as the switch
-          // not working at all.
-          if (
-            remoteSettings.synced &&
-            appSettingsRef.current === startupSettings &&
-            shouldAdoptAccountSettings(bootSettingsRef.current)
-          ) {
-            appSettingsRef.current = remoteSettings.settings;
-            setAppSettings(remoteSettings.settings);
-            // Whether or not the autosave has connected yet: the page now
-            // shows an account copy (ADR-024 amendment 2026-11-14).
-            if (activeSession)
-              accountSettingsAdopted(activeSession.userId, remoteSettings);
-            const controller = cloudSettingsAutosaveRef.current;
-            if (controller) {
-              controller.adoptSyncedSettings(
-                remoteSettings.settings,
-                remoteSettings
-              );
-            } else {
-              syncedRevisionRef.current = remoteSettings.revision;
-              saveLocalAppSettings(
-                remoteSettings.settings,
-                remoteSettings.revision
-              );
-            }
-          } else {
+          if (settleAccountSettings(activeSession.userId, remoteSettings)) {
             setSettingsMessage(
               'This device has settings that are not saved to your account yet · saving to cloud profile…'
             );
-            cloudSettingsAutosaveRef.current?.schedule(appSettingsRef.current);
           }
         });
         setSaveState(
@@ -19017,6 +18983,10 @@ export function App() {
       }
       accountSettingsRef.current = remoteSettings;
       setAccountSettings(remoteSettings);
+      // A session startup could not confirm: a device never in step with an
+      // account would upload its defaults with its next change.
+      if (localAppSettingsBase())
+        settleAccountSettings(activeSession.userId, remoteSettings);
       accountKnown();
       setCollaborationRollout(collaborationCapabilities);
       if (activeSession.userId !== listedAccount) {
@@ -19268,31 +19238,19 @@ export function App() {
     accountSettingsRef.current = remoteSettings;
     setAccountSettings(remoteSettings);
     setCollaborationRollout(collaborationCapabilities);
+    // A copy edited after it was in step with an account replaces the
+    // account's, but must not give collaborators back the access its owner
+    // turned off. One that never was merges, which keeps the opt-out.
+    const { collaboration } = remoteSettings.settings;
     if (
       remoteSettings.synced &&
-      shouldAdoptAccountSettings({
-        settings: appSettingsRef.current,
-        syncedRevision: syncedRevisionRef.current
-      })
+      !collaboration.enabled &&
+      !localAppSettingsBase()
     ) {
-      appSettingsRef.current = remoteSettings.settings;
-      setAppSettings(remoteSettings.settings);
-      accountSettingsAdopted(activeSession.userId, remoteSettings);
-      cloudSettingsAutosaveRef.current?.adoptSyncedSettings(
-        remoteSettings.settings,
-        remoteSettings
-      );
-    } else {
-      // This device's settings replace the account's, but must not give
-      // collaborators back the access its owner turned off: a browser that
-      // never signed in holds only the default, sharing on.
-      const { collaboration } = remoteSettings.settings;
-      if (remoteSettings.synced && !collaboration.enabled) {
-        appSettingsRef.current = { ...appSettingsRef.current, collaboration };
-        setAppSettings(appSettingsRef.current);
-      }
-      cloudSettingsAutosaveRef.current?.schedule(appSettingsRef.current, 0);
+      appSettingsRef.current = { ...appSettingsRef.current, collaboration };
+      setAppSettings(appSettingsRef.current);
     }
+    settleAccountSettings(activeSession.userId, remoteSettings);
     const kept = keepingLandedCopies(
       listed,
       sessionRef.current?.userId ?? null

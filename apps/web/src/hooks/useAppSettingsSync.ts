@@ -9,8 +9,10 @@ import type { AppSettings, AppSettingsResponse } from '@openzcad/shared';
 import {
   defaultAppSettings,
   loadLocalAppSettingsRecord,
+  localAppSettingsBase,
   saveLocalAppSettings
 } from '../lib/appSettings';
+import { accountSettingsAdopted } from '../lib/api';
 import {
   CloudSettingsAutosave,
   type CloudSettingsAutosaveOptions,
@@ -18,7 +20,11 @@ import {
 } from '../lib/cloudSettingsAutosave';
 import { errorMessage } from '../lib/errors';
 import { subscribeAccountSettingsMerged } from '../lib/accountSettingsEvents';
-import { mergeSettingsOntoAccount, sameSettings } from '../lib/settingsMerge';
+import {
+  mergeSettingsOntoAccount,
+  sameSettings,
+  settleWithAccount
+} from '../lib/settingsMerge';
 import { savedPanelWidths } from '../lib/panelWidths';
 
 export interface AppSettingsSyncInput {
@@ -78,11 +84,7 @@ export function useAppSettingsSync({
   onAccountSettings,
   setSettingsMessage
 }: AppSettingsSyncInput) {
-  /**
-   * What was on this device at mount, read once. The account fetch resolves
-   * long after the settings-persistence effect has already written to storage,
-   * so re-reading it there would always look locally-edited.
-   */
+  /** What was on this device at mount, read once. */
   const bootSettingsRef = useRef(loadLocalAppSettingsRecord());
   const [appSettings, setAppSettings] = useState<AppSettings>(
     () => bootSettingsRef.current?.settings ?? defaultAppSettings()
@@ -313,6 +315,43 @@ export function useAppSettingsSync({
     [endCloudSettingsAutosave]
   );
 
+  /**
+   * Settles this device's settings with the ones just read for the account
+   * that signed in or was restored, and saves what the account does not have
+   * yet. Returns whether there was anything to save.
+   */
+  function settleAccountSettings(
+    userId: string,
+    account: AppSettingsResponse
+  ): boolean {
+    const controller = cloudSettingsAutosaveRef.current;
+    const device = {
+      settings: appSettingsRef.current,
+      syncedRevision: syncedRevisionRef.current,
+      base: localAppSettingsBase()
+    };
+    const { settings, unsaved } = account.synced
+      ? settleWithAccount(device, account.settings)
+      : { settings: device.settings, unsaved: true };
+    if (settings !== device.settings) {
+      appSettingsRef.current = settings;
+      setAppSettings(settings);
+      // Whether or not the autosave has connected yet: the page now shows
+      // an account copy (ADR-024 amendment 2026-11-14).
+      accountSettingsAdopted(userId, account);
+      // The account's own copy first, even when changes made here go on top:
+      // from now on they are edits of it, not of the defaults.
+      if (controller) {
+        controller.adoptSyncedSettings(account.settings, account);
+      } else {
+        syncedRevisionRef.current = account.revision;
+        saveLocalAppSettings(account.settings, account.revision);
+      }
+    }
+    if (unsaved) controller?.schedule(settings, 0);
+    return unsaved;
+  }
+
   function handleAppSettingsChange(next: AppSettings) {
     appSettingsRef.current = next;
     setAppSettings(next);
@@ -361,6 +400,7 @@ export function useAppSettingsSync({
     syncedRevisionRef,
     cloudSettingsAutosaveRef,
     preferencesSave,
+    settleAccountSettings,
     handleAppSettingsChange,
     commitPanelWidth,
     endCloudSettingsAutosave,

@@ -112,7 +112,12 @@ import { acceptedRecords, recordDigest } from './e2ee/acceptedRecords';
 import type { EncryptedProjectStore } from './e2ee/encryptedProjectStore';
 import { getKeySessionRevision, isCurrentKeySession } from './e2ee/keySession';
 import { prioritizeShelfEntries } from './projectShelf';
-import { loadLocalAppSettings, normalizeAppSettings } from './appSettings';
+import {
+  loadLocalAppSettings,
+  localAppSettingsBase,
+  normalizeAppSettings,
+  SETTINGS_MERGE_STATE_NAME
+} from './appSettings';
 import { mergeSettingsOntoAccount, sameSettings } from './settingsMerge';
 import { accountSettingsMerged } from './accountSettingsEvents';
 import { realmStorageName } from './deploymentRealm';
@@ -1677,7 +1682,7 @@ interface SettingsMergeState {
   readable?: AppSettings | null;
 }
 
-const MERGE_STATE_PREFIX = realmStorageName('openzcad.settings.merge.v1');
+const MERGE_STATE_PREFIX = realmStorageName(SETTINGS_MERGE_STATE_NAME);
 /** This visit's copy, for a browser that refuses device storage. */
 const mergeStates = new Map<string, SettingsMergeState | null>();
 
@@ -1895,9 +1900,17 @@ async function readAccountSettings(
     // assistant's Built-in source over the account's personal token
     // matched the device default, read as no change, and the merge put the
     // personal token back.
+    //
+    // A device that never signed in shows its defaults plus what was changed
+    // there, so its base is those defaults: with its own copy, a change made
+    // before signing in read as no change once the keys were unlocked.
     const base = opened
       ? (earlier?.base ?? null)
-      : (earlier?.base ?? withAccountServerSettings(local, response.settings));
+      : (earlier?.base ??
+        withAccountServerSettings(
+          localAppSettingsBase() ?? local,
+          response.settings
+        ));
     saveMergeState(userId, {
       base,
       theirs: opened,

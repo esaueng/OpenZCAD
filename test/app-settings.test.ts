@@ -9,7 +9,8 @@ import {
   SPACE_MOUSE_SPEED_BOUNDS,
   VIEWPORT_FIELD_OF_VIEW_BOUNDS,
   XRAY_OPACITY_BOUNDS,
-  toUserId
+  toUserId,
+  type AppSettings
 } from '@openzcad/shared';
 import {
   APP_SETTINGS_STORAGE_KEY,
@@ -18,6 +19,7 @@ import {
   loadLocalAppSettingsRecord,
   normalizeAppSettings,
   saveLocalAppSettings,
+  SETTINGS_MERGE_STATE_NAME,
   shouldAdoptAccountSettings
 } from '../apps/web/src/lib/appSettings';
 import {
@@ -40,7 +42,11 @@ function installLocalStorage(): void {
     getItem: (key: string) => entries.get(key) ?? null,
     setItem: (key: string, value: string) => void entries.set(key, value),
     removeItem: (key: string) => void entries.delete(key),
-    clear: () => entries.clear()
+    clear: () => entries.clear(),
+    key: (index: number) => [...entries.keys()][index] ?? null,
+    get length() {
+      return entries.size;
+    }
   };
   (globalThis as Record<string, unknown>).window = { localStorage: storage };
 }
@@ -521,6 +527,63 @@ describe('application settings', () => {
     const clean = loadLocalAppSettingsRecord();
     expect(clean?.syncedRevision).toBe(7);
     expect(shouldAdoptAccountSettings(clean)).toBe(true);
+  });
+
+  it('keeps the defaults a copy started from until it is in step with an account', () => {
+    window.localStorage.removeItem(APP_SETTINGS_STORAGE_KEY);
+    const defaults = defaultAppSettings();
+    const edited = defaultAppSettings();
+    edited.general.defaultUnits = 'inch';
+
+    saveLocalAppSettings(defaults, null);
+    saveLocalAppSettings(edited, null);
+    expect(loadLocalAppSettingsRecord()).toEqual({
+      settings: edited,
+      syncedRevision: null,
+      base: defaults
+    });
+
+    saveLocalAppSettings(edited, 7);
+    expect(loadLocalAppSettingsRecord()?.base).toBeNull();
+    // An edit of the account's copy, not of the defaults.
+    saveLocalAppSettings(defaults, null);
+    expect(loadLocalAppSettingsRecord()?.base).toBeNull();
+  });
+
+  describe('an unsaved copy an older build stored', () => {
+    const store = (settings: AppSettings) =>
+      window.localStorage.setItem(
+        APP_SETTINGS_STORAGE_KEY,
+        JSON.stringify({ settings, syncedRevision: null })
+      );
+
+    it('started from the defaults on a device that never signed in', () => {
+      const edited = defaultAppSettings();
+      edited.general.defaultUnits = 'inch';
+      store(edited);
+      expect(loadLocalAppSettingsRecord()?.base).toEqual(defaultAppSettings());
+    });
+
+    it.each([
+      ['openai/gpt-5.6-terra', true],
+      ['openai/gpt-5.6-sol', false],
+      ['openai/gpt-5.6-sol', true]
+    ])(
+      'reads the former defaults (%s, grid snap %s) as untouched',
+      (model, snap) => {
+        const former = defaultAppSettings();
+        former.assistant.model = model;
+        former.sketching.snapEnabled = snap;
+        store(former);
+        expect(loadLocalAppSettingsRecord()?.base).toEqual(former);
+      }
+    );
+
+    it('is an edit of an account copy on a device that has read one', () => {
+      store(defaultAppSettings());
+      window.localStorage.setItem(`${SETTINGS_MERGE_STATE_NAME}:user_1`, '{}');
+      expect(loadLocalAppSettingsRecord()?.base).toBeNull();
+    });
   });
 
   it('treats settings stored before revision tracking as already in sync', () => {

@@ -1705,6 +1705,18 @@ account whose library is encrypted (the rule above) stores them sealed.
   of the settings, so once another account reads or saves them there, every
   other account's state is dropped rather than merged against a copy that is
   no longer its own.
+- **First sign-in on a device.** This covers readable accounts too. A
+  device that has never been in step with an account keeps the defaults its
+  settings started from. When it signs in to an account that has settings,
+  each setting changed from those defaults keeps the device's value and is
+  saved, and every other setting takes the account's; a device with nothing
+  changed adopts the account's copy and saves nothing. With locked keys those
+  defaults are the merge base above, so the change is still merged after
+  unlocking. A setting changed and put back to its default counts as
+  unchanged. A device that has been in step with an account and was edited
+  since keeps last-writer-wins on the whole settings, except that signing in
+  never turns an account's Project sharing back on, and an account with no
+  settings of its own receives the device's.
 - **Unanswered library rule.** Only a Worker without the encryption routes
   reads as "not encrypted"; one that cannot be reached or fails refuses the
   save (`E2EE_PREFERENCE_UNVERIFIED`), so settings never leave readable on a

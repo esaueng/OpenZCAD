@@ -873,20 +873,21 @@ describe('adopting account settings in the app', () => {
     // An adoption that skipped it would keep a merge base from a locked
     // read, so adopted account values would later count as this device's
     // edits (ADR-024 amendment 2026-11-14, #1519 review).
-    const source = readFileSync(
-      new URL('../apps/web/src/App.tsx', import.meta.url),
-      'utf8'
+    const read = (path: string) =>
+      readFileSync(new URL(`../apps/web/src/${path}`, import.meta.url), 'utf8');
+    // Startup, sign-in and a session confirmed later all go through the
+    // settings hook, which does it.
+    const app = read('App.tsx');
+    expect(app).not.toContain('setAppSettings(remoteSettings.settings)');
+    expect(
+      app.split('settleAccountSettings(activeSession.userId, remoteSettings)')
+        .length - 1
+    ).toBe(3);
+    const settle = read('hooks/useAppSettingsSync.ts')
+      .split('function settleAccountSettings(')[1]!
+      .split('\n  }\n')[0]!;
+    expect(settle).toMatch(
+      /setAppSettings\(settings\);[^}]*accountSettingsAdopted\(userId, account\);/
     );
-    const lines = source.split('\n');
-    const adoptions = lines
-      .map((line, index) => ({ line, index }))
-      .filter(({ line }) =>
-        line.includes('setAppSettings(remoteSettings.settings)')
-      );
-    expect(adoptions.length).toBeGreaterThanOrEqual(2);
-    for (const { index } of adoptions) {
-      const near = lines.slice(index, index + 6).join('\n');
-      expect(near, `App.tsx:${index + 1}`).toContain('accountSettingsAdopted(');
-    }
   });
 });

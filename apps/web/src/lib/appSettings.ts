@@ -19,6 +19,10 @@ import {
 } from '@openzcad/shared';
 
 export const APP_SETTINGS_STORAGE_KEY = 'openzcad-app-settings:v1';
+/** Per account whose settings this device has read (`SettingsMergeState`, api.ts). */
+export const SETTINGS_MERGE_STATE_NAME = 'openzcad.settings.merge.v1';
+/** Models `DEFAULT_APP_SETTINGS` named in earlier releases. */
+const FORMER_DEFAULT_MODELS = ['openai/gpt-5.6-terra', 'openai/gpt-5.6-sol'];
 
 const UNITS: UnitSystem[] = ['mm', 'cm', 'm', 'inch'];
 const THEMES: AppSettings['appearance']['theme'][] = [
@@ -425,6 +429,39 @@ export function normalizeAppSettings(value: unknown): AppSettings {
 export interface LocalAppSettingsRecord {
   settings: AppSettings;
   syncedRevision: number | null;
+  /**
+   * The defaults these settings started from, while they have never been in
+   * step with an account: what differs from it is what was changed here.
+   * Null once they have been. Kept with the settings, since the defaults can
+   * change between releases.
+   */
+  base?: AppSettings | null;
+}
+
+/**
+ * The `base` of an unsaved copy that an older build stored without one. A
+ * device that has read an account's settings holds an edit of an account
+ * copy; any other never signed in, and holds the defaults plus its changes.
+ */
+function baseOfOlderCopy(settings: AppSettings): AppSettings | null {
+  const storage = window.localStorage;
+  for (let index = 0; index < storage.length; index += 1) {
+    if (storage.key(index)?.startsWith(SETTINGS_MERGE_STATE_NAME)) return null;
+  }
+  const defaults = copyDefaults();
+  const { model } = settings.assistant;
+  if (FORMER_DEFAULT_MODELS.includes(model)) {
+    // Grid snap was off by default in some of the releases that named them.
+    const former = copyDefaults();
+    former.assistant.model = model;
+    former.sketching.snapEnabled = settings.sketching.snapEnabled;
+    if (
+      JSON.stringify(normalizeAppSettings(former)) === JSON.stringify(settings)
+    ) {
+      return former;
+    }
+  }
+  return defaults;
 }
 
 function readStoredRecord(): LocalAppSettingsRecord | null {
@@ -446,7 +483,14 @@ function readStoredRecord(): LocalAppSettingsRecord | null {
       : root.settings === undefined
         ? 0
         : null;
-  return { settings: normalizeAppSettings(nested), syncedRevision };
+  const settings = normalizeAppSettings(nested);
+  const base =
+    syncedRevision !== null || root.base === null
+      ? null
+      : root.base === undefined
+        ? baseOfOlderCopy(settings)
+        : normalizeAppSettings(root.base);
+  return { settings, syncedRevision, base };
 }
 
 export function loadLocalAppSettingsRecord(): LocalAppSettingsRecord | null {
@@ -461,6 +505,12 @@ export function loadLocalAppSettings(): AppSettings {
   return loadLocalAppSettingsRecord()?.settings ?? copyDefaults();
 }
 
+/** The `base` of the device copy as it stands; the defaults before any copy. */
+export function localAppSettingsBase(): AppSettings | null {
+  const stored = loadLocalAppSettingsRecord();
+  return stored ? (stored.base ?? null) : copyDefaults();
+}
+
 export function saveLocalAppSettings(
   settings: AppSettings,
   syncedRevision: number | null = null
@@ -470,7 +520,8 @@ export function saveLocalAppSettings(
       APP_SETTINGS_STORAGE_KEY,
       JSON.stringify({
         settings: normalizeAppSettings(settings),
-        syncedRevision
+        syncedRevision,
+        base: syncedRevision === null ? localAppSettingsBase() : null
       })
     );
     return true;

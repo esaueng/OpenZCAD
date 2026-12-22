@@ -30,6 +30,7 @@ interface ControllerStub {
   endSession: ReturnType<typeof vi.fn>;
   schedule: ReturnType<typeof vi.fn>;
   rebaseUnsent: ReturnType<typeof vi.fn>;
+  adoptSyncedSettings: ReturnType<typeof vi.fn>;
   dispose: ReturnType<typeof vi.fn>;
   syncedRevision: number | null;
   hasPendingChanges: boolean;
@@ -57,6 +58,7 @@ vi.mock('../lib/cloudSettingsAutosave', () => {
     readonly endSession = vi.fn();
     readonly schedule = vi.fn();
     readonly rebaseUnsent = vi.fn();
+    readonly adoptSyncedSettings = vi.fn();
     readonly dispose = vi.fn();
 
     constructor(options: CloudSettingsAutosaveOptions) {
@@ -540,6 +542,73 @@ describe('cloud session lifecycle', () => {
 
     act(() => result.current.endCloudSettingsAutosave());
     expect(controller.endSession).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('settling with the account at sign-in', () => {
+  function account(synced = true): AppSettingsResponse {
+    const response = accountResponse(8);
+    response.settings.general.defaultUnits = 'inch';
+    return { ...response, synced };
+  }
+
+  it('adopts the account’s settings on a device whose own were never changed', () => {
+    const { result } = render();
+    const remote = account();
+
+    let unsaved = true;
+    act(() => {
+      unsaved = result.current.settleAccountSettings('u1', remote);
+    });
+
+    expect(unsaved).toBe(false);
+    expect(result.current.appSettings).toBe(remote.settings);
+    expect(latestController().adoptSyncedSettings).toHaveBeenCalledWith(
+      remote.settings,
+      remote
+    );
+    expect(latestController().schedule).not.toHaveBeenCalled();
+  });
+
+  it('saves a change made before signing in on top of the account’s settings', () => {
+    const { result } = render();
+    act(() =>
+      result.current.handleAppSettingsChange(
+        settings({
+          viewport: { ...defaultAppSettings().viewport, showGrid: false }
+        })
+      )
+    );
+    const remote = account();
+    const controller = latestController();
+
+    act(() => {
+      result.current.settleAccountSettings('u1', remote);
+    });
+
+    const merged = {
+      ...remote.settings,
+      viewport: { ...remote.settings.viewport, showGrid: false }
+    };
+    expect(result.current.appSettings).toEqual(merged);
+    expect(controller.schedule).toHaveBeenCalledExactlyOnceWith(merged, 0);
+    // An edit of the account's copy: adopted first, then queued.
+    expect(
+      controller.adoptSyncedSettings.mock.invocationCallOrder[0]!
+    ).toBeLessThan(controller.schedule.mock.invocationCallOrder[0]!);
+  });
+
+  it('gives its settings to an account that has none', () => {
+    const { result } = render();
+    const shown = result.current.appSettings;
+
+    act(() => {
+      result.current.settleAccountSettings('u1', account(false));
+    });
+
+    expect(result.current.appSettings).toBe(shown);
+    expect(latestController().adoptSyncedSettings).not.toHaveBeenCalled();
+    expect(latestController().schedule).toHaveBeenCalledWith(shown, 0);
   });
 });
 

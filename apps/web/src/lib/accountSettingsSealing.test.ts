@@ -393,6 +393,36 @@ describe('settings of an account whose library is encrypted', () => {
     }
   });
 
+  it('keeps a setting changed before the first sign-in once unlocked', async () => {
+    const account = privateSettings();
+    const { record } = await sealSettings(
+      {
+        accountKey: ACCOUNT_KEY,
+        userId: state.userId,
+        pins: { read: () => 4, write: () => undefined }
+      },
+      account
+    );
+    state.libraryEncrypted = true;
+    const edited = structuredClone(DEFAULT_APP_SETTINGS);
+    edited.general.defaultUnits = 'cm';
+    saveLocalAppSettings(edited, null);
+    worker(() =>
+      response(accountServerSettings(account), { sealedSettings: record })
+    );
+    // Signs in with its keys locked, then unlocks.
+    const read = await api.getSettings();
+    expect(read.settings.general.defaultUnits).toBe('cm');
+    state.account = { accountKey: ACCOUNT_KEY };
+    const saved = await api.updateSettings({
+      settings: read.settings,
+      expectedRevision: 1
+    });
+    expect(saved.settings.general.defaultUnits).toBe('cm');
+    expect(saved.settings.appearance.theme).toBe('light');
+    expect(saved.settings.assistant.customInstructions).toBe(SECRET);
+  });
+
   it('keeps the assistant source the page picks over a base read locked', async () => {
     // The account's sealed copy uses a personal token. Read while locked,
     // the page shows that route (it is readable) over this device's own
