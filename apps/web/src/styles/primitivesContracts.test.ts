@@ -2576,7 +2576,41 @@ describe('toast (U13 owner decision 8)', () => {
     expect(undo).toMatch(/box-shadow:\s*none/);
   });
 
-  it('keeps the stage card to one line at every width until Why? opens it', () => {
+  it('takes the unseen close out of the line where a pointer hovers', () => {
+    // At rest it kept 30px of every line for a button nobody saw, and a card
+    // without one stood off-centre in its padding.
+    expect(body('.oz-toast')).toMatch(/padding:\s*0 10px/);
+    const hover = primCss.slice(
+      primCss.indexOf('@media (hover: hover) and (pointer: fine) {\n  :where(')
+    );
+    const block = hover.slice(0, hover.indexOf('\n}\n'));
+    expect(block).toMatch(
+      /:where\(\.app-shell:not\(\[data-shell='compact'\]\)\) \.oz-toast-close \{[^}]*position:\s*absolute/
+    );
+    const column = rules(
+      readFileSync(join(components, 'workspace-column.css'), 'utf8')
+    );
+    expect(
+      column.find(({ selector }) => selector === '.workspace-toast-pill')?.body
+    ).toMatch(/position:\s*relative/);
+  });
+
+  it('wraps a line its lane cannot hold past 960px, and lifts the rows above', () => {
+    const css = strip(
+      readFileSync(join(components, 'workspace-column.css'), 'utf8')
+    );
+    expect(css).toMatch(
+      /@media \(min-width: 961px\) \{\s*\.app-shell:not\(\[data-shell='compact'\]\)\s+\.workspace-toast\s+\.workspace-toast-pill\s+\.workspace-toast-body\s*> span:not\(\.workspace-toast-more\) \{[^}]*white-space:\s*normal/
+    );
+    const stage = strip(
+      readFileSync(join(components, 'quiet-stage.css'), 'utf8')
+    );
+    expect(stage).toMatch(
+      /\.viewer-area:has\(\.workspace-toast:not\(\.hidden\)\) \.toast \{\s*--lane-status:\s*max\(\s*40px,\s*calc\(var\(--workspace-status-live-h, 28px\) \+ 12px\)\s*\)/
+    );
+  });
+
+  it('keeps the stage card to one line up to 960px until Why? opens it', () => {
     // A phone wraps a bare status line (quiet-stage.css, max-width 720px);
     // wrapped in the card at 360 × 640 it stood over the instrument rail's
     // foot. The card's own rule is top level and outranks that one.

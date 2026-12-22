@@ -710,7 +710,7 @@ input:disabled + .oz-segment {
   gap: 6px;
   box-sizing: border-box;
   min-height: 28px;
-  padding: 0 4px 0 10px;
+  padding: 0 10px;
   color: var(--color-text);
   background: var(--color-surface-2);
   border: var(--border-thin);
@@ -755,6 +755,8 @@ input:disabled + .oz-segment {
   place-items: center;
   width: 24px;
   height: 24px;
+  /* Its glyph, not its box, ends where the words would. */
+  margin-right: -6px;
   padding: 0;
   color: var(--color-text-muted);
   background: none;
@@ -772,6 +774,36 @@ input:disabled + .oz-segment {
 .oz-toast-close:hover {
   color: var(--color-text);
   background: var(--color-surface-hover);
+}
+
+/* Unseen until the pointer comes, it still took 30px of the line: at
+   1280px "Parameter Depth was not changed." lost its "not changed" to it,
+   and a card without one stood off-centre in its own padding. With a mouse
+   it stands on the card's corner instead, out of the line. */
+@media (hover: hover) and (pointer: fine) {
+  :where(.app-shell:not([data-shell='compact'])) .oz-toast-close {
+    position: absolute;
+    top: -9px;
+    right: -9px;
+    width: 20px;
+    height: 20px;
+    margin: 0;
+    background: var(--color-surface-2);
+    border: var(--border-thin);
+    border-radius: 999px;
+    box-shadow: var(--shadow-1);
+  }
+
+  :where(.app-shell:not([data-shell='compact'])) .oz-toast-close::after {
+    content: '';
+    position: absolute;
+    inset: -3px;
+  }
+
+  /* The action's words end where the line's would. */
+  :where(.app-shell:not([data-shell='compact'])) .oz-toast-action {
+    margin-right: -6px;
+  }
 }
 
 /* No hover to reveal it with. */

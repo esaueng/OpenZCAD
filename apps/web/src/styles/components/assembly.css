@@ -46,7 +46,10 @@
    restyles the sidebar, not the whole stage
    (test/has-invalidation-scope.test.ts). */
 .viewer-area:has(.workspace-toast:not(.hidden)) > .assembly-panel-float {
-  --assembly-notice-status: 40px;
+  --assembly-notice-status: max(
+    40px,
+    calc(var(--workspace-status-live-h, 28px) + 12px)
+  );
 }
 
 .viewer-area:has(.workspace-toast.is-refusal) > .assembly-panel-float {

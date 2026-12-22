@@ -339,6 +339,8 @@
    on a one-off message. The body and the actions drop their own pills. The
    phone draws its row as before (compact-shell.css). */
 .workspace-toast-pill {
+  /* Its close stands on its corner (primitives.css). */
+  position: relative;
   max-width: min(max(calc(var(--command-bar-w, 520px) + 40px), 440px), 100%);
   animation: oz-fade var(--dur-fast) var(--ease-out);
 }
@@ -379,6 +381,14 @@
   .workspace-toast-pill
   > :is(.oz-toast-action, .oz-toast-close) {
   pointer-events: auto;
+}
+
+/* The card takes no hover there to bring it up with. */
+.viewer-area:has(.in-place-command)
+  .workspace-toast
+  .workspace-toast-pill
+  > .oz-toast-close {
+  opacity: 1;
 }
 
 .workspace-toast .workspace-toast-pill .workspace-toast-body {
@@ -427,9 +437,9 @@
   text-decoration: underline;
 }
 
-/* The card reads on one line at every width, a phone's included (U13 owner
-   decision 8): wrapped, a status stood taller than the lane's 28px row and
-   crossed the instrument rail's foot at 360 × 640. The activity log the
+/* The card reads on one line, a phone's included (U13 owner decision 8):
+   wrapped, a status stood taller than the lane's 28px row and crossed the
+   instrument rail's foot at 360 × 640. The activity log the
    line opens holds every message whole, the status summary reads it to
    assistive tech, and a refusal's Why? opens the whole of it. */
 .workspace-toast:not(.is-expanded)
@@ -440,10 +450,33 @@
   overflow-wrap: normal;
 }
 
+/* Past 960px the lane ends at the cube, 312px wide at 1280px between two
+   docks: a line longer than that wraps rather than lose its last words
+   ("Parameter Depth was…", "Click the piece to remove, up to i…"). It
+   still reads on one line wherever the lane holds it, and the rows above
+   lift by its real height (WorkspaceReadout). */
+@media (min-width: 961px) {
+  .app-shell:not([data-shell='compact'])
+    .workspace-toast
+    .workspace-toast-pill
+    .workspace-toast-body
+    > span:not(.workspace-toast-more) {
+    padding-block: 4px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-wrap: pretty;
+  }
+}
+
 .workspace-toast.is-expanded .workspace-toast-pill {
-  align-items: flex-start;
-  padding-block: 4px;
+  padding-block: 1px 6px;
   white-space: normal;
+}
+
+/* The line, Why? and the close keep their one row: the line gives way to
+   them rather than send them to a row of their own. */
+.workspace-toast.is-expanded .workspace-toast-pill > .workspace-toast-body {
+  flex: 1 1 0;
 }
 
 /* Opened, a refusal grows up its lane, and on a phone the Parameters sheet
@@ -466,7 +499,8 @@
   flex: 1 1 100%;
   min-width: 0;
   margin: 0;
-  padding: 0 0 2px;
+  /* Under the words, past the glyph. */
+  padding-inline-start: 22px;
   color: var(--color-text-muted);
   white-space: normal;
   overflow-wrap: anywhere;

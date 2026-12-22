@@ -640,7 +640,7 @@ export function WorkspaceReadout({
   // Something to tap beside the line (Undo, Turn off section, Take over
   // editing).
   const hasAction = undoShown || statusActionShown || turnOffShown;
-  // A wrapped refusal is taller than the 28px row the notice lane allows a
+  // A wrapped line is taller than the 28px row the notice lane allows a
   // status, so the rows stacked above it (the Undo toast) lift by its real
   // height, published on the viewer as the activity pill publishes its own.
   // A phone's notice stands at the stage's top instead, clear of the line
@@ -651,9 +651,8 @@ export function WorkspaceReadout({
   // Any status a phone wraps (quiet-stage.css) is taller than that row too,
   // and the panel in a phone's lane, which stood a fixed 40px over the
   // lane's foot, covered its last lines with Hide panels (#2414). Every
-  // drawn status publishes its height for that lane alone
-  // (--workspace-status-live-h), so the notice rows above keep the fixed
-  // row for an ordinary status, as before.
+  // drawn status publishes its height (--workspace-status-live-h); a refusal
+  // publishes a second one, which holds through its fade.
   const [statusBody, setStatusBody] = useState<HTMLElement | null>(null);
   const drawn = refusal || shown;
   useLayoutEffect(() => {
@@ -685,7 +684,7 @@ export function WorkspaceReadout({
   // already drawn, it had no fade to wait: the taller text stood at once and
   // the toast's foot covered its top lines for the glide (#2434). Such a
   // refusal starts hidden again, for the stylesheet to fade in after the
-  // glide. The row it replaces is the 28px line, or a refusal's own height.
+  // glide. The row it replaces is the line's, one row high or wrapped.
   // A refusal its Why? opens grows the same way, and waits the same way.
   // The row is the element the lift is published from (the card on the
   // regular stage): a source's longer word opened by Why? is drawn beside
@@ -698,11 +697,12 @@ export function WorkspaceReadout({
       rowBefore.current = 0;
       return;
     }
+    const drawnHeight = statusRow(statusBody).getBoundingClientRect().height;
     const height = !shown
       ? 0
       : refusal
-        ? statusRow(statusBody).getBoundingClientRect().height
-        : STATUS_ROW_PX;
+        ? drawnHeight
+        : Math.max(STATUS_ROW_PX, drawnHeight);
     const before = rowBefore.current;
     rowBefore.current = height;
     if (refusal && shown && before > 0 && height > before) setEntering(true);
