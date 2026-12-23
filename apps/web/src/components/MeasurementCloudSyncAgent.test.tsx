@@ -350,6 +350,18 @@ describe('changes made before the 400 ms device write', () => {
     expect(account.record?.measurements).toEqual(kept);
   });
 
+  it('dates a clear no earlier than the list it clears', async () => {
+    // Kept on a device whose clock runs ahead; the store refuses an empty
+    // list older than the kept one it holds.
+    const ahead = '2027-01-01T00:00:00.000Z';
+    device = record(kept, ahead);
+    render(<OpenProject cloud={false} />);
+    await settle();
+    act(() => workbench.setMeasurements([]));
+    await settle(DEBOUNCE_MS);
+    expect(device).toEqual(record([], ahead));
+  });
+
   it('does not date a list that is back as stored before sync starts', async () => {
     const newer = [...kept, measurement('elsewhere')];
     device = record(kept);
