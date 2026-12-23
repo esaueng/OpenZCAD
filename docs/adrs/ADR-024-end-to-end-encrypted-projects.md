@@ -6177,8 +6177,28 @@ had their access to encrypted projects back (#3343 closed two of the ways).
 - **The same field on two devices.** The later save wins. Turning sharing on
   again on purpose therefore works from any device.
 - **An unanswered save.** It may have landed, so what it sent is kept beside
-  the base until an answer comes: a field set back to its old value
-  meanwhile is still an edit.
+  the base until the device takes the account at a later revision: a field
+  set back to its old value meanwhile is still an edit, and nothing is
+  called saved.
+- **Project sharing needs proof to go on.** Tabs of one browser share the
+  stored copy, so a value found there does not say who chose it, or when.
+  The browser therefore keeps the newest click on the switch beside the copy,
+  one for each account (`openzcad-sharing-click:v1:` and the user ID). A save
+  turns sharing on, over an account last read as off, only for a click "on"
+  for that account that no answered save has settled, and that is stored now
+  or was made in this very tab with nothing newer read from the account since.
+  Any other "on" is dropped, and the page shows off. An entry that is
+  missing, damaged or unreadable is no proof, nor is one in a storage that
+  refuses writes. An "off" needs none: it is an edit until a save with it is
+  answered, whichever tab clicked it. An answered save settles a click, and
+  the switch then follows the account in every tab.
+  An edit is what changed from the settings the page showed, so one made
+  before the page shows newer settings carries no old switch along.
+- **An "on" that may have been undone.** The click also lists the revisions
+  named by unanswered saves. Once the account is past the one such a save
+  would have left, sharing may have been on and been turned off since, so an
+  account that has it off settles the click as undone. The switch then shows
+  off, and turning it on again works. A refused save is taken off the list.
 - **Another account.** Settings left on a device by one account, saved or
   not, never go to the next one that signs in there. That account's own
   settings replace them.
@@ -6199,4 +6219,18 @@ had their access to encrypted projects back (#3343 closed two of the ways).
 
 - A browser tab still running an earlier version uploads its whole copy
   until it reloads.
+- A tab that opened with another tab's unsaved edit sends it too, even after
+  that tab has undone it, for anything but the sharing switch.
+- An "on" that never reached the account is still sent after another device
+  turned sharing on and off, as the later save. So is one set back after an
+  "off" whose answer was lost, when the account moved by one revision: that
+  "off" may be either device's.
+- An "on" that only restores what the tab last read from the account is no
+  edit there, so an "off" saved meanwhile wins over it, by another tab too.
+  So it is after turning sharing off, reloading before that save is
+  answered, and turning it on again.
+- An earlier version keeps no clicks: an "on" it left unsaved is dropped, and
+  an "off" it left unsaved can be, as outdated.
+- A tab that stores its copy replaces an edit another tab left unsaved, other
+  than a sharing "off". The edit is lost if that tab was closed.
 - A list, such as the hidden relation glyphs, is one field.

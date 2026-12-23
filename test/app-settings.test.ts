@@ -23,6 +23,10 @@ import {
   SETTINGS_MERGE_STATE_PREFIX
 } from '../apps/web/src/lib/appSettings';
 import {
+  loadSharingClick,
+  saveSharingClick
+} from '../apps/web/src/lib/sharingClicks';
+import {
   decryptAssistantCredential,
   encryptAssistantCredential,
   isProjectSharingPreferenceEnabled,
@@ -506,6 +510,40 @@ describe('application settings', () => {
     expect(saveLocalAppSettings(edited, 7)).toBe(true);
     const clean = loadLocalAppSettingsRecord();
     expect(clean?.syncedRevision).toBe(7);
+  });
+
+  it('keeps each account’s newest sharing click, whole or not at all', () => {
+    const click = { id: 0.5, on: false, settled: false, sent: [5], asOf: 4 };
+    const other = { ...click, id: 0.25, on: true };
+    expect(loadSharingClick('user_a')).toBeNull();
+    saveSharingClick('user_a', click);
+    saveSharingClick('user_b', other);
+    saveLocalAppSettings(DEFAULT_APP_SETTINGS, 5);
+    expect(loadSharingClick('user_a')).toEqual(click);
+    expect(loadSharingClick('user_b')).toEqual(other);
+    expect(loadSharingClick(null)).toBeNull();
+
+    const key = 'openzcad-sharing-click:v1:user_a';
+    for (const junk of [
+      '{',
+      'null',
+      ...Object.keys(click).map((field) =>
+        JSON.stringify({ ...click, [field]: undefined })
+      ),
+      JSON.stringify({ ...click, on: 'false' }),
+      JSON.stringify({ ...click, sent: [null] })
+    ]) {
+      window.localStorage.setItem(key, junk);
+      expect(loadSharingClick('user_a')).toBeNull();
+    }
+
+    // A full storage still lets the older click go.
+    window.localStorage.setItem(key, JSON.stringify(other));
+    window.localStorage.setItem = () => {
+      throw new Error('QuotaExceededError');
+    };
+    saveSharingClick('user_a', click);
+    expect(loadSharingClick('user_a')).toBeNull();
   });
 
   it('round-trips what the account held, and whose account it was', () => {

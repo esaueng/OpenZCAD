@@ -29,6 +29,7 @@ interface ControllerStub {
   takeAccountSettings: ReturnType<typeof vi.fn>;
   endSession: ReturnType<typeof vi.fn>;
   schedule: ReturnType<typeof vi.fn>;
+  noteEdit: ReturnType<typeof vi.fn>;
   rebaseUnsent: ReturnType<typeof vi.fn>;
   dispose: ReturnType<typeof vi.fn>;
   syncedRevision: number | null;
@@ -56,6 +57,7 @@ vi.mock('../lib/cloudSettingsAutosave', () => {
     readonly takeAccountSettings = vi.fn(() => true);
     readonly endSession = vi.fn();
     readonly schedule = vi.fn();
+    readonly noteEdit = vi.fn();
     readonly rebaseUnsent = vi.fn();
     readonly dispose = vi.fn();
 
@@ -438,6 +440,7 @@ describe('settings changes', () => {
     expect(result.current.syncedRevisionRef.current).toBeNull();
     expect(saveSettings).toHaveBeenCalledWith(next, null, expect.anything());
     expect(latestController().schedule).not.toHaveBeenCalled();
+    expect(latestController().noteEdit).toHaveBeenCalledWith(next);
     expect(setSettingsMessage).toHaveBeenCalledWith('Saved on this device.');
   });
 
@@ -457,6 +460,39 @@ describe('settings changes', () => {
     expect(setSettingsMessage).toHaveBeenCalledWith(
       'Saved on this device · saving to cloud profile…'
     );
+  });
+
+  it('keeps what the account just changed under an edit from the page still showing the old settings', () => {
+    const { result } = render({ cloudEnabled: true, accountSession: true });
+    const shown = result.current;
+    expect(shown.appSettings.collaboration.enabled).toBe(true);
+    const remote = settings({
+      collaboration: { enabled: false },
+      viewport: { ...defaultAppSettings().viewport, showGrid: false }
+    });
+    // Both before the page renders again.
+    act(() => {
+      latestController().options.onSettings?.(remote);
+      shown.handleShownSettingsChange({
+        ...shown.appSettings,
+        appearance: { ...shown.appSettings.appearance, theme: 'dark' }
+      });
+    });
+
+    const expected = {
+      ...remote,
+      appearance: { ...remote.appearance, theme: 'dark' }
+    };
+    expect(latestController().schedule).toHaveBeenCalledWith(expected);
+    expect(result.current.appSettings).toEqual(expected);
+  });
+
+  it('passes an edit from the page showing the newest settings on as it is', () => {
+    const { result } = render({ cloudEnabled: true });
+    const next = settings({ collaboration: { enabled: false } });
+    act(() => result.current.handleShownSettingsChange(next));
+    expect(latestController().schedule.mock.calls).toEqual([[next]]);
+    expect(latestController().schedule.mock.calls[0]![0]).toBe(next);
   });
 });
 
@@ -520,6 +556,22 @@ describe('cloud session lifecycle', () => {
     act(() => result.current.syncCloudSettingsSession('u1', account));
     act(() => result.current.syncCloudSettingsSession('u2', null));
     expect(controller.endSession).toHaveBeenCalledTimes(2);
+  });
+
+  it('shares the newest sharing click with the other tabs', () => {
+    render();
+    const clicks = latestController().options.sharingClicks!;
+    const click = {
+      id: 0.5,
+      on: false,
+      settled: false,
+      sent: [],
+      asOf: 0
+    };
+    clicks.save('u1', click);
+    render();
+    expect(latestController().options.sharingClicks!.load('u1')).toEqual(click);
+    window.localStorage.clear();
   });
 
   it('hands an account read to the autosave with what the page shows', () => {

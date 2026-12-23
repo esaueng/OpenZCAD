@@ -2062,10 +2062,16 @@ interface AccountSettingsWriteOptions {
  * on a guess.
  */
 async function writeAccountSettings(
-  payload: AccountSettingsSave,
+  request: AccountSettingsSave,
   knownLibrary?: boolean,
   options: AccountSettingsWriteOptions = {}
 ): Promise<AppSettingsResponse> {
+  // The Worker reads a sharing switch that is missing as on.
+  const enabled = request.settings.collaboration?.enabled === true;
+  const payload: AccountSettingsSave = {
+    ...request,
+    settings: { ...request.settings, collaboration: { enabled } }
+  };
   let library = knownLibrary ?? (await encryptsAccountLibrary());
   if (!library && !payload.base) {
     try {
