@@ -1299,6 +1299,37 @@ describe('selected list rows', () => {
     expect(edge?.body).toMatch(/box-shadow:\s*none/);
   });
 
+  it('draws a kept reading’s actions in the on-accent where they lose their card', () => {
+    // The strip keeps the panel's ground on a chosen row, so the accent's
+    // rules leave it out. Touch lays it flat on the row: panel-grey icons on
+    // the accent read 1.1:1 in both themes.
+    const ruleOf = (name: string, selector: RegExp) =>
+      sheets
+        .filter((entry) => entry.name === name)
+        .flatMap(({ css }) => rules(css))
+        .filter((entry) => selector.test(entry.selector));
+    for (const name of ['compact-shell.css', 'touch-targets.css']) {
+      const flat = ruleOf(name, /(?:^|\s)\.measurement-row-actions$/);
+      expect(flat.some(({ body }) => /background:\s*none/.test(body))).toBe(
+        true
+      );
+      expect(
+        flat.find(({ selector }) =>
+          selector.includes('.measurement-row.active')
+        )?.body
+      ).toMatch(/color:\s*var\(--color-on-accent\)/);
+      expect(
+        ruleOf(
+          name,
+          /\.measurement-row\.active \.measurement-row-actions button:focus-visible$/
+        )[0]?.body
+      ).toMatch(/outline-color:\s*currentcolor/);
+    }
+    expect(
+      ruleOf('view-mode.css', /^\.measurement-row-actions button$/)[0]?.body
+    ).toMatch(/color:\s*inherit/);
+  });
+
   it('rings an inverted toggle in the accent, inside it', () => {
     // An on-accent ring on the on-accent ground read 1:1.
     const ring = onRule((selector) =>

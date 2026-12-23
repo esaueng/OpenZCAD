@@ -271,6 +271,15 @@
     pointer-events: auto;
   }
 
+  /* Without its card the strip stands on a chosen row's accent. */
+  .measurement-row.active .measurement-row-actions {
+    color: var(--color-on-accent);
+  }
+
+  .measurement-row.active .measurement-row-actions button:focus-visible {
+    outline-color: currentcolor;
+  }
+
   /* The field inside the bar's 1px border is the 44 px target. */
   .workspace.column-layout {
     --command-bar-h: 46px;
