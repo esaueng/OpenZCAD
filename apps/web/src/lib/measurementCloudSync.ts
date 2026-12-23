@@ -1,4 +1,5 @@
 import {
+  DISPLAY_CHANGED,
   measurementRecordContentKey,
   type StoredMeasurementRecord
 } from './measurementRecord';
@@ -115,7 +116,9 @@ export const projectMeasurementCloudApi: ProjectMeasurementCloudApi = {
  * The server revision prevents a stale read from overwriting a newer write. If
  * two devices changed the annotation list independently, `updatedAt` is the
  * explicit whole-list last-writer decision; equal timestamps prefer the cloud
- * copy so an ambiguous device never overwrites account data.
+ * copy so an ambiguous device never overwrites account data. Between two
+ * empty lists there is only a display to decide: the one changed on this
+ * device wins, and the account keeps the later of the two dates.
  */
 export async function syncProjectMeasurements(
   api: ProjectMeasurementCloudApi,
@@ -137,9 +140,15 @@ export async function syncProjectMeasurements(
     ) {
       return { ...remote, source: 'cloud' };
     }
+    const displayChanged = local.updatedAt.endsWith(DISPLAY_CHANGED);
+    const localAt = Date.parse(local.updatedAt);
+    const remoteAt = remote.record
+      ? Date.parse(remote.record.updatedAt)
+      : -Infinity;
     if (
       remote.record &&
-      Date.parse(local.updatedAt) <= Date.parse(remote.record.updatedAt)
+      localAt <= remoteAt &&
+      !(displayChanged && !remote.record.measurements.length)
     ) {
       return { ...remote, source: 'cloud' };
     }
@@ -151,7 +160,12 @@ export async function syncProjectMeasurements(
       const saved = await api.saveProjectMeasurements({
         projectId,
         expectedRevision: remote.revision,
-        record: local
+        record: displayChanged
+          ? {
+              ...local,
+              updatedAt: new Date(Math.max(localAt, remoteAt)).toISOString()
+            }
+          : local
       });
       return { ...saved, source: 'local' };
     } catch (error) {
@@ -212,7 +226,13 @@ export function watchProjectMeasurements({
       const result = await syncProjectMeasurements(api, projectId, local);
       if (cancelled || startedAt !== editEpoch) return;
       unsynced = false;
-      if (result.source === 'cloud' && result.record) {
+      // The device takes the account's record, or the date its own was
+      // accepted with.
+      if (
+        result.record &&
+        (result.source === 'cloud' ||
+          result.record.updatedAt !== local?.updatedAt)
+      ) {
         await saveLocal(result.record);
         // A device edit can also arrive during the storage transaction. Put
         // the newest device record back before retrying its account write.

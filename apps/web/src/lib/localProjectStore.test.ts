@@ -1095,6 +1095,22 @@ describe('project measurements', () => {
     ).toHaveLength(1);
   });
 
+  it('never replaces a kept list with an older empty one', async () => {
+    const kept = { ...record(1), updatedAt: '2026-08-08T00:00:00.000Z' };
+    await saveProjectMeasurements(kept);
+    await saveProjectMeasurements(record(0));
+    expect(await loadProjectMeasurements(projectId)).toEqual(kept);
+
+    // A clear is dated no earlier than the list it cleared.
+    await saveProjectMeasurements({
+      ...record(0),
+      updatedAt: kept.updatedAt
+    });
+    expect(
+      (await loadProjectMeasurements(projectId))?.measurements
+    ).toHaveLength(0);
+  });
+
   it('is deleted with its project', async () => {
     // The orphan hazard, and it is not merely untidy: `adoptProjectDocument`
     // reuses a project id, so a record left behind would surface under a

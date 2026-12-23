@@ -1,14 +1,5 @@
-import { useEffect, useRef } from 'react';
-import type {
-  Measurement,
-  MeasurementDisplayOptions
-} from '../lib/measurements';
-import {
-  buildMeasurementRecord,
-  measurementEditedAt,
-  NEVER_HELD_UPDATED_AT,
-  type StoredMeasurementRecord
-} from '../lib/measurementRecord';
+import { useEffect, useRef, type RefObject } from 'react';
+import type { StoredMeasurementRecord } from '../lib/measurementRecord';
 import {
   measurementRecordContentKey,
   projectMeasurementCloudApi,
@@ -18,12 +9,12 @@ import {
 
 export interface MeasurementCloudSyncAgentProps {
   projectId: string;
-  measurements: readonly Measurement[];
-  display: MeasurementDisplayOptions;
-  setMeasurements(measurements: Measurement[], updatedAt: string): void;
-  setUnit(unit: MeasurementDisplayOptions['unit']): void;
-  setPrecision(precision: number): void;
-  setRadialDisplay(display: MeasurementDisplayOptions['radialDisplay']): void;
+  /** The shown list, dated by the workbench when it was last edited. */
+  record: StoredMeasurementRecord;
+  /** The record the device holds; the workbench's `savedRef`. */
+  savedRef: RefObject<StoredMeasurementRecord | null>;
+  /** Shows a record that the device already holds. */
+  applyRecord(record: StoredMeasurementRecord): void;
   loadLocal(projectId: string): Promise<StoredMeasurementRecord | null>;
   saveLocal(record: StoredMeasurementRecord): Promise<void>;
 }
@@ -31,86 +22,38 @@ export interface MeasurementCloudSyncAgentProps {
 /** Cloud-only sidecar; rendering and local IndexedDB remain usable without it. */
 export function MeasurementCloudSyncAgent({
   projectId,
-  measurements,
-  display,
-  setMeasurements,
-  setUnit,
-  setPrecision,
-  setRadialDisplay,
+  record,
+  savedRef,
+  applyRecord,
   loadLocal,
   saveLocal
 }: MeasurementCloudSyncAgentProps) {
-  const draft = buildMeasurementRecord(projectId, measurements, display, '');
-  const contentKey = measurementRecordContentKey(draft);
-  const contentKeyRef = useRef(contentKey);
-  const recordRef = useRef<StoredMeasurementRecord>({
-    ...draft,
-    updatedAt: NEVER_HELD_UPDATED_AT
-  });
-  const changedRef = useRef(false);
+  const recordRef = useRef(record);
+  recordRef.current = record;
+  /** The last edit handed to the watcher, until the account has answered it. */
+  const pushedRef = useRef<StoredMeasurementRecord | null>(null);
+  /** The last record the effect below has seen. */
+  const seenRef = useRef(record);
   const watcherRef = useRef<ProjectMeasurementWatcher | null>(null);
-  const applyCloudRecordRef = useRef((record: StoredMeasurementRecord) => {
-    setMeasurements(record.measurements, record.updatedAt);
-    setUnit(record.display.unit);
-    setPrecision(record.display.precision);
-    setRadialDisplay(record.display.radialDisplay);
-  });
-  applyCloudRecordRef.current = (record) => {
-    setMeasurements(record.measurements, record.updatedAt);
-    setUnit(record.display.unit);
-    setPrecision(record.display.precision);
-    setRadialDisplay(record.display.radialDisplay);
-  };
-  if (contentKeyRef.current !== contentKey) {
-    contentKeyRef.current = contentKey;
-    recordRef.current = {
-      ...draft,
-      updatedAt: measurementEditedAt(recordRef.current, measurements)
-    };
-    changedRef.current = true;
-  }
 
   useEffect(() => {
     const watcher = watchProjectMeasurements({
       api: projectMeasurementCloudApi,
       projectId,
-      loadLocal: async () => {
-        const local = await loadLocal(projectId);
-        if (
-          local &&
-          measurementRecordContentKey(local) === contentKeyRef.current
-        ) {
-          recordRef.current = local;
-        }
-        return local;
-      },
+      // A retry sends the edit the account has not taken: the device may not
+      // hold it yet.
+      loadLocal: async () => pushedRef.current ?? loadLocal(projectId),
       saveLocal,
       onResult: (result) => {
-        if (!result.record) return;
-        const cloudKey = measurementRecordContentKey(result.record);
-        if (cloudKey === contentKeyRef.current) {
-          const redated =
-            recordRef.current.updatedAt !== result.record.updatedAt;
-          changedRef.current = false;
-          recordRef.current = result.record;
-          // The workbench dates its next change to an empty list from this
-          // record too; `measurementEditedAt`.
-          if (redated && result.record.measurements.length === 0)
-            applyCloudRecordRef.current(result.record);
-          return;
-        }
+        // An edit rendered but not pushed yet: its push reconciles it.
+        if (!result.record || seenRef.current !== recordRef.current) return;
+        pushedRef.current = null;
         if (
-          changedRef.current &&
-          Date.parse(recordRef.current.updatedAt) >
-            Date.parse(result.record.updatedAt)
-        ) {
-          watcherRef.current?.push(recordRef.current);
-          return;
-        }
-        changedRef.current = false;
-        contentKeyRef.current = cloudKey;
-        recordRef.current = result.record;
-        applyCloudRecordRef.current(result.record);
+          result.record.updatedAt !== recordRef.current.updatedAt ||
+          measurementRecordContentKey(result.record) !==
+            measurementRecordContentKey(recordRef.current)
+        )
+          applyRecord(result.record);
       }
     });
     watcherRef.current = watcher;
@@ -118,10 +61,16 @@ export function MeasurementCloudSyncAgent({
       watcher.stop();
       watcherRef.current = null;
     };
-  }, [loadLocal, projectId, saveLocal]);
+  }, [applyRecord, loadLocal, projectId, saveLocal]);
 
   useEffect(() => {
-    if (changedRef.current) watcherRef.current?.push(recordRef.current);
-  }, [contentKey]);
+    seenRef.current = record;
+    if (record === savedRef.current) return;
+    // The account may take this edit before the device does. Whatever comes
+    // next is then a change, even back to what the device holds now.
+    savedRef.current = null;
+    pushedRef.current = record;
+    watcherRef.current?.push(record);
+  }, [record, savedRef]);
   return null;
 }

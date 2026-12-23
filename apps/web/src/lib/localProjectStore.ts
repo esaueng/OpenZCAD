@@ -1019,7 +1019,10 @@ function projectTransaction<T>(
   mode: IDBTransactionMode,
   projectId: string,
   storeName: string,
-  action: (store: IDBObjectStore, projectId: string) => IDBRequest<T>
+  action: (
+    store: IDBObjectStore,
+    projectId: string
+  ) => IDBRequest<T> | Promise<IDBRequest<T>>
 ): Promise<T> {
   return scopedTransaction(
     mode,
@@ -1031,7 +1034,7 @@ function projectTransaction<T>(
       );
       if (mode === 'readwrite' && resolved !== projectId)
         throw new LocalProjectIdentityChangedError(resolved);
-      return settled(action(store(storeName), resolved));
+      return settled(await action(store(storeName), resolved));
     }
   );
 }
@@ -1737,15 +1740,27 @@ export function loadProjectThumbnail(
  * The whole record at once rather than row-by-row: the list is small, it is
  * always read whole, and a partial write is a state the reader would have to
  * be taught to distinguish from a genuinely short list.
+ *
+ * An empty list never replaces a kept one dated later: another tab saved it
+ * after this tab read the record, and only a clear dates an empty list now.
  */
 export function saveProjectMeasurements(
   record: StoredMeasurementRecord
 ): Promise<void> {
-  return projectTransaction(
+  return projectTransaction<IDBValidKey>(
     'readwrite',
     record.projectId,
     MEASUREMENT_STORE_NAME,
-    (store) => store.put(record)
+    async (store, projectId) => {
+      const held = await settled(
+        store.get(projectId) as IDBRequest<StoredMeasurementRecord | undefined>
+      );
+      return !record.measurements.length &&
+        held?.measurements?.length &&
+        Date.parse(held.updatedAt) > Date.parse(record.updatedAt)
+        ? (store.count() as IDBRequest<IDBValidKey>)
+        : store.put(record);
+    }
   ).then(() => undefined);
 }
 

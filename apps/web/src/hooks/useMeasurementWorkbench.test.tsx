@@ -241,11 +241,12 @@ describe('measurement workbench persistence', () => {
 
     const remoteMeasurement = measurement('measurement-cloud', false);
     act(() => {
-      result.current.applyStoredMeasurements(
-        [remoteMeasurement],
-        '2024-01-02T00:00:00.000Z'
-      );
-      result.current.setMeasurementUnit('cm');
+      result.current.applyStoredMeasurements({
+        ...stored,
+        updatedAt: '2024-01-02T00:00:00.000Z',
+        measurements: [remoteMeasurement],
+        display: { ...stored.display, unit: 'cm' }
+      });
     });
     await act(async () => {
       await vi.advanceTimersByTimeAsync(500);
