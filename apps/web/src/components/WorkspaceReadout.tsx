@@ -1003,7 +1003,7 @@ export function WorkspaceReadout({
             neutral && paced.status === line ? ' is-neutral' : ''
           }${hasAction ? ' has-action' : ''}${
             expanded && refusal ? ' is-expanded' : ''
-          }`}
+          }${refusal && shownDetail !== null ? ' has-reason' : ''}`}
           role="contentinfo"
           // The cut's own line, a state rather than news: the compact
           // workspace (U12) shows it on View's tray instead.

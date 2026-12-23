@@ -454,11 +454,12 @@
    docks: a line longer than that wraps rather than lose its last words
    ("Click the piece to remove, up to i…"). It still reads on one line
    wherever the lane holds it, and the rows above lift by its real height
-   (WorkspaceReadout). A refusal keeps its one line: its Why? opens the
-   whole of it (U13 owner decision 8). */
+   (WorkspaceReadout). A refusal keeps its one line, its Why? opening the
+   whole of it (U13 owner decision 8), unless Why? opens a reason instead:
+   then nothing else would say what was refused ("Parameter Depth was…"). */
 @media (min-width: 961px) {
   .app-shell:not([data-shell='compact'])
-    .workspace-toast:not(.is-refusal)
+    .workspace-toast:is(:not(.is-refusal), .has-reason)
     .workspace-toast-pill
     .workspace-toast-body
     > span:not(.workspace-toast-more) {

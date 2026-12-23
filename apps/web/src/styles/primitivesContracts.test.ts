@@ -2622,12 +2622,12 @@ describe('toast (U13 owner decision 8)', () => {
     ).toMatch(/position:\s*relative/);
   });
 
-  it('wraps a line its lane cannot hold past 960px, a refusal’s aside, and lifts the rows above', () => {
+  it('wraps a line its lane cannot hold past 960px, a refusal that Why? opens aside, and lifts the rows above', () => {
     const css = strip(
       readFileSync(join(components, 'workspace-column.css'), 'utf8')
     );
     expect(css).toMatch(
-      /@media \(min-width: 961px\) \{\s*\.app-shell:not\(\[data-shell='compact'\]\)\s+\.workspace-toast:not\(\.is-refusal\)\s+\.workspace-toast-pill\s+\.workspace-toast-body\s*> span:not\(\.workspace-toast-more\) \{[^}]*white-space:\s*normal/
+      /@media \(min-width: 961px\) \{\s*\.app-shell:not\(\[data-shell='compact'\]\)\s+\.workspace-toast:is\(:not\(\.is-refusal\), \.has-reason\)\s+\.workspace-toast-pill\s+\.workspace-toast-body\s*> span:not\(\.workspace-toast-more\) \{[^}]*white-space:\s*normal/
     );
     const stage = strip(
       readFileSync(join(components, 'quiet-stage.css'), 'utf8')
