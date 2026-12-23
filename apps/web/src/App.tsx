@@ -48030,6 +48030,7 @@ export function App() {
             document={doc}
             editBlocked={editDisabledReason}
             onApply={applyPatch}
+            onAnnounce={announce}
           />
           <ToastHost toast={toast} onDismiss={dismissToast} />
         </ErrorBoundary>
