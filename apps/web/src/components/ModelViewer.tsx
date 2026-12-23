@@ -3397,6 +3397,21 @@ function keepStageView(
   };
 }
 
+/** Glides back to the view held from before a sheet, where there is one. */
+function giveStageViewBack(
+  context: HeldContext & Parameters<typeof glideToView>[0],
+  stage: StageCameraRef
+) {
+  const back = viewBeforeSheet(
+    stage.current.held,
+    context.renderer.domElement.getBoundingClientRect(),
+    cameraUse(context)
+  );
+  if (!back) return;
+  stage.current = { ...CLEAR_STAGE_CAMERA, fit: back.fit };
+  glideToView(context, back.view, back.projection);
+}
+
 /**
  * Keeps the compact stage's view before the app moves the camera for the
  * sheet standing over it, to give back once that has gone. With no sheet up
@@ -20603,8 +20618,12 @@ export function ModelViewer({
     };
   }, [footClearanceKey]);
 
-  /** Brings the armed planes into what a phone's sheet leaves of the stage. */
-  const framePlanesRef = useRef<(() => void) | null>(null);
+  /**
+   * Brings the armed planes into what a phone's sheet leaves of the stage.
+   * `fitOwed`: the camera has just been fitted beside that sheet, which is
+   * owed another fit as it goes, and not this view.
+   */
+  const framePlanesRef = useRef<((fitOwed?: boolean) => void) | null>(null);
   // Ghost planes while the Sketch tool waits for one. Installed and torn
   // down with the armed state; the render loop keeps their screen size.
   useEffect(() => {
@@ -20650,7 +20669,7 @@ export function ModelViewer({
         { ease: viewJumpEase }
       );
     };
-    const lookPast = (stage: NdcFrame) => {
+    const lookPast = (stage: NdcFrame, fitOwed: boolean) => {
       const { camera } = context;
       const model = visibleBox(context.bodyGroup.children);
       const alone = model.isEmpty();
@@ -20668,7 +20687,7 @@ export function ModelViewer({
       rig.setSize(size);
       context.requestRender();
       if (!direction) return;
-      keepStageView(context, stageCameraRef, alone);
+      if (!fitOwed) keepStageView(context, stageCameraRef, alone);
       const { position } = camera;
       glide(
         position.clone(),
@@ -20680,13 +20699,13 @@ export function ModelViewer({
           )
       );
     };
-    const place = () => {
+    const place = (fitOwed = false) => {
       const stage = compact
         ? measureClearStageRequestFrame(canvas)
         : measureFitFrame(canvas);
       if (!stage || context.cameraGestureHeld()) return;
       if (compact && context.projection === 'perspective') {
-        lookPast(stage);
+        lookPast(stage, fitOwed);
         return;
       }
       const camera = context.activeCamera;
@@ -20697,7 +20716,7 @@ export function ModelViewer({
         : slideIntoStage(corners, stage);
       if (!slide) return;
       // Given back as it was, whatever the window does meanwhile.
-      keepStageView(context, stageCameraRef, true);
+      if (!fitOwed) keepStageView(context, stageCameraRef, true);
       const travel = screenSlide(
         camera,
         new THREE.Vector3(),
@@ -20737,14 +20756,7 @@ export function ModelViewer({
             !visibleBox(context.bodyGroup.children).isEmpty()
           )
             return;
-          const back = viewBeforeSheet(
-            stageCameraRef.current.held,
-            canvas.getBoundingClientRect(),
-            cameraUse(context)
-          );
-          if (!back) return;
-          stageCameraRef.current = { ...CLEAR_STAGE_CAMERA, fit: back.fit };
-          glideToView(context, back.view, back.projection);
+          giveStageViewBack(context, stageCameraRef);
         });
       }
       context.scene.remove(rig.group);
@@ -22676,14 +22688,22 @@ export function ModelViewer({
       ].filter((child) => child.visible);
       // Whether they are a body still being made, in its value chips.
       let making = false;
+      // Whether this fit is one the sheet standing is owed again.
+      let fitOwed = false;
       const reached = visibleBox(targets);
       // Nothing to frame yet: still owed, looked at again as bodies arrive.
       // But a sketch's planes, the only thing there to tap, are.
-      const planes = pending.giveBack ? null : framePlanesRef.current;
+      const planes = framePlanesRef.current;
+      if (planes && pending.giveBack) {
+        // Drawn smaller for the sheet now pulled down off them.
+        planePickerRigRef.current?.setSize(1);
+        context.requestRender();
+      }
       if (reached.isEmpty()) {
         if (planes) {
           handledClearStageRef.current = latest;
-          if (verdict !== 'drop') planes();
+          if (pending.giveBack) giveStageViewBack(context, stageCameraRef);
+          else if (verdict !== 'drop') planes();
         }
         return;
       }
@@ -22795,6 +22815,7 @@ export function ModelViewer({
               use
             )
           };
+          fitOwed = stageCameraRef.current.held?.view === null;
         } else {
           holdStageView(context, stageCameraRef);
         }
@@ -22817,7 +22838,8 @@ export function ModelViewer({
           if (context.projection === 'orthographic') {
             context.syncOrthographic(true);
           }
-          planes?.();
+          // Unless the prompt went as this ran, its planes with it.
+          if (planes && !pending.giveBack) framePlanesRef.current?.(fitOwed);
         },
         { ease: viewJumpEase }
       );
