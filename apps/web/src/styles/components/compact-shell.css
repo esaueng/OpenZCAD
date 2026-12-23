@@ -2506,6 +2506,19 @@
   color: var(--color-text-muted);
 }
 
+/* Beside Close even where a 320px phone drops the words between them: by a
+   short name its menu ran off the screen's leading edge. */
+.app-shell[data-shell='compact'] .compact-sheet-card .panel-overflow {
+  margin-left: auto;
+}
+
+.app-shell[data-shell='compact']
+  .compact-sheet-card
+  .panel-overflow
+  + .panel-close {
+  margin-left: 0;
+}
+
 .app-shell[data-shell='compact'] .compact-sheet-card .panel-close > svg {
   width: 18px;
   height: 18px;

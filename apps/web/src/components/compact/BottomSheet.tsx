@@ -31,9 +31,13 @@ import { SheetHeadActionHost } from './sheetHeadAction';
 import { useLiftTaps } from './liftTaps';
 import { useSheetHug } from './sheetHug';
 
-/** What a press on the sheet's surface leaves to itself, not to a drag. */
+/**
+ * What a press on the sheet's surface leaves to itself, not to a drag. A
+ * card's More actions is a `summary`, and the menu it opens hangs from the
+ * card's heading.
+ */
 const SURFACE_DRAG_EXCLUDED =
-  'button, a, input, select, textarea, label, [role="slider"], [role="button"], [contenteditable="true"], [tabindex]:not([tabindex="-1"])';
+  'button, a, input, select, textarea, label, summary, .panel-overflow, [role="slider"], [role="button"], [contenteditable="true"], [tabindex]:not([tabindex="-1"])';
 
 /**
  * The rows a raised root keeps at the sheet's top: a running tool's, the
@@ -613,12 +617,12 @@ export function BottomSheet({
     return Boolean(body && body.scrollHeight <= body.clientHeight + 2);
   };
   /**
-   * A tap on the grip, or on the heading under it, does nothing: at peek
-   * over a row that is all the sheet has. A card lowered to its heading
-   * still comes back up by a tap, as a tap put it down.
+   * The sheet is a tool's or a tray's row, not a card: a tap on it at peek,
+   * the grip's too, does nothing, and nor does one on the row once raised (a
+   * keypad or Options under it), as no tap would bring those back. A card
+   * lowered to its heading comes back up by a tap, as a tap put it down.
    */
-  const tapIsNothing = () =>
-    asRow && (onRowRaise !== undefined || holdFittingRow);
+  const rowLed = onRowRaise !== undefined || holdFittingRow;
   /** A drag's morph from where it starts: up from the row, down from a page. */
   const morphFrom = (): 'raise' | 'lower' | null =>
     asRow && onRowRaise && rowRaisePreview
@@ -643,7 +647,7 @@ export function BottomSheet({
       touchStart: event.pointerType === 'touch' ? event.timeStamp : null,
       startHeight: sheetRef.current.getBoundingClientRect().height,
       moved: false,
-      tapIsNothing: tapIsNothing(),
+      tapIsNothing: asRow && rowLed,
       morph: morphFrom(),
       hold: rowHolds()
     };
@@ -715,9 +719,10 @@ export function BottomSheet({
   // At peek the sheet is its one row (`asRow`): its grabber is a thin grip,
   // so the row's own surface drags it too, between and around its controls.
   // Raised, the row or heading at its top still does; the rest scrolls.
-  // A tap on a heading toggles the height as one on the grip does: the grip
-  // alone is 12px of it, and the heading's cross ends the edit, so without
-  // it a card could not be lowered by tapping (Switch Control, a tremor).
+  // A tap on a card's heading toggles the height as one on the grip does: the
+  // grip alone is 12px of it, and the heading's cross ends the edit, so
+  // without it a card could not be lowered by tapping (Switch Control, a
+  // tremor).
   const onSurfacePointerDown = (event: PointerEvent) => {
     const sheet = sheetRef.current;
     if (!bare || event.button !== 0 || dragRef.current || !sheet) return;
@@ -733,7 +738,7 @@ export function BottomSheet({
       startHeight: sheet.getBoundingClientRect().height,
       moved: false,
       // While typing, a tap off the field puts the keyboard away.
-      tapIsNothing: !onHead || tapIsNothing() || typingInActive(),
+      tapIsNothing: !onHead || rowLed || typingInActive(),
       morph: morphFrom(),
       hold: rowHolds()
     };
