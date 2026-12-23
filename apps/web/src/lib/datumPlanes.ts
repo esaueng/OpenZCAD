@@ -24,6 +24,7 @@ import {
   featureDatumPlaneRefs,
   isFeatureSuppressed,
   type BodyId,
+  type CsysPlaneName,
   type DatumAxisEdgeSource,
   type DatumPlaneDefinition,
   type DatumPlaneSource,
@@ -285,6 +286,17 @@ export interface DatumSourceOption {
 
 const CANONICAL_ORDER: readonly PlaneId[] = ['XY', 'XZ', 'YZ'];
 
+/** A coordinate system's planes, in the order the Plane card lists them. */
+const CSYS_PLANE_ORDER: readonly CsysPlaneName[] = ['XY', 'YZ', 'ZX'];
+
+/** What a select calls one plane of coordinate system `systemName`. */
+function csysPlaneOptionLabel(
+  systemName: string | null,
+  plane: CsysPlaneName
+): string {
+  return `${plane} plane of ${systemName === null ? 'a missing coordinate system' : `"${systemName}"`}`;
+}
+
 /** A stable identity for a source, so a select can hold it. */
 export function datumSourceKey(source: DatumPlaneSource): string {
   switch (source.type) {
@@ -365,8 +377,9 @@ export function datumSourceLabel(
 
 /**
  * Sources the Plane card offers: the three principal planes, then earlier
- * datums, then any face sources the caller has (the selected face, the face
- * an edited datum already uses). Duplicates by key keep their first label.
+ * datums, then the three planes of each earlier coordinate system (#2341),
+ * then any sources the caller has (the selected face, the source an edited
+ * datum already uses). Duplicates by key keep their first label.
  */
 export function datumSourceOptions(
   document: ProjectDocument,
@@ -383,6 +396,26 @@ export function datumSourceOptions(
       datumFeatureId: datum.featureId
     };
     options.push({ key: datumSourceKey(source), label: datum.name, source });
+  }
+  for (const feature of listFeaturesInOrder(document)) {
+    if (feature.featureId === beforeFeatureId) break;
+    if (
+      feature.data.featureKind !== 'datum-csys' ||
+      isFeatureSuppressed(feature)
+    )
+      continue;
+    for (const plane of CSYS_PLANE_ORDER) {
+      const source: DatumPlaneSource = {
+        type: 'datum-csys',
+        datumFeatureId: feature.featureId,
+        plane
+      };
+      options.push({
+        key: datumSourceKey(source),
+        label: csysPlaneOptionLabel(feature.name, plane),
+        source
+      });
+    }
   }
   const seen = new Set(options.map((option) => option.key));
   for (const option of extra) {
@@ -404,6 +437,38 @@ export function faceSourceOption(
     label: label ?? datumSourceLabel(document, source),
     source
   };
+}
+
+/**
+ * The option for a source an edited datum already uses, named the way the
+ * list names it, so a select can show it even when the list leaves it out
+ * (a suppressed datum or coordinate system, say).
+ */
+export function ownSourceOption(
+  document: ProjectDocument,
+  source: DatumPlaneSource
+): DatumSourceOption {
+  switch (source.type) {
+    case 'face':
+      return faceSourceOption(document, source);
+    case 'datum-csys': {
+      const system = listFeaturesInOrder(document).find(
+        (feature) => feature.featureId === source.datumFeatureId
+      );
+      return {
+        key: datumSourceKey(source),
+        label: csysPlaneOptionLabel(system?.name ?? null, source.plane),
+        source
+      };
+    }
+    case 'datum':
+    case 'canonical':
+      return {
+        key: datumSourceKey(source),
+        label: datumSourceLabel(document, source),
+        source
+      };
+  }
 }
 
 export function newDatumPlaneFormState(

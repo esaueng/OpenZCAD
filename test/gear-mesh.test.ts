@@ -16,6 +16,7 @@ import {
   invertTransform,
   inverseInvolute,
   involute,
+  gearMeshPairError,
   gearMeshRefusalText,
   GEAR_X_DIRECTION_MIN_REMAINDER,
   gearPlacementFrame,
@@ -408,6 +409,41 @@ describe('meshing-pair refusals', () => {
     for (const [a, b, code] of cases) expect(refused(a, b).code).toBe(code);
     expect(refused(gear(), gear({ module: 2.5 })).message).toBe(
       'Their modules differ (2 and 2.5); meshing gears need the same module or pitch.'
+    );
+  });
+
+  it('writes mismatches just past the tolerance with digits that tell them apart (#2292)', () => {
+    // 1e-9 relative: 20° vs 20.000000021° is refused, 20.000000019° is not.
+    expect(
+      refused(gear(), gear({ pressureAngleDeg: 20.000000021 })).message
+    ).toBe(
+      'Their pressure angles differ (20° and 20.00000002°); meshing gears need the same one.'
+    );
+    expect(
+      refused(gear({ pressureAngleDeg: 20.000000021 }), gear()).message
+    ).toBe(
+      'Their pressure angles differ (20.00000002° and 20°); meshing gears need the same one.'
+    );
+    expect(
+      gearMeshPairError(gear(), gear({ pressureAngleDeg: 20.000000019 }))
+    ).toBeNull();
+    // 2 vs 2.000000003 is past 1e-9 × max(1, 2) = 2e-9; 2.000000001 is not.
+    expect(refused(gear(), gear({ module: 2.000000003 })).message).toBe(
+      'Their modules differ (2 and 2.000000003); meshing gears need the same module or pitch.'
+    );
+    expect(gearMeshPairError(gear(), gear({ module: 2.000000001 }))).toBeNull();
+    // The helix message shares the formatter.
+    expect(
+      refused(
+        gear({ helixAngleDeg: 20 }),
+        gear({ helixAngleDeg: 20.0000001, hand: 'left' })
+      ).message
+    ).toBe(
+      'Their helix angles differ (20° and 20.0000001°); parallel helical gears need the same one.'
+    );
+    // Values six digits already separate keep six digits.
+    expect(refused(gear(), gear({ pressureAngleDeg: 14.5 })).message).toBe(
+      'Their pressure angles differ (20° and 14.5°); meshing gears need the same one.'
     );
   });
 

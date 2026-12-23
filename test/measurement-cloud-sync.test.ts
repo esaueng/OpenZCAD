@@ -10,9 +10,11 @@ import {
   measurementRecordContentKey,
   syncProjectMeasurements,
   watchProjectMeasurements,
+  type MeasurementDisplaySource,
   type ProjectMeasurementCloudApi,
   type ProjectMeasurementSnapshot
 } from '../apps/web/src/lib/measurementCloudSync';
+import { measurementRecordAfterWrite } from '../apps/web/src/lib/measurementRecord';
 
 type SaveInput = Parameters<
   ProjectMeasurementCloudApi['saveProjectMeasurements']
@@ -152,7 +154,8 @@ describe('measurement cloud reconciliation', () => {
     release({ revision: 1, record: remote });
     await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1));
     expect(device).toEqual(newer);
-    expect(saveLocal).not.toHaveBeenCalled();
+    // Only the edit is stored, never the older answer.
+    expect(saveLocal.mock.calls).toEqual([[newer, undefined]]);
     expect(onResult).not.toHaveBeenCalled();
     watcher.stop();
   });
@@ -182,13 +185,15 @@ describe('measurement cloud reconciliation', () => {
       saveLocal,
       onResult
     });
-    await vi.waitFor(() => expect(saveLocal).toHaveBeenCalledWith(remote));
+    await vi.waitFor(() =>
+      expect(saveLocal).toHaveBeenCalledWith(remote, initial)
+    );
     device = newer;
     watcher.push(newer);
     release();
     await vi.waitFor(() => expect(save).toHaveBeenCalledOnce());
     expect(device).toBe(newer);
-    expect(saveLocal).toHaveBeenLastCalledWith(newer);
+    expect(saveLocal).toHaveBeenLastCalledWith(newer, undefined);
     expect(onResult).not.toHaveBeenCalled();
     watcher.stop();
   });
@@ -236,7 +241,7 @@ describe('measurement cloud reconciliation', () => {
 
     expect(results).toEqual(['cloud', 'cloud']);
     expect(saveLocal).toHaveBeenCalledTimes(2);
-    expect(saveLocal).toHaveBeenCalledWith(remote);
+    expect(saveLocal).toHaveBeenCalledWith(remote, local);
     expect(harness.save).not.toHaveBeenCalled();
   });
 
@@ -272,6 +277,25 @@ describe('measurement cloud reconciliation', () => {
     );
   });
 
+  it('accepts a newer account list on the final conflict read', async () => {
+    const local = record('2026-08-07T12:00:00.000Z', 'Local');
+    const newer = record('2026-08-07T13:00:00.000Z', 'Remote');
+    let revision = 0;
+    const cloud: ProjectMeasurementCloudApi = {
+      loadProjectMeasurements: async () => ({
+        revision,
+        record: revision === 3 ? newer : null
+      }),
+      saveProjectMeasurements: async () => {
+        revision++;
+        throw revisionConflict();
+      }
+    };
+    await expect(
+      syncProjectMeasurements(cloud, local.projectId, local)
+    ).resolves.toEqual({ revision: 3, record: newer, source: 'cloud' });
+  });
+
   it('prefers cloud on an ambiguous equal timestamp', async () => {
     const local = record('2026-08-07T12:00:00.000Z', 'Local');
     const remote = record('2026-08-07T12:00:00.000Z', 'Remote');
@@ -279,6 +303,98 @@ describe('measurement cloud reconciliation', () => {
     await expect(
       syncProjectMeasurements(harness.api, local.projectId, local)
     ).resolves.toEqual({ revision: 7, record: remote, source: 'cloud' });
+    expect(harness.save).not.toHaveBeenCalled();
+  });
+
+  it('sends a display change on an empty list only over a record it came from', async () => {
+    const date = '2026-08-07T12:00:00.000Z';
+    const empty = (precision: number) => ({
+      ...record(date, ''),
+      measurements: [],
+      display: { ...record(date, '').display, precision }
+    });
+    const sync = (
+      held: StoredMeasurementRecord,
+      source: MeasurementDisplaySource
+    ) => {
+      const harness = api({ revision: 5, record: held });
+      return syncProjectMeasurements(
+        harness.api,
+        'project_sync',
+        empty(4),
+        source
+      );
+    };
+    const sent = { revision: 6, record: empty(4), source: 'local' };
+    const from = empty(2);
+    await expect(sync(from, { record: from })).resolves.toEqual(sent);
+    await expect(sync(from, { record: from, revision: 5 })).resolves.toEqual(
+      sent
+    );
+    for (const [held, revision] of [
+      [empty(6), undefined],
+      [from, 3],
+      [record(date, 'Kept'), 5]
+    ] as const)
+      await expect(sync(held, { record: from, revision })).resolves.toEqual({
+        revision: 5,
+        record: held,
+        source: 'cloud'
+      });
+  });
+
+  it('keeps the later date of two records with the same content', async () => {
+    const earlier = record('2026-08-07T12:00:00.000Z', 'Same');
+    const later = record('2026-08-07T13:00:00.000Z', 'Same');
+    for (const [local, held] of [
+      [later, earlier],
+      [earlier, later]
+    ] as const) {
+      const harness = api({ revision: 1, record: held });
+      await expect(
+        syncProjectMeasurements(harness.api, local.projectId, local)
+      ).resolves.toEqual({ revision: 1, record: later, source: 'cloud' });
+      expect(harness.save).not.toHaveBeenCalled();
+    }
+  });
+
+  it('sends the list that outranks a refused edit in its place', async () => {
+    const edited = record('2026-08-07T13:00:00.000Z', 'Edited');
+    const later = record('2026-08-07T14:00:00.000Z', 'Later, of another tab');
+    const harness = api({ revision: 0, record: null });
+    const watcher = watchProjectMeasurements({
+      api: harness.api,
+      projectId: edited.projectId,
+      loadLocal: async () => later,
+      saveLocal: async (value) => value !== edited,
+      onResult: () => undefined
+    });
+    watcher.push(edited);
+    await vi.waitFor(() => expect(harness.save).toHaveBeenCalled());
+    watcher.stop();
+    expect(harness.save).toHaveBeenCalledWith(
+      expect.objectContaining({ record: later })
+    );
+    expect(harness.save).not.toHaveBeenCalledWith(
+      expect.objectContaining({ record: edited })
+    );
+  });
+
+  it('writes nothing on the device while it holds what the account does', async () => {
+    const local = record('2026-08-07T13:00:00.000Z', 'Same');
+    const harness = api({ revision: 2, record: structuredClone(local) });
+    const saveLocal = vi.fn(async () => true);
+    const onResult = vi.fn();
+    const watcher = watchProjectMeasurements({
+      api: harness.api,
+      projectId: local.projectId,
+      loadLocal: async () => local,
+      saveLocal,
+      onResult
+    });
+    await vi.waitFor(() => expect(onResult).toHaveBeenCalledOnce());
+    watcher.stop();
+    expect(saveLocal).not.toHaveBeenCalled();
     expect(harness.save).not.toHaveBeenCalled();
   });
 
@@ -403,6 +519,23 @@ describe('measurement polling and page visibility', () => {
     await settle();
     return { device, harness, watcher, load };
   }
+
+  it('keeps the newer device list after repeated conflicts and retries while hidden', async () => {
+    const { device, harness, watcher } = await started();
+    setVisibility('hidden');
+    const newer = record('2026-08-07T11:00:00.000Z', 'New reading');
+    device.current = newer;
+    for (let i = 0; i < 3; i++)
+      harness.save.mockRejectedValueOnce(revisionConflict());
+    watcher.push(newer);
+    await settle();
+    expect(harness.save).toHaveBeenCalledTimes(3);
+    expect(device.current).toEqual(newer);
+    vi.advanceTimersByTime(MEASUREMENT_POLL_INTERVAL_MS);
+    await settle();
+    expect(harness.snapshot().record).toEqual(newer);
+    watcher.stop();
+  });
 
   it('re-reads the account on the interval while visible', async () => {
     const { watcher, load } = await started();
@@ -569,9 +702,21 @@ describe('an account copy of a measured project (#2433)', () => {
       loadLocal: vi.fn(async (id: string) =>
         structuredClone(store.get(id) ?? null)
       ),
-      saveLocal: vi.fn(async (value: StoredMeasurementRecord) => {
-        store.set(value.projectId, structuredClone(value));
-      })
+      // The rule of the real store.
+      saveLocal: vi.fn(
+        async (
+          value: StoredMeasurementRecord,
+          known?: StoredMeasurementRecord
+        ) => {
+          const next = measurementRecordAfterWrite(
+            store.get(value.projectId),
+            value,
+            known
+          );
+          store.set(value.projectId, structuredClone(next));
+          return next === value;
+        }
+      )
     };
   }
 

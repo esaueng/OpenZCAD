@@ -8,8 +8,17 @@ import { formatCreditReset } from '../../lib/assistantStream';
 import { sendAssistantPromptFiles } from '../../lib/assistant/promptKeys';
 import { AssistantPanel } from './AssistantPanel';
 import type * as attachments from '../../lib/assistant/attachments';
+import type * as NativeShell from '../../lib/nativeShell';
 
 type AttachmentsModule = typeof attachments;
+type NativeShellModule = typeof NativeShell;
+
+const host = vi.hoisted(() => ({ ios: false }));
+
+vi.mock('../../lib/nativeShell', async (importOriginal) => ({
+  ...(await importOriginal<NativeShellModule>()),
+  isIosShell: () => host.ios
+}));
 
 // Decoding an image needs a real canvas; the tray only needs one entry.
 vi.mock('../../lib/assistant/attachments', async (importOriginal) => {
@@ -178,7 +187,35 @@ describe('assistant credits', () => {
     await user.click(screen.getByRole('button', { name: 'See plans' }));
     const plans = await screen.findByRole('tab', { name: 'Plans' });
     expect(plans.getAttribute('aria-selected')).toBe('true');
-    expect(await screen.findByText('AI credits per month')).toBeTruthy();
+    // Free's card, with its monthly credits, is what the panel points to.
+    const free = await screen.findByRole('listitem', { name: 'Free' });
+    expect(free.textContent).toContain('AI credits per month');
+  });
+
+  // Premium is sold only on the web: the iPhone and iPad app says when the
+  // credits come back and makes no offer (App Store Review Guidelines
+  // 3.1.1 and 3.1.3(f)).
+  it('offers no Premium to Free in the iPhone and iPad app', async () => {
+    host.ios = true;
+    try {
+      serveStatus(
+        status({
+          used: 25,
+          total: 25,
+          remaining: 0,
+          resetsAt: RESETS,
+          plan: 'free'
+        })
+      );
+      renderPanel();
+      const notice = await screen.findByText(
+        /used this month's assistant credits/
+      );
+      expect(notice.textContent).not.toMatch(/Premium/);
+      expect(screen.queryByRole('button', { name: 'See plans' })).toBeNull();
+    } finally {
+      host.ios = false;
+    }
   });
 
   it('does not offer Plans to Premium', async () => {

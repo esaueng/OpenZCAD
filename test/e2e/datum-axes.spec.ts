@@ -222,6 +222,8 @@ test('datum axes drive a revolve, a rotate about axis and a circular pattern', a
       return revolveBar.textContent();
     })
     .toContain('Pick an axis');
+  // The prompt names the datum axis it is about to take (#2129).
+  await expect(revolveBar).toContainText('datum axis');
   const [onAxis] = await canvas.evaluate(
     (element) =>
       new Promise<{ x: number; y: number }[]>((resolve) => {

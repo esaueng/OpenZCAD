@@ -1232,6 +1232,43 @@
   display: none;
 }
 
+/*
+ * A pull that springs back, on every page however short (iPhone audit #10).
+ * The page behind never rubber-bands (touch.css), and WebKit bounces only a
+ * box that can scroll, so a list that fitted the screen stood dead under a
+ * downward drag while its rows lit up. Each compact page is now a scroller
+ * whose content is always a pixel taller than it: the list scrolls in its
+ * column, not inside the nav, and a pushed section or the search results
+ * in the content. Contain keeps the bounce and momentum in the page.
+ */
+.settings-page[data-shell='compact'] :is(.settings-nav, .settings-content) {
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+}
+
+.settings-page[data-shell='compact'] .settings-nav nav {
+  flex: none;
+  min-height: calc(100% + 1px);
+  overflow: visible;
+}
+
+/* The cloud line (wide phones on their side) stays at the column's foot
+   while the list moves over it. */
+.settings-page[data-shell='compact'] .settings-nav-status {
+  position: sticky;
+  bottom: 0;
+  background: var(--color-bg);
+}
+
+/* A section or the results hold the content alone; the last child fills it
+   and a pixel more, its cards kept at the top rather than spread down. */
+.settings-page[data-shell='compact'] .settings-content > :last-child {
+  box-sizing: border-box;
+  min-height: calc(100% + 1px);
+  align-content: start;
+}
+
 .settings-page[data-shell='compact'] .settings-nav nav button {
   grid-template-columns: 24px minmax(0, 1fr) auto;
   place-items: center start;
@@ -1272,6 +1309,11 @@
   button:not(.active):active {
   color: var(--color-text);
   background: var(--color-surface-2);
+  /* A drag that starts on a row scrolls the list, and WebKit drops the
+     press as it does; held back a moment, the tint never lights a row the
+     finger only passed over (iPhone audit #10). A tap still shows it. */
+  transition-duration: 0s;
+  transition-delay: 90ms;
 }
 
 .settings-page[data-shell='compact'] .settings-nav nav button > span {
@@ -1335,6 +1377,17 @@
   .setting-control
   :is(button, select, input:not([type='checkbox']):not([type='radio'])) {
   min-height: var(--compact-target);
+}
+
+/* A closed menu grows with its text instead of holding the fields' 30px:
+   WebKit laid the 17px value out in that height, under the min-height, and
+   cut off AP242's descenders (iPhone audit #11). Its padding centres one
+   line, at any text size, beside the native chevrons. */
+.settings-page[data-shell='compact'] .setting-control select {
+  height: auto;
+  padding-block: 10px;
+  line-height: 1.3;
+  text-overflow: ellipsis;
 }
 
 /* A switch takes a finger: its 40 × 22 track drawn in a 44px square, the

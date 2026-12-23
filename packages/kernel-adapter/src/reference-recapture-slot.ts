@@ -54,6 +54,8 @@ export interface ReferenceRecaptureHooks {
       reference: TopologyReferenceV5 | LegacyTopologyHashReference
     ) => TopologyResolutionResult
   ): TopologyResolutionResult;
+  /** A unique historical alias resolved outside the ordinary face map. */
+  noteFaceAlias?(hash: number, witness: FaceWitnessV1): void;
   /** Wraps a hash → handles map so each `get` can be observed or translated. */
   fingerprintMap(
     map: Map<number, number[]>,

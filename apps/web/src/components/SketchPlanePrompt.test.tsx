@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { addDatumPlane, createProjectDocument } from '@openzcad/document-core';
 import { toUserId } from '@openzcad/shared';
 import { SketchPlanePrompt } from './SketchPlanePrompt';
+import { CompactCommandRowContext } from './compact/compactSlots';
 
 function documentWithResolvedDatum() {
   const { document, featureId } = addDatumPlane(
@@ -103,5 +104,64 @@ describe('SketchPlanePrompt datum planes (R01-C)', () => {
     );
     fireEvent.click(datum);
     expect(onEnterSketch).not.toHaveBeenCalled();
+  });
+});
+
+// iPhone audit #5: a phone taps, has no Esc key, and needs a way out a
+// finger can hit by its name.
+describe('SketchPlanePrompt on a phone', () => {
+  const props = () => ({
+    document: createProjectDocument('Prompt', toUserId('user_sketch_prompt')),
+    offsetText: '0',
+    datumsReady: true,
+    onOffsetTextChange: vi.fn(),
+    onPickPlane: vi.fn(),
+    onEnterSketch: vi.fn(),
+    onCancel: vi.fn()
+  });
+
+  it('says tap and offers a labelled Cancel in the compact shell', () => {
+    const shown = props();
+    render(
+      <CompactCommandRowContext.Provider value={{ host: null, report() {} }}>
+        <SketchPlanePrompt {...shown} />
+      </CompactCommandRowContext.Provider>
+    );
+    expect(
+      screen.getByText('Tap a plane or flat face, or choose one here.')
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Click/)).toBeNull();
+    expect(screen.queryByText('Esc')).toBeNull();
+    const cancel = screen.getByRole('button', { name: 'Cancel sketch' });
+    expect(cancel).toHaveTextContent(/^Cancel$/);
+    expect(cancel).not.toHaveAttribute('title');
+    expect(cancel).toHaveClass('sketch-plane-dismiss', 'is-labelled');
+    fireEvent.click(cancel);
+    expect(shown.onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the touch prompt in Full layout on iPhone', () => {
+    const agent = vi
+      .spyOn(navigator, 'userAgent', 'get')
+      .mockReturnValue('Mozilla/5.0 (iPhone)');
+    try {
+      render(<SketchPlanePrompt {...props()} />);
+      expect(screen.getByText(/^Tap a plane/)).toBeVisible();
+      expect(
+        screen.getByRole('button', { name: 'Cancel sketch' })
+      ).toHaveTextContent(/^Cancel$/);
+    } finally {
+      agent.mockRestore();
+    }
+  });
+
+  it('keeps Click and the Esc key on the regular workspace', () => {
+    render(<SketchPlanePrompt {...props()} />);
+    expect(
+      screen.getByText('Click a plane or flat face, or choose one here.')
+    ).toBeInTheDocument();
+    const cancel = screen.getByRole('button', { name: 'Cancel sketch' });
+    expect(cancel).toHaveAttribute('title', 'Cancel sketch (Esc)');
+    expect(cancel.querySelector('kbd')).toHaveTextContent('Esc');
   });
 });

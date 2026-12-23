@@ -20,6 +20,8 @@ import type {
   DirectEditFixtureOp,
   DirectEditFixtureOutcome
 } from './directEditFixture';
+import { KERNEL_BUILD } from './kernelBuild';
+import { downloadText } from './model';
 import { createProjectDiagnosticBundle } from './projectDiagnostics';
 
 export const INTERACTION_DIAGNOSTIC_FORMAT =
@@ -525,4 +527,22 @@ export async function interactionLogFile(
     text: `${JSON.stringify(bundle, null, 2)}\n`,
     message: `Exported ${bundle.summary.total} recorded direct-edit attempts (${bundle.summary.byOutcome.refused} refused) to ${fileName}.`
   };
+}
+
+/**
+ * Settings › Export interaction log, once this module has loaded: downloads
+ * the log of this build's kernel and returns the sentence that reports it,
+ * or the one saying nothing was recorded. A failure throws, for the
+ * caller's catch to report. This lived inline in `App.tsx` after its
+ * `import()` of this module; it runs here, loaded at that same point.
+ */
+export async function downloadInteractionLog(
+  factory?: IDBFactory
+): Promise<string> {
+  const file = await interactionLogFile(KERNEL_BUILD, factory);
+  if (!file) {
+    return 'No direct-edit attempts have been recorded on this device yet.';
+  }
+  downloadText(file.fileName, file.text, 'application/json');
+  return file.message;
 }

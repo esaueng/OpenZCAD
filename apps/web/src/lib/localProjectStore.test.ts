@@ -1095,6 +1095,56 @@ describe('project measurements', () => {
     ).toHaveLength(1);
   });
 
+  it('never goes back to an older list, whoever writes last', async () => {
+    const at = (day: number, count: number) => ({
+      ...record(count),
+      updatedAt: `2026-08-0${day}T00:00:00.000Z`
+    });
+    const display = (value: ReturnType<typeof at>) => ({
+      ...value,
+      display: { ...value.display, precision: 4 }
+    });
+    const attempt = async (
+      held: ReturnType<typeof at> | null,
+      value: ReturnType<typeof at>,
+      known?: ReturnType<typeof at>
+    ) => {
+      await deleteLocalProject(projectId);
+      if (held) await saveProjectMeasurements(held);
+      const written = await saveProjectMeasurements(value, known);
+      expect(await loadProjectMeasurements(projectId)).toEqual(
+        written ? value : held
+      );
+      return written;
+    };
+    expect(await attempt(null, at(5, 0), at(5, 0))).toBe(true);
+    // A display change over its own list, an older one, and other ones.
+    const shown = at(5, 0);
+    expect(await attempt(at(5, 0), display(shown), shown)).toBe(true);
+    expect(await attempt(at(4, 1), display(shown), shown)).toBe(true);
+    expect(await attempt(at(5, 1), display(shown), shown)).toBe(false);
+    expect(await attempt(at(6, 1), display(shown), shown)).toBe(false);
+    expect(await attempt(at(6, 0), display(shown), shown)).toBe(false);
+    // An answer of the account, over the list it was compared with or not.
+    expect(await attempt(at(5, 1), at(5, 0), at(5, 1))).toBe(true);
+    expect(await attempt(at(6, 1), at(5, 2), at(6, 1))).toBe(true);
+    expect(await attempt(at(6, 1), at(5, 2), at(4, 0))).toBe(false);
+    // A list edited in a tab: the later edit stays, whichever lands last.
+    expect(await attempt(at(5, 1), at(6, 0))).toBe(true);
+    expect(await attempt(at(5, 1), at(5, 0))).toBe(true);
+    expect(await attempt(at(6, 0), at(5, 1))).toBe(false);
+  });
+
+  it('dates an edit after a stored list dated ahead of the clock', async () => {
+    const ahead = { ...record(2), updatedAt: '2999-01-01T00:00:00.000Z' };
+    await saveProjectMeasurements(ahead);
+    expect(await saveProjectMeasurements(record(0))).toBe(false);
+    expect(await loadProjectMeasurements(projectId)).toEqual({
+      ...record(0),
+      updatedAt: '2999-01-01T00:00:00.001Z'
+    });
+  });
+
   it('is deleted with its project', async () => {
     // The orphan hazard, and it is not merely untidy: `adoptProjectDocument`
     // reuses a project id, so a record left behind would surface under a

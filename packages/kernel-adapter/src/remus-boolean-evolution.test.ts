@@ -615,7 +615,6 @@ describe('generated boolean edges', () => {
     const kernel = new RemusKernel();
     const blank = kernel.makeBox(40, 40, 10);
     // Keep the naming witness on the qualified all-planar boolean path.
-    // The curved-bore variant is refused by the kernel's material audit.
     const bore = kernel.makeBox(10, 10, 30);
     kernel.transformSolid(bore, rowMajor(15, 15, -10));
     const plate = (
@@ -654,7 +653,7 @@ describe('generated boolean edges', () => {
     expect(names.length).toBeGreaterThan(0);
   });
 
-  it('refuses the curved-bore union that previously returned an invalid evolved solid', () => {
+  it('preserves material and face provenance on the repaired curved-bore union', () => {
     const kernel = new RemusKernel();
     const blank = kernel.makeBox(40, 40, 10);
     const bore = kernel.makeCylinder(5, 30);
@@ -667,11 +666,36 @@ describe('generated boolean edges', () => {
     expect(kernel.validateSolid(plate.solid)).toBe(0);
     expect(kernel.validateSolid(cover)).toBe(0);
     // The 1.58 result had three validation errors and lost 32.53 mm^3.
-    // Both geometry and provenance must respect the new material audit.
-    expect(() => kernel.fuse(plate.solid, cover)).toThrow(/exact-only policy/);
-    expect(() => kernel.fuseWithEntityEvolution(plate.solid, cover)).toThrow(
-      /exact-only policy/
+    // The cover fills half the bore over the top 5 mm only.
+    const fused = kernel.fuse(plate.solid, cover);
+    const evolution = decodeRemusBooleanEntityEvolution(
+      kernel.fuseWithEntityEvolution(plate.solid, cover)
     );
+    for (const solid of [fused, evolution.solid]) {
+      expect(kernel.validateSolid(solid)).toBe(0);
+      expect(kernel.volume(solid, 0.0005)).toBeCloseTo(
+        28_000 - Math.PI * 5 ** 2 * 7.5,
+        3
+      );
+      expect(kernel.classifyPoint(solid, 18, 20, 8, 1e-7)).toBe('outside');
+      expect(kernel.classifyPoint(solid, 22, 20, 3, 1e-7)).toBe('outside');
+      expect(kernel.classifyPoint(solid, 22, 20, 8, 1e-7)).toBe('inside');
+    }
+    const sources = new Set([
+      ...kernel.getSolidFaces(plate.solid),
+      ...kernel.getSolidFaces(cover)
+    ]);
+    const outputs = new Set(kernel.getSolidFaces(evolution.solid));
+    const wall = [...sources].find(
+      (face) => kernel.getSurfaceType(face) === 'cylinder'
+    );
+    expect(wall).toBeDefined();
+    expect([...evolution.faces.values()]).toContain(wall);
+    for (const [result, source] of evolution.faces) {
+      expect(outputs.has(result)).toBe(true);
+      expect(sources.has(source)).toBe(true);
+      expect(kernel.getSurfaceType(result)).toBe(kernel.getSurfaceType(source));
+    }
   });
 });
 

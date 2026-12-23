@@ -9,7 +9,10 @@ import {
 import {
   toArtifactId,
   toBodyId,
+  toFeatureId,
   toUserId,
+  type DerivedState,
+  type FeatureWarning,
   type GeometryReadyState,
   type ProjectDocument
 } from '@openzcad/shared';
@@ -19,6 +22,7 @@ import { useGeometryWorker } from './useGeometryWorker';
 import { ProjectionSender } from '../lib/projectionStream';
 import { STALE_CHUNK_MESSAGE } from '../lib/staleChunk';
 import { geometryContentKey } from '../worker/exactRebuildCache';
+import { stalledFor } from '../lib/liveStall';
 import {
   isWorkerDown,
   isWorkerOutage,
@@ -85,6 +89,47 @@ describe('useGeometryWorker', () => {
     expect(result.current.fontsArrived).toBe(2);
     // A signal only: it is no result of the model.
     expect(onDerived).not.toHaveBeenCalled();
+  });
+
+  it('posts each read barrier straight back, from the live worker and a prepared import (#2974)', () => {
+    installWorker();
+    const base = createProjectDocument('Barrier', toUserId('user'));
+    const manager = { document: base } as CommandManager;
+    const onDerived = vi.fn();
+    const { result } = renderHook(() =>
+      useGeometryWorker({
+        manager: () => manager,
+        onDerived,
+        onError: vi.fn()
+      })
+    );
+    const live = FakeWorker.instances[0]!;
+    act(() => live.emit({ type: 'message-barrier', id: 3 }));
+    // Behind whatever the main thread posted before it: the worker starts
+    // a background job only once it reads this.
+    expect(live.postMessage).toHaveBeenLastCalledWith({
+      type: 'message-barrier',
+      id: 3
+    });
+    expect(onDerived).not.toHaveBeenCalled();
+
+    const next = importStepBody(base, {
+      name: 'Part',
+      artifactId: 'local',
+      sourceName: 'part.step',
+      stepText: 'fixture'
+    }).document;
+    const controller = new AbortController();
+    void result.current
+      .prepareFirstStepImport(next, controller.signal)
+      ?.catch(() => undefined);
+    const candidate = FakeWorker.instances[1]!;
+    candidate.emit({ type: 'message-barrier', id: 1 });
+    expect(candidate.postMessage).toHaveBeenLastCalledWith({
+      type: 'message-barrier',
+      id: 1
+    });
+    controller.abort();
   });
 
   it.each([
@@ -210,6 +255,166 @@ describe('useGeometryWorker', () => {
     }
   );
 
+  it('validates a first import in the worker its run started ahead of the document', async () => {
+    installWorker();
+    const base = createProjectDocument('Import', toUserId('user'));
+    const manager = { document: base } as CommandManager;
+    const { result, unmount } = renderHook(() =>
+      useGeometryWorker({
+        manager: () => manager,
+        onDerived: vi.fn(),
+        onError: vi.fn()
+      })
+    );
+    const original = FakeWorker.instances[0]!;
+    act(() => {
+      result.current.sync(base);
+      original.emit({
+        type: 'sync',
+        ok: true,
+        projectId: base.projectId,
+        version: base.version,
+        derived: base.derived
+      });
+      original.emit({
+        type: 'state',
+        phase: 'ready',
+        projectId: base.projectId,
+        version: base.version,
+        stale: false
+      });
+    });
+    const controller = new AbortController();
+    const release = result.current.prewarmFirstStepImport(controller.signal);
+    expect(release).toBeTypeOf('function');
+    expect(FakeWorker.instances).toHaveLength(2);
+    const warm = FakeWorker.instances[1]!;
+    // Its kernel loads now, while the file is still read and inspected.
+    expect(warm.postMessage).toHaveBeenCalledExactlyOnceWith({
+      type: 'prepare-kernel'
+    });
+
+    const next = importStepBody(base, {
+      name: 'Part',
+      artifactId: 'local',
+      sourceName: 'part.step',
+      stepText: 'fixture'
+    }).document;
+    const validation = result.current.prepareFirstStepImport(
+      next,
+      controller.signal
+    )!;
+    // No third worker: the validation's request goes to the warm one.
+    expect(FakeWorker.instances).toHaveLength(2);
+    const request = warm.postMessage.mock.calls.at(-1)![0] as {
+      type: string;
+      requestId: string;
+    };
+    expect(request.type).toBe('sync');
+    warm.emit({
+      type: 'sync',
+      ok: true,
+      requestId: request.requestId,
+      projectId: next.projectId,
+      version: next.version,
+      derived: next.derived
+    });
+    const derived = await validation;
+    const committed = structuredClone(next);
+    act(() => {
+      manager.document = committed;
+      result.current.adoptValidatedResult(committed, derived);
+      result.current.sync(committed, [], { persistSession: true });
+    });
+    // Promoted as any prepared import is: it now builds the workspace.
+    expect(warm.postMessage.mock.calls.at(-1)?.[0]).toMatchObject({
+      type: 'sync',
+      persistSession: true
+    });
+    // The run's own release, in its finally, cannot touch it any more.
+    release!();
+    result.current.releasePreparedImport(controller.signal);
+    expect(warm.terminate).not.toHaveBeenCalled();
+    expect(original.terminate).toHaveBeenCalledOnce();
+    // One still waiting when the workspace closes goes with it.
+    manager.document = base;
+    result.current.prewarmFirstStepImport(new AbortController().signal);
+    const waiting = FakeWorker.instances.at(-1)!;
+    expect(waiting).not.toBe(warm);
+    unmount();
+    expect(waiting.terminate).toHaveBeenCalledOnce();
+  });
+
+  it('discards a warm import worker that no validation takes', () => {
+    installWorker();
+    const base = createProjectDocument('Import', toUserId('user'));
+    const manager = { document: base } as CommandManager;
+    const { result } = renderHook(() =>
+      useGeometryWorker({
+        manager: () => manager,
+        onDerived: vi.fn(),
+        onError: vi.fn()
+      })
+    );
+    const next = importStepBody(base, {
+      name: 'Part',
+      artifactId: 'local',
+      sourceName: 'part.step',
+      stepText: 'fixture'
+    }).document;
+
+    // Released by a run that never validated (refused, or failed early).
+    const released = new AbortController();
+    result.current.prewarmFirstStepImport(released.signal)!();
+    expect(FakeWorker.instances[1]!.terminate).toHaveBeenCalledOnce();
+
+    // Cancelled while the file was still being read.
+    const aborted = new AbortController();
+    result.current.prewarmFirstStepImport(aborted.signal);
+    aborted.abort();
+    expect(FakeWorker.instances[2]!.terminate).toHaveBeenCalledOnce();
+
+    // A validation this path does not isolate leaves it unused.
+    const other = new AbortController();
+    result.current.prewarmFirstStepImport(other.signal);
+    const primitive = addPrimitiveFeature(base, {
+      name: 'Box',
+      primitiveKind: 'box',
+      dimensions: { width: 1, height: 1, depth: 1 }
+    });
+    expect(
+      result.current.prepareFirstStepImport(primitive, other.signal)
+    ).toBeUndefined();
+    expect(FakeWorker.instances[3]!.terminate).toHaveBeenCalledOnce();
+
+    // A worker that crashed while it waited would swallow the validation's
+    // request: a fresh one validates instead.
+    const crashed = new AbortController();
+    result.current.prewarmFirstStepImport(crashed.signal);
+    const broken = FakeWorker.instances[4]!;
+    broken.onerror?.(new ErrorEvent('error'));
+    void result.current
+      .prepareFirstStepImport(next, crashed.signal)
+      ?.catch(() => undefined);
+    expect(broken.terminate).toHaveBeenCalledOnce();
+    expect(FakeWorker.instances).toHaveLength(6);
+    expect(
+      (
+        FakeWorker.instances[5]!.postMessage.mock.calls[0]![0] as {
+          type: string;
+        }
+      ).type
+    ).toBe('sync');
+    crashed.abort();
+
+    // Nothing is started for a project that already has history.
+    manager.document = primitive;
+    expect(
+      result.current.prewarmFirstStepImport(new AbortController().signal)
+    ).toBeUndefined();
+    expect(FakeWorker.instances).toHaveLength(6);
+  });
+
   it('asks each worker to prepare the kernel once, and never when saving data', () => {
     installWorker();
     const { result } = renderHook(() =>
@@ -277,6 +482,52 @@ describe('useGeometryWorker', () => {
       })
     );
     expect(result.current.isReadyFor(document)).toBe(true);
+  });
+
+  // Audit 52c94735: a reopen's first readiness is split into the worker's
+  // own steps and the wait for this thread, as User Timing measures.
+  it('records the first ready’s worker steps and keeps them out of the state', () => {
+    installWorker();
+    const document = createProjectDocument('Reopened', toUserId('user'));
+    const manager = { document } as CommandManager;
+    const { result } = renderHook(() =>
+      useGeometryWorker({
+        manager: () => manager,
+        onDerived: vi.fn(),
+        onError: vi.fn()
+      })
+    );
+    const worker = FakeWorker.instances[0]!;
+    const names = ['oz:worker.kernel', 'oz:worker.build', 'oz:worker.delivery'];
+    for (const name of names) performance.clearMeasures(name);
+    const origin = performance.timeOrigin;
+    const now = performance.now();
+    act(() => {
+      result.current.sync(document);
+      worker.emit({
+        type: 'state',
+        phase: 'ready',
+        projectId: document.projectId,
+        version: document.version,
+        stale: false,
+        readiness: {
+          spans: [
+            { name: 'kernel', start: origin + 1, end: origin + 2 },
+            { name: 'build', start: origin + 3, end: origin + 4 }
+          ],
+          postedAt: origin + now
+        }
+      });
+    });
+    for (const name of names)
+      expect(performance.getEntriesByName(name)).toHaveLength(1);
+    expect(performance.getEntriesByName('oz:worker.build')[0]).toMatchObject({
+      startTime: 3,
+      duration: 1
+    });
+    expect(result.current.state.phase).toBe('ready');
+    expect(result.current.state).not.toHaveProperty('readiness');
+    for (const name of names) performance.clearMeasures(name);
   });
 
   // Large-step plan cause 6: the status line printed a body's own
@@ -417,6 +668,88 @@ describe('useGeometryWorker', () => {
     act(() => result.current.sync(reopened));
     expect(worker.postMessage).toHaveBeenCalledTimes(2);
     expect(result.current.isReadyFor(reopened)).toBe(true);
+  });
+
+  it('hands the retained live result, typed record included, to the reopened document (#3149)', () => {
+    installWorker();
+    const document = createProjectDocument('Typed record', toUserId('user'));
+    const manager = { document } as CommandManager;
+    const onRetained =
+      vi.fn<(document: ProjectDocument, live: DerivedState) => void>();
+    const { result } = renderHook(() =>
+      useGeometryWorker({
+        manager: () => manager,
+        onDerived: vi.fn(),
+        onRetained,
+        onError: vi.fn()
+      })
+    );
+    const worker = FakeWorker.instances[0]!;
+    const featureWarnings: FeatureWarning[] = [
+      {
+        featureId: toFeatureId('feature_join'),
+        featureName: 'Join',
+        message: 'Feature "Join": refused.',
+        kind: 'refusal'
+      }
+    ];
+    const live = {
+      ...document.derived,
+      warnings: ['Feature "Join": refused.'],
+      featureWarnings
+    };
+    act(() => {
+      result.current.sync(document);
+      worker.emit({
+        type: 'sync',
+        ok: true,
+        projectId: document.projectId,
+        version: document.version,
+        derived: live
+      });
+      worker.emit({
+        type: 'state',
+        phase: 'ready',
+        projectId: document.projectId,
+        version: document.version,
+        stale: false
+      });
+    });
+    act(() => result.current.sync(null));
+    // Other geometry inputs: nothing is retained, so nothing is re-keyed.
+    const edited = addPrimitiveFeature(document, {
+      name: 'Box',
+      primitiveKind: 'box',
+      dimensions: { width: 1, height: 1, depth: 1 }
+    });
+    expect(result.current.retainReadyGeometry(edited)).toBe(false);
+    expect(onRetained).not.toHaveBeenCalled();
+    // A copy that arrived without the warnings (a room echo): the record
+    // would mark a failure its Diagnostics list cannot show.
+    const echoed = {
+      ...document,
+      version: document.version + 1,
+      derived: { ...document.derived, warnings: [] }
+    };
+    act(() => {
+      expect(result.current.retainReadyGeometry(echoed)).toBe(true);
+    });
+    expect(onRetained).not.toHaveBeenCalled();
+    // The stored copy: the same inputs and warnings under a new `derived`,
+    // no record.
+    const reopened = {
+      ...document,
+      version: document.version + 2,
+      derived: { ...document.derived, warnings: [...live.warnings] }
+    };
+    act(() => {
+      expect(result.current.retainReadyGeometry(reopened)).toBe(true);
+      manager.document = reopened;
+    });
+    expect(onRetained).toHaveBeenCalledOnce();
+    const [retainedFor, retained] = onRetained.mock.calls[0]!;
+    expect(retainedFor).toBe(reopened);
+    expect(retained.featureWarnings).toEqual(featureWarnings);
   });
 
   it.each(['sync', 'projection-delta'] as const)(
@@ -1806,6 +2139,156 @@ describe('useGeometryWorker', () => {
     );
   });
 
+  it('says every model stalled once the worker is out of restarts, whatever an edit invalidates (#3000)', async () => {
+    installWorker();
+    const document = createProjectDocument('Out of restarts', toUserId('user'));
+    const { result } = renderHook(() =>
+      useGeometryWorker({
+        manager: () => null,
+        onDerived: vi.fn(),
+        onError: vi.fn()
+      })
+    );
+    for (let crash = 0; crash < 3; crash += 1) {
+      const current = FakeWorker.instances.at(-1)!;
+      await act(async () => {
+        current.onerror?.({} as ErrorEvent);
+      });
+      // A restart is still to come: the model may yet finish.
+      expect(
+        stalledFor(result.current.stall, result.current.liveSequence, document)
+      ).toBeNull();
+    }
+    await act(async () => {
+      FakeWorker.instances.at(-1)!.onerror?.({} as ErrorEvent);
+    });
+    const reason = stalledFor(
+      result.current.stall,
+      result.current.liveSequence,
+      document
+    );
+    expect(reason).toMatch(/could not be restarted; reload the page/);
+    // An edit resets the phase, but no worker is left to build it.
+    act(() => {
+      result.current.invalidate();
+      result.current.sync(document);
+    });
+    expect(result.current.state.phase).toBe('starting');
+    expect(
+      stalledFor(result.current.stall, result.current.liveSequence, document)
+    ).toBe(reason);
+    expect(
+      stalledFor(
+        result.current.stall,
+        result.current.liveSequence,
+        createProjectDocument('Another', toUserId('user'))
+      )
+    ).toBe(reason);
+  });
+
+  it('reads a stall only of the broadcast last posted, until the worker takes it back (#3000)', () => {
+    installWorker();
+    const document = createProjectDocument('Stalled', toUserId('user'));
+    const manager = { document } as CommandManager;
+    const { result } = renderHook(() =>
+      useGeometryWorker({
+        manager: () => manager,
+        onDerived: vi.fn(),
+        onError: vi.fn()
+      })
+    );
+    const worker = FakeWorker.instances[0]!;
+    const read = (of: ProjectDocument = document) =>
+      stalledFor(result.current.stall, result.current.liveSequence, of);
+    const sequences = () =>
+      worker.postMessage.mock.calls.flatMap(([message]) =>
+        (message as { type?: string }).type === 'sync' &&
+        !(message as { requestId?: string }).requestId
+          ? [(message as { liveSequence?: number }).liveSequence]
+          : []
+      );
+    const stalled = (liveSequence: number, reason = 'Never.') =>
+      ({
+        type: 'live-stalled',
+        projectId: document.projectId,
+        version: document.version,
+        liveSequence,
+        reason
+      }) as const;
+    act(() => result.current.sync(document));
+    const first = sequences().at(-1)!;
+    expect(first).toEqual(expect.any(Number));
+    act(() => worker.emit(stalled(first)));
+    expect(result.current.liveSequence).toBe(first);
+    expect(read()).toBe('Never.');
+    // Said of this revision only.
+    expect(read({ ...document, version: document.version + 1 })).toBeNull();
+    // The worker runs it again by itself (the connection came back, or
+    // went, so its return will): it takes the stall back.
+    act(() => worker.emit(stalled(first, '')));
+    expect(read()).toBeNull();
+    act(() => worker.emit(stalled(first)));
+    expect(read()).toBe('Never.');
+    // A re-sync of the same revision is posted: the stall no longer reads,
+    // and one said of the earlier broadcast that arrives after it is never
+    // taken.
+    act(() => {
+      result.current.invalidate();
+      result.current.sync(document);
+    });
+    expect(sequences().at(-1)).toBe(first + 1);
+    act(() => worker.emit(stalled(0)));
+    expect(read()).toBeNull();
+    act(() => worker.emit(stalled(first)));
+    expect(read()).toBeNull();
+    act(() => worker.emit(stalled(first + 1)));
+    expect(read()).toBe('Never.');
+  });
+
+  it('reads a stalled draft display by its content, under any version (#3000)', () => {
+    installWorker();
+    const document = addPrimitiveFeature(
+      createProjectDocument('Draft', toUserId('user')),
+      {
+        name: 'Box',
+        primitiveKind: 'box',
+        dimensions: { width: 1, height: 1, depth: 1 }
+      }
+    );
+    const { result } = renderHook(() =>
+      useGeometryWorker({
+        manager: () => ({ document }) as CommandManager,
+        onDerived: vi.fn(),
+        onError: vi.fn()
+      })
+    );
+    const worker = FakeWorker.instances[0]!;
+    act(() => result.current.sync(document));
+    act(() =>
+      worker.emit({
+        type: 'live-stalled',
+        projectId: document.projectId,
+        version: document.version,
+        liveSequence: (
+          worker.postMessage.mock.calls.at(-1)![0] as { liveSequence: number }
+        ).liveSequence,
+        contentKey: geometryContentKey(document),
+        reason: 'No full-quality display.'
+      })
+    );
+    const read = (of: ProjectDocument) =>
+      stalledFor(result.current.stall, result.current.liveSequence, of);
+    expect(read({ ...document, version: document.version + 1 })).toBe(
+      'No full-quality display.'
+    );
+    const edited = addPrimitiveFeature(document, {
+      name: 'Second box',
+      primitiveKind: 'box',
+      dimensions: { width: 2, height: 1, depth: 1 }
+    });
+    expect(read(edited)).toBeNull();
+  });
+
   it('stops retrying missing worker assets and offers a connection and reload action', async () => {
     installWorker();
     vi.stubEnv('OZ_BUILD_COMMIT', 'old-build');
@@ -2101,7 +2584,8 @@ describe('useGeometryWorker', () => {
         expect(FakeWorker.instances[1]!.postMessage).toHaveBeenCalledWith({
           type: 'sync',
           document,
-          lineageDemand: []
+          lineageDemand: [],
+          liveSequence: expect.any(Number) as unknown
         });
       }
     );
@@ -2190,7 +2674,8 @@ describe('useGeometryWorker', () => {
       expect(second.postMessage).toHaveBeenCalledWith({
         type: 'sync',
         document,
-        lineageDemand: []
+        lineageDemand: [],
+        liveSequence: expect.any(Number) as unknown
       });
     });
 
@@ -2504,7 +2989,8 @@ describe('useGeometryWorker', () => {
       expect(FakeWorker.instances[1]!.postMessage).toHaveBeenCalledWith({
         type: 'sync',
         document: edited,
-        lineageDemand: []
+        lineageDemand: [],
+        liveSequence: expect.any(Number) as unknown
       });
       await exported;
     });

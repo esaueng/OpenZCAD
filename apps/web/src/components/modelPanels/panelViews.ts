@@ -89,6 +89,19 @@ export interface HistoryTextDraft {
   baseVersion: number;
   /** The history printed from the document the edit began on. */
   baseText: string;
+  /**
+   * Check found a problem in this draft (#2303). Apply waits until a Check
+   * passes: edits keep the mark, and so does closing the dialog.
+   */
+  refused?: boolean;
+  /**
+   * The exact check refused this text at its last Apply, in its own words
+   * (#2141): kept through Check, Copy and closing the dialog, dropped with
+   * any edit.
+   */
+  rebuildRefusal?: string;
+  /** The Apply checking this very draft, which alone may set the above. */
+  applyMark?: symbol;
 }
 
 /**

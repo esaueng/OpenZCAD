@@ -144,3 +144,87 @@ describe('compact All tools search', () => {
     expect(search[0]).not.toMatch(/position\s*:\s*(sticky|fixed)/);
   });
 });
+
+/** The iPhone polish pass: fewer surfaces, one voice, accent for what is on. */
+describe('compact polish', () => {
+  const touch = readFileSync(
+    join(resolve(__dirname), 'components', 'touch-workspace.css'),
+    'utf8'
+  ).replace(/\/\*[\s\S]*?\*\//g, '');
+
+  it('shows a closed revision as its name and time, its actions once opened', () => {
+    expect(
+      rules(
+        css,
+        '.compact-panel-list .revision-row:not(.is-open) .revision-actions'
+      ).join('')
+    ).toMatch(/display:\s*none/);
+    // Opened, nothing hides them: they are named in words (I82).
+    expect(
+      selectorsWith(css, /display:\s*none/).filter((selector) =>
+        /\.revision-row\.is-open[^,]*\.revision-actions/.test(selector)
+      )
+    ).toEqual([]);
+  });
+
+  it('keeps a held row and the sheet it opens from selecting text, fields editable', () => {
+    const held = rules(css, '.compact-row-face, .compact-action-sheet').join(
+      ''
+    );
+    expect(held).toMatch(/-webkit-touch-callout:\s*none/);
+    expect(held).toMatch(/-webkit-user-select:\s*none/);
+    expect(held).toMatch(/(^|[^-])user-select:\s*none/);
+    expect(
+      rules(css, '.compact-row-face :is(input, textarea)').join('')
+    ).toMatch(/-webkit-user-select:\s*text/);
+  });
+
+  it('draws a step’s value in the row’s type with even digits', () => {
+    expect(rules(css, '.compact-row-value').join('')).toMatch(
+      /font-variant-numeric:\s*tabular-nums/
+    );
+  });
+
+  it('keeps the tool row and the panel bar one surface', () => {
+    const tabs = rules(css, '.compact-tabs').join('');
+    expect(tabs).toMatch(/background:\s*var\(--color-surface\)/);
+    expect(tabs).not.toMatch(/border-top/);
+  });
+
+  it('draws the folded inspection palette as a quiet button, not accent', () => {
+    const folded = rules(
+      touch,
+      '.inspect-palette.is-collapsed .inspect-palette-grip'
+    ).join('');
+    expect(folded).not.toMatch(/--color-accent/);
+    expect(folded).not.toMatch(/background:/);
+  });
+
+  it('draws every Comments field at the no-zoom size on the phone', () => {
+    for (const selector of [
+      '.compact-panel-body .comment-composer textarea',
+      '.compact-panel-body .comments-visitor-name input'
+    ]) {
+      const field = rules(css, selector).join('');
+      expect(field, selector).toMatch(/font-size:\s*16px/);
+      expect(field, selector).toMatch(/min-height:\s*var\(--compact-target\)/);
+    }
+  });
+
+  it('leads a top-level sheet with its title, the grip centred above', () => {
+    expect(
+      rules(css, '.compact-sheet-head.is-top-level .compact-sheet-grip').join(
+        ''
+      )
+    ).toMatch(/left:\s*50%/);
+    expect(
+      rules(css, '.compact-sheet-head.is-top-level .compact-sheet-title').join(
+        ''
+      )
+    ).toMatch(/font-size:\s*20px/);
+    // Close keeps a finger's 44px target around its 30px disc.
+    const close = rules(css, '.compact-sheet-close').join('');
+    expect(close).toMatch(/padding:\s*7px/);
+    expect(close).toMatch(/background-clip:\s*content-box/);
+  });
+});

@@ -8,6 +8,7 @@ import {
   moveFacesJournalFaceMap,
   planeCarrier,
   retiredPositionalFaceMap,
+  resizedFilletLineage,
   sameAnalyticCarrier
 } from './exact-lineage-builders';
 import type { RemusKernel } from './remus-runtime';
@@ -72,6 +73,8 @@ import {
   faceWitnessOf,
   registerSolidWitnesses
 } from './exact-witnesses';
+import { referenceRecaptureHooks } from './reference-recapture-slot';
+import { legacyBossMatches } from './legacy-boss-contact';
 import { surfaceTypeOf } from './exact-sync-memo';
 import {
   DIRECT_EDIT_TOLERANCE,
@@ -168,6 +171,7 @@ import {
   sameBlendCarrier
 } from './exact-direct-edit-reblend';
 import { withResizeBlendRefusal } from './exact-resize-blend-refusal';
+import { editImportedFeature } from './exact-imported-feature';
 
 // The restored drag source is immutable. Exact face digests keep its costly
 // area/domain measurement reusable without trusting recycled handle numbers.
@@ -186,12 +190,20 @@ function previewSourceGeometry(kernel: RemusKernel, face: number) {
   ).geometry;
 }
 
+type DirectEditFacePick = Pick<
+  DxfFaceSelector,
+  'faceHash' | 'faceReference'
+> & {
+  kind?: string;
+  concavity?: 'boss' | 'hole';
+};
+
 /**
  * Reference-first per ADR-013, exactly like fillet/chamfer edges: a stored
  * face hash embeds radius-dependent measurements (a cap's perimeter, a
  * wall's radius), so only the lineage identity survives an upstream
  * parametric edit. Operations saved without a v5 reference keep the hash
- * resolver and its diagnostics byte-for-byte; a v5 lineage failure is
+ * resolver, including its historical aliases; a v5 lineage failure is
  * terminal while lineage is available. Without lineage, fallback still
  * requires a unique complete witness; a hash alone cannot vouch for a v5 pick.
  */
@@ -199,7 +211,7 @@ export function resolveDirectEditFace(
   kernel: RemusKernel,
   target: ExactShape,
   solid: number,
-  operation: Pick<DxfFaceSelector, 'faceHash' | 'faceReference'>
+  operation: DirectEditFacePick
 ): { face: number; viaLineage: boolean } {
   return resolveDirectEditFaceInSolids(
     kernel,
@@ -212,17 +224,34 @@ export function resolveDirectEditFace(
 function resolveDirectEditFaceInSolids(
   kernel: RemusKernel,
   solids: readonly number[],
-  operation: Pick<DxfFaceSelector, 'faceHash' | 'faceReference'>,
+  operation: DirectEditFacePick,
   lineage: RemusLineageState | undefined
 ): { face: number; viaLineage: boolean } {
   const reference = operation.faceReference;
   if (!reference) {
     // Include the legacy fingerprint aliases, and require uniqueness across
     // the entire body rather than taking the first solid with a match.
-    const matches = solids.flatMap(
+    let matches = solids.flatMap(
       (solid) =>
         faceHandlesByFingerprint(kernel, solid).get(operation.faceHash) ?? []
     );
+    // Hash-only histories predating the smooth boss corner. The resize
+    // still checks the recorded radius and both ends of the cylinder axis.
+    if (
+      matches.length === 0 &&
+      operation.kind === 'resize-cylindrical-face' &&
+      operation.concavity === 'boss'
+    ) {
+      matches = solids.flatMap((solid) =>
+        legacyBossMatches(kernel, solid, operation.faceHash)
+      );
+      if (matches.length === 1) {
+        referenceRecaptureHooks()?.noteFaceAlias?.(
+          operation.faceHash,
+          faceWitnessOf(kernel, matches[0]!)
+        );
+      }
+    }
     if (matches.length === 0) {
       throw unresolvedReferenceError(
         'face',
@@ -411,8 +440,8 @@ export function resolveFaceByFingerprint(
  * - a shoulder, facing into the wall's span (a counterbore's or a blind
  *   stepped bore's shoulder, with material just past the end), or
  * - the ceiling of a coaxial pocket: facing away from the wall, and bounded
- *   by a full circle of a coaxial cylinder wider than the wall that runs on,
- *   as a full circle again, past its plane. A full circle bounding the plane
+ *   by a full circle of a coaxial cylinder wider than the wall that runs on
+ *   past its plane, to a far rim of any shape. A full circle bounding the plane
  *   face around the rim is that face's outer loop, so the cylinder is a
  *   pocket's concave wall; a raised pad's convex arc is not one.
  * An end is also held when every face across its rim is either such a
@@ -517,29 +546,71 @@ function throughHoleHeldEnds(
       ? measured.normal
       : null;
   };
-  // A coaxial cylinder of `radius` whose far rim lies past the plane at `at`.
+  // A pocket's concave wall: a cylinder of `radius` across the ceiling's full
+  // circle at `ceiling`, lying wholly past it and running on past it. The
+  // full circle lies on it, so it is coaxial. Its far rim may be any curve:
+  // a pocket can exit through a slanted face, where that rim is an ellipse,
+  // not a circle (#2800). Its reach is read at 65 points along each edge's
+  // exact curve, which find an elliptical arc's deepest point between its
+  // ends to within about 0.1% of its depth; neither the arc's vertices nor
+  // the kernel's domain (read from them) show it. Every such point lies on
+  // the wall, so a wall found to run on does. Its outward normal must point
+  // toward the axis: a raised pad's convex wall is not a pocket's, even
+  // where it stays past the bore's end. A value the kernel cannot read
+  // throws, and is refused.
   const pocketWall = (
     candidate: number,
     radius: number,
-    at: number,
+    ceiling: number,
     outward: number
   ) => {
     const measured = measureFaceGeometry(kernel, candidate);
     if (
       measured?.surfaceType !== 'cylinder' ||
-      measured.radius === undefined ||
-      Math.abs(measured.radius - radius) > tolerance
-    ) {
+      !(Math.abs(measured.radius! - radius) <= tolerance)
+    )
+      return false;
+    const vector = (values: ArrayLike<number>) =>
+      finiteVec3(Array.from(values))!;
+    // The offset of a point from `axisStart`.
+    const offset = (values: ArrayLike<number>) =>
+      subtract(vector(values), geometry.axisStart);
+    try {
+      let deepest = 0;
+      for (const edge of kernel.getFaceEdges(candidate)) {
+        const [from, to] = kernel.getEdgeParamSpan(edge);
+        // 1/64 is exact, so the last step lands on the end.
+        for (let step = 0; step <= 1; step += 1 / 64) {
+          const reach =
+            (dot(
+              offset(
+                kernel.evaluateEdgeCurve(edge, from! + (to! - from!) * step)
+              ),
+              axis
+            ) -
+              ceiling) *
+            outward;
+          if (reach < -tolerance) return false;
+          deepest = Math.max(deepest, reach);
+        }
+      }
+      // A cylinder's normal is square to its own axis, so against a point's
+      // offset from that axis it reads the radial direction exactly, at any
+      // point of the surface and however the wall is tilted.
+      const [u, , v] = kernel.getSurfaceDomain(candidate);
+      return (
+        deepest > DIRECT_EDIT_TOLERANCE &&
+        dot(
+          vector(kernel.evaluateSurfaceNormal(candidate, u!, v!)),
+          subtract(
+            vector(kernel.evaluateSurface(candidate, u!, v!)),
+            measured.axisStart!
+          )
+        ) < 0
+      );
+    } catch {
       return false;
     }
-    return Array.from(kernel.getFaceEdges(candidate)).some((edge) => {
-      const circle = circleOf(edge);
-      return (
-        circle !== null &&
-        Math.abs(circle.radius - radius) <= tolerance &&
-        (circle.at - at) * outward > DIRECT_EDIT_TOLERANCE
-      );
-    });
   };
   // A coaxial cone or torus across the rim at `at` that runs from the rim
   // inward and past the end, never wider than the wall nor back along it.
@@ -805,7 +876,7 @@ function throughHoleHeldEnds(
           Math.abs(circle.at - at) <= tolerance &&
           circle.radius > geometry.radius + tolerance &&
           across(edge, plane).some((wall) =>
-            pocketWall(wall, circle.radius, at, outward)
+            pocketWall(wall, circle.radius, circle.at, outward)
           )
         )
           found.push(circle.radius);
@@ -2438,14 +2509,33 @@ function removeFaces(
   try {
     output = kernel.defeature(solid, Uint32Array.from(handles));
   } catch (error) {
-    const detail =
-      error instanceof Error
-        ? error.message
-        : 'the kernel rejected the defeature';
-    throw new Error(
-      `Removing the ${handles.length} selected faces failed: ${detail}. To close an opening, select every face around it.`,
-      { cause: error }
-    );
+    // `defeature` extends only planar neighbours. Remus's general face-set
+    // delete also closes gaps between curved faces (a pipe tee's seam
+    // fillet back to its two walls). It runs only where `defeature`
+    // refused, so an edit that built before builds the same body now.
+    const closed = deleteFacesFallback(kernel, solid, handles);
+    if (closed !== undefined) {
+      // The face-set delete already merges the faces of one carrier across
+      // the gap. Unifying again is not only redundant: on a pipe tee whose
+      // walls are split into patches, the kernel's face unification merges
+      // them into a body with open edges and half the volume that still
+      // validates strictly (Remus 2026.3.31). Validate only.
+      requireValidSolid(
+        kernel,
+        closed,
+        'Removing the selected faces did not produce a valid solid.'
+      );
+      return closed;
+    } else {
+      const detail =
+        error instanceof Error
+          ? error.message
+          : 'the kernel rejected the defeature';
+      throw new Error(
+        `Removing the ${handles.length} selected faces failed: ${detail}. To close an opening, select every face around it.`,
+        { cause: error }
+      );
+    }
   }
   unifyAndRequireValidSolid(
     kernel,
@@ -2453,6 +2543,37 @@ function removeFaces(
     'Removing the selected faces did not produce a valid solid.'
   );
   return output;
+}
+
+/**
+ * Remus's general face-set delete (`deleteFaces`, Remus 2026.3.31), or
+ * `undefined` when the kernel has no such binding or refuses too. The kernel
+ * checks its own result (both validators, a closed mesh, the volume change
+ * the wound edges call for) and rolls back on a refusal.
+ */
+function deleteFacesFallback(
+  kernel: RemusKernel,
+  solid: number,
+  handles: readonly number[]
+): number | undefined {
+  const deleteFaces = (
+    kernel as unknown as {
+      deleteFaces?: (
+        solid: number,
+        faces: Uint32Array,
+        options?: string | null
+      ) => string;
+    }
+  ).deleteFaces;
+  if (typeof deleteFaces !== 'function') return undefined;
+  try {
+    const result = JSON.parse(
+      deleteFaces.call(kernel, solid, Uint32Array.from(handles), null)
+    ) as { solid?: unknown };
+    return typeof result.solid === 'number' ? result.solid : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Cosine within which two face normals count as the same direction. */
@@ -2478,13 +2599,15 @@ const OFFSET_SET_DIRECTION_ORDER_TOLERANCE = 1e-9;
 
 /**
  * The refusal for a face set two of whose faces point opposite ways, such as
- * a top and the bottom under it: one signed offset would thicken one and thin
- * the other. The workspace refuses such a set up front in these words
+ * a top and the bottom under it. It names the guard and nothing more: every
+ * face of a set moves along its own outward normal, so one positive offset
+ * would move a top and a bottom both outward, not thin either (#2320). The
+ * workspace refuses such a set up front in these words
  * (`OFFSET_SET_OPPOSITE_NORMALS`, pinned to this by
  * `test/offset-faces-workspace.test.ts`).
  */
 export const OFFSET_FACES_OPPOSITE_NORMALS =
-  'The selected faces face opposite ways, so one offset would thicken one and thin the other. Offset them separately.';
+  'Offset Faces cannot edit faces that point in opposite directions together. Offset them separately.';
 
 /** Face N (1-based, N ≥ 2) of an offset set no longer resolves as picked. */
 function offsetSetFaceDrifted(index: number, cause?: unknown): Error {
@@ -3404,6 +3527,46 @@ export function applyDirectEdit(
   if (operation.kind === 'set-face-distance') {
     return setFaceDistance(kernel, target, solid, face, operation, scope);
   }
+  if (operation.kind === 'edit-feature') {
+    // The kernel reads the feature again, checks the recorded expectation
+    // and its own result. Faces it leaves on their carriers keep their
+    // names; the resized or new ones are named by the edit.
+    const sourceCandidates = target.lineage
+      ? topologyCandidatesForSolid(kernel, solid)
+      : [];
+    const { solid: output, fittedBand } = editImportedFeature(
+      kernel,
+      solid,
+      face,
+      operation,
+      scope
+    );
+    if (output === solid) return target;
+    const edited = predictedCarrierEdit(
+      kernel,
+      target,
+      sourceCandidates,
+      output,
+      new Map(),
+      producingFeatureId
+    );
+    if (
+      fittedBand &&
+      producingFeatureId &&
+      edited.lineage &&
+      !deferOutputLineage
+    ) {
+      edited.lineage = resizedFilletLineage(
+        kernel,
+        solid,
+        output,
+        fittedBand,
+        producingFeatureId,
+        edited.lineage
+      );
+    }
+    return edited;
+  }
 
   const geometry =
     deferOutputLineage &&
@@ -3506,7 +3669,7 @@ export function applyDirectEdit(
     const analytic = tryExactAnalyticCylinderCapOffset(
       kernel,
       solid,
-      face,
+      geometry,
       offset
     );
     // A drag preview moves the same face of the same restored source every

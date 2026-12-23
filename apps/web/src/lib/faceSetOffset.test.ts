@@ -145,6 +145,18 @@ describe('face set offset', () => {
     ).toThrow(OFFSET_SET_OPPOSITE_NORMALS);
   });
 
+  it('names the guard, not a thinning the offset would not cause (#2320)', () => {
+    // Each face of a set moves along its own outward normal, so a positive
+    // offset of a top and the bottom under it moves both outward. The
+    // refusal says only that the set is not taken together.
+    expect(() =>
+      faceSetOffsetStart(slottedBlock(), [pick(wall), pick(otherWall)])
+    ).toThrow(
+      'Offset Faces cannot edit faces that point in opposite directions together. Offset them separately.'
+    );
+    expect(OFFSET_SET_OPPOSITE_NORMALS).not.toMatch(/thicken|thin/);
+  });
+
   it('orders a chained set by plane, the plane the move leads with first', () => {
     const input = {
       document: slottedBlock(),

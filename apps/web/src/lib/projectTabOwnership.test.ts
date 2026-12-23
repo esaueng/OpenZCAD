@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   claimProjectOwnership,
+  pinProjectStorageAcquisition,
   trackProjectStorage,
   writeOwnedProjectStorage,
   writeUnclaimedProjectStorage
@@ -423,5 +424,88 @@ describe('writes made before a tab claims the project', () => {
     expect(heldAtCommit).toBe(false);
     owner.giveUp();
     taker.giveUp();
+  });
+
+  it('keeps a write fenced once the project is lost, even after it is regained', async () => {
+    withLockManager();
+    const ownerHandlers = {
+      onAnswered: vi.fn(),
+      onPromoted: vi.fn(),
+      onLost: vi.fn()
+    };
+    const owner = trackProjectStorage('project_a', ownerHandlers);
+    await owner.ownership.settled;
+    const read = () => owner.ownership;
+    // Pinned before the loss, as a freshness pull pins its writes.
+    const pinned = pinProjectStorageAcquisition(read);
+    expect(pinned()).toBe(owner.ownership);
+    let started = false;
+    let commit: () => void = () => undefined;
+    const committing = new Promise<void>((resolve) => {
+      commit = resolve;
+    });
+    let heldAtCommit: boolean | null = null;
+    const written = writeOwnedProjectStorage(read, 'project_a', async (held) => {
+      started = true;
+      await committing;
+      heldAtCommit = held();
+      if (!heldAtCommit) throw new Error('fenced');
+    });
+    await vi.waitFor(() => expect(started).toBe(true));
+    const taker = trackProjectStorage('project_a', {
+      onAnswered: vi.fn(),
+      onPromoted: vi.fn()
+    });
+    await taker.ownership.settled;
+    await expect(taker.takeOver()).resolves.toBe(true);
+    await vi.waitFor(() =>
+      expect(ownerHandlers.onLost).toHaveBeenCalledTimes(1)
+    );
+    // The taker saves and goes away: the owner is promoted back, and the
+    // same record says `owned` again.
+    taker.giveUp();
+    await vi.waitFor(() =>
+      expect(ownerHandlers.onPromoted).toHaveBeenCalledTimes(1)
+    );
+    expect(owner.ownership.owned).toBe(true);
+
+    commit();
+    await expect(written).resolves.toBe(false);
+    expect(heldAtCommit).toBe(false);
+    // The pinned read refuses for good; a fresh write is this tenure's.
+    expect(pinned()).toBeNull();
+    const fresh = vi.fn(async (held: () => boolean) => {
+      expect(held()).toBe(true);
+    });
+    await expect(
+      writeOwnedProjectStorage(pinned, 'project_a', fresh)
+    ).resolves.toBe(false);
+    expect(fresh).not.toHaveBeenCalled();
+    await expect(
+      writeOwnedProjectStorage(read, 'project_a', fresh)
+    ).resolves.toBe(true);
+    expect(fresh).toHaveBeenCalledTimes(1);
+    owner.giveUp();
+  });
+
+  it('pins nothing for a tab that does not own the project', async () => {
+    withLockManager();
+    const owner = trackProjectStorage('project_a', {
+      onAnswered: vi.fn(),
+      onPromoted: vi.fn()
+    });
+    await owner.ownership.settled;
+    const waiting = trackProjectStorage('project_a', {
+      onAnswered: vi.fn(),
+      onPromoted: vi.fn()
+    });
+    await waiting.ownership.settled;
+    const pinned = pinProjectStorageAcquisition(() => waiting.ownership);
+    expect(pinned()).toBeNull();
+    // Promoted later: still not the pinned (absent) tenure.
+    owner.giveUp();
+    await vi.waitFor(() => expect(waiting.ownership.owned).toBe(true));
+    expect(pinned()).toBeNull();
+    waiting.giveUp();
   });
 });

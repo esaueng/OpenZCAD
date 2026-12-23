@@ -550,14 +550,14 @@ function LostMeasurementList({
         {check.lost.map((row) => (
           <li key={row.id}>
             <strong>{row.label}</strong>
-            <span>
-              Its faces or edges cannot be matched in the converted model. The
-              last reading is kept, converted; measure it again after
-              converting.
-            </span>
           </li>
         ))}
       </ul>
+      {/* Said once for the list, not repeated on every row. */}
+      <p className="convert-units-lost-note">
+        Their faces or edges cannot be matched in the converted model. Each
+        keeps its last reading, converted; measure it again after converting.
+      </p>
     </div>
   );
 }

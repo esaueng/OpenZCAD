@@ -2,22 +2,29 @@ import { describe, expect, it } from 'vitest';
 import {
   addPrimitiveFeature,
   addSketchFeature,
+  booleanBodies,
   createProjectDocument,
   extrudeSketch,
   filletEdges,
-  numberedBodyName
+  importStepBody,
+  numberedBodyName,
+  transformBody
 } from '@openzcad/document-core';
 import {
   toUserId,
+  transformStampBodyIds,
   type BodyId,
   type BodyRepresentation,
   type FaceTopology,
   type FeatureId,
+  type FeatureNode,
   type ProjectDocument
 } from '@openzcad/shared';
 import {
   faceNamerFor,
   faceProducingFeature,
+  hasImportedStepFaceSource,
+  isCarriedStepBlend,
   producedFaceName,
   producedFaceNames
 } from './faceProducerName';
@@ -38,7 +45,7 @@ function box(document: ProjectDocument, numbered = true): ProjectDocument {
 function featureOfBody(document: ProjectDocument, bodyId: BodyId) {
   return Object.values(document.nodes).find(
     (node) => node.kind === 'feature' && node.bodyId === bodyId
-  ) as { featureId: FeatureId; name: string };
+  ) as FeatureNode;
 }
 
 /** A planar face carrying a current lineage reference. */
@@ -97,6 +104,84 @@ function plateWithBoss(operation: 'add' | 'cut') {
 }
 
 describe('faces named by the feature that made them', () => {
+  it('follows only a current copied STEP face for validation and keeps the copy name', () => {
+    const imported = importStepBody(createProjectDocument('Pipe', user), {
+      name: 'Import',
+      artifactId: 'pipe',
+      sourceName: 'pipe.step',
+      stepText: 'STEP'
+    });
+    const copy = transformBody(imported.document, {
+      name: 'Move copy',
+      targetBodyId: imported.bodyId,
+      translation: { x: 40, y: 0, z: 0 },
+      copy: true
+    });
+    const tool = box(copy.document);
+    const native = transformBody(tool, {
+      name: 'Tool copy',
+      targetBodyId: tool.bodyOrder.at(-1)!,
+      translation: { x: 40, y: 0, z: 0 },
+      copy: true
+    });
+    const { document, bodyId } = booleanBodies(native.document, {
+      name: 'Cut',
+      operation: 'subtract',
+      targetBodyIds: [copy.bodyId, native.bodyId]
+    });
+    const cut = featureOfBody(document, bodyId);
+    const operand = (slot: number, name: string) =>
+      face(7, cut.featureId, `boolean.face.operand.${slot}.${name}`);
+    const step = 'import.step.face.4881c57b';
+    const wall = operand(0, step);
+    expect(faceProducingFeature(document, wall)?.name).toBe('Move copy');
+    expect(hasImportedStepFaceSource(document, wall)).toBe(true);
+    for (const other of [
+      { ...wall, hash: 8 },
+      operand(0, 'primitive.cylinder.face.wall'),
+      operand(0, `direct-edit.resize-blend.band.${step}`),
+      operand(1, 'primitive.box.face.z-max'),
+      operand(1, step),
+      operand(2, step)
+    ])
+      expect(hasImportedStepFaceSource(document, other)).toBe(false);
+  });
+
+  it('traces a Boolean operand on the second linked STEP copy', () => {
+    const imported = importStepBody(createProjectDocument('Pipe', user), {
+      name: 'Import',
+      artifactId: 'pipe',
+      sourceName: 'pipe.step',
+      stepText: 'STEP'
+    });
+    const copies = transformBody(imported.document, {
+      name: 'Copies',
+      targetBodyId: imported.bodyId,
+      translation: { x: 40, y: 0, z: 0 },
+      copy: true,
+      stamps: 2
+    });
+    const owner = featureOfBody(copies.document, copies.bodyId);
+    const second = transformStampBodyIds(owner.data)[0]!;
+    const tool = box(copies.document);
+    const { document, bodyId } = booleanBodies(tool, {
+      name: 'Cut',
+      operation: 'subtract',
+      targetBodyIds: [second, tool.bodyOrder.at(-1)!]
+    });
+    const cut = featureOfBody(document, bodyId);
+    const wall = face(
+      7,
+      cut.featureId,
+      'boolean.face.operand.0.import.step.face.4881c57b'
+    );
+    expect(hasImportedStepFaceSource(document, wall)).toBe(true);
+    expect(hasImportedStepFaceSource(document, { ...wall, hash: 8 })).toBe(
+      false
+    );
+    expect(faceProducingFeature(document, wall)).toBeNull();
+  });
+
   it('reads a primitive face as its numbered body', () => {
     const document = box(box(createProjectDocument('Boxes', user)));
     const second = featureOfBody(document, document.bodyOrder[1]!);
@@ -131,6 +216,76 @@ describe('faces named by the feature that made them', () => {
         (name) => name?.name
       )
     ).toEqual(['Box 1 · Top face', 'Boss · Top face', 'Boss · Front face']);
+  });
+
+  it('distinguishes a carried STEP band from a new round on the same body', () => {
+    const imported = importStepBody(createProjectDocument('Pipe', user), {
+      name: 'Import',
+      artifactId: 'pipe',
+      sourceName: 'pipe.step',
+      stepText: 'STEP'
+    });
+    const { document, bodyId } = filletEdges(imported.document, {
+      name: 'Fillet',
+      targetBodyId: imported.bodyId,
+      edgeHashes: [9],
+      size: 3
+    });
+    const band = (hash: number, producer: FeatureId): FaceTopology => {
+      const patch = face(hash, producer, 'face.blend');
+      return {
+        ...patch,
+        geometry: {
+          ...patch.geometry!,
+          surfaceType: 'bspline',
+          featureType: 'blend'
+        }
+      };
+    };
+    const source = featureOfBody(document, imported.bodyId);
+    const carried = band(1, source.featureId);
+    const native = band(2, featureOfBody(document, bodyId).featureId);
+    const body: BodyRepresentation = {
+      ...bodyWith([carried, native]),
+      bodyId,
+      source: 'fillet'
+    };
+    const pick = {
+      kind: 'face' as const,
+      bodyId,
+      hash: 1,
+      topologyId: 'face:1'
+    };
+    expect(isCarriedStepBlend(document, body, pick)).toBe(true);
+    expect(
+      isCarriedStepBlend(document, { ...body, source: 'chamfer' }, pick)
+    ).toBe(true);
+    expect(
+      isCarriedStepBlend(document, body, {
+        ...pick,
+        hash: 2,
+        topologyId: 'face:2'
+      })
+    ).toBe(false);
+    expect(
+      isCarriedStepBlend(document, body, { ...pick, topologyId: 'face:2' })
+    ).toBe(false);
+    expect(
+      isCarriedStepBlend(document, body, { ...pick, bodyId: imported.bodyId })
+    ).toBe(false);
+    for (const faces of [
+      [carried, { ...carried, topologyId: 'face:other' }],
+      [{ ...carried, reference: { ...carried.reference!, currentHash: 7 } }],
+      [face(1, source.featureId, 'step.face.plane')]
+    ]) {
+      expect(
+        isCarriedStepBlend(
+          document,
+          { ...body, topology: { faces, edges: [] } },
+          pick
+        )
+      ).toBe(false);
+    }
   });
 
   it('follows a fillet copy of a box face back to the box', () => {

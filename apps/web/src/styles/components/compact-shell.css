@@ -381,8 +381,10 @@
   justify-content: space-around;
   padding: 0 max(var(--sp-1), env(safe-area-inset-right))
     env(safe-area-inset-bottom) max(var(--sp-1), env(safe-area-inset-left));
+  /* The same surface as the sheet above it, with no rule between: the
+     tool row and the panel bar read as one bar (the iPhone polish
+     review). */
   background: var(--color-surface);
-  border-top: var(--border-thin);
   z-index: calc(var(--z-panel-float) + 2);
   transition: opacity 200ms ease-out;
 }
@@ -579,7 +581,7 @@
   padding: 0 env(safe-area-inset-right) 0 env(safe-area-inset-left);
   background: var(--color-surface);
   border-radius: var(--compact-sheet-radius) var(--compact-sheet-radius) 0 0;
-  box-shadow: var(--shadow-3);
+  box-shadow: var(--surface-rim), var(--shadow-3);
   pointer-events: auto;
   overflow: hidden;
   /* A short spring between heights. */
@@ -776,6 +778,55 @@
   color: var(--color-text);
 }
 
+/* A top-level page (a panel from the bottom bar) alone over the root:
+   its title leads at the size of an iOS sheet's, Close (and a page's one
+   tool) at the trailing edge, and the grip stays centred above both. It
+   has no Back: Back went to the same tray as Close (the iPhone polish
+   review). */
+.compact-sheet-head.is-top-level,
+.compact-sheet-head.is-top-level:has(
+    > .compact-sheet-head-actions:not(:empty)
+  ) {
+  position: relative;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  padding: 12px var(--sp-1) 0 var(--sp-3);
+}
+
+.compact-sheet-head.is-top-level > .compact-sheet-grabber,
+.compact-sheet-head.is-top-level:has(> .compact-sheet-head-actions:not(:empty))
+  > .compact-sheet-grabber {
+  grid-column: 1;
+  align-items: flex-start;
+}
+
+.compact-sheet-head.is-top-level .compact-sheet-grip {
+  position: absolute;
+  top: 6px;
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+.compact-sheet-head.is-top-level .compact-sheet-title {
+  font-size: 20px;
+}
+
+/* Close is a quiet 30px disc inside its 44px target, as an iOS sheet
+   draws it: the same mark on every sheet, apart from the page's own
+   tools beside it. */
+.compact-sheet-close {
+  padding: 7px;
+  background: var(--color-surface-hover);
+  background-clip: content-box;
+  color: var(--color-text-muted);
+}
+
+@media (hover: hover) {
+  .compact-sheet-close:hover {
+    background: var(--color-border-strong);
+    background-clip: content-box;
+  }
+}
+
 .compact-sheet-body {
   flex: 1 1 auto;
   min-height: 0;
@@ -934,7 +985,7 @@
   opacity: calc(var(--sheet-raise) * 5 - 1.25);
 }
 
-.compact-sheet.is-lowering > .compact-sheet-body[hidden]:not([data-page]) {
+.compact-sheet.is-lowering > .compact-sheet-body[hidden][data-sheet-root] {
   position: absolute;
   top: 12px;
   left: 0;
@@ -2922,7 +2973,7 @@
   background: var(--color-surface);
   border: var(--border-thin);
   border-radius: var(--radius-md);
-  box-shadow: var(--shadow-2);
+  box-shadow: var(--surface-rim), var(--shadow-2);
   font-size: 15px;
   pointer-events: auto;
 }
@@ -2973,7 +3024,7 @@
   border-radius: 999px;
   background: var(--color-surface);
   color: var(--color-text);
-  box-shadow: var(--shadow-2);
+  box-shadow: var(--surface-rim), var(--shadow-2);
   font-size: 15px;
   white-space: nowrap;
   cursor: pointer;
@@ -3114,6 +3165,12 @@
   }
 }
 
+.compact-alerts {
+  display: flex;
+  flex: none;
+  border-radius: 999px;
+}
+
 /* ── The header's warning count (slice 5) ──
    The top bar's warning badge, which the compact header stands in for:
    it opens Diagnostics in the panel sheet. */
@@ -3140,7 +3197,6 @@
 }
 
 .compact-warning-badge:focus-visible,
-.compact-row-grip:focus-visible,
 .compact-row-main:focus-visible,
 .compact-row-action:focus-visible,
 .compact-verb:focus-visible,
@@ -3157,7 +3213,6 @@
 /* The top bar's "Edit not applied" in the header: it brings back the
    refused edit, as the top bar's chip does. */
 .compact-refusal-chip {
-  /* Its words are whole: the project's name gives way first. */
   flex: 0 0 auto;
   box-sizing: border-box;
   min-width: var(--compact-target);
@@ -3190,38 +3245,57 @@
   font-weight: var(--fw-semibold);
 }
 
-/* Beside the warning count, a phone's header has no room for the chip's
-   words as well as a finger's width of the name (at 360px the name was
-   squeezed to nothing): the chip keeps its icon, a 44px button, and its
-   label says what it is. In a header 430px wide and up (its content box),
-   the words fit beside a count. */
+/* Size against the usable header after safe areas. A 440pt phone
+   cannot fit two full alerts alongside the project name and mode. */
 .compact-header {
   container: compact-header / inline-size;
 }
 
-@container compact-header (max-width: 429.98px) {
-  /* A crowded phone header (a refused edit, a warning count): the mode pill
-     is its icon alone, a finger's width, and its name stays its accessible
-     name; the project name keeps its room. */
-  .compact-header:has(> .compact-refusal-chip, > .compact-warning-badge)
+@container compact-header (width < 540px) {
+  .compact-refusal-chip {
+    justify-content: center;
+    padding-inline: var(--sp-1);
+  }
+
+  .compact-refusal-text {
+    font-size: 12px;
+  }
+
+  .compact-warning-badge {
+    padding-inline: 6px;
+    gap: 3px;
+    justify-content: center;
+  }
+
+  .compact-warning-count {
+    font-size: 13px;
+  }
+}
+
+/* Even a lone refusal would squeeze the name below a touch target. */
+@container compact-header (width < 352px) {
+  .compact-refusal-text {
+    display: none;
+  }
+}
+
+@container compact-header (400px <= width < 540px) {
+  /* Keep the mode name and disclosure arrow on larger phones. */
+  .compact-header:has(.compact-alerts) .compact-mode-button > svg:first-child {
+    display: none;
+  }
+}
+
+@container compact-header (width < 400px) {
+  .compact-header:has(.compact-alerts)
     :is(.compact-mode-label, .compact-mode-chevron) {
     display: none;
   }
 
-  .compact-header:has(> .compact-refusal-chip, > .compact-warning-badge)
-    .compact-mode-button {
+  .compact-header:has(.compact-alerts) .compact-mode-button {
     width: var(--compact-target);
     justify-content: center;
     padding: 0;
-  }
-
-  .compact-header:has(> .compact-warning-badge) .compact-refusal-chip {
-    justify-content: center;
-    padding: 0;
-  }
-
-  .compact-header:has(> .compact-warning-badge) .compact-refusal-text {
-    display: none;
   }
 }
 
@@ -3295,6 +3369,12 @@
   position: static;
   width: auto;
   max-height: none;
+  /* The sheet is its surface: a card inside it was a second edge around
+     the same few lines (the iPhone polish review). */
+  padding: 0 var(--sp-1);
+  background: transparent;
+  border: 0;
+  border-radius: 0;
   box-shadow: none;
 }
 
@@ -3302,6 +3382,104 @@
    would repeat both (4 Dec 2026 review). */
 .compact-panel-body > .comments-panel > .comments-panel-head {
   display: none;
+}
+
+/* Comments at the sheet's sizes (the iPhone polish review): the text at
+   body size, who and when over it, every action a finger's target, and
+   threads parted by hairlines rather than boxes. */
+.compact-panel-body > .comments-panel {
+  gap: var(--sp-3);
+  font-size: 17px;
+}
+
+.compact-panel-body .comments-add {
+  justify-self: stretch;
+  justify-content: center;
+  min-height: var(--compact-target);
+  font-size: 17px;
+  border-radius: var(--radius-lg);
+}
+
+.compact-panel-body .comment-threads {
+  gap: 0;
+}
+
+.compact-panel-body .comment-thread {
+  padding: var(--sp-2);
+  border-radius: var(--radius-lg);
+}
+
+.compact-panel-body .comment-thread + .comment-thread {
+  box-shadow: 0 -1px 0 var(--color-border);
+}
+
+.compact-panel-body .comment-thread.is-active,
+.compact-panel-body .comment-thread.is-active + .comment-thread {
+  box-shadow: none;
+}
+
+.compact-panel-body .comment-thread-head {
+  min-height: var(--compact-target);
+}
+
+.compact-panel-body .comment-number {
+  min-width: 24px;
+  height: 24px;
+  font-size: 13px;
+  border-radius: 12px 12px 12px 3px;
+}
+
+.compact-panel-body .comment-thread-body {
+  padding-inline-start: calc(24px + var(--sp-2));
+}
+
+.compact-panel-body .comment-author {
+  font-size: 15px;
+}
+
+.compact-panel-body :is(.comment-time, .comment-meta) {
+  font-size: 13px;
+}
+
+.compact-panel-body :is(.comment-action, .comments-resolved-toggle) {
+  min-height: var(--compact-target);
+  font-size: 15px;
+}
+
+.compact-panel-body .comment-action {
+  padding: 0 var(--sp-2);
+}
+
+.compact-panel-body .comment-action.is-icon {
+  min-width: var(--compact-target);
+  /* Its target reaches into the reply's padding, not between its name
+     and its text. */
+  margin-block: -12px;
+  padding: 0;
+}
+
+.compact-panel-body .comment-thread-actions {
+  margin-inline-start: calc(-1 * var(--sp-2));
+}
+
+.compact-panel-body .comment-composer textarea {
+  min-height: var(--compact-target);
+  padding: 10px var(--sp-3);
+  /* The no-zoom size (touchContracts). */
+  font-size: 16px;
+  border-radius: var(--radius-lg);
+}
+
+.compact-panel-body .comment-composer button {
+  min-height: var(--compact-target);
+}
+
+/* A visitor's name, signed on a shared link: a finger's field at the
+   no-zoom size, as the composer's is (review of #3322). */
+.compact-panel-body .comments-visitor-name input {
+  min-height: var(--compact-target);
+  font-size: 16px;
+  border-radius: var(--radius-md);
 }
 
 /* A line a phone's dialog can do without (4 Dec 2026 review): the mesh
@@ -3413,29 +3591,26 @@
   transition: none;
 }
 
+/* A held row opens its menu, and in History lifts to drag: the hold is
+   the row's, not WebKit's selection of its name or its callout, which
+   took the hold in the iOS app and cancelled the drag. The action sheet
+   opens under the finger still held, so it keeps its words unselected
+   too. A field in a row stays editable. */
+.compact-row-face,
+.compact-action-sheet {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.compact-row-face :is(input, textarea) {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
 .compact-row.is-selected .compact-row-face {
   color: var(--color-on-accent);
   background: var(--color-accent);
-}
-
-.compact-row-grip {
-  flex: 0 0 auto;
-  width: var(--compact-target);
-  height: var(--compact-target);
-  display: inline-grid;
-  place-items: center;
-  padding: 0;
-  border: 0;
-  border-radius: 999px;
-  background: transparent;
-  color: var(--color-text-dim);
-  cursor: grab;
-  touch-action: none;
-}
-
-.compact-row-grip[aria-disabled='true'] {
-  cursor: not-allowed;
-  opacity: var(--opacity-disabled);
 }
 
 .compact-row-main {
@@ -3445,7 +3620,9 @@
   display: flex;
   align-items: center;
   gap: var(--sp-2);
-  padding: var(--sp-1) var(--sp-1);
+  /* The row starts at its icon now that a held row is what drags it: the
+     inset is the sheet's own, not a grip's width. */
+  padding: var(--sp-1) var(--sp-1) var(--sp-1) var(--sp-3);
   border: 0;
   background: transparent;
   color: var(--color-text);
@@ -3502,6 +3679,10 @@
   white-space: nowrap;
   color: var(--color-text-muted);
   font-size: 15px;
+  /* A step's value in the row's own type, its digits even width: code
+     type inside a sans row read as a second voice (the iPhone polish
+     review). */
+  font-variant-numeric: tabular-nums;
 }
 
 .compact-row-alert {
@@ -3544,7 +3725,7 @@
 }
 
 .compact-row-more {
-  color: var(--color-text-muted);
+  color: var(--color-text-dim);
 }
 
 .compact-row-rename {
@@ -3750,20 +3931,41 @@
   font-size: 16px;
 }
 
-/* Parameters: the name over its field, its value and type, with the
-   Tweak toggle and Delete beside the name. A touch screen has no hover, so
-   Delete and the Tweak toggle always show; each control takes a finger.
-   The regular row's five tracks squeezed the name to a letter a line at
-   360px. */
+/* Parameters: one line each (ParameterSwipeRow), the name and its
+   identifier, then the field and the type. Show in Tweak and Delete lie
+   under a swipe left and in the row's menu (a hold, or a tap on the
+   name) rather than as two icons on every row. A computed value that
+   differs from the expression sits under the field, only when it does.
+   The rows were two lines, name over field, with an eye and a trash can
+   beside each name (owner design review, second slice). */
+.compact-panel-list .param-list {
+  gap: 0;
+}
+
+/* Hairlines between the rows, as a list of settings draws them. */
+.compact-panel-list .param-list > * + * {
+  border-top: 1px solid var(--color-border);
+}
+
+.compact-panel-list .param-swipe {
+  border-radius: 0;
+}
+
+.compact-panel-list .param-swipe-face {
+  min-height: 56px;
+}
+
 .compact-panel-list .param-row {
-  grid-template-columns:
-    minmax(0, 1fr) minmax(0, max-content) var(--compact-target)
-    var(--compact-target);
+  flex: 1 1 auto;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr) auto auto;
   grid-template-areas:
-    'name name expose delete'
-    'field value value value';
-  gap: var(--sp-1);
-  padding-block: var(--sp-1);
+    'name field type'
+    'name computed .';
+  column-gap: var(--sp-2);
+  row-gap: 0;
+  align-items: center;
+  padding: var(--sp-1) var(--sp-1) var(--sp-1) var(--sp-3);
 }
 
 .compact-panel-list .param-row > :first-child {
@@ -3774,31 +3976,49 @@
   grid-area: field;
 }
 
+/* The value cell's parts take places of their own in the row. */
 .compact-panel-list .param-row > .param-value {
-  grid-area: value;
-  display: inline-flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: var(--sp-1);
-  font-size: 15px;
+  display: contents;
+}
+
+.compact-panel-list .param-value-text {
+  grid-area: computed;
+  justify-self: end;
+  padding-inline-end: var(--sp-2);
+  color: var(--color-text-muted);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
-.compact-panel-list .param-row > .param-expose {
-  grid-area: expose;
+.compact-panel-list .param-value.error .param-value-text {
+  color: var(--color-error-text);
 }
 
-.compact-panel-list .param-row > .row-delete {
-  grid-area: delete;
+.compact-panel-list .param-value-text:empty {
+  display: none;
+}
+
+.compact-panel-list .param-row .param-quantity-chip {
+  grid-area: type;
 }
 
 .compact-panel-list .param-name,
 .compact-panel-list .param-readable-name {
-  font-size: 15px;
+  font-size: 17px;
 }
 
+.compact-panel-list .param-readable-name code {
+  font-size: 13px;
+}
+
+/* The name is the row's menu: it reads as the row's title, not a link. */
 .compact-panel-list .param-name-button {
   min-height: var(--compact-target);
+  justify-content: flex-start;
+  color: var(--color-text);
+  text-align: left;
 }
 
 .compact-panel-list :is(.param-row, .param-add) input,
@@ -3808,11 +4028,20 @@
   font-size: 16px;
 }
 
+/* As wide as what it holds, between a short number's and half the row:
+   the name keeps the rest. */
 .compact-panel-list .param-row .param-expression {
-  field-sizing: fixed;
-  width: 100%;
-  min-width: 0;
-  max-width: none;
+  field-sizing: content;
+  width: 96px;
+  min-width: 72px;
+  max-width: min(55vw, 240px);
+  text-align: right;
+}
+
+@supports (field-sizing: content) {
+  .compact-panel-list .param-row .param-expression {
+    width: auto;
+  }
 }
 
 .compact-panel-list .param-toggle {
@@ -3826,15 +4055,13 @@
   min-width: calc(var(--compact-target) + 2px);
 }
 
-.compact-panel-list :is(.param-expose, .row-delete) {
-  width: var(--compact-target);
-  height: var(--compact-target);
-  opacity: 1;
+/* Show in Tweak under the swipe: on is the accent, as anything on is. */
+.compact-row-action.is-tweak {
+  background: var(--color-text-muted);
 }
 
-.compact-panel-list :is(.param-expose, .row-delete) svg {
-  width: 18px;
-  height: 18px;
+.compact-row-action.is-tweak.is-on {
+  background: var(--color-accent);
 }
 
 /* The add row and print clearance: their fields share the width, and
@@ -3855,7 +4082,7 @@
    actions shown without a hover. */
 .compact-panel-list .revision-reason {
   min-height: var(--compact-target);
-  font-size: 15px;
+  font-size: 17px;
 }
 
 /* Level with the first finger-sized action, as revisions.css's 24px is.
@@ -3885,6 +4112,24 @@
 .compact-panel-list .revision-actions {
   gap: 0;
   opacity: 1;
+}
+
+/* A closed row is its name and time: Preview, Restore and Branch on every
+   row were a wall of buttons over a list read far more often than acted
+   on (the iPhone polish review). A tap opens the row (I82), and the
+   opened row shows them in words with its details. */
+.compact-panel-list .revision-row:not(.is-open) .revision-actions {
+  display: none;
+}
+
+/* With nothing beside it, the time sits close under the name. */
+.compact-panel-list .revision-row:not(.is-open) .revision-time {
+  line-height: var(--lh-normal);
+  font-size: 13px;
+}
+
+.compact-panel-list .revision-row:not(.is-open) {
+  padding-bottom: var(--sp-1);
 }
 
 .compact-panel-list .revision-detail-actions {
@@ -4036,7 +4281,7 @@
   padding: var(--sp-2);
   border-radius: var(--radius-xl);
   background: var(--color-surface);
-  box-shadow: var(--shadow-3);
+  box-shadow: var(--surface-rim), var(--shadow-3);
   color: var(--color-text);
 }
 

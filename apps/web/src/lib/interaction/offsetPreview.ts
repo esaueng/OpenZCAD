@@ -3,16 +3,20 @@ import { ownEntry } from '@openzcad/shared';
 import type {
   BodyId,
   FaceTopology,
+  FeatureId,
   FeatureWarning,
+  ProjectDocument,
   Vector3
 } from '@openzcad/shared';
 import type { AffectedFeatureTarget } from '../affectedFeatureTargets';
 import { createdFeatureId, directEditRejection } from '../directEdit';
 import {
+  refusalTravelLimit,
   refusingWarningDetail,
   splitRefusal,
   validatedFeatureRejection
 } from '../featureValidation';
+import { withFeatureRefusalSource } from '../refusalSource';
 import type { CommandDiagnostic } from './machine';
 
 export interface OffsetPreviewFaceTarget {
@@ -32,7 +36,28 @@ export interface OffsetPreviewVerdictInput {
    * warnings attributed by that feature's id, not by the shared label.
    */
   command?: { readonly payload: unknown };
+  /**
+   * The existing feature the command folds into on the preview's base
+   * (`CommandDefinition.amends`); its records judge the preview instead.
+   * A plan's edited source feature passes here too, harmlessly: such plans
+   * are judged by their `validationTargets`.
+   */
+  amends?: FeatureId | null | undefined;
+  /**
+   * The offset the folded feature held before this drag
+   * (`foldedFaceOffset`). The kernel names its limit on that feature's
+   * total offset; the drag, which starts from the face it left, can travel
+   * the limit less this.
+   */
+  foldedOffset?: number | undefined;
   validationTargets?: readonly AffectedFeatureTarget[];
+  /**
+   * The candidate the preview built, which holds the edit's feature: its
+   * stored face says where the face came from, so the refusal names the
+   * way out release names (`directEditVerdict`). Absent, the refusal keeps
+   * the wording of a face whose source is unknown.
+   */
+  document?: ProjectDocument;
   derived: {
     bodyRepresentations: Partial<Record<BodyId, unknown>>;
     warnings: readonly string[];
@@ -72,7 +97,9 @@ export function offsetPreviewRejection(
     return null;
   }
 
-  const featureId = input.command ? createdFeatureId(input.command) : undefined;
+  const featureId =
+    input.amends ??
+    (input.command ? createdFeatureId(input.command) : undefined);
   const message = directEditRejection({
     label: input.label,
     warnings: input.derived.warnings,
@@ -92,13 +119,38 @@ export function offsetPreviewRejection(
     featureId
   );
   if (!message) return null;
-  const limit = warning?.kernelRefusal?.limit;
+  const limit = foldedOffsetLimit(
+    refusalTravelLimit(warning),
+    input.amends ? input.foldedOffset : undefined
+  );
   return {
-    ...splitRefusal(message, warning?.kernelRefusal ?? warning?.category),
+    ...splitRefusal(
+      message,
+      input.document
+        ? withFeatureRefusalSource(
+            warning?.kernelRefusal ?? warning?.category,
+            input.document,
+            featureId
+          )
+        : (warning?.kernelRefusal ?? warning?.category)
+    ),
     // How far the face can go, when the kernel named it: the chip shows it
     // and the way out offers the value just inside it.
     ...(limit !== undefined ? { limit } : {})
   };
+}
+
+/**
+ * A refusal's limit in the drag's own terms. For a drag folded into an
+ * Offset face the kernel's limit is on that feature's total offset, while
+ * the chip, its sentence and "Keep" speak in the drag's travel from the face
+ * the feature left: a −6.4 limit on a feature already at −2 leaves −4.4.
+ */
+export function foldedOffsetLimit(
+  limit: number | undefined,
+  foldedOffset: number | undefined
+): number | undefined {
+  return limit === undefined || !foldedOffset ? limit : limit - foldedOffset;
 }
 
 function length(vector: Vector3): number {

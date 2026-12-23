@@ -156,23 +156,29 @@ for (const size of [PORTRAIT, LANDSCAPE]) {
       expect(toggleBox.bottom - toggleBox.top).toBe(rowBox.bottom - rowBox.top);
 
       // N9: Revisions' actions in secondary type with 18px glyphs, the time
-      // not in mono, and "This device" said once, not on every row.
+      // not in mono, and "This device" said once, not on every row. A
+      // closed row is its name over its time as a caption; its actions show
+      // once a tap opens it (the iPhone polish review).
       await openPanel(page, 'Revisions');
       await settled(page);
       expect(await smallTargets(page, '.compact-panel-body')).toEqual([]);
-      const action = body.locator('.revision-action').first();
-      await expect(action).toHaveCSS('font-size', '15px');
-      for (const [width] of await sizes(
-        page,
-        '.compact-panel-body .revision-action svg'
-      )) {
-        expect(width).toBe(18);
-      }
+      await expect(body.locator('.revision-action').first()).toBeHidden();
       const time = body.locator('.revision-time').first();
-      await expect(time).toHaveCSS('font-size', '15px');
+      await expect(time).toHaveCSS('font-size', '13px');
       expect(
         await time.evaluate((element) => getComputedStyle(element).fontFamily)
       ).not.toMatch(/mono/i);
+      await body.locator('.revision-reason').first().tap();
+      const action = body.locator('.revision-row.is-open .revision-action');
+      await expect(action.first()).toBeVisible();
+      await expect(action.first()).toHaveCSS('font-size', '15px');
+      expect(await smallTargets(page, '.compact-panel-body')).toEqual([]);
+      for (const [width] of await sizes(
+        page,
+        '.compact-panel-body .revision-row.is-open .revision-action svg'
+      )) {
+        expect(width).toBe(18);
+      }
       await expect(body.locator('.revision-sync')).toHaveCount(0);
       await expect(body.getByText('All stored on this device')).toHaveCount(1);
 
@@ -241,3 +247,419 @@ test('landscape: a short panel bar, the cube and the model beside the side sheet
   expect(cube.right).toBeLessThanOrEqual(sheet.left);
   expect(overlaps(cube, model)).toBe(false);
 });
+
+// The iPhone 17 Pro Max simulator review: History beside the model slid it
+// left, closing History left it there, and turned upright the narrower
+// stage carried it off the screen, or cropped both of its sides. Each case
+// opens the bracket afresh: a second demo opened in one test reopens the
+// same project and stalls (the recheck's log).
+
+/** The bracket opened upright and held landscape, the camera at rest. */
+async function bracketHeldLandscape(page: Page) {
+  await page.setViewportSize(PORTRAIT);
+  await openBracket(page);
+  await restingModel(page);
+  await page.setViewportSize(LANDSCAPE);
+  await settled(page);
+  await restingModel(page);
+}
+
+const middle = (model: Box) => (model.left + model.right) / 2;
+
+/** History opened beside the model, and the model slid clear of it. */
+async function historyBeside(page: Page) {
+  await openPanel(page, 'History');
+  await settled(page);
+  const sheet = await box(page.locator('.compact-sheet'));
+  await expect
+    .poll(async () => (await restingModel(page)).right, { timeout: 20_000 })
+    .toBeLessThanOrEqual(sheet.left);
+}
+
+function closeSheet(page: Page) {
+  return page.getByRole('button', { name: 'Close sheet' }).tap();
+}
+
+/** The model back in the middle of the landscape stage. */
+async function expectMiddleOfStage(page: Page) {
+  const stage = await box(page.locator('.viewer-host canvas'));
+  await expect
+    .poll(async () => middle(await restingModel(page)), { timeout: 20_000 })
+    .toBeGreaterThan(stage.left + (stage.right - stage.left) * 0.4);
+}
+
+/** Turned upright: the whole model on the stage above the tray. */
+async function expectWholeOnUprightStage(page: Page) {
+  await page.setViewportSize(PORTRAIT);
+  await settled(page);
+  await expect
+    .poll(
+      async () => {
+        const model = await restingModel(page);
+        const sheet = await box(page.locator('.compact-sheet'));
+        return (
+          model.left >= 0 &&
+          model.right <= PORTRAIT.width &&
+          model.bottom <= sheet.top + 1
+        );
+      },
+      { timeout: 20_000 }
+    )
+    .toBe(true);
+}
+
+test('landscape: closing the side sheet gives the model its room back', async ({
+  page
+}) => {
+  test.setTimeout(180_000);
+  await bracketHeldLandscape(page);
+  await historyBeside(page);
+  await closeSheet(page);
+  await expectMiddleOfStage(page);
+});
+
+// The simulator's exact sequence: opened upright, History held landscape,
+// closed, settled, turned upright. Landscape was centred; upright, the
+// camera kept landscape's distance and cropped both sides.
+test(
+  'turned upright after History closed held landscape, the whole model is framed',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    test.setTimeout(180_000);
+    await bracketHeldLandscape(page);
+    await historyBeside(page);
+    await closeSheet(page);
+    await expectMiddleOfStage(page);
+    await settled(page);
+    await expectWholeOnUprightStage(page);
+  }
+);
+
+// Reopened at once, the closing sheet's give-back ran over the new one and
+// the viewer forgot it had slid the model: closed again, it stayed left,
+// and upright it was off the screen.
+test(
+  'History reopened at once after closing still gives the model its room back',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    test.setTimeout(180_000);
+    await bracketHeldLandscape(page);
+    await historyBeside(page);
+    await closeSheet(page);
+    // Reopen before the closing sheet has settled. historyBeside taps
+    // History and waits for the model to clear the reopened sheet.
+    await historyBeside(page);
+    await closeSheet(page);
+    await expectMiddleOfStage(page);
+    await expectWholeOnUprightStage(page);
+  }
+);
+
+test('landscape: a view the user asked for beside the side sheet stays when it closes', async ({
+  page
+}) => {
+  test.setTimeout(180_000);
+  await bracketHeldLandscape(page);
+  await historyBeside(page);
+  await page.locator('.compact-fit').tap();
+  const chosen = await restingModel(page);
+  await closeSheet(page);
+  await settled(page);
+  // Longer than the sheet's settle and the viewer's two frames.
+  await page.waitForTimeout(1_000);
+  expect(middle(await restingModel(page))).toBeCloseTo(middle(chosen), 0);
+});
+
+// Fit beside the sheet framed the model left of the middle: upright, the
+// narrow stage carried it off the screen. The view the user chose stands
+// where it still shows part of the model; a model it leaves wholly off the
+// screen is brought back. Either way, some of it shows.
+for (const duringFillet of [false, true]) {
+  test(
+    duringFillet
+      ? 'Fit beside History keeps the model on screen when turning upright during Fillet'
+      : 'Fit beside the side sheet, closed and turned upright, leaves the model on screen',
+    { tag: '@ci-smoke' },
+    async ({ page }) => {
+      test.setTimeout(180_000);
+      await bracketHeldLandscape(page);
+      await historyBeside(page);
+      await page.locator('.compact-fit').tap();
+      await restingModel(page);
+      await closeSheet(page);
+      await settled(page);
+      // Longer than the sheet's settle and the viewer's two frames.
+      await page.waitForTimeout(1_000);
+      if (duringFillet) {
+        await page.getByRole('button', { name: 'Fillet', exact: true }).tap();
+        await expect(
+          page.getByRole('group', { name: 'Fillet command' })
+        ).toBeVisible();
+      }
+      await page.setViewportSize(PORTRAIT);
+      await settled(page);
+      await page.waitForTimeout(1_000);
+      const model = await restingModel(page);
+      expect(model.right).toBeGreaterThan(0);
+      expect(model.left).toBeLessThan(PORTRAIT.width);
+      expect(model.bottom).toBeGreaterThan(0);
+      expect(model.top).toBeLessThan(PORTRAIT.height);
+    }
+  );
+}
+
+test('turned upright with History open, the model stays on screen', async ({
+  page
+}) => {
+  test.setTimeout(180_000);
+  await bracketHeldLandscape(page);
+  await historyBeside(page);
+  await expectWholeOnUprightStage(page);
+});
+
+// A zoom the user pinched in stands through turns that still show part of
+// the model: only a model wholly off the screen is brought back.
+test('a deliberate zoom stays through a turn and back', async ({ page }) => {
+  test.setTimeout(180_000);
+  await page.setViewportSize(PORTRAIT);
+  await openBracket(page);
+  await restingModel(page);
+  const canvas = page.locator('.viewer-host canvas');
+  const distance = () =>
+    canvas.evaluate((element) =>
+      Number((element as HTMLElement).dataset.e2eCameraDistance)
+    );
+  const before = await distance();
+  const stage = await box(canvas);
+  const x = (stage.left + stage.right) / 2;
+  const y = (stage.top + stage.bottom) / 2;
+  const cdp = await page.context().newCDPSession(page);
+  const fingers = (spread: number) => [
+    { x: x - spread, y, id: 0 },
+    { x: x + spread, y, id: 1 }
+  ];
+  await cdp.send('Input.dispatchTouchEvent', {
+    type: 'touchStart',
+    touchPoints: fingers(40)
+  });
+  for (let step = 1; step <= 8; step += 1) {
+    await cdp.send('Input.dispatchTouchEvent', {
+      type: 'touchMove',
+      touchPoints: fingers(40 + 15 * step)
+    });
+  }
+  await cdp.send('Input.dispatchTouchEvent', {
+    type: 'touchEnd',
+    touchPoints: []
+  });
+  await restingModel(page);
+  const zoomed = await distance();
+  expect(zoomed).toBeLessThan(before * 0.6);
+  const closeUp = await restingModel(page);
+  // Cropped on both sides, as meant, yet on the screen.
+  expect(closeUp.left).toBeLessThan(0);
+  expect(closeUp.right).toBeGreaterThan(PORTRAIT.width);
+
+  await page.setViewportSize(LANDSCAPE);
+  await settled(page);
+  // Longer than the sheet's settle and the viewer's two frames.
+  await page.waitForTimeout(1_000);
+  await restingModel(page);
+  expect(await distance()).toBeCloseTo(zoomed, 3);
+  await page.setViewportSize(PORTRAIT);
+  await settled(page);
+  await page.waitForTimeout(1_000);
+  await restingModel(page);
+  expect(await distance()).toBeCloseTo(zoomed, 3);
+});
+
+test(
+  'Tablet keeps the model clear through rotation and the same viewer in Split View',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    test.setTimeout(120_000);
+    await stubApi(page);
+    await page.addInitScript(() =>
+      localStorage.setItem('openzcad.layout:v1', 'tablet')
+    );
+    await page.setViewportSize({ width: 1180, height: 820 });
+    await page.goto('/');
+    await page
+      .getByRole('button', { name: /^Open demo: Mounting Bracket/ })
+      .tap();
+    const canvas = page.locator('.viewer-host canvas');
+    const modes = page.locator('.tablet-modes');
+    await expect(modes).toBeVisible({ timeout: 60000 });
+    await expect(canvas).toBeVisible();
+    const original = await canvas.elementHandle();
+    await restingModel(page);
+    // Gaps between controls are part of the actual canvas. They must
+    // accept a drag, including the empty area above the rail.
+    expect(
+      await canvas.evaluate(
+        (el) =>
+          document.elementFromPoint(24, 150) === el &&
+          document.elementFromPoint(330, 30) === el
+      )
+    ).toBe(true);
+    const ruler = await box(page.locator('.viewport-scale-indicator'));
+    const undo = page.locator('.compact-history');
+    expect(overlaps(ruler, await box(panelBar(page)))).toBe(false);
+    expect(overlaps(ruler, await box(undo))).toBe(false);
+    expect(await smallTargets(page, '.compact-tabs')).toEqual([]);
+    const rail = await box(panelBar(page));
+    await openPanel(page, 'History');
+    expect(await box(panelBar(page))).toEqual(rail);
+    const switches = page.getByRole('tablist', { name: 'Panels' });
+    const pinned = page.locator('.compact-stage-controls .compact-tray');
+    for (const size of [
+      { width: 1180, height: 820 },
+      { width: 900, height: 600 },
+      { width: 768, height: 1024 },
+      { width: 744, height: 1024 },
+      { width: 600, height: 900 }
+    ]) {
+      await page.setViewportSize(size);
+      await settled(page);
+      const sheet = await box(page.locator('.compact-sheet'));
+      const stage = await box(canvas);
+      expect(stage.right - stage.left).toBeGreaterThanOrEqual(
+        Math.max(360, size.width * 0.4)
+      );
+      expect(stage.left).toBe(0);
+      expect(stage.top).toBe(0);
+      if (size.width > size.height) {
+        expect(stage.right).toBeLessThanOrEqual(sheet.left);
+        await expect(
+          panelBar(page).getByRole('button', { name: 'History', exact: true })
+        ).toHaveAttribute('aria-pressed', 'true');
+        expect(await smallTargets(page, '.compact-tabs')).toEqual([]);
+      } else {
+        await expect(switches).toBeVisible();
+        await expect(switches.getByRole('tab')).toHaveCount(5);
+        expect(
+          await switches
+            .locator('.compact-segment-label')
+            .evaluateAll((labels) =>
+              labels
+                .filter((label) => label.scrollWidth > label.clientWidth + 1)
+                .map((label) => label.textContent)
+            )
+        ).toEqual([]);
+
+        expect(stage.right).toBe(size.width);
+        expect(stage.bottom).toBeLessThanOrEqual(sheet.top + 1);
+      }
+      await expect(pinned).toBeVisible();
+      expect(overlaps(await box(pinned), sheet)).toBe(false);
+      expect(
+        overlaps(await box(pinned), await box(page.locator('.compact-history')))
+      ).toBe(false);
+      expect(await smallTargets(page, '.compact-header')).toEqual([]);
+      expect(await smallTargets(page, '.compact-segments')).toEqual([]);
+      expect(await smallTargets(page, '.compact-stage-controls')).toEqual([]);
+      await expect
+        .poll(
+          async () => {
+            const model = await restingModel(page);
+            return (
+              model.left >=
+                (size.width > size.height
+                  ? (await box(panelBar(page))).right
+                  : stage.left) &&
+              model.right <= stage.right &&
+              model.top >=
+                (await box(page.locator('.compact-header'))).bottom &&
+              model.bottom <= (await box(pinned)).top
+            );
+          },
+          { timeout: 20000 }
+        )
+        .toBe(true);
+    }
+    await switches.getByRole('tab', { name: 'Objects' }).tap();
+    await expect(page.locator('.compact-sheet-title')).toHaveText('Objects');
+    await pinned.getByRole('button', { name: 'All tools' }).tap();
+    await expect(
+      page.getByRole('searchbox', { name: 'Search tools' })
+    ).toBeVisible();
+    expect(overlaps(await box(panelBar(page)), await box(undo))).toBe(false);
+    expect(
+      overlaps(
+        await box(panelBar(page)),
+        await box(page.locator('.compact-sheet'))
+      )
+    ).toBe(false);
+    await page.getByRole('button', { name: 'Back', exact: true }).tap();
+    await switches.getByRole('tab', { name: 'History' }).tap();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(compactModePill(page)).toBeVisible();
+    await expect(page.locator('.compact-sheet-title')).toHaveText('History');
+    await expect
+      .poll(
+        async () => {
+          const model = await restingModel(page);
+          return (
+            model.left >= 8 &&
+            model.right <= 382 &&
+            model.bottom <= (await box(page.locator('.compact-sheet'))).top
+          );
+        },
+        { timeout: 20000 }
+      )
+      .toBe(true);
+    await page.getByRole('button', { name: 'Close sheet' }).tap();
+    // The viewer made room for History. Return to the larger stage when
+    // the user has left the automatic framing alone.
+    await expect
+      .poll(
+        async () => {
+          const model = await restingModel(page);
+          return (model.top + model.bottom) / 2;
+        },
+        { timeout: 20000 }
+      )
+      .toBeGreaterThan(300);
+    expect((await restingModel(page)).right).toBeLessThan(382);
+    // After a second automatic move, an explicit Fit owns the camera.
+    // Closing the panel must leave that view where the user put it.
+    await openPanel(page, 'History');
+    await expect
+      .poll(async () => (await restingModel(page)).bottom, { timeout: 20000 })
+      .toBeLessThan(419);
+    await page.locator('.compact-fit').tap();
+    const chosen = await restingModel(page);
+    await page.getByRole('button', { name: 'Close sheet' }).tap();
+    await settled(page);
+    expect((await restingModel(page)).top).toBeCloseTo(chosen.top, 0);
+    await page.locator('.compact-quick-search').tap();
+    await expect(
+      page.getByRole('combobox', { name: 'Search commands' })
+    ).toBeFocused();
+    await page.getByRole('button', { name: 'Close the command bar' }).tap();
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await modes.getByRole('button', { name: 'View', exact: true }).tap();
+    await expect(
+      modes.getByRole('button', { name: 'View', exact: true })
+    ).toHaveAttribute('aria-pressed', 'true');
+    await modes.getByRole('button', { name: 'Build', exact: true }).tap();
+    await page.getByRole('button', { name: 'All tools', exact: true }).tap();
+    await expect(
+      page.getByRole('searchbox', { name: 'Search tools' })
+    ).toBeVisible();
+    await expect(page.locator('.compact-sheet')).toHaveAttribute(
+      'data-detent',
+      'half'
+    );
+    expect(
+      await canvas.evaluate((node, first) => node === first, original)
+    ).toBe(true);
+    await page.getByRole('button', { name: 'Close sheet' }).tap();
+    await openPanel(page, 'History');
+    await pinned.getByRole('button', { name: 'Fillet', exact: true }).tap();
+    await expect(
+      page.getByRole('group', { name: 'Fillet command' })
+    ).toBeVisible();
+    await expect(switches).toBeHidden();
+  }
+);

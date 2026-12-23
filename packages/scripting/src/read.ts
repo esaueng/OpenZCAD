@@ -6,16 +6,17 @@ import {
   listParameters,
   type ExpressionFieldDimension
 } from '@openzcad/document-core';
-import type {
-  DocumentNode,
-  FeatureData,
-  FeatureId,
-  FeatureNode,
-  ParameterKind,
-  ProjectDocument,
-  SketchNode,
-  SketchObjectData,
-  TopologyReferenceV5
+import {
+  MAX_SKETCH_SPLINE_POINTS,
+  type DocumentNode,
+  type FeatureData,
+  type FeatureId,
+  type FeatureNode,
+  type ParameterKind,
+  type ProjectDocument,
+  type SketchNode,
+  type SketchObjectData,
+  type TopologyReferenceV5
 } from '@openzcad/shared';
 import {
   expressionSitesOf,
@@ -774,6 +775,7 @@ class Reader {
       data: ordered
     } as unknown as DocumentNode;
     this.checkExpressions(node, conversion, stored, item.span);
+    this.checkSplinePoints(item);
     return {
       id: item.id,
       name: item.name,
@@ -781,6 +783,26 @@ class Reader {
       data: ordered as unknown as SketchObjectData,
       ...(metadata ? { metadata } : {})
     };
+  }
+
+  /**
+   * A spline holds the points every other path allows it (#2303): the
+   * rebuild refuses more, so Check reports them at `points` instead of
+   * passing a draft that Apply then refuses.
+   */
+  private checkSplinePoints(item: ObjectNode): void {
+    if (item.head !== 'spline') return;
+    const points = entryOf(item.body, 'points');
+    if (
+      points?.value.type !== 'list' ||
+      points.value.items.length <= MAX_SKETCH_SPLINE_POINTS
+    ) {
+      return;
+    }
+    this.error(
+      `A spline holds at most ${MAX_SKETCH_SPLINE_POINTS} points; this one has ${points.value.items.length}.`,
+      points.keySpan
+    );
   }
 
   /**

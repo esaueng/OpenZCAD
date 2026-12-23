@@ -82,6 +82,22 @@ function widthEdit(document: ProjectDocument, delta: number) {
 describe('qualified axial history reuse', { timeout: 300_000 }, () => {
   afterEach(() => vi.restoreAllMocks());
 
+  it('reads each junction control net once for lineage and axial evidence', async () => {
+    const author = await createExactKernelAdapter();
+    const { document } = await longUnion(author).finally(() => author.dispose());
+    const adapter = await createExactKernelAdapter();
+    try {
+      const surfaces = vi.spyOn(RemusKernel.prototype, 'getNurbsSurfaceDataParity');
+      const replay = await adapter.syncDocument(document);
+      expect(physical(replay)).toEqual(physical(document.derived));
+      const faces = surfaces.mock.calls.map(([face]) => face);
+      expect(faces.length).toBeGreaterThan(0);
+      expect(new Set(faces).size).toBe(faces.length);
+    } finally {
+      adapter.dispose();
+    }
+  });
+
   // Multiple cold full-history oracle replays exceed 120 s on the new kernel
   // under CI contention; this verifies equivalence, not a latency budget.
   it('preserves geometry, references and idle lineage through successive width edits', async () => {

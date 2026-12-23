@@ -80,6 +80,7 @@ import {
   Status,
   Summary
 } from './settingsControls';
+import { MoreText } from './MoreText';
 import { ProjectEncryptionPreference } from './ProjectEncryptionPreference';
 import { ExistingProjectEncryption } from './ExistingProjectEncryption';
 import { StopProjectEncryption } from './StopProjectEncryption';
@@ -487,9 +488,12 @@ function ForgetEarlierKeys({
         }
       >
         This browser remembers encryption keys that your account no longer
-        shows. If you erased this account and are setting it up again, forget
-        them on this browser. If you didn’t, stop and check: compare your
-        fingerprint on another device first.
+        shows.
+        <MoreText summary="Details">
+          If you erased this account and are setting it up again, forget them on
+          this browser. If you didn’t, stop and check: compare your fingerprint
+          on another device first.
+        </MoreText>
       </Notice>
     );
   }
@@ -521,11 +525,13 @@ function ForgetEarlierKeys({
         </div>
       }
     >
-      This browser will stop checking your account against the keys it
-      remembers, and will trust whatever keys the server shows next, as a new
-      browser does. Its own device keys for this account are deleted too. Do
-      this only if you erased this account and set it up again, or are about to.
-      Your other devices are not changed.
+      This browser will trust whatever keys the server shows next, and its own
+      device keys for this account are deleted. Do this only if you erased this
+      account and set it up again, or are about to.
+      <MoreText summary="Details">
+        It stops checking your account against the keys it remembers, as a new
+        browser does. Your other devices are not changed.
+      </MoreText>
     </Notice>
   );
 }
@@ -845,7 +851,7 @@ function AccountPanel({
         <Group title="Remove the device this one replaced">
           <SettingRow
             title={replacedEntry.label}
-            hint="This browser’s previous device, which lost its keys. It opens nothing new, but stays in your device list until you remove it."
+            hint="This browser’s previous device. It lost its keys but stays listed until you remove it."
           >
             <button
               className="secondary"

@@ -10,7 +10,10 @@ import {
   rebuiltWrittenMesh,
   sixDecimals,
   worstWrittenDeviation,
-  writtenMeshPositions
+  writtenEdgeQuality,
+  writtenFileTally,
+  writtenMeshPositions,
+  type WrittenSolidMeasure
 } from './mesh-written-precision';
 
 const ONE_SOLID = { solidCount: 1, referenceMesh: false };
@@ -469,5 +472,128 @@ describe('the mesh written from an angle’s rebuild (#2946)', () => {
     expect(() => rebuiltWrittenMesh(kernel, source, 2, [1], 0.1)).toThrow(
       /could not read this tessellation/
     );
+  });
+});
+
+describe('the edges and refusals of the file a format writes (#2991)', () => {
+  // A unit tetrahedron, closed.
+  const tetra = [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1];
+  const tetraIndices = [0, 2, 1, 0, 1, 3, 1, 2, 3, 0, 3, 2];
+  const all = (indices: readonly number[]) =>
+    Array.from({ length: indices.length / 3 }, (_, t) => t * 3);
+
+  it('reads a closed mesh as closed, and an empty one as nothing', () => {
+    expect(writtenEdgeQuality(tetraIndices, all(tetraIndices), tetra)).toEqual({
+      boundaryEdges: 0,
+      nonManifoldEdges: 0,
+      watertight: true
+    });
+    expect(writtenEdgeQuality(tetraIndices, [], tetra)).toEqual({
+      boundaryEdges: 0,
+      nonManifoldEdges: 0,
+      watertight: false
+    });
+  });
+
+  it('opens the edges of a triangle the file drops', () => {
+    expect(writtenEdgeQuality(tetraIndices, [0, 3, 6], tetra)).toEqual({
+      boundaryEdges: 3,
+      nonManifoldEdges: 0,
+      watertight: false
+    });
+  });
+
+  it('joins corners stored at one point, as a reader of the file does', () => {
+    // Two faces of a sliver box whose x faces fall on one float32 plane:
+    // distinct vertices, one corner each once stored.
+    const far = 2 ** 24;
+    const float64 = [
+      [far, 0, 0],
+      [far, 1, 0],
+      [far, 1, 1],
+      [far, 0, 1],
+      [far + 1, 0, 0],
+      [far + 1, 1, 0],
+      [far + 1, 1, 1],
+      [far + 1, 0, 1]
+    ].flat();
+    // Each x face split along the same diagonal, 0-2 and 4-6.
+    const indices = [0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7];
+    const apart = writtenEdgeQuality(indices, all(indices), float64);
+    expect(apart).toMatchObject({ nonManifoldEdges: 0, boundaryEdges: 8 });
+    const stored = writtenMeshPositions(float64, 'float32');
+    // The diagonal is shared by four facets; the rim edges by two.
+    expect(writtenEdgeQuality(indices, all(indices), stored)).toEqual({
+      boundaryEdges: 0,
+      nonManifoldEdges: 1,
+      watertight: false
+    });
+  });
+
+  it('adds no edges for a triangle two of whose corners are one', () => {
+    const positions = [...tetra, 1, 0, 0];
+    // A collapsed triangle on edge 1-2 (corner 4 is corner 1).
+    const indices = [...tetraIndices, 1, 4, 2];
+    expect(
+      writtenEdgeQuality(indices, all(indices), positions).watertight
+    ).toBe(true);
+  });
+
+  const measured = (...counts: number[]): WrittenSolidMeasure => ({
+    maxDeviation: 0,
+    sampledTriangles: 0,
+    totalTriangles: 0,
+    triangleCount: counts[0]!,
+    boundaryEdges: 0,
+    nonManifoldEdges: 0,
+    watertight: true,
+    forms: counts.map((triangleCount) => ({
+      maxDeviation: 0,
+      triangleCount,
+      sampled: false
+    }))
+  });
+
+  it('refuses a binary STL or PLY file left without a triangle', () => {
+    for (const format of ['stl-binary', 'ply'] as const) {
+      const tally = writtenFileTally([format]);
+      const forms = meshWrittenForms([format], ONE_SOLID);
+      tally.add('file', forms, measured(0));
+      expect(() => tally.check()).toThrow(
+        'Mesh export tessellated to zero non-degenerate triangles.'
+      );
+    }
+    // Without formats the check is binary STL's.
+    const unnamed = writtenFileTally(undefined);
+    unnamed.add('file', meshWrittenForms(undefined, ONE_SOLID), measured(0));
+    expect(() => unnamed.check()).toThrow(/zero non-degenerate/);
+  });
+
+  it('counts each file whole, and only the sanitized formats', () => {
+    const forms = meshWrittenForms(['obj', 'stl-binary'], TWO_SOLIDS);
+    const tally = writtenFileTally(['obj', 'stl-binary']);
+    // One body's solids keep nothing, another's in the same file do.
+    tally.add('one', forms, measured(0, 0));
+    tally.add('one', forms, measured(12, 4));
+    expect(() => tally.check()).not.toThrow();
+    // A file of its own with nothing in it refuses.
+    tally.add('two', forms, measured(0, 0));
+    expect(() => tally.check()).toThrow(/zero non-degenerate/);
+    // OBJ, ASCII STL and 3MF have no such sanitizer, nor an STL written
+    // beside a mesh reference.
+    const unsanitized = writtenFileTally(['obj', 'stl-ascii', '3mf']);
+    unsanitized.add(
+      'file',
+      meshWrittenForms(['obj', 'stl-ascii', '3mf'], TWO_SOLIDS),
+      measured(0, 0, 0)
+    );
+    expect(() => unsanitized.check()).not.toThrow();
+    const beside = writtenFileTally(['stl-binary']);
+    beside.add(
+      'file',
+      meshWrittenForms(['stl-binary'], { solidCount: 1, referenceMesh: true }),
+      measured(0)
+    );
+    expect(() => beside.check()).not.toThrow();
   });
 });

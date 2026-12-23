@@ -105,6 +105,51 @@ describe('clear-stage requests', () => {
     expect(pendingClearStage(requests, 0)).toBeNull();
   });
 
+  // The iPhone simulator review: a phone's side sheet closed or turned
+  // upright asks for the room it took back.
+  it('gives room back only when every owed request gives it back', () => {
+    const back = clearStageRequest(2, 20, true);
+    expect(back.giveBack).toBe(true);
+    expect(at(1, 10).giveBack).toBeUndefined();
+    expect(pendingClearStage([at(1, 10), back], 1)).toEqual({
+      since: 20,
+      giveBack: true
+    });
+    // A request for room outranks it: the stage is cleared as asked.
+    const owed = pendingClearStage([at(1, 10), back, at(3, 15)], 1);
+    expect(owed).toEqual({ since: 20 });
+    expect(owed?.giveBack).toBeUndefined();
+    // Withdrawn, the request for room no longer outranks it.
+    const covering = at(3, 15);
+    withdraw(covering);
+    expect(pendingClearStage([back, covering], 1)?.giveBack).toBe(true);
+  });
+
+  // The iPhone 17 Pro Max simulator review: Fit pressed beside the side
+  // sheet, then the phone turned upright, left the model off the screen.
+  it('looks for a model left off the screen when any owed request does', () => {
+    const turn = clearStageRequest(2, 0, false, true);
+    expect(turn.rescue).toBe(true);
+    expect(at(1, 10).rescue).toBeUndefined();
+    expect(pendingClearStage([turn], 0)).toEqual({ since: 0, rescue: true });
+    // With a request for room, still wanted as late as the newest.
+    expect(pendingClearStage([at(1, 10), turn], 0)).toEqual({
+      since: 10,
+      rescue: true
+    });
+    // Beside room given back, it no longer only gives room back.
+    const back = clearStageRequest(3, 20, true);
+    expect(pendingClearStage([turn, back], 0)).toEqual({
+      since: 20,
+      rescue: true
+    });
+    withdraw(turn);
+    expect(pendingClearStage([turn, back], 0)).toEqual({
+      since: 20,
+      giveBack: true
+    });
+  });
+
   it('keeps the newest few, and knows the latest id', () => {
     let requests: readonly ClearStageRequest[] = [];
     for (let id = 1; id <= 20; id += 1) {

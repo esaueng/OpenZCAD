@@ -18,8 +18,9 @@ Michigan, United States (one sentence in section 1, the only place to edit).
 
 ## Placeholders
 
-None left. The effective date (November 18, 2026, for hosted OpenZCAD adoption
-statistics) is at the top of the page;
+None left. The effective date (December 22, 2026, for the beta service, the
+iPhone and iPad app, emails about our terms, comments, connected AI agents,
+the second cookie and device use) is at the top of the page;
 update it whenever the policy changes.
 `apps/web/src/lib/privacyPolicyPlaceholders.test.ts` ("FILL IN BEFORE MERGE")
 fails in `pnpm test:web` while any placeholder in square brackets and capitals
@@ -41,6 +42,17 @@ without a new commitment. Review these before merge:
   which need no script, are unaffected.
 - Signed-out assistant counters: "kept without a set expiry". The code has no
   deletion path for them.
+- App Attest key records (iPhone and iPad): "kept without a set expiry". The
+  code has no deletion path for them, and deleting a profile leaves them.
+- Names on comments: comments made through a share link have no account, so
+  deleting an account leaves them, except replies in a thread it started: in
+  a standard project those go with the thread, whoever wrote them. Its name
+  on threads it marked resolved goes with "Delete all cloud data" (migration 0087) and stays when only the profile is deleted.
+- Your own AI agent: the monthly data count is kept per account id until the
+  month ends or the profile is deleted.
+- Emails about terms and prices (section 12): the app sends neither. They
+  match the promises in the website's Terms. Send them through Cloudflare's
+  email service, to the accounts of both channels, or change that section.
 - Glimpse retains Basic and Optional daily aggregates for up to 90 UTC days.
 - Server logs: "for as long as Cloudflare's Workers Logs keep them for our
   account". The plan's window is not in the code.
@@ -53,6 +65,11 @@ without a new commitment. Review these before merge:
 - Children: "under 13", the US COPPA threshold.
 - Changes: the current version is on the page with its effective date; no
   other notice is promised.
+- Payments (section 13): Stripe, chosen by the maintainer on 2026-12-17,
+  is named in the future tense because paid plans are not on sale yet.
+  The billing-records retention ("until you delete your profile") is a
+  requirement for the billing work in `docs/plans/welcome-and-plans.md`.
+  Rewrite the section in the present tense when checkout ships.
 - Legal requests: "We disclose data when the law requires it", with no promise
   to notify users.
 
@@ -60,7 +77,7 @@ without a new commitment. Review these before merge:
 
 Every statement in the page was checked against the code when it was
 written; `apps/web/src/lib/privacyPolicyPage.test.ts` ties the figures it
-states (session and code lifetimes, Trash, revision, room and version-log
+states (session, cookie and code lifetimes, Trash, revision, room and version-log
 retention, share-link and invitation lifetimes, the assistant's history
 length, the configured AI provider, Basic statistics) to the constants and
 deployment configuration that set them. When a change alters what the

@@ -49,10 +49,13 @@ afterEach(() => {
 const ORIGIN = 'https://beta.zcad.app';
 const TOKEN = 't'.repeat(43);
 const PREMIUM_TOKEN = 'p'.repeat(43);
+const IOS_TOKEN = 'i'.repeat(43);
 
 function tokenHash(token: string): string {
   return createHash('sha256').update(token).digest('hex');
 }
+
+const IOS_APP_ID = 'ABCDE12345.app.openzcad.test';
 
 function harness(options: { binding?: boolean } = {}) {
   const db = migratedDatabase();
@@ -75,6 +78,13 @@ function harness(options: { binding?: boolean } = {}) {
     AUTH_SESSION_DAYS: '30',
     AUTH_OTP_PEPPER: 'test-pepper',
     PREMIUM_USER_EMAILS: 'premium@example.com',
+    // Native sign-in is on only where email sign-in is fully configured.
+    DESKTOP_AUTH_ENABLED: 'true',
+    EMAIL: { send: async () => ({ messageId: 'unused' }) },
+    AUTH_EMAIL_FROM: 'login@auth.example.com',
+    TURNSTILE_SITE_KEY: 'site-key',
+    TURNSTILE_SECRET_KEY: 'turnstile-secret',
+    IOS_APP_ATTEST_APP_ID: IOS_APP_ID,
     DB: sqliteD1(db)
   };
   const relays = new RelayNamespaces(base);
@@ -200,7 +210,19 @@ describe('agent relay routes', () => {
     expect(plain.status).toBe(426);
   });
 
-  it('rate-limits slot openings per client address', async () => {
+  // The limiter counts fixed one-minute windows of `Date.now()`, so a burst
+  // on the real clock that crosses hh:mm:00 lands its eleventh opening in a
+  // fresh window (#3182). Freeze `Date` only — the route's async I/O keeps
+  // real timers — at an offset into the current minute: mid-minute, and
+  // hh:mm:59.9. SQLite's own `unixepoch()` stays real, so the frozen clock
+  // stays within a minute of it.
+  it.each([
+    ['mid-minute', 30_000],
+    ['at hh:mm:59.9', 59_900]
+  ])('rate-limits slot openings per client address (%s)', async (_, offset) => {
+    const minute = Math.floor(Date.now() / 60_000) * 60_000;
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(minute + offset);
     const { env } = harness();
     for (let index = 0; index < AGENT_RELAY_SLOT_OPENS_PER_MINUTE; index += 1) {
       const response = await worker.fetch(
@@ -216,6 +238,10 @@ describe('agent relay routes', () => {
       env
     );
     expect(elsewhere.status).toBe(101);
+    // The next window counts afresh.
+    vi.setSystemTime(minute + 60_000);
+    const nextWindow = await worker.fetch(shimRequest(slotId(202)), env);
+    expect(nextWindow.status).toBe(101);
   });
 
   it('refuses a signed-out or cross-site claim', async () => {
@@ -266,6 +292,48 @@ describe('agent relay routes', () => {
       free: { sessions: 1, monthlyBytes: 1024 ** 3 },
       premium: { sessions: 3, monthlyBytes: 10 * 1024 ** 3 }
     });
+  });
+
+  it('admits the attested iOS app and refuses it once its key is not accepted', async () => {
+    const { db, env, relays } = harness();
+    const now = Math.floor(Date.now() / 1000);
+    db.prepare(
+      `INSERT INTO ios_app_attest_keys
+         (key_id, app_id, public_key, environment, sign_count, created_at,
+          last_used_at)
+       VALUES ('key_ios', ?, 'cHVibGlj', 'production', 0, ?, ?)`
+    ).run(IOS_APP_ID, now, now);
+    db.prepare(
+      `INSERT INTO desktop_access_tokens
+         (token_hash, session_id, user_id, client_id, created_at, expires_at,
+          app_attest_key_id)
+       VALUES (?, 'session_ios', 'user_free', 'openzcad-ios', ?, ?, 'key_ios')`
+    ).run(tokenHash(IOS_TOKEN), now, now + 3600);
+    const slot = slotId(12);
+    await worker.fetch(shimRequest(slot), env);
+    const response = await worker.fetch(
+      tabRequest(slot, null, { authorization: `Bearer ${IOS_TOKEN}` }),
+      env
+    );
+    expect(response.status).toBe(101);
+    const tab = globals.serverSockets.at(-1)!;
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(Date.now() + AGENT_RELAY_SESSION_RECHECK_MS);
+    await relays.relay(slot).alarm();
+    expect(tab.closed).toBeNull();
+
+    const credential = {
+      table: 'desktop_access_tokens' as const,
+      tokenHash: tokenHash(IOS_TOKEN)
+    };
+    const account = relays.account('user_free');
+    db.exec(`UPDATE ios_app_attest_keys SET environment = 'development'`);
+    await expect(
+      account.admit('user_free', slotId(13), 3, credential)
+    ).rejects.toThrow('no longer signed in');
+    vi.setSystemTime(Date.now() + AGENT_RELAY_SESSION_RECHECK_MS);
+    await relays.relay(slot).alarm();
+    expect(tab.closed?.code).toBe(AGENT_RELAY_CLOSE.sessionEnded);
   });
 
   it('refuses a second session for a Free account', async () => {

@@ -53,9 +53,9 @@
      slight warm cast, and surfaces separate by tone and soft shadow; the
      hairline is left only to part two surfaces of the same tone. */
   --color-bg: #18191c;
-  --color-surface: #232428;
-  --color-surface-2: #2d2e33;
-  --color-surface-hover: #34353b;
+  --color-surface: #202125;
+  --color-surface-2: #2a2c31;
+  --color-surface-hover: #32353c;
   --color-border: rgba(255, 255, 255, 0.06);
   --color-border-strong: #45464d;
   --color-text: #f2f2f4;
@@ -225,6 +225,9 @@
   --radius-xl: 16px;
 
   /* ── Borders (composed) ───────────────────────────────── */
+  /* One quiet rim for raised surfaces in either theme. */
+  --surface-rim: inset 0 1px 0 color-mix(in srgb, var(--color-text) 4%, transparent);
+  --warning-wash: color-mix(in srgb, var(--color-warning) 10%, var(--color-surface));
   --border-thin: 1px solid var(--color-border);
   --border-strong: 1px solid var(--color-border-strong);
 
@@ -238,9 +241,9 @@
      hairlines gone they carry the separation between surfaces. Light
      surfaces use softer elevations below so stacked panels do not form
      dark slabs. */
-  --shadow-1: 0 6px 20px rgba(0, 0, 0, 0.32), 0 1px 3px rgba(0, 0, 0, 0.28);
-  --shadow-2: 0 12px 32px rgba(0, 0, 0, 0.42), 0 2px 6px rgba(0, 0, 0, 0.3);
-  --shadow-3: 0 24px 56px rgba(0, 0, 0, 0.55), 0 4px 12px rgba(0, 0, 0, 0.35);
+  --shadow-1: 0 3px 10px rgba(0, 0, 0, 0.22), 0 1px 2px rgba(0, 0, 0, 0.18);
+  --shadow-2: 0 8px 24px rgba(0, 0, 0, 0.30), 0 2px 5px rgba(0, 0, 0, 0.2);
+  --shadow-3: 0 16px 40px rgba(0, 0, 0, 0.40), 0 4px 10px rgba(0, 0, 0, 0.24);
   --shadow-popover: var(--shadow-2);
 
   /* ── Layout dimensions ────────────────────────────────── */
@@ -589,6 +592,7 @@ textarea {
   font-family: inherit;
   font-size: inherit;
   color: var(--color-text);
+  font-variant-numeric: tabular-nums;
   background: var(--color-bg);
   border: var(--border-thin);
   border-radius: var(--radius-sm);

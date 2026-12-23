@@ -403,11 +403,25 @@ describe('Assemble’s view of a part pinned to another row (#2463)', () => {
             rowId: 'large',
             rowName: 'Large',
             bodyId: plate,
-            document: current.document
+            document: current.document,
+            // #2856: settled, so Draw may read which bodies it shows.
+            settledContentKey: 'k'
           }
         ]
       ])
     );
+    // A stand-in, or a build waiting on a font, is listed but not settled.
+    for (const unsettled of [
+      { ...current, standIn: true },
+      { ...current, standIn: true, waiting: true }
+    ]) {
+      const part = assemblyComponentRows(
+        document,
+        geometry({ builds: new Map([['large', unsettled]]) })
+      ).bom.get('c_plate');
+      expect(part).toMatchObject({ bodyId: plate, document: current.document });
+      expect(part).not.toHaveProperty('settledContentKey');
+    }
     const none = new Map([
       [
         'c_plate',
@@ -450,6 +464,75 @@ describe('Assemble’s view of a part pinned to another row (#2463)', () => {
     expect(assemblyComponentRows(unpinned, geometry({}))).toBe(
       NO_COMPONENT_ROWS
     );
+  });
+
+  // #3196: the row built, but the feature that makes the plate failed there.
+  it('names the feature that failed in a part’s own row, whether or not the active row builds it (#3196)', () => {
+    const { document, plate, stop } = fixture();
+    const plateFeature = listFeaturesInOrder(document).find(
+      (feature) => feature.name === 'Plate'
+    )!;
+    const rowDocument = built(documentForConfiguration(document, 'large'), {
+      [stop]: 4
+    });
+    const row: ConfigurationRowBuild = {
+      document: {
+        ...rowDocument,
+        derived: {
+          ...rowDocument.derived,
+          featureWarnings: [
+            {
+              featureId: plateFeature.featureId,
+              featureName: 'Plate',
+              message: 'Feature "Plate": box failed',
+              kind: 'build-failed'
+            }
+          ]
+        }
+      },
+      contentKey: 'k',
+      standIn: true,
+      waiting: false,
+      retry: '',
+      epoch: 0,
+      workerDowns: 0
+    };
+    const rows = geometry({ builds: new Map([['large', row]]) });
+    const expected = new Map([
+      [
+        'c_plate',
+        {
+          rowId: 'large',
+          rowName: 'Large',
+          featureId: plateFeature.featureId,
+          featureName: 'Plate'
+        }
+      ]
+    ]);
+    // The active row builds the plate: it is still left out, and named.
+    const parts = assemblyComponentRows(document, rows);
+    expect(parts.rowFailed).toEqual(expected);
+    expect(parts.unavailable.size).toBe(0);
+    expect(parts.checking.size).toBe(0);
+    expect(drawn(document, rows).widths).toEqual({ [stop]: 4 });
+    // The active row fails it too: the row's own failure still names it.
+    const bothFail = built(document, { [stop]: 4 });
+    expect(assemblyComponentRows(bothFail, rows).rowFailed).toEqual(expected);
+    // A row that builds the plate names no failure.
+    const clean: ConfigurationRowBuild = {
+      ...row,
+      document: built(documentForConfiguration(document, 'large'), {
+        [plate]: 45,
+        [stop]: 4
+      }),
+      standIn: false
+    };
+    expect(
+      assemblyComponentRows(
+        document,
+        geometry({ builds: new Map([['large', clean]]) })
+      ).rowFailed.size
+    ).toBe(0);
   });
 });
 

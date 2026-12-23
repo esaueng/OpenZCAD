@@ -1605,6 +1605,28 @@ export async function enterCommandValue(
   await expect(keypad).toHaveCount(0);
 }
 
+/**
+ * Clicks a row at or near the end of a History list longer than its panel.
+ * The panel keeps a "Show latest operation" button under the list until the
+ * end is in view, and removing it moves the end rows down by its height. A
+ * click that scrolls there itself can press one row and release on the next,
+ * which the browser gives to neither, so the scroll settles before the press.
+ * It is the list's end that must come into view: a row near the end can be
+ * visible already with the end, and so the button, still out of reach.
+ */
+export async function clickHistoryEndRow(page: Page, row: Locator) {
+  await page
+    .locator('.history-timeline .feature-row-main')
+    .last()
+    .scrollIntoViewIfNeeded();
+  await expect(
+    page.getByRole('button', { name: 'Show latest operation', exact: true })
+  ).toHaveCount(0);
+  // Whole in view, so the click has nothing left to scroll.
+  await expect(row).toBeInViewport({ ratio: 1 });
+  await row.click();
+}
+
 /** Waits for an in-place command's preview, then presses its Done. */
 export async function finishInPlaceCommand(page: Page, title: string) {
   const bar = page.getByRole('group', { name: `${title} command` });
@@ -1909,7 +1931,9 @@ export async function setBarValues(
   bar: Locator,
   values: Record<string, string>
 ) {
-  const options = bar.locator('details.in-place-command-options');
+  // The Options fold itself: a refusal's Technical details fold on the same
+  // bar shares `in-place-command-options`.
+  const options = bar.locator('details.in-place-command-parameters');
   // An open More tools fold stands over the bar on a narrow window: fold it
   // while Options are typed, and open it again after.
   const moreTools = page.getByRole('button', { name: /^More tools/ });
@@ -1972,7 +1996,9 @@ export async function chooseBarOption(
   row: string,
   choice: string
 ) {
-  const options = bar.locator('details.in-place-command-options');
+  // Not a refusal's Technical details fold, which shares the options class:
+  // a choice that is refused (a Loft's End on its closing plane) shows one.
+  const options = bar.locator('details.in-place-command-parameters');
   if ((await options.getAttribute('open')) === null) {
     await options.locator('summary').click();
   }

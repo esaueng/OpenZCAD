@@ -182,20 +182,21 @@ export function assignCarrierFace(
   producer: FeatureId,
   name: string,
   carrier: FaceWitnessV1['analytic'] | null
-): void {
-  if (!carrier || carrier.kind === 'none') return;
+): boolean {
+  if (!carrier || carrier.kind === 'none') return false;
   const matches = topologyCandidatesForSolid(kernel, solid).filter(
     (c) =>
       c.kind === 'face' &&
       sameAnalyticCarrier((c.witness as FaceWitnessV1).analytic, carrier)
   );
   if (matches.length !== 1 || state.faceReferences.has(matches[0]!.handle))
-    return;
+    return false;
   const proven = createRemusSemanticLineage(producer, 'boolean', [
     { ...matches[0]!, lineageName: name }
   ]);
   for (const [handle, reference] of proven.faceReferences)
     state.faceReferences.set(handle, reference);
+  return proven.faceReferences.size > 0;
 }
 
 /** Most a cone's apex may sit off the expected one, in model units. */

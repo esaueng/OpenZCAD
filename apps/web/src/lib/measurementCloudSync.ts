@@ -31,16 +31,44 @@ export interface ProjectMeasurementWatchOptions {
   api: ProjectMeasurementCloudApi;
   projectId: string;
   loadLocal(): Promise<StoredMeasurementRecord | null>;
-  saveLocal(record: StoredMeasurementRecord): Promise<void>;
-  onResult(result: ProjectMeasurementSyncResult): void;
+  /**
+   * Writes a list edited here, or with `known` any other record
+   * (`measurementRecordAfterWrite`). Resolves false when the device holds
+   * another record afterwards.
+   */
+  saveLocal(
+    record: StoredMeasurementRecord,
+    known?: StoredMeasurementRecord
+  ): Promise<unknown>;
+  /** Returns false when the shown list did not take the result. */
+  onResult(result: ProjectMeasurementSyncResult): unknown;
 }
 
 export interface ProjectMeasurementWatcher {
-  push(record: StoredMeasurementRecord): void;
+  /**
+   * Sends an edit until the account has answered it. A display change on an
+   * empty list names the record it was made `from`: it is sent once, and only
+   * while the account still holds that record.
+   */
+  push(record: StoredMeasurementRecord, from?: StoredMeasurementRecord): void;
   stop(): void;
 }
 
+/** Where a display change on an empty list came from. */
+export interface MeasurementDisplaySource {
+  record: StoredMeasurementRecord;
+  /** The account revision holding that record, once known. */
+  revision?: number;
+  /** Written on its own over that revision; the answer may have been lost. */
+  sent?: boolean;
+}
+
 const MAX_CONFLICT_RETRIES = 3;
+
+/** A record's date and content, to tell whether two are the same one. */
+export function measurementRecordId(record: StoredMeasurementRecord): string {
+  return `${Date.parse(record.updatedAt)} ${measurementRecordContentKey(record)}`;
+}
 
 async function requestProjectMeasurements<T>(
   input: RequestInfo,
@@ -115,40 +143,66 @@ export const projectMeasurementCloudApi: ProjectMeasurementCloudApi = {
  * The server revision prevents a stale read from overwriting a newer write. If
  * two devices changed the annotation list independently, `updatedAt` is the
  * explicit whole-list last-writer decision; equal timestamps prefer the cloud
- * copy so an ambiguous device never overwrites account data.
+ * copy so an ambiguous device never overwrites account data. A display change
+ * on an empty list keeps the list's date, so it is written on such a tie, but
+ * only over the account revision it came from (`source`).
+ *
+ * Equal content is nothing to send, but not the same record: the result then
+ * carries whichever of the two is dated later.
  */
 export async function syncProjectMeasurements(
   api: ProjectMeasurementCloudApi,
   projectId: string,
-  local: StoredMeasurementRecord | null
+  local: StoredMeasurementRecord | null,
+  source?: MeasurementDisplaySource
 ): Promise<ProjectMeasurementSyncResult> {
   let remote = await api.loadProjectMeasurements(projectId);
-  for (let attempt = 0; attempt < MAX_CONFLICT_RETRIES; attempt += 1) {
+  for (let attempt = 0; ; attempt += 1) {
     if (!local) {
       return {
         ...remote,
         source: remote.record ? 'cloud' : 'none'
       };
     }
+    const { record, revision } = remote;
+    const older =
+      record !== null &&
+      Date.parse(local.updatedAt) < Date.parse(record.updatedAt);
     if (
-      remote.record &&
-      measurementRecordContentKey(local) ===
-        measurementRecordContentKey(remote.record)
+      record &&
+      measurementRecordContentKey(local) === measurementRecordContentKey(record)
     ) {
+      if (source) source.revision = revision;
+      return { revision, record: older ? record : local, source: 'cloud' };
+    }
+    const tied =
+      record !== null &&
+      Date.parse(local.updatedAt) === Date.parse(record.updatedAt);
+    const fromHere =
+      source &&
+      !record?.measurements.length &&
+      (source.revision === undefined
+        ? record &&
+          measurementRecordId(record) === measurementRecordId(source.record)
+        : revision === source.revision);
+    if (older || (tied && !fromHere)) {
       return { ...remote, source: 'cloud' };
     }
-    if (
-      remote.record &&
-      Date.parse(local.updatedAt) <= Date.parse(remote.record.updatedAt)
-    ) {
-      return { ...remote, source: 'cloud' };
+    // Compare the final read too. If the device still wins, leave it intact
+    // and let the watcher retry instead of installing the older account list.
+    if (attempt >= MAX_CONFLICT_RETRIES)
+      throw new Error('The account kept changing the project measurements.');
+    if (source) {
+      source.revision = revision;
+      source.sent = tied;
     }
     try {
       const saved = await api.saveProjectMeasurements({
         projectId,
-        expectedRevision: remote.revision,
+        expectedRevision: revision,
         record: local
       });
+      if (source) source.revision = saved.revision;
       return { ...saved, source: 'local' };
     } catch (error) {
       if (
@@ -162,7 +216,6 @@ export async function syncProjectMeasurements(
       remote = await api.loadProjectMeasurements(projectId);
     }
   }
-  return { ...remote, source: remote.record ? 'cloud' : 'none' };
 }
 
 /** How often an open, visible workspace re-reads the account's measurements. */
@@ -185,42 +238,79 @@ export function watchProjectMeasurements({
 }: ProjectMeasurementWatchOptions): ProjectMeasurementWatcher {
   let cancelled = false;
   let syncing = false;
-  let pending: StoredMeasurementRecord | undefined;
+  // The device edit still to be stored or, for a display change on an empty
+  // list, to be answered. A stored list needs no more care: the device never
+  // goes back to an older one, so retries send what the device holds.
+  let edit:
+    | { record: StoredMeasurementRecord; source?: MeasurementDisplaySource }
+    | undefined;
+  // The account revision the shown list was last reconciled with.
+  let revision: number | undefined;
+  // The device just refused an answer. Only one refusal is retried at once.
+  let refused = false;
   let editEpoch = 0;
   // A device edit the account has not yet accepted (the push failed or is
   // still in flight). Retries try it even from a hidden tab.
   let unsynced = false;
-  // A read asked for while another was in flight. The running one may carry
-  // a snapshot older than the request (e.g. the visible-again check), so it
-  // runs once more afterwards.
+  // A sync asked for while another was in flight. The running one may carry
+  // a snapshot older than the request (an edit, or the visible-again check),
+  // so it runs once more afterwards.
   let rerun = false;
-  const sync = async (localOverride?: StoredMeasurementRecord) => {
+  const sync = async () => {
     if (cancelled) return;
     if (syncing) {
-      if (localOverride) pending = localOverride;
-      else rerun = true;
+      rerun = true;
       return;
     }
     rerun = false;
     syncing = true;
     const startedAt = editEpoch;
+    const sent = edit;
+    const source = sent?.source;
+    if (source) source.sent = false;
     try {
-      const local = localOverride ?? (await loadLocal());
-      const result = await syncProjectMeasurements(api, projectId, local);
-      if (cancelled || startedAt !== editEpoch) return;
-      unsynced = false;
-      if (result.source === 'cloud' && result.record) {
-        await saveLocal(result.record);
-        // A device edit can also arrive during the storage transaction. Put
-        // the newest device record back before retrying its account write.
-        let restoredAt = startedAt;
-        while (pending && restoredAt !== editEpoch) {
-          restoredAt = editEpoch;
-          await saveLocal(pending);
+      let local = sent?.record ?? null;
+      let stored = false;
+      if (sent) {
+        try {
+          // Refused when another tab stored a list that outranks it.
+          if ((await saveLocal(sent.record, source?.record)) === false)
+            local = null;
+          stored = true;
+          if (!source && edit === sent) edit = undefined;
+        } catch {
+          // The account can still take what this device cannot store.
         }
       }
-      if (!cancelled && startedAt === editEpoch) onResult(result);
+      local ??= await loadLocal();
+      const result = await syncProjectMeasurements(
+        api,
+        projectId,
+        local,
+        source
+      );
+      if (cancelled || startedAt !== editEpoch) return;
+      if (
+        result.source === 'cloud' &&
+        result.record &&
+        result.record !== local &&
+        (await saveLocal(result.record, local ?? result.record)) === false
+      ) {
+        // Another tab stored a later list meanwhile: reconcile that one.
+        if (!refused) rerun = true;
+        refused = !refused;
+        return;
+      }
+      refused = false;
+      // A later edit is stored and sent by the next run.
+      if (cancelled || startedAt !== editEpoch) return;
+      unsynced = false;
+      if (stored) edit = undefined;
+      if (onResult(result) !== false) revision = result.revision;
     } catch {
+      // Its answer is lost, so the account may have taken it, and another
+      // device may have changed it since. The next read decides.
+      if (source?.sent && edit === sent) edit = undefined;
       // The device copy is usable; focus, online, and the poll retry cloud.
       // It may hold an edit the account never took (one restored from
       // IndexedDB after a reload, say), so retry from a hidden tab too until
@@ -228,14 +318,7 @@ export function watchProjectMeasurements({
       unsynced = true;
     } finally {
       syncing = false;
-      if (pending) {
-        const next = pending;
-        pending = undefined;
-        rerun = false;
-        void sync(next);
-      } else if (rerun) {
-        void sync();
-      }
+      if (rerun) void sync();
     }
   };
   const retry = () => {
@@ -251,10 +334,17 @@ export function watchProjectMeasurements({
   window.addEventListener('online', retry);
   document.addEventListener('visibilitychange', onVisibilityChange);
   return {
-    push: (record) => {
+    push: (record, from) => {
+      // The account holds an edited list at another revision.
+      if (!from) revision = undefined;
+      edit = {
+        record,
+        // A second change before the first is answered shares its source.
+        source: from && (edit?.source ?? { record: from, revision })
+      };
       editEpoch += 1;
       unsynced = true;
-      void sync(record);
+      void sync();
     },
     stop: () => {
       cancelled = true;
@@ -273,7 +363,10 @@ export interface AccountCopyMeasurementOptions {
   /** Copies this device's source record to the copy; whether there was one. */
   copyLocal(sourceProjectId: string, copyProjectId: string): Promise<boolean>;
   loadLocal(projectId: string): Promise<StoredMeasurementRecord | null>;
-  saveLocal(record: StoredMeasurementRecord): Promise<void>;
+  saveLocal(
+    record: StoredMeasurementRecord,
+    known?: StoredMeasurementRecord
+  ): Promise<unknown>;
   now?: () => string;
 }
 
@@ -357,7 +450,7 @@ export async function copyMeasurementsToAccountCopy({
     if (
       measurementRecordContentKey(held) !== measurementRecordContentKey(seeded)
     )
-      await saveLocal(held);
+      await saveLocal(held, seeded);
     return 'account';
   } catch {
     return 'device';

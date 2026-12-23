@@ -106,6 +106,15 @@ describe('writeDxf', () => {
     ]);
   });
 
+  it('writes every vertex of a polyline beyond the argument limit', () => {
+    const points = Array.from({ length: 20_000 }, (_, i) => [i, -i] as const);
+    const text = writeDxf([{ kind: 'polyline', points, closed: false }]);
+    expect(text.match(/\r\nVERTEX\r\n/g)).toHaveLength(points.length);
+    expect(text).toContain(
+      '10\r\n19999\r\n20\r\n-19999\r\n30\r\n0\r\n0\r\nSEQEND'
+    );
+  });
+
   it('emits R12 polylines with 66=1, per-vertex entities, and SEQEND', () => {
     const text = writeDxf([
       {

@@ -1140,7 +1140,10 @@ export function keepStoredEndKinds(
  * An extent along a picked cylindrical face from one of its ends, `lengthId`
  * long after an `offset`: a thread's, or gear teeth's over part of a face
  * (schema v55). Until its end is dragged or typed short it runs the rest of
- * the face. `runs` begins the refusal for a length past the far end.
+ * the face. `runs` begins the refusal for a length past the far end. Each
+ * refusal is a sentence of its own, capitalized: the bar reads one led by a
+ * lowercase word as kernel text, which said "The exact kernel could not
+ * build this result." for a length past the face (#2211).
  */
 export function faceSpan(lengthId: SpanLengthId, runs: string) {
   const explicit = (
@@ -1175,7 +1178,7 @@ export function faceSpan(lengthId: SpanLengthId, runs: string) {
       }
       if (valueId === 'offset') {
         if (value >= geometry.length - slack) {
-          return `the face is only ${round(geometry.length)} long.`;
+          return `The face is only ${round(geometry.length)} long.`;
         }
         // A length held as given (set short, stored by an edit, or an
         // expression) is never quietly shortened by a larger offset.
@@ -1188,8 +1191,8 @@ export function faceSpan(lengthId: SpanLengthId, runs: string) {
           const most = round(Math.max(geometry.length - length, 0));
           const raw = context?.raws?.[lengthId];
           return raw !== undefined
-            ? `the length is ${raw} (${round(length)}), so the offset can be at most ${most}; change the length too.`
-            : `with the length at ${round(length)}, the offset can be at most ${most}.`;
+            ? `The length is ${raw} (${round(length)}), so the offset can be at most ${most}; change the length too.`
+            : `With the length at ${round(length)}, the offset can be at most ${most}.`;
         }
       }
       return null;
@@ -1293,6 +1296,15 @@ export function faceSpan(lengthId: SpanLengthId, runs: string) {
         geometry.radius
       );
       const round = (value: number) => Math.round(value * 1e6) / 1e6;
+      // #2270: the viewport keeps a rig while its key holds, so the key
+      // names where the arrow stands and points. An upstream transform
+      // moves the face without changing its stored hash, its length or
+      // (for a tilt about X) its radial; the arrow must still follow it.
+      const xyz = (vector: Vector3) => [
+        round(vector.x),
+        round(vector.y),
+        round(vector.z)
+      ];
       return [
         {
           valueId: lengthId,
@@ -1305,9 +1317,9 @@ export function faceSpan(lengthId: SpanLengthId, runs: string) {
             from,
             round(offset),
             round(geometry.length),
-            round(geometry.radial.x),
-            round(geometry.radial.y),
-            round(geometry.radial.z)
+            ...xyz(geometry.radial),
+            ...xyz(origin),
+            ...xyz(direction)
           ].join(':'),
           params: { origin, direction },
           max: reach
@@ -1317,7 +1329,7 @@ export function faceSpan(lengthId: SpanLengthId, runs: string) {
   };
 }
 
-const threadSpan = faceSpan('length', 'a thread here runs');
+const threadSpan = faceSpan('length', 'A thread here runs');
 
 /**
  * Schema v57: the length a pipe thread takes at `offset` until it is

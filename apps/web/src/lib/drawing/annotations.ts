@@ -48,6 +48,7 @@ import {
   type DrawingBomColumnKey,
   type DrawingGeometryAnnotation,
   type DrawingIntersectionMark,
+  DRAWING_CHARACTERISTIC_LABELS,
   isDrawingGeometryAnnotation,
   isDrawingToleranceAnnotation,
   drawingAnnotationHost,
@@ -66,7 +67,9 @@ import {
   type ProjectDocument,
   type UnitSystem,
   type Vector3,
-  isIsometricDrawingView
+  isIsometricDrawingView,
+  DRAWING_THREAD_CLASSES,
+  type DrawingThreadClass
 } from '@openzcad/shared';
 import {
   inspectTopologyWitness,
@@ -101,6 +104,7 @@ import {
   add,
   blendTube,
   chamferCorner,
+  coneAngleToAxis,
   cross,
   dot,
   neighbourFaces,
@@ -902,11 +906,16 @@ const BORE_RIM_TOLERANCE = 1e-6;
  * M01: the callout of the hole whose bore `edge` rims, when the hole says
  * more than a plain diameter (a standard size or a thread) and the rim is
  * the bore's own diameter. A face named by a hole's bore lineage (directly,
- * on sketch points, or as an M02 pattern copy's) names the hole.
+ * on sketch points, or as an M02 pattern copy's) names the hole; a rim no
+ * face of which names one may be a modeled thread's tap drill
+ * ({@link modeledTapCallout}).
  */
 function boreCallout(
   body: SourceBody | undefined,
-  edge: { adjacentFaceHashes?: readonly number[] },
+  edge: {
+    adjacentFaceHashes?: readonly number[];
+    curve?: { circle?: { center: Vector3; axis: Vector3 } };
+  },
   radius: number,
   holes: HoleCalloutLookup,
   /** The view the bore is read in, whose row's callout it takes (F06). */
@@ -915,10 +924,15 @@ function boreCallout(
   bodyId: string
 ): HoleCallout | null {
   const faces = body?.topology?.faces ?? [];
-  for (const hash of edge.adjacentFaceHashes ?? []) {
+  const adjacent = (edge.adjacentFaceHashes ?? []).flatMap((hash) => {
     const face = faces.find((candidate) => candidate.hash === hash);
-    const holeId = face?.reference ? holeOfBoreFace(face.reference) : null;
+    return face ? [face] : [];
+  });
+  let named = false;
+  for (const face of adjacent) {
+    const holeId = face.reference ? holeOfBoreFace(face.reference) : null;
     if (!holeId) continue;
+    named = true;
     const callout = holes(holeId, viewId, bodyId);
     if (
       callout &&
@@ -928,7 +942,204 @@ function boreCallout(
     )
       return callout;
   }
-  return null;
+  // A bore that names its hole is that hole's alone (#2291 review).
+  const circle = edge.curve?.circle;
+  return circle && !named
+    ? modeledTapCallout(
+        circle,
+        radius,
+        adjacent,
+        faces,
+        body?.mesh,
+        holes,
+        viewId,
+        bodyId
+      )
+    : null;
+}
+
+/**
+ * #2291: a modeled thread's crests and roots name no hole (#2170), so a rim
+ * of its tap drill is read by where it stands and what it bounds: the one
+ * callout of the modeled tapped holes of `bodyId` whose tap drill is the
+ * rim's diameter, whose bore, where the body's later Moves and copies place
+ * it, runs down the rim's axis past the rim's centre, and whose thread's
+ * roots (a bore of its major diameter on that axis, as the hole table tells
+ * a modeled thread) meet the rim's own bore: the drill-size bore the rim
+ * bounds, followed along the axis while its pieces meet end to end. Null
+ * where no such hole is there, where those that are call it out
+ * differently, or where a hole's copies were not all followed: never a
+ * guess.
+ */
+function modeledTapCallout(
+  circle: { center: Vector3; axis: Vector3 },
+  radius: number,
+  /** The rim's faces. */
+  adjacent: readonly FaceTopology[],
+  /** Every face of the rim's body. */
+  faces: readonly FaceTopology[],
+  /** The body's mesh, which says which way a cylinder faces. */
+  mesh: { vertices: Float32Array; indices: Uint32Array } | undefined,
+  holes: HoleCalloutLookup,
+  viewId: DrawingViewId | undefined,
+  bodyId: string
+): HoleCallout | null {
+  const axisLength = norm(circle.axis);
+  if (!holes.holeIds || !holes.holePlacement || axisLength < 1e-12) return null;
+  const rimAxis = scale(circle.axis, 1 / axisLength);
+  const tolerance = (n: number) =>
+    BORE_RIM_TOLERANCE * Math.max(1, Math.abs(n));
+  /**
+   * Whether `face` faces into the rim's axis (a bore, not a boss), by its
+   * triangles' area, as the hole table reads a bore (`readLoosePiece`).
+   */
+  const facesIn = (face: FaceTopology) => {
+    const p = mesh?.vertices;
+    const indices = mesh?.indices;
+    if (!p || !indices) return false;
+    let inward = 0;
+    let outward = 0;
+    const end = Math.min(
+      face.triangleStart + face.triangleCount,
+      Math.floor(indices.length / 3)
+    );
+    for (let t = Math.max(0, face.triangleStart); t < end; t += 1) {
+      const [a, b, c] = [0, 1, 2].map((k) => {
+        const i = indices[3 * t + k]! * 3;
+        return { x: p[i]!, y: p[i + 1]!, z: p[i + 2]! };
+      }) as [Vector3, Vector3, Vector3];
+      const off = sub(scale(add(add(a, b), c), 1 / 3), circle.center);
+      const radial = sub(off, scale(rimAxis, dot(off, rimAxis)));
+      const facing = dot(cross(sub(b, a), sub(c, a)), radial);
+      if (facing < 0) inward -= facing;
+      else outward += facing;
+    }
+    return inward > 0 && inward > 2 * outward;
+  };
+  /**
+   * A bore about the rim's axis: its radius and its span along it; null
+   * for any other face.
+   */
+  const coaxial = (face: FaceTopology) => {
+    const geometry = face.geometry;
+    if (
+      geometry?.surfaceType !== 'cylinder' ||
+      geometry.radius === undefined ||
+      !geometry.axisStart ||
+      !geometry.axisEnd
+    )
+      return null;
+    const run = sub(geometry.axisEnd, geometry.axisStart);
+    const length = norm(run);
+    if (
+      length < 1e-12 ||
+      Math.abs(Math.abs(dot(run, rimAxis)) / length - 1) > 1e-6
+    )
+      return null;
+    // Measured from the rim, so how far the body stands from the origin
+    // never widens what counts as on its axis or end to end (re-check).
+    const off = sub(geometry.axisStart, circle.center);
+    const at = dot(off, rimAxis);
+    const to = at + dot(run, rimAxis);
+    const reach = Math.max(radius, Math.abs(at), Math.abs(to));
+    if (norm(sub(off, scale(rimAxis, at))) > tolerance(reach)) return null;
+    if (!facesIn(face)) return null;
+    return {
+      radius: geometry.radius,
+      from: Math.min(at, to),
+      to: Math.max(at, to),
+      reach
+    };
+  };
+  const cylinders = faces.flatMap((face) => {
+    const span = coaxial(face);
+    return span ? [{ ...span, face }] : [];
+  });
+  type Span = { from: number; to: number; reach: number };
+  /** Whether `a` and `b` meet end to end, or overlap. */
+  const meet = (a: Span, b: Span) =>
+    a.to >= b.from - tolerance(Math.max(a.reach, b.reach)) &&
+    a.from <= b.to + tolerance(Math.max(a.reach, b.reach));
+  /** Whether `a` and `b` share a length along the axis, not only an end. */
+  const overlap = (a: Span, b: Span) =>
+    a.to > b.from + tolerance(Math.max(a.reach, b.reach)) &&
+    a.from < b.to - tolerance(Math.max(a.reach, b.reach));
+  // The rim's own bore: the cylinders of its radius on its axis it bounds,
+  // then those of that radius they meet end to end (a thread stopped short
+  // leaves its plain drill beyond the roots, its crests running on along
+  // them).
+  const drill = cylinders.filter(
+    (span) => Math.abs(span.radius - radius) <= tolerance(radius)
+  );
+  const bores = drill.filter(({ face }) => adjacent.includes(face));
+  if (bores.length === 0) return null;
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const span of drill)
+      if (!bores.includes(span) && bores.some((bore) => meet(bore, span))) {
+        bores.push(span);
+        grew = true;
+      }
+  }
+  const found = new Map<string, HoleCallout>();
+  for (const holeId of holes.holeIds(viewId, bodyId)) {
+    const callout = holes(holeId, viewId, bodyId);
+    const thread = callout?.thread;
+    if (
+      !callout ||
+      !thread ||
+      thread.cosmetic ||
+      Math.abs(callout.diameter / 2 - radius) > tolerance(radius)
+    )
+      continue;
+    // Its thread's roots along the rim's bore, beside its crests: a wider
+    // bore that only meets it at a shoulder (a counterbore) is no root.
+    const major = thread.majorDiameter / 2;
+    if (
+      !cylinders.some(
+        (root) =>
+          root.radius >= major - tolerance(major) &&
+          root.radius <= major + thread.pitch &&
+          bores.some((bore) => overlap(root, bore))
+      )
+    )
+      continue;
+    const placement = holes.holePlacement(holeId, bodyId as BodyId, viewId);
+    if (placement.incomplete) return null;
+    if (!placement.owned) continue;
+    for (const { axis, mirrored } of placement.bores) {
+      if (!axis) continue;
+      const length = norm(axis.direction);
+      if (length < 1e-12) continue;
+      const direction = scale(axis.direction, 1 / length);
+      if (Math.abs(Math.abs(dot(direction, rimAxis)) - 1) > 1e-6) continue;
+      const off = sub(circle.center, axis.point);
+      const depth = dot(off, direction);
+      const across = norm(sub(off, scale(direction, depth)));
+      const reach = Math.max(norm(circle.center), Math.abs(depth));
+      if (
+        across > tolerance(reach) ||
+        depth < -tolerance(reach) ||
+        (callout.depth !== null && depth > callout.depth + tolerance(reach))
+      )
+        continue;
+      // A mirror's copy turns its thread the other way (#2170 round 5).
+      const placed: HoleCallout = mirrored
+        ? {
+            ...callout,
+            thread: {
+              ...thread,
+              hand: thread.hand === 'left' ? 'right' : 'left'
+            }
+          }
+        : callout;
+      found.set(
+        holeCalloutLabel(placed, (n) => String(n)),
+        placed
+      );
+    }
+  }
+  return found.size === 1 ? [...found.values()][0]! : null;
 }
 
 export function annotationBody(
@@ -993,6 +1204,11 @@ export type AnnotationBreak =
   | 'datum-undefined'
   /** v98: two datum feature symbols on the drawing share a letter. */
   | 'datum-duplicate'
+  /**
+   * #2257: a frame cites a datum whose symbol on the sheet is broken, so
+   * the frame cannot say what it is measured from either.
+   */
+  | 'datum-broken'
   /** v105: a fit's size is outside the ISO 286 tables (0 to 500 mm). */
   | 'fit-out-of-range'
   /** v105: a thread class on a bore that is not a tapped hole's. */
@@ -1174,6 +1390,11 @@ export type ResolvedAnnotation =
       label: string;
       /** v68: a stacked or framed label's parts; absent is `label` alone. */
       text?: DimensionText;
+      /**
+       * #2168: a diameter on a tapped hole's bore: its thread's system,
+       * whose classes alone it takes.
+       */
+      threadSystem?: ThreadSystem;
     }
   | {
       kind: 'chamfer';
@@ -1296,6 +1517,8 @@ export function annotationBreakMessage(reason: AnnotationBreak): string {
       return 'This frame names a datum that no datum feature symbol on the drawing declares.';
     case 'datum-duplicate':
       return 'Another datum feature symbol on the drawing has the same letter; each datum is declared once.';
+    case 'datum-broken':
+      return 'A datum this frame references is broken; repair that datum first.';
     case 'fit-out-of-range':
       return 'This diameter is outside the ISO 286 fit tables (over 0 up to 500 mm), so its fit has no stated limits.';
     case 'not-threaded':
@@ -1303,6 +1526,109 @@ export function annotationBreakMessage(reason: AnnotationBreak): string {
     case 'thread-class-mismatch':
       return 'This thread class is for the other thread system: ISO 965 classes (6H) for metric threads, UN classes (2B) for inch ones.';
   }
+}
+
+/**
+ * What Properties tells a person to do about a broken annotation. #2257: a
+ * frame broken only by its datum, or an attachment broken only by its host,
+ * is repaired where the break starts. Re-picking it would leave it broken
+ * and move it: a frame onto another edge, or a datum symbol hanging from a
+ * broken frame off that frame, for every frame citing it to follow. The
+ * message names what is broken; it may itself be waiting on another.
+ */
+export function brokenAnnotationAdvice(
+  annotation: Pick<DrawingAnnotation, 'kind'> & { threadClass?: string },
+  resolution: Extract<AnnotationResolution, { ok: false }>
+): string {
+  if (annotation.kind === 'image')
+    return 'Choose another picture, or delete it.';
+  if (resolution.reason === 'datum-broken')
+    return 'Repair that datum first (its own message says how), or delete this frame.';
+  if (resolution.reason === 'host-broken')
+    return 'Repair what it hangs from first, or delete it.';
+  // #2213: its target is right; only the class it takes is not there.
+  if (resolution.reason === 'not-threaded')
+    return 'Set Thread class to None, or delete it.';
+  // #2168: its target is right; only its class is in the other system.
+  if (resolution.reason === 'thread-class-mismatch' && annotation.threadClass) {
+    const system = otherThreadSystem(threadClassSystem(annotation.threadClass));
+    return `Class ${annotation.threadClass} does not apply to ${THREAD_SYSTEM_NAMES[system].thread}; choose ${THREAD_SYSTEM_NAMES[system].classes} in Thread class.`;
+  }
+  return 'Re-pick what it measures, or delete it.';
+}
+
+/** v105: the two thread systems a tapped hole's thread class is in. */
+export type ThreadSystem = 'metric' | 'inch';
+
+const THREAD_SYSTEM_NAMES: Readonly<
+  Record<ThreadSystem, { thread: string; classes: string }>
+> = {
+  metric: {
+    thread: 'a metric thread',
+    classes: 'an ISO 965 class (4H–8H, 4G–8G)'
+  },
+  inch: { thread: 'an inch (UN) thread', classes: 'a UN class (1B–3B)' }
+};
+
+/** v105: ISO 965 classes are metric; UN classes (1B–3B) are inch. */
+export function threadClassSystem(threadClass: string): ThreadSystem {
+  return threadClass.endsWith('B') ? 'inch' : 'metric';
+}
+
+/** A tapped hole's thread system by its designation: M6×1 is metric. */
+function designationThreadSystem(designation: string): ThreadSystem {
+  return designation.startsWith('M') ? 'metric' : 'inch';
+}
+
+function otherThreadSystem(system: ThreadSystem): ThreadSystem {
+  return system === 'inch' ? 'metric' : 'inch';
+}
+
+/**
+ * #2213: what a diameter's Thread class menu reads of its thread: the
+ * system of the tapped hole whose bore it measures, `'none'` where it
+ * measures no tapped hole's bore (a plain bore, a modeled Thread's rim: any
+ * class breaks it), or null while that is not known.
+ */
+export type DiameterThread = ThreadSystem | 'none' | null;
+
+/**
+ * #2168: the thread classes a diameter may take: its thread's system's,
+ * none where it is on no tapped hole (#2213), or every class while its
+ * thread is not known.
+ */
+export function threadClassOptions(
+  system: DiameterThread
+): readonly DrawingThreadClass[] {
+  if (system === 'none') return [];
+  return system
+    ? DRAWING_THREAD_CLASSES.filter((c) => threadClassSystem(c) === system)
+    : DRAWING_THREAD_CLASSES;
+}
+
+/**
+ * #2168: the thread system of the tapped hole a diameter measures, as its
+ * resolution read it. A class in the other system breaks it, so its stored
+ * class says which system it is not. #2213: `'none'` where the resolution
+ * read the diameter and found no tapped hole's bore there, or broke on a
+ * class for that reason; null where it did not read the bore (it is broken
+ * otherwise, or a fit, which is read before the bore, states it).
+ */
+export function annotationThreadSystem(
+  annotation: DrawingAnnotation,
+  resolution: AnnotationResolution | undefined
+): DiameterThread {
+  if (!resolution || annotation.kind !== 'diameter') return null;
+  if (resolution.ok) {
+    if (resolution.resolved.kind !== 'diameter') return null;
+    if (resolution.resolved.threadSystem)
+      return resolution.resolved.threadSystem;
+    return annotation.fit ? null : 'none';
+  }
+  if (resolution.reason === 'not-threaded') return 'none';
+  return resolution.reason === 'thread-class-mismatch' && annotation.threadClass
+    ? otherThreadSystem(threadClassSystem(annotation.threadClass))
+    : null;
 }
 
 /** Default decimal places per document unit, trailing zeros trimmed. */
@@ -3260,7 +3586,8 @@ export function resolveDrawingAnnotation(
           found.edge,
           rim.edge,
           body?.topology?.edges ?? [],
-          body?.topology?.faces ?? []
+          body?.topology?.faces ?? [],
+          body?.mesh
         );
         if (!reading.ok) return failure(reading.reason);
         const number = (n: number) => length(n);
@@ -3352,8 +3679,11 @@ export function resolveDrawingAnnotation(
           }
         };
       }
-      let callout =
-        annotation.kind === 'diameter' && holes && !annotation.tolerance
+      // #2168 review: the bore's thread is read even under a tolerance,
+      // which prints no callout, for the Thread class menu to offer its
+      // system's classes alone.
+      const bore =
+        annotation.kind === 'diameter' && holes
           ? boreCallout(
               annotationBody(bodies, view, annotation.edge.bodyId),
               found.edge,
@@ -3363,13 +3693,16 @@ export function resolveDrawingAnnotation(
               annotation.edge.bodyId
             )
           : null;
+      let callout = annotation.tolerance ? null : bore;
       // v105: a thread class follows the tapped hole's designation, in its
       // own system: ISO 965 for metric threads, UN for inch ones.
       if (annotation.kind === 'diameter' && annotation.threadClass) {
         const thread = callout?.thread;
         if (!callout || !thread) return failure('not-threaded');
-        const inch = annotation.threadClass.endsWith('B');
-        if (inch !== !thread.designation.startsWith('M'))
+        if (
+          threadClassSystem(annotation.threadClass) !==
+          designationThreadSystem(thread.designation)
+        )
           return failure('thread-class-mismatch');
         callout = {
           ...callout,
@@ -3395,7 +3728,10 @@ export function resolveDrawingAnnotation(
               ? holeCalloutLabel(callout, (n) => length(n))
               : measuredLength(annotation.kind === 'radius' ? 'R' : 'Ø', value),
             format
-          )
+          ),
+          ...(bore?.thread
+            ? { threadSystem: designationThreadSystem(bore.thread.designation) }
+            : {})
         }
       };
     }
@@ -3643,7 +3979,7 @@ export type CountersinkReading =
       ok: true;
       /** The cone's outer rim, where it opens onto the face. */
       rim: { center: Vector3; axis: Vector3; radius: number };
-      /** Its included angle, in degrees. */
+      /** Its included angle, in degrees: twice the cone's angle to its axis. */
       angleDeg: number;
       cone: FaceTopology;
       /** Where the countersink opens, and the hole's far end, on the axis. */
@@ -3660,12 +3996,21 @@ export type CountersinkReading =
  * cone coaxial with the hole bounded by that rim, opening onto the face.
  * The hole is THRU when its far rim lies on the part's extreme along the
  * axis; a blind hole's depth runs from where the countersink opens.
+ *
+ * The cone opens onto the hole the rim bounds (#2842): it narrows to no
+ * less than the hole's radius, so it closes on no floor or point of its
+ * own, and, read from the body's `mesh` where there is one, no face of the
+ * body crosses the bore between where the countersink opens and that rim.
+ * The hole ends at its farthest rim with no face across the bore between,
+ * so a separate coaxial bore past material is not part of it. The crossing
+ * test is the hole table's (#2824), with its 0.85 × radius margin.
  */
 export function readCountersink(
   holeEdge: EdgeTopology,
   rimEdge: EdgeTopology,
   edges: readonly EdgeTopology[],
-  faces: readonly FaceTopology[]
+  faces: readonly FaceTopology[],
+  mesh?: { vertices: Float32Array; indices: Uint32Array }
 ): CountersinkReading {
   const hole = holeEdge.curve?.circle;
   const rim = rimEdge.curve?.circle;
@@ -3694,6 +4039,77 @@ export function readCountersink(
   });
   if (!cone) return { ok: false, reason: 'not-a-countersink' };
   const opening = dot(sub(rim.center, hole.center), axis);
+  // The cone whole: a file may split it into patches along its length,
+  // faces of the same apex and angle joined by circles of their own. Only
+  // those it reaches across such joins: another piece of the same surface
+  // elsewhere on the part is not this countersink's.
+  const g = cone.geometry!;
+  const sameSurface = new Set(
+    faces
+      .filter((face) => {
+        const other = face.geometry;
+        return (
+          other?.apex !== undefined &&
+          other.halfAngle !== undefined &&
+          Math.abs(other.halfAngle - g.halfAngle!) <= 1e-9 &&
+          norm(sub(other.apex, g.apex!)) <= tol
+        );
+      })
+      .map((face) => face.hash)
+  );
+  const patches = new Set([cone.hash]);
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const edge of edges) {
+      const adjacent = edge.adjacentFaceHashes ?? [];
+      if (
+        adjacent.length < 2 ||
+        !adjacent.every((hash) => sameSurface.has(hash)) ||
+        !adjacent.some((hash) => patches.has(hash))
+      )
+        continue;
+      for (const hash of adjacent)
+        if (!patches.has(hash)) {
+          patches.add(hash);
+          grew = true;
+        }
+    }
+  }
+  const between = (edge: EdgeTopology) =>
+    (edge.adjacentFaceHashes ?? []).length > 1 &&
+    (edge.adjacentFaceHashes ?? []).every((hash) => patches.has(hash));
+  // A join between patches is no rim it opens from.
+  if (between(rimEdge)) return { ok: false, reason: 'not-a-countersink' };
+  // Its narrow end: the cone's other coaxial circles. One narrower than the
+  // hole ends on a floor or a point inside the hole's radius, with the
+  // part between it and the bore (#2842).
+  let narrowest = Infinity;
+  // Where along the axis it narrows to that, and the circles there.
+  let narrowAt = opening;
+  let narrowEdges: EdgeTopology[] = [];
+  for (const edge of edges) {
+    const c = edge.curve?.circle;
+    if (
+      !c ||
+      !(edge.adjacentFaceHashes ?? []).some((hash) => patches.has(hash)) ||
+      between(edge) ||
+      !coaxial(c.axis, c.center) ||
+      Math.abs(dot(sub(c.center, hole.center), axis) - opening) <= tol
+    )
+      continue;
+    const t = dot(sub(c.center, hole.center), axis);
+    if (c.radius < narrowest - tol) {
+      narrowest = c.radius;
+      narrowAt = t;
+      narrowEdges = [edge];
+    } else if (
+      Math.abs(c.radius - narrowest) <= tol &&
+      Math.abs(t - narrowAt) <= tol
+    )
+      narrowEdges.push(edge);
+  }
+  if (!(narrowest >= hole.radius - tol))
+    return { ok: false, reason: 'not-a-countersink' };
   const holeRims: number[] = [];
   for (const edge of edges) {
     const c = edge.curve?.circle;
@@ -3707,13 +4123,71 @@ export function readCountersink(
     if (!holeRims.some((known) => Math.abs(known - t) <= tol)) holeRims.push(t);
   }
   if (holeRims.length < 2) return { ok: false, reason: 'not-a-countersink' };
+  // The hole runs the way the cone narrows, towards its apex: not towards
+  // whichever rim is nearest, which may be another bore's across a channel
+  // the countersink opens from (#2842 review).
   const nearest = holeRims.reduce((best, t) =>
     Math.abs(t - opening) < Math.abs(best - opening) ? t : best
   );
-  const away = Math.sign(nearest - opening) || 1;
-  const end = holeRims.reduce((far, t) =>
-    (t - opening) * away > (far - opening) * away ? t : far
-  );
+  const away =
+    Math.sign(dot(sub(cone.geometry!.apex!, rim.center), axis)) ||
+    Math.sign(nearest - opening) ||
+    1;
+  // The rim the callout is on (at 0) lies past where the countersink opens.
+  if (-opening * away < -tol) return { ok: false, reason: 'not-a-countersink' };
+  // Whether the bore runs open from where the countersink opens to `t`: no
+  // face of the body crosses it between, from just inside either end (a
+  // floor at `t` is the hole's own). Without a mesh, every rim is reached.
+  const index =
+    mesh && mesh.indices.length >= 3 ? axisBoreMesh(mesh, axis) : null;
+  const base = dot(hole.center, axis);
+  const inside = 1e-3 * Math.max(1, hole.radius);
+  const reaches = (t: number) => {
+    if (!index) return true;
+    const from = Math.min(opening, t);
+    const to = Math.max(opening, t);
+    if (to - from <= 2 * inside) return true;
+    return !meshCrossesBore(
+      index,
+      hole.center,
+      base + from + inside,
+      base + to - inside,
+      0.85 * hole.radius
+    );
+  };
+  if (!reaches(0)) return { ok: false, reason: 'not-a-countersink' };
+  // The picked rim (at 0) is reached; the hole ends at the farthest rim
+  // that is.
+  const end = holeRims
+    .filter((t) => Math.abs(t) <= tol || reaches(t))
+    .reduce((far, t) =>
+      (t - opening) * away > (far - opening) * away ? t : far
+    );
+  // The bore starts where the cone narrows and runs on past it: the cone
+  // ends on the bore's rim, or on a floor that the bore's rim there also
+  // bounds. A coaxial cone that does not, a turned part's end chamfer or
+  // shoulder round a bore through it, is no countersink (#3165).
+  if (narrowest !== Infinity) {
+    const floors = new Set(
+      narrowEdges.flatMap((edge) =>
+        (edge.adjacentFaceHashes ?? []).filter((hash) => !patches.has(hash))
+      )
+    );
+    const meets =
+      Math.abs(narrowest - hole.radius) <= tol ||
+      edges.some((edge) => {
+        const c = edge.curve?.circle;
+        return (
+          c !== undefined &&
+          Math.abs(c.radius - hole.radius) <= tol &&
+          coaxial(c.axis, c.center) &&
+          Math.abs(dot(sub(c.center, hole.center), axis) - narrowAt) <= tol &&
+          (edge.adjacentFaceHashes ?? []).some((hash) => floors.has(hash))
+        );
+      });
+    if (!meets || (end - narrowAt) * away <= tol)
+      return { ok: false, reason: 'not-a-countersink' };
+  }
   let extreme = end;
   for (const edge of edges) {
     const p = edge.points;
@@ -3729,7 +4203,9 @@ export function readCountersink(
   return {
     ok: true,
     rim,
-    angleDeg: (2 * cone.geometry!.halfAngle! * 180) / Math.PI,
+    // Remus's halfAngle is from the radial plane; the included angle is
+    // twice the angle to the axis (#3162).
+    angleDeg: (2 * coneAngleToAxis(cone.geometry!.halfAngle!) * 180) / Math.PI,
     cone,
     opening: at(opening),
     end: at(end),
@@ -3810,7 +4286,9 @@ export function annotationModelReading(
   bodies: AnnotationBodies,
   units: UnitSystem,
   /** v73: the sheet's annotations, for points that marks mark. */
-  marks?: MarkLookup
+  marks?: MarkLookup,
+  /** #2169: the sheet's hole callouts, so a classed thread resolves. */
+  holes?: HoleCalloutLookup
 ): AnnotationModelReading | null {
   if (
     !view ||
@@ -3832,7 +4310,7 @@ export function annotationModelReading(
     view,
     bodies,
     units,
-    undefined,
+    holes,
     undefined,
     marks
   );
@@ -3910,7 +4388,8 @@ export function annotationModelReading(
             found.edge,
             rim.edge,
             body?.topology?.edges ?? [],
-            body?.topology?.faces ?? []
+            body?.topology?.faces ?? [],
+            body?.mesh
           )
         : null;
     if (!reading?.ok) return null;
@@ -3973,6 +4452,11 @@ export interface AnnotationLayout {
   images?: SheetImage[];
   /** Where the annotation's text sits, for picking and selection. */
   box: AnnotationBox;
+  /**
+   * How many of the leading open strokes are an angle's dimension arc,
+   * broken round its label (#2289); one when absent.
+   */
+  arcStrokes?: number;
 }
 
 type XY = [number, number];
@@ -4483,8 +4967,99 @@ function angleLayout(
     ],
     0
   );
+  // #2289: the arc breaks where the label's text lies on it (a wide or
+  // stacked label reaches it beside or below the bisector), so no stroke
+  // runs through the value in the drawing or its exports.
+  // The stretch from an arrow tip that starts on the label stays, so the
+  // arrowhead keeps its line; elsewhere the arc breaks round the label.
+  const inset = LABEL_BOX_PAD_MM - ANGLE_TEXT_GAP_MM;
+  const runs = clearOfBox(points, {
+    x: placed.box.x + inset,
+    y: placed.box.y + inset,
+    width: placed.box.width - 2 * inset,
+    height: placed.box.height - 2 * inset
+  });
+  strokes.splice(
+    0,
+    1,
+    ...runs.map((run): SheetStroke => ({ kind: 'dimension', points: run }))
+  );
   strokes.push(...placed.strokes);
-  return { strokes, texts: placed.texts, box: placed.box };
+  return {
+    strokes,
+    texts: placed.texts,
+    box: placed.box,
+    ...(runs.length !== 1 ? { arcStrokes: runs.length } : {})
+  };
+}
+
+/** The padding {@link placedLabel} sets round a label's text in its box. */
+const LABEL_BOX_PAD_MM = 0.8;
+/** How far an angle's dimension arc stops short of its label's text. */
+const ANGLE_TEXT_GAP_MM = 0.4;
+
+/**
+ * A polyline (flat x, y pairs) with the stretches inside an axis-aligned box
+ * taken out, as runs, except a stretch from either end: an arc's ends carry
+ * its arrowheads, which never lose their line.
+ */
+function clearOfBox(points: number[], box: AnnotationBox): number[][] {
+  const x0 = box.x;
+  const x1 = box.x + box.width;
+  const y0 = box.y;
+  const y1 = box.y + box.height;
+  // The polyline cut where it crosses the box's edges, in order.
+  const pieces: { inside: boolean; points: number[] }[] = [];
+  const emit = (inside: boolean, from: XY, to: XY) => {
+    const last = pieces.at(-1);
+    if (last?.inside === inside) last.points.push(to[0], to[1]);
+    else pieces.push({ inside, points: [from[0], from[1], to[0], to[1]] });
+  };
+  for (let i = 0; i + 3 < points.length; i += 2) {
+    const px = points[i]!;
+    const py = points[i + 1]!;
+    const dx = points[i + 2]! - px;
+    const dy = points[i + 3]! - py;
+    const at = (t: number): XY => [px + dx * t, py + dy * t];
+    // Liang-Barsky: the parameter range of the segment within the box.
+    let enter = 0;
+    let leave = 1;
+    for (const [p, q] of [
+      [-dx, px - x0],
+      [dx, x1 - px],
+      [-dy, py - y0],
+      [dy, y1 - py]
+    ] as const) {
+      if (p === 0) {
+        if (q < 0) enter = 2;
+        continue;
+      }
+      const t = q / p;
+      if (p < 0) enter = Math.max(enter, t);
+      else leave = Math.min(leave, t);
+    }
+    if (enter >= leave) {
+      emit(false, at(0), at(1));
+      continue;
+    }
+    if (enter > 0) emit(false, at(0), at(enter));
+    emit(true, at(enter), at(leave));
+    if (leave < 1) emit(false, at(leave), at(1));
+  }
+  // Kept pieces next to each other join into one run.
+  const runs: number[][] = [];
+  let joined = false;
+  pieces.forEach((piece, index) => {
+    const kept = !piece.inside || index === 0 || index === pieces.length - 1;
+    if (!kept) {
+      joined = false;
+      return;
+    }
+    if (joined) runs.at(-1)!.push(...piece.points.slice(2));
+    else runs.push([...piece.points]);
+    joined = true;
+  });
+  return runs;
 }
 
 /**
@@ -4753,14 +5328,19 @@ export function layoutAnnotation(
   k: number,
   anchor: XY,
   /** v98: the laid-out box of the dimension or frame this is attached to. */
-  host?: AnnotationBox
+  host?: AnnotationBox,
+  /**
+   * #2237: the box of the frame laid out last on the same dimension, which
+   * a frame attached to it stacks beneath.
+   */
+  above?: AnnotationBox
 ): AnnotationLayout {
   if (resolved.kind === 'note') return noteLayout(resolved, toPage, anchor);
   if (
     resolved.kind === 'datum-feature' ||
     resolved.kind === 'feature-control-frame'
   )
-    return toleranceLayout(resolved, toPage, anchor, host);
+    return toleranceLayout(resolved, toPage, anchor, host, above);
   if (resolved.kind === 'bom-table' || resolved.kind === 'general-tolerance')
     return bomTableLayout(resolved, anchor);
   if (resolved.kind === 'hole-table') {
@@ -4983,7 +5563,10 @@ interface LoosePiece {
   v: number;
   /** A cylinder's radius; a cone's widest, its rim's. */
   radius: number;
-  /** A cone's half angle, in radians. */
+  /**
+   * A cone's `halfAngle` as Remus publishes it, in radians: from the radial
+   * plane to the generator, not from the axis.
+   */
   halfAngle?: number;
   /** Its ends along the view's direction, the nearer the eye first. */
   near: number;
@@ -5110,6 +5693,74 @@ interface BoreMesh {
   /** Which read last met each triangle, so a read meets each once. */
   seen: Int32Array;
   stamp: number;
+}
+
+/** A frame looking along `direction` (unit), for {@link boreMesh}. */
+function axisFrame(direction: Vector3): {
+  x: Vector3;
+  up: Vector3;
+  direction: Vector3;
+} {
+  const ax = Math.abs(direction.x);
+  const ay = Math.abs(direction.y);
+  const az = Math.abs(direction.z);
+  const least =
+    ax <= ay && ax <= az
+      ? { x: 1, y: 0, z: 0 }
+      : ay <= az
+        ? { x: 0, y: 1, z: 0 }
+        : { x: 0, y: 0, z: 1 };
+  const across = cross(direction, least);
+  const x = scale(across, 1 / norm(across));
+  return { x, up: cross(direction, x), direction };
+}
+
+/**
+ * Each mesh's {@link boreMesh} down the hole axes countersink callouts last
+ * read it along, kept while the mesh is, so a sheet of such callouts on one
+ * body indexes it once per axis rather than once per callout (#2842 review).
+ * Only the {@link AXIS_BORE_MESHES} most recent axes are kept per mesh, so
+ * holes at many angles on one large body do not hold an index each (#2842
+ * re-check).
+ */
+const axisBoreMeshes = new WeakMap<object, Map<string, BoreMesh>>();
+
+/** How many axes' indexes {@link axisBoreMesh} keeps per mesh. */
+export const AXIS_BORE_MESHES = 2;
+
+/** @internal Exported for tests: the index of `mesh` down `axis`. */
+export function axisBoreMesh(
+  mesh: { vertices: Float32Array; indices: Uint32Array },
+  axis: Vector3
+): BoreMesh {
+  let byAxis = axisBoreMeshes.get(mesh);
+  if (!byAxis) {
+    byAxis = new Map();
+    axisBoreMeshes.set(mesh, byAxis);
+  }
+  // Keyed on the mesh's arrays as well, should they be replaced in place.
+  const key = `${axis.x},${axis.y},${axis.z}`;
+  const known = byAxis.get(key);
+  byAxis.delete(key);
+  if (
+    known &&
+    known.mesh.vertices === mesh.vertices &&
+    known.mesh.indices === mesh.indices
+  ) {
+    byAxis.set(key, known);
+    return known;
+  }
+  const index = boreMesh(
+    { vertices: mesh.vertices, indices: mesh.indices },
+    axisFrame(axis)
+  );
+  byAxis.set(key, index);
+  // The least recently read first.
+  for (const stale of byAxis.keys()) {
+    if (byAxis.size <= AXIS_BORE_MESHES) break;
+    byAxis.delete(stale);
+  }
+  return index;
 }
 
 /** Cells a triangle may cover before it is read for every bore instead. */
@@ -6219,7 +6870,7 @@ function holeTable(
       const diameter = measuredKey(2 * radius);
       const cskAngle =
         countersink?.halfAngle !== undefined
-          ? (2 * countersink.halfAngle * 180) / Math.PI
+          ? (2 * coneAngleToAxis(countersink.halfAngle) * 180) / Math.PI
           : null;
       bores.push({
         u: at.u,
@@ -6409,7 +7060,9 @@ const FRAME_BELOW_HOST_MM = 1;
  * from its nearer side to the nearest drawn point of its edge; a frame
  * attached to a dimension sits just below the dimension's text, left
  * aligned, and moves with it (Y14.5 fig. 3-25: a feature of size's frame
- * under its size). A datum symbol is centred on its placement, its
+ * under its size); a further frame on the same dimension (#2237) stacks
+ * directly under the one `above` it, sharing its border, still aligned
+ * with the dimension's text. A datum symbol is centred on its placement, its
  * triangle on the nearest drawn point of its edge or of its host's box.
  */
 function toleranceLayout(
@@ -6419,7 +7072,8 @@ function toleranceLayout(
   >,
   toPage: ((u: number, v: number) => XY) | null,
   anchor: XY,
-  host: AnnotationBox | undefined
+  host: AnnotationBox | undefined,
+  above?: AnnotationBox
 ): AnnotationLayout {
   const pieces = toPage ? leaderPagePieces(resolved, toPage) : [];
   if (resolved.kind === 'datum-feature') {
@@ -6431,7 +7085,7 @@ function toleranceLayout(
   }
   const topLeft: XY =
     resolved.attached && host
-      ? [host.x, host.y - FRAME_BELOW_HOST_MM]
+      ? [host.x, above ? above.y : host.y - FRAME_BELOW_HOST_MM]
       : [anchor[0], anchor[1] + FRAME_HEIGHT_MM / 2];
   const frame = featureControlFrameLayout(resolved.cells, topLeft);
   if (!resolved.attached) {
@@ -6810,26 +7464,89 @@ export function resolveSheetAnnotations(
 /**
  * v98: `resolutions` with every attachment whose host is broken marked
  * `host-broken`: it has nowhere to be drawn, and export must wait for the
- * host's repair. A datum symbol may hang from a frame that hangs from a
- * dimension, so this runs until nothing changes (at most twice).
+ * host's repair. #2257: a frame citing a datum whose symbol on this sheet
+ * is broken is `datum-broken`, naming the datum, and that symbol's message
+ * names the frames waiting on it: a frame never reads as resolved while
+ * its datum does not. A datum symbol may hang from a frame that hangs from
+ * a dimension, and a frame may cite a datum hanging from another frame, so
+ * this runs until nothing changes.
  */
 export function markBrokenHosts(
   sheet: Pick<DrawingSheet, 'annotations'>,
   resolutions: ReadonlyMap<DrawingAnnotationId, AnnotationResolution>
 ): Map<DrawingAnnotationId, AnnotationResolution> {
   const out = new Map(resolutions);
+  const annotations = sheet.annotations ?? [];
+  const datums = annotations.filter(
+    (annotation) => annotation.kind === 'datum-feature'
+  );
   let changed = true;
   while (changed) {
     changed = false;
-    for (const annotation of sheet.annotations ?? []) {
+    const brokenLetters = new Set(
+      datums
+        .filter((datum) => out.get(datum.annotationId)?.ok === false)
+        .map((datum) => datum.letter)
+    );
+    for (const annotation of annotations) {
+      if (!out.get(annotation.annotationId)?.ok) continue;
       const hostId = drawingAnnotationHost(annotation);
-      if (!hostId || !out.get(annotation.annotationId)?.ok) continue;
-      const host = out.get(hostId);
+      const host = hostId ? out.get(hostId) : undefined;
       if (host && !host.ok) {
         out.set(annotation.annotationId, failure('host-broken'));
         changed = true;
+        continue;
       }
+      if (annotation.kind !== 'feature-control-frame') continue;
+      const letter = (annotation.datums ?? []).find((reference) =>
+        brokenLetters.has(reference.letter)
+      )?.letter;
+      if (letter === undefined) continue;
+      out.set(annotation.annotationId, {
+        ok: false,
+        reason: 'datum-broken',
+        message: `Datum ${letter}, which this frame references, is broken; repair datum ${letter} first.`
+      });
+      changed = true;
     }
+  }
+  for (const datum of datums) {
+    const resolution = out.get(datum.annotationId);
+    if (!resolution || resolution.ok) continue;
+    // By characteristic, which is how a frame reads in Properties and the
+    // export list, with how many of each: which frames wait on this datum.
+    const counts = new Map<string, number>();
+    for (const annotation of annotations)
+      if (
+        annotation.kind === 'feature-control-frame' &&
+        (annotation.datums ?? []).some(
+          (reference) => reference.letter === datum.letter
+        )
+      ) {
+        const label =
+          DRAWING_CHARACTERISTIC_LABELS[
+            annotation.characteristic
+          ].toLowerCase();
+        counts.set(label, (counts.get(label) ?? 0) + 1);
+      }
+    if (counts.size === 0) continue;
+    const kinds = [...counts].map(([label, count]) =>
+      count === 1 ? label : `${count} ${label}`
+    );
+    const total = [...counts.values()].reduce((sum, count) => sum + count, 0);
+    const frames = `The ${
+      kinds.length === 1
+        ? kinds[0]
+        : `${kinds.slice(0, -1).join(', ')} and ${kinds.at(-1)}`
+    } ${total === 1 ? 'frame references' : 'frames reference'}`;
+    const named = `${frames} datum ${datum.letter} and ${total === 1 ? 'stays' : 'stay'} broken until it is repaired.`;
+    // The workspace marks a sheet's resolutions again after hiding
+    // leaders: say it once.
+    if (!resolution.message.endsWith(named))
+      out.set(datum.annotationId, {
+        ...resolution,
+        message: `${resolution.message} ${named}`
+      });
   }
   return out;
 }
@@ -6900,6 +7617,44 @@ export function markHiddenLeaders(
     );
   }
   return out;
+}
+
+/**
+ * #3172: a sheet's annotations as its drawn `views` show them: resolved
+ * (resolveSheetAnnotations), a leader its view no longer draws broken
+ * (markHiddenLeaders), then whatever hangs from or cites what that broke
+ * (v98 markBrokenHosts: a frame on a datum whose leader is hidden). The
+ * workspace and the assistant's digest both read this, so the assistant
+ * never calls resolved what the sheet shows broken.
+ */
+export function resolveDrawnSheetAnnotations(
+  sheet: DrawingSheet,
+  views: readonly ComposedView[],
+  bodies: AnnotationBodies,
+  units: UnitSystem,
+  holes?: HoleCalloutLookup,
+  bom?: SheetBom,
+  pictures?: SheetPictureLookup,
+  datums?: DatumLetters | null
+): Map<DrawingAnnotationId, AnnotationResolution> {
+  return markBrokenHosts(
+    sheet,
+    markHiddenLeaders(
+      sheet,
+      resolveSheetAnnotations(
+        sheet,
+        bodies,
+        units,
+        holes,
+        bom,
+        pictures,
+        datums
+      ),
+      views,
+      units,
+      bodies
+    )
+  );
 }
 
 /**
@@ -7116,12 +7871,22 @@ export function previewAnnotationLayer(
   draft: DrawingAnnotation,
   views: readonly ComposedView[],
   bodies: AnnotationBodies,
-  units: UnitSystem
+  units: UnitSystem,
+  /**
+   * #2237: the drawing's datum letters (drawingDatumLetters), as the sheet
+   * resolves against them; absent, this sheet's alone.
+   */
+  datums: DatumLetters = drawingDatumLetters([sheet]),
+  /**
+   * The sheet's own resolutions: a placed dimension takes its own, read
+   * through the marks and hole callouts the preview does not lay out.
+   */
+  placed?: ReadonlyMap<DrawingAnnotationId, AnnotationResolution>
 ): ReturnType<typeof composeSheetAnnotations> {
   // v98: an attachment is laid out against its host, so the host (and a
   // frame's own host) is laid out with it.
   const byId = sheetMarkLookup(sheet);
-  const hosts: DrawingAnnotation[] = [];
+  const hosts = new Set<DrawingAnnotationId>();
   for (
     let hostId = drawingAnnotationHost(draft), depth = 0;
     hostId && depth < 2;
@@ -7129,28 +7894,76 @@ export function previewAnnotationLayer(
   ) {
     const host = byId(hostId);
     if (!host) break;
-    hosts.unshift(host);
+    hosts.add(hostId);
     hostId = drawingAnnotationHost(host);
   }
-  const withDraft = { ...sheet, annotations: [...hosts, draft] };
+  // #2237: a frame's row on its dimension depends on the frames before it
+  // in sheet order, so they are laid out with it: those before a frame
+  // draft (all of them) or before the frame a datum symbol hangs from.
+  const draftHost = drawingAnnotationHost(draft);
+  const hostFrame = draftHost ? byId(draftHost) : undefined;
+  const stack =
+    draft.kind === 'feature-control-frame'
+      ? draftHost
+      : hostFrame?.kind === 'feature-control-frame'
+        ? drawingAnnotationHost(hostFrame)
+        : undefined;
+  const all = sheet.annotations ?? [];
+  const until =
+    hostFrame?.kind === 'feature-control-frame'
+      ? all.indexOf(hostFrame)
+      : all.length;
+  const kept = all.filter(
+    (entry, index) =>
+      entry.annotationId !== draft.annotationId &&
+      (hosts.has(entry.annotationId) ||
+        (stack !== undefined &&
+          index < until &&
+          entry.kind === 'feature-control-frame' &&
+          drawingAnnotationHost(entry) === stack))
+  );
+  const withDraft = { ...sheet, annotations: [...kept, draft] };
+  // The placed frames resolve as they will once the draft is placed: a
+  // datum symbol's letter may mend a frame that names it, which then takes
+  // its row. A placed dimension takes the sheet's own resolution, read
+  // through marks and hole callouts the preview does not lay out. The
+  // draft itself is checked against the letters once placed.
+  const letters = new Map(datums);
+  if (draft.kind === 'datum-feature')
+    letters.set(draft.letter, (letters.get(draft.letter) ?? 0) + 1);
+  const viewsById = new Map(sheet.views.map((view) => [view.viewId, view]));
+  const marks = sheetMarkLookup(withDraft);
+  const format = sheetNumberFormat(sheet, units);
+  const resolutions = new Map(
+    withDraft.annotations.map((entry) => {
+      const own =
+        entry === draft || isDrawingToleranceAnnotation(entry)
+          ? undefined
+          : placed?.get(entry.annotationId);
+      return [
+        entry.annotationId,
+        own ??
+          resolveDrawingAnnotation(
+            entry,
+            entry.viewId ? viewsById.get(entry.viewId) : undefined,
+            bodies,
+            units,
+            undefined,
+            format,
+            marks,
+            undefined,
+            undefined,
+            entry === draft ? undefined : letters
+          )
+      ] as const;
+    })
+  );
   return composeSheetAnnotations(
     withDraft,
     views,
-    markHiddenLeaders(
+    markBrokenHosts(
       withDraft,
-      resolveSheetAnnotations(
-        withDraft,
-        bodies,
-        units,
-        undefined,
-        undefined,
-        undefined,
-        // A draft is checked against the letters once it is placed.
-        null
-      ),
-      views,
-      units,
-      bodies
+      markHiddenLeaders(withDraft, resolutions, views, units, bodies)
     ),
     units
   );
@@ -7173,6 +7986,11 @@ export function composeSheetAnnotations(
   images: SheetImage[];
   boxes: Map<DrawingAnnotationId, AnnotationBox>;
   /**
+   * #3167: each drawn annotation's layout, where the sheet draws it: an
+   * attached frame under its host, stacked (#2237), not at its click point.
+   */
+  layouts: Map<DrawingAnnotationId, AnnotationLayout>;
+  /**
    * #2166: the annotations laid out partly or wholly past the paper's
    * edge, in layout order: the page would print them cut or not at all.
    */
@@ -7182,9 +8000,13 @@ export function composeSheetAnnotations(
   const texts: SheetText[] = [];
   const images: SheetImage[] = [];
   const boxes = new Map<DrawingAnnotationId, AnnotationBox>();
+  const layouts = new Map<DrawingAnnotationId, AnnotationLayout>();
   const offPaper: DrawingAnnotationId[] = [];
   const paper = drawingPaperMm(sheet.paper);
   const drawn = new Map(views.map((entry) => [entry.view.viewId, entry]));
+  // #2237: the lowest frame laid out so far on each dimension; the next
+  // frame on it stacks beneath, in sheet order, so frames never overdraw.
+  const stacks = new Map<DrawingAnnotationId, AnnotationBox>();
   // v98: attachments after their hosts (a datum symbol may hang from a
   // frame on a dimension), each in sheet order; a sheet without them keeps
   // its order, so it lays out byte-identical.
@@ -7220,22 +8042,29 @@ export function composeSheetAnnotations(
       // A detail (v78) draws its circles at its own scale.
       k = viewPaperPerModelUnit(view, sheet, units);
     }
+    const stacked =
+      hostId && annotation.kind === 'feature-control-frame'
+        ? hostId
+        : undefined;
     const layout = layoutAnnotation(
       resolution.resolved,
       toPage,
       k,
       annotationAnchor(annotation, view),
-      host
+      host,
+      stacked && stacks.get(stacked)
     );
+    if (stacked) stacks.set(stacked, layout.box);
     strokes.push(...layout.strokes);
     texts.push(...layout.texts);
     if (layout.images) images.push(...layout.images);
     boxes.set(annotation.annotationId, layout.box);
+    layouts.set(annotation.annotationId, layout);
     const picturesOn = (layout.images ?? []).every((image) =>
       sheetBoxOnPaper(image, paper)
     );
     if (!picturesOn || !sheetMarksOnPaper(layout.strokes, layout.texts, paper))
       offPaper.push(annotation.annotationId);
   }
-  return { strokes, texts, images, boxes, offPaper };
+  return { strokes, texts, images, boxes, layouts, offPaper };
 }

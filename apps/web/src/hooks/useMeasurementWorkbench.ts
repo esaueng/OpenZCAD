@@ -24,7 +24,10 @@ import type {
 import type * as MeasurementModule from '../lib/measurements';
 import {
   buildMeasurementRecord,
-  measurementRecordContentKey
+  measurementEditedAt,
+  measurementRecordContentKey,
+  NEVER_HELD_UPDATED_AT,
+  type StoredMeasurementRecord
 } from '../lib/measurementRecord';
 import { EMPTY_MEASURE_SESSION, nextEdgeRun } from '../lib/measureSession';
 import {
@@ -112,12 +115,35 @@ export function useMeasurementWorkbench({
   /** Advances whenever a persisted list replaces the in-memory measurement list. */
   const [measurementRestoreGeneration, setMeasurementRestoreGeneration] =
     useState(0);
-  const skipNextMeasurementPersistenceRef = useRef(false);
-  const applyStoredMeasurements = useCallback((restored: Measurement[]) => {
-    skipNextMeasurementPersistenceRef.current = true;
-    setMeasurements(restored);
-    setMeasurementRestoreGeneration((current) => current + 1);
-  }, []);
+  /**
+   * The shown list as a dated record, and the one the device holds. Every
+   * edit is dated once, here, for both the device and the account; the sync
+   * agent clears `savedRef` when it sends one, as the account may then hold
+   * something else than the device.
+   */
+  const shownRef = useRef<StoredMeasurementRecord | null>(null);
+  const savedRef = useRef<StoredMeasurementRecord | null>(null);
+  /** The last record known to be on the device, whatever was sent since. */
+  const storedRef = useRef<StoredMeasurementRecord | null>(null);
+  /** Shows a record the device holds: read from it, or saved by the sync. */
+  const applyStoredMeasurements = useCallback(
+    (record: StoredMeasurementRecord) => {
+      const shown = shownRef.current;
+      shownRef.current = savedRef.current = storedRef.current = record;
+      // An accepted echo only brings its date: the shown rows stay.
+      if (
+        !shown ||
+        measurementRecordContentKey(shown) !==
+          measurementRecordContentKey(record)
+      )
+        setMeasurements(record.measurements);
+      setMeasurementUnit(record.display.unit);
+      setMeasurementPrecision(record.display.precision);
+      setRadialDisplay(record.display.radialDisplay);
+      setMeasurementRestoreGeneration((current) => current + 1);
+    },
+    []
+  );
   const [activeMeasurementId, setActiveMeasurementId] = useState<string | null>(
     null
   );
@@ -132,10 +158,6 @@ export function useMeasurementWorkbench({
    */
   const [measurementHydratedProjectId, setMeasurementHydratedProjectId] =
     useState<string | null>(null);
-  const measurementPersistedContentRef = useRef<{
-    projectId: string;
-    contentKey: string;
-  } | null>(null);
   const measurementDisplay = useMemo<MeasurementDisplayOptions>(
     () => ({
       unit: measurementUnit,
@@ -144,6 +166,31 @@ export function useMeasurementWorkbench({
     }),
     [measurementPrecision, measurementUnit, radialDisplay]
   );
+  const hydrated =
+    doc !== null && measurementHydratedProjectId === doc.projectId;
+  const measurementRecord = useMemo(() => {
+    const shown = shownRef.current;
+    if (!hydrated || !shown) return null;
+    const draft = buildMeasurementRecord(
+      shown.projectId,
+      measurements,
+      measurementDisplay,
+      measurementEditedAt(shown, measurements)
+    );
+    const contentKey = measurementRecordContentKey(draft);
+    // Back to what the device holds, with nothing sent, is not an edit.
+    return (shownRef.current =
+      [shown, savedRef.current].find(
+        (held) => held && measurementRecordContentKey(held) === contentKey
+      ) ?? draft);
+    // A restore can replace the record's date alone.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    hydrated,
+    measurements,
+    measurementDisplay,
+    measurementRestoreGeneration
+  ]);
 
   // A measurement session belongs to one open project, not the application.
   //
@@ -161,10 +208,22 @@ export function useMeasurementWorkbench({
       return;
     }
     const projectId = doc.projectId;
-    // I03: a project measures in the unit it shows lengths in.
-    setMeasurementUnit(documentDisplayUnits(doc));
-    setMeasurementPrecision(2);
-    setRadialDisplay('diameter');
+    // What a device with no record shows. It counts as saved: nobody has
+    // changed it, and written, its date could make it newer than the list
+    // the account holds for this project.
+    applyStoredMeasurements(
+      buildMeasurementRecord(
+        projectId,
+        [],
+        {
+          // I03: a project measures in the unit it shows lengths in.
+          unit: documentDisplayUnits(doc),
+          precision: 2,
+          radialDisplay: 'diameter'
+        },
+        NEVER_HELD_UPDATED_AT
+      )
+    );
     let cancelled = false;
     void loadProjectMeasurements(projectId)
       .then((record) => {
@@ -172,16 +231,7 @@ export function useMeasurementWorkbench({
           return;
         }
         if (record) {
-          applyStoredMeasurements(record.measurements);
-          setMeasurementUnit(record.display.unit);
-          setMeasurementPrecision(record.display.precision);
-          setRadialDisplay(record.display.radialDisplay);
-          measurementPersistedContentRef.current = {
-            projectId,
-            contentKey: measurementRecordContentKey(record)
-          };
-        } else {
-          measurementPersistedContentRef.current = null;
+          applyStoredMeasurements(record);
         }
         setMeasurementHydratedProjectId(projectId);
       })
@@ -258,45 +308,44 @@ export function useMeasurementWorkbench({
    * the whole list each time for a result that is superseded a moment later.
    */
   useEffect(() => {
-    if (!doc || measurementHydratedProjectId !== doc.projectId) {
+    if (!measurementRecord || measurementRecord === savedRef.current) {
       return;
     }
-    if (skipNextMeasurementPersistenceRef.current) {
-      skipNextMeasurementPersistenceRef.current = false;
-      return;
-    }
-    const projectId = doc.projectId;
+    const { projectId } = measurementRecord;
     const write = (): Promise<boolean> => {
       if (pendingMeasurementWriteRef.current?.write === write)
         pendingMeasurementWriteRef.current = null;
-      const record = buildMeasurementRecord(
-        projectId,
-        measurements,
-        measurementDisplay,
-        new Date().toISOString()
-      );
-      const contentKey = measurementRecordContentKey(record);
-      const previous = measurementPersistedContentRef.current;
-      if (
-        previous?.projectId === projectId &&
-        previous.contentKey === contentKey
-      ) {
-        return Promise.resolve(true);
-      }
-      measurementPersistedContentRef.current = { projectId, contentKey };
-      const saving = saveProjectMeasurements(record).then(
-        () => true,
-        () => {
-          if (
-            measurementPersistedContentRef.current?.projectId === projectId &&
-            measurementPersistedContentRef.current.contentKey === contentKey
-          ) {
-            measurementPersistedContentRef.current = previous;
+      // An answer of the account replaced it, but is not rendered yet.
+      if (shownRef.current !== measurementRecord) return Promise.resolve(true);
+      savedRef.current = measurementRecord;
+      const stored = storedRef.current;
+      const displayOnly =
+        !measurementRecord.measurements.length &&
+        !stored?.measurements.length &&
+        stored?.updatedAt === measurementRecord.updatedAt;
+      const saving = saveProjectMeasurements(
+        measurementRecord,
+        displayOnly ? stored : undefined
+      )
+        .then(async (written) => {
+          if (written) {
+            if (storedRef.current?.projectId === projectId)
+              storedRef.current = measurementRecord;
+            return true;
+          }
+          // The device holds another list, which outranks this one: show it.
+          const held = await loadProjectMeasurements(projectId);
+          if (held && shownRef.current === measurementRecord)
+            applyStoredMeasurements(held);
+          return true;
+        })
+        .catch(() => {
+          if (savedRef.current === measurementRecord) {
+            savedRef.current = null;
           }
           // Same as the read: a device that cannot store them still measures.
           return false;
-        }
-      );
+        });
       const writes = measurementWritesRef.current;
       writes.set(saving, projectId);
       void saving.finally(() => writes.delete(saving));
@@ -309,13 +358,7 @@ export function useMeasurementWorkbench({
       if (pendingMeasurementWriteRef.current?.write === write)
         pendingMeasurementWriteRef.current = null;
     };
-  }, [
-    doc?.projectId,
-    measurementHydratedProjectId,
-    measurementRestoreGeneration,
-    measurements,
-    measurementDisplay
-  ]);
+  }, [applyStoredMeasurements, measurementRecord]);
 
   /**
    * The measurement library, loaded on first entry to View mode or on the
@@ -370,22 +413,22 @@ export function useMeasurementWorkbench({
   } | null>(null);
 
   /**
-   * A stored-unit conversion's check of the kept rows (#2361), waiting for
-   * the converted document's own bodies: installed on the first refresh
-   * against them, so they are held when an installed row next needs them
-   * (an undo re-attaches it back from them). Each installed reading is
-   * stamped with `version`, the converted document it was measured on, so
-   * a later revision reached first (a display-unit change, an edit) keeps
-   * the check and the refresh re-measures the row there. Dropped once the
-   * document is stored in another unit first (the conversion undone) or
-   * another project opens.
+   * The open project's last stored-unit conversion check of its kept rows
+   * (#2361). Applied on every refresh against the project's own bodies, in
+   * the converted unit (a row still naming what was checked takes its
+   * converted identity) and in the source unit (an undo or a restored
+   * safety checkpoint gives an installed row its checked identity back),
+   * each row measured on those bodies as it is installed. Kept for as long
+   * as the project stays open, not just its first refresh: a face edited
+   * away and back, or a checkpoint restored after a later edit, still finds
+   * it with no bodies of the other unit held (#2999). Replaced by a later
+   * conversion's check; dropped when another project opens.
    */
-  const pendingCheckRef = useRef<{
+  const conversionCheckRef = useRef<{
     projectId: string;
-    unit: UnitSystem;
-    version: number;
     apply: (
       rows: Measurement[],
+      unit: UnitSystem,
       revision: number,
       bodies: readonly DerivedBodyRepresentation[]
     ) => Measurement[];
@@ -393,15 +436,14 @@ export function useMeasurementWorkbench({
   const installCheckedMeasurements = useCallback(
     (
       projectId: string,
-      unit: UnitSystem,
-      version: number,
       apply: (
         rows: Measurement[],
+        unit: UnitSystem,
         revision: number,
         bodies: readonly DerivedBodyRepresentation[]
       ) => Measurement[]
     ) => {
-      pendingCheckRef.current = { projectId, unit, version, apply };
+      conversionCheckRef.current = { projectId, apply };
     },
     []
   );
@@ -428,16 +470,13 @@ export function useMeasurementWorkbench({
       };
     const { byUnit } = lastExactBodiesRef.current;
     byUnit.set(doc.units, bodies);
-    const pending = pendingCheckRef.current;
-    if (
-      pending &&
-      (pending.projectId !== doc.projectId || pending.unit !== doc.units)
-    )
-      pendingCheckRef.current = null;
-    else if (pending && measurementHydratedProjectId === doc.projectId) {
-      pendingCheckRef.current = null;
+    const check = conversionCheckRef.current;
+    if (check && check.projectId !== doc.projectId)
+      conversionCheckRef.current = null;
+    else if (check && measurementHydratedProjectId === doc.projectId) {
+      const { units, version } = doc;
       setMeasurements((current) =>
-        pending.apply(current, pending.version, bodies)
+        check.apply(current, units, version, bodies)
       );
     }
     if (!measurementApi) return;
@@ -890,6 +929,8 @@ export function useMeasurementWorkbench({
     measurements,
     setMeasurements,
     applyStoredMeasurements,
+    measurementRecord,
+    savedMeasurementsRef: savedRef,
     activeMeasurementId,
     setActiveMeasurementId,
     measurementUnit,

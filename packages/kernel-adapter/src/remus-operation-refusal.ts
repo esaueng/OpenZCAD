@@ -52,16 +52,20 @@ export function operationErrorCategory(message: string): KernelRefusalCategory {
  * The kernel refusing a body for its cavity shells ({@link
  * SEALED_CAVITY_REASON}).
  *
- * On the pin, Split, Draft, Shell, fillet, chamfer and defeature rebuild
- * only a solid's outer shell, so each refuses every body that has an inner
- * one before it looks at anything else: the plane, the angle and the picked
- * faces play no part. Their Display forms (`split.rs`, `draft.rs`,
- * `defeature.rs`, `blend_cluster/remove.rs` and `refuse_cavity_shells` in
- * the operations crate) all open `solid has N cavity shell(s); …`. The
- * count is the kernel's own read of the target's topology, so the cause is
- * recorded only where the kernel states it.
+ * On the pin, Shell, fillet, chamfer and defeature rebuild only a solid's
+ * outer shell, so each refuses every body that has an inner one before it
+ * looks at anything else. Their Display forms (`defeature.rs`,
+ * `blend_cluster/remove.rs` and `refuse_cavity_shells` in the operations
+ * crate) open `solid has N cavity shell(s); …`. Split and Draft carry a
+ * cavity since Remus 1c7415d (esaueng/remus#2287): Split no longer refuses
+ * for one, and Draft refuses only where a tapered face is not proven to
+ * clear it, as `the solid has a cavity shell that the tapered face N is not
+ * proven to clear`. Either way the cavity is the kernel's own read of the
+ * target's topology, so the cause is recorded only where the kernel states
+ * it.
  */
-const CAVITY_SHELL_REFUSAL = /\bsolid has \d+ cavity shell\(s\)/;
+const CAVITY_SHELL_REFUSAL =
+  /\bsolid has \d+ cavity shell\(s\)|\bcavity shell that the tapered face \d+ is not proven to clear\b/;
 
 /**
  * The typed refusal for a modeling `operation` the kernel refused with

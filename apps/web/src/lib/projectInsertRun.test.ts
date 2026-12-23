@@ -13,6 +13,7 @@ import {
 import { archiveArtifact } from './archiveArtifact';
 import { localStorageEncryptedProjectPins } from './e2ee/encryptedProjectPins';
 import { errorMessage } from './errors';
+import type { FileImportHost } from './fileImportRun';
 import { createInFlightImportChecksums } from './importArchival';
 import type { ImportRunOutcome } from './importProgress';
 import {
@@ -458,5 +459,91 @@ describe('runProjectInsert, the open project changing its id', () => {
     await runProjectInsert(h.deps);
     expect(h.archive).not.toHaveBeenCalled();
     expect(committed.value).toBe(false);
+  });
+});
+
+describe('Insert project from the workspace host', () => {
+  type Host = FileImportHost;
+
+  function hostFor(manager: () => { document: { projectId: string } }) {
+    const statuses: string[] = [];
+    const cards: Array<string | undefined> = [];
+    const finished: ImportRunOutcome[] = [];
+    const host = {
+      manager,
+      setStatus: (message: string) => statuses.push(message),
+      setFeatureFormError() {},
+      archiveArtifact: async () => 'artifact_unused',
+      validatedFeature: { reserve: () => null, run: vi.fn() },
+      importMarks: () => ({
+        inFlight: createInFlightImportChecksums(),
+        abandoned: new Set<string>()
+      }),
+      editDisabledReason: () => null,
+      createImportProgressSink: (projectId?: string) => {
+        cards.push(projectId);
+        return {
+          start() {},
+          update() {},
+          finish: (outcome: ImportRunOutcome) => finished.push(outcome)
+        };
+      }
+    } as unknown as Host;
+    return { host, statuses, cards, finished };
+  }
+
+  // First use of the gesture: the module loads the way the workspace loads it.
+  const load = () => import('./projectInsertRun');
+
+  it('reads the destination through the host and stops when the project changes', async () => {
+    const { insertProjectFromHost } = await load();
+    const importManager = {
+      document: createProjectDocument('Target', toUserId('user_insert'))
+    };
+    let open: { document: { projectId: string } } = importManager;
+    const run = hostFor(() => open);
+    const onAccount = vi.fn(() => false);
+    prepare.mockImplementationOnce(async () => {
+      open = {
+        document: createProjectDocument('Other', toUserId('user_insert'))
+      };
+      return prepared;
+    });
+    await insertProjectFromHost(run.host, {
+      file: new File(['{}'], 'gearbox.openzcad'),
+      ownerUserId: toUserId('user_insert'),
+      importManager: importManager as never,
+      signal: new AbortController().signal,
+      onAccount
+    });
+    expect(run.cards).toEqual([importManager.document.projectId]);
+    expect(onAccount).toHaveBeenCalledWith(importManager.document.projectId);
+    expect(run.finished).toEqual([
+      {
+        tone: 'warning',
+        message: 'The project changed while the other one was read.'
+      }
+    ]);
+    expect(run.statuses).toEqual([
+      'The project changed while the other one was read.'
+    ]);
+  });
+
+  it('reports a backup it cannot read as a failed insert', async () => {
+    const { insertProjectFromHost } = await load();
+    const importManager = {
+      document: createProjectDocument('Target', toUserId('user_insert'))
+    };
+    const run = hostFor(() => importManager);
+    prepare.mockRejectedValueOnce(new Error('Not a project backup.'));
+    await insertProjectFromHost(run.host, {
+      file: new File(['{}'], 'gearbox.openzcad'),
+      ownerUserId: toUserId('user_insert'),
+      importManager: importManager as never,
+      signal: new AbortController().signal,
+      onAccount: () => false
+    });
+    expect(run.statuses.at(-1)).toMatch(/^Project insert failed\. /);
+    expect(run.finished.at(-1)?.tone).toBe('error');
   });
 });

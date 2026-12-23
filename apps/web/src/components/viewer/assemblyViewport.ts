@@ -20,6 +20,7 @@ import {
 import {
   assemblyRuntime,
   getAssemblyRuntime,
+  studyKeysPose,
   type AssemblyRuntimeState
 } from '../../lib/assembly/assemblyRuntime';
 import type { AssemblyViewModel } from '../../lib/assembly/assemblyView';
@@ -39,7 +40,7 @@ import {
   dofLabel,
   viewDragDofChoices
 } from '../../lib/assembly/assemblyUi';
-import { loopDragAnchored } from '../../lib/assembly/loopDrive';
+import { loopDragAnchored, loopStudyPose } from '../../lib/assembly/loopDrive';
 import {
   beginExplodeDrag,
   formatExplodeDragValue,
@@ -116,6 +117,8 @@ interface Drag {
   previousOverrides: AssemblyRuntimeState['editOverrides'];
   previousDrivers: AssemblyRuntimeState['editDrivers'];
   previousMoved: AssemblyRuntimeState['moved'];
+  /** The loop notice shown before the drag, put back with the pose. */
+  previousNotice: AssemblyRuntimeState['loopNotice'];
   last: AssemblyDragReading | null;
 }
 
@@ -172,6 +175,13 @@ export class AssemblyViewport {
   private press: Press | null = null;
   private drag: Drag | null = null;
   private explodeDrag: ExplodeDrag | null = null;
+  /** Where the held pointer last was, to re-hover after a cancel (#2319). */
+  private pressEvent: PointerEvent | null = null;
+  /**
+   * A cancelled drag's pointer, hovered again once the viewer draws the
+   * restored pose: the parts under it move back after the cancel (#2319).
+   */
+  private cancelHover: PointerEvent | null = null;
   private hoverEvent: PointerEvent | null = null;
   private hoverFrame: number | null = null;
 
@@ -224,6 +234,9 @@ export class AssemblyViewport {
       this.glyphs.setMarker(null);
       if (!this.press) this.hideChip();
     }
+    const rehover = this.cancelHover;
+    if (!view || changed) this.cancelHover = null;
+    if (view && changed && rehover && !this.press) this.hover(rehover);
     if (changed) this.deps.refreshShadowMap();
     this.deps.requestRender();
   }
@@ -375,6 +388,7 @@ export class AssemblyViewport {
     event.stopPropagation();
     event.preventDefault();
     this.hideChip();
+    this.cancelHover = null;
     const tool = getAssemblyRuntime().jointTool;
     if (tool) {
       if (tool.step !== 'review') this.pickFrame(event);
@@ -400,6 +414,7 @@ export class AssemblyViewport {
       ray: this.deps.picker.raycaster.ray.clone(),
       blocked: false
     };
+    this.pressEvent = event;
     if (hit) assemblyRuntime.selectComponent(hit.componentId);
     try {
       this.deps.canvas.setPointerCapture(event.pointerId);
@@ -415,6 +430,7 @@ export class AssemblyViewport {
     if (press && event.pointerId === press.pointerId) {
       event.stopPropagation();
       event.preventDefault();
+      this.pressEvent = event;
       if (!this.drag && !this.explodeDrag && !press.blocked) {
         const travel = Math.hypot(
           event.clientX - press.startX,
@@ -434,9 +450,13 @@ export class AssemblyViewport {
         );
       return;
     }
+    // A button still held after Escape: the restored pose re-hovers here.
+    if (this.cancelHover && event.target === this.deps.canvas)
+      this.cancelHover = event;
     // Hover with no button: Build's preselection stays out of Assemble.
     if (event.buttons !== 0 || event.target !== this.deps.canvas) return;
     event.stopPropagation();
+    this.cancelHover = null;
     this.hoverEvent = event;
     if (this.hoverFrame === null)
       this.hoverFrame = requestAnimationFrame(() => {
@@ -497,6 +517,7 @@ export class AssemblyViewport {
   private onPointerLeave = (): void => {
     if (!this.view || this.press) return;
     this.hoverEvent = null;
+    this.cancelHover = null;
     this.glyphs.setMarker(null);
     this.hideChip();
     this.deps.requestRender();
@@ -516,8 +537,13 @@ export class AssemblyViewport {
     if (this.componentAt(event) || this.glyphAt(event)) event.stopPropagation();
   };
 
-  /** Ends a press or drag; `cancel` puts a dragged joint back. */
+  /**
+   * Ends a press or drag; `cancel` puts a dragged joint back and, since no
+   * release or move follows to do it (#2319), swaps the grabbing cursor for
+   * what the pointer now hovers, again once the restored pose is drawn.
+   */
   private endGesture(cancel: boolean) {
+    const at = this.pressEvent;
     const drag = this.drag;
     if (drag && cancel) this.restoreDrag(drag);
     if (this.explodeDrag && cancel) assemblyRuntime.clearExplodeOverrides();
@@ -530,9 +556,15 @@ export class AssemblyViewport {
       }
     }
     this.press = null;
+    this.pressEvent = null;
     this.drag = null;
     this.explodeDrag = null;
     this.hideChip();
+    if (cancel && this.view) {
+      this.cancelHover = at;
+      if (at) this.hover(at);
+      else this.setCursor('');
+    }
   }
 
   /**
@@ -544,7 +576,8 @@ export class AssemblyViewport {
     assemblyRuntime.setOverrides(
       drag.previousOverrides,
       drag.previousDrivers,
-      drag.previousMoved
+      drag.previousMoved,
+      drag.previousNotice
     );
   }
 
@@ -552,15 +585,45 @@ export class AssemblyViewport {
     const view = this.view;
     if (!view || !press.componentId || !press.grabPoint) return;
     // Motion playing owns the values; a drag takes them over from rest. So
-    // does the player's preview, which is never saved (AS06).
-    const before = getAssemblyRuntime();
-    if (before.playback || before.previewId !== null) assemblyRuntime.stop();
-    // The drag builds on the edit layer only, never on a preview's pose.
+    // does the player's preview, which is never saved (AS06). Both stop
+    // only once a drag has started: a press the drag refuses leaves them,
+    // and the pose they show, as they were (#3012).
     const runtime = getAssemblyRuntime();
+    const stopping = runtime.playback !== null || runtime.previewId !== null;
+    // With a study open the drag is keyed at the playhead, so it builds on
+    // the pose the study shows there (its loops closed), as the joint's
+    // slider does: from rest it would key the joint's other motions back
+    // to their saved values, and read a ball turn's axis where the user
+    // never saw it (#3034).
+    // Only where the release is keyed: a study selected with no timeline
+    // to key it would have its pose saved as the rest pose.
+    const study =
+      runtime.selectedStudyId && studyKeysPose()
+        ? view.set.studies.find((s) => s.id === runtime.selectedStudyId)
+        : undefined;
+    const studyPose =
+      stopping && study
+        ? loopStudyPose(
+            view.set,
+            study,
+            Math.min(runtime.studyTimeS, study.durationS)
+          )
+        : null;
+    // The drag builds on the edit layer only, never on a preview's pose;
+    // stopping clears that layer, so a drag that stops starts from rest,
+    // or from the open study's pose.
+    const editOverrides: ReadonlyMap<string, readonly number[]> = stopping
+      ? (studyPose?.overrides ?? new Map())
+      : runtime.editOverrides;
+    const editDrivers = stopping
+      ? (studyPose?.drivers ?? [])
+      : runtime.editDrivers;
+    const moved = stopping ? [] : runtime.moved;
+    const notice = stopping ? (studyPose?.notice ?? null) : runtime.loopNotice;
     const solution = solveAssembly(
       view.set,
-      runtime.editOverrides,
-      runtime.editDrivers,
+      editOverrides,
+      editDrivers,
       view.staleComponents
     );
     // #2379: a ball drags the turn its details chose.
@@ -614,6 +677,24 @@ export class AssemblyViewport {
       press.blocked = 'view';
       return;
     }
+    if (studyPose && runtime.playback?.kind === 'study')
+      // Paused where it shows, as a slider step pauses it (#2985): the
+      // timeline then keeps the drag shown until its release keys it.
+      assemblyRuntime.pauseStudyForEdit(
+        studyPose.overrides,
+        studyPose.drivers,
+        studyPose.notice
+      );
+    else if (stopping) {
+      assemblyRuntime.stop();
+      if (studyPose)
+        assemblyRuntime.setOverrides(
+          studyPose.overrides,
+          studyPose.drivers,
+          [],
+          studyPose.notice
+        );
+    }
     this.drag = {
       pointerId: press.pointerId,
       jointId: joint.id,
@@ -623,9 +704,10 @@ export class AssemblyViewport {
         : null,
       session,
       startValue: spec.startValue,
-      previousOverrides: runtime.editOverrides,
-      previousDrivers: runtime.editDrivers,
-      previousMoved: runtime.moved,
+      previousOverrides: editOverrides,
+      previousDrivers: editDrivers,
+      previousMoved: moved,
+      previousNotice: notice,
       last: null
     };
     this.glyphs.setMarker(null);

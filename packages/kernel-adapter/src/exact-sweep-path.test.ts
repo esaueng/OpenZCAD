@@ -7,6 +7,7 @@ import {
   drawnPathCloses,
   pathArcSpan,
   pathJoinTolerance,
+  planRoundLineCorners,
   roundLineCorners,
   sampledSweepPathRuns,
   type RoundedPathPiece
@@ -547,6 +548,36 @@ describe('round corners on a path of lines', () => {
     ]);
   });
 
+  it('uses the fused world tangent dot at the rounding threshold, even with a reversed line', () => {
+    // Normalized world directions of 100 mm runs in XZ at 0.114 rad
+    // and 0.114 + t. The middle line is stored backwards.
+    const outer = { x: 0.113753236401576, y: 0, z: 0.9935090342861344 };
+    const plan = (t: number, x: number, z: number) => {
+      const dx = 100 * Math.sin(t);
+      const dy = 100 * Math.cos(t);
+      return planRoundLineCorners(
+        [
+          line('a', 0, -100, 0, 0),
+          line('b', dx, dy, 0, 0),
+          line('c', dx, dy, dx, dy + 100)
+        ],
+        1.1e8,
+        1e-6,
+        (id) => {
+          const tangent = id === 'b' ? { x: -x, y: 0, z: -z } : outer;
+          return { start: { x: 0, y: 0, z: 0 }, end: tangent, tangent };
+        }
+      );
+    };
+    // Fused cosine 0.9999999999995001, unfused 0.9999999999995.
+    expect(
+      plan(1.00001e-6, 0.11375422992048848, 0.9935089205312636)
+    ).toBeNull();
+    expect(plan(1.00005e-6, 0.11375422996022883, 0.9935089205267135)).toEqual({
+      overlap: 1
+    });
+  });
+
   /** Rounds of 6000 exactly consume the 12 m straight. */
   const gapped = (gap: number) => [
     line('a', 0, 0, 0, 10_000 - gap),
@@ -564,6 +595,21 @@ describe('round corners on a path of lines', () => {
     expect(roundLineCorners(gapped(1.1e-6), 6_000)).toBeNull();
     expect(roundLineCorners(gapped(0.9e-5), 6_000, 1e-5)).not.toBeNull();
     expect(roundLineCorners(gapped(1.1e-5), 6_000, 1e-5)).toBeNull();
+  });
+
+  it('distinguishes a real overlap from one created by snapping a joint', () => {
+    const shortened = (length: number) => [
+      line('a', 0, 0, 0, 25),
+      line('b', 0, 25, length, 25),
+      line('c', 30 - 5e-8, 25, 30 - 5e-8, 43)
+    ];
+    // A snapped joint alone leaves a short straight. The drawn line
+    // still fits two R15 rounds, so defer to the kernel.
+    expect(planRoundLineCorners(shortened(30), 15, 1e-6)).toBeNull();
+    // A shorter drawn line cannot fit even after closing the gap.
+    expect(planRoundLineCorners(shortened(30 - 6e-8), 15, 1e-6)).toEqual({
+      overlap: 1
+    });
   });
 
   it('checks the joint that closes a loop of lines as well', () => {

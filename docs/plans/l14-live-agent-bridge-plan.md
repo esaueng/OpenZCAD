@@ -215,6 +215,8 @@ Object storage (no D1 migration).
   socket's state is lost with it, that session's unspent reservation (at
   most 8 MiB plus one frame) still stays charged: what the session spent
   lives only with the socket, so the slot cannot know how much to return.
+  Deleting the cloud profile or all cloud data clears the account's record
+  at once, and nothing its ending sessions report starts it again.
 - **Visible to the server:** the slot id, the address that opened the slot,
   the account that claimed it, connection times, and frame sizes and timing.
   The pairing secret never reaches the server. The privacy copy says so.

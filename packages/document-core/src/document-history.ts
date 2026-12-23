@@ -15,6 +15,11 @@ import {
   type UserId
 } from '@openzcad/shared';
 
+/** Whether two history values are equal, as undo and redo compare them. */
+export function historyValueEqual(a: unknown, b: unknown): boolean {
+  return equal(a, b);
+}
+
 function equal(a: unknown, b: unknown): boolean {
   if (a === b) return true;
   if (Array.isArray(a) && Array.isArray(b))

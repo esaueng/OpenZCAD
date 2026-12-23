@@ -876,6 +876,79 @@ function splitClampedLoop(
 }
 
 /**
+ * The distinct controls of the uniform periodic B-spline that a uniform
+ * clamped one of degree 2 or 3 is, written seam-clamped (its period's ends
+ * inserted to full multiplicity), or null when it is not one. That is knot
+ * removal at the seam: the clamped form's interior controls are the
+ * periodic ones (C[i] = P[i] for degree − 1 ≤ i < m, C[m] = P[0]); a cubic's
+ * P[1] is read from both ends. The removal is taken only for a loop (its
+ * ends the same point, as the split below asks) of finite, nonzero extent,
+ * and only when the periodic curve, clamped back, puts every one of the
+ * file's controls within 1e-9 of that extent of where it was (widened only
+ * to their own double rounding). B-spline bases are nonnegative and sum to
+ * one, so over the uniform knots the file is read as, the curve moves no
+ * further than that.
+ */
+function periodicFromClamped(
+  degree: number,
+  controls: readonly { x: number; y: number }[]
+): { x: number; y: number }[] | null {
+  const m = controls.length - degree;
+  // The sketch lowers a closed spline's degree below `m - 1` points, and
+  // holds no more than its limit (a longer curve is refused by its count).
+  if (m < degree + 1 || m > MAX_SKETCH_SPLINE_POINTS) return null;
+  const first = controls[0]!;
+  const last = controls[controls.length - 1]!;
+  if (first.x !== last.x || first.y !== last.y) return null;
+  const xs = controls.map((point) => point.x);
+  const ys = controls.map((point) => point.y);
+  const extent = Math.hypot(
+    Math.max(...xs) - Math.min(...xs),
+    Math.max(...ys) - Math.min(...ys)
+  );
+  // An overflowing extent would accept anything; a zero one is no curve.
+  if (!(extent > 0 && extent < Infinity)) return null;
+  const tolerance = Math.max(
+    1e-9 * extent,
+    16 * Number.EPSILON * Math.max(...xs.map(Math.abs), ...ys.map(Math.abs))
+  );
+  const mix = (
+    ...terms: [number, { x: number; y: number }][]
+  ): { x: number; y: number } => ({
+    x: terms.reduce((sum, [w, point]) => sum + w * point.x, 0),
+    y: terms.reduce((sum, [w, point]) => sum + w * point.y, 0)
+  });
+  const points = [controls[m]!, ...controls.slice(1, m)];
+  // The clamped form's end controls, as blends of the periodic ones.
+  const expected: [number, { x: number; y: number }][] = [];
+  if (degree === 2) {
+    const seam = mix([0.5, points[0]!], [0.5, points[1]!]);
+    expected.push([0, seam], [m + 1, seam]);
+  } else {
+    points[1] = mix(
+      [0.75, controls[1]!],
+      [-0.25, controls[2]!],
+      [0.75, controls[m + 1]!],
+      [-0.25, controls[m]!]
+    );
+    const [p0, p1, p2] = [points[0]!, points[1], points[2]!];
+    const seam = mix([1 / 6, p0], [2 / 3, p1], [1 / 6, p2]);
+    expected.push(
+      [0, seam],
+      [1, mix([2 / 3, p1], [1 / 3, p2])],
+      [m + 1, mix([1 / 3, p0], [2 / 3, p1])],
+      [m + 2, seam]
+    );
+  }
+  const exact = expected.every(
+    ([index, point]) =>
+      Math.hypot(controls[index]!.x - point.x, controls[index]!.y - point.y) <=
+      tolerance
+  );
+  return exact ? points : null;
+}
+
+/**
  * A SPLINE as sketch geometry, or the reason it has none. The sketch holds
  * exactly the clamped uniform B-spline of degree 2 or 3 over its control
  * points, and the uniform periodic one over a closed list, so a SPLINE maps
@@ -953,6 +1026,19 @@ function splineObjects(
     knots.slice(n).every((knot) => knot === knots[n]);
   if (clamped) {
     if (!evenlySpaced(knots, degree, n)) return 'SPLINE (non-uniform knots)';
+    // A closed periodic curve written seam-clamped is the sketch's closed
+    // spline, held (and limited) by its distinct controls.
+    const periodic = periodicFromClamped(degree, controls);
+    if (periodic) {
+      add({
+        objectKind: 'spline',
+        method: 'control',
+        degree: sketchDegree,
+        points: periodic,
+        closed: true
+      });
+      return null;
+    }
     if (n > MAX_SKETCH_SPLINE_POINTS) {
       return `SPLINE (more than ${MAX_SKETCH_SPLINE_POINTS} control points)`;
     }

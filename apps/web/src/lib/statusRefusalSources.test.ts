@@ -46,7 +46,10 @@ function statusCallFor(source: string, at: number): string | null {
   return next && next.index - at < 240 ? callFrom(source, next.index) : null;
 }
 
-const STATUS_CALL = /\b(?:setStatus|onStatus|status\.setStatus)\(/g;
+// `openingStatus` is a sketch handler's status line, scoped to the sketch
+// opening it began in (#2998).
+const STATUS_CALL =
+  /\b(?:setStatus|onStatus|openingStatus|status\.setStatus)\(/g;
 
 const FAMILIES: Array<[string, string, string]> = [
   ['App.tsx', 'a consumed Boolean operand', 'is already combined into'],
@@ -195,10 +198,14 @@ function uncommented(source: string): string {
   );
 }
 
-/** Every status call in `source`: `setStatus(…)`, `host.onStatus(…)`. */
+/**
+ * Every status call in `source`: `setStatus(…)`, `host.onStatus(…)`,
+ * `openingStatus(…)`.
+ */
 function statusCalls(source: string): string[] {
   const calls: string[] = [];
-  const opener = /(?<![\w$])(?:[A-Za-z_$][\w$]*\.)*(?:setStatus|onStatus)\(/g;
+  const opener =
+    /(?<![\w$])(?:[A-Za-z_$][\w$]*\.)*(?:setStatus|onStatus|openingStatus)\(/g;
   for (const match of source.matchAll(opener)) {
     const call = callFrom(source, match.index);
     const args = call.slice(match[0].length, -1).trim();

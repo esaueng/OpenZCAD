@@ -35,6 +35,7 @@ import {
   faceSourceOption,
   newDatumPlaneFormState,
   nextDatumPlaneName,
+  ownSourceOption,
   requireResolvedDatums,
   type DatumPlaneFormState,
   type DatumPlaneSubmission,
@@ -692,17 +693,18 @@ export function DatumPlaneCard({
         : (sources[0]?.source ?? null)
     );
   });
-  // An edited datum on a face keeps that face on offer even when nothing is
-  // picked now: the select must be able to show what the datum is built on.
-  const ownFaces = editing
+  // An edited datum keeps what it is built on on offer, named, even when the
+  // list leaves it out (a face not picked now, a suppressed datum or
+  // coordinate system): the select must be able to show its source.
+  const ownSources = editing
     ? [initial.sourceA, initial.sourceB].flatMap((source) =>
-        source?.type === 'face' ? [faceSourceOption(document, source)] : []
+        source ? [ownSourceOption(document, source)] : []
       )
     : [];
   const sources = datumSourceOptions(
     document,
     editing?.featureId ?? null,
-    ownFaces
+    ownSources
   );
   const datumPoints = datumPointOptions(document, editing?.featureId ?? null);
   const ownVertices = [

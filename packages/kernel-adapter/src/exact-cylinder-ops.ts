@@ -5,8 +5,10 @@
  * case" and the caller falls through to the general path.
  */
 import type { RemusKernel } from './remus-runtime';
+import type { FaceGeometry } from '@openzcad/shared';
 import type { Vec2, Vec3 } from '@openzcad/geometry';
 import { measureFaceGeometry, type ThroughHoleGeometry } from './exact-measure';
+import { surfaceTypeOf } from './exact-sync-memo';
 import { readAnalyticCylinder, type AnalyticCylinder } from './exact-brep';
 import {
   exactCut,
@@ -55,14 +57,13 @@ export function revolveRadialProfile(
 export function tryExactAnalyticCylinderCapOffset(
   kernel: RemusKernel,
   solid: number,
-  face: number,
+  cap: FaceGeometry,
   offset: number
 ): number | null {
   const cylinder = readAnalyticCylinder(kernel, solid);
-  const cap = measureFaceGeometry(kernel, face);
   if (
     !cylinder ||
-    cap?.surfaceType !== 'plane' ||
+    cap.surfaceType !== 'plane' ||
     !cap.normal ||
     !Number.isFinite(offset)
   ) {
@@ -497,6 +498,9 @@ export function measureCylinderFaces(
   solid: number
 ): MeasuredCylinderFace[] {
   return Array.from(kernel.getSolidFaces(solid)).flatMap((handle) => {
+    // Full planar measurements walk both the trimmed and outer loops for
+    // their centroids. Only cylinders can contribute to this axis proof.
+    if (surfaceTypeOf(kernel, handle) !== 'cylinder') return [];
     const measured = measureFaceGeometry(kernel, handle);
     if (
       measured?.surfaceType !== 'cylinder' ||

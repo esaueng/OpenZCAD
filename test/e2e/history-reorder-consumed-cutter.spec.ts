@@ -24,6 +24,7 @@ declare global {
   interface Window {
     __holdRebuild?: { hold: boolean; held: number; release(): void };
     __noticeFrames?: { stop: boolean; frames: NoticeFrame[] };
+    __refusalEntered?: boolean;
   }
 }
 
@@ -265,8 +266,19 @@ test(
 /**
  * Where the action notice (a duplicate's Undo) and the wrapped refusal stand,
  * once their pop-in and fades have run; null for one not drawn.
+ *
+ * A refusal that grows (a longer one, or its Why? opening it) is drawn hidden
+ * for two frames (`.is-entering`, WorkspaceReadout) with no transition, and
+ * only then handed to its delayed fade-in. Read inside those frames, it has
+ * no animation to wait for and stands at opacity 0, so the wait starts once
+ * it has been handed over.
  */
 async function noticeBoxes(page: Page) {
+  await page.waitForFunction(
+    () => !document.querySelector('.workspace-toast.is-entering'),
+    undefined,
+    { polling: 'raf' }
+  );
   return page.evaluate(async () => {
     const selectors = ['.toast', '.workspace-toast', '.workspace-toast-body'];
     await Promise.all(
@@ -434,7 +446,16 @@ for (const size of [
       await expect(notice).toBeVisible({ timeout: 30_000 });
       if (!size.compact) await notice.hover();
       await watchNoticeFrames(page);
-      await grip(page, PLACEMENT).press('ArrowDown');
+      // A phone's History has no grip: its row menu moves the step instead.
+      if (size.compact) {
+        await page
+          .getByRole('button', {
+            name: `More actions for ${PLACEMENT}`,
+            exact: true
+          })
+          .click();
+        await page.getByRole('menuitem', { name: 'Move down' }).click();
+      } else await grip(page, PLACEMENT).press('ArrowDown');
       const line = status.locator('.workspace-toast-body > [role="status"]');
       await expect(line).toHaveText(REFUSAL);
       // The regular stage's card says it on one line (U13 owner decision 8):
@@ -468,6 +489,13 @@ for (const size of [
       expect(refusal.bottom).toBeLessThanOrEqual(viewport.height);
       expect(refusal.left).toBeGreaterThanOrEqual(0);
       expect(refusal.right).toBeLessThanOrEqual(viewport.width);
+      if (size.compact && !size.full) {
+        const headerBottom = await page
+          .locator('.compact-header')
+          .evaluate((header) => header.getBoundingClientRect().bottom);
+        expect(undo.top).toBeGreaterThanOrEqual(headerBottom);
+        expect(refusal.top).toBeGreaterThanOrEqual(undo.bottom);
+      }
       // The notice covers none of it: over it on the regular stage, and on
       // a phone (the line at the stage's top) under it or over it.
       // Over a full sheet both stand at its foot, the notice over the line.
@@ -531,10 +559,29 @@ test(
     await expect(notice).toBeVisible({ timeout: 30_000 });
     await notice.hover();
 
+    // #3020: the row a refusal is measured at is its card. The duplicate's
+    // ordinary line stands at the 28px row, and a one-line refusal's card
+    // is that row: the notice does not move, so the refusal takes the
+    // line's place as it always has, without starting hidden.
+    await expect(status).not.toHaveClass(/\bhidden\b/);
+    await expect(status).not.toHaveClass(/\bis-refusal\b/);
+    await page.evaluate(() => {
+      const footer = document.querySelector('.workspace-toast')!;
+      window.__refusalEntered = false;
+      new MutationObserver(() => {
+        if (footer.classList.contains('is-entering'))
+          window.__refusalEntered = true;
+      }).observe(footer, { attributes: true, attributeFilter: ['class'] });
+    });
+
     // The placement above the body it places: a one-line refusal, drawn.
     const line = status.locator('.workspace-toast-body > [role="status"]');
     await grip(page, PLACEMENT).press('ArrowUp');
     await expect(line).toHaveText(/^Cannot reorder: .*before the body/);
+    await expect(status).toHaveClass(/\bis-refusal\b/);
+    const card = status.locator('.workspace-toast-pill');
+    expect((await card.boundingBox())!.height).toBeLessThanOrEqual(28);
+    expect(await page.evaluate(() => window.__refusalEntered)).toBe(false);
     const body = status.locator('.workspace-toast-body');
     await expect
       .poll(() =>

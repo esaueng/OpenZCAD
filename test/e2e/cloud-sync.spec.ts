@@ -902,8 +902,15 @@ test('writes a canonical edit without waiting for the autosave debounce', async 
   // Outlasts the trailing debounce that follows the first derived rebuild.
   await page.waitForTimeout(1500);
 
-  await page.clock.install();
-  await page.clock.pauseAt(Date.now());
+  // Pausing at the test runner's `Date.now()` raced the page: the installed
+  // clock follows real time, so by the time the pause arrived it could
+  // already be past that instant ("Cannot fast-forward to the past"). With
+  // the wall time fixed first, pausing at that same time has nothing to
+  // fast-forward, however long the runner stalls in between.
+  const pausedAt = Date.now();
+  await page.clock.install({ time: pausedAt });
+  await page.clock.setFixedTime(pausedAt);
+  await page.clock.pauseAt(pausedAt);
   await renameProject(page, 'Saved Without Departure');
   await expect
     .poll(() => storedProjectNames(page), { timeout: SYNC_BUDGET_MS })
@@ -1884,9 +1891,11 @@ test('a workspace view sync notice gives way to a live drag and is not reissued'
       bounds.y + handle.y + handle.dy * handle.pixelsPerUnit * 4,
       { steps: 8 }
     );
-    await expect(
-      page.locator('.workspace-hint').filter({ hasText: 'Release to apply' })
-    ).toBeVisible();
+    // The drag is live: its step stands on the pick's card. A cylinder size
+    // no check has built yet promises a check, not an apply.
+    const step = page.locator('.workspace-hint .workspace-step-chip');
+    await expect(step).toBeVisible();
+    await expect(step).toHaveText('Release to check');
     await expect(toast).toHaveCount(0);
     const notice = await page.evaluate(
       () =>

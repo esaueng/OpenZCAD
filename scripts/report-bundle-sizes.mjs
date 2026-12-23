@@ -126,7 +126,14 @@ const CHECK = process.argv.includes('--check');
 // and Apply onto their gestures: entry chunk 1,146,784 → 1,137,712 bytes.
 // Main stands at about 1,140,690 (Vite's rounded figure), some 6 KB under
 // the edge. The riskier moves that remain are listed in #2861.
-const DEFAULT_RAW_BUDGET = (1024 + 96) * 1024;
+//
+// 2026-12-11: raised by 8 KiB at the maintainer's direction, so the
+// direct-edit release queue (about 2.3 KB of App wiring) and its long-check
+// card (about 1.2 KB after the card itself loads lazily) can land. Main
+// stood at 1,146,768 bytes, 112 under the edge; the two together measured
+// 1,150,283; the checkpoint and offset-merge fixes beside them add a few
+// hundred bytes more. Paying it back is still #2861.
+const DEFAULT_RAW_BUDGET = (1024 + 104) * 1024;
 const APPROVED_LAZY_ASSETS = [
   {
     // 2026-11-28: 24 KiB above the default at the maintainer's direction,
@@ -151,8 +158,19 @@ const APPROVED_LAZY_ASSETS = [
     // shoulder and pocket-ceiling recognition and the staged exact cuts the
     // kernel accepts there, taking the largest copy to 1,164,013 bytes, 749
     // over the edge. The tripwire stays a tripwire.
+    //
+    // 2026-12-21: raised by 8 KiB at the maintainer's direction. Reading
+    // imported features and replaying their edits (#3330) takes the largest
+    // copy to 1,177,474 bytes. Other chunk limits stay unchanged.
+    //
+    // 2026-12-22: raised by 16 KiB at the maintainer's direction. The
+    // largest copy stood at 1,179,046 bytes on main, 602 under the edge.
+    // Three reviewed fixes each pass it on their own: the pointed Loft end
+    // (#3036) measured 1,180,737, the enlarged unit export (#3040) 1,179,926
+    // and the oblique sphere contact (#3043) 1,179,763; together they add
+    // about 3.3 KB. Other chunk limits stay unchanged.
     pattern: /^assets\/exact-[A-Za-z0-9_-]{8}\.js$/,
-    maxBytes: (1024 + 120) * 1024,
+    maxBytes: (1024 + 144) * 1024,
     reason: 'Exact geometry adapter, loaded behind its lazy boundary'
   },
   {
@@ -179,8 +197,17 @@ const APPROVED_LAZY_ASSETS = [
     // structure reader (I02) and the exact IGES B-rep reader and writer (I06)
     // took it 32 KiB past 4 MiB. It is still fetched only around an import
     // or export, never at start-up.
+    // 2026-12-15: raised from 4.5 MiB to 4.75 MiB at the maintainer's
+    // direction. Remus 2db76e4 (v2026.2.17) is 4,741,243 bytes: the kernel
+    // fixes it links in (remus#2377, #2380, #2383) took it 22.1 KiB past
+    // 4.5 MiB.
+    // 2026-12-22: raised from 4.75 MiB to 5 MiB at the maintainer's
+    // direction. Remus 86c5a12 (v2026.3.41) is 5,118,078 bytes. The torus
+    // band measurement (remus#2854) had already taken it past 4.75 MiB at
+    // v2026.3.35; the cylinder measurement (remus#2865) and the STEP
+    // face-bound limits (remus#2882) are most of the rest.
     pattern: TRANSLATOR_WASM_ASSET_PATTERN,
-    maxBytes: 4.5 * 1024 * 1024,
+    maxBytes: 5 * 1024 * 1024,
     reason:
       'Remus file-format translators, loaded only around an import or export'
   },

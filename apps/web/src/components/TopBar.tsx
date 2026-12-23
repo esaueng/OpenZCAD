@@ -166,13 +166,6 @@ export interface TopBarProps {
    */
   onReviewConflict?(): void;
   /**
-   * How many warnings the model carries. Nonzero, with `onShowWarnings`,
-   * shows the count beside the save status; the Diagnostics button on the
-   * instrument rail carries the same number.
-   */
-  warningCount?: number;
-  onShowWarnings?(): void;
-  /**
    * Import sources that exist only in this browser because their cloud
    * archival failed. Nonzero shows the File-menu action that retries the
    * upload without reimporting.
@@ -248,6 +241,11 @@ export interface TopBarProps {
   /** Opens the naming dialog: File › Save revision as…. */
   onSaveAs(): void;
   onImportFiles(files: File[]): void;
+  /**
+   * #2233: why Import CAD files would be refused here (Draw, View, Tweak,
+   * a read-only seat), said before its picker opens, not after a file.
+   */
+  cadImportDisabledReason?: string | null;
   projectTransferBusy?: boolean;
   onImportProject?(file: File): void;
   /** Brings another project's bodies into this one: File › Insert project…. */
@@ -424,18 +422,28 @@ function placeModeThumb(topbar: HTMLElement, snap = false) {
 }
 
 /**
- * The labels one ordinary edit cycles the save chip through: Checking while
- * the edit's exact check runs, then Saving or Syncing, then Saved. The chip
- * reserves the widest so the cycle never resizes it and never shoves the
- * warning count beside it back and forth (beta recording, 2026-12). Other
- * states (a conflict, a repair) are rare enough to take their own width.
+ * The one word the chip shows while an ordinary edit is in flight: its exact
+ * check, the device write and the account upload all read "Saving". Naming
+ * each step (Checking, Saving, Syncing, then Saved) flipped the label three
+ * times in two seconds on every edit (beta recording, 2026-12-12); the
+ * tooltip and the chip's `data-phase` still tell them apart.
  */
-const ROUTINE_SAVE_LABELS = [
-  'Checking',
-  WORKSPACE_SAVE_STATE_PRESENTATION.saving.topBarLabel,
-  WORKSPACE_SAVE_STATE_PRESENTATION.syncing.topBarLabel,
-  WORKSPACE_SAVE_STATE_PRESENTATION.synced.topBarLabel
-] as const;
+const SAVE_BUSY_LABEL = WORKSPACE_SAVE_STATE_PRESENTATION.saving.topBarLabel;
+
+/**
+ * The labels one ordinary edit moves the save chip between: the busy label
+ * and where it comes to rest, "Saved" in an account and "Local only"
+ * without one. The chip reserves the wider so the cycle never resizes it,
+ * and reserves nothing wider: a ghost "Checking" left a gap after "Saved"
+ * at rest. Other states (a conflict, a repair) are rare enough to take their
+ * own width.
+ */
+function routineSaveLabels(signedIn: boolean): readonly string[] {
+  return [
+    SAVE_BUSY_LABEL,
+    WORKSPACE_SAVE_STATE_PRESENTATION[signedIn ? 'synced' : 'local'].topBarLabel
+  ];
+}
 export function TopBar({
   projectName,
   units,
@@ -455,8 +463,6 @@ export function TopBar({
   editRefusalReopens = false,
   onReviewEditFailure,
   onReviewConflict,
-  warningCount = 0,
-  onShowWarnings,
   reloadPrompt = null,
   localOnlySourceCount,
   artifacts: storedArtifacts,
@@ -483,6 +489,7 @@ export function TopBar({
   onSaveToAccount,
   onSaveAs,
   onImportFiles,
+  cadImportDisabledReason = null,
   projectTransferBusy,
   onImportProject,
   onInsertProject,
@@ -787,8 +794,10 @@ export function TopBar({
     : saveToAccount
       ? 'Save to my account'
       : checkingEdit
-        ? 'Checking'
+        ? SAVE_BUSY_LABEL
         : presentation.topBarLabel;
+  // Which step the chip stands for, now that the busy steps share a label.
+  const savePhase = checkingEdit ? 'checking' : saveState;
   const modelReadiness =
     !checkingEdit && !editRefusal && modelPending
       ? geometryFailed
@@ -814,7 +823,7 @@ export function TopBar({
       : `${presentation.title}${geometryPending ? (geometryFailed ? ' Exact geometry is unavailable; see the activity log.' : ' Preparing exact geometry. Face and edge edits wait for it.') : ''}`;
   const saveChipContent = (
     <>
-      <StableLabel reserve={[saveText, ...ROUTINE_SAVE_LABELS]}>
+      <StableLabel reserve={[saveText, ...routineSaveLabels(Boolean(session))]}>
         {/* Keyed by the glyph, not the state: saving → syncing keeps the
             same ring turning, and only a change of kind pops. */}
         <span
@@ -834,7 +843,11 @@ export function TopBar({
             <CloudOff size={14} />
           )}
         </span>
-        {saveText}
+        {/* Keyed by the words, so a new label fades in rather than
+            snapping over the last one. */}
+        <span key={saveText} className="save-state-text">
+          {saveText}
+        </span>
       </StableLabel>
       {/* Readiness is announced alongside the storage label. Preparing is
           shown by the cube alone (the tooltip spells it out); a failed
@@ -999,6 +1012,7 @@ export function TopBar({
 
   const reloadDescriptionId = useId();
   const exactExportReasonId = useId();
+  const cadImportReasonId = useId();
   const exportWithheldId = useId();
   // On, the line under STEP and IGES stands in for their tooltip as their
   // description, so it keeps the tooltip's rebuild warning beside it.
@@ -1091,6 +1105,7 @@ export function TopBar({
         ) : saveChipActs ? (
           <button
             className={`save-state topbar-action is-${saveState}`}
+            data-phase={savePhase}
             type="button"
             // Enter on "Edit not applied" asks for the refused edit, never
             // Done on a command that happens to be running (OWN_ENTER_ATTRIBUTE).
@@ -1130,6 +1145,7 @@ export function TopBar({
           >
             <span
               className={`save-state topbar-action is-readout is-${saveState}`}
+              data-phase={savePhase}
               role="status"
               aria-label={saveLabel}
               tabIndex={0}
@@ -1138,23 +1154,6 @@ export function TopBar({
             </span>
           </Tooltip>
         )}
-        {/* Warnings are a fact about the document, so they read beside its
-            status rather than only on a button far down the right rail. The
-            name gives way for the chip as it does for the status. */}
-        {projectName && warningCount > 0 && onShowWarnings ? (
-          <button
-            className="topbar-warnings topbar-action"
-            type="button"
-            onClick={onShowWarnings}
-            aria-label={`${warningCount} ${warningCount === 1 ? 'warning' : 'warnings'}: show Diagnostics`}
-            title={`${warningCount} ${warningCount === 1 ? 'warning' : 'warnings'} on this model. Show Diagnostics.`}
-          >
-            <TriangleAlert size={14} aria-hidden="true" />
-            <span aria-hidden="true">
-              {warningCount > 99 ? '99+' : warningCount}
-            </span>
-          </button>
-        ) : null}
         {/* Polite, not an alert: the chip appears and waits. The live
             region is always present (and out of the flow), so its first
             message is announced; the chip beside it takes room only when
@@ -1423,16 +1422,31 @@ export function TopBar({
               <button
                 type="button"
                 className="topbar-menu-item"
-                title={cadImportTitle({ shaprPair: true })}
+                // Off, it stays focusable as STEP does, so its reason is read.
+                aria-disabled={cadImportDisabledReason !== null || undefined}
+                title={
+                  cadImportDisabledReason ?? cadImportTitle({ shaprPair: true })
+                }
                 // The format list stays in its title: in the name it made
                 // this item answer to "STEP" beside Export STEP.
                 aria-label="Import CAD files…"
-                onClick={() => importInputRef.current?.click()}
+                aria-describedby={
+                  cadImportDisabledReason ? cadImportReasonId : undefined
+                }
+                onClick={() => {
+                  if (cadImportDisabledReason === null)
+                    importInputRef.current?.click();
+                }}
               >
                 <Upload size={13} aria-hidden="true" />
                 <span>Import CAD files…</span>
                 <small>{CAD_IMPORT_FORMAT_LINE}</small>
               </button>
+              {cadImportDisabledReason && (
+                <span id={cadImportReasonId} className="topbar-menu-reason">
+                  {cadImportDisabledReason}
+                </span>
+              )}
               <input
                 ref={importInputRef}
                 type="file"

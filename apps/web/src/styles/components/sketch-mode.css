@@ -23,7 +23,7 @@
   background: var(--color-surface);
   border: var(--border-thin);
   border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-2);
+  box-shadow: var(--surface-rim), var(--shadow-2);
   transform: translateX(-50%);
 }
 
@@ -72,7 +72,7 @@
   background: var(--color-surface);
   border: 1px solid var(--color-accent-border);
   border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-2);
+  box-shadow: var(--surface-rim), var(--shadow-2);
 }
 
 .profile-ready-icon {
@@ -155,7 +155,7 @@
   background: var(--color-surface);
   border: var(--border-thin);
   border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-2);
+  box-shadow: var(--surface-rim), var(--shadow-2);
 }
 
 .extrude-controller > p {

@@ -4,6 +4,7 @@ import {
   projectFaceSilhouette,
   projectableCurveFromTopology,
   silhouetteFaceFromTopology,
+  edgeBoundsRegion,
   seamConnectedPatches,
   type PlaneBasis,
   type SketchProjectionGeometry
@@ -95,9 +96,10 @@ export function projectionPickEdges(
     return edge ? [edge] : [];
   }
   if (selection.kind === 'face' && selection.hash !== undefined) {
+    const region = new Set([selection.hash]);
     return edges.filter(
       (edge) =>
-        edge.displayRole !== 'seam' &&
+        edgeBoundsRegion(edge, region) &&
         edge.adjacentFaceHashes?.includes(selection.hash!) === true
     );
   }
@@ -239,7 +241,7 @@ export function projectionPickOutcome(
       patches.length > 1
         ? (body?.topology?.edges ?? []).filter(
             (edge) =>
-              edge.displayRole !== 'seam' &&
+              edgeBoundsRegion(edge, hashes) &&
               edge.adjacentFaceHashes?.some((hash) => hashes.has(hash)) === true
           )
         : edges;

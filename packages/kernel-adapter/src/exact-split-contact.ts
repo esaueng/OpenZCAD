@@ -123,8 +123,9 @@ export function splitRefusalReason(
   let faces: FaceRead[];
   const positions = new Map<number, Vector3>();
   try {
-    // A cavity is refused before any contact test, so no contact cause
-    // applies; `modelingOperationRefusal` records `sealed_cavity` instead.
+    // Only a body without a cavity is read: the contact causes were measured
+    // on single-shell bodies, so a refused split of a body with a cavity
+    // keeps the kernel's own words rather than a cause not shown for it.
     if (kernel.getSolidShells(solid).length !== 1) return undefined;
     faces = readFaces(kernel, solid);
     for (const face of faces) {

@@ -13,6 +13,8 @@
     "./units-witness-match": "./src/units-witness-match.ts",
     "./extrude-inference": "./src/extrude-inference.ts",
     "./mesh-import-formats": "./src/mesh-import-formats.ts",
+    "./kernel-binary-prefetch": "./src/kernel-binary-prefetch.ts",
+    "./mesh-file-import": "./src/mesh-file-import.ts",
     "./sheet-metal-flat-pattern": "./src/sheet-metal-flat-pattern.ts",
     "./row-substitution": "./src/row-substitution.ts"
   },
@@ -25,7 +27,7 @@
     "@openzcad/io-stl": "workspace:*",
     "@openzcad/shared": "workspace:*",
     "fflate": "0.8.3",
-    "remus-wasm": "github:esaueng/remus#34467468f82d2d85bce39db39a0f1003163a2e0b&path:/crates/wasm/pkg",
-    "remus-wasm-io": "github:esaueng/remus#34467468f82d2d85bce39db39a0f1003163a2e0b&path:/crates/wasm-io/pkg"
+    "remus-wasm": "github:esaueng/remus#86c5a127c0d4a662931b4465430122f7f9e1bc9b&path:/crates/wasm/pkg",
+    "remus-wasm-io": "github:esaueng/remus#86c5a127c0d4a662931b4465430122f7f9e1bc9b&path:/crates/wasm-io/pkg"
   }
 }

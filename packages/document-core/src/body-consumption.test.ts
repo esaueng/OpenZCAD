@@ -26,6 +26,7 @@ import {
   findBodyNode,
   findFeature,
   historyForkMessage,
+  historyForkMessages,
   historyForks,
   listFeaturesInOrder,
   mirrorBody,
@@ -216,6 +217,9 @@ describe('history fork detection', () => {
       targetBodyIds: [outside.bodyId, inside.bodyId]
     }).document;
     expect(historyForks(reassembled)).toEqual([]);
+    // The build's warnings, and the history digest of `Inside`, follow.
+    expect(historyForkMessages(document).get(inside.featureId)).toHaveLength(2);
+    expect(historyForkMessages(reassembled).size).toBe(0);
   });
 
   it('does not report a boolean operand it keeps (M11)', () => {
@@ -1245,17 +1249,36 @@ describe('passThroughChosenBodyColor', () => {
     );
   }
 
-  it('reads a running step’s own body only', () => {
+  it('keeps the input’s colour through every running step that replaces it', () => {
+    // Colouring a body and then offsetting (or filleting) it must not reset
+    // the colour: the stamp-only result bodies take the fitting's.
     const { document, first, second } = chain();
-    expect(colour(document, first)).toBeNull();
-    expect(colour(document, second)).toBeNull();
+    expect(colour(document, first)).toBe('#75a8c9');
+    expect(colour(document, second)).toBe('#75a8c9');
+    // A colour picked on a body in the middle carries on from there.
+    const recoloured = setNodeMetadata(document, {
+      nodeId: findBodyNode(document, first)!.id,
+      metadata: { color: '#e5534b', colorChosen: true }
+    });
+    expect(colour(recoloured, first)).toBe('#e5534b');
+    expect(colour(recoloured, second)).toBe('#e5534b');
+  });
+
+  it('inherits nothing from an input with no colour of its own', () => {
+    const { document, second } = chain();
+    const fitting = document.bodyOrder[0] as BodyId;
+    // Only the primitive's own stamp: no choice to carry.
+    const stamped = setNodeMetadata(document, {
+      nodeId: findBodyNode(document, fitting)!.id,
+      metadata: { color: '#e1a948' }
+    });
+    expect(colour(stamped, second)).toBeNull();
   });
 
   it('takes the input’s colour through every suppressed step', () => {
     const { document, first, second } = chain();
     let suppressed = flag(document, second, FEATURE_SUPPRESSED_METADATA_KEY);
-    // The first offset still runs: its own (stamp-only) body is the input.
-    expect(colour(suppressed, second)).toBeNull();
+    expect(colour(suppressed, second)).toBe('#75a8c9');
     suppressed = flag(suppressed, first, FEATURE_SUPPRESSED_METADATA_KEY);
     expect(colour(suppressed, first)).toBe('#75a8c9');
     expect(colour(suppressed, second)).toBe('#75a8c9');
@@ -1291,8 +1314,13 @@ describe('passThroughChosenBodyColor', () => {
       metadata: reset
     });
     expect(colour(after, second)).toBe(DEFAULT_BODY_COLOR);
-    // Running here, but a configuration row may suppress it: the same.
+    // A running step inherits too: the same.
     expect(bodyColorMetadata(document, second, null)).toEqual(reset);
+    const runningReset = setNodeMetadata(document, {
+      nodeId: findBodyNode(document, second)!.id,
+      metadata: reset
+    });
+    expect(colour(runningReset, second)).toBe(DEFAULT_BODY_COLOR);
     // A body made from nothing never inherits: reset clears both keys.
     const fitting = document.bodyOrder[0] as BodyId;
     expect(bodyColorMetadata(document, fitting, null)).toEqual({

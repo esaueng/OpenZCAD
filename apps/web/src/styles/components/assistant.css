@@ -37,7 +37,7 @@
   border: var(--border-thin);
   border-bottom: 0;
   border-radius: var(--radius-lg) var(--radius-lg) 0 0;
-  box-shadow: var(--shadow-3);
+  box-shadow: var(--surface-rim), var(--shadow-3);
   /* The shadow stops at the stream's foot, as the command list's does: it
      fell on the bar below and read as a seam between the two. */
   clip-path: inset(-64px -64px 0 -64px);
@@ -157,7 +157,7 @@
 .assistant-eyebrow {
   flex: 0 0 auto;
   color: var(--color-text);
-  font-family: var(--font-mono);
+  font-family: var(--font-ui);
   font-size: var(--fs-mini);
   font-weight: var(--fw-medium);
   letter-spacing: var(--ls-eyebrow);
@@ -497,7 +497,7 @@
   border: var(--border-thin);
   border-radius: var(--radius-md);
   font-size: var(--fs-mini);
-  box-shadow: var(--shadow-2);
+  box-shadow: var(--surface-rim), var(--shadow-2);
 }
 
 /* ── Blocks: proposals, questions, replies ──────────────────
@@ -565,7 +565,7 @@
   gap: 6px;
   min-height: 21px;
   color: var(--color-text-subtle);
-  font-family: var(--font-mono);
+  font-family: var(--font-ui);
   font-size: var(--fs-mini);
   letter-spacing: calc(0.1em * var(--ls-eyebrow-scale));
   text-transform: var(--tt-eyebrow);
@@ -858,17 +858,17 @@
 }
 
 .assistant-questions > li {
-  padding-left: 8px;
-  border-left: 2px solid var(--color-border);
-  transition: border-color var(--dur-base) var(--ease-out);
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  background: var(--color-surface-2);
 }
 
 .assistant-questions > li.answered {
-  border-left-color: var(--color-success);
+  background: color-mix(in srgb, var(--color-success) 8%, var(--color-surface));
 }
 
 .assistant-questions > li.unanswered {
-  border-left-color: var(--color-accent-border);
+  background: var(--color-accent-dim);
 }
 
 .assistant-question-prompt {
@@ -1247,7 +1247,7 @@
   background: var(--color-surface);
   border: var(--border-thin);
   border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-3);
+  box-shadow: var(--surface-rim), var(--shadow-3);
 }
 
 .assistant-consent-dialog > * {

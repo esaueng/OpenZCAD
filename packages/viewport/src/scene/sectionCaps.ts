@@ -42,7 +42,7 @@ const boundsComputedFrom = new WeakMap<
     box: THREE.Box3;
   }
 >();
-function geometryBounds(
+export function geometryBounds(
   geometry: THREE.BufferGeometry,
   position: THREE.BufferAttribute | THREE.InterleavedBufferAttribute
 ): THREE.Box3 {
@@ -70,7 +70,11 @@ function geometryBounds(
  * all of it. The box is the display mesh's own, from its vertices, so it
  * encloses them (unlike a kernel box, which need not enclose the surface).
  */
-function planeMissesBox(plane: THREE.Plane, box: THREE.Box3): boolean {
+function planeMissesBox(
+  plane: THREE.Plane,
+  box: THREE.Box3,
+  slack = 0
+): boolean {
   const { x: nx, y: ny, z: nz } = plane.normal;
   // The corner nearest each side, per axis.
   const lowX = nx >= 0 ? box.min.x : box.max.x;
@@ -81,7 +85,47 @@ function planeMissesBox(plane: THREE.Plane, box: THREE.Box3): boolean {
   const highZ = nz >= 0 ? box.max.z : box.min.z;
   const lowest = nx * lowX + ny * lowY + nz * lowZ + plane.constant;
   const highest = nx * highX + ny * highY + nz * highZ + plane.constant;
-  return lowest > 0 || highest < 0;
+  return lowest > slack || highest < -slack;
+}
+
+/**
+ * How near the plane a display vertex counts as lying in it, per unit of
+ * the mesh's largest coordinate (or the plane's constant, if larger): two
+ * float32 steps there, the rounding a vertex on the plane picks up when the
+ * kernel's coordinates are stored as float32 (and the plane, carried into
+ * the mesh's own frame, picks up in double). Geometry nearer the cut than
+ * that cannot be told apart from it and is treated as lying in it; a face a
+ * hair past the cut but further than that (a 3 µm sheet at x = 0.003 cut at
+ * x = 0, or at x = 10000.003 cut at x = 10000) does not lie in it.
+ */
+export const SECTION_IN_PLANE_FRACTION = 2 ** -22;
+
+/** How far from `plane` a vertex of a mesh bounded by `box` lies in it. */
+function inPlaneTolerance(plane: THREE.Plane, box: THREE.Box3): number {
+  const magnitude = box.isEmpty()
+    ? 0
+    : Math.max(
+        Math.abs(box.min.x),
+        Math.abs(box.max.x),
+        Math.abs(box.min.y),
+        Math.abs(box.max.y),
+        Math.abs(box.min.z),
+        Math.abs(box.max.z)
+      );
+  return (
+    SECTION_IN_PLANE_FRACTION * Math.max(magnitude, Math.abs(plane.constant))
+  );
+}
+
+/** {@link sectionCapGeometry}'s scan, and whether a triangle lay in the cut. */
+interface SectionScan {
+  cap: THREE.BufferGeometry | null;
+  /**
+   * Some triangle has all three vertices in the plane (see
+   * {@link SECTION_IN_PLANE_FRACTION}): a face lying in the cut, which the
+   * GPU's own clipping would draw as a speckle.
+   */
+  inPlane: boolean;
 }
 
 /**
@@ -95,11 +139,29 @@ export function sectionCapGeometry(
   geometry: THREE.BufferGeometry,
   plane: THREE.Plane
 ): THREE.BufferGeometry | null {
+  return scanSection(geometry, plane).cap;
+}
+
+/**
+ * One pass over the mesh's triangles: the cap, unless `buildCap` is false
+ * (only whether a face lies in the plane is wanted), and that flag.
+ */
+function scanSection(
+  geometry: THREE.BufferGeometry,
+  plane: THREE.Plane,
+  buildCap = true
+): SectionScan {
+  let inPlane = false;
   const positions = geometry.getAttribute('position');
-  if (!positions) return null;
+  if (!positions) return { cap: null, inPlane };
   const bounds = geometryBounds(geometry, positions);
   // A body the plane misses: nothing to cut, without walking its triangles.
-  if (!bounds.isEmpty() && planeMissesBox(plane, bounds)) return null;
+  // A face within rounding of the plane, just outside the box, still lies in
+  // it.
+  const inPlaneLimit = inPlaneTolerance(plane, bounds);
+  if (!bounds.isEmpty() && planeMissesBox(plane, bounds, inPlaneLimit)) {
+    return { cap: null, inPlane };
+  }
   const tolerance = Math.max(
     bounds.getSize(new THREE.Vector3()).length() * 1e-7,
     1e-7
@@ -181,6 +243,7 @@ export function sectionCapGeometry(
   const distances = [0, 0, 0];
   let minimum = Infinity;
   let maximum = -Infinity;
+  let inPlaneVertices = 0;
   for (let i = 0; i < count; i += 3) {
     for (let j = 0; j < 3; j++) {
       const vertex = indices
@@ -199,7 +262,15 @@ export function sectionCapGeometry(
       if (distance < minimum) minimum = distance;
       if (distance > maximum) maximum = distance;
       distances[j] = Math.abs(distance) <= tolerance ? 0 : distance;
+      if (Math.abs(distance) <= inPlaneLimit) inPlaneVertices++;
     }
+    if (inPlaneVertices === 3) {
+      inPlane = true;
+      // Only the flag was wanted, and it is found.
+      if (!buildCap) return { cap: null, inPlane };
+    }
+    inPlaneVertices = 0;
+    if (!buildCap) continue;
     // Wholly on one side (zero counts as below): no contour edge.
     const above = distances[0]! > 0;
     if (above === distances[1]! > 0 && above === distances[2]! > 0) continue;
@@ -231,7 +302,9 @@ export function sectionCapGeometry(
     neighbors[b]!.add(a);
   }
   // At a tangent/extreme plane the existing face is already the boundary.
-  if (minimum >= -tolerance || maximum <= tolerance) return null;
+  if (!buildCap || minimum >= -tolerance || maximum <= tolerance) {
+    return { cap: null, inPlane };
+  }
 
   const visited = new Set<number>();
   const loops: THREE.Vector2[][] = [];
@@ -251,7 +324,7 @@ export function sectionCapGeometry(
       component.length < 3 ||
       component.some((id) => neighbors[id]!.size !== 2)
     ) {
-      return null;
+      return { cap: null, inPlane };
     }
     const loop: THREE.Vector2[] = [];
     let previous = -1;
@@ -341,11 +414,11 @@ export function sectionCapGeometry(
       }
     }
   });
-  if (!output.length) return null;
+  if (!output.length) return { cap: null, inPlane };
   const cap = new THREE.BufferGeometry();
   cap.setAttribute('position', new THREE.Float32BufferAttribute(output, 3));
   cap.computeVertexNormals();
-  return cap;
+  return { cap, inPlane };
 }
 
 interface CapState {
@@ -356,8 +429,54 @@ interface CapState {
   indexVersion: number;
   plane: THREE.Plane;
   cap: ViewerMesh | null;
+  /** A triangle lay in the plane (see `SectionScan.inPlane`). */
+  inPlane: boolean;
 }
 const caps = new WeakMap<ViewerMesh, CapState>();
+/** In-plane scans of meshes the cap pass left alone (an exact section's). */
+const inPlaneScans = new WeakMap<ViewerMesh, CapState>();
+
+function scanState(
+  mesh: ViewerMesh,
+  plane: THREE.Plane,
+  scan: SectionScan,
+  cap: ViewerMesh | null
+): CapState {
+  const position = mesh.geometry.getAttribute('position');
+  const index = mesh.geometry.index;
+  return {
+    geometry: mesh.geometry,
+    position,
+    positionVersion: positionVersionOf(position)!,
+    index,
+    indexVersion: index?.version ?? 0,
+    plane,
+    cap,
+    inPlane: scan.inPlane
+  };
+}
+
+/**
+ * True when some triangle of `mesh` lies in `worldPlane` (a face lying in
+ * the cut): read from the last section pass's scan of this geometry at this
+ * plane, or scanned now when that pass built no cap for it.
+ */
+export function sectionFaceInPlane(
+  mesh: ViewerMesh,
+  worldPlane: THREE.Plane
+): boolean {
+  const plane = worldPlane
+    .clone()
+    .applyMatrix4(mesh.matrixWorld.clone().invert());
+  const built = caps.get(mesh);
+  if (capStateCurrent(built, mesh, plane)) return built.inPlane;
+  const scanned = inPlaneScans.get(mesh);
+  if (capStateCurrent(scanned, mesh, plane)) return scanned.inPlane;
+  // No cap: this mesh's cut is the exact section.
+  const scan = scanSection(mesh.geometry, plane, false);
+  inPlaneScans.set(mesh, scanState(mesh, plane, scan, null));
+  return scan.inPlane;
+}
 
 function positionVersionOf(
   position: THREE.BufferAttribute | THREE.InterleavedBufferAttribute | undefined
@@ -417,14 +536,14 @@ export function updateSectionCap(
     ?.clone()
     .applyMatrix4(mesh.matrixWorld.clone().invert());
   const position = mesh.geometry.getAttribute('position');
-  const index = mesh.geometry.index;
   if (!plane || !capStateCurrent(previous, mesh, plane)) {
     caps.delete(mesh);
     if (!plane || !position) {
       if (previous?.cap) retireCap(mesh, previous.cap);
       return;
     }
-    const geometry = sectionCapGeometry(mesh.geometry, plane);
+    const scan = scanSection(mesh.geometry, plane);
+    const geometry = scan.cap;
     let cap = previous?.cap ?? null;
     if (cap && (!geometry || cap.material.type !== mesh.material.type)) {
       retireCap(mesh, cap);
@@ -447,15 +566,7 @@ export function updateSectionCap(
       cap.renderOrder = mesh.renderOrder;
       mesh.add(cap);
     }
-    caps.set(mesh, {
-      geometry: mesh.geometry,
-      position,
-      positionVersion: positionVersionOf(position)!,
-      index,
-      indexVersion: index?.version ?? 0,
-      plane,
-      cap
-    });
+    caps.set(mesh, scanState(mesh, plane, scan, cap));
   }
   const cap = caps.get(mesh)?.cap;
   if (cap) {

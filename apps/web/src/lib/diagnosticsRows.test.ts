@@ -226,6 +226,230 @@ describe('a size in a diagnostics row', () => {
   });
 });
 
+// #2178: Diagnostics listed a gear's thin-tip and thin-rim advice with a
+// bare stored-unit number, which an inch view read as inches.
+describe("a gear's thin-tip and thin-rim advice in a diagnostics row", () => {
+  const tip = 'Feature "Worm": The tooth tips are thin (0.0846124 wide).';
+  const rim = 'Feature "Worm": The rim under the teeth is thin (0.51).';
+  const attributed: FeatureWarning[] = [tip, rim].map((message) => ({
+    featureId,
+    featureName: 'Worm',
+    message,
+    kind: 'advisory'
+  }));
+
+  it('writes each amount in the display unit', () => {
+    expect(
+      presentedDiagnostics([tip, rim], attributed, {
+        units: 'mm',
+        displayUnits: 'inch'
+      }).map((row) => row.message)
+    ).toEqual([
+      'The tooth tips are thin (0.00333 in wide).',
+      'The rim under the teeth is thin (0.02008 in).'
+    ]);
+    expect(
+      presentedDiagnostics([tip, rim], attributed, { units: 'mm' }).map(
+        (row) => row.message
+      )
+    ).toEqual([
+      'The tooth tips are thin (0.0846124 mm wide).',
+      'The rim under the teeth is thin (0.51 mm).'
+    ]);
+  });
+
+  // Review of #3198: reopening a project whose geometry is still ready
+  // reuses its saved warnings with no typed record.
+  it('writes each amount in the display unit for saved warnings without a record', () => {
+    expect(
+      presentedDiagnostics([tip, rim], undefined, {
+        units: 'mm',
+        displayUnits: 'inch'
+      }).map((row) => row.message)
+    ).toEqual([
+      'The tooth tips are thin (0.00333 in wide).',
+      'The rim under the teeth is thin (0.02008 in).'
+    ]);
+  });
+
+  it('gives no unit to a sentence a feature name carries in front of its own', () => {
+    const spoof =
+      'Feature "A": The rim under the teeth is thin (3).": Chamfer could not be created.';
+    expect(
+      presentedDiagnostics([spoof], undefined, {
+        units: 'mm',
+        displayUnits: 'inch'
+      })[0]?.message
+    ).not.toMatch(/ in\b|mm\b/u);
+  });
+
+  // Re-check of #3198: a name holding a newline put its own gear sentence
+  // ahead of the line `plainRefusal` keeps as the message.
+  it('gives no unit to a sentence a feature name carries over a newline', () => {
+    const spoof =
+      'Feature "A": The rim under the teeth is thin (3).\nExtra": The tooth tips are thin (0.0846124 wide).';
+    expect(
+      presentedDiagnostics([spoof], undefined, {
+        units: 'mm',
+        displayUnits: 'inch'
+      })[0]?.message
+    ).toBe('The rim under the teeth is thin (3).');
+  });
+
+  // #3199: a name holding quotes defeated the lead pattern on saved
+  // warnings, so the advice kept the whole warning as its body and its
+  // bare stored-unit amount.
+  it('writes each amount in the display unit for a quoted name without a record', () => {
+    const name = 'Worm "Fine"';
+    const quoted = [
+      `Feature "${name}": The tooth tips are thin (0.0846124 wide).`,
+      `Feature "${name}": The rim under the teeth is thin (0.51).`
+    ];
+    const rows = presentedDiagnostics(quoted, undefined, {
+      units: 'mm',
+      displayUnits: 'inch'
+    });
+    expect(rows).toEqual([
+      {
+        key: quoted[0],
+        featureName: name,
+        message: 'The tooth tips are thin (0.00333 in wide).'
+      },
+      {
+        key: quoted[1],
+        featureName: name,
+        message: 'The rim under the teeth is thin (0.02008 in).'
+      }
+    ]);
+  });
+
+  // Review of #3199: a colon inside the name is not where the lead ends.
+  it.each(['Worm "Fine":Mk II', 'Worm "Fine":', 'Worm: "Fine"'])(
+    'reads the whole of a name like %j without a record',
+    (name) => {
+      const [row] = presentedDiagnostics(
+        [`Feature "${name}": The rim under the teeth is thin (0.51).`],
+        undefined,
+        { units: 'mm', displayUnits: 'inch' }
+      );
+      expect(row).toMatchObject({
+        featureName: name,
+        message: 'The rim under the teeth is thin (0.02008 in).'
+      });
+    }
+  );
+
+  it('reads an unquoted name without a record as before', () => {
+    expect(
+      presentedDiagnostics([tip, rim], undefined, {
+        units: 'mm',
+        displayUnits: 'inch'
+      })
+    ).toEqual([
+      {
+        key: tip,
+        featureName: 'Worm',
+        message: 'The tooth tips are thin (0.00333 in wide).'
+      },
+      {
+        key: rim,
+        featureName: 'Worm',
+        message: 'The rim under the teeth is thin (0.02008 in).'
+      }
+    ]);
+  });
+});
+
+// #3199: a row whose sizes only gained their unit kept the adapter's text
+// as detail, so its tooltip repeated the sentence with the bare numbers.
+describe('the detail of a row whose sizes gained a unit', () => {
+  const fillet =
+    'Fillet could not be created on 1 selected edge with radius 5. Try a smaller radius: radius 4.5 builds here.';
+
+  it.each([
+    ['Fillet 1', fillet],
+    ['Worm', 'The rim under the teeth is thin (0.51).']
+  ])('leaves it out for %j', (featureName, body) => {
+    const message = `Feature "${featureName}": ${body}`;
+    const [row] = presentedDiagnostics(
+      [message],
+      [{ featureId, featureName, message, kind: 'build-failed' }],
+      { units: 'mm', displayUnits: 'inch' }
+    );
+    expect(row?.message).not.toBe(body);
+    expect(row?.message).toMatch(/ in\b/u);
+    expect(row).not.toHaveProperty('detail');
+  });
+
+  // Its lead is not removed as a known name, so its sizes stay bare for any
+  // name (see `withoutFeatureLead`); a quoted one now reads the same.
+  it('reads a quoted name without a record as an unquoted one', () => {
+    const row = (name: string) => {
+      const [only] = presentedDiagnostics(
+        [`Feature "${name}": ${fillet}`],
+        undefined,
+        { units: 'mm', displayUnits: 'inch' }
+      );
+      return { featureName: only?.featureName, message: only?.message };
+    };
+    expect(row('Fillet "edge"')).toEqual({
+      ...row('Fillet edge'),
+      featureName: 'Fillet "edge"'
+    });
+  });
+
+  it('keeps a translated sentence as detail', () => {
+    const kernel =
+      'Remus solid offset refused: invalid input: cylinder offset collapses: radius 12.690000 + offset -13.000000 <= 0';
+    const message = `Feature "Offset": ${kernel}`;
+    const [row] = presentedDiagnostics(
+      [message],
+      [{ featureId, featureName: 'Offset', message, kind: 'build-failed' }],
+      { units: 'mm', displayUnits: 'inch' }
+    );
+    expect(row?.detail).toBe(kernel);
+  });
+
+  it('keeps the text an internal id was removed from as detail', () => {
+    const message =
+      'Feature "Worm": The rim under the teeth is thin (0.51). body_cd3e23ce-1111';
+    const [row] = presentedDiagnostics([message], undefined, {
+      units: 'mm',
+      displayUnits: 'inch'
+    });
+    expect(row?.detail).toContain('body_cd3e23ce');
+  });
+});
+
+// #3208: Diagnostics listed a Path pattern that no longer fits its path
+// (#2141's shortened stadium) with bare stored-unit lengths.
+describe('a Path pattern that no longer fits its path, in a diagnostics row', () => {
+  const warning =
+    'Feature "Path pattern": 8 copies 25 apart need 175 of path, and the path is 173.664 long all the way round. Lower the count or the spacing.';
+  const attributed: FeatureWarning[] = [
+    {
+      featureId,
+      featureName: 'Path pattern',
+      message: warning,
+      kind: 'build-failed'
+    }
+  ];
+
+  it('writes each length in the display unit, and a millimetre view as before', () => {
+    const rows = (displayUnits?: 'inch') =>
+      presentedDiagnostics([warning], attributed, {
+        units: 'mm',
+        ...(displayUnits ? { displayUnits } : {})
+      }).map((row) => row.message);
+    expect(rows('inch')).toEqual([
+      '8 copies 0.984 in apart need 6.89 in of path, and the path is 6.837 in long all the way round. Lower the count or the spacing.'
+    ]);
+    expect(rows()).toEqual([
+      '8 copies 25 apart need 175 of path, and the path is 173.664 long all the way round. Lower the count or the spacing.'
+    ]);
+  });
+});
+
 // PR #2502 review round 2: a feature name holding quotes defeated the lead
 // pattern, so Diagnostics kept the whole warning as the body and wrote a
 // bore limit as a bare 12.69 in an inch view, where the command bar wrote

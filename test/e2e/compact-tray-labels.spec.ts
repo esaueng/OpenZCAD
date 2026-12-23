@@ -335,14 +335,19 @@ for (const size of SIZES) {
         await expect(comments).toBeVisible();
         await expect(comments).toHaveAttribute('aria-pressed', 'false');
         if (mode === 'View') {
-          // Escape and Back put Comments away too, back to the row.
-          for (const leave of ['Escape', 'Back'] as const) {
+          // Escape and Close put Comments away too, back to the row. A
+          // panel alone over the row has Close only: Back went to the same
+          // row (the iPhone polish review).
+          for (const leave of ['Escape', 'Close sheet'] as const) {
             await comments.tap();
             await expect(shut).toBeVisible();
+            await expect(
+              sheet.getByRole('button', { name: 'Back', exact: true })
+            ).toHaveCount(0);
             if (leave === 'Escape') await page.keyboard.press('Escape');
             else {
               await sheet
-                .getByRole('button', { name: 'Back', exact: true })
+                .getByRole('button', { name: 'Close sheet', exact: true })
                 .tap();
             }
             await expect(sheet).toHaveAttribute('data-detent', 'peek');

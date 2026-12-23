@@ -78,8 +78,13 @@ test(
     await page.reload();
 
     const tabs = drawings.getByRole('tablist', { name: 'Drawing sheets' });
+    // #2104: the reload reopens the sheet last shown, not the first one.
+    await expect(second).toBeVisible({ timeout: 30_000 });
+    await expect(tabs.getByRole('tab', { name: 'Sheet 2' })).toHaveAttribute(
+      'aria-selected',
+      'true'
+    );
     // Export directly after reload. The other sheet has never been drawn in this session.
-    await expect(first).toBeVisible({ timeout: 30_000 });
     const downloadPromise = page.waitForEvent('download', { timeout: 30_000 });
     await drawings
       .getByRole('button', { name: 'Export all sheets PDF', exact: true })
@@ -98,10 +103,13 @@ test(
     expect(firstPage?.contents).toContain('1 / 2');
     expect(firstPage?.contents).toContain('(SCALE 3:2) Tj');
     expect(secondPage?.contents).toContain('2 / 2');
-    await expect(tabs.getByRole('tab', { name: 'Sheet 1' })).toHaveAttribute(
+    // The export of the set leaves the sheet shown where it was.
+    await expect(tabs.getByRole('tab', { name: 'Sheet 2' })).toHaveAttribute(
       'aria-selected',
       'true'
     );
+    await tabs.getByRole('tab', { name: 'Sheet 1' }).click();
+    await expect(first).toBeVisible();
     await expect.poll(span).toBeCloseTo(45);
     await expect(front.locator('.drawing-view-label')).toHaveText(
       'Front (3:2)'
