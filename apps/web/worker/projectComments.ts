@@ -11,7 +11,6 @@ import {
   cachedSchemaProbe,
   isShareLinkHistoryReady,
   projectSharingPreferenceEnabledSql,
-  whileNotBeingDeleted,
   type ProjectLiveAccessNeed,
   type ProjectLiveAccessPredicate
 } from '@openzcad/cloudflare-adapters';
@@ -383,9 +382,8 @@ export async function createProjectComment(
 
 /**
  * One comment, inserted only while `access` (the author's live access) and
- * `liveSession` (the session that sent it, if any) hold and no deletion has
- * claimed the project; `refusal` names the error once one of them no longer
- * does, or null.
+ * `liveSession` (the session that sent it, if any) hold; `refusal` names
+ * the error once one of them no longer does, or null.
  */
 async function insertComment(
   db: D1Database,
@@ -402,8 +400,7 @@ async function insertComment(
   refusal: (access: ProjectLiveAccessPredicate) => Promise<Error | null>,
   liveSession?: SessionLiveCondition | null
 ): Promise<ProjectComment> {
-  const writable = whileNotBeingDeleted(access, projectId);
-  const condition = withLiveSession(writable, liveSession);
+  const condition = withLiveSession(access, liveSession);
   if (input.parentId !== undefined) {
     const parent = await commentRow(db, projectId, input.parentId);
     if (parent.parent_id !== null)
@@ -458,7 +455,7 @@ async function insertComment(
     .run()
     .catch(refuseNotPlaintext);
   if (!result.meta?.changes) {
-    const refused = await refusal(writable);
+    const refused = await refusal(access);
     if (refused) throw refused;
     throw new ProjectCommentRequestError(
       409,

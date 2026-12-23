@@ -1,6 +1,4 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createProjectDocument } from '@openzcad/document-core';
-import { toUserId } from '@openzcad/shared';
 import { ApiError } from './api';
 import {
   discardEmptyStartScreenImport,
@@ -203,28 +201,13 @@ describe('importStartScreenFiles', () => {
 // sketch importer refuses) left a saved "No geometry" project named after
 // the file, and the Library count went up by one.
 describe('discardEmptyStartScreenImport', () => {
-  const storedAt = '2026-12-01T00:00:00.000Z';
-  const made = createProjectDocument('spline', toUserId('user_owner'));
-  /** One store's copy: what each deletion compares. */
-  const asMade = {
-    version: made.version,
-    savedAt: storedAt,
-    revisionId: made.revisions.at(-1)?.revisionId as string | undefined
-  };
-  type Copy = typeof asMade;
-  const saved: Copy = {
-    version: made.version + 1,
-    savedAt: 'later',
-    revisionId: 'rev_edit'
-  };
-  // A named save keeps the version.
-  const named: Copy = { ...saved, version: made.version };
+  const made = { projectId: 'project_made', version: 1 };
   const refusal =
     'spline.dxf has no importable sketch geometry: SPLINE (degree 4).';
 
   interface Stores {
-    account: Copy | undefined;
-    device: Copy | undefined;
+    account: number | undefined;
+    device: number | undefined;
   }
 
   function harness(
@@ -234,7 +217,7 @@ describe('discardEmptyStartScreenImport', () => {
       status?: { text: string; at: number };
       homeLeaves?: boolean;
       destroyFails?: boolean;
-      savedVersion?: number | undefined;
+      saved?: number | undefined;
       signedOut?: boolean;
       /** Another tab or device, as each copy's deletion is about to run. */
       beforeAccountDelete?: (stores: Stores) => void;
@@ -244,10 +227,10 @@ describe('discardEmptyStartScreenImport', () => {
       deviceFails?: boolean;
     } = {}
   ) {
-    // What each store holds of the project; undefined once deleted.
+    // The version each store holds of the project; undefined once deleted.
     const stores: Stores = {
-      account: options.signedOut ? undefined : asMade,
-      device: asMade
+      account: options.signedOut ? undefined : made.version,
+      device: made.version
     };
     const deletions: string[] = [];
     // The Library's projects: the one made for the file and one before it.
@@ -260,7 +243,7 @@ describe('discardEmptyStartScreenImport', () => {
       current: () => open,
       importRunning: () => options.running ?? false,
       savedVersion: async () =>
-        'savedVersion' in options ? options.savedVersion : made.version,
+        'saved' in options ? options.saved : made.version,
       lastStatus: () => options.status ?? { text: refusal, at: 2 },
       goHome: vi.fn(async () => {
         if (options.homeLeaves ?? true) open = null;
@@ -271,39 +254,31 @@ describe('discardEmptyStartScreenImport', () => {
         library.delete(made.projectId);
       }),
       signedIn: !options.signedOut,
-      storedAt: options.signedOut ? undefined : storedAt,
       accountCopyGone: vi.fn(),
       setStatus: (text) => statuses.push(text),
       warn: (message) => warnings.push(message)
     };
     // Each store as it really answers: compared and deleted in one step.
     const copies: CopyDeletion = {
-      account: async (projectId, expected) => {
+      account: async (projectId, expectedVersion) => {
         expect(projectId).toBe(made.projectId);
         deletions.push('account');
         options.beforeAccountDelete?.(stores);
         if (stores.account === undefined)
           throw new ApiError(404, 'Project not found.');
-        if (
-          stores.account.version !== expected.expectedVersion ||
-          stores.account.savedAt !== expected.expectedUpdatedAt
-        )
+        if (stores.account !== expectedVersion)
           throw new ApiError(409, 'Newer.', 'REVISION_CONFLICT', {
-            currentVersion: stores.account.version
+            currentVersion: stores.account
           });
         stores.account = undefined;
         if (options.answerLost) throw new TypeError('Failed to fetch');
       },
-      device: async (projectId, expected) => {
+      device: async (projectId, expectedVersion) => {
         expect(projectId).toBe(made.projectId);
         deletions.push('device');
         options.beforeDeviceDelete?.(stores);
         if (options.deviceFails) throw new Error('storage blocked');
-        if (
-          stores.device?.version !== expected.version ||
-          stores.device.revisionId !== expected.revisions.at(-1)?.revisionId
-        )
-          return false;
+        if (stores.device !== expectedVersion) return false;
         stores.device = undefined;
         return true;
       }
@@ -329,7 +304,7 @@ describe('discardEmptyStartScreenImport', () => {
   });
 
   it('keeps a project the import added to', async () => {
-    const run = harness({ open: { ...made, version: made.version + 1 } });
+    const run = harness({ open: { ...made, version: 2 } });
     expect(
       await discardEmptyStartScreenImport(
         run.host,
@@ -405,7 +380,7 @@ describe('discardEmptyStartScreenImport', () => {
   });
 
   it('keeps a project edited and saved while Home closed it', async () => {
-    const run = harness({ savedVersion: made.version + 1 });
+    const run = harness({ saved: 2 });
     expect(
       await discardEmptyStartScreenImport(
         run.host,
@@ -497,62 +472,50 @@ describe('discardEmptyStartScreenImport', () => {
   });
 
   // #3159: the version was read, then both copies went unconditionally.
-  it.each([
-    ['saves', saved],
-    ['names a save', named]
-  ])(
-    'keeps both copies when another device %s just before the account delete',
-    async (_label, copy) => {
-      const run = harness({
-        beforeAccountDelete: (stores) => {
-          stores.account = copy;
-        }
-      });
-      expect(await cleanUp(run)).toBe(false);
-      expect(run.stores).toEqual({ account: copy, device: asMade });
-      expect(run.library.has(made.projectId)).toBe(true);
-      expect(run.statuses).toEqual([]);
-      expect(run.warnings).toEqual([]);
-      expect(run.host.accountCopyGone).not.toHaveBeenCalled();
-    }
-  );
+  it('keeps both copies when another device saves just before the account delete', async () => {
+    const run = harness({
+      beforeAccountDelete: (stores) => {
+        stores.account = 2;
+      }
+    });
+    expect(await cleanUp(run)).toBe(false);
+    expect(run.stores).toEqual({ account: 2, device: 1 });
+    expect(run.library.has(made.projectId)).toBe(true);
+    expect(run.statuses).toEqual([]);
+    expect(run.warnings).toEqual([]);
+    expect(run.host.accountCopyGone).not.toHaveBeenCalled();
+  });
 
-  it.each([
-    ['saves', saved],
-    ['names a save', named]
-  ])(
-    'keeps the edited device copy when another tab %s just before its delete',
-    async (_label, copy) => {
-      const run = harness({
-        beforeDeviceDelete: (stores) => {
-          stores.device = copy;
-        }
-      });
-      expect(await cleanUp(run)).toBe(false);
-      expect(run.stores).toEqual({ account: undefined, device: copy });
-      expect(run.library.has(made.projectId)).toBe(true);
-      expect(run.statuses).toEqual([]);
-      // It is listed as this device's alone from now on.
-      expect(run.host.accountCopyGone).toHaveBeenCalledOnce();
-    }
-  );
+  it('keeps the edited device copy when another tab saves just before its delete', async () => {
+    const run = harness({
+      beforeDeviceDelete: (stores) => {
+        stores.device = 2;
+      }
+    });
+    expect(await cleanUp(run)).toBe(false);
+    expect(run.stores).toEqual({ account: undefined, device: 2 });
+    expect(run.library.has(made.projectId)).toBe(true);
+    expect(run.statuses).toEqual([]);
+    // It is listed as this device's alone from now on.
+    expect(run.host.accountCopyGone).toHaveBeenCalledOnce();
+  });
 
   it('keeps an edit another tab saves signed out', async () => {
     const run = harness({
       signedOut: true,
       beforeDeviceDelete: (stores) => {
-        stores.device = saved;
+        stores.device = 2;
       }
     });
     expect(await cleanUp(run)).toBe(false);
-    expect(run.stores.device).toEqual(saved);
+    expect(run.stores.device).toBe(2);
   });
 
   it('leaves this device’s copy alone when the account’s answer is lost', async () => {
     const run = harness({ answerLost: true });
     expect(await cleanUp(run)).toBe(true);
     expect(run.deletions).toEqual(['account']);
-    expect(run.stores.device).toEqual(asMade);
+    expect(run.stores.device).toBe(1);
     expect(run.library.has(made.projectId)).toBe(true);
     expect(run.statuses).toEqual([
       `${refusal} Its empty project could not be removed.`

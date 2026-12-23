@@ -158,7 +158,6 @@ import {
   type ProjectOrganization,
   type ProjectStatus,
   type ProjectSummary,
-  type DeleteProjectRequest,
   type ReorderProjectsRequest,
   type SaveProjectDocumentRequest,
   type SaveProjectDocumentResponse,
@@ -633,30 +632,6 @@ function withWriteSessionGuard(
         bindings: [...access.bindings, ...session.bindings]
       }
     : access;
-}
-
-/**
- * Holds while no deletion has claimed the project whose id is
- * `projectIdSql` (`destroyProjects`; the claim is migration 0027's). A
- * deletion that expects a version compares it once, in the statement that
- * takes the claim, so every statement that stores a person's work in an
- * existing project carries this: what lands after the claim would be erased
- * though its author was told it was saved. A failed deletion keeps its
- * claim until a retry finishes it. No binds, unless `projectIdSql` is `?`.
- */
-export function projectNotBeingDeletedSql(projectIdSql: string): string {
-  return `NOT EXISTS (SELECT 1 FROM project_copy_cleanup_claims WHERE project_id = ${projectIdSql})`;
-}
-
-/** `access`, and only while no deletion has claimed the project. */
-export function whileNotBeingDeleted(
-  access: ProjectLiveAccessPredicate,
-  projectId: string
-): ProjectLiveAccessPredicate {
-  return {
-    sql: `(${access.sql} AND ${projectNotBeingDeletedSql('?')})`,
-    bindings: [...access.bindings, projectId]
-  };
 }
 
 /**
@@ -2129,7 +2104,9 @@ function uploadSessionEditSql(
         WHERE id = upload_sessions.project_id AND user_id = upload_sessions.owner_user_id
           AND ${editor.sql}
       )
-      AND ${projectNotBeingDeletedSql('upload_sessions.project_id')}`,
+      AND NOT EXISTS (
+        SELECT 1 FROM project_copy_cleanup_claims WHERE project_id = upload_sessions.project_id
+      )`,
     bindings: [...(liveAt ? [liveAt] : []), ...editor.bindings]
   };
 }
@@ -2386,74 +2363,14 @@ const PRE_SAVE_OBJECT_PRUNE_LIMIT = 8;
  * A project to destroy: its id and the instance (migration 0056) the
  * caller's owner check or listing saw (`''` for a project stored before
  * that migration). Without `instance` the caller already holds the
- * project's cleanup claim, which names its generation. With `expected` the
- * project is destroyed only if it still holds that very document as the
- * claim is taken.
+ * project's cleanup claim, which names its generation. With
+ * `expectedVersion` the project is destroyed only if its stored document is
+ * at that version as the claim is taken.
  */
 interface DestroyTarget {
   id: string;
   instance?: string;
-  expected?: ExpectedProject;
-}
-
-/**
- * The document a conditional deletion was asked about: its version and,
- * from a caller that knows it, the time the account stored it. A save may
- * keep the version (a named save does, and the account takes changed
- * content under the version it already holds) but always moves the time.
- */
-interface ExpectedProject {
-  version: number;
-  updatedAt?: string;
-}
-
-/** Destroy targets as `[id, instance, version, updated at]` rows, in JSON. */
-function deletionTargets(
-  targets: readonly DestroyTarget[],
-  instancesReady: boolean
-): string {
-  return JSON.stringify(
-    targets.map((target) => [
-      target.id,
-      // The instance (migration 0056) its caller saw with its owner check or
-      // listing, or null for one that already holds the cleanup claim.
-      instancesReady ? (target.instance ?? null) : null,
-      target.expected?.version ?? null,
-      target.expected?.updatedAt ?? null
-    ])
-  );
-}
-
-/** Holds while project `p` is still what target row `g` names. */
-const deletionTargetSql = (instancesReady: boolean) =>
-  `(json_extract(g.value, '$[2]') IS NULL
-          OR p.document_version = json_extract(g.value, '$[2]'))
-           AND (json_extract(g.value, '$[3]') IS NULL
-          OR p.updated_at = json_extract(g.value, '$[3]'))${
-            instancesReady
-              ? `
-           AND (json_extract(g.value, '$[1]') IS NULL
-          OR COALESCE((SELECT i.instance_id FROM project_instances i
-                       WHERE i.project_id = p.id), '')
-             = json_extract(g.value, '$[1]'))`
-              : ''
-          }`;
-
-/** Claims every target ({@link deletionTargets}) not claimed already. */
-async function takeDeletionClaims(
-  db: D1Database,
-  targets: string,
-  instancesReady: boolean
-): Promise<void> {
-  await db
-    .prepare(
-      `INSERT OR IGNORE INTO project_copy_cleanup_claims (project_id, claimed_at)
-           SELECT p.id, ? FROM json_each(?) g
-           JOIN projects p ON p.id = json_extract(g.value, '$[0]')
-           WHERE ${deletionTargetSql(instancesReady)}`
-    )
-    .bind(new Date().toISOString(), targets)
-    .run();
+  expectedVersion?: number;
 }
 
 // The copy journal names already-verified logical bytes. Quota queries still
@@ -4240,7 +4157,7 @@ export class D1R2PersistenceService implements PersistenceService {
        WHERE artifacts.id = ? AND artifacts.project_id = ? AND projects.user_id = ?
          AND artifacts.kind = ? AND (${archiveLogicalBytesSql}) = ?
          AND NOT EXISTS (SELECT 1 FROM artifact_mesh_discards WHERE artifact_id = artifacts.id)
-         AND ${projectNotBeingDeletedSql('projects.id')}
+         AND NOT EXISTS (SELECT 1 FROM project_copy_cleanup_claims WHERE project_id = projects.id)
        ON CONFLICT(project_id, kind, checksum_sha256, logical_bytes) DO NOTHING`
       )
       .bind(
@@ -4521,7 +4438,7 @@ export class D1R2PersistenceService implements PersistenceService {
     );
     const updated = await this.env.DB.prepare(
       `UPDATE projects SET status = ?, pinned = ?, sort_order = ?, deleted_at = ?, archived_at = ? WHERE id = ? AND user_id = ?
-       AND ${projectNotBeingDeletedSql('projects.id')}`
+       AND NOT EXISTS (SELECT 1 FROM project_copy_cleanup_claims WHERE project_id = projects.id)`
     )
       .bind(
         organization.status,
@@ -4553,7 +4470,7 @@ export class D1R2PersistenceService implements PersistenceService {
          status = CASE WHEN status = 'archived' THEN 'active' ELSE status END,
          archived_at = CASE WHEN status = 'deleted' THEN archived_at ELSE NULL END
        WHERE id = ? AND user_id = ?
-       AND ${projectNotBeingDeletedSql('projects.id')}`
+       AND NOT EXISTS (SELECT 1 FROM project_copy_cleanup_claims WHERE project_id = projects.id)`
     )
       .bind(projectId, userId)
       .run();
@@ -4592,13 +4509,14 @@ export class D1R2PersistenceService implements PersistenceService {
   async deleteProject(
     userId: UserId,
     projectId: string,
-    { expectedVersion, expectedUpdatedAt }: DeleteProjectRequest = {}
+    expectedVersion?: number
   ): Promise<void> {
     if (!this.env.DB) {
-      return getInMemoryPersistence().deleteProject(userId, projectId, {
-        expectedVersion,
-        expectedUpdatedAt
-      });
+      return getInMemoryPersistence().deleteProject(
+        userId,
+        projectId,
+        expectedVersion
+      );
     }
     await this.assertProjectOwner(userId, projectId);
     // The instance (migration 0056) this owner check saw: only that very
@@ -4613,11 +4531,10 @@ export class D1R2PersistenceService implements PersistenceService {
       await this.destroyProjects([target]);
       return;
     }
-    const expected = { version: expectedVersion, updatedAt: expectedUpdatedAt };
-    if ((await this.destroyProjects([{ ...target, expected }])).length) {
+    if ((await this.destroyProjects([{ ...target, expectedVersion }])).length) {
       return;
     }
-    // Nothing was claimed, so nothing was touched: the stored document is
+    // Nothing was claimed, so nothing was touched: the stored version is
     // another one. Only a project gone meanwhile has nothing left to keep.
     const current = await this.env.DB.prepare(
       `SELECT document_version FROM projects WHERE id = ? AND user_id = ?`
@@ -4940,7 +4857,7 @@ export class D1R2PersistenceService implements PersistenceService {
                last_revision_id = ?, revision_count = ?
            WHERE id = ? AND user_id = ? AND document_version = ?
              AND ${liveEditor.sql}${discardGuard.sql}
-             AND ${projectNotBeingDeletedSql('projects.id')}`
+             AND NOT EXISTS (SELECT 1 FROM project_copy_cleanup_claims WHERE project_id = projects.id)`
         ).bind(
           envelope,
           write.objectId,
@@ -5055,7 +4972,7 @@ export class D1R2PersistenceService implements PersistenceService {
       results = await this.env.DB.batch([
         this.env.DB.prepare(
           `UPDATE projects SET document_json = ?, document_version = ?, document_bytes = ?, updated_at = ?, name = ? WHERE id = ? AND user_id = ? AND document_version = ? AND ${liveEditor.sql}${discardGuard.sql}
-             AND ${projectNotBeingDeletedSql('projects.id')}`
+             AND NOT EXISTS (SELECT 1 FROM project_copy_cleanup_claims WHERE project_id = projects.id)`
         ).bind(
           documentJson,
           document.version,
@@ -5166,7 +5083,10 @@ export class D1R2PersistenceService implements PersistenceService {
                END, 1
              ) = 1
            ))${discardGuard.sql}
-           AND ${projectNotBeingDeletedSql('p.id')}`
+           AND NOT EXISTS (
+             SELECT 1 FROM project_copy_cleanup_claims
+             WHERE project_id = p.id
+           )`
       ).bind(
         revision.revisionId,
         saved.projectId,
@@ -6186,7 +6106,7 @@ export class D1R2PersistenceService implements PersistenceService {
                last_revision_id = ?, revision_count = ?
            WHERE id = ? AND user_id = ? AND document_version = ?
              AND ${liveEditor.sql}${discardGuard.sql}${headGuard}
-             AND ${projectNotBeingDeletedSql('projects.id')}`
+             AND NOT EXISTS (SELECT 1 FROM project_copy_cleanup_claims WHERE project_id = projects.id)`
         ).bind(
           envelope,
           write.objectId,
@@ -6286,7 +6206,7 @@ export class D1R2PersistenceService implements PersistenceService {
     try {
       result = await this.env.DB.prepare(
         `UPDATE projects SET document_json = ?, document_version = ?, document_bytes = ?, updated_at = ?, name = ? WHERE id = ? AND user_id = ? AND document_version = ? AND ${liveEditor.sql}${discardGuard.sql}${headGuard}
-             AND ${projectNotBeingDeletedSql('projects.id')}`
+             AND NOT EXISTS (SELECT 1 FROM project_copy_cleanup_claims WHERE project_id = projects.id)`
       )
         .bind(
           JSON.stringify(normalized),
@@ -6413,7 +6333,7 @@ export class D1R2PersistenceService implements PersistenceService {
            SELECT 1 FROM projects
            WHERE id = ? AND user_id = ?
              AND ${liveEditor.sql}
-             AND ${projectNotBeingDeletedSql('projects.id')}${notMigrating}
+             AND NOT EXISTS (SELECT 1 FROM project_copy_cleanup_claims WHERE project_id = projects.id)${notMigrating}
          )${staging ? ` AND ${staging.sql}` : ''}`
       )
         .bind(
@@ -7922,7 +7842,7 @@ export class D1R2PersistenceService implements PersistenceService {
              SELECT 1 FROM projects
              WHERE id = ? AND user_id = ? AND ${format.sql}
                AND status <> 'deleted'
-               AND ${projectNotBeingDeletedSql('projects.id')}
+               AND NOT EXISTS (SELECT 1 FROM project_copy_cleanup_claims WHERE project_id = projects.id)
                AND (user_id = ? OR (
                  ${projectSharingPreferenceEnabledSql('projects')}
                  AND EXISTS (
@@ -8117,7 +8037,7 @@ export class D1R2PersistenceService implements PersistenceService {
       SELECT 1 FROM projects
       WHERE id = ? AND user_id = ? AND ${format.sql}
         AND status <> 'deleted'
-        AND ${projectNotBeingDeletedSql('projects.id')}
+        AND NOT EXISTS (SELECT 1 FROM project_copy_cleanup_claims WHERE project_id = projects.id)
         AND (user_id = ? OR (
           ${projectSharingPreferenceEnabledSql('projects')}
           AND EXISTS (
@@ -9852,48 +9772,6 @@ export class D1R2PersistenceService implements PersistenceService {
     );
   }
 
-  /**
-   * Takes a conditional deletion's claim inside the project's room. A
-   * plaintext room acknowledges an edit from its own storage before the
-   * account has it, so D1 alone cannot say that nothing was edited: the room
-   * refuses while it holds a newer document, and takes the claim in the
-   * queue its commits run in, so none falls between the two.
-   * @throws RevisionConflictError when the room is ahead; nothing is claimed.
-   */
-  private async claimThroughRoom(
-    target: DestroyTarget,
-    instancesReady: boolean
-  ): Promise<void> {
-    if (!this.env.PROJECT_ROOM) return;
-    const url = new URL(
-      'https://project-room.internal/_internal/deletion-claim'
-    );
-    url.searchParams.set('projectId', target.id);
-    const response = await this.env.PROJECT_ROOM.getByName(target.id).fetch(
-      new Request(url, {
-        method: 'POST',
-        headers: { 'x-openzcad-internal-deletion-claim': 'v1' },
-        body: JSON.stringify({
-          target: {
-            id: target.id,
-            instance: target.instance,
-            expected: target.expected
-          },
-          instancesReady
-        })
-      })
-    );
-    // 410: an earlier attempt at this deletion already erased the room.
-    if (response.ok || response.status === 410) return;
-    if (response.status === 409) {
-      const { currentVersion } = (await response.json()) as {
-        currentVersion: number;
-      };
-      throw new RevisionConflictError(target.id, currentVersion);
-    }
-    throw new Error(`Project room refused the deletion of ${target.id}.`);
-  }
-
   /** Keeps statement sizes, bound parameters and object-deletion fanout small. */
   private async destroyProjectsInBatches(
     targets: DestroyTarget[]
@@ -9922,11 +9800,10 @@ export class D1R2PersistenceService implements PersistenceService {
    * its listings, its R2 key claims (migration 0050) and its final D1 batch
    * all hold only while that very claim does.
    *
-   * A target's `expected` document is checked by the statement that takes
-   * the claim. Every statement that stores a document refuses a claimed
-   * project ({@link projectNotBeingDeletedSql}), so none lands after it, and
-   * a target that holds another document is left without a claim: nothing of
-   * it is touched. Returns the projects claimed.
+   * A target's `expectedVersion` is checked by the statement that takes the
+   * claim. Every writer of a document refuses a claimed project, so the
+   * version cannot move after it, and a target at another version is left
+   * without a claim: nothing of it is touched. Returns the projects claimed.
    *
    * Takes at most {@link PROJECT_DESTROY_BATCH_SIZE} ids; larger sets go
    * through {@link destroyProjectsInBatches}.
@@ -9937,28 +9814,50 @@ export class D1R2PersistenceService implements PersistenceService {
     }
     let projectIds = targets.map((target) => target.id);
     const instancesReady = await isProjectInstanceReady(this.env.DB);
-    const requested = deletionTargets(targets, instancesReady);
-    const expecting = targets.filter((target) => target.expected);
+    // Each target as [id, instance, version]: the instance (migration 0056)
+    // its caller saw with its owner check or listing, or null for a caller
+    // that already holds the project's cleanup claim; and the document
+    // version it must still hold, or null for any.
+    const requested = JSON.stringify(
+      targets.map((target) => [
+        target.id,
+        instancesReady ? (target.instance ?? null) : null,
+        target.expectedVersion ?? null
+      ])
+    );
+    const versioned = targets.some(
+      (target) => target.expectedVersion !== undefined
+    );
+    const sameVersion = `(json_extract(g.value, '$[2]') IS NULL
+          OR p.document_version = json_extract(g.value, '$[2]'))`;
+    const sameInstance = instancesReady
+      ? `(json_extract(g.value, '$[1]') IS NULL
+          OR COALESCE((SELECT i.instance_id FROM project_instances i
+                       WHERE i.project_id = p.id), '')
+             = json_extract(g.value, '$[1]'))`
+      : '1';
     // The existing durable cleanup claim fences restoration and writers.
     // Shelf status alone is reversible while object cleanup is in flight.
     // Its `claimed_at` names the generation of the project being destroyed.
     // It is taken, and read back, only for the very instance requested: a
     // project created again under the id after another deletion finished is
-    // never claimed here. Nor is one that no longer holds the document
+    // never claimed here. Nor is one whose document moved past the version
     // expected, whoever's claim it may already carry.
     let generations:
       { projectId: string; claimedAt: string; instance: string }[] | null =
       null;
-    // An expected document can only be checked by the claim, whose table is
-    // older (migration 0027) than the readiness asked here.
-    if (
-      expecting.length > 0 ||
-      (await isE2eeShareLinkStorageReady(this.env.DB))
-    ) {
-      for (const target of expecting) {
-        await this.claimThroughRoom(target, instancesReady);
-      }
-      await takeDeletionClaims(this.env.DB!, requested, instancesReady);
+    // A version can only be checked by the claim, whose table is older
+    // (migration 0027) than the readiness asked here.
+    if (versioned || (await isE2eeShareLinkStorageReady(this.env.DB))) {
+      await this.env
+        .DB!.prepare(
+          `INSERT OR IGNORE INTO project_copy_cleanup_claims (project_id, claimed_at)
+           SELECT p.id, ? FROM json_each(?) g
+           JOIN projects p ON p.id = json_extract(g.value, '$[0]')
+           WHERE ${sameInstance} AND ${sameVersion}`
+        )
+        .bind(new Date().toISOString(), requested)
+        .run();
       const claimed = await this.env
         .DB!.prepare(
           `SELECT c.project_id, c.claimed_at,
@@ -9971,7 +9870,7 @@ export class D1R2PersistenceService implements PersistenceService {
            FROM json_each(?) g
            JOIN projects p ON p.id = json_extract(g.value, '$[0]')
            JOIN project_copy_cleanup_claims c ON c.project_id = p.id
-           WHERE ${deletionTargetSql(instancesReady)}
+           WHERE ${sameInstance} AND ${sameVersion}
            ORDER BY c.project_id`
         )
         .bind(requested)
@@ -11717,9 +11616,6 @@ export class ProjectCollaborationRoom extends DurableObject {
         status: 410
       });
     }
-    if (new URL(request.url).pathname === '/_internal/deletion-claim') {
-      return this.acceptInternalDeletionClaim(request);
-    }
     if (new URL(request.url).pathname === '/_internal/e2ee-notice') {
       return this.acceptInternalE2eeNotice(request);
     }
@@ -11867,58 +11763,6 @@ export class ProjectCollaborationRoom extends DurableObject {
 
   webSocketError(socket: WebSocket): void {
     this.removeSocket(socket);
-  }
-
-  /**
-   * Internal-only: takes the claim of a deletion that expects a document
-   * (`claimThroughRoom`), or answers 409 with the room's version when the
-   * room acknowledged a newer one. Both happen in the room's queue, and
-   * {@link commitDocument} reads the claim there, so an acknowledged edit is
-   * either seen here or refused after it.
-   */
-  private async acceptInternalDeletionClaim(
-    request: Request
-  ): Promise<Response> {
-    const projectId = new URL(request.url).searchParams.get('projectId');
-    if (
-      request.method !== 'POST' ||
-      request.headers.get('x-openzcad-internal-deletion-claim') !== 'v1' ||
-      !projectId ||
-      !this.roomEnv.DB ||
-      (this.projectId !== null && this.projectId !== projectId)
-    ) {
-      return new Response('Invalid project deletion claim.', { status: 403 });
-    }
-    const db = this.roomEnv.DB;
-    const { target, instancesReady } = (await request.json()) as {
-      target: DestroyTarget;
-      instancesReady: boolean;
-    };
-    if (target.id !== projectId || !target.expected) {
-      return new Response('Invalid project deletion claim.', { status: 400 });
-    }
-    const { instance, expected } = target;
-    return this.enqueueLeaseOperation(async () => {
-      if (this.erasing)
-        return new Response('Project was erased.', { status: 410 });
-      const latest = this.latestDocument;
-      // A room still holding an earlier project of this id says nothing
-      // about the one being deleted.
-      const another =
-        !!instance && !!this.instanceId && this.instanceId !== instance;
-      if (latest && !another && latest.version > expected.version) {
-        return Response.json(
-          { currentVersion: latest.version },
-          { status: 409 }
-        );
-      }
-      await takeDeletionClaims(
-        db,
-        deletionTargets([target], instancesReady),
-        instancesReady
-      );
-      return new Response(null, { status: 204 });
-    });
   }
 
   /** Internal-only hard deletion used by the account erasure coordinator. */
@@ -13508,7 +13352,9 @@ export class ProjectCollaborationRoom extends DurableObject {
     if (this.roomEnv.DB) {
       const guard = meshDiscardCommitGuard(document);
       const allowed = await this.roomEnv.DB.prepare(
-        `SELECT 1 AS allowed WHERE ${projectNotBeingDeletedSql('?')}${guard.sql}`
+        `SELECT 1 AS allowed WHERE NOT EXISTS (
+          SELECT 1 FROM project_copy_cleanup_claims WHERE project_id = ?
+        )${guard.sql}`
       )
         .bind(document.projectId, ...guard.bindings)
         .first<{ allowed: number }>();

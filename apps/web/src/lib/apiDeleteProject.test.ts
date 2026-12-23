@@ -19,7 +19,7 @@ it('deletes unconditionally with no body, as ever', async () => {
   ]);
 });
 
-it('names the document it expects, and reports the refusal by its code (#3159)', async () => {
+it('names the version it expects, and reports the refusal by its code (#3159)', async () => {
   vi.mocked(desktopFetch).mockResolvedValue(
     Response.json(
       { error: 'Newer.', code: 'REVISION_CONFLICT', currentVersion: 4 },
@@ -27,15 +27,11 @@ it('names the document it expects, and reports the refusal by its code (#3159)',
     )
   );
   const refusal: unknown = await api
-    .deleteProject('proj_a', {
-      expectedVersion: 3,
-      expectedUpdatedAt: '2026-12-01T00:00:00.000Z'
-    })
+    .deleteProject('proj_a', 3)
     .catch((error: unknown) => error);
   expect(sent()[1]).toMatchObject({
     method: 'DELETE',
-    headers: { 'content-type': 'application/json' },
-    body: '{"expectedVersion":3,"expectedUpdatedAt":"2026-12-01T00:00:00.000Z"}'
+    body: '{"expectedVersion":3}'
   });
   expect(refusal).toBeInstanceOf(ApiError);
   expect(refusal).toMatchObject({

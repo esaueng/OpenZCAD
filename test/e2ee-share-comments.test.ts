@@ -879,28 +879,6 @@ describe(
     }
 
     describe.each(shareExpiryKinds)('%s expiry', (kind) => {
-      it('takes no comment for a project whose deletion has begun (#3159)', async () => {
-        const { srv, projectId, access, visitorApi } = await commenting();
-        const post = () =>
-          postLinkComment(visitorApi as never, access, VISITOR, {
-            anchor: PIN,
-            text: 'During the deletion'
-          });
-        const before = rows(srv, 'SELECT comment_id FROM e2ee_share_comments');
-        srv.db
-          .prepare(
-            `INSERT INTO project_copy_cleanup_claims (project_id, claimed_at)
-           VALUES (?, '2026-12-01T00:00:00.000Z')`
-          )
-          .run(projectId);
-        await expect(post()).rejects.toMatchObject({ status: 404 });
-        expect(rows(srv, 'SELECT comment_id FROM e2ee_share_comments')).toEqual(
-          before
-        );
-        srv.db.prepare('DELETE FROM project_copy_cleanup_claims').run();
-        await post();
-      });
-
       it('fences comment reads at the response query', async () => {
         const { srv, link, get } = await commenting();
         const db = srv.env.DB as D1Database;

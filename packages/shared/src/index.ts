@@ -6723,22 +6723,13 @@ export interface DuplicateProjectRequest {
 
 /**
  * The optional body of `DELETE /api/projects/:id`. With `expectedVersion` the
- * project is destroyed only while its stored document, and the one its live
- * room holds, is still at that version; otherwise the request is refused with
- * the 409 REVISION_CONFLICT a save gets, and nothing is removed.
- *
- * A save may keep the version (a named save does), so a caller that knows
- * when the account stored the document it saw (`ProjectSummary.updatedAt`,
- * `SaveProjectDocumentResponse.updatedAt`) names that as `expectedUpdatedAt`
- * too: any later save has moved it.
- *
- * Without a body the project is destroyed whatever it holds. Any other body
- * is refused (400), an empty object included.
+ * project is destroyed only while its stored document is still at that
+ * version; otherwise the request is refused with the 409 REVISION_CONFLICT a
+ * save gets, and nothing is removed. Without it, or without a body, the
+ * project is destroyed whatever version it holds.
  */
 export interface DeleteProjectRequest {
   expectedVersion?: number;
-  /** Only beside `expectedVersion`. */
-  expectedUpdatedAt?: string;
 }
 
 /** One archived import source a browser-built copy needs under its own id. */

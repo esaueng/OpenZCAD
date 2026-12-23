@@ -228,8 +228,7 @@ export function e2eeRoomAccount(env: CloudflareEnv): E2eeRoomAccount | null {
           db,
           input.userId,
           input.projectId,
-          'write',
-          { refuseBeingDeleted: true }
+          'write'
         );
         const saved = await roomVersionStore.writeVersion(
           {

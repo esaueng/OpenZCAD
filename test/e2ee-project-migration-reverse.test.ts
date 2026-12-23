@@ -1182,42 +1182,6 @@ describe('turning an encrypted project back into plaintext', () => {
     expect(formatOf(srv, projectId)).toBe(2);
   });
 
-  it('leaves a project encrypted once its deletion has begun (#3159)', async () => {
-    const srv = roomServer();
-    const { projectId } = await encryptedProject(srv, { revisions: 1 });
-    // The deletion takes its claim after every check the cutover makes,
-    // just before the batch that would flip the format.
-    const db = srv.env.DB as D1Database;
-    const batch = db.batch.bind(db);
-    let armed = true;
-    db.batch = async (statements: D1PreparedStatement[]) => {
-      if (
-        armed &&
-        statements.some((statement) =>
-          /SET state = 'cutover'/.test(
-            (statement as unknown as { sql?: string }).sql ?? ''
-          )
-        )
-      ) {
-        armed = false;
-        srv.db
-          .prepare(
-            `INSERT INTO project_copy_cleanup_claims (project_id, claimed_at)
-             VALUES (?, '2026-12-01T00:00:00.000Z')`
-          )
-          .run(projectId);
-      }
-      return batch(statements);
-    };
-    const desktop = reverseOn(srv, owner, 'owner_desktop');
-    expect(await errorOf(decryptFully(desktop, projectId))).toMatchObject({
-      status: 404,
-      code: 'PROJECT_NOT_FOUND'
-    });
-    expect(armed).toBe(false);
-    expect(formatOf(srv, projectId)).toBe(2);
-  });
-
   it('abandons: drops every staged plaintext row and object, and the project stays encrypted and writable', async () => {
     const srv = roomServer();
     const encrypted = await encryptedProject(srv, { revisions: 2 });

@@ -1760,38 +1760,6 @@ describe('cloud project autosave — refusals', () => {
     controller.dispose();
   });
 
-  it('keeps an edit refused while its project is being deleted, and saves it once saving works again (#3159)', async () => {
-    let deleting = true;
-    const state = harness({
-      respond: ({ document }) =>
-        deleting
-          ? Promise.reject(
-              new ApiError(404, 'Project not found.', 'PROJECT_NOT_FOUND')
-            )
-          : Promise.resolve({
-              projectId: document.projectId,
-              version: document.version,
-              updatedAt: ''
-            })
-    });
-    const document = documentAt(2);
-    state.controller.openProject(document.projectId, 2);
-    state.controller.schedule(documentAt(3, document));
-    await vi.advanceTimersByTimeAsync(PROJECT_AUTOSAVE_IDLE_MS);
-    await state.controller.whenIdle();
-    expect(state.controller.hasPendingChanges).toBe(true);
-    expect(lastState(state.statuses)).toBe('offline');
-    expect(state.sessionExpiries).toBe(0);
-
-    deleting = false;
-    await vi.advanceTimersByTimeAsync(PROJECT_AUTOSAVE_IDLE_RETRY_MS + 1_000);
-    await state.controller.whenIdle();
-    expect(state.saves).toEqual([{ expectedVersion: 2, version: 3 }]);
-    expect(state.controller.hasPendingChanges).toBe(false);
-    expect(lastState(state.statuses)).toBe('synced');
-    state.controller.dispose();
-  });
-
   it('reports an expired session once and stops writing', async () => {
     const state = harness({
       respond: () =>

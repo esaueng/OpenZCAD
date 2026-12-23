@@ -4948,7 +4948,6 @@ export function App() {
   const pendingStartImportRef = useRef<{
     files: File[];
     projectId: string | null;
-    storedAt?: string;
   } | null>(null);
   useEffect(() => {
     let stopped = false;
@@ -9700,7 +9699,6 @@ export function App() {
           destroy: (remove) =>
             destroyProjects([summarizeLocalDocument(made)], remove),
           signedIn: session !== null,
-          storedAt: pending.storedAt,
           accountCopyGone: () =>
             forgetAccountCopies(new Set([made.projectId]), false),
           setStatus,
@@ -19594,8 +19592,8 @@ export function App() {
     }: {
       /** Signed in, but the user chose to keep this project here (#2099). */
       onDevice?: boolean;
-      /** Names the new project, and when the account stored it, before it opens. */
-      onCreated?(projectId: string, storedAt?: string): void;
+      /** Names the new project just before it opens. */
+      onCreated?(projectId: string): void;
     } = {}
   ): Promise<boolean> {
     let opened = false;
@@ -19672,7 +19670,7 @@ export function App() {
         setCloudProjectIds((current) =>
           new Set(current).add(response.document.projectId)
         );
-        onCreated?.(response.document.projectId, response.project.updatedAt);
+        onCreated?.(response.document.projectId);
         hydrateDocument(response.document, { activeProjectSince });
         opened = true;
         setProjects((current) => [response.project, ...current]);
@@ -23710,8 +23708,8 @@ export function App() {
         createProject: (name, onDevice, onCreated) =>
           handleCreateProject(name, units, false, {
             onDevice,
-            onCreated: (projectId, storedAt) => {
-              onCreated(projectId, storedAt);
+            onCreated: (projectId) => {
+              onCreated(projectId);
               // #2266: the workspace is a device preference, so the new
               // project would open in whichever one was left — Assemble,
               // Draw, View or Tweak, none of which imports — and the file

@@ -432,11 +432,7 @@ for (const account of [false, true]) {
       expect(
         await dropOnStartScreen(page, 'spline.dxf', DEGREE_FOUR_SPLINE_DXF)
       ).toBe(false);
-      let spline: {
-        projectId: string;
-        version: number;
-        storedAt: string;
-      } | null = null;
+      let spline: { projectId: string; version: number } | null = null;
       if (account) {
         const created = page.waitForResponse(
           (response) =>
@@ -448,11 +444,10 @@ for (const account of [false, true]) {
           .getByRole('button', { name: 'Save to my account' })
           .click();
         const body = (await (await created).json()) as {
-          project: { updatedAt: string };
           document: { projectId: string; name: string; version: number };
         };
         expect(body.document.name).toBe('spline');
-        spline = { ...body.document, storedAt: body.project.updatedAt };
+        spline = body.document;
       }
       // Back on the Library with the importer's own reason.
       await expect(page.locator('.toast.warning')).toContainText(
@@ -472,10 +467,7 @@ for (const account of [false, true]) {
           ? [
               [
                 `/api/projects/${encodeURIComponent(spline.projectId)}`,
-                {
-                  expectedVersion: spline.version,
-                  expectedUpdatedAt: spline.storedAt
-                }
+                { expectedVersion: spline.version }
               ]
             ]
           : []

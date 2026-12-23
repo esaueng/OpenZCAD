@@ -3744,17 +3744,16 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
   }
 
   // DELETE is the irreversible one. Moving a project to the recycle bin is a
-  // PATCH to status='deleted'; this destroys it outright. A body naming the
-  // document expected destroys it only while that is the one stored, and is
-  // otherwise refused as a save would be (409).
+  // PATCH to status='deleted'; this destroys it outright. A body naming an
+  // `expectedVersion` destroys it only while the stored document is at that
+  // version, and is otherwise refused as a save would be (409).
   if (request.method === 'DELETE' && projectMatch) {
-    const expected = parseDeleteProjectRequest(
+    const { expectedVersion } = parseDeleteProjectRequest(
       await readBoundedRequestText(request, 1024, () => {
         throw new HttpError(413, 'Request body is too large.');
-      }),
-      request.headers.get('content-type')
+      })
     );
-    await persistence.deleteProject(userId, projectMatch[1]!, expected);
+    await persistence.deleteProject(userId, projectMatch[1]!, expectedVersion);
     return new Response(null, { status: 204 });
   }
 

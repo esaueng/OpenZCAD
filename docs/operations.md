@@ -159,18 +159,10 @@ Cloud settings, personal credentials, projects, artifacts, and collaboration req
 
 `DELETE /api/projects/:id` destroys a project outright. It takes an optional
 JSON body, `{"expectedVersion": <document version>}`: the project is then
-destroyed only while its stored document, and the one its live room holds, is
-still at that version, and is otherwise refused with the 409 a save gets
-(`code: "REVISION_CONFLICT"`, `currentVersion`), with nothing removed. A save
-can keep the version (a named save does), so a caller also passes
-`"expectedUpdatedAt"`, the `updatedAt` the account gave for that document; any
-later save has moved it. Measurements and comments move neither. Without a
-body, or with an empty one, the deletion is unconditional; any other body,
-`{}` included, is a 400.
-
-A deletion under way refuses every document save, encryption cutover,
-measurement save and comment of that project with a 404, and the saving device
-keeps its copy. One that failed keeps refusing them until it is retried.
+destroyed only while its stored document is still at that version, and is
+otherwise refused with the 409 a save gets (`code: "REVISION_CONFLICT"`,
+`currentVersion`), with nothing removed. A malformed version is a 400. Without
+a body the deletion is unconditional.
 
 When R2 or Durable Object bindings are absent, the affected routes return a
 clean `FEATURE_DISABLED` 501 before touching persistence.

@@ -682,46 +682,28 @@ export function parseSaveProjectDocumentRequest(
 }
 
 /**
- * The document a `DELETE /api/projects/:id` expects, from its optional body.
- * Only an absent or empty body is the unconditional deletion older clients
- * send: a deletion cannot be undone, so any other body that does not say
- * exactly what it expects is refused rather than read as one.
+ * The version a `DELETE /api/projects/:id` expects, from its optional body.
+ * No body, or one naming no version, is the unconditional deletion older
+ * clients send.
  */
-export function parseDeleteProjectRequest(
-  text: string,
-  contentType: string | null
-): DeleteProjectRequest {
-  if (text === '') return {};
-  if (!/^application\/json\s*(?:;|$)/i.test(contentType ?? '')) {
-    throw badRequest('Request body must be sent as application/json.');
-  }
+export function parseDeleteProjectRequest(text: string): DeleteProjectRequest {
+  if (!text.trim()) return {};
   let body: unknown;
   try {
     body = JSON.parse(text);
   } catch {
     throw badRequest('Request body must be valid JSON.');
   }
-  const { expectedVersion, expectedUpdatedAt, ...unknown } = asRecord(
-    body,
-    'Request body'
-  );
-  if (Object.keys(unknown).length > 0) {
-    throw badRequest(
-      'Request body may only name "expectedVersion" and "expectedUpdatedAt".'
-    );
-  }
+  const { expectedVersion } = asRecord(body, 'Request body');
+  if (expectedVersion === undefined) return {};
   if (
     typeof expectedVersion !== 'number' ||
-    !Number.isSafeInteger(expectedVersion) ||
+    !Number.isInteger(expectedVersion) ||
     expectedVersion < 0
   ) {
     throw badRequest('"expectedVersion" must be a non-negative integer.');
   }
-  if (expectedUpdatedAt === undefined) return { expectedVersion };
-  if (typeof expectedUpdatedAt !== 'string' || !expectedUpdatedAt) {
-    throw badRequest('"expectedUpdatedAt" must be a non-empty string.');
-  }
-  return { expectedVersion, expectedUpdatedAt };
+  return { expectedVersion };
 }
 
 export function parseCreateUploadSessionRequest(

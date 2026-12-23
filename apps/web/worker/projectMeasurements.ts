@@ -1,7 +1,4 @@
-import {
-  whileNotBeingDeleted,
-  type ProjectLiveAccessPredicate
-} from '@openzcad/cloudflare-adapters';
+import type { ProjectLiveAccessPredicate } from '@openzcad/cloudflare-adapters';
 import { ProjectNotFoundError } from '@openzcad/persistence';
 import {
   sessionEnded,
@@ -189,8 +186,7 @@ export async function saveProjectMeasurements(
   liveSession?: SessionLiveCondition | null
 ): Promise<ProjectMeasurementSnapshot> {
   const payload = measurementJson(input.record);
-  const writable = whileNotBeingDeleted(access, projectId);
-  const condition = withLiveSession(writable, liveSession);
+  const condition = withLiveSession(access, liveSession);
   const nextRevision = input.expectedRevision + 1;
   const result =
     input.expectedRevision === 0
@@ -226,7 +222,7 @@ export async function saveProjectMeasurements(
           )
           .run();
   if (result.meta?.changes !== 1) {
-    throw await refusedWrite(db, projectId, writable, liveSession);
+    throw await refusedWrite(db, projectId, access, liveSession);
   }
   return { revision: nextRevision, record: input.record };
 }

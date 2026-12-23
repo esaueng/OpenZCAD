@@ -28,7 +28,6 @@ import type {
   CreateUploadSessionResponse,
   UploadedArtifactPart,
   DeleteAccountDataRequest,
-  DeleteProjectRequest,
   DeleteAccountDataResponse,
   DuplicateProjectRequest,
   DuplicateProjectResponse,
@@ -2979,19 +2978,21 @@ export const api = {
     }),
   /**
    * Irreversible. Use `updateProject` with status 'deleted' for the bin. With
-   * `expected` the account refuses (409 REVISION_CONFLICT) once its copy is
-   * another document.
+   * `expectedVersion` the account refuses (409 REVISION_CONFLICT) once its
+   * copy holds another version.
    */
-  deleteProject: async (projectId: string, expected?: DeleteProjectRequest) => {
+  deleteProject: async (projectId: string, expectedVersion?: number) => {
     const response = await desktopFetch(
       `/api/projects/${encodeURIComponent(projectId)}`,
       {
         method: 'DELETE',
         credentials: 'same-origin',
-        ...(expected && {
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify(expected)
-        })
+        ...(expectedVersion === undefined
+          ? {}
+          : {
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ expectedVersion })
+            })
       }
     );
     if (!response.ok) {

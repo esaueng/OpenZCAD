@@ -393,11 +393,7 @@ export async function handleE2eeContentBlobRequest(
       userId,
       projectId,
       method === 'GET' ? 'read' : 'write',
-      {
-        allowDeleted: method === 'GET',
-        migrationLease,
-        refuseBeingDeleted: method === 'POST'
-      }
+      { allowDeleted: method === 'GET', migrationLease }
     );
     const bucket = blobBucket(env);
     if (!bucket) {

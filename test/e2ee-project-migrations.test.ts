@@ -1960,49 +1960,6 @@ describe('the cutover', () => {
     });
   });
 
-  it('leaves a project plaintext once its deletion has begun (#3159)', async () => {
-    const srv = server();
-    const plain = await plaintextProject(srv);
-    const s = await startStaging(srv, plain.projectId);
-    await stage(s, plain);
-    // The deletion takes its claim after every check the cutover makes,
-    // just before the batch that would flip the format.
-    const db = srv.env.DB as D1Database;
-    const batch = db.batch.bind(db);
-    let armed = true;
-    db.batch = async (statements: D1PreparedStatement[]) => {
-      if (
-        armed &&
-        statements.some((statement) =>
-          /SET state = 'cutover'/.test(
-            (statement as unknown as { sql?: string }).sql ?? ''
-          )
-        )
-      ) {
-        armed = false;
-        srv.db
-          .prepare(
-            `INSERT INTO project_copy_cleanup_claims (project_id, claimed_at)
-             VALUES (?, '2026-12-01T00:00:00.000Z')`
-          )
-          .run(plain.projectId);
-      }
-      return batch(statements);
-    };
-    expect(
-      await errorOf(s.api.cutover(plain.projectId, s.lease))
-    ).toMatchObject({ status: 404, code: 'PROJECT_NOT_FOUND' });
-    expect(armed).toBe(false);
-    expect(formatOf(srv, plain.projectId)).toEqual({
-      storage_format: 1,
-      document_version: plain.version
-    });
-    // A deletion that failed and let go: the same staging cuts over.
-    srv.db.prepare('DELETE FROM project_copy_cleanup_claims').run();
-    await s.api.cutover(plain.projectId, s.lease);
-    expect(formatOf(srv, plain.projectId).storage_format).toBe(2);
-  });
-
   it('refuses to start or cut over while a live encrypted share link names the project, and goes ahead once it is revoked', async () => {
     const srv = server();
     const plain = await plaintextProject(srv);

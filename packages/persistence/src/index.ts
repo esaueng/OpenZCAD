@@ -156,7 +156,6 @@ import {
   type ProjectId,
   type ProjectOrganization,
   type ProjectSummary,
-  type DeleteProjectRequest,
   type ReorderProjectsRequest,
   type SaveProjectDocumentRequest,
   type SaveProjectDocumentResponse,
@@ -813,16 +812,15 @@ export interface PersistenceService {
   /**
    * Destroys a project and everything hanging off it, with no recycle bin.
    * With `expectedVersion`, only while its stored document is at that
-   * version (and, with `expectedUpdatedAt`, was stored at that time), decided
-   * in the same step that starts the deletion; a refusal leaves everything as
-   * it was.
+   * version, decided in the same step that starts the deletion; a refusal
+   * leaves everything as it was.
    * @throws ProjectNotFoundError when the project does not exist.
-   * @throws RevisionConflictError when it holds another document than expected.
+   * @throws RevisionConflictError when it holds another version than expected.
    */
   deleteProject(
     userId: UserId,
     projectId: string,
-    expected?: DeleteProjectRequest
+    expectedVersion?: number
   ): Promise<void>;
   /**
    * Destroys every project owned by this account, preserving shared
@@ -2021,17 +2019,13 @@ export class InMemoryPersistenceService implements PersistenceService {
   async deleteProject(
     userId: UserId,
     projectId: string,
-    { expectedVersion, expectedUpdatedAt }: DeleteProjectRequest = {}
+    expectedVersion?: number
   ): Promise<void> {
     const document = this.projects.get(projectId);
     if (!document || document.ownerUserId !== userId) {
       throw new ProjectNotFoundError(projectId);
     }
-    if (
-      (expectedVersion !== undefined && document.version !== expectedVersion) ||
-      (expectedUpdatedAt !== undefined &&
-        summarizeDocument(document).updatedAt !== expectedUpdatedAt)
-    ) {
+    if (expectedVersion !== undefined && document.version !== expectedVersion) {
       throw new RevisionConflictError(projectId, document.version);
     }
     this.destroyProject(projectId);
