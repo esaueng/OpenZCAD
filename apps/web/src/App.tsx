@@ -47974,7 +47974,9 @@ export function App() {
                 // nobody dares to fold away.
                 if (end === 'closed') {
                   setStatus(
-                    'Modeling guide closed. Help & keyboard shortcuts opens it again.'
+                    compactShell
+                      ? 'Guide closed. It is under More.'
+                      : 'Modeling guide closed. Help & keyboard shortcuts opens it again.'
                   );
                 }
               }}

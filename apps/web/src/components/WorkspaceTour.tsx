@@ -337,7 +337,11 @@ export function WorkspaceTour({
         <button
           type="button"
           className="icon-button workspace-tour-close"
-          title="Close the guide. Help & keyboard shortcuts opens it again."
+          title={
+            frame
+              ? 'Close the guide. More › Guide opens it again.'
+              : 'Close the guide. Help & keyboard shortcuts opens it again.'
+          }
           aria-label="Close modeling guide"
           onClick={() => {
             releaseFocus();

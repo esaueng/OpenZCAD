@@ -8,6 +8,7 @@ import {
   type ConvertUnitsDialogProps,
   type PreparedConversion
 } from './ConvertUnitsDialog';
+import { writeLayoutPreference } from '../lib/layoutPreference';
 import type { Measurement } from '../lib/measurements';
 
 function prepared(
@@ -236,6 +237,22 @@ describe('ConvertUnitsDialog', () => {
     ).toBeVisible();
     expect(screen.queryByRole('radio', { name: /Millimeters/ })).toBeNull();
     await screen.findByText('12 stored values will change.');
+  });
+
+  it('names the touch workspace’s own way to Units', async () => {
+    // It said "the File menu", which a phone and an iPad do not have.
+    writeLayoutPreference('compact');
+    try {
+      renderDialog();
+      expect(
+        screen.getByRole('dialog', { name: 'Convert stored units' })
+      ).toHaveAccessibleDescription(
+        /use More › Project & file › Units instead/
+      );
+      await screen.findByText('12 stored values will change.');
+    } finally {
+      writeLayoutPreference('automatic');
+    }
   });
 
   it('shows progress while the check runs', () => {

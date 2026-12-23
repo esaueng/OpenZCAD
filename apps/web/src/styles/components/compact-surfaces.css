@@ -1789,6 +1789,13 @@
   }
 }
 
+/* The guide stands where the scale bar does, whose ends stuck out above and
+   below it. */
+.app-shell[data-shell='compact']:has(.workspace-tour)
+  .viewport-scale-indicator {
+  visibility: hidden;
+}
+
 /* While the sheet stands above peek it has the screen. */
 .app-shell[data-shell='compact']:has(
     .compact-sheet[data-detent='half'],
