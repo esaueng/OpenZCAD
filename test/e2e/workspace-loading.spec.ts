@@ -33,7 +33,8 @@ for (const width of [1440, 390]) {
       const startup = page.getByRole('status', { name: 'Restoring workspace' });
       await expect(startup).toBeVisible();
       await expect(page.locator('.workspace-reveal')).toHaveAttribute('inert');
-      await expect(page.locator('.viewport-loading')).toHaveCount(0);
+      // One loading notice: nothing of the covered workspace reads beside it.
+      await expect(page.locator('[role="status"]:visible')).toHaveCount(1);
       const card = (await page.locator('.startup-card').boundingBox())!;
       expect(Math.abs(card.x + card.width / 2 - width / 2)).toBeLessThan(2);
       expect(card.y).toBeGreaterThan(0);

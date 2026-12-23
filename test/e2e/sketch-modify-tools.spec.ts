@@ -1105,7 +1105,18 @@ test('the Offset value prompt says Esc cancels it, not that Esc leaves the sketc
   await field.press('Escape');
   await expect(field).toBeHidden();
   await expect(finish).toBeVisible();
-  await expect(status).not.toContainText('Press Esc again');
+  await expect(status).not.toContainText('Esc again');
+
+  // So does the press once the field has lost the focus.
+  await modifyTool(page, 'Offset');
+  await page.mouse.click(center.x + 40, center.y);
+  await expect(field).toBeVisible();
+  await field.blur();
+  await expect(field).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(field).toBeHidden();
+  await expect(finish).toBeVisible();
+  await expect(status).not.toContainText('Esc again');
 
   // The ladder then asks before it leaves, and Finish leaves in one click
   // with the circle kept.
@@ -1114,6 +1125,85 @@ test('the Offset value prompt says Esc cancels it, not that Esc leaves the sketc
   await expect(finish).toBeVisible();
   await finish.click();
   await expect(finish).toBeHidden();
+  expect(kindsOf((await exportSketch(page)).objects)).toEqual(['circle']);
+});
+
+test('another tool takes the place of an open Offset value, from the rail and by key', async ({
+  page
+}) => {
+  test.setTimeout(120_000);
+  // Trim and Offset have no key of their own until the user gives them one.
+  await page.addInitScript(() =>
+    localStorage.setItem(
+      'openzcad-app-settings:v1',
+      JSON.stringify({
+        settings: {
+          keymap: {
+            overrides: { 'sketch-trim': ['Q'], 'sketch-offset': ['J'] }
+          }
+        },
+        syncedRevision: null
+      })
+    )
+  );
+  const at = await startSketch(page, 'Offset replaced');
+  const center = at(0.45, 0.5);
+  await drawCircle(page, center, 40);
+  const rail = page.getByRole('toolbar', { name: 'Sketch tools' });
+  const fold = rail.getByRole('button', {
+    name: 'More modify tools',
+    exact: true
+  });
+  const field = page.getByRole('textbox', { name: 'Offset distance' });
+  // The one lit tool; a modify tool in the fold lights the fold.
+  const lit = () =>
+    rail
+      .locator('button.active')
+      .evaluateAll((buttons) =>
+        buttons.map((button) => button.getAttribute('aria-label'))
+      );
+  const openValue = async () => {
+    await modifyTool(page, 'Offset');
+    await page.mouse.click(center.x + 40, center.y);
+    await expect(field).toBeVisible();
+    await expect(fold).toHaveClass(/active/);
+  };
+
+  for (const name of ['Line', 'Select'] as const) {
+    await openValue();
+    await rail.getByRole('button', { name, exact: true }).click();
+    await expect(field).toBeHidden();
+    await expect.poll(lit).toEqual([name]);
+  }
+
+  // The keys, once the focus has left the field: a tool's takes over, and
+  // Offset's own puts it down, as its button does.
+  await openValue();
+  await field.blur();
+  await page.keyboard.press('l');
+  await expect(field).toBeHidden();
+  await expect.poll(lit).toEqual(['Line']);
+  await openValue();
+  await field.blur();
+  await page.keyboard.press('j');
+  await expect(field).toBeHidden();
+  await expect.poll(lit).toEqual(['Select']);
+  await openValue();
+  await field.blur();
+  await page.keyboard.press('q');
+  await expect(field).toBeHidden();
+  await fold.click();
+  await expect(
+    page
+      .getByRole('group', { name: 'More modify tools' })
+      .getByRole('button', { pressed: true })
+  ).toHaveAccessibleName('Trim');
+  await fold.click();
+
+  // None of them applied the offset.
+  await page
+    .getByRole('button', { name: 'Finish sketch', exact: true })
+    .click();
   expect(kindsOf((await exportSketch(page)).objects)).toEqual(['circle']);
 });
 

@@ -38,6 +38,25 @@ export interface ToastModel {
   library?: true;
 }
 
+/**
+ * The toast that stands once `next` is raised over `current`. An
+ * action-bearing one (the delete Undo above all) is never silently replaced
+ * by a text-only notice: its action moves into the slot the new message would
+ * have taken, so Undo stays one click away no matter how fast notices arrive.
+ * A library notice names a project of its own, so an older one's Undo beside
+ * it would read as its own; there the older notice stays as it is instead,
+ * and the new text is left to the shelf, which shows what changed, and to the
+ * activity log. A warning always shows.
+ */
+export function nextToast(
+  current: ToastModel | null,
+  next: ToastModel
+): ToastModel {
+  if (!current?.action || next.action) return next;
+  if (!next.library) return { ...next, action: current.action };
+  return next.tone === 'warning' ? next : current;
+}
+
 /** Which status entry the status readout should treat the toast as repeating. */
 export function statusRepeatedByToast(
   toast: ToastModel | null
