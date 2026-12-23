@@ -30,10 +30,7 @@ export class ParameterPreviewController {
    */
   update(
     preview: ParameterVisualPreview | null,
-    assembly: Pick<
-      AssemblyViewModel,
-      'copiesByBody' | 'matrices'
-    > | null = null
+    assembly: Pick<AssemblyViewModel, 'copiesByBody' | 'matrices'> | null = null
   ): void {
     const keep = new Set<string>();
     const shown = (preview ?? []).flatMap((body) =>
