@@ -474,9 +474,11 @@ for (const viewport of VIEWPORTS) {
     await closeMenu(page);
     await expect(gap).not.toHaveAttribute('aria-disabled', 'true');
     await historyGrip.click();
-    await expect(
-      move.getByRole('menuitem', { name: /^New column right/ })
-    ).toBeEnabled();
+    // Parameters is unpinned, so nothing is docked on the right: History is
+    // offered the dock itself there, and a column beside its own.
+    for (const name of [/^Dock right/, /^New column left/]) {
+      await expect(move.getByRole('menuitem', { name })).toBeEnabled();
+    }
     await page.keyboard.press('Escape');
   });
 

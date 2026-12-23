@@ -551,10 +551,15 @@ test('the compact workspace reopens a set-aside refusal from History and its hea
     await expect(reason.locator('.edit-refusal-line')).toContainText(
       /Not built.*Can’t \w+ this \w+ here/
     );
+    // The sheet has room for the whole line, so it says the solid is
+    // unchanged there, once: the explanation under it said it again.
+    await expect(reason.locator('.edit-refusal-line')).toContainText(
+      'Solid unchanged'
+    );
     const explanation = reason.locator('.edit-refusal-card');
     await expect(explanation).toBeVisible();
     await expect(explanation).toContainText('Injected exact refusal.');
-    await expect(explanation).toContainText('The solid is unchanged.');
+    await expect(explanation).not.toContainText('unchanged');
   };
   await park();
   await expect(notice).toBeVisible();
