@@ -1868,7 +1868,9 @@ export interface AccountSettingsRead extends AppSettingsResponse {
  * record sealed under the account key: this device opens it, records what
  * it saw, and keeps its own values for those fields while it cannot open
  * it. Readable settings left from before the account encrypted are sealed
- * on the first read that can, once per visit.
+ * on the first read that can, once per visit. A read writes to the account
+ * only a record it sealed (`sealedOnly`): on a device that cannot, the
+ * account and its revision stay as they were read.
  */
 async function readAccountSettings(
   options: {
@@ -1962,7 +1964,8 @@ async function readAccountSettings(
     try {
       const resealed = await writeAccountSettings(
         { settings: shown.settings, expectedRevision: response.revision },
-        true
+        true,
+        { sealedOnly: true }
       );
       return { ...resealed, held: resealed.settings, userId };
     } catch (error) {
@@ -1998,7 +2001,8 @@ async function readAccountSettings(
   try {
     const sealed = await writeAccountSettings(
       { settings: response.settings, expectedRevision: response.revision },
-      true
+      true,
+      { sealedOnly: true }
     );
     return { ...sealed, held: sealed.settings, userId };
   } catch {
@@ -2035,6 +2039,15 @@ export interface AccountSettingsSave extends UpdateAppSettingsRequest {
   base?: AppSettings;
 }
 
+interface AccountSettingsWriteOptions {
+  /**
+   * Send the sealed record or nothing: for a read's reseal, which changes
+   * no setting. Falling back to the readable part would raise the revision
+   * past the one the read returns, and every save from it would conflict.
+   */
+  sealedOnly?: boolean;
+}
+
 /**
  * Saves the account's settings. Where its library is encrypted only
  * `accountServerSettings` is sent readable, with the whole settings sealed
@@ -2049,7 +2062,8 @@ export interface AccountSettingsSave extends UpdateAppSettingsRequest {
  */
 async function writeAccountSettings(
   payload: AccountSettingsSave,
-  knownLibrary?: boolean
+  knownLibrary?: boolean,
+  options: AccountSettingsWriteOptions = {}
 ): Promise<AppSettingsResponse> {
   const library = knownLibrary ?? (await encryptsAccountLibrary());
   if (!library) {
@@ -2076,7 +2090,7 @@ async function writeAccountSettings(
   if (userId) dropOtherMergeStates(userId);
   const sealed = await sealedSettingsKeys(userId);
   try {
-    return await writeSealedAccountSettings(payload, userId, sealed);
+    return await writeSealedAccountSettings(payload, userId, sealed, options);
   } finally {
     sealed?.wipe();
   }
@@ -2085,7 +2099,8 @@ async function writeAccountSettings(
 async function writeSealedAccountSettings(
   payload: AccountSettingsSave,
   userId: string | null,
-  sealed: Awaited<ReturnType<typeof sealedSettingsKeys>>
+  sealed: Awaited<ReturnType<typeof sealedSettingsKeys>>,
+  options: AccountSettingsWriteOptions
 ): Promise<AppSettingsResponse> {
   let state = userId ? loadMergeState(userId) : null;
   // A record kept without the Worker's readable copy beside it (a state
@@ -2170,6 +2185,7 @@ async function writeSealedAccountSettings(
   const keepOnDevice = async (
     reason: 'locked' | 'unopened' | 'unsigned'
   ): Promise<never> => {
+    if (options.sealedOnly) throw sealDeferred(reason, null);
     let savedRevision: number | null = null;
     try {
       savedRevision = (await readablePatch(payload.settings)).revision;
