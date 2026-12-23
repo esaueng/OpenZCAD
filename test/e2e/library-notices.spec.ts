@@ -236,3 +236,114 @@ test('a desktop notice clears the Move to menu, and its close holds no room in t
   await page.keyboard.press('Enter');
   await expect(notice).toHaveCount(0);
 });
+
+test('an Undo stays up while another project is pinned by dragging, and goes once the trash is emptied', async ({
+  page
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openLibrary(page);
+  await chooseAction(page, 'Lid', 'Pin');
+  await expect(
+    page.locator('.toast', { hasText: 'Pinned Lid.' })
+  ).toBeVisible();
+  await chooseAction(page, 'Gearbox', 'Move to trash');
+  const notice = page.locator('.toast', {
+    hasText: 'Moved Gearbox to the trash.'
+  });
+  await expect(notice).toBeVisible();
+  // Held up, so a slow run does not outlast it.
+  await notice.getByRole('button', { name: 'Undo' }).focus();
+
+  const from = (await tile(page, 'Bracket')
+    .locator('.start-tile-thumb')
+    .boundingBox())!;
+  const to = (await tile(page, 'Lid').boundingBox())!;
+  await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(to.x + to.width * 0.9, to.y + to.height / 2, {
+    steps: 12
+  });
+  await page.mouse.up();
+  await expect(
+    page.getByRole('button', { name: 'Unpin Bracket', exact: true })
+  ).toBeAttached();
+  await expect(notice).toBeVisible();
+  await notice.getByRole('button', { name: 'Undo' }).click();
+  await expect(tile(page, 'Gearbox')).toHaveCount(1);
+  await expect(
+    page.locator('.toast', { hasText: 'Put back Gearbox.' })
+  ).toBeVisible();
+
+  // There is nothing to put back once it is deleted for good.
+  await page.route('**/api/projects/*', (route) =>
+    route.request().method() === 'DELETE'
+      ? route.fulfill({ status: 204, body: '' })
+      : route.fallback()
+  );
+  await chooseAction(page, 'Gearbox', 'Move to trash');
+  await expect(notice).toBeVisible();
+  await page.getByRole('tab', { name: /Trash/ }).click();
+  await page.getByRole('button', { name: 'Empty trash' }).click();
+  await page
+    .getByRole('alertdialog', { name: 'Empty the trash?' })
+    .getByRole('button', { name: 'Empty trash' })
+    .click();
+  await expect(tile(page, 'Gearbox')).toHaveCount(0);
+  await expect(notice).toHaveCount(0);
+});
+
+test.describe('an encrypted library whose shelf journal storage refuses', () => {
+  const WARNING =
+    'Keep OpenZCAD open until your library syncs, or the change is lost.';
+
+  test.beforeEach(async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.addInitScript(() => {
+      const setItem = Storage.prototype.setItem;
+      Storage.prototype.setItem = function (key: string, value: string) {
+        if (key.includes('library.shelf.edits'))
+          throw new DOMException('Full', 'QuotaExceededError');
+        setItem.call(this, key, value);
+      };
+    });
+    await openLibrary(page);
+    // Over the one just stubbed, so the shelf is read again: a deployment
+    // that encrypts every library.
+    await page.route('**/api/e2ee/config', (route) =>
+      route.fulfill({
+        json: { enabled: true, projectsEnabled: true, defaultOn: true }
+      })
+    );
+    await page.reload();
+    await expect(tile(page, 'Lid')).toBeVisible();
+  });
+
+  test('a pin, a restore and their Undo leave the warning in view', async ({
+    page
+  }) => {
+    const notice = page.locator('.toast');
+    await chooseAction(page, 'Lid', 'Pin');
+    await expect(notice).toContainText('Pinned Lid.');
+    await expect(notice).toContainText(WARNING);
+    await expect(notice).toHaveClass(/warning/);
+    await notice.getByRole('button', { name: 'Undo' }).click();
+    await expect(
+      page.getByRole('button', { name: 'Pin Lid', exact: true })
+    ).toBeAttached();
+    await expect(notice).toContainText(WARNING);
+
+    await chooseAction(page, 'Gearbox', 'Move to trash');
+    await expect(notice).toContainText('Moved Gearbox to the trash.');
+    await expect(notice).toContainText(WARNING);
+    await notice.getByRole('button', { name: 'Dismiss' }).focus();
+    await page.keyboard.press('Enter');
+    await expect(notice).toHaveCount(0);
+    await page.getByRole('tab', { name: /Trash/ }).click();
+    await chooseAction(page, 'Gearbox', 'Restore');
+    await expect(tile(page, 'Gearbox')).toHaveCount(0);
+    await expect(notice).toContainText(WARNING);
+    // The plain answer that took its place came just after it.
+    await page.waitForTimeout(500);
+    await expect(notice).toContainText(WARNING);
+  });
+});

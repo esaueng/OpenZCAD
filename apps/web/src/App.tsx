@@ -2776,6 +2776,7 @@ import {
   countLabel,
   deleteFeatureToastMessage,
   deleteFeaturesToastMessage,
+  nextToast,
   statusRepeatedByToast,
   toastOnDragStart,
   UNDO_FLOOR_TRIMMED_NOTICE,
@@ -4933,25 +4934,17 @@ export function App() {
           source: 'notice',
           message
         });
-      const repeats = {
-        ...(options?.library ? { library: true as const } : {}),
+      const next: ToastModel = {
+        id,
+        message,
+        action,
+        ...(options?.library ? { library: true } : {}),
         ...(options?.repeatsStatusAt === undefined
           ? {}
           : { repeatsStatusAt: options.repeatsStatusAt }),
         ...(options?.tone ? { tone: options.tone } : {})
       };
-      // An action-bearing toast (the delete Undo above all) is never silently
-      // replaced by a text-only notice: the action moves into the slot the new
-      // message would have taken, so Undo stays one click away no matter how
-      // fast notices arrive.
-      // A library notice names one project, so an older one's Undo beside it
-      // would read as its own.
-      setToast((current) => {
-        if (current?.action && !action && !options?.library) {
-          return { id, message, action: current.action, ...repeats };
-        }
-        return { id, message, action, ...repeats };
-      });
+      setToast((current) => nextToast(current, next));
     },
     []
   );
@@ -20963,15 +20956,16 @@ export function App() {
    * Records shelf state in both stores. The device copy is written first and
    * is the one the UI trusts, so organising a part keeps working with the
    * cloud unreachable or the project local-only; the account write is a
-   * best-effort mirror for the owner's other devices.
+   * best-effort mirror for the owner's other devices. `unstored` is what
+   * `saveShelfRows` answered.
    */
   async function persistOrganization(
     projectId: string,
     update: (current: ProjectOrganization) => ProjectOrganization
-  ): Promise<ProjectOrganization> {
+  ): Promise<{ organization: ProjectOrganization; unstored: string | null }> {
     // The account that made the edit, read before it waits for anything.
     const editAccount = sessionRef.current?.userId ?? null;
-    const organization = await queueShelfWrite(async () => {
+    const saved = await queueShelfWrite(async () => {
       const project = latestProjects.current.find(
         (entry) => entry.projectId === projectId
       );
@@ -20983,8 +20977,11 @@ export function App() {
       // reconcile pushes a flagged row and adopts the account's otherwise,
       // so the flag is what keeps a change alive across a failed mirror
       // without letting this device overrule every other one forever.
-      await saveShelfRows(new Map([[projectId, next]]), editAccount);
-      return next;
+      const unstored = await saveShelfRows(
+        new Map([[projectId, next]]),
+        editAccount
+      );
+      return { organization: next, unstored };
     });
     if (session) {
       await mirrorPendingOrganization(
@@ -20994,7 +20991,7 @@ export function App() {
         organizationBackground.scopeFor(session.userId)
       ).catch(() => undefined);
     }
-    return organization;
+    return saved;
   }
 
   /** Runs a shelf write after every one queued before it has finished. */
@@ -21007,12 +21004,15 @@ export function App() {
   /**
    * Saves shelf rows locally and shows them. Called only from a queued
    * write, so no other shelf write is in flight: a failure drops just these
-   * rows, and the rows before them are already on the shelf.
+   * rows, and the rows before them are already on the shelf. Answers with the
+   * warning it raised when the edit lasts for this visit only: the caller's
+   * own "Pinned" would take that warning's place before it could be read, so
+   * it carries the warning on, or says nothing more.
    */
   async function saveShelfRows(
     rows: Map<string, ProjectOrganization>,
     editAccount: string | null
-  ) {
+  ): Promise<string | null> {
     // Loaded before anything changes, so a failed load leaves the shelf as
     // it was, like a failed write.
     const shelf = await loadSealedShelf();
@@ -21072,7 +21072,9 @@ export function App() {
       const message = `Not stored ${hostWords().place}. Keep OpenZCAD open until your library syncs, or the change is lost.`;
       setStatus(message);
       if (onStartScreenRef.current) warnInLibrary(message);
+      return message;
     }
+    return null;
   }
 
   /** A warning about the library: it goes when a project opens. */
@@ -21095,35 +21097,50 @@ export function App() {
     if (onStartScreenRef.current) warnInLibrary(plain.message);
   }
 
+  /** A shelf edit, said with its way back and with `saveShelfRows`'s warning. */
+  function announceShelfEdit(
+    message: string,
+    unstored: string | null,
+    undo: () => Promise<void>
+  ) {
+    announce(
+      unstored ? `${message} ${unstored}` : message,
+      { label: 'Undo', run: () => void undo() },
+      {
+        repeatsStatusAt: lastStatusAtRef.current,
+        library: true,
+        unlogged: true,
+        ...(unstored ? { tone: 'warning' } : {})
+      }
+    );
+  }
+
   /** A pin or unpin, said with its way back. */
   function announcePinned(
     targets: readonly ProjectSummary[],
     what: string,
-    pinned: boolean
+    pinned: boolean,
+    unstored: string | null
   ) {
-    announce(
+    announceShelfEdit(
       `${pinned ? 'Pinned' : 'Unpinned'} ${what}.`,
-      {
-        label: 'Undo',
-        run: () => {
-          void (async () => {
-            try {
-              for (const project of targets)
-                await persistOrganization(project.projectId, (current) =>
-                  applyOrganizationUpdate(current, { pinned: !pinned })
-                );
-            } catch (error) {
-              reportLibraryFailure(error, `Could not update ${what}.`);
-              return;
-            }
-            setStatus(pinned ? `Unpinned ${what}.` : `Pinned ${what}.`);
-          })();
+      unstored,
+      async () => {
+        let warned: string | null = null;
+        try {
+          for (const project of targets) {
+            const saved = await persistOrganization(
+              project.projectId,
+              (current) => applyOrganizationUpdate(current, { pinned: !pinned })
+            );
+            warned = saved.unstored ?? warned;
+          }
+        } catch (error) {
+          reportLibraryFailure(error, `Could not update ${what}.`);
+          return;
         }
-      },
-      {
-        repeatsStatusAt: lastStatusAtRef.current,
-        library: true,
-        unlogged: true
+        if (!warned)
+          setStatus(pinned ? `Unpinned ${what}.` : `Pinned ${what}.`);
       }
     );
   }
@@ -21209,9 +21226,11 @@ export function App() {
     status: ProjectStatus
   ) {
     try {
-      await persistOrganization(project.projectId, (current) =>
-        applyOrganizationUpdate(current, { status })
+      const { unstored } = await persistOrganization(
+        project.projectId,
+        (current) => applyOrganizationUpdate(current, { status })
       );
+      if (unstored && status === 'active') return;
       setStatus(
         status === 'deleted'
           ? `Moved ${project.name} to the trash · restorable for ${TRASH_RETENTION_DAYS} days.`
@@ -21219,7 +21238,7 @@ export function App() {
             ? `Archived ${project.name}.`
             : `Restored ${project.name}.`
       );
-      announceShelfMove([project], noticeName(project.name), status);
+      announceShelfMove([project], noticeName(project.name), status, unstored);
     } catch (error) {
       reportLibraryFailure(error, `Could not move ${project.name}.`);
     }
@@ -21233,7 +21252,8 @@ export function App() {
   function announceShelfMove(
     moved: readonly ProjectSummary[],
     what: string,
-    status: ProjectStatus
+    status: ProjectStatus,
+    unstored: string | null
   ) {
     if (moved.length === 0 || (status !== 'deleted' && status !== 'archived')) {
       return;
@@ -21242,36 +21262,28 @@ export function App() {
       project,
       status: project.organization?.status ?? 'active'
     }));
-    announce(
+    announceShelfEdit(
       status === 'deleted'
         ? `Moved ${what} to the trash.`
         : `Archived ${what}.`,
-      {
-        label: 'Undo',
-        run: () => {
-          void (async () => {
-            let failure: unknown;
-            for (const { project, status: back } of previous) {
-              try {
-                await persistOrganization(project.projectId, (current) =>
-                  applyOrganizationUpdate(current, { status: back })
-                );
-              } catch (error) {
-                failure ??= error;
-              }
-            }
-            setStatus(
-              failure
-                ? errorMessage(failure, `Could not put back ${what}.`)
-                : `Put back ${what}.`
+      unstored,
+      async () => {
+        let failure: unknown;
+        let warned: string | null = null;
+        for (const { project, status: back } of previous) {
+          try {
+            const saved = await persistOrganization(
+              project.projectId,
+              (current) => applyOrganizationUpdate(current, { status: back })
             );
-          })();
+            warned = saved.unstored ?? warned;
+          } catch (error) {
+            failure ??= error;
+          }
         }
-      },
-      {
-        repeatsStatusAt: lastStatusAtRef.current,
-        library: true,
-        unlogged: true
+        if (failure)
+          setStatus(errorMessage(failure, `Could not put back ${what}.`));
+        else if (!warned) setStatus(`Put back ${what}.`);
       }
     );
   }
@@ -21284,11 +21296,13 @@ export function App() {
     let moved = 0;
     const movedProjects: ProjectSummary[] = [];
     let failure: unknown;
+    let unstored: string | null = null;
     for (const project of targets) {
       try {
-        await persistOrganization(project.projectId, (current) =>
+        const saved = await persistOrganization(project.projectId, (current) =>
           applyOrganizationUpdate(current, { status })
         );
+        unstored = saved.unstored ?? unstored;
         moved += 1;
         movedProjects.push(project);
       } catch (error) {
@@ -21306,6 +21320,7 @@ export function App() {
       );
       return;
     }
+    if (unstored && status === 'active') return;
     setStatus(
       status === 'deleted'
         ? `Moved ${what} to the trash · restorable for ${TRASH_RETENTION_DAYS} days.`
@@ -21313,7 +21328,7 @@ export function App() {
           ? `Archived ${what}.`
           : `Restored ${what}.`
     );
-    announceShelfMove(movedProjects, noticeName(what), status);
+    announceShelfMove(movedProjects, noticeName(what), status, unstored);
   }
 
   /** Pins or unpins several projects, from the library's selection. */
@@ -21322,11 +21337,13 @@ export function App() {
     pinned: boolean
   ) {
     let failure: unknown;
+    let unstored: string | null = null;
     for (const project of targets) {
       try {
-        await persistOrganization(project.projectId, (current) =>
+        const saved = await persistOrganization(project.projectId, (current) =>
           applyOrganizationUpdate(current, { pinned })
         );
+        unstored = saved.unstored ?? unstored;
       } catch (error) {
         failure ??= error;
       }
@@ -21345,21 +21362,23 @@ export function App() {
         (project) => projectOrganization(project).pinned !== pinned
       ),
       noticeName(what),
-      pinned
+      pinned,
+      unstored
     );
   }
 
   async function handleTogglePin(project: ProjectSummary) {
     try {
-      const { pinned } = await persistOrganization(
+      const { organization, unstored } = await persistOrganization(
         project.projectId,
         (current) =>
           applyOrganizationUpdate(current, { pinned: !current.pinned })
       );
+      const { pinned } = organization;
       setStatus(
         pinned ? `Pinned ${project.name}.` : `Unpinned ${project.name}.`
       );
-      announcePinned([project], noticeName(project.name), pinned);
+      announcePinned([project], noticeName(project.name), pinned, unstored);
     } catch (error) {
       reportLibraryFailure(error, `Could not update ${project.name}.`);
     }
@@ -21397,8 +21416,8 @@ export function App() {
               ];
             })
         );
-        await saveShelfRows(rows, editAccount);
-        return pin
+        const unstored = await saveShelfRows(rows, editAccount);
+        return pin && !unstored
           ? latestProjects.current.find(
               (project) => project.projectId === pin.projectId
             )?.name
@@ -22230,6 +22249,8 @@ export function App() {
       remoteVersionsRef.current.delete(projectId);
     }
     if (destroyed.size > 0) {
+      // An Undo or Open still offered may be for one of these.
+      setToast((current) => (current?.library ? null : current));
       setCloudProjectIds((current) => {
         if (![...destroyed].some((projectId) => current.has(projectId))) {
           return current;
