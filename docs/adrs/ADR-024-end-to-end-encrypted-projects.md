@@ -6203,10 +6203,13 @@ had their access to encrypted projects back (#3343 closed two of the ways).
   not, never go to the next one that signs in there. That account's own
   settings replace them.
 - **A device that took no account's settings yet** compares its copy with the
-  defaults. An account that holds no settings receives the device's.
+  defaults. Signing in with nothing changed there saves nothing. An account
+  that holds no settings, at revision 0, receives the device's, changed or
+  not.
 - **Copies stored before this change** have no base. One in step with the
   account is its own base. An unsaved one is compared with what its account
-  last held, as far as the device kept that, or else with the defaults; its
+  last held, as far as the device kept that, or else with the defaults (an
+  earlier release's when every setting matches that one release); its
   sharing switch always with the default, on. So a stored "on" never
   outranks the account's "off", and a stored "off" is kept.
 - **Sealed settings.** While a device cannot open the record, its base holds
@@ -6231,6 +6234,12 @@ had their access to encrypted projects back (#3343 closed two of the ways).
   answered, and turning it on again.
 - An earlier version keeps no clicks: an "on" it left unsaved is dropped, and
   an "off" it left unsaved can be, as outdated.
+- Some earlier releases had grid snap off by default. A copy does not say
+  which release stored it, so snap off counts as chosen, and an untouched
+  copy from one of those turns snap off in the account.
+- A copy that matches an earlier release's defaults in every setting reads as
+  untouched, also when its model or sidebar width was chosen on purpose. The
+  first sign-in then takes the account's.
 - A tab that stores its copy replaces an edit another tab left unsaved, other
   than a sharing "off". The edit is lost if that tab was closed.
 - A list, such as the hidden relation glyphs, is one field.

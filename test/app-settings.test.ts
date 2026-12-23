@@ -605,6 +605,36 @@ describe('application settings', () => {
       });
     });
 
+    it.each([
+      ['openai/gpt-5.6-terra', 252, true, true],
+      ['openai/gpt-5.6-sol', 252, true, true],
+      ['openai/gpt-5.6-sol', 252, false, true],
+      ['openai/gpt-5.6-sol', 232, true, true],
+      // No release had these together, so something was chosen.
+      ['openai/gpt-5.6-terra', 252, false, false],
+      ['openai/gpt-5.6-terra', 232, true, false],
+      ['openai/gpt-5.6-sol', 232, false, false],
+      ['openai/gpt-5.6-sol', 300, true, false],
+      ['openai/gpt-6-luna', 252, true, false]
+    ])(
+      'reads only the whole defaults of one release as untouched (%s, sidebar %s, snap %s)',
+      (model, sidebarWidth, snapEnabled, untouched) => {
+        const former = defaultAppSettings();
+        former.assistant.model = model;
+        former.layout.sidebarWidth = sidebarWidth;
+        const copy = deepClone(former);
+        copy.sketching.snapEnabled = snapEnabled;
+        // Snap off always counts as chosen: the base has it on.
+        expect(stored(copy, null).settings).toEqual(
+          untouched ? former : defaultAppSettings()
+        );
+
+        // Beside another change, the rest may have been chosen as well.
+        copy.general.defaultUnits = 'inch';
+        expect(stored(copy, null).settings).toEqual(defaultAppSettings());
+      }
+    );
+
     it('is compared with what its account held, except that sharing off wins', () => {
       const held = inches();
       held.collaboration.enabled = false;

@@ -782,22 +782,16 @@ describe('saving only what this device changed (ADR-024 amendment 2026-12-22)', 
     expect(reopened.page.settings).toEqual(remote.row.settings);
   });
 
-  it('uploads nothing the account already holds, except to confirm a sign-in', async () => {
+  it('uploads nothing the account already holds', async () => {
     const remote = server(changed(settings(0), units), 5);
-    const fresh = () =>
-      device(remote, { settings: DEFAULT_APP_SETTINGS, syncedRevision: null });
-    const visiting = fresh();
-    expect(visiting.open()).toBe(false);
-    await visiting.settle();
-    expect(remote.saves).toEqual([]);
-
-    const signingIn = fresh();
-    signingIn.autosave.takeAccountSettings('user_a', remote.read(), {
-      signIn: true
+    const fresh = device(remote, {
+      settings: DEFAULT_APP_SETTINGS,
+      syncedRevision: null
     });
-    signingIn.autosave.connectSession('user_a', remote.read());
-    await signingIn.settle();
-    expect(remote.saves).toEqual([changed(settings(0), units)]);
+    expect(fresh.open()).toBe(false);
+    await fresh.settle();
+    expect(remote.saves).toEqual([]);
+    expect(fresh.page.settings).toEqual(remote.row.settings);
   });
 
   it.each(['the page stays open', 'the page reloads first'])(
@@ -1612,6 +1606,65 @@ describe('saving only what this device changed (ADR-024 amendment 2026-12-22)', 
     expect(remote.saves).toEqual([mine]);
     expect(first.page.settings).toEqual(mine);
   });
+
+  it('saves an untouched copy to an account the Worker has no settings row for', async () => {
+    const remote = server(DEFAULT_APP_SETTINGS, 0);
+    const first = device(remote, {
+      settings: DEFAULT_APP_SETTINGS,
+      syncedRevision: null
+    });
+    // The Worker's answer then: its defaults, synced, at revision 0.
+    expect(remote.read()).toMatchObject({ synced: true, revision: 0 });
+    expect(first.open()).toBe(true);
+    await first.settle();
+    expect(remote.saves).toEqual([DEFAULT_APP_SETTINGS]);
+    expect(first.autosave.syncedRevision).toBe(1);
+
+    // Once only.
+    first.autosave.takeAccountSettings('user_a', remote.read());
+    await first.settle();
+    expect(remote.saves).toHaveLength(1);
+  });
+
+  it.each([
+    ['with the click kept', true],
+    ['stored before clicks were kept', false]
+  ])(
+    'saves a pending "off" over an "on" that lands after the sign-in read (%s)',
+    async (_name, kept) => {
+      const remote = server(changed(settings(0), sharing(false)), 5);
+      const tab = syncedDevice(remote);
+      let land: () => void = () => undefined;
+      tab.updateSettings.mockImplementationOnce(async (request) => {
+        land = () => remote.save(request);
+        throw new TypeError('Failed to fetch');
+      });
+      tab.edit(sharing(true));
+      await tab.settle();
+      tab.edit(sharing(false));
+      tab.autosave.dispose();
+
+      const reopened = kept ? tab.openTab() : device(remote, { ...tab.local });
+      const read = remote.read();
+      land();
+      expect(remote.row).toMatchObject({
+        revision: 6,
+        settings: { collaboration: { enabled: true } }
+      });
+      expect(
+        reopened.autosave.takeAccountSettings('user_a', read, {
+          settings: reopened.page.settings
+        })
+      ).toBe(true);
+      reopened.autosave.connectSession('user_a', read);
+      await reopened.settle();
+      expect(remote.row).toMatchObject({
+        revision: 7,
+        settings: { collaboration: { enabled: false } }
+      });
+      expect(reopened.page.settings.collaboration.enabled).toBe(false);
+    }
+  );
 
   it('keeps sharing off from a locked device, and its private edits apart', async () => {
     // The account's private part is sealed: this device reads and saves the

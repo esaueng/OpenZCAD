@@ -316,6 +316,63 @@ test(
   }
 );
 
+for (const profile of [
+  'an empty profile',
+  'opened before this change',
+  'opened under an earlier release’s defaults'
+] as const) {
+  test(
+    `a browser with untouched settings takes the account’s and saves nothing (${profile})`,
+    { tag: '@ci-smoke' },
+    async ({ page }) => {
+      const server = settingsServer(
+        withChanges(sharing(false), inches, lightTheme, (settings) => {
+          settings.assistant.model = 'openai/gpt-chosen-elsewhere';
+        })
+      );
+      const held = server.settings;
+      await stubEmailLoginApi(page);
+      await server.serve(page);
+      if (profile !== 'an empty profile')
+        await page.addInitScript(
+          ([key, settings]) => {
+            if (localStorage.getItem(key)) return;
+            // Older versions stored their defaults as an unsaved change.
+            localStorage.setItem(
+              key,
+              JSON.stringify({ settings, syncedRevision: null })
+            );
+          },
+          [
+            STORAGE_KEY,
+            withChanges((settings) => {
+              if (profile !== 'opened under an earlier release’s defaults')
+                return;
+              settings.assistant.model = 'openai/gpt-5.6-sol';
+              settings.layout.sidebarWidth = 252;
+            })
+          ] as const
+        );
+      await page.goto('/');
+      await signIn(page);
+      await expect.poll(() => storedRevision(page)).toBe(5);
+      await expect(sharingSwitch(page)).not.toBeChecked();
+      await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+
+      // Reading the account again finds nothing to save either.
+      await page.reload();
+      await openSettings(page, 'General');
+      await expect(
+        page
+          .getByRole('radiogroup', { name: 'Default units', exact: true })
+          .getByRole('radio', { name: 'Inches', exact: true })
+      ).toBeChecked();
+      expect(server.uploads).toEqual([]);
+      expect(server.settings).toEqual(held);
+    }
+  );
+}
+
 test(
   'a browser that never signed in keeps the account’s settings and adds its own',
   { tag: '@ci-smoke' },
