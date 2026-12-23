@@ -10311,7 +10311,6 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
           <PencilRuler
             className="drawing-empty-mark"
             size={40}
-            strokeWidth={1.5}
             aria-hidden="true"
           />
           <h2>Drawings</h2>

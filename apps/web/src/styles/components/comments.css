@@ -12,7 +12,7 @@
   color: var(--color-on-accent);
   font-family: var(--font-ui);
   font-size: var(--fs-xs);
-  font-weight: 700;
+  font-weight: var(--fw-bold);
   line-height: 1;
   background: var(--color-accent);
   border: 2px solid var(--color-surface);
@@ -210,7 +210,7 @@
   height: 20px;
   color: var(--color-on-accent);
   font-size: var(--fs-xs);
-  font-weight: 700;
+  font-weight: var(--fw-bold);
   background: var(--color-accent);
   border-radius: 10px 10px 10px 2px;
 }

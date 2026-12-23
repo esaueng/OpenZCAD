@@ -921,7 +921,7 @@
 
 .drawing-sheet-new:disabled {
   cursor: default;
-  opacity: 0.5;
+  opacity: var(--opacity-disabled);
 }
 
 .drawing-stage-actions {
@@ -995,7 +995,7 @@
 }
 
 .drawing-sync-update:disabled {
-  opacity: 0.5;
+  opacity: var(--opacity-disabled);
   cursor: default;
 }
 

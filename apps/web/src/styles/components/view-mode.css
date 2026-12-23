@@ -717,7 +717,7 @@
   color: var(--color-surface);
   background: var(--color-accent);
   border-radius: 50%;
-  font-size: 10px;
+  font-size: var(--fs-tab);
   font-weight: var(--fw-bold);
 }
 

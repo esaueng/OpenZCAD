@@ -503,7 +503,7 @@
 /* The panel bar stays live over a full sheet (it switches the sheet's
    panel); this dims the bar only if something else ever makes it inert. */
 .compact-tabs[inert] {
-  opacity: 0.4;
+  opacity: var(--opacity-disabled);
 }
 
 .compact-tabs.is-empty {

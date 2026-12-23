@@ -732,7 +732,7 @@
 
 .diagnostic-row.is-note strong {
   color: var(--color-text);
-  font-weight: 500;
+  font-weight: var(--fw-medium);
 }
 
 .diagnostic-row > span {
@@ -980,7 +980,7 @@
 
 /* Held while an exact check runs, Resume's own included. */
 .history-resume:disabled {
-  opacity: 0.5;
+  opacity: var(--opacity-disabled);
   cursor: progress;
 }
 

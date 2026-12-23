@@ -3955,7 +3955,7 @@ button.command-rail.is-suggested {
 
 .panel-float-resize:disabled {
   cursor: default;
-  opacity: 0.4;
+  opacity: var(--opacity-disabled);
 }
 
 .panel-float-resize:disabled:hover {
@@ -5308,7 +5308,7 @@ button.model-panel-grip[aria-expanded='true'] {
 }
 
 .sketch-point-relation:disabled {
-  opacity: 0.45;
+  opacity: var(--opacity-disabled);
   cursor: not-allowed;
 }
 

@@ -951,7 +951,7 @@
 }
 
 .saved-views .saved-views-save:disabled {
-  opacity: 0.5;
+  opacity: var(--opacity-disabled);
   cursor: not-allowed;
 }
 
@@ -1274,7 +1274,7 @@
   color: var(--color-on-accent);
   background: var(--color-accent);
   border-radius: var(--radius-lg);
-  font-weight: 700;
+  font-weight: var(--fw-bold);
   line-height: 1;
 }
 

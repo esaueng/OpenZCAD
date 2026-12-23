@@ -424,7 +424,7 @@ function ControlSpline({ size }: { size: number }) {
       strokeLinejoin="round"
       aria-hidden="true"
     >
-      <path d="M3 20 8 5l8 14 5-15" strokeDasharray="2 3" strokeWidth={1.5} />
+      <path d="M3 20 8 5l8 14 5-15" strokeDasharray="2 3" />
       <path d="M3 20C6 9 10 9 12 13s5 4 9-9" />
     </svg>
   );
