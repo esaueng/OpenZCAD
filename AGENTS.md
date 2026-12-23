@@ -101,18 +101,23 @@ the manifest lists it, and the queue catches it before main. Local runs remain f
 complete projects even with `CI` set (`test:unit:full` and `test:web:full` run
 either one). See [Unit test suites](docs/unit-test-suites.md) for the manifest,
 coverage tradeoff. The separate parity
-corpus and policy assertions remain required. The tagged Playwright smoke suite
-runs as seven shards on pull requests, started beside those jobs (`e2e-tests-pr`); a newer push
-cancels a superseded run's shards, and manual dispatches run the same set
-(`e2e-tests`). Merge-queue candidates run five tagged save/history canaries
+corpus and policy assertions remain required. Routine pull requests run
+the core browser list in `test/e2e/pr-critical.json` plus every case of the
+browser specs they change, on three shards that start after `plan`
+(`e2e-tests-pr`). When the plan asks for complete unit suites, or a shared
+browser helper changes, they run the whole tagged Playwright smoke suite on
+seven shards instead; deleting a browser spec, the `ci:full` label and manual
+dispatches (`e2e-tests`) run the full browser suite. A newer push cancels a
+superseded run's shards. Merge-queue candidates run five tagged save/history canaries
 against the combined tree (`e2e-queue`), or the full shard set when the plan
 asks for it; prior PR success does not stand in for them. Each shard takes the
 spec files `scripts/e2e-shards.mjs` assigns it (every shard runs
 `pnpm exec playwright install chromium` first, browser binaries only), and an
 `e2e` gate job aggregates the shards for branch protection and fails when no
 selected browser set ran and passed. Shards are balanced by the
-per-file seconds in `test/e2e/smoke-shard-weights.json`. CI selects only
-`@ci-smoke` cases; an untagged new regression runs only in the full suite.
+per-file seconds in `test/e2e/smoke-shard-weights.json`. In files a pull
+request does not change, CI selects only `@ci-smoke` cases; an untagged
+regression otherwise runs only in the full suite.
 Each shard uploads its Playwright JSON report as an `e2e-report-N` artifact.
 After smoke timings drift, download those and run
 `node scripts/e2e-shards.mjs --suite smoke --update <reports>` to rebalance;
