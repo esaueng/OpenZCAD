@@ -529,16 +529,15 @@ describe('cloud session lifecycle', () => {
     render();
     const clicks = latestController().options.sharingClicks!;
     const click = {
-      n: 1,
+      id: 0.5,
       on: false,
-      userId: 'u1',
       settled: false,
       sent: [],
       asOf: 0
     };
-    clicks.save(click);
+    clicks.save('u1', click);
     render();
-    expect(latestController().options.sharingClicks!.load()).toEqual(click);
+    expect(latestController().options.sharingClicks!.load('u1')).toEqual(click);
     window.localStorage.clear();
   });
 

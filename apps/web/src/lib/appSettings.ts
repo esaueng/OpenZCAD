@@ -592,20 +592,16 @@ export function saveLocalAppSettings(
   }
 }
 
-const SHARING_CLICK_STORAGE_KEY = 'openzcad-sharing-click:v1';
-
 /**
- * The newest click on Project sharing in this browser. Its tabs share it, as
- * their copies of the settings cannot say which of two values is newer, nor
- * whether an "on" was chosen in a tab or found there (ADR-024 amendment
- * 2026-12-22).
+ * The newest click on Project sharing in this browser for one account. Its
+ * tabs share it, as their copies of the settings cannot say which of two
+ * values is newer, nor whether an "on" was chosen in a tab or found there
+ * (ADR-024 amendment 2026-12-22).
  */
 export interface SharingClick {
-  /** Rises with every click. */
-  n: number;
+  /** Tells it from every other click. */
+  id: number;
   on: boolean;
-  /** Whose account it is for; null while this device knows of none. */
-  userId: string | null;
   /**
    * The account took it, or may have and had it undone since. From then on
    * the switch follows the account.
@@ -613,31 +609,52 @@ export interface SharingClick {
   settled: boolean;
   /** The revisions named by saves of this browser still unanswered. */
   sent: number[];
-  /** Nothing read from the account before this revision settles it. */
+  /** Nothing read from the account before this revision is newer. */
   asOf: number;
 }
 
-export function loadSharingClick(): SharingClick | null {
+/** `userId` is null for a click made while no account was known here. */
+function sharingClickKey(userId: string | null): string {
+  return `openzcad-sharing-click:v1:${userId ?? ''}`;
+}
+
+/** The click kept for `userId`; anything but a whole, valid one is none. */
+export function loadSharingClick(userId: string | null): SharingClick | null {
   try {
-    const click = record(
-      JSON.parse(window.localStorage.getItem(SHARING_CLICK_STORAGE_KEY) ?? '')
+    const { id, on, settled, sent, asOf } = record(
+      JSON.parse(window.localStorage.getItem(sharingClickKey(userId)) ?? '')
     );
-    return typeof click.n === 'number' && Array.isArray(click.sent)
-      ? (click as unknown as SharingClick)
+    return typeof id === 'number' &&
+      typeof on === 'boolean' &&
+      typeof settled === 'boolean' &&
+      Array.isArray(sent) &&
+      sent.every(Number.isSafeInteger) &&
+      Number.isSafeInteger(asOf)
+      ? { id, on, settled, sent: sent as number[], asOf: asOf as number }
       : null;
   } catch {
     return null;
   }
 }
 
-export function saveSharingClick(click: SharingClick): void {
+/** Keeps `click` for `userId`, or none; an older one never stays instead. */
+export function saveSharingClick(
+  userId: string | null,
+  click: SharingClick | null
+): void {
+  const key = sharingClickKey(userId);
   try {
-    window.localStorage.setItem(
-      SHARING_CLICK_STORAGE_KEY,
-      JSON.stringify(click)
-    );
+    if (click) {
+      window.localStorage.setItem(key, JSON.stringify(click));
+      return;
+    }
   } catch {
-    // The tab still knows it.
+    // Full: there is still room for nothing.
+  }
+  try {
+    window.localStorage.removeItem(key);
+  } catch {
+    // The autosave notices that it was not kept.
   }
 }
 

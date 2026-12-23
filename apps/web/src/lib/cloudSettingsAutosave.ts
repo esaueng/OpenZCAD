@@ -39,10 +39,10 @@ export interface CloudSettingsAutosaveOptions {
   initialSyncedRevision: number | null;
   /** What `initialSettings` were last taken from; see `AccountSettingsBase`. */
   initialBase?: AccountSettingsBase;
-  /** Where the tabs of this browser keep the newest sharing click. */
+  /** Where the tabs of this browser keep each account's newest sharing click. */
   sharingClicks?: {
-    load(): SharingClick | null;
-    save(click: SharingClick): void;
+    load(userId: string | null): SharingClick | null;
+    save(userId: string | null, click: SharingClick | null): void;
   };
   api: {
     getSettings(): Promise<AccountSettingsRead>;
@@ -166,9 +166,10 @@ function withSharing(settings: AppSettings, enabled: boolean): AppSettings {
  * device's edits, before anything is sent. No path sends a value nobody
  * chose here over one another device saved.
  *
- * Project sharing also asks the newest click on it in this browser
- * (`SharingClick`): an "on" is an edit only while no tab has undone it and
- * the account has not taken it, and an unsaved "off" is always one.
+ * Project sharing also needs proof (`SharingClick`): a save turns it on only
+ * for a click on it for this account that no answer has settled, and that is
+ * stored now or was made in this tab with nothing newer read since. Any other
+ * "on" is dropped. An unsaved "off" is always an edit.
  *
  * `connectSession` deliberately creates a fresh epoch on every call. Call it
  * only at an authentication boundary.
@@ -190,8 +191,14 @@ export class CloudSettingsAutosave {
   #base: AccountSettingsBase;
   /** The settings this visit began with. */
   readonly #initialSettings: AppSettings;
-  /** The newest sharing click as this tab last knew it. */
-  #lastSharingClick: SharingClick | null = null;
+  /** The last sharing click made in this tab, and whether storage has it. */
+  #ownSharingClick: {
+    userId: string | null;
+    click: SharingClick;
+    kept: boolean;
+  } | null = null;
+  /** Whether storage kept the last sharing click written to it. */
+  #sharingClicksKept = true;
   #pending: PendingSave | null = null;
   /** Saves taken off `#pending` and not yet answered. */
   readonly #queued = new Set<PendingSave>();
@@ -227,21 +234,6 @@ export class CloudSettingsAutosave {
             revision: options.initialSyncedRevision,
             settings: options.initialSettings
           });
-    const { userId, revision, settings, sent } = this.#base;
-    if (
-      !this.#sharingClick() &&
-      this.#currentSettings.collaboration.enabled &&
-      (sent || !settings.collaboration.enabled)
-    )
-      // An unsaved "on" from before clicks were kept.
-      this.#saveSharingClick({
-        n: 1,
-        on: true,
-        userId,
-        settled: false,
-        sent: sent && revision !== null ? [revision] : [],
-        asOf: 0
-      });
     this.#unsubscribeConnectivity = this.#connectivity.subscribe((online) =>
       this.#handleConnectivityChange(online)
     );
@@ -344,36 +336,67 @@ export class CloudSettingsAutosave {
     return this.hasPendingChanges;
   }
 
-  /** The newest sharing click in this browser, if it is for `userId`. */
-  #sharingClick(userId = this.#base.userId): SharingClick | null {
-    const stored = this.#options.sharingClicks?.load() ?? null;
-    if (stored && stored.n >= (this.#lastSharingClick?.n ?? 0))
-      this.#lastSharingClick = stored;
-    const click = this.#lastSharingClick;
-    return click && (click.userId ?? userId) === userId ? click : null;
+  /**
+   * The click stored for `userId`. An "on" does not count while storage
+   * refuses writes: another tab may have failed to store what undid it.
+   */
+  #storedSharingClick(userId: string | null): SharingClick | null {
+    const click = this.#options.sharingClicks?.load(userId) ?? null;
+    return click && (this.#sharingClicksKept || !click.on) ? click : null;
   }
 
-  #saveSharingClick(click: SharingClick): void {
-    this.#lastSharingClick = click;
-    this.#options.sharingClicks?.save(click);
+  /** The newest sharing click in this browser for `userId`. */
+  #sharingClick(userId = this.#base.userId): SharingClick | null {
+    const stored = this.#storedSharingClick(userId);
+    const own =
+      this.#ownSharingClick?.userId === userId ? this.#ownSharingClick : null;
+    if (own && stored?.id === own.click.id) own.click = stored;
+    // Which of the two is newer is unknown when this tab's was not stored.
+    return stored && (!own || own.kept || own.click.on)
+      ? stored
+      : (own?.click ?? null);
+  }
+
+  #saveSharingClick(userId: string | null, click: SharingClick): void {
+    const store = this.#options.sharingClicks;
+    store?.save(userId, click);
+    this.#sharingClicksKept =
+      JSON.stringify(store?.load(userId)) === JSON.stringify(click);
+    if (this.#ownSharingClick?.click.id === click.id)
+      this.#ownSharingClick = { userId, click, kept: this.#sharingClicksKept };
   }
 
   /** Notes the page's settings, and a sharing click among their changes. */
   noteEdit(settings: AppSettings): void {
     const { enabled } = settings.collaboration;
     if (enabled !== this.#currentSettings.collaboration.enabled) {
+      const { userId, revision } = this.#base;
       const last = this.#sharingClick();
-      this.#saveSharingClick({
-        n: (this.#lastSharingClick?.n ?? 0) + 1,
-        on: enabled,
-        userId: this.#base.userId,
+      const click = {
+        id: Math.random(),
+        on: enabled === true,
         settled: false,
         // Those may still land.
         sent: last?.sent ?? [],
-        asOf: last?.asOf ?? 0
-      });
+        asOf: Math.max(last?.asOf ?? 0, revision ?? 0)
+      };
+      this.#ownSharingClick = { userId, click, kept: false };
+      this.#saveSharingClick(userId, click);
     }
     this.#currentSettings = settings;
+  }
+
+  /** Makes a click from before any account was known here one for `userId`. */
+  #claimSharingClick(userId: string): void {
+    const click = this.#sharingClick(null);
+    if (!click) return;
+    const known = this.#sharingClick(userId);
+    if (this.#ownSharingClick?.click.id === click.id)
+      this.#ownSharingClick.userId = userId;
+    // Beside one already for the account, only an "off" is sure to be safe.
+    if (!known || (known.id !== click.id && !click.on))
+      this.#saveSharingClick(userId, click);
+    this.#options.sharingClicks?.save(null, null);
   }
 
   /**
@@ -390,9 +413,8 @@ export class CloudSettingsAutosave {
         : // A save that landed left the revision after the one it named. Past
           // that, "on" may have been saved and been turned off since.
           click.sent.some((named) => revision > named + 1));
-    this.#saveSharingClick({
+    this.#saveSharingClick(userId, {
       ...click,
-      userId,
       settled,
       sent: click.sent.filter((named) => named >= revision),
       asOf: settled ? revision : click.asOf
@@ -400,23 +422,34 @@ export class CloudSettingsAutosave {
   }
 
   /**
-   * `settings` with the sharing switch as the newest click leaves it. `held`
-   * is what the account has at `revision`; null when it has nothing.
+   * `settings` with the sharing switch as the newest click leaves it: never
+   * on over an account that has it off without proof. `held` is what the
+   * account has at `revision`; null when it has nothing.
    */
   #followSharingClick(
     settings: AppSettings,
     userId: string | null,
     held: AppSettings | null,
-    revision: number | null
+    revision: number
   ): AppSettings {
+    const enabled = settings.collaboration.enabled === true;
+    const shared = held?.collaboration.enabled === true;
     const click = this.#sharingClick(userId);
-    if (!click) return settings;
-    const { enabled } = settings.collaboration;
-    const known = held !== null && (revision ?? 0) >= click.asOf;
-    const shared = known && held.collaboration.enabled;
-    const on =
-      click.settled && known ? shared : click.on && (enabled || shared);
-    return on === enabled ? settings : withSharing(settings, on);
+    const known = click !== null && revision >= click.asOf;
+    let on: boolean;
+    if (!held) on = enabled && click?.on !== false;
+    else if (!click || click.settled) on = shared && (known || enabled);
+    else
+      on =
+        click.on &&
+        (shared
+          ? known || enabled
+          : enabled &&
+            (revision <= click.asOf ||
+              this.#storedSharingClick(userId)?.id === click.id));
+    return on === settings.collaboration.enabled
+      ? settings
+      : withSharing(settings, on);
   }
 
   /** The same for every edit here not saved yet, over the present base. */
@@ -428,7 +461,7 @@ export class CloudSettingsAutosave {
         settings,
         userId,
         revision ? held : null,
-        revision
+        revision ?? 0
       )
     );
     if (this.#currentSettings !== shown)
@@ -455,8 +488,10 @@ export class CloudSettingsAutosave {
         account?.synced !== false &&
         // What an unanswered save sent may be what the account holds.
         !this.#base.sent &&
-        // Nor may it have an "off" chosen here.
-        (!click || click.settled || click.on) &&
+        // Nor may it have an "off" chosen here, or be as old as this.
+        (!click ||
+          ((click.settled || click.on) &&
+            click.asOf <= (this.#base.revision ?? 0))) &&
         sameSettings(this.#currentSettings, this.#base.settings));
     if (settled) {
       const waited = this.#pending !== null;
@@ -498,6 +533,7 @@ export class CloudSettingsAutosave {
       foreign ? defaultAppSettings() : base.settings
     );
     const holdsNone = !account.synced || account.revision === 0;
+    if (base.userId === null) this.#claimSharingClick(userId);
     if (!foreign && !holdsNone)
       this.#settleSharingClick(
         userId,
@@ -506,8 +542,7 @@ export class CloudSettingsAutosave {
       );
     const rebase = (settings: AppSettings): AppSettings => {
       if (foreign) return held;
-      if (holdsNone)
-        return this.#followSharingClick(settings, userId, null, null);
+      if (holdsNone) return this.#followSharingClick(settings, userId, null, 0);
       const merged = mergeSettingsOntoAccount(base.settings, settings, held);
       const next = this.#followSharingClick(
         since ? mergeSettingsOntoAccount(since, settings, merged) : merged,
@@ -731,30 +766,30 @@ export class CloudSettingsAutosave {
    * newest sharing click fared.
    */
   async #send(next: PendingSave): Promise<AppSettingsResponse> {
-    // Another tab may have undone an "on" this one still holds.
-    this.#followSharingClicks();
     const click = this.#sharingClick();
     const expectedRevision = this.#base.revision ?? 0;
     if (click && !click.settled)
-      this.#saveSharingClick({
+      this.#saveSharingClick(next.userId, {
         ...click,
-        userId: next.userId,
         sent: [...click.sent, expectedRevision]
       });
+    // After that write, which shows whether storage can be relied on.
+    this.#followSharingClicks();
     /** `revision` is what the save left; null when it was refused. */
     const answered = (revision: number | null) => {
       const newest = this.#sharingClick(next.userId);
       if (!newest) return;
-      const { n, on, sent, settled } = newest;
+      const { id, on, sent, settled } = newest;
       const refused = sent.indexOf(expectedRevision);
       this.#saveSharingClick(
+        next.userId,
         revision === null
           ? { ...newest, sent: sent.filter((_, index) => index !== refused) }
           : {
               ...newest,
               settled:
                 settled ||
-                (n === click?.n && on === sending.collaboration.enabled),
+                (id === click?.id && on === sending.collaboration.enabled),
               sent: sent.filter((named) => named >= revision),
               asOf: revision
             }

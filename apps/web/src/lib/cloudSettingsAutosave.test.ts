@@ -610,12 +610,15 @@ describe('saving only what this device changed (ADR-024 amendment 2026-12-22)', 
 
   /** One browser's store of the newest sharing click, for all its tabs. */
   function browser() {
-    let stored: string | null = null;
+    const stored = new Map<string | null, string>();
     return {
-      load: () => (stored ? (JSON.parse(stored) as SharingClick) : null),
-      save: (click: SharingClick) => {
-        stored = JSON.stringify(click);
-      }
+      load: (userId: string | null) =>
+        JSON.parse(stored.get(userId) ?? 'null') as SharingClick | null,
+      save(userId: string | null, click: SharingClick | null) {
+        if (click) stored.set(userId, JSON.stringify(click));
+        else stored.delete(userId);
+      },
+      clear: () => stored.clear()
     };
   }
 
@@ -1328,28 +1331,156 @@ describe('saving only what this device changed (ADR-024 amendment 2026-12-22)', 
       expect(second.page.settings.collaboration.enabled).toBe(false);
     });
 
-    it('never repeats an "on" from before clicks were kept', async () => {
+    /** A tab that found an "on" the first tab has saved and undone since. */
+    async function staleTab(kind: (remote: Server) => Server, fail = '') {
+      const remote = kind(server(changed(settings(0), off), 5));
+      const first = syncedDevice(remote);
+      first.edit(sharing(true));
+      const stale = first.openTab();
+      stale.edit(units);
+      const { sharingClicks } = first;
+      if (fail === 'writes are ignored') sharingClicks.save = () => undefined;
+      if (fail === 'writes leave nothing')
+        sharingClicks.save = () => sharingClicks.clear();
+      if (fail === 'nothing can be read') sharingClicks.load = () => null;
+      await first.settle();
+      first.edit(off);
+      await first.settle();
+      expect(remote.row).toMatchObject({
+        revision: 7,
+        settings: { collaboration: { enabled: false } }
+      });
+      return { remote, first, stale };
+    }
+
+    it.each(accounts)(
+      'never repeats an undone "on" after a click for another account (%s)',
+      async (_name, kind) => {
+        const { remote, first, stale } = await staleTab(kind);
+        const other = server(changed(settings(7), off), 20);
+        const visiting = device(
+          other,
+          {
+            settings: other.row.settings,
+            syncedRevision: 20,
+            base: {
+              userId: 'user_b',
+              revision: 20,
+              settings: other.row.settings
+            }
+          },
+          first.sharingClicks
+        );
+        visiting.open('user_b');
+        visiting.edit(sharing(true));
+        await visiting.settle();
+        expect(other.row.settings.collaboration.enabled).toBe(true);
+
+        stale.open();
+        await stale.settle();
+        const expected = changed(settings(0), off, units);
+        expect(remote.row.settings).toEqual(expected);
+        expect(stale.page.settings).toEqual(expected);
+      }
+    );
+
+    it.each(
+      accounts.flatMap(([name, kind]) =>
+        [
+          'writes are ignored',
+          'writes leave nothing',
+          'nothing can be read',
+          'the entry is cleared'
+        ].map((fail) => [`${name}, ${fail}`, kind, fail] as const)
+      )
+    )(
+      'never sends an "on" it found when storage cannot vouch for it (%s)',
+      async (_name, kind, fail) => {
+        const { remote, first, stale } = await staleTab(kind, fail);
+        if (fail === 'the entry is cleared') first.sharingClicks.clear();
+        stale.open();
+        await stale.settle();
+        const expected = changed(settings(0), off, units);
+        expect(remote.row.settings).toEqual(expected);
+        expect(stale.page.settings).toEqual(expected);
+      }
+    );
+
+    it('drops an "on" stored without a click', async () => {
       const remote = server(changed(settings(0), off), 5);
-      const stored = {
-        settings: settings(0),
+      const older = device(remote, {
+        settings: changed(settings(0), units),
         syncedRevision: null,
         base: {
           userId: 'user_a',
           revision: 5,
           settings: changed(settings(0), off)
         }
-      };
-      const first = device(remote, stored);
-      const second = device(remote, stored, first.sharingClicks);
-      first.open();
-      await first.settle();
-      expect(remote.row.settings.collaboration.enabled).toBe(true);
-      first.edit(off);
-      await first.settle();
-      second.open();
-      await second.settle();
-      expect(remote.row.settings.collaboration.enabled).toBe(false);
+      });
+      older.open();
+      await older.settle();
+      const expected = changed(settings(0), off, units);
+      expect(remote.saves).toEqual([expected]);
+      expect(older.page.settings).toEqual(expected);
     });
+
+    it('turns sharing on in the tab it was clicked in without any storage', async () => {
+      const remote = server(changed(settings(0), off), 5);
+      const tab = syncedDevice(remote);
+      tab.sharingClicks.load = () => null;
+      tab.edit(theme('light'));
+      const send = holdSave(tab);
+      await vi.advanceTimersByTimeAsync(25);
+      tab.edit(sharing(true));
+      send();
+      await tab.settle();
+      expect(remote.row).toMatchObject({
+        revision: 7,
+        settings: { collaboration: { enabled: true } }
+      });
+
+      // Not once the account has been read as off since the click.
+      tab.edit(off);
+      await tab.settle();
+      tab.edit(sharing(true));
+      remote.change(units);
+      await tab.settle();
+      expect(remote.row.settings.collaboration.enabled).toBe(false);
+      expect(tab.page.settings.collaboration.enabled).toBe(false);
+    });
+
+    it.each([
+      ['on', true],
+      ['off', false]
+    ])(
+      'takes a click from before the first sign-in to that account (%s)',
+      async (_name, enabled) => {
+        const remote = server(changed(settings(0), sharing(!enabled)), 5);
+        const fresh = device(remote, {
+          settings: changed(DEFAULT_APP_SETTINGS, sharing(!enabled)),
+          syncedRevision: null
+        });
+        fresh.edit(sharing(enabled));
+        // An "on" that restores the default is an edit in this tab only.
+        const reopened = enabled ? fresh : fresh.openTab();
+        reopened.open();
+        await reopened.settle();
+        expect(remote.row.settings.collaboration.enabled).toBe(enabled);
+        expect(reopened.sharingClicks.load(null)).toBeNull();
+        expect(reopened.sharingClicks.load('user_a')?.settled).toBe(true);
+
+        // Never to the next one.
+        const other = server(changed(settings(7), sharing(!enabled)), 3);
+        const next = device(
+          other,
+          { ...reopened.local },
+          reopened.sharingClicks
+        );
+        next.open('user_b');
+        await next.settle();
+        expect(other.saves).toEqual([]);
+      }
+    );
 
     it('never applies a click for one account to another', async () => {
       const first = syncedDevice(server(settings(0), 5));
