@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   activeKeymap,
-  bindingConflict,
+  bindingHolders,
   bindingRefusal,
   chordFromEvent,
   chordLeavesTypingAlone,
@@ -122,9 +122,9 @@ describe('keymap registry', () => {
     for (const command of KEYMAP_COMMANDS) {
       for (const chord of command.defaults) {
         expect(
-          bindingConflict(DEFAULTS, command.id, chord)?.id,
+          bindingHolders(DEFAULTS, command.id, chord).map(({ id }) => id),
           `${command.id} ${chord}`
-        ).toBeUndefined();
+        ).toEqual([]);
       }
     }
   });
@@ -281,6 +281,11 @@ describe('remapping', () => {
     );
     expect(bindingRefusal(DEFAULTS, 'app-settings', 'L')).toBe(
       'L is used by Line.'
+    );
+    // Two commands share a key where only one is ever live; a command that
+    // answers in both places takes it from both, so both are named.
+    expect(bindingRefusal(DEFAULTS, 'view-front', 'M')).toBe(
+      'M is used by Measure and Move.'
     );
     // Contexts that never hold at once do not clash.
     expect(bindingRefusal(DEFAULTS, 'view-measure', 'B')).toBeNull();
