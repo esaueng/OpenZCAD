@@ -1102,14 +1102,18 @@ describe('useInPlaceCommand: thread', () => {
   });
 
   /** The thread command wired to its Options bar, as the app wires it. */
-  function ThreadWithOptions(props: { options: UseInPlaceCommandOptions }) {
+  function ThreadWithOptions(props: {
+    options: UseInPlaceCommandOptions;
+    edit?: InPlaceEditSeed;
+  }) {
     const command = useInPlaceCommand(props.options);
     const started = useRef(false);
     useEffect(() => {
       if (started.current) return;
       started.current = true;
-      command.start('thread', [], [BOSS]);
-    }, [command]);
+      if (props.edit) command.edit('thread', props.edit);
+      else command.start('thread', [], [BOSS]);
+    }, [command, props.edit]);
     const offset = command.values.offset ?? 0;
     return (
       <>
@@ -1127,8 +1131,17 @@ describe('useInPlaceCommand: thread', () => {
           title="Thread"
           hint={command.hint}
           refusal={command.refusal}
+          entryRefusals={command.entryRefusals}
+          entryTarget={command.entryTarget}
           canFinish={command.canFinish}
           values={[
+            {
+              id: 'length',
+              label: 'Length',
+              text: String(command.values.length ?? 0),
+              value: command.values.length ?? 0,
+              min: 0
+            },
             {
               id: 'offset',
               label: 'Offset',
@@ -1138,7 +1151,16 @@ describe('useInPlaceCommand: thread', () => {
               min: 0
             }
           ]}
-          onValueCommit={(id, text) => command.setValue(id, Number(text))}
+          onValueCommit={(id, text) => {
+            // Unreadable, it is refused as the app refuses it.
+            if (Number.isFinite(Number(text)))
+              return command.setValue(id, Number(text));
+            command.refuseValue(
+              id,
+              'Length was not applied: it does not read.'
+            );
+            return false;
+          }}
           onValueRestore={command.dropRefusal}
           onDone={vi.fn()}
           onCancel={vi.fn()}
@@ -1215,6 +1237,125 @@ describe('useInPlaceCommand: thread', () => {
     fireEvent.keyDown(field, { key: 'Enter' });
     expect(field).not.toHaveAttribute('aria-invalid');
     await waitFor(() => expect(done).toBeEnabled());
+  });
+
+  it('says the limit for a length typed two ways, both refused (fourth re-check of #3181)', async () => {
+    render(<ThreadWithOptions options={setupOptions([], vi.fn())} />);
+    const done = screen.getByRole('button', { name: /Done/ });
+    await waitFor(() => expect(done).toBeEnabled());
+    const field = screen.getByRole('textbox', { name: 'Length' });
+    fireEvent.focus(field);
+    for (const text of ['12.01', '12.010']) {
+      fireEvent.change(field, { target: { value: text } });
+      fireEvent.keyDown(field, { key: 'Enter' });
+      expect(done).toBeDisabled();
+    }
+    fireEvent.blur(field);
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      "A thread here runs at most 12, to the face's far end. 12.010 was not applied; Length is 12 again."
+    );
+    await waitFor(() => expect(done).toBeEnabled());
+  });
+
+  it("says a length's own reason once its body is gone (fourth re-check of #3181)", () => {
+    const seed: InPlaceEditSeed = {
+      featureId: 'feat_t' as FeatureId,
+      nodeId: 'node_t',
+      name: 'Thread 1',
+      data: {
+        featureKind: 'thread',
+        targetBodyId: BOSS.bodyId
+      } as InPlaceEditSeed['data'],
+      resultBodyId: BODY,
+      ownBodyIds: [BODY],
+      slots: {
+        profiles: [],
+        axisId: null,
+        path: [],
+        guide: [],
+        faces: [BOSS],
+        bodies: [],
+        plane: null,
+        edges: []
+      },
+      values: { length: 10, offset: 0 },
+      raws: {},
+      touched: ['length'],
+      options: {},
+      axes: [],
+      choices: {},
+      lockedOptions: [],
+      notice: null
+    };
+    let live = seed;
+    const options: UseInPlaceCommandOptions = {
+      ...setupOptions([], vi.fn()),
+      baseVersion: 1,
+      geometrySettled: true,
+      reseed: () => ({ tool: 'thread', seed: live })
+    };
+    const { rerender } = render(
+      <ThreadWithOptions options={options} edit={seed} />
+    );
+    const field = screen.getByRole('textbox', { name: 'Length' });
+    fireEvent.focus(field);
+    fireEvent.change(field, { target: { value: '2 +' } });
+    fireEvent.keyDown(field, { key: 'Enter' });
+    live = { ...seed, targetMissing: MISSING_BODY };
+    rerender(
+      <ThreadWithOptions options={{ ...options, baseVersion: 2 }} edit={seed} />
+    );
+    const missing = editTargetMissingSentence(MISSING_BODY, 'thread')!;
+    const bar = screen.getByRole('group', { name: 'Thread command' });
+    expect(bar).toHaveTextContent(missing);
+    fireEvent.blur(field);
+    const note = screen.getByRole('alert');
+    expect(note).toHaveTextContent(
+      'Length was not applied: it does not read. 2 + was not applied; Length is 10 again.'
+    );
+    expect(note).not.toHaveTextContent(missing);
+  });
+
+  it('lets a refused length go once it changes otherwise, or its face does (#2211)', async () => {
+    const { hook } = setup();
+    const refuse = () => {
+      act(() => {
+        hook.result.current.setValue('length', 13);
+      });
+      expect(hook.result.current.entryRefusals).toEqual([
+        {
+          valueId: 'length',
+          message: "13; A thread here runs at most 12, to the face's far end."
+        }
+      ]);
+    };
+    act(() => hook.result.current.start('thread', [], [BOSS]));
+    await waitFor(() => expect(hook.result.current.values.length).toBe(12));
+    refuse();
+    // The length follows the offset to 9: "at most 12" is no longer so.
+    act(() => {
+      hook.result.current.setValue('offset', 3);
+    });
+    expect(hook.result.current.values.length).toBe(9);
+    expect(hook.result.current.entryRefusals).toEqual([]);
+    expect(hook.result.current.refusal).toBeNull();
+    act(() => {
+      hook.result.current.setValue('offset', 0);
+    });
+    // Another face leaves another length.
+    refuse();
+    const target = hook.result.current.entryTarget;
+    act(() => {
+      hook.result.current.pickFace({ ...BOSS, hash: BOSS.hash + 1 });
+    });
+    expect(hook.result.current.entryRefusals).toEqual([]);
+    expect(hook.result.current.entryTarget).not.toBe(target);
+    // The tool closed, and opened again, starts without it.
+    refuse();
+    act(() => void hook.result.current.cancel());
+    expect(hook.result.current.entryRefusals).toEqual([]);
+    act(() => hook.result.current.start('thread', [], [BOSS]));
+    expect(hook.result.current.entryRefusals).toEqual([]);
   });
 
   it('drops the refusal of a chip when it is reopened and canceled, and only then (fourth re-check)', async () => {

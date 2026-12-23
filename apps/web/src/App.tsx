@@ -48322,6 +48322,8 @@ export function App() {
                   icon={inPlace.tool ? TOOL_META[inPlace.tool].icon : null}
                   hint={inPlace.hint}
                   refusal={inPlace.refusal}
+                  entryRefusals={inPlace.entryRefusals}
+                  entryTarget={inPlace.entryTarget}
                   refusalClassification={inPlace.refusalClassification}
                   refusalFeatureName={inPlace.refusalFeatureName}
                   // U11: a kernel refusal says the input it is about; the
