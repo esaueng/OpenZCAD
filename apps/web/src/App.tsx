@@ -4107,6 +4107,8 @@ export function App() {
   // Never stored: it is where this visit is, not the device's layout.
   const [compactPanel, setCompactPanel] = useState<CompactPanelId | null>(null);
   const lastCompactPanelRef = useRef<CompactPanelId | null>(null);
+  /** Whether the assistant is drawn here once it is on (`assistantHidden`). */
+  const assistantWouldShowRef = useRef(false);
   /** Opens the compact panel sheet on a panel, or shuts it with null. */
   function openCompactPanel(id: CompactPanelId | null) {
     if (id !== null) lastCompactPanelRef.current = id;
@@ -42254,8 +42256,11 @@ export function App() {
                   assistant: { ...current.assistant, enabled: true }
                 });
                 setAssistantCollapsed(false);
-                // Its field takes the focus, as where the key opens it.
-                setPaletteOpen(true);
+                // Its field takes the focus, as where the key opens it. In
+                // View, Tweak and Assemble it is on but not shown: the same
+                // field there is only a search.
+                if (assistantWouldShowRef.current) setPaletteOpen(true);
+                else announce('The assistant works in Build and Draw.');
               }
             });
           } else {
@@ -44777,6 +44782,8 @@ export function App() {
     appSettings.assistant.enabled &&
     (!modelingLocked || drawingMode);
   const assistantHidden = directMode;
+  assistantWouldShowRef.current =
+    (!modelingLocked || drawingMode) && !assistantHidden;
   const commandSession = commandSessionFor(interaction);
   const regionFormDistance =
     interaction.mode === 'region'
