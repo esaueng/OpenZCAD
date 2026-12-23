@@ -2459,7 +2459,11 @@
    actions stand at the row's end, in place of the heading's Close, so a
    value typed and not applied is neither lost sight of nor lost. The card
    is the row's height there: with the form under it, where they stood
-   depended on how far it had been scrolled. */
+   depended on how far it had been scrolled.
+
+   Only a Cancel beside the primary action takes Close's place. A lone
+   action (an imported part's Apply, an old sketch's Convert) is no way out:
+   its card keeps the heading's own. */
 .app-shell[data-shell='compact']
   .compact-sheet.is-row
   .inspector:has(.form-actions) {
@@ -2468,34 +2472,61 @@
   overflow: hidden;
 }
 
+/* A plane's, an axis's and a picture's actions are inside a footer with the
+   message that answers them, which stays pinned to the form's foot: it lets
+   go of them here, or they went under the heading with it. The form is a
+   grid, so the footer's own layer has to go too. */
 .app-shell[data-shell='compact']
   .compact-sheet.is-row
   .inspector
   .panel-body
-  .form-actions:not(
-    .form-footer .form-actions,
-    .reference-image-calibration .form-actions
-  ) {
+  .form-footer:has(> .form-actions) {
+  position: static;
+  z-index: auto;
+}
+
+.app-shell[data-shell='compact']
+  .compact-sheet.is-row
+  .inspector
+  .panel-body
+  .form-actions:has(> .primary):has(> .secondary) {
   position: absolute;
   inset: 0 0 auto auto;
   z-index: 3;
   margin: 0;
-  padding: 0 0 0 var(--sp-2);
+  padding: 0 0 0 var(--sp-4);
+  /* A long name runs out under them rather than being cut mid-letter. */
+  background: linear-gradient(
+    to right,
+    transparent,
+    var(--color-surface) var(--sp-4)
+  );
   box-shadow: none;
 }
 
 .app-shell[data-shell='compact']
   .compact-sheet.is-row
-  .inspector:has(.form-actions)
+  .inspector:has(
+    .form-actions > :is(.primary ~ .secondary, .secondary ~ .primary)
+  )
   .panel-title-row
   :is(.panel-close, .panel-eyebrow) {
   visibility: hidden;
+}
+
+/* Its menu would open inside the row, cut off by it: raised, it is back. */
+.app-shell[data-shell='compact']
+  .compact-sheet.is-row
+  .inspector
+  .panel-overflow {
+  display: none;
 }
 
 .app-shell[data-shell='compact']
   .compact-sheet
   :is(
     .feature-form .form-actions button,
+    .feature-form .plane-chip,
     .tool-card button,
     .panel-close,
     .sketch-plane-prompt button

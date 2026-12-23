@@ -1,4 +1,5 @@
 import {
+  addDatumPlane,
   addPrimitiveFeature,
   addSketchFeature,
   createProjectDocument
@@ -889,6 +890,64 @@ test.describe('the compact workspace panels', () => {
     await remove.tap();
     await expect(actions).toHaveCount(0);
     await expect(sheet(page).locator('.compact-row')).toHaveCount(0);
+  });
+
+  test('keeps a card’s ways out on the row it is lowered to', async ({
+    page
+  }) => {
+    test.setTimeout(120_000);
+    await page.setViewportSize({ width: 320, height: 568 });
+    let document = createProjectDocument('Lowered', toUserId('user_e2e'));
+    document = addPrimitiveFeature(document, {
+      name: 'Cube',
+      primitiveKind: 'box',
+      dimensions: { width: 40, height: 40, depth: 40 }
+    });
+    document = addDatumPlane(document, {
+      name: 'Mid plane',
+      definition: {
+        kind: 'offset',
+        source: { type: 'canonical', plane: 'XY' },
+        offset: 20
+      }
+    }).document;
+    await openCompactProject(page, document);
+    // A plane's actions stand in a footer with the message that answers
+    // them, a box's in the form alone: the plane's row was its title only.
+    for (const name of ['Mid plane', 'Cube']) {
+      await openHistory(page);
+      await sheet(page)
+        .locator('.compact-row', { hasText: name })
+        .locator('.compact-row-main')
+        .tap();
+      const heading = sheet(page).getByRole('heading', { name, exact: true });
+      await expect(heading).toBeVisible();
+      await settledSheet(page);
+      // A tap on the heading lowers the card, as one on the grip does.
+      await heading.tap();
+      await expect(sheet(page)).toHaveAttribute('data-detent', 'peek');
+      await settledSheet(page);
+      const cancel = sheet(page).getByRole('button', {
+        name: 'Cancel',
+        exact: true
+      });
+      await expectReachable(cancel);
+      await expectReachable(
+        sheet(page).getByRole('button', { name: 'Apply', exact: true })
+      );
+      // And another brings it back.
+      await heading.tap();
+      await expect(sheet(page)).toHaveAttribute('data-detent', 'half');
+      await heading.tap();
+      await settledSheet(page);
+      await cancel.tap();
+      await expect(heading).toHaveCount(0);
+      // The edit began from History, which comes back.
+      await expect(
+        sheet(page).getByRole('tabpanel', { name: 'History' })
+      ).toBeVisible();
+      await closeSheet(page);
+    }
   });
 
   test('cuts the section on a sketch’s plane from its row’s long press', async ({
