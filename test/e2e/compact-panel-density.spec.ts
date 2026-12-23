@@ -8,6 +8,7 @@ import {
   waitForSheetToSettle
 } from './compactHelpers';
 import { expect, stubApi, test } from './openzcad-fixtures';
+import { smallTouchTargets } from './touch-hit-area';
 
 /**
  * The compact panel sheet at a phone's density, upright and held landscape
@@ -869,4 +870,85 @@ test('Tablet keeps its modes, tray and Undo in place in every mode', async ({
   await expect(sheet).toHaveAttribute('data-detent', 'peek');
   await settled(page);
   expect(await chrome(), 'a sketch').toEqual(still);
+});
+
+test('a configuration is picked with a finger beside its dot, and every button in its row is 44 px', async ({
+  page
+}) => {
+  test.setTimeout(120_000);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openBracket(page);
+  await openPanel(page, 'Parameters');
+  await page.getByRole('button', { name: /^Add configurations/ }).tap();
+  await page.getByRole('button', { name: 'Add configuration' }).tap();
+  const table = page.locator('.configuration-table');
+  await expect(
+    table.getByRole('button', { name: 'Delete Configuration 2' })
+  ).toBeVisible();
+  await table.evaluate((element) => element.scrollIntoView({ block: 'end' }));
+  await settled(page);
+  // Export is an unseen select over its icon: only its size counts.
+  const small = await smallTouchTargets(page, {
+    within: '.configuration-table'
+  });
+  expect(
+    small
+      .filter(({ hit }) => hit.width < 44 || hit.height < 44)
+      .map(({ name, hit }) => `${name} ${hit.width}×${hit.height}`)
+  ).toEqual([]);
+
+  // Each row's Export stays in one column, with or without a Delete after it.
+  const [first, second] = await Promise.all([
+    box(table.getByLabel('Export Default')),
+    box(table.getByLabel('Export Configuration 2'))
+  ]);
+  expect(Math.abs(first.left - second.left)).toBeLessThan(1);
+
+  // A finger beside the 13 px radio picked nothing, or began a rename.
+  const pick = table.getByRole('radio', { name: 'Use Configuration 2' });
+  const dot = await box(pick);
+  await page.touchscreen.tap(
+    (dot.left + dot.right) / 2 + 14,
+    (dot.top + dot.bottom) / 2 + 14
+  );
+  await expect(pick).toBeChecked();
+  await expect(table.getByLabel('Name of Configuration 2')).not.toBeFocused();
+});
+
+test('the guide on an iPad stands clear of the panel rail', async ({
+  page
+}) => {
+  test.setTimeout(120_000);
+  await stubApi(page);
+  await page.addInitScript(() =>
+    localStorage.setItem('openzcad.layout:v1', 'tablet')
+  );
+  await page.setViewportSize({ width: 1194, height: 834 });
+  await page.goto('/');
+  await page
+    .getByRole('button', { name: /^Open demo: Mounting Bracket/ })
+    .tap();
+  await expect(page.locator('.tablet-modes')).toBeVisible({ timeout: 60_000 });
+  await page.getByRole('button', { name: 'More', exact: true }).tap();
+  await page
+    .locator('.compact-sheet')
+    .getByRole('button', { name: /^Guide/ })
+    .tap();
+  const tour = page.locator('.workspace-tour');
+  const toggle = tour.getByRole('button', {
+    name: /^(Expand|Minimize) modeling guide$/
+  });
+  await toggle.tap();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  // From the stage's edge the card lay under the rail: a tap on Minimize
+  // opened Comments, the rail's last button.
+  await settled(page);
+  await expectReachable(toggle);
+  await toggle.tap();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expectReachable(
+    tour.getByRole('button', { name: 'Close modeling guide' })
+  );
+  // The scale bar, whose ends showed above and below it, gives it the place.
+  await expect(page.locator('.viewport-scale-indicator')).toBeHidden();
 });

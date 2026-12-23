@@ -2491,6 +2491,17 @@ button.history-row-blocked:hover {
   gap: 4px;
 }
 
+.configuration-pick {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+}
+
+/* The browser's own margin sits it a pixel low beside the name. */
+.configuration-pick > input {
+  margin: 0 3px 0 5px;
+}
+
 .configuration-cell-input {
   padding-inline: 6px;
   width: 9ch;

@@ -4700,6 +4700,7 @@
   border-radius: 0;
 }
 
+.compact-panel-list :is(.configuration-health, .configuration-health-slot),
 .compact-panel-list .param-create-close,
 .compact-panel-list .configuration-export,
 .compact-panel-list .param-clearance > .row-more {

@@ -170,7 +170,9 @@ describe('a finger on a tablet in the regular workspace', () => {
     ['.drawing-sheet-tab', /min-height:\s*44px/],
     ['.drawing-zoom-button', /width:\s*44px/],
     ['.sketch-relation', /width:\s*44px/],
-    ['.modal-backdrop .icon-button', /width:\s*44px/]
+    ['.modal-backdrop .icon-button', /width:\s*44px/],
+    ['button.settings-nav-match', /min-height:\s*44px/],
+    ['.configuration-pick', /width:\s*44px/]
   ])('gives %s its 44 px', (host, declaration) => {
     expect(declares(host, declaration)).toBe(true);
   });
