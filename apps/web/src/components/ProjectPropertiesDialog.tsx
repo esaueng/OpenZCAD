@@ -454,7 +454,7 @@ export function ProjectPropertiesDialog({
             <X size={14} aria-hidden="true" />
           </button>
         </header>
-        <div className="project-properties-body">
+        <div className="project-properties-body oz-dialog-scroll">
           <div className="project-properties-name">
             {onRename ? (
               <>

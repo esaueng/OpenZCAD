@@ -94,6 +94,24 @@ describe('dialog layout', () => {
     expect(footer).toMatch(/background:\s*var\(--color-surface\)/);
   });
 
+  it('fades a framed dialog’s body while more lies below, and at its end not', () => {
+    // It has no footer to fade into, so its last row looked like the whole
+    // card. Without scroll-driven animation the fade stays out of the way.
+    const fade = rule('.is-framed > .oz-dialog-scroll::after', primitives);
+    expect(fade).toMatch(/position:\s*sticky/);
+    expect(fade).toMatch(/opacity:\s*0/);
+    expect(fade).toMatch(/pointer-events:\s*none/);
+    expect(primitives).toMatch(
+      /@supports \(animation-timeline: scroll\(\)\) \{\s*\.is-framed > \.oz-dialog-scroll::after \{[^}]*animation:\s*dialog-more/
+    );
+    expect(
+      readFileSync(
+        resolve(__dirname, '../components/ProjectPropertiesDialog.tsx'),
+        'utf8'
+      )
+    ).toMatch(/project-properties-body oz-dialog-scroll/);
+  });
+
   it('keeps a dialog clear of the status bar and the home indicator', () => {
     const phone = primitives.slice(primitives.indexOf('(max-width: 480px)'));
     expect(phone).toMatch(/--modal-top:[^;]*env\(safe-area-inset-top\)/);

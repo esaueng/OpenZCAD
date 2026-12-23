@@ -510,6 +510,31 @@ input:disabled + .oz-switch {
   }
 }
 
+/* A framed card has no foot to fade into: its body fades at the card's own
+   edge while more lies below. As tall as a row and more, so the last line
+   shows it wherever the cut falls. */
+.is-framed > .oz-dialog-scroll::after {
+  content: '';
+  display: block;
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  height: 56px;
+  margin-top: -56px;
+  background: linear-gradient(to top, var(--color-surface) 8px, transparent);
+  opacity: 0;
+  pointer-events: none;
+}
+
+@supports (animation-timeline: scroll()) {
+  .is-framed > .oz-dialog-scroll::after {
+    --dialog-scroll: scroll(nearest block);
+    animation: dialog-more linear both;
+    animation-timeline: var(--dialog-scroll);
+    animation-range: calc(100% - 32px) 100%;
+  }
+}
+
 /* A field in a dialog takes a finger's height, as its buttons do: the red
    ones too, which stood at the mouse's height beside a taller Cancel. */
 @media (pointer: coarse) {
