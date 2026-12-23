@@ -241,6 +241,11 @@ export interface InPlaceCommandBarProps {
    */
   refusalInput?: string | null;
   /**
+   * What the preview kept on the stage under {@link refusal} shows
+   * (`shownSizeLabel`), when one is kept.
+   */
+  refusalShows?: string | null;
+  /**
    * M11: the pick the refusal is about ("Back block", a body a Mirror of
    * several could not mirror), named ahead of the refusal, and what to do
    * about it, said after it.
@@ -436,6 +441,7 @@ export function InPlaceCommandBar({
   refusal = null,
   refusalClassification = null,
   refusalInput = null,
+  refusalShows = null,
   refusalPick = null,
   unitLabel = null,
   refusalFeatureName = null,
@@ -787,6 +793,11 @@ export function InPlaceCommandBar({
           ? pointerWords(shown)
           : (shownRecovery?.hint ?? pointerWords(hint))}
       </span>
+      {refusal && refusalShows ? (
+        <span className="in-place-command-shows" aria-live="polite">
+          {refusalShows}
+        </span>
+      ) : null}
     </>
   );
   // What the line can be answered with, beside it: the rest of a long

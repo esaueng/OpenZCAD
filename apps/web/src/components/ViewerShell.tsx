@@ -213,7 +213,7 @@ interface ViewerShellProps {
   /** Increment to finish a spline through the points placed so far. */
   finishSketchCurveSignal?: number;
   autoFrame?: AutoFrameRequest | null;
-  creationFrame?: AutoFrameRequest | null;
+  creationFrame?: AutoFrameRequest | 'cancelled' | null;
   /** Asks to keep the model in the clear stage (ModelViewer). */
   clearStageRequests?: readonly ClearStageRequest[];
   viewRequest: {

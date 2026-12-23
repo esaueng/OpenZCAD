@@ -512,6 +512,24 @@ describe('InPlaceCommandBar', () => {
     expect(onOption).toHaveBeenCalledWith('body', 'A');
   });
 
+  it('names the size a preview kept under the refusal shows', () => {
+    const props = {
+      title: 'Fillet',
+      hint: 'Drag the radius',
+      canFinish: false,
+      onDone: vi.fn(),
+      onCancel: vi.fn()
+    };
+    const shows = 'Showing Radius 2 mm, the last size that builds';
+    const view = render(
+      <InPlaceCommandBar {...props} refusal="Too big." refusalShows={shows} />
+    );
+    expect(screen.getByText(shows)).toBeVisible();
+    // It goes with the refusal it stands under.
+    view.rerender(<InPlaceCommandBar {...props} refusalShows={shows} />);
+    expect(screen.queryByText(shows)).toBeNull();
+  });
+
   it('offers the rest of a refusal too long for its three lines', () => {
     // F014: an oversized fillet's "Try a smaller radius: radius 11.8 builds
     // here." sat past the one-line ellipsis, reachable only by tooltip.

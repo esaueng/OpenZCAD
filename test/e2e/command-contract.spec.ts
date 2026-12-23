@@ -320,9 +320,9 @@ test('fillet: Enter commits the chip value, Escape leaves history alone', async 
       ).toBeVisible();
     },
     dialog: 'Radius value',
-    chipBefore: 'R 0 mm',
+    chipBefore: 'Radius 0 mm',
     // The chip reads the value alone; the operation card names the edit.
-    chipAfter: 'R 2 mm',
+    chipAfter: 'Radius 2 mm',
     commitValue: '2',
     cancelValue: '4',
     baseline: 0,

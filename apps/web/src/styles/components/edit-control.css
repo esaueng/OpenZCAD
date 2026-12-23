@@ -781,6 +781,14 @@
   text-overflow: ellipsis;
 }
 
+/* Level with the status words, past their icon. */
+.edit-refusal.is-bar .edit-refusal-shown {
+  margin: 4px 0 0;
+  padding-left: 19px;
+  color: var(--color-text-muted);
+  line-height: 1.35;
+}
+
 /* Open, its explanation stands over the readout and the rows above it. */
 .command-bar-lane:has(.edit-refusal.is-bar.is-open) {
   z-index: var(--z-popover);

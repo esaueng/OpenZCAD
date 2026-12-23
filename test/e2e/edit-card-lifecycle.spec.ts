@@ -217,7 +217,7 @@ test('Fillet: Done closes the edit, a refused size keeps it armed with the reaso
   const edit = page.getByRole('group', { name: 'Edit Fillet command' });
   const chip = page.getByTestId('command-handle-radius');
   await row(page, /^Fillet/).click();
-  await expect(chip).toHaveText('R 1 mm');
+  await expect(chip).toHaveText('Radius 1 mm');
   await enterCommandValue(page, 'radius', '2');
   await finishInPlaceCommand(page, 'Edit Fillet');
   await expect(page.getByRole('contentinfo')).toContainText('Edited Fillet', {
@@ -228,7 +228,7 @@ test('Fillet: Done closes the edit, a refused size keeps it armed with the reaso
   // A radius the cylinder cannot take is refused: the edit stays armed with
   // the reason, Done waits, and nothing is added to history.
   await row(page, /^Fillet/).click();
-  await expect(chip).toHaveText('R 2 mm');
+  await expect(chip).toHaveText('Radius 2 mm');
   await enterCommandValue(page, 'radius', '1000');
   await expect(page.locator('.in-place-command.refused')).toBeVisible({
     timeout: 30_000
@@ -237,7 +237,7 @@ test('Fillet: Done closes the edit, a refused size keeps it armed with the reaso
   await page.keyboard.press('Escape');
   await expect(edit).toHaveCount(0);
   await row(page, /^Fillet/).click();
-  await expect(chip).toHaveText('R 2 mm');
+  await expect(chip).toHaveText('Radius 2 mm');
   await revealModelPanel(page, 'History');
   await expect(page.locator('.feature-row')).toHaveCount(2);
 });
@@ -261,6 +261,6 @@ test('Fillet: a radius typed while the edges settle is the one created', async (
 
   await row(page, /^Fillet/).click();
   await expect(page.getByTestId('command-handle-radius')).toHaveText(
-    'R 1.5 mm'
+    'Radius 1.5 mm'
   );
 });

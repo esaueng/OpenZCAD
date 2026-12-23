@@ -471,6 +471,21 @@ export function chipPanelDodge(
 }
 
 /**
+ * This frame's move, or the last one's when they are under half a pixel
+ * apart. The pills are measured where the browser snapped them, so a move
+ * worked out from them came back 1/64 px different every frame, and each
+ * difference asked for another: the viewport never came to rest.
+ */
+export function settledDodge(
+  last: { dx: number; dy: number },
+  next: { dx: number; dy: number }
+): { dx: number; dy: number } {
+  return Math.abs(next.dx - last.dx) < 0.5 && Math.abs(next.dy - last.dy) < 0.5
+    ? last
+    : next;
+}
+
+/**
  * The offset-limit sentence ("… past -6.4. Try a smaller offset.") as the
  * adapter writes it: the limit signed like the offset, in document units but
  * without a unit, because the adapter does not know the unit the document is

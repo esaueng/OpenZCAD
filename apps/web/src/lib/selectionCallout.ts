@@ -168,6 +168,8 @@ export interface SelectionCalloutOperation {
   error?: CommandDiagnostic | undefined;
   /** "Use 4 mm": commits the value the last passing preview showed. */
   keepLastValidLabel?: string | undefined;
+  /** What the preview a refusal keeps on the stage shows (`shownSizeLabel`). */
+  shownSizeLabel?: string | undefined;
   /** Edges on the body, when not all of them are picked yet. */
   selectAllEdgesCount?: number | undefined;
   onEditCulprit(featureId: string): void;

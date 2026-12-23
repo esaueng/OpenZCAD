@@ -283,7 +283,9 @@ test('types both slot sizes after the center picks and cancels one rung at a tim
   if (centerLine?.objectKind !== 'line')
     throw new Error('Slot center line is missing.');
   expect(Number(centerLine.x2) - Number(centerLine.x1)).toBeCloseTo(40, 10);
-  expect(Number(centerLine.y2)).toBeCloseTo(Number(centerLine.y1), 10);
+  // Level to the picture, which a view not centred on x = 0 holds to about
+  // 1e-11 rad: the orbit controls' own rounding, over the 40 mm between.
+  expect(Number(centerLine.y2)).toBeCloseTo(Number(centerLine.y1), 8);
   expect(
     objects.flatMap(({ data }) =>
       data.objectKind === 'arc' ? [data.radius] : []

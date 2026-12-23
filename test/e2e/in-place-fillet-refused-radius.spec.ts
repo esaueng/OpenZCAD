@@ -79,6 +79,9 @@ test(
     await expect(done).toBeDisabled();
     // The radius 1 fillet is still what the model shows, not the cylinder.
     expect(await shownFaces(page)).toEqual([cylinder! + 2]);
+    await expect(bar).toContainText(
+      'Showing radius 1 mm, the last size that builds'
+    );
 
     // Options edits the same radius the chip does (the chip, still at the
     // edge, is covered by in-place-refused-value-chip.spec.ts).
@@ -95,7 +98,7 @@ test(
     const edit = page.getByRole('group', { name: 'Edit Fillet command' });
     await expect(edit).toBeVisible();
     await expect(page.getByTestId('command-handle-radius')).toHaveText(
-      'R 1.5 mm'
+      'Radius 1.5 mm'
     );
     await edit.getByRole('button', { name: 'Cancel' }).click();
     await expect(edit).toHaveCount(0);

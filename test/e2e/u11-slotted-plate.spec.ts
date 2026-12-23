@@ -489,7 +489,7 @@ test(
         const bar = page.getByRole('group', { name: 'Fillet command' });
         await expect(bar).toContainText('2 edges ·');
         await enterCommandValue(page, 'radius', '1');
-        await expect(chip).toHaveText('R 1 mm');
+        await expect(chip).toHaveText('Radius 1 mm');
         await finishInPlaceCommand(page, 'Fillet');
         await expect
           .poll(() => readBlend(canvas, 1), READY)
@@ -512,7 +512,7 @@ test(
       await expect(page.locator('.feature-row-main')).toHaveCount(3);
       await filletRow.click();
       await expect(historyEdit).toContainText('2 edges ·');
-      await expect(chip).toHaveText('R 1 mm');
+      await expect(chip).toHaveText('Radius 1 mm');
       await enterCommandValue(page, 'radius', '2');
       await expect
         .poll(() => readBlend(canvas, 2), READY)
@@ -527,7 +527,7 @@ test(
       );
 
       await filletRow.click();
-      await expect(chip).toHaveText('R 1 mm');
+      await expect(chip).toHaveText('Radius 1 mm');
       await enterCommandValue(page, 'radius', '2');
       await expect
         .poll(() => readBlend(canvas, 2), READY)
@@ -576,7 +576,7 @@ test(
       });
       await filletRow.click();
       await expect(historyEdit).toContainText('2 edges ·');
-      await expect(chip).toHaveText('R 2 mm');
+      await expect(chip).toHaveText('Radius 2 mm');
     });
     expect(errors).toEqual([]);
   }

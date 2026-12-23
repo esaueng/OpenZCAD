@@ -362,7 +362,6 @@ describe('token reach', () => {
       'viewer.css: .selection-callout.measurement-callout.selected': STAGE,
       'viewer.css: .direct-edit-hud': STAGE,
       'viewer.css: .move-gizmo-hud': STAGE,
-      'viewer.css: .move-gizmo-hud.is-active': STAGE,
       'workspace-column.css: .workspace.column-layout .sketch-dim-label': STAGE,
       "workspace-column.css: .workspace.column-layout .sketch-dim-label[data-editing='true']":
         STAGE
