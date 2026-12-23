@@ -18,8 +18,10 @@ import {
   loadLocalAppSettings,
   loadLocalAppSettingsFor,
   loadLocalAppSettingsRecord,
+  loadSharingClick,
   normalizeAppSettings,
   saveLocalAppSettings,
+  saveSharingClick,
   SETTINGS_MERGE_STATE_PREFIX
 } from '../apps/web/src/lib/appSettings';
 import {
@@ -506,6 +508,25 @@ describe('application settings', () => {
     expect(saveLocalAppSettings(edited, 7)).toBe(true);
     const clean = loadLocalAppSettingsRecord();
     expect(clean?.syncedRevision).toBe(7);
+  });
+
+  it('keeps the newest sharing click through a save of the settings', () => {
+    expect(loadSharingClick()).toBeNull();
+    const click = {
+      n: 2,
+      on: false,
+      userId: 'user_a',
+      settled: false,
+      sent: [5],
+      asOf: 4
+    };
+    saveSharingClick(click);
+    saveLocalAppSettings(DEFAULT_APP_SETTINGS, 5);
+    expect(loadSharingClick()).toEqual(click);
+    for (const junk of ['{', 'null', '{"n":2}']) {
+      window.localStorage.setItem('openzcad-sharing-click:v1', junk);
+      expect(loadSharingClick()).toBeNull();
+    }
   });
 
   it('round-trips what the account held, and whose account it was', () => {

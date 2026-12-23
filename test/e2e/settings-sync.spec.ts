@@ -431,3 +431,96 @@ test(
     await expect(sharingSwitch(second)).not.toBeChecked();
   }
 );
+
+test(
+  'a second tab whose save was held up never turns Project sharing on again',
+  { tag: '@ci-smoke' },
+  async ({ page, context }) => {
+    const server = settingsServer(withChanges(sharing(false)));
+    await openSignedIn(page, server);
+    await expect.poll(() => storedRevision(page)).toBe(5);
+    await openSettings(page, 'Account');
+    // Saved by the first tab only once the second has opened with it.
+    let save: () => void = () => undefined;
+    const saving = new Promise<void>((resolve) => {
+      save = resolve;
+    });
+    await page.route('**/api/settings', async (route) => {
+      await saving;
+      return route.fallback();
+    });
+    await sharingSwitch(page).check();
+    await expect.poll(() => storedRevision(page)).toBeNull();
+
+    const second = await context.newPage();
+    let send: () => void = () => undefined;
+    const sending = new Promise<void>((resolve) => {
+      send = resolve;
+    });
+    let held = 0;
+    await stubApi(second);
+    await server.serve(second);
+    await second.route('**/api/settings', async (route) => {
+      if (route.request().method() === 'PATCH') {
+        held += 1;
+        await sending;
+      }
+      return route.fallback();
+    });
+    await second.goto('/');
+    await expect.poll(() => held).toBe(1);
+
+    save();
+    await expect.poll(() => server.settings.collaboration.enabled).toBe(true);
+    await sharingSwitch(page).uncheck();
+    await expect.poll(() => server.settings.collaboration.enabled).toBe(false);
+    const saved = server.uploads.length;
+
+    send();
+    await changeAnotherSetting(second);
+    await expect
+      .poll(() => server.settings.general.reopenLastProject)
+      .toBe(false);
+    expect(
+      server.uploads
+        .slice(saved)
+        .map(({ collaboration }) => collaboration.enabled)
+    ).not.toContain(true);
+    await openSettings(second, 'Account');
+    await expect(sharingSwitch(second)).not.toBeChecked();
+  }
+);
+
+test(
+  'a second tab keeps Project sharing turned on in it before it reached the account',
+  { tag: '@ci-smoke' },
+  async ({ page, context }) => {
+    const server = settingsServer(withChanges(sharing(false)));
+    await openSignedIn(page, server);
+    await expect.poll(() => storedRevision(page)).toBe(5);
+
+    const second = await context.newPage();
+    let answer: () => void = () => undefined;
+    const reading = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    await stubApi(second);
+    await server.serve(second);
+    await second.route('**/api/settings', async (route) => {
+      await reading;
+      return route.fallback();
+    });
+    await second.goto('/');
+    await openSettings(second, 'Account');
+    await sharingSwitch(second).check();
+
+    await changeAnotherSetting(page);
+    await expect.poll(() => server.uploads.length).toBe(1);
+    expect(server.settings.collaboration.enabled).toBe(false);
+
+    answer();
+    await expect.poll(() => server.settings.collaboration.enabled).toBe(true);
+    await expect(sharingSwitch(second)).toBeChecked();
+    expect(server.settings.general.reopenLastProject).toBe(false);
+  }
+);

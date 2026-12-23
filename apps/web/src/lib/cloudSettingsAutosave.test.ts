@@ -15,7 +15,7 @@ import {
 import {
   assumedSettingsBase,
   type AccountSettingsBase,
-  type LocalAppSettingsRecord
+  type SharingClick
 } from './appSettings';
 import {
   CloudSettingsAutosave,
@@ -608,13 +608,25 @@ describe('saving only what this device changed (ADR-024 amendment 2026-12-22)', 
     };
   }
 
+  /** One browser's store of the newest sharing click, for all its tabs. */
+  function browser() {
+    let stored: string | null = null;
+    return {
+      load: () => (stored ? (JSON.parse(stored) as SharingClick) : null),
+      save: (click: SharingClick) => {
+        stored = JSON.stringify(click);
+      }
+    };
+  }
+
   function device(
     remote: ReturnType<typeof server>,
     stored: {
       settings: AppSettings;
       syncedRevision: number | null;
       base?: AccountSettingsBase;
-    }
+    },
+    sharingClicks = browser()
   ) {
     const connectivity = new TestConnectivity();
     const local: {
@@ -631,6 +643,7 @@ describe('saving only what this device changed (ADR-024 amendment 2026-12-22)', 
       initialSettings: stored.settings,
       initialSyncedRevision: stored.syncedRevision,
       initialBase: stored.base,
+      sharingClicks,
       api: { updateSettings, getSettings },
       connectivity,
       autosaveDelayMs: 25,
@@ -648,6 +661,9 @@ describe('saving only what this device changed (ADR-024 amendment 2026-12-22)', 
       page,
       updateSettings,
       getSettings,
+      sharingClicks,
+      /** Another tab, opened with what this one stored. */
+      openTab: () => device(remote, { ...local }, sharingClicks),
       /** The person changes something on the page. */
       edit(...changes: Change[]) {
         page.settings = changed(page.settings, ...changes);
@@ -830,7 +846,7 @@ describe('saving only what this device changed (ADR-024 amendment 2026-12-22)', 
       let page = tab;
       if (name === 'the page reloads first') {
         tab.autosave.dispose();
-        page = device(remote, { ...tab.local });
+        page = tab.openTab();
         page.open();
       }
       await vi.advanceTimersByTimeAsync(100);
@@ -968,19 +984,6 @@ describe('saving only what this device changed (ADR-024 amendment 2026-12-22)', 
   });
 
   describe('with another tab of the same browser', () => {
-    /** Reads the account and connects, with `stored` in the shared storage. */
-    function connect(
-      tab: ReturnType<typeof device>,
-      remote: ReturnType<typeof server>,
-      stored: LocalAppSettingsRecord
-    ) {
-      const read = remote.read();
-      tab.autosave.takeAccountSettings('user_a', read, {
-        settings: tab.page.settings,
-        stored
-      });
-      tab.autosave.connectSession('user_a', read);
-    }
     const off = sharing(false);
 
     it.each([
@@ -993,7 +996,7 @@ describe('saving only what this device changed (ADR-024 amendment 2026-12-22)', 
         const first = syncedDevice(remote);
         first.edit(sharing(true));
         // Opened while the "on" is unsaved.
-        const second = device(remote, { ...first.local });
+        const second = first.openTab();
         if (edits.length > 0) second.edit(...edits);
         await first.settle();
         first.edit(off);
@@ -1002,7 +1005,7 @@ describe('saving only what this device changed (ADR-024 amendment 2026-12-22)', 
         first.autosave.endSession();
         first.edit(theme('light'));
 
-        connect(second, remote, { ...first.local });
+        second.open();
         await second.settle();
         const expected = changed(settings(0), off, ...edits);
         expect(remote.row.settings).toEqual(expected);
@@ -1019,14 +1022,14 @@ describe('saving only what this device changed (ADR-024 amendment 2026-12-22)', 
       );
       first.edit(sharing(true));
       await first.settle();
-      const second = device(remote, { ...first.local });
+      const second = first.openTab();
       await vi.advanceTimersByTimeAsync(100);
       first.edit(off);
       await first.settle();
       expect(remote.row.revision).toBe(7);
       remote.change(sharing(true));
 
-      connect(second, remote, { ...first.local });
+      second.open();
       await second.settle();
       expect(remote.row).toMatchObject({
         revision: 8,
@@ -1040,12 +1043,13 @@ describe('saving only what this device changed (ADR-024 amendment 2026-12-22)', 
       const older = syncedDevice(remote);
       older.autosave.endSession();
       remote.change(theme('light'));
-      const tab = syncedDevice(remote);
+      const tab = older.openTab();
+      tab.open();
       tab.autosave.endSession();
       tab.edit(sharing(true));
       older.edit(units);
 
-      connect(tab, remote, { ...older.local });
+      tab.open();
       await tab.settle();
       expect(remote.row.settings).toEqual(
         changed(settings(0), theme('light'), sharing(true))
@@ -1057,13 +1061,13 @@ describe('saving only what this device changed (ADR-024 amendment 2026-12-22)', 
       const first = syncedDevice(remote);
       first.autosave.endSession();
       first.edit(sharing(true));
-      const second = device(remote, { ...first.local });
+      const second = first.openTab();
       second.open();
       await second.settle();
       second.edit(off);
       await second.settle();
 
-      connect(first, remote, { ...second.local });
+      first.open();
       await first.settle();
       expect(remote.row.settings.collaboration.enabled).toBe(false);
       expect(first.page.settings.collaboration.enabled).toBe(false);
@@ -1073,13 +1077,14 @@ describe('saving only what this device changed (ADR-024 amendment 2026-12-22)', 
       const remote = server(settings(0), 5);
       const older = syncedDevice(remote);
       older.autosave.endSession();
-      const tab = syncedDevice(remote);
+      const tab = older.openTab();
+      tab.open();
       tab.autosave.endSession();
       tab.edit(off, theme('light'));
-      const reloaded = device(remote, { ...tab.local });
+      const reloaded = tab.openTab();
       older.edit(units);
 
-      connect(reloaded, remote, { ...older.local });
+      reloaded.open();
       await reloaded.settle();
       const expected = changed(settings(0), off, theme('light'));
       expect(remote.row.settings).toEqual(expected);
@@ -1089,14 +1094,283 @@ describe('saving only what this device changed (ADR-024 amendment 2026-12-22)', 
     it('leaves an "on" to the tab that has not saved it, which may undo it', async () => {
       const remote = server(changed(settings(0), off), 5);
       const first = syncedDevice(remote);
-      const second = device(remote, { ...first.local });
+      const second = first.openTab();
       first.edit(sharing(true));
-      connect(second, remote, { ...first.local });
+      second.open();
       expect(second.autosave.hasPendingChanges).toBe(false);
       first.edit(off);
       await first.settle();
       expect(remote.row.settings.collaboration.enabled).toBe(false);
       expect(first.page.settings.collaboration.enabled).toBe(false);
+    });
+
+    /** Holds `tab`'s next save until the returned function is called. */
+    function holdSave(tab: ReturnType<typeof device>) {
+      const held = deferred<void>();
+      const save = tab.updateSettings.getMockImplementation()!;
+      tab.updateSettings.mockImplementationOnce(async (request) => {
+        await held.promise;
+        return save(request);
+      });
+      return () => held.resolve();
+    }
+
+    type Server = ReturnType<typeof server>;
+    const plain = (remote: Server) => remote;
+    /** Every read and save opens the account's sealed settings. */
+    const unlocked = (remote: Server) => {
+      const { read, save } = remote;
+      remote.read = () => ({
+        ...read(),
+        sealedSettings: 'AQ',
+        held: remote.row.settings
+      });
+      remote.save = (request) => ({
+        ...save.call(remote, request),
+        sealedSettings: 'AQ'
+      });
+      return remote;
+    };
+    /** Only the readable part is read and saved, the switch with it. */
+    const locked = (remote: Server) => {
+      const { read, save } = remote;
+      remote.read = () => ({ ...read(), sealedSettings: 'AQ', held: null });
+      remote.save = (request) => {
+        const { revision } = save.call(remote, request);
+        throw new SettingsSealDeferredError('unlock', revision);
+      };
+      return remote;
+    };
+    const accounts = [
+      ['readable', plain],
+      ['unlocked', unlocked],
+      ['locked', locked]
+    ] as const;
+
+    it.each(
+      accounts.flatMap(([name, kind]) => [
+        [`${name}, undone here`, kind, true] as const,
+        [`${name}, undone by another device`, kind, false] as const
+      ])
+    )(
+      'never repeats an "on" undone while its save was on the way (%s)',
+      async (_name, kind, here) => {
+        const remote = kind(server(changed(settings(0), off), 5));
+        const first = syncedDevice(remote);
+        first.edit(sharing(true));
+        const second = first.openTab();
+        second.edit(units);
+        second.open();
+        const send = holdSave(second);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(second.updateSettings).toHaveBeenCalledOnce();
+
+        await first.settle();
+        expect(remote.row).toMatchObject({
+          revision: 6,
+          settings: { collaboration: { enabled: true } }
+        });
+        if (here) {
+          first.edit(off);
+          await first.settle();
+        } else remote.change(off);
+        first.autosave.dispose();
+        const saves = remote.saves.length;
+
+        send();
+        await second.settle();
+        await vi.advanceTimersByTimeAsync(100);
+        await second.settle();
+        expect(remote.saves.length).toBeGreaterThan(saves);
+        for (const saved of remote.saves.slice(saves))
+          expect(saved).toEqual(changed(settings(0), off, units));
+        expect(second.page.settings).toEqual(changed(settings(0), off, units));
+      }
+    );
+
+    it.each(accounts)(
+      'keeps an "on" clicked in it when the other tab saves something else (%s)',
+      async (_name, kind) => {
+        const remote = kind(server(changed(settings(0), off), 5));
+        const first = syncedDevice(remote);
+        const second = first.openTab();
+        second.edit(sharing(true));
+        first.edit(theme('light'));
+        await first.settle();
+        expect(remote.row).toMatchObject({
+          revision: 6,
+          settings: { collaboration: { enabled: false } }
+        });
+
+        second.open();
+        await second.settle();
+        expect(remote.row.settings.collaboration.enabled).toBe(true);
+        expect(second.page.settings.collaboration.enabled).toBe(true);
+      }
+    );
+
+    it('keeps an "on" clicked in it after the other tab’s "off"', async () => {
+      const remote = server(settings(0), 5);
+      const first = syncedDevice(remote);
+      const second = first.openTab();
+      first.edit(off);
+      await first.settle();
+      // Shows the "on" from before, then the "off" it reads, then the click.
+      second.open();
+      const send = holdSave(second);
+      second.edit(sharing(true));
+      await vi.advanceTimersByTimeAsync(25);
+      first.edit(units);
+      await first.settle();
+      send();
+      await second.settle();
+      expect(remote.row).toMatchObject({
+        revision: 8,
+        settings: changed(settings(0), units)
+      });
+    });
+
+    it('never undoes a saved "on" with an older "off" of the other tab', async () => {
+      const remote = server(settings(0), 5);
+      const first = syncedDevice(remote);
+      first.connectivity.setOnline(false);
+      first.edit(off, units);
+      const second = first.openTab();
+      second.open();
+      second.edit(sharing(true), theme('light'));
+      await second.settle();
+      expect(remote.row.settings.collaboration.enabled).toBe(true);
+
+      first.connectivity.setOnline(true);
+      await first.settle();
+      const expected = changed(settings(0), units, theme('light'));
+      expect(remote.row.settings).toEqual(expected);
+      expect(first.page.settings).toEqual(expected);
+    });
+
+    it('never sends an "on" the other tab has undone but not saved', async () => {
+      const remote = server(changed(settings(0), off), 5);
+      const first = syncedDevice(remote);
+      first.connectivity.setOnline(false);
+      first.edit(sharing(true));
+      const second = first.openTab();
+      second.open();
+      first.edit(off);
+      await second.settle();
+      expect(remote.saves).toEqual([changed(settings(0), off)]);
+      expect(second.page.settings.collaboration.enabled).toBe(false);
+    });
+
+    it('turns off again an "on" undone while its save landed', async () => {
+      const remote = server(changed(settings(0), off), 5);
+      const first = syncedDevice(remote);
+      first.connectivity.setOnline(false);
+      first.edit(sharing(true));
+      const second = first.openTab();
+      second.open();
+      const send = holdSave(second);
+      await vi.advanceTimersByTimeAsync(0);
+      first.edit(off);
+      first.autosave.dispose();
+      send();
+      await second.settle();
+      await second.settle();
+      expect(remote.saves.map((saved) => saved.collaboration.enabled)).toEqual([
+        true,
+        false
+      ]);
+      expect(second.page.settings.collaboration.enabled).toBe(false);
+    });
+
+    it('saves an "off" the other tab still has when this one saved its "on"', async () => {
+      const remote = server(changed(settings(0), off), 5);
+      const first = syncedDevice(remote);
+      first.edit(sharing(true));
+      const second = first.openTab();
+      second.open();
+      const crossing = remote.read();
+      await vi.advanceTimersByTimeAsync(0);
+      await second.autosave.whenIdle();
+      expect(remote.row.settings.collaboration.enabled).toBe(true);
+      second.autosave.dispose();
+
+      // The value this tab's base has, and what a slow read still says.
+      first.edit(off);
+      expect(
+        first.autosave.takeAccountSettings('user_a', crossing, {
+          settings: first.page.settings
+        })
+      ).toBe(true);
+      await first.settle();
+      expect(remote.row.settings.collaboration.enabled).toBe(false);
+      expect(first.page.settings.collaboration.enabled).toBe(false);
+    });
+
+    it('never repeats an "on" the other tab sent without an answer', async () => {
+      const remote = server(changed(settings(0), off), 5);
+      const first = syncedDevice(remote);
+      first.edit(sharing(true));
+      const second = first.openTab();
+      first.updateSettings.mockImplementationOnce(async (request) => {
+        remote.save(request);
+        throw new TypeError('Failed to fetch');
+      });
+      await first.settle();
+      first.autosave.dispose();
+      remote.change(off);
+
+      second.open();
+      await second.settle();
+      expect(remote.row).toMatchObject({
+        revision: 7,
+        settings: { collaboration: { enabled: false } }
+      });
+      expect(second.page.settings.collaboration.enabled).toBe(false);
+    });
+
+    it('never repeats an "on" from before clicks were kept', async () => {
+      const remote = server(changed(settings(0), off), 5);
+      const stored = {
+        settings: settings(0),
+        syncedRevision: null,
+        base: {
+          userId: 'user_a',
+          revision: 5,
+          settings: changed(settings(0), off)
+        }
+      };
+      const first = device(remote, stored);
+      const second = device(remote, stored, first.sharingClicks);
+      first.open();
+      await first.settle();
+      expect(remote.row.settings.collaboration.enabled).toBe(true);
+      first.edit(off);
+      await first.settle();
+      second.open();
+      await second.settle();
+      expect(remote.row.settings.collaboration.enabled).toBe(false);
+    });
+
+    it('never applies a click for one account to another', async () => {
+      const first = syncedDevice(server(settings(0), 5));
+      first.connectivity.setOnline(false);
+      first.edit(off);
+      const other = server(settings(7), 3);
+      const second = device(other, { ...first.local }, first.sharingClicks);
+      second.open('user_b');
+      second.edit(units);
+      await second.settle();
+      expect(other.saves).toEqual([changed(settings(7), units)]);
+
+      // Nor does an "on" chosen there return to the first account.
+      const unshared = server(changed(settings(0), off), 9);
+      second.edit(off);
+      second.edit(sharing(true));
+      const back = device(unshared, { ...second.local }, first.sharingClicks);
+      back.open('user_a');
+      await back.settle();
+      expect(unshared.saves).toEqual([]);
+      expect(back.page.settings.collaboration.enabled).toBe(false);
     });
   });
 
