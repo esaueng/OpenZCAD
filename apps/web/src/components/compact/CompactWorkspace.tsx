@@ -74,6 +74,7 @@ import {
 } from './panelSheet';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
 import { TrayCaption } from './CompactTray';
+import { useEscapeReturn } from './useEscapeReturn';
 import { useStageRoom } from './useStageRoom';
 import { SheetHeadAction } from './sheetHeadAction';
 import { ContextTray } from './ContextTray';
@@ -309,6 +310,7 @@ export default function CompactWorkspace({
     observer.observe(chrome, { childList: true, subtree: true });
     return () => observer.disconnect();
   }, []);
+  useEscapeReturn(chromeRef, cardShown || commandRowPresent || sketch !== null);
   // A tray is the sheet's own root too: the sheet rests at peek on it.
   const hasRoot = hasSheetContent || trayShown || keypadUp;
   const { state, dispatch } = useSheet(hasRoot);

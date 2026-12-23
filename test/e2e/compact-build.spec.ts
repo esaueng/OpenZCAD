@@ -1503,6 +1503,50 @@ test.describe('Sketch in the compact workspace', () => {
     await expect(buildTray(page)).toBeVisible();
   });
 
+  test('gives the focus back to what started a tool Escape ends', async ({
+    page
+  }) => {
+    // It fell to the page, or to the sheet's height slider, whose ring ran
+    // round the whole row and under the tabs.
+    test.setTimeout(120_000);
+    await openCompact(page, SIZES[0], null);
+    const chooser = sheet(page).locator('.sketch-plane-prompt');
+    const verb = buildTray(page).getByRole('button', {
+      name: 'Sketch',
+      exact: true
+    });
+    // From All tools, then from the tray's own verb.
+    await launchFromAllToolsDirect(page, 'Create', 'Sketch');
+    await expect(chooser).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(chooser).toHaveCount(0);
+    await expect(verb).toBeFocused();
+    await verb.tap();
+    await expect(chooser).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(verb).toBeFocused();
+    // From the empty stage, whose own button is back by then.
+    const starter = page.getByRole('button', { name: 'Start a sketch' });
+    await starter.tap();
+    await expect(chooser).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(starter).toBeFocused();
+    // A tool that runs in the row, too.
+    const box = buildTray(page).getByRole('button', {
+      name: 'Box',
+      exact: true
+    });
+    await box.tap();
+    await expect(toolRow(page)).toBeVisible();
+    await expect
+      .poll(async () => {
+        await page.keyboard.press('Escape');
+        return toolRow(page).count();
+      })
+      .toBe(0);
+    await expect(box).toBeFocused();
+  });
+
   test('sketches on a picked face from its verb', async ({ page }) => {
     test.setTimeout(150_000);
     await openCompact(page, SIZES[0], buildDocument('Compact face sketch'));
