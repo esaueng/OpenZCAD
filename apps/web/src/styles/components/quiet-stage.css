@@ -6168,9 +6168,9 @@ button.model-panel-grip[aria-expanded='true'] {
   box-sizing: border-box;
   min-height: 24px;
   padding: 0 6px;
-  background: var(--color-bg);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
+  background: var(--field-bg);
+  border: var(--field-border);
+  border-radius: var(--radius-md);
 }
 
 .in-place-params-grid.is-compact
@@ -6219,9 +6219,9 @@ button.model-panel-grip[aria-expanded='true'] {
   box-sizing: border-box;
   min-height: 24px;
   padding: 0 6px;
-  background: var(--color-bg);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
+  background: var(--field-bg);
+  border: var(--field-border);
+  border-radius: var(--radius-md);
 }
 
 .in-place-params-section.is-boxed

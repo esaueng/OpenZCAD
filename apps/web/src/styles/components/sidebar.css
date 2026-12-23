@@ -1041,7 +1041,7 @@
   padding: 0 8px;
   color: var(--color-text-subtle);
   background: var(--field-bg);
-  border: 1px solid var(--field-border);
+  border: var(--field-border);
   border-radius: var(--radius-md);
 }
 

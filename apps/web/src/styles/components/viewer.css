@@ -611,9 +611,9 @@
   min-height: 28px;
   padding: 0 8px;
   box-sizing: border-box;
-  background: var(--color-bg);
-  border: var(--border-thin);
-  border-radius: var(--radius-sm);
+  background: var(--field-bg);
+  border: var(--field-border);
+  border-radius: var(--radius-md);
   /* The UI face with even-width digits: the mono face spread "6.5" out as
      "6 . 5" and drew a slashed zero. */
   font-family: var(--font-ui);

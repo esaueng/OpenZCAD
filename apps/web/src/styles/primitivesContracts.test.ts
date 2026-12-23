@@ -185,6 +185,30 @@ describe('shared switch, fields and menus', () => {
     );
   });
 
+  it('takes the field edge whole, which is a border and not a colour', () => {
+    // `1px solid var(--field-border)` is invalid: the field lost its edge.
+    const broken = sheets.flatMap(({ name, css }) =>
+      [
+        ...css.matchAll(
+          /(?:solid|dashed|border(?:-\w+)?-color:)\s*var\(--field-border\)/g
+        )
+      ].map(([found]) => `${name}: ${found}`)
+    );
+    expect(broken).toEqual([]);
+    // The two boxes that spelled their own look: a value in a tool's
+    // options, and the section's cut position.
+    for (const host of [
+      '.in-place-params-grid.is-compact > .in-place-param-value:not(.is-vector)',
+      '.rail-section-value'
+    ]) {
+      const body = sheets
+        .flatMap(({ css }) => rules(css))
+        .find(({ selector }) => selector === host)?.body;
+      expect(body).toMatch(/background:\s*var\(--field-bg\)/);
+      expect(body).toMatch(/border:\s*var\(--field-border\)/);
+    }
+  });
+
   it('never lets a host paint over a menu’s chevron', () => {
     // The chevron is a background image: a host's `background` shorthand
     // drops it (the phone's section plane read as a plain button). A host
