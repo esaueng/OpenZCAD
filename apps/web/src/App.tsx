@@ -4979,9 +4979,9 @@ export function App() {
       watch.checkNow();
     };
     window.addEventListener('online', onOnline);
-    const stopStale = onStaleChunk((unsettled) => {
-      // The connection failed it and is back: nothing to reload for.
-      if (unsettled && !isOffline()) {
+    const stopStale = onStaleChunk((downloadFailedOffline) => {
+      // The connection returned before this was heard: nothing to reload for.
+      if (downloadFailedOffline && !isOffline()) {
         watch.checkNow();
         return;
       }

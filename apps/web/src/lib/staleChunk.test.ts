@@ -1,12 +1,4 @@
-import {
-  afterAll,
-  afterEach,
-  beforeAll,
-  describe,
-  expect,
-  it,
-  vi
-} from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   isChunkLoadError,
   loadChunkRetryingFresh,
@@ -14,7 +6,6 @@ import {
   lazyWithStaleChunkNotice,
   loadRetryingOnReconnect,
   onStaleChunk,
-  RECONNECT_SETTLE_MS,
   refreshFailedChunk,
   watchPreloadErrors
 } from './staleChunk';
@@ -287,22 +278,21 @@ describe('loadWhenOnline', () => {
 });
 
 describe('loadRetryingOnReconnect', () => {
-  // One clock for all of them: the module keeps when a reconnect settles.
-  beforeAll(() => {
-    vi.useFakeTimers();
-  });
   afterEach(() => {
-    vi.advanceTimersByTime(RECONNECT_SETTLE_MS);
     vi.restoreAllMocks();
-  });
-  afterAll(() => {
-    vi.useRealTimers();
   });
 
   const chunkError = () =>
     new TypeError(
       'Failed to fetch dynamically imported module: https://zcad.app/assets/ViewerShell-x.js'
     );
+
+  /** What the preload helper does before the import rejects. */
+  const announce = (failure: Error) => {
+    const event = new Event('vite:preloadError');
+    Object.assign(event, { payload: failure });
+    window.dispatchEvent(event);
+  };
 
   it('waits for the connection after an offline chunk failure, then loads in place', async () => {
     // 13 November review I5: the surface used to reach the page's
@@ -322,7 +312,7 @@ describe('loadRetryingOnReconnect', () => {
     const event = new Event('vite:preloadError');
     Object.assign(event, { payload: failure });
     window.dispatchEvent(event);
-    await vi.advanceTimersByTimeAsync(0);
+    await nextTask();
     expect(load).toHaveBeenCalledOnce();
     expect(listener).not.toHaveBeenCalled();
     onLine.mockReturnValue(true);
@@ -333,76 +323,67 @@ describe('loadRetryingOnReconnect', () => {
     stopListening();
   });
 
-  it('retries quietly while a reconnect settles', async () => {
-    // Browsers report `online` before requests get through, and deliver the
-    // failure of a download begun offline after it; the workspace then kept
-    // a Reload chip for a chunk that had loaded.
+  it('tries again when a download begun offline fails just after the reconnect', async () => {
+    // Browsers can deliver that failure once `onLine` is true again; the
+    // workspace then kept a Reload chip for a chunk that had loaded.
     const onLine = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
-    window.dispatchEvent(new Event('offline'));
-    onLine.mockReturnValue(true);
-    window.dispatchEvent(new Event('online'));
     const listener = vi.fn();
     const stopListening = onStaleChunk(listener);
     const stopWatching = watchPreloadErrors(window);
+    let fail!: (error: Error) => void;
     const load = vi
       .fn<() => Promise<string>>()
-      .mockImplementationOnce(() => {
-        const failure = chunkError();
-        const event = new Event('vite:preloadError');
-        Object.assign(event, { payload: failure });
-        window.dispatchEvent(event);
-        return Promise.reject(failure);
-      })
+      .mockReturnValueOnce(new Promise((_, reject) => (fail = reject)))
       .mockResolvedValue('chunk');
     const result = loadRetryingOnReconnect(load);
-    await vi.advanceTimersByTimeAsync(1_000);
+    onLine.mockReturnValue(true);
+    const failure = chunkError();
+    announce(failure);
+    fail(failure);
     await expect(result).resolves.toBe('chunk');
+    await nextTask();
     expect(load).toHaveBeenCalledTimes(2);
     expect(listener).not.toHaveBeenCalled();
     stopWatching();
     stopListening();
   });
 
-  it('rejects a chunk that still fails once the connection has settled', async () => {
-    // No `online` event: the state alone must end the retries.
-    const onLine = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
-    window.dispatchEvent(new Event('offline'));
-    onLine.mockReturnValue(true);
-    const load = vi.fn(() => Promise.reject(chunkError()));
-    const result = expect(loadRetryingOnReconnect(load)).rejects.toThrow(
-      'dynamically imported'
-    );
-    await vi.advanceTimersByTimeAsync(RECONNECT_SETTLE_MS + 250);
-    await result;
-    expect(load.mock.calls.length).toBeLessThanOrEqual(10);
-  });
-
-  it('puts a preload error down to the connection until it has settled', () => {
+  it('leaves a failure it gave up on to the preload watch', async () => {
+    // The section follower reports through the watch alone, and a browser
+    // may reject every try with the one error it kept.
     const onLine = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
     const listener = vi.fn();
     const stopListening = onStaleChunk(listener);
     const stopWatching = watchPreloadErrors(window);
-    const announce = () => {
-      const event = new Event('vite:preloadError');
-      Object.assign(event, {
-        payload: new TypeError(
-          'Failed to fetch dynamically imported module: https://zcad.app/assets/savedViews-x.js'
-        )
-      });
-      window.dispatchEvent(event);
-    };
-    // Announced offline, heard once the connection is back.
-    announce();
+    const failure = chunkError();
+    const load = vi.fn(() => {
+      onLine.mockReturnValue(true);
+      announce(failure);
+      return Promise.reject(failure);
+    });
+    await expect(loadRetryingOnReconnect(load)).rejects.toBe(failure);
+    await nextTask();
+    // Both announcements are of the one error, given up by now.
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(listener).toHaveBeenCalledWith(false);
+    stopWatching();
+    stopListening();
+  });
+
+  it('reports a plain import by the connection it failed on', async () => {
+    const onLine = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+    const listener = vi.fn();
+    const stopListening = onStaleChunk(listener);
+    const stopWatching = watchPreloadErrors(window);
+    // Failed offline, heard once the connection is back.
+    announce(chunkError());
     onLine.mockReturnValue(true);
-    vi.advanceTimersByTime(0);
-    // Announced just after it returned.
-    announce();
-    vi.advanceTimersByTime(0);
-    expect(listener.mock.calls).toEqual([[true], [true]]);
-    vi.advanceTimersByTime(RECONNECT_SETTLE_MS);
-    announce();
-    vi.advanceTimersByTime(0);
-    expect(listener.mock.calls).toEqual([[true], [true], [false]]);
+    await nextTask();
+    // Failed online just after: nobody tries it again, so a missing chunk
+    // must still offer its Reload.
+    announce(chunkError());
+    await nextTask();
+    expect(listener.mock.calls).toEqual([[true], [false]]);
     stopWatching();
     stopListening();
   });
