@@ -531,6 +531,8 @@
   color: var(--color-text-subtle);
   font-family: var(--font-mono);
   font-size: var(--fs-mini);
+  /* Its line box stood out of the top of the ruler, which cut the digits. */
+  line-height: 1;
   white-space: nowrap;
 }
 
@@ -764,9 +766,31 @@
     grid-template-columns: 110px minmax(0, 1fr);
   }
 
-  /* The sidebar sits above it here, not beside it: use the full width. */
+  /* The sidebar sits above it here, not beside it: use the width up to the
+     instrument rail, which stands down the stage's right edge at this
+     height and took the taps meant for Close. */
   .motion-timeline-floating {
     left: var(--island-gap);
+    right: calc(var(--rail-w) + var(--island-gap) * 2);
+  }
+
+  /* The scale bar has no corner left under either bar. */
+  .viewer-area:has(.assembly-player, .motion-timeline-floating)
+    .viewport-scale-indicator {
+    visibility: hidden;
+  }
+
+  /* The player stands over the notices' own row here, so they stand on it,
+     and the view cube, over the bar's right end, clear of it. */
+  .app-shell:not([data-shell='compact']) .viewer-area:has(.assembly-player) {
+    --lane-base: calc(var(--island-gap) * 4 + var(--command-bar-h) + 96px);
+  }
+
+  .app-shell:not([data-shell='compact'])
+    .workspace.column-layout
+    .viewer-area:has(.assembly-player)
+    .viewer-rail-stack {
+    bottom: var(--lane-base);
   }
 
   /* And the sidebar ends above it, at the stage's foot claim, which the
@@ -782,13 +806,32 @@
   }
 
   .assembly-player {
+    left: var(--island-gap);
+    right: calc(var(--rail-w) + var(--island-gap) * 2);
     bottom: calc(var(--island-gap) * 3 + var(--command-bar-h) + 36px);
     gap: 6px;
+    max-width: none;
+    transform: none;
   }
 
   .assembly-player-study,
   .assembly-player-name {
     max-width: 96px;
+  }
+
+  /* The name keeps its width; the slider gives. */
+  .assembly-player-slider {
+    flex-basis: 80px;
+  }
+}
+
+/* Beside the rail a phone has room for the controls and one word: the
+   animation's name, since the slider shows the time as well. */
+@media (max-width: 520px) {
+  .app-shell:not([data-shell='compact'])
+    .assembly-player
+    > .assembly-player-time {
+    display: none;
   }
 }
 

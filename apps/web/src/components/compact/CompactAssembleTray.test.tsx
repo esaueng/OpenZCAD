@@ -19,6 +19,7 @@ import { AppShell } from '../AppShell';
 import './CompactWorkspace';
 import CompactAssembleTray, {
   ASSEMBLE_PAGE_SECTIONS,
+  motionPageSections,
   type CompactAssembleTrayProps
 } from './CompactAssembleTray';
 import type { CompactChromeProps } from './compactSlots';
@@ -265,10 +266,20 @@ describe('Assemble’s compact tray', () => {
       within(timeline).getByRole('button', { name: 'Next key' })
     ).toBeInTheDocument();
     expect(timeline).not.toHaveClass('motion-timeline-floating');
+    // The timeline is what the page is for now: what sets up other motion
+    // stood over it and put it below the sheet's fold.
+    expect(screen.queryByRole('region', { name: 'Motion' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Positions' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Close sheet' }));
     await waitFor(() =>
       expect(getAssemblyRuntime().selectedStudyId).toBeNull()
     );
+  });
+
+  it('keeps saved positions in reach of an open animation', () => {
+    expect(motionPageSections(false, 0)).toBe(ASSEMBLE_PAGE_SECTIONS.motion);
+    expect(motionPageSections(true, 0)).toEqual(['studies']);
+    expect(motionPageSections(true, 2)).toEqual(['positions', 'studies']);
   });
 
   it('says there is nothing to play with only a rigid joint', async () => {

@@ -81,6 +81,30 @@
   );
 }
 
+/* The scale bar keeps the corner beside the sidebar, as it does beside a
+   docked panel: a long sidebar ends where the bar's upper half began, and
+   covered it. The timeline takes that corner while an animation is open, and
+   the bar stands on it. A phone's sidebar is the stage's width. */
+@media (min-width: 621px) {
+  .workspace.column-layout
+    .viewer-area:has(> .assembly-panel-float)
+    .viewport-scale-indicator {
+    left: calc(
+      var(--island-gap) * 2 + var(--left-dock-w, 0px) +
+        var(--assembly-sidebar-w)
+    );
+  }
+
+  .workspace.column-layout
+    .viewer-area:has(> .assembly-panel-float):has(.motion-timeline-floating)
+    .viewport-scale-indicator {
+    bottom: calc(
+      var(--island-gap) * 3 + var(--command-bar-h) +
+        var(--motion-timeline-h, 0px)
+    );
+  }
+}
+
 /* A phone's stage beside the sidebar left the rows 180px (150px at 360px),
    so a refusal's reason and a long file name stood in a narrow column,
    eight or nine letters a line (#2420). Over the sidebar's foot they take
@@ -646,26 +670,51 @@
 
 /* In the sidebar Activate waits for the row's hover or its own focus, over
    the row's value: kept in every row, it took the room the names needed.
-   A touch screen has no hover, and keeps it in the row. */
-@media (hover: hover) {
-  .assembly-panel-float .assembly-row-line > .assembly-row-text-action {
-    position: absolute;
-    top: 0;
-    bottom: 0;
-    right: 26px;
-    padding-left: 20px;
-    background: linear-gradient(to right, transparent, var(--row-surface) 20px);
-    opacity: 0;
-  }
+   A touch screen has no hover: there a tap on the row itself does it. */
+.assembly-panel-float .assembly-row-line > .assembly-row-text-action {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: var(--row-pin-w, 26px);
+  padding-left: 20px;
+  background: linear-gradient(to right, transparent, var(--row-surface) 20px);
+  opacity: 0;
+}
 
-  .assembly-panel-float
-    .assembly-row-line:is(
-      :hover,
-      :has(> .assembly-row-text-action:focus-visible)
-    )
-    > .assembly-row-text-action {
-    opacity: 1;
+/* Not on the active part's row, which the accent already names, nor where
+   it cannot be used. */
+.assembly-panel-float
+  .assembly-row-line:hover
+  > .assembly-row-text-action:not([aria-pressed='true'], :disabled),
+.assembly-panel-float
+  .assembly-row-line
+  > .assembly-row-text-action:focus-visible {
+  opacity: 1;
+}
+
+.assembly-panel-float
+  .assembly-row-line
+  > .assembly-row-text-action:is([aria-pressed='true'], :disabled) {
+  pointer-events: none;
+}
+
+@media (hover: none) {
+  .assembly-panel-float .assembly-row-line > .assembly-row-text-action {
+    pointer-events: none;
   }
+}
+
+/* One word at a time in that corner: over the end of "Not joined", the
+   active part read "Not Active". */
+.assembly-panel-float
+  .assembly-row-line:hover:has(
+    > .assembly-row-text-action:not([aria-pressed='true'], :disabled)
+  )
+  .assembly-row-value,
+.assembly-panel-float
+  .assembly-row-line:has(> .assembly-row-text-action:focus-visible)
+  .assembly-row-value {
+  opacity: 0;
 }
 
 .assembly-name-field {
@@ -1240,6 +1289,20 @@
   display: flex;
   align-items: center;
   gap: var(--sp-2);
+}
+
+/* Two menus side by side had a pixel too little for "Back and forth" and
+   "Normal · 1.5 s", their own defaults. Each keeps the width of its longest
+   choice, and they wrap where the two do not fit, as the joint's Playback
+   does. */
+.assembly-setup-cycle {
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+}
+
+.assembly-setup-cycle > .assembly-select {
+  flex: 1 0 auto;
+  max-width: 100%;
 }
 
 .assembly-setup-axis > button {

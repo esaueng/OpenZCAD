@@ -181,7 +181,7 @@ test('edits a 33-feature history, refuses invalid geometry, undoes, redoes and e
     });
     await field.press('Enter');
     await expect(page.getByRole('contentinfo')).toContainText(
-      'Parameter box_width updated.',
+      'Parameter Box width updated.',
       { timeout: 120_000 }
     );
     await expect.poll(bounds).not.toBe(previous);

@@ -362,7 +362,7 @@ test('private holder survives sustained edits, retirement, refusal and worker re
       await field.press('Enter');
       await expect(
         page.getByRole('contentinfo').getByRole('status')
-      ).toContainText('Parameter holder_height updated.', { timeout: 180_000 });
+      ).toContainText('Parameter Holder height updated.', { timeout: 180_000 });
       await expect
         .poll(
           () =>
@@ -486,7 +486,7 @@ test('private holder survives sustained edits, retirement, refusal and worker re
   await field.fill(String(initial + 13));
   await field.press('Enter');
   await expect(page.getByRole('contentinfo').getByRole('status')).toContainText(
-    'Parameter holder_height updated.',
+    'Parameter Holder height updated.',
     { timeout: 180_000 }
   );
   await ready(page);

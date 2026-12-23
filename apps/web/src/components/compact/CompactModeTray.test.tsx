@@ -736,6 +736,71 @@ describe('the compact Tweak tray', () => {
     );
   });
 
+  it('asks for the model above the sheet again once the keypad raises it', async () => {
+    // The value previews on the model as it is typed; the keypad's sheet
+    // rose over it and nothing asked for it back.
+    const onStageCovered = vi.fn<RequestClearStage>(() => () => {});
+    let height = 300;
+    const watching = new Set<() => void>();
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(private readonly run: () => void) {}
+        observe() {
+          watching.add(this.run);
+        }
+        unobserve() {}
+        disconnect() {
+          watching.delete(this.run);
+        }
+      }
+    );
+    const box = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(() => new DOMRect(0, 0, 390, height));
+    try {
+      render(
+        shell(
+          'tweak',
+          <CompactModeTray mode="tweak" {...tweakProps()} />,
+          onStageCovered
+        )
+      );
+      fireEvent.click(await trayButton('Tweak tools', 'Parameters'));
+      await waitFor(() => expect(onStageCovered).toHaveBeenCalledTimes(1));
+      fireEvent.click(
+        await screen.findByRole('button', { name: 'Edit Width' })
+      );
+      await screen.findByRole('dialog', { name: /value$/ });
+      height = 420;
+      act(() => {
+        for (const run of [...watching]) run();
+      });
+      await waitFor(() => expect(onStageCovered).toHaveBeenCalledTimes(2));
+      expect(onStageCovered.mock.lastCall![0]?.giveBack).toBeFalsy();
+    } finally {
+      box.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('says what stands under a refused keypad value', async () => {
+    const props = tweakProps({
+      onSetParameter: vi.fn(
+        async () =>
+          'Feature "Mount hole cut": Subtract refused: "Hole" could not be subtracted from "Plate" exactly.\nkernel: failed'
+      )
+    });
+    render(shell('tweak', <CompactModeTray mode="tweak" {...props} />));
+    fireEvent.click(await trayButton('Tweak tools', 'Parameters'));
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Increase Width' })
+    );
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      '“Mount hole cut” cannot be cut at this value. Still 20 mm.'
+    );
+  });
+
   it('cancels a keypad draft left by the sheet’s Close', async () => {
     const props = tweakProps();
     render(shell('tweak', <CompactModeTray mode="tweak" {...props} />));

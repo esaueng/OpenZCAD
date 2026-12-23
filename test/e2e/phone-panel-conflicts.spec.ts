@@ -808,6 +808,42 @@ test('the animation timeline keeps its own band under the Assemble sidebar (UX-0
   ).toBeVisible();
 });
 
+test('the player and the timeline stand clear of the tool rail on a short phone', async ({
+  page
+}) => {
+  // Safari with its bars up: the rail reached the player's Loop and the
+  // timeline's Close, and took their taps.
+  test.setTimeout(120_000);
+  await stubApi(page, { commandFoldClosed: true });
+  await page.setViewportSize({ width: 393, height: 660 });
+  await page.goto('/');
+  await page.getByRole('button', { name: /^Open demo: Scissors/ }).tap();
+  await page.getByRole('button', { name: 'View', exact: true }).tap();
+  const player = page.getByRole('group', { name: 'Motion player' });
+  await expect(player).toBeVisible({ timeout: 60_000 });
+  for (const name of ['Play', 'Loop'])
+    await expect
+      .poll(() => reachable(player.getByRole('button', { name, exact: true })))
+      .toBe(true);
+  // And the view cube clear of the player.
+  const bar = (await player.boundingBox())!;
+  const cube = (await page.locator('.orientation-widget').boundingBox())!;
+  expect(cube.y + cube.height).toBeLessThanOrEqual(bar.y);
+
+  await page.getByRole('button', { name: 'Assemble', exact: true }).tap();
+  await page
+    .getByRole('complementary', { name: 'Assembly' })
+    .getByRole('button', { name: 'Add animation' })
+    .tap();
+  const timeline = page.locator('.motion-timeline-floating');
+  await expect(timeline).toBeVisible();
+  await expect
+    .poll(() =>
+      reachable(timeline.getByRole('button', { name: 'Close animation' }))
+    )
+    .toBe(true);
+});
+
 test('opened view tools stand over the measurement workbench and close from their toggle (UX-011)', async ({
   page
 }) => {

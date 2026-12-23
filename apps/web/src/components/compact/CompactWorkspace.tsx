@@ -734,7 +734,8 @@ export default function CompactWorkspace({
   // sheets it leaves alone: a phone's held upright under a running tool,
   // whose picks and handles stay where they were tapped (the viewer lifts a
   // covered handle clear itself), and the tray come up for a line saying
-  // why a verb is off.
+  // why a verb is off. A keypad typing into an open page (Tweak's
+  // parameters) is neither: the model is what the value previews on.
   const sideSheet = useMediaQuery(COMPACT_SIDE_SHEET_MEDIA);
   const stageHasModel = workspaceMode !== 'drawing';
   useStageRoom({
@@ -745,7 +746,12 @@ export default function CompactWorkspace({
     asks:
       state.detent === 'half' &&
       !(trayOnly && state.stack.length === 0) &&
-      (tablet || sideSheet || !(commandRowPresent || keypadUp)),
+      (tablet ||
+        sideSheet ||
+        !(
+          commandRowPresent ||
+          (keypadUp && (sketch !== null || state.stack.length === 0))
+        )),
     turns: stageHasModel && !sketch,
     tablet: tabletLayout
   });

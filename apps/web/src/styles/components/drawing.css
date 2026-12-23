@@ -1154,18 +1154,6 @@
   .drawing-rail-group {
     display: contents;
   }
-
-  .drawing-stage-notes {
-    position: static;
-    order: -1;
-    flex: 0 0 auto;
-    align-items: stretch;
-  }
-
-  .drawing-stage-notes > .drawing-banner,
-  .drawing-stage-notes > .drawing-tool-hint {
-    max-width: none;
-  }
 }
 
 @media (max-width: 520px) {

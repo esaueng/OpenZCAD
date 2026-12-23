@@ -22560,7 +22560,14 @@ export function App() {
     } else {
       setToast(null);
     }
-    setStatus(historyStepMessage('undo', label));
+    setStatus(historyStepMessage('undo', label, parameterLabel));
+  }
+
+  /** What a parameter's row calls it, for the notices that name one. */
+  function parameterLabel(name: string): string {
+    const live = managerRef.current?.document;
+    const known = live && listParameters(live).find((p) => p.name === name);
+    return parameterDisplayName(name, known?.description);
   }
 
   function handleRedo() {
@@ -22631,7 +22638,7 @@ export function App() {
       };
     }
     setToast(null);
-    setStatus(historyStepMessage('redo', label));
+    setStatus(historyStepMessage('redo', label, parameterLabel));
   }
 
   /**
@@ -31671,9 +31678,7 @@ export function App() {
         if (detail)
           parameterRefusalDetails.current.set(name, { message, detail });
         else parameterRefusalDetails.current.delete(name);
-        const label = existing
-          ? parameterDisplayName(name, existing.description)
-          : name;
+        const label = existing ? parameterLabel(name) : name;
         setStatus(
           existing
             ? `Parameter ${label} was not changed.`
@@ -31753,7 +31758,7 @@ export function App() {
           };
         }
       }
-      setStatus(`Checking ${name}…`);
+      setStatus(`Checking ${parameterLabel(name)}…`);
       // Pattern spacing and step count too: a copy left where the old value
       // put it would disagree with the label reading the new one.
       const resolved = await resolveSketchesForValueChange(
@@ -31815,7 +31820,9 @@ export function App() {
         );
       }
       setStatus(
-        added ? `Added parameter ${name}.` : `Parameter ${name} updated.`
+        added
+          ? `Added parameter ${name}.`
+          : `Parameter ${parameterLabel(name)} updated.`
       );
       return { kind: 'applied' };
     };
@@ -31823,7 +31830,7 @@ export function App() {
     setParameterCandidate(null);
     try {
       if (patchApplyRef.current) {
-        setStatus(`Checking ${name}…`);
+        setStatus(`Checking ${parameterLabel(name)}…`);
         await patchApplyRef.current;
       }
       let base = manager.document;
@@ -31844,7 +31851,10 @@ export function App() {
       }
     } catch (error) {
       return refuse(
-        errorMessage(error, `Parameter ${name} could not be updated.`)
+        errorMessage(
+          error,
+          `Parameter ${parameterLabel(name)} could not be updated.`
+        )
       );
     } finally {
       if (parameterEditRequest.current === request) {

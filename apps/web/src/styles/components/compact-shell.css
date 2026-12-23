@@ -80,6 +80,15 @@
   overflow: hidden;
 }
 
+/* Draw's sheet covers the stage, not the scene's bleed past it: with a page
+   open on an iPad, the live model and its grid showed around the page,
+   beside the paper. Nothing of the scene is on show there. */
+.app-shell[data-shell='compact']
+  .viewer-area:has(> .stage-takeover)
+  .viewer-host {
+  visibility: hidden;
+}
+
 /* Typing into a sheet page on a touch screen (All tools' search, a
    name): the on-screen keyboard stands where the tabs were, so they go,
    as a phone's tab bar does, and their row is the page's room for what the
@@ -1956,6 +1965,8 @@
 .app-shell[data-shell='compact']:has(.drawing-workspace) {
   --compact-notice-drop: calc(var(--compact-target) + var(--sp-2));
   --compact-notice-clear: 0px;
+  /* One ground under the paper and the page open beside it. */
+  background: var(--color-bg);
 }
 
 /* The line itself takes no tap, on the stage or on the sheet's layer: over
@@ -2294,6 +2305,36 @@
   .compact-sheet:has(> .compact-sheet-foot > .numeric-keypad)
   > .compact-sheet-body {
   max-height: 148px;
+}
+
+/* On a phone the pad alone takes the foot of the stage, and every row kept
+   over it hides more of the model the value is typed for: the list is the
+   one row being edited, centred whatever scrolled it there. */
+@media (orientation: portrait) {
+  .app-shell[data-shell='compact']:not([data-tablet])
+    .compact-sheet:has(> .compact-sheet-foot > .numeric-keypad)
+    > .compact-sheet-body {
+    max-height: 64px;
+    scroll-snap-type: y mandatory;
+  }
+
+  .app-shell[data-shell='compact']:not([data-tablet])
+    .compact-sheet:has(> .compact-sheet-foot > .numeric-keypad)
+    .compact-param {
+    scroll-snap-align: center;
+  }
+}
+
+/* A short phone has no room for that row either. The pad names the value
+   and shows it, so the list waits under it until it closes. */
+@media (orientation: portrait) and (max-height: 700px) {
+  .app-shell[data-shell='compact']:not([data-tablet])
+    .compact-sheet:has(> .compact-sheet-foot > .numeric-keypad)
+    > .compact-sheet-body {
+    max-height: 0;
+    padding-block: 0;
+    visibility: hidden;
+  }
 }
 
 /* Over the tray alone the pad is the sheet: the row it stands on has
@@ -3707,6 +3748,22 @@
 
 .compact-stage-tray .assembly-player-study {
   height: var(--compact-target);
+}
+
+/* A phone has no room for the animation's name beside its controls and the
+   time: once Stop joined them it was down to "P.". The one animation there
+   is needs no name; with several, the picker stays and the time goes, which
+   the slider shows as well. */
+.app-shell:not([data-tablet])
+  .compact-stage-tray
+  :is(.assembly-player-name, .assembly-player-study ~ .assembly-player-time) {
+  display: none;
+}
+
+.app-shell:not([data-tablet])
+  .compact-stage-tray
+  > .assembly-player:has(> .assembly-player-name) {
+  padding-left: var(--sp-1);
 }
 
 /* A sketch's notices ("Sketching on the XY plane") stand at the stage's
@@ -5705,6 +5762,17 @@
 .app-shell[data-shell='compact'] .drawing-canvas-area {
   flex-direction: column;
   padding: calc(var(--compact-target) + var(--sp-2)) 0 0;
+}
+
+/* What stops the sheet stands under its chip and zoom, not over them. */
+.app-shell[data-shell='compact'] .drawing-stage-notes {
+  position: static;
+  flex: 0 0 auto;
+  align-items: stretch;
+}
+
+.app-shell[data-shell='compact'] .drawing-stage-notes > .drawing-banner {
+  max-width: none;
 }
 
 /* No tool rail here: the tools are in the tray. */

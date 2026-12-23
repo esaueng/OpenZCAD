@@ -406,7 +406,13 @@ test("dimensions a cylinder's height and Ø off its rims' silhouettes", async ({
     canvas.locator('[data-view="front"]:not(.is-placeholder)')
   ).toHaveCount(1, { timeout: 20_000 });
   const tools = drawings.getByRole('toolbar', { name: 'Annotation tools' });
+  // Arming a tool leaves the paper where it is: on a laptop its hint took a
+  // row of the stage, and the paper shrank under the pointer going to it.
+  const paper = drawings.locator('.drawing-paper');
+  const atRest = await paper.boundingBox();
   await tools.getByRole('button', { name: 'Vertical' }).click();
+  await expect(drawings.locator('.drawing-tool-hint')).toBeVisible();
+  expect(await paper.boundingBox()).toEqual(atRest);
   let front = await frontViewBox(canvas);
   // Just inside the rims' right ends: the bottom and top rims seen side-on.
   const inset = 1.5 * front.pxPerMm;
