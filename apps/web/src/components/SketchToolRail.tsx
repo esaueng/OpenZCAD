@@ -721,10 +721,15 @@ function useRoomOverPanelLane(
 ) {
   useLayoutEffect(() => {
     const flyouts = ref.current;
-    const lane = flyouts
-      ?.closest('.viewer-area')
-      ?.querySelector('.stage-right');
-    if (!open || !flyouts || !lane || typeof ResizeObserver === 'undefined')
+    const stage = flyouts?.closest('.viewer-area');
+    const lane = stage?.querySelector('.stage-right');
+    if (
+      !open ||
+      !flyouts ||
+      !stage ||
+      !lane ||
+      typeof ResizeObserver === 'undefined'
+    )
       return;
     const measure = () => {
       const panel = lane
@@ -749,7 +754,17 @@ function useRoomOverPanelLane(
     const observer = new ResizeObserver(measure);
     observer.observe(lane);
     if (flyouts.parentElement) observer.observe(flyouts.parentElement);
-    return () => observer.disconnect();
+    // A status that wraps, or a command's bar, moves the lane up without
+    // resizing it: each publishes its height on the stage.
+    const moved = new MutationObserver(measure);
+    moved.observe(stage, {
+      attributes: true,
+      attributeFilter: ['style', 'class']
+    });
+    return () => {
+      observer.disconnect();
+      moved.disconnect();
+    };
   }, [ref, open]);
 }
 
