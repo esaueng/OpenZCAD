@@ -16,7 +16,6 @@ export interface MeasurementCloudSyncAgentProps {
   /** Shows a record that the device already holds. */
   applyRecord(record: StoredMeasurementRecord): void;
   loadLocal(projectId: string): Promise<StoredMeasurementRecord | null>;
-  /** The conditional write, `replaceProjectMeasurements`. */
   saveLocal(
     record: StoredMeasurementRecord,
     known?: StoredMeasurementRecord
@@ -50,9 +49,6 @@ export function MeasurementCloudSyncAgent({
         if (seenRef.current !== shown) return false;
         const { record: answer } = result;
         if (!answer) return true;
-        // Nor is a later edit undone while the device does not hold it yet.
-        if (Date.parse(answer.updatedAt) < Date.parse(shown.updatedAt))
-          return false;
         if (measurementRecordId(answer) !== measurementRecordId(shown)) {
           seenRef.current = answer;
           applyRecord(answer);
@@ -70,12 +66,7 @@ export function MeasurementCloudSyncAgent({
   useEffect(() => {
     const previous = seenRef.current;
     seenRef.current = record;
-    if (record === savedRef.current) {
-      // Not an answer of the watcher's: the workbench took over a list
-      // another tab saved on this device.
-      if (record !== previous) watcherRef.current?.reload();
-      return;
-    }
+    if (record === savedRef.current) return;
     // The account may take this edit before the device does. Whatever comes
     // next is then a change, even back to what the device holds now.
     savedRef.current = null;

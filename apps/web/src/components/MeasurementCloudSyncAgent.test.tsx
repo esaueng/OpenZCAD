@@ -6,7 +6,6 @@ import { createProjectDocument } from '@openzcad/document-core';
 import { toBodyId, toUserId, type ProjectDocument } from '@openzcad/shared';
 import {
   loadProjectMeasurements,
-  replaceProjectMeasurements,
   saveProjectMeasurements
 } from '../lib/localProjectStore';
 import {
@@ -16,6 +15,7 @@ import {
 import type * as LocalProjectStore from '../lib/localProjectStore';
 import {
   measurementEditedAt,
+  measurementRecordAfterWrite,
   type StoredMeasurementRecord
 } from '../lib/measurementRecord';
 import type { Measurement } from '../lib/measurements';
@@ -24,7 +24,6 @@ import { MeasurementCloudSyncAgent } from './MeasurementCloudSyncAgent';
 
 vi.mock('../lib/localProjectStore', () => ({
   loadProjectMeasurements: vi.fn(),
-  replaceProjectMeasurements: vi.fn(),
   saveProjectMeasurements: vi.fn()
 }));
 
@@ -91,21 +90,12 @@ beforeEach(() => {
   vi.mocked(loadProjectMeasurements).mockImplementation(async () =>
     structuredClone(device)
   );
-  store.mockReset().mockImplementation(async (value) => {
-    device = structuredClone(value);
+  store.mockReset().mockImplementation(async (value, known) => {
+    // The rule of the real store.
+    const next = measurementRecordAfterWrite(device ?? undefined, value, known);
+    device = structuredClone(next);
+    return next === value;
   });
-  // The rule of the real store, which the two-tab cases use.
-  vi.mocked(replaceProjectMeasurements).mockImplementation(
-    async (value, known = value) => {
-      const heldAt = device ? Date.parse(device.updatedAt) : -Infinity;
-      const written =
-        heldAt < Date.parse(value.updatedAt) ||
-        (heldAt === Date.parse(known.updatedAt) &&
-          (!device?.measurements.length || known.measurements.length > 0));
-      if (written) await store(value);
-      return written;
-    }
-  );
   get.mockReset().mockImplementation(async () => {
     if (held) await new Promise<void>((resolve) => held!.push(resolve));
     if (!online) throw new Error('offline');
@@ -142,14 +132,18 @@ async function answer() {
 }
 
 let workbench: ReturnType<typeof useMeasurementWorkbench>;
+/** The same per tab, in tests that open two on one device. */
+const tabs: Record<string, typeof workbench> = {};
 const NO_BODIES = {};
 
 /** The open project as the workspace wires it; `cloud` once it is listed. */
 function OpenProject({
+  tab = 'a',
   document = doc,
   cloud = true,
   onCommit
 }: {
+  tab?: string;
   document?: ProjectDocument;
   cloud?: boolean;
   onCommit?: () => void;
@@ -163,6 +157,7 @@ function OpenProject({
     viewerBodies: [],
     setStatus: () => undefined
   });
+  tabs[tab] = workbench;
   useLayoutEffect(() => onCommit?.());
   return cloud && workbench.measurementRecord ? (
     <MeasurementCloudSyncAgent
@@ -171,7 +166,7 @@ function OpenProject({
       savedRef={workbench.savedMeasurementsRef}
       applyRecord={workbench.applyStoredMeasurements}
       loadLocal={loadProjectMeasurements}
-      saveLocal={replaceProjectMeasurements}
+      saveLocal={saveProjectMeasurements}
     />
   ) : null;
 }
@@ -414,6 +409,7 @@ describe('a display change on an empty list', () => {
     await settle(DEBOUNCE_MS);
     expect(put).not.toHaveBeenCalled();
     expect(workbench.measurementPrecision).toBe(2);
+    expect(device).toEqual(record([]));
   });
 
   it('is sent after an earlier one that is still on its way', async () => {
@@ -497,11 +493,9 @@ describe('changes made before the 400 ms device write', () => {
       account = { revision: stored ? 1 : 0, record: stored };
       const { unmount } = render(<OpenProject />);
       await settle();
-      store.mockClear();
       act(() => workbench.setMeasurements(kept));
       await settle(100);
       expect(account.record?.measurements).toEqual(kept);
-      expect(store).not.toHaveBeenCalled();
       online = false;
       act(() => workbench.setMeasurements([]));
       await settle(DEBOUNCE_MS);
@@ -626,6 +620,24 @@ describe('changes made before the 400 ms device write', () => {
     expect(device).toEqual(byOtherTab);
   });
 
+  it('sends a display change made while the clear before it is sent', async () => {
+    device = record(kept);
+    account = { revision: 1, record: record(kept) };
+    render(<OpenProject />);
+    await settle();
+    held = [];
+    act(() => workbench.setMeasurements([]));
+    await settle();
+    act(() => workbench.setMeasurementPrecision(4));
+    await answer();
+    await settle(DEBOUNCE_MS);
+    expect(account.record).toMatchObject({
+      measurements: [],
+      display: { precision: 4 }
+    });
+    expect(device).toEqual(account.record);
+  });
+
   it('are still written together after an earlier write', async () => {
     device = record([]);
     render(<OpenProject cloud={false} />);
@@ -637,7 +649,7 @@ describe('changes made before the 400 ms device write', () => {
     await settle(100);
     act(() => workbench.setMeasurementPrecision(5));
     await settle(DEBOUNCE_MS);
-    expect(store.mock.calls).toEqual([[atPrecision(5)]]);
+    expect(store.mock.calls).toEqual([[atPrecision(5), atPrecision(3)]]);
   });
 
   it('does not bring back rows the device still holds after a clear', async () => {
@@ -884,11 +896,278 @@ describe('an answer of the account', () => {
   it('that the device keeps refusing is not asked for without end', async () => {
     device = record([]);
     account = { revision: 2, record: atPrecision(6) };
-    vi.mocked(replaceProjectMeasurements).mockResolvedValue(false);
+    store.mockResolvedValue(false);
     render(<OpenProject />);
     await settle(DEBOUNCE_MS);
     expect(get).toHaveBeenCalledTimes(2);
   });
+});
+
+describe('two tabs and the account', () => {
+  const wake = (type: 'online' | 'focus') =>
+    act(() => void window.dispatchEvent(new Event(type)));
+  const ids = (list?: readonly Measurement[]) =>
+    (list ?? [])
+      .map(({ id }) => id)
+      .sort()
+      .join();
+  /** What page, device and account hold; they must agree in the end. */
+  const lists = () => [
+    ids(tabs.a!.measurements),
+    ids(tabs.b!.measurements),
+    ids(device?.measurements),
+    ids(account.record?.measurements)
+  ];
+
+  it('keep a clear over a reading kept before it but stored after it', async () => {
+    device = record([]);
+    account = { revision: 1, record: record([]) };
+    online = false;
+    render(<OpenProject tab="a" />);
+    render(<OpenProject tab="b" />);
+    await settle();
+    // Tab B's writes take long to land.
+    let land!: () => void;
+    const slow = new Promise<void>((resolve) => (land = resolve));
+    const write = store.getMockImplementation()!;
+    store.mockImplementation(async (value, known) => {
+      if (value.measurements.length) await slow;
+      return write(value, known);
+    });
+    act(() => tabs.b!.setMeasurements([measurement('b')]));
+    await settle(50);
+    act(() => tabs.a!.setMeasurements([measurement('a')]));
+    await settle(50);
+    act(() => tabs.a!.setMeasurements([]));
+    await settle(DEBOUNCE_MS);
+    const cleared = structuredClone(device);
+    expect(cleared?.updatedAt).not.toBe(KEPT_AT);
+    await act(async () => land());
+    await settle(DEBOUNCE_MS);
+    expect(device).toEqual(cleared);
+
+    online = true;
+    wake('online');
+    await settle(DEBOUNCE_MS);
+    wake('focus');
+    await settle(DEBOUNCE_MS);
+    expect(lists()).toEqual(['', '', '', '']);
+    expect(device).toEqual(cleared);
+  });
+
+  it('store a clear on the next check when the device failed to', async () => {
+    device = record(kept);
+    account = { revision: 1, record: record([], '2026-11-01T10:00:00.000Z') };
+    online = false;
+    render(<OpenProject tab="a" />);
+    await settle();
+    online = true;
+    // Both the sync and the workbench fail to write it.
+    store.mockRejectedValueOnce(new Error('busy'));
+    store.mockRejectedValueOnce(new Error('busy'));
+    act(() => workbench.setMeasurements([]));
+    await settle(DEBOUNCE_MS);
+    expect(device).toEqual(record(kept));
+    wake('focus');
+    await settle(DEBOUNCE_MS);
+    expect(device).toEqual(record([], OPENED_AT));
+    expect(account.record?.measurements).toEqual([]);
+    expect(workbench.measurements).toEqual([]);
+  });
+
+  it('do not date a stored edit again when it is retried', async () => {
+    const ahead = '2027-01-01T00:00:00.000Z';
+    device = record(kept, ahead);
+    account = { revision: 1, record: record(kept, ahead) };
+    online = false;
+    render(<OpenProject tab="a" />);
+    await settle();
+    act(() => workbench.setMeasurements([]));
+    await settle(DEBOUNCE_MS);
+    // Another tab goes on from the clear.
+    const next = record([measurement('b')], '2027-01-01T00:00:00.002Z');
+    device = next;
+    online = true;
+    wake('online');
+    await settle(DEBOUNCE_MS);
+    expect(device).toEqual(next);
+    expect(account.record).toEqual(next);
+    expect(workbench.measurements).toEqual([measurement('b')]);
+  });
+
+  /** A small seeded generator (mulberry32), so that a failure repeats. */
+  function randomFrom(seed: number) {
+    return () => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  /**
+   * Two tabs and a second device edit at random, with slow or lost answers,
+   * slow device writes, reloads and offline spells. Returns what is wrong in
+   * the end, with the steps that led there.
+   */
+  async function run(seed: number): Promise<string | null> {
+    const random = randomFrom(seed);
+    const chance = (part: number) => random() < part;
+    const upTo = (max: number) => Math.floor(random() * max);
+    const log: string[] = [];
+    const lag = async (part: number, max: number) => {
+      if (chance(part))
+        await new Promise((resolve) => setTimeout(resolve, upTo(max)));
+    };
+    const note = (text: string) =>
+      log.push(`${Date.now() - Date.parse(OPENED_AT)} ${text}`);
+    vi.setSystemTime(OPENED_AT);
+    // Dates ahead of the clock may tie: then only the agreement counts.
+    const ahead = chance(0.15);
+    const startAt = ahead ? '2027-01-01T00:00:00.000Z' : KEPT_AT;
+    const start = record(chance(0.5) ? kept : [], startAt);
+    device = chance(0.3) ? null : start;
+    account = chance(0.3)
+      ? { revision: 0, record: null }
+      : {
+          revision: 1,
+          record: chance(0.5) ? start : record([], '2026-11-01T10:00:00.000Z')
+        };
+    online = chance(0.7);
+    /** The last list edit made anywhere. */
+    let last = ids((device ?? account.record)?.measurements);
+    get.mockImplementation(async () => {
+      await lag(0.6, 300);
+      if (!online) throw new Error('offline');
+      const read = structuredClone(account);
+      await lag(0.6, 300);
+      return read;
+    });
+    put.mockImplementation(async ({ expectedRevision, record: sent }) => {
+      await lag(0.6, 300);
+      if (!online) throw new Error('offline');
+      if (expectedRevision !== account.revision)
+        throw Object.assign(new Error('conflict'), {
+          code: 'MEASUREMENT_REVISION_CONFLICT'
+        });
+      account = {
+        revision: account.revision + 1,
+        record: structuredClone(sent)
+      };
+      note(`account [${ids(sent.measurements)}]`);
+      const saved = structuredClone(account);
+      await lag(0.6, 300);
+      if (chance(0.2)) throw new Error('answer lost');
+      return saved;
+    });
+    store.mockImplementation(async (value, known) => {
+      await lag(0.5, 900);
+      const next = measurementRecordAfterWrite(
+        device ?? undefined,
+        value,
+        known
+      );
+      device = structuredClone(next);
+      note(`device [${ids(next.measurements)}]`);
+      return next === value;
+    });
+    vi.mocked(loadProjectMeasurements).mockImplementation(async () => {
+      await lag(0.3, 40);
+      return structuredClone(device);
+    });
+    /** A list of the second device; the account takes only a later one. */
+    const elsewhere = (sent: StoredMeasurementRecord) => {
+      const at = account.record ? Date.parse(account.record.updatedAt) : -1;
+      if (at < Date.parse(sent.updatedAt))
+        account = { revision: account.revision + 1, record: sent };
+    };
+    note(`start [${last}] device ${device?.updatedAt} online ${online}`);
+    const open = {
+      a: render(<OpenProject tab="a" />),
+      b: render(<OpenProject tab="b" />)
+    };
+    await settle(100);
+    let count = 0;
+    let unsent: StoredMeasurementRecord | null = null;
+    for (let steps = 4 + upTo(10); steps > 0; steps -= 1) {
+      const tab = chance(0.5) ? 'a' : 'b';
+      const { measurements: shown, measurementRecord } = tabs[tab]!;
+      const step = random();
+      const now = new Date().toISOString();
+      if (step < 0.35) {
+        if (!measurementRecord) continue;
+        const next =
+          shown.length && chance(0.6)
+            ? shown.slice(chance(0.7) ? shown.length : 1)
+            : [...shown, measurement(`${tab}${(count += 1)}`)];
+        act(() => tabs[tab]!.setMeasurements(next));
+        last = ids(next);
+        note(`${tab} edits [${last}]`);
+      } else if (step < 0.55) {
+        if (!measurementRecord || shown.length) continue;
+        const precision = 1 + upTo(4);
+        act(() => tabs[tab]!.setMeasurementPrecision(precision));
+        note(`${tab} precision ${precision}`);
+      } else if (step < 0.7) {
+        online = !online;
+        note(`online ${online}`);
+        if (online) wake('online');
+      } else if (step < 0.76) {
+        note('focus');
+        wake('focus');
+      } else if (step < 0.86) {
+        if (unsent) elsewhere(unsent);
+        unsent = record(
+          chance(0.4) ? [] : [measurement(`c${(count += 1)}`)],
+          now
+        );
+        last = ids(unsent.measurements);
+        note(`second device edits [${last}]`);
+        if (chance(0.5)) {
+          elsewhere(unsent);
+          unsent = null;
+        }
+      } else {
+        await settle(2000);
+        open[tab].unmount();
+        open[tab] = render(<OpenProject tab={tab} />);
+        note(`${tab} reloads`);
+        await settle(100);
+      }
+      await settle(1 + upTo(chance(0.5) ? 120 : 900));
+    }
+    if (unsent) elsewhere(unsent);
+    online = true;
+    for (let check = 0; check < 6; check += 1) {
+      wake(check % 2 ? 'focus' : 'online');
+      await settle(3000);
+    }
+    const ended = lists();
+    const displays = [
+      tabs.a!.measurementPrecision,
+      tabs.b!.measurementPrecision,
+      (device ?? tabs.a!.measurementRecord)?.display.precision,
+      (account.record ?? tabs.a!.measurementRecord)?.display.precision
+    ];
+    open.a.unmount();
+    open.b.unmount();
+    const want = ahead ? ended[0] : last;
+    return ended.every((list) => list === want) && new Set(displays).size === 1
+      ? null
+      : [
+          `seed ${seed}: want [${want}], got ${JSON.stringify([ended, displays])}`,
+          ...log
+        ].join('\n');
+  }
+
+  it('agree in the end on the last list edit, in seeded random runs', async () => {
+    const wrong: string[] = [];
+    for (let seed = 1; seed <= 100; seed += 1) {
+      const result = await run(seed);
+      if (result) wrong.push(result);
+    }
+    expect(wrong.join('\n\n')).toBe('');
+  }, 20_000);
 });
 
 describe('two tabs on one device store', () => {
@@ -902,9 +1181,6 @@ describe('two tabs on one device store', () => {
     vi.useRealTimers();
     vi.mocked(loadProjectMeasurements).mockImplementation(
       actual.loadProjectMeasurements
-    );
-    vi.mocked(replaceProjectMeasurements).mockImplementation(
-      actual.replaceProjectMeasurements
     );
     store.mockImplementation(actual.saveProjectMeasurements);
     online = false;

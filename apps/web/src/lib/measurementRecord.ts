@@ -50,6 +50,38 @@ export function measurementEditedAt(
     : previous.updatedAt;
 }
 
+/**
+ * What a device that holds `held` holds after a write of `record`: that very
+ * record, or a list that outranks it. The stored list never goes back to an
+ * older one, whichever tab writes last.
+ *
+ * Without `known`, `record` is a list edited in this tab. A list dated ahead
+ * of the clock does not outrank it: the edit is dated after that one.
+ *
+ * With `known`, `record` is anything else (a display change on an empty list,
+ * an answer of the account), made from or compared with the `known` record. It
+ * also replaces that one.
+ */
+export function measurementRecordAfterWrite(
+  held: StoredMeasurementRecord | undefined,
+  record: StoredMeasurementRecord,
+  known?: StoredMeasurementRecord
+): StoredMeasurementRecord {
+  if (!held) return record;
+  const heldAt = Date.parse(held.updatedAt);
+  const at = Date.parse(record.updatedAt);
+  if (heldAt < at) return record;
+  if (known)
+    return heldAt === Date.parse(known.updatedAt) &&
+      (!held.measurements.length || known.measurements.length)
+      ? record
+      : held;
+  if (heldAt === at) return record;
+  return heldAt > Date.now()
+    ? { ...record, updatedAt: measurementEditedAt(held, record.measurements) }
+    : held;
+}
+
 function stableJsonObjectOrder(_key: string, value: unknown): unknown {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
     return value;

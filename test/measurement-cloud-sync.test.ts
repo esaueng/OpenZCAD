@@ -14,6 +14,7 @@ import {
   type ProjectMeasurementCloudApi,
   type ProjectMeasurementSnapshot
 } from '../apps/web/src/lib/measurementCloudSync';
+import { measurementRecordAfterWrite } from '../apps/web/src/lib/measurementRecord';
 
 type SaveInput = Parameters<
   ProjectMeasurementCloudApi['saveProjectMeasurements']
@@ -153,7 +154,8 @@ describe('measurement cloud reconciliation', () => {
     release({ revision: 1, record: remote });
     await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1));
     expect(device).toEqual(newer);
-    expect(saveLocal).not.toHaveBeenCalled();
+    // Only the edit is stored, never the older answer.
+    expect(saveLocal.mock.calls).toEqual([[newer, undefined]]);
     expect(onResult).not.toHaveBeenCalled();
     watcher.stop();
   });
@@ -191,7 +193,7 @@ describe('measurement cloud reconciliation', () => {
     release();
     await vi.waitFor(() => expect(save).toHaveBeenCalledOnce());
     expect(device).toBe(newer);
-    expect(saveLocal).toHaveBeenLastCalledWith(newer);
+    expect(saveLocal).toHaveBeenLastCalledWith(newer, undefined);
     expect(onResult).not.toHaveBeenCalled();
     watcher.stop();
   });
@@ -354,6 +356,28 @@ describe('measurement cloud reconciliation', () => {
       ).resolves.toEqual({ revision: 1, record: later, source: 'cloud' });
       expect(harness.save).not.toHaveBeenCalled();
     }
+  });
+
+  it('sends the list that outranks a refused edit in its place', async () => {
+    const edited = record('2026-08-07T13:00:00.000Z', 'Edited');
+    const later = record('2026-08-07T14:00:00.000Z', 'Later, of another tab');
+    const harness = api({ revision: 0, record: null });
+    const watcher = watchProjectMeasurements({
+      api: harness.api,
+      projectId: edited.projectId,
+      loadLocal: async () => later,
+      saveLocal: async (value) => value !== edited,
+      onResult: () => undefined
+    });
+    watcher.push(edited);
+    await vi.waitFor(() => expect(harness.save).toHaveBeenCalled());
+    watcher.stop();
+    expect(harness.save).toHaveBeenCalledWith(
+      expect.objectContaining({ record: later })
+    );
+    expect(harness.save).not.toHaveBeenCalledWith(
+      expect.objectContaining({ record: edited })
+    );
   });
 
   it('writes nothing on the device while it holds what the account does', async () => {
@@ -678,18 +702,19 @@ describe('an account copy of a measured project (#2433)', () => {
       loadLocal: vi.fn(async (id: string) =>
         structuredClone(store.get(id) ?? null)
       ),
-      // The date rule of `replaceProjectMeasurements`.
+      // The rule of the real store.
       saveLocal: vi.fn(
         async (
           value: StoredMeasurementRecord,
-          known: StoredMeasurementRecord = value
+          known?: StoredMeasurementRecord
         ) => {
-          const at = (item: StoredMeasurementRecord | undefined) =>
-            item ? Date.parse(item.updatedAt) : -Infinity;
-          const heldAt = at(store.get(value.projectId));
-          if (heldAt >= at(value) && heldAt !== at(known)) return false;
-          store.set(value.projectId, structuredClone(value));
-          return true;
+          const next = measurementRecordAfterWrite(
+            store.get(value.projectId),
+            value,
+            known
+          );
+          store.set(value.projectId, structuredClone(next));
+          return next === value;
         }
       )
     };

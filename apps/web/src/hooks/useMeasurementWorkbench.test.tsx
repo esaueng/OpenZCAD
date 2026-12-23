@@ -30,7 +30,6 @@ import {
 
 vi.mock('../lib/localProjectStore', () => ({
   loadProjectMeasurements: vi.fn(),
-  replaceProjectMeasurements: vi.fn(),
   saveProjectMeasurements: vi.fn()
 }));
 
@@ -121,7 +120,7 @@ beforeEach(() => {
   load.mockReset();
   save.mockReset();
   load.mockResolvedValue(null);
-  save.mockResolvedValue(undefined);
+  save.mockResolvedValue(true);
 });
 
 afterEach(() => {
@@ -265,6 +264,20 @@ describe('measurement workbench persistence', () => {
       measurements: [changed]
     });
     expect(save.mock.calls[0]![0].updatedAt).not.toBe(stored.updatedAt);
+
+    // An answer of the account replaces an edit before it is written, and the
+    // write comes due before React renders the answer.
+    save.mockClear();
+    act(() => result.current.setMeasurements([]));
+    await act(async () => {
+      result.current.applyStoredMeasurements({
+        ...stored,
+        updatedAt: '2999-01-01T00:00:00.000Z'
+      });
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    expect(save).not.toHaveBeenCalled();
+    expect(result.current.measurements).toEqual(stored.measurements);
   });
 });
 
@@ -1372,8 +1385,8 @@ describe('flushing the measurement write', () => {
     const doc = createProjectDocument('In flight', toUserId('user_measure'));
     let settle!: () => void;
     save.mockReturnValue(
-      new Promise<void>((resolve) => {
-        settle = resolve;
+      new Promise<boolean>((resolve) => {
+        settle = () => resolve(true);
       })
     );
     const { result } = renderHook(() =>
