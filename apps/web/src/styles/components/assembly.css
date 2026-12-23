@@ -583,7 +583,6 @@
 .assembly-row-value {
   flex: 0 0 auto;
   color: var(--color-text-muted);
-  font-family: var(--font-mono);
   font-size: var(--fs-mini);
 }
 

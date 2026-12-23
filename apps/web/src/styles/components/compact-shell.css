@@ -4330,8 +4330,7 @@
 }
 
 /* Rolled back says so in shape as well as in its dim colour, as a
-   suppressed step's strike does: its status is spoken, not shown, and a
-   selected row's hover gives its text the full on-accent (on-state.css). */
+   suppressed step's strike does: its status is spoken, not shown. */
 .compact-row.is-paused :is(.compact-row-name, .compact-row-value) {
   font-style: italic;
 }

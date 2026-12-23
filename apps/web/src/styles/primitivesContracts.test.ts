@@ -1309,60 +1309,30 @@ describe('selected list rows', () => {
     ).toBeGreaterThan(0);
   });
 
-  it('gives a quieter label the full on-accent under a hover wash', () => {
-    // 80% on-accent on the 16% wash read 3.5:1 (light) and 4.1:1 (dark).
-    const dim = onRule((selector) =>
-      /:is\(\.consumed, \.suppressed, \.paused, \.hidden-body, \.is-sketch\)\s*:is\(\.feature-name/.test(
-        selector
-      )
-    )!;
-    // Each part read as the markup meets it: the chosen row, its
-    // out-of-build state, the hovered or open control, the label. An extra
-    // class on any of them would stop it matching the real rows.
-    const HOVERED =
-      /^:is\((.*)\):is\((.*)\)\s*:is\((.*)\):is\((.*)\)\s*:is\((.*)\)$/;
-    const restore = onRules.find(
-      ({ selector }) =>
-        HOVERED.test(parts(selector)[0]!) &&
-        /\.view-mode-rail-label/.test(selector)
+  it('washes the controls in a chosen row, never its name', () => {
+    // The name is the row: washed under the pointer, or while the row it
+    // opens was open, it was a second, paler box ending part way across.
+    const wash = onRule((selector) =>
+      /:is\(:hover, \[aria-expanded='true'\]\)$/.test(selector)
     );
-    expect(restore?.body).toMatch(/color:\s*var\(--color-on-accent\)/);
-    const [regular, compact, ...rest] = parts(restore!.selector);
-    expect(rest).toEqual([]);
-    const [hosts, states, controls, open, labels] = HOVERED.exec(regular!)!
-      .slice(1)
-      .map((list) => parts(list).sort());
-    expect(hosts).toEqual(
-      [
-        '.feature-row.selected',
-        '.object-row.selected',
-        '.body-row.selected',
-        '.history-timeline .feature-row.selected',
-        '.history-timeline .feature-row.in-batch',
-        '.view-mode-rail-row.selected',
-        '.start-tile-grid.is-list .start-tile-project.is-selected'
-      ].sort()
+    expect(wash?.body).toMatch(
+      /background:\s*color-mix\(in srgb, var\(--color-on-accent\) 16%/
     );
-    expect(states).toEqual(
-      [
-        '.consumed',
-        '.suppressed',
-        '.paused',
-        '.hidden-body',
-        '.is-sketch'
-      ].sort()
-    );
-    expect(controls).toEqual(["[role='button']", 'button', 'summary']);
-    expect(open).toEqual([':hover', "[aria-expanded='true']"]);
-    expect(labels).toEqual(
-      ['.feature-name', '.history-row-value', '.view-mode-rail-label'].sort()
-    );
-    expect(compact).toBe(
-      ".compact-row:is(.is-suppressed, .is-paused) :is(.compact-row.is-selected .compact-row-face) :is(button, summary, [role='button']):is(:hover, [aria-expanded='true']) :is(.compact-row-name, .compact-row-value)"
-    );
-    expect(
-      compare(specificity(regular!), specificity(parts(dim.selector)[0]!))
-    ).toBeGreaterThan(0);
+    const left = parts(/:not\((.*)\):is\(:hover/.exec(wash!.selector)![1]!);
+    // Each is the button that holds its row's label, so the quieter
+    // on-accent of a step out of the build (80%) never sits on the wash,
+    // where it read 3.5:1 (light) and 4.1:1 (dark).
+    for (const name of [
+      '.feature-row-main',
+      '.body-row-main',
+      '.assembly-row-main',
+      '.measurement-row-main',
+      '.view-mode-rail-name',
+      '.assembly-study-select',
+      '.motion-track-name',
+      '.compact-row-main'
+    ])
+      expect(left).toContain(name);
   });
 
   it('shows a chosen History step at full strength at once', () => {
@@ -1411,8 +1381,8 @@ describe('selected list rows', () => {
   });
 
   it('marks a rolled-back step on the phone in shape, not colour alone', () => {
-    // Its status is spoken only; on a chosen row's hover the dim colour is
-    // gone, so the lean has to carry it, as a suppressed step's strike does.
+    // Its status is spoken only, so the lean has to carry it, as a
+    // suppressed step's strike does.
     const css = rules(
       readFileSync(join(components, 'compact-shell.css'), 'utf8')
     );
