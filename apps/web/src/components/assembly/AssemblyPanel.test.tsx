@@ -1201,6 +1201,17 @@ describe('AssemblyPanel (one left sidebar)', () => {
     fireEvent.click(cancel);
     expect(screen.getByRole('button', { name: 'Joint' })).toHaveFocus();
 
+    // J opens it with focus outside the panel, on the Assemble mode button:
+    // the step takes it, and closing gives it back.
+    const mode = document.createElement('button');
+    document.body.append(mode);
+    mode.focus();
+    act(() => assemblyRuntime.openJointTool());
+    expect(document.activeElement).toHaveAttribute('aria-current', 'step');
+    act(() => assemblyRuntime.closeJointTool());
+    expect(mode).toHaveFocus();
+    mode.remove();
+
     fireEvent.click(screen.getByRole('button', { name: /^Pivot/ }));
     rerender();
     const remove = within(screen.getByLabelText('Pivot details')).getByRole(
