@@ -2363,14 +2363,11 @@ const PRE_SAVE_OBJECT_PRUNE_LIMIT = 8;
  * A project to destroy: its id and the instance (migration 0056) the
  * caller's owner check or listing saw (`''` for a project stored before
  * that migration). Without `instance` the caller already holds the
- * project's cleanup claim, which names its generation. With
- * `expectedVersion` the project is destroyed only if its stored document is
- * at that version as the claim is taken.
+ * project's cleanup claim, which names its generation.
  */
 interface DestroyTarget {
   id: string;
   instance?: string;
-  expectedVersion?: number;
 }
 
 // The copy journal names already-verified logical bytes. Quota queries still
@@ -4506,17 +4503,9 @@ export class D1R2PersistenceService implements PersistenceService {
     return this.listProjects(userId);
   }
 
-  async deleteProject(
-    userId: UserId,
-    projectId: string,
-    expectedVersion?: number
-  ): Promise<void> {
+  async deleteProject(userId: UserId, projectId: string): Promise<void> {
     if (!this.env.DB) {
-      return getInMemoryPersistence().deleteProject(
-        userId,
-        projectId,
-        expectedVersion
-      );
+      return getInMemoryPersistence().deleteProject(userId, projectId);
     }
     await this.assertProjectOwner(userId, projectId);
     // The instance (migration 0056) this owner check saw: only that very
@@ -4527,23 +4516,7 @@ export class D1R2PersistenceService implements PersistenceService {
       [projectId, userId]
     );
     if (!target) return;
-    if (expectedVersion === undefined) {
-      await this.destroyProjects([target]);
-      return;
-    }
-    if ((await this.destroyProjects([{ ...target, expectedVersion }])).length) {
-      return;
-    }
-    // Nothing was claimed, so nothing was touched: the stored version is
-    // another one. Only a project gone meanwhile has nothing left to keep.
-    const current = await this.env.DB.prepare(
-      `SELECT document_version FROM projects WHERE id = ? AND user_id = ?`
-    )
-      .bind(projectId, userId)
-      .first<{ document_version: number }>();
-    if (current) {
-      throw new RevisionConflictError(projectId, current.document_version);
-    }
+    await this.destroyProjects([target]);
   }
 
   /** `instance_id` of `projects p`, or NULL before migration 0056. */
@@ -9800,36 +9773,24 @@ export class D1R2PersistenceService implements PersistenceService {
    * its listings, its R2 key claims (migration 0050) and its final D1 batch
    * all hold only while that very claim does.
    *
-   * A target's `expectedVersion` is checked by the statement that takes the
-   * claim. Every writer of a document refuses a claimed project, so the
-   * version cannot move after it, and a target at another version is left
-   * without a claim: nothing of it is touched. Returns the projects claimed.
-   *
    * Takes at most {@link PROJECT_DESTROY_BATCH_SIZE} ids; larger sets go
    * through {@link destroyProjectsInBatches}.
    */
-  private async destroyProjects(targets: DestroyTarget[]): Promise<string[]> {
+  private async destroyProjects(targets: DestroyTarget[]): Promise<void> {
     if (targets.length === 0) {
-      return [];
+      return;
     }
     let projectIds = targets.map((target) => target.id);
     const instancesReady = await isProjectInstanceReady(this.env.DB);
-    // Each target as [id, instance, version]: the instance (migration 0056)
-    // its caller saw with its owner check or listing, or null for a caller
-    // that already holds the project's cleanup claim; and the document
-    // version it must still hold, or null for any.
+    // Each target as [id, instance]: the instance (migration 0056) its
+    // caller saw with its owner check or listing, or null for a caller that
+    // already holds the project's cleanup claim.
     const requested = JSON.stringify(
       targets.map((target) => [
         target.id,
-        instancesReady ? (target.instance ?? null) : null,
-        target.expectedVersion ?? null
+        instancesReady ? (target.instance ?? null) : null
       ])
     );
-    const versioned = targets.some(
-      (target) => target.expectedVersion !== undefined
-    );
-    const sameVersion = `(json_extract(g.value, '$[2]') IS NULL
-          OR p.document_version = json_extract(g.value, '$[2]'))`;
     const sameInstance = instancesReady
       ? `(json_extract(g.value, '$[1]') IS NULL
           OR COALESCE((SELECT i.instance_id FROM project_instances i
@@ -9841,20 +9802,17 @@ export class D1R2PersistenceService implements PersistenceService {
     // Its `claimed_at` names the generation of the project being destroyed.
     // It is taken, and read back, only for the very instance requested: a
     // project created again under the id after another deletion finished is
-    // never claimed here. Nor is one whose document moved past the version
-    // expected, whoever's claim it may already carry.
+    // never claimed here.
     let generations:
       { projectId: string; claimedAt: string; instance: string }[] | null =
       null;
-    // A version can only be checked by the claim, whose table is older
-    // (migration 0027) than the readiness asked here.
-    if (versioned || (await isE2eeShareLinkStorageReady(this.env.DB))) {
+    if (await isE2eeShareLinkStorageReady(this.env.DB)) {
       await this.env
         .DB!.prepare(
           `INSERT OR IGNORE INTO project_copy_cleanup_claims (project_id, claimed_at)
            SELECT p.id, ? FROM json_each(?) g
            JOIN projects p ON p.id = json_extract(g.value, '$[0]')
-           WHERE ${sameInstance} AND ${sameVersion}`
+           WHERE ${sameInstance}`
         )
         .bind(new Date().toISOString(), requested)
         .run();
@@ -9870,7 +9828,7 @@ export class D1R2PersistenceService implements PersistenceService {
            FROM json_each(?) g
            JOIN projects p ON p.id = json_extract(g.value, '$[0]')
            JOIN project_copy_cleanup_claims c ON c.project_id = p.id
-           WHERE ${sameInstance} AND ${sameVersion}
+           WHERE ${sameInstance}
            ORDER BY c.project_id`
         )
         .bind(requested)
@@ -9881,7 +9839,7 @@ export class D1R2PersistenceService implements PersistenceService {
         instance: row.instance_id
       }));
       projectIds = generations.map((row) => row.projectId);
-      if (projectIds.length === 0) return [];
+      if (projectIds.length === 0) return;
     }
     const generationOf = new Map(
       (generations ?? []).map((row) => [row.projectId, row.claimedAt])
@@ -10248,7 +10206,6 @@ export class D1R2PersistenceService implements PersistenceService {
     } finally {
       for (const claim of claims) await claim.release();
     }
-    return projectIds;
   }
 
   private async assertProjectOwner(

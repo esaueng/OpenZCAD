@@ -30,7 +30,6 @@ import {
   type CompleteMultipartUploadRequest,
   type CreateProjectRequest,
   type CreateUploadSessionRequest,
-  type DeleteProjectRequest,
   type DuplicateProjectRequest,
   type FinalizeImportRequest,
   type ProjectDocument,
@@ -679,31 +678,6 @@ export function parseSaveProjectDocumentRequest(
     expectedVersion: record.expectedVersion,
     document
   };
-}
-
-/**
- * The version a `DELETE /api/projects/:id` expects, from its optional body.
- * No body, or one naming no version, is the unconditional deletion older
- * clients send.
- */
-export function parseDeleteProjectRequest(text: string): DeleteProjectRequest {
-  if (!text.trim()) return {};
-  let body: unknown;
-  try {
-    body = JSON.parse(text);
-  } catch {
-    throw badRequest('Request body must be valid JSON.');
-  }
-  const { expectedVersion } = asRecord(body, 'Request body');
-  if (expectedVersion === undefined) return {};
-  if (
-    typeof expectedVersion !== 'number' ||
-    !Number.isInteger(expectedVersion) ||
-    expectedVersion < 0
-  ) {
-    throw badRequest('"expectedVersion" must be a non-negative integer.');
-  }
-  return { expectedVersion };
 }
 
 export function parseCreateUploadSessionRequest(

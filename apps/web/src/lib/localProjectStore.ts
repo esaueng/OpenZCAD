@@ -1920,16 +1920,9 @@ export function clearAllLastSyncedVersions(): Promise<void> {
  * reconciliation picks a side instead of reporting the divergence. A surviving
  * projection is the same failure in the other direction: a start-screen tile
  * for a project that cannot be opened.
- *
- * With `expectedVersion`, that same transaction first reads the stored
- * document: one at another version (saved by another tab since the caller
- * looked) stays, whole, and the answer is false.
  */
-export function deleteLocalProject(
-  projectId: string,
-  expectedVersion?: number
-): Promise<boolean> {
-  return deleteLocalProjectWhen(projectId, undefined, false, expectedVersion);
+export function deleteLocalProject(projectId: string): Promise<void> {
+  return deleteLocalProjectWhen(projectId).then(() => undefined);
 }
 
 /**
@@ -1949,8 +1942,7 @@ export function localDeletionFence(projectId: string): number {
 function deleteLocalProjectWhen(
   projectId: string,
   eligible?: (record: ProjectMetaRecord | undefined) => boolean,
-  retainPendingOrganization = false,
-  expectedVersion?: number
+  retainPendingOrganization = false
 ): Promise<boolean> {
   localDeletions.set(projectId, localDeletionFence(projectId) + 1);
   const storeNames = [
@@ -1979,11 +1971,6 @@ function deleteLocalProjectWhen(
               ProjectMetaRecord | undefined)
           : undefined;
       if (eligible && !eligible(metadata)) return false;
-      if (expectedVersion !== undefined) {
-        const stored = (await settled(store(STORE_NAME).get(projectId))) as
-          ProjectDocument | undefined;
-        if (stored && stored.version !== expectedVersion) return false;
-      }
       for (const name of storeNames) {
         if (
           name === META_STORE_NAME &&

@@ -1,6 +1,5 @@
 import { MAX_PROJECT_NAME_LENGTH, type AuthSession } from '@openzcad/shared';
 import type { ImportStorage } from '../components/ImportStorageDialog';
-import { ApiError } from './api';
 import { countLabel } from './toasts';
 import { unsupportedImportMessage } from './plainFailure';
 
@@ -142,61 +141,11 @@ export interface StartScreenImportCleanupHost {
   lastStatus(): { text: string; at: number };
   /** Closes the project for the Library, as Home does. */
   goHome(): Promise<void>;
-  /**
-   * Takes the project made for the files off the Library once `remove` has
-   * destroyed its copies; rejects as `remove` does, leaving it listed.
-   */
-  destroy(remove: () => Promise<void>): Promise<void>;
-  /**
-   * Destroys the account's copy while it is at `expectedVersion`; the
-   * account refuses otherwise. Null signed out.
-   */
-  deleteAccountCopy: ((expectedVersion: number) => Promise<void>) | null;
-  /** As above for this device's copy; false when it is at another version. */
-  deleteDeviceCopy(expectedVersion: number): Promise<boolean>;
-  /** The account's copy is gone while this device's stays. */
-  accountCopyGone(): void;
+  /** Destroys the project made for the files, in both stores. */
+  destroy(): Promise<void>;
   setStatus(text: string, options: { refusal: true }): void;
   /** A warning toast. */
   warn(message: string): void;
-}
-
-/** A copy was saved at another version since the cleanup looked: it stays. */
-class CopyEditedError extends Error {}
-
-/**
- * Destroys both copies of a project found untouched at `version`, each store
- * checking that version in the step that deletes, so an edit another tab or
- * device saves meanwhile is never deleted (#3159).
- *
- * The account goes first, because only its answer can be lost or late:
- * - refused, failed or unanswered, this device's copy has not been touched;
- * - deleted, and this device then refuses, the copy that stays is the one
- *   holding the edit.
- * The other order would drop this device's copy before learning that the
- * account keeps the project.
- */
-async function destroyUntouched(
-  host: StartScreenImportCleanupHost,
-  version: number
-): Promise<void> {
-  if (host.deleteAccountCopy) {
-    try {
-      await host.deleteAccountCopy(version);
-    } catch (error) {
-      if (!(error instanceof ApiError)) throw error;
-      if (error.code === 'REVISION_CONFLICT') throw new CopyEditedError();
-      // A project kept on this device alone is in no account.
-      if (error.status !== 404) throw error;
-    }
-  }
-  let deleted = false;
-  try {
-    deleted = await host.deleteDeviceCopy(version);
-  } finally {
-    if (!deleted) host.accountCopyGone();
-  }
-  if (!deleted) throw new CopyEditedError();
 }
 
 /**
@@ -206,9 +155,8 @@ async function destroyUntouched(
  * empty shell made to receive them. It is closed and destroyed, and the
  * Library restates why, rather than listing a "No geometry" project named
  * after a file that never imported (#2246). Anything committed to it, by the
- * import or the user, here or in another tab or device, keeps it. Only the
- * project made for the files is ever a candidate, never one that existed
- * before the import.
+ * import or the user, keeps it. Only the project made for the files is ever
+ * a candidate, never one that existed before the import.
  */
 export async function discardEmptyStartScreenImport(
   host: StartScreenImportCleanupHost,
@@ -246,10 +194,8 @@ export async function discardEmptyStartScreenImport(
   if ((await host.savedVersion()) !== made.version) return false;
   let said = message;
   try {
-    await host.destroy(() => destroyUntouched(host, made.version));
-  } catch (error) {
-    // Edited elsewhere at the last moment: kept, like the edits above.
-    if (error instanceof CopyEditedError) return false;
+    await host.destroy();
+  } catch {
     // Still listed: the Library shows the empty project it could not remove.
     said = `${message} Its empty project could not be removed.`;
   }

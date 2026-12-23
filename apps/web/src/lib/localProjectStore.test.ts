@@ -21,8 +21,6 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   deleteLocalProject,
-  loadLastSyncedVersion,
-  saveLastSyncedVersion,
   deleteSourceBlob,
   deleteSourceBlobIfUnreferenced,
   ensureLocalProjectStorage,
@@ -953,64 +951,6 @@ describe('deleteLocalProject', () => {
     expect((await listLocalProjects()).map((project) => project.name)).toEqual([
       'Housing'
     ]);
-  });
-
-  it('deletes a project still at the version expected', async () => {
-    const project = projectDocument('Bracket', 'proj-a');
-    await saveLocalProject(project);
-    await saveLastSyncedVersion('proj-a', project.version);
-
-    expect(await deleteLocalProject('proj-a', project.version)).toBe(true);
-
-    expect(await loadLocalProject('proj-a')).toBeNull();
-    expect(await loadLastSyncedVersion('proj-a')).toBeNull();
-    expect(await listLocalProjects()).toEqual([]);
-  });
-
-  it('keeps all of a project another tab saved since the version was read (#3159)', async () => {
-    const project = projectDocument('Bracket', 'proj-a');
-    await saveLocalProject(project);
-    await saveLastSyncedVersion('proj-a', project.version);
-    const edited = { ...project, name: 'Edited', version: project.version + 1 };
-
-    // The other tab's save is queued just ahead of the deletion's own
-    // transaction, after anything a caller could have read. Only a check
-    // inside that transaction sees it.
-    const open = IDBDatabase.prototype.transaction;
-    const writes: string[][] = [];
-    const spy = vi
-      .spyOn(IDBDatabase.prototype, 'transaction')
-      .mockImplementation(function (this: IDBDatabase, stores, mode, options) {
-        if (mode === 'readwrite') {
-          if (writes.length === 0) {
-            const other = open.call(this, [DOCUMENT_STORE], 'readwrite');
-            other.objectStore(DOCUMENT_STORE).put(edited);
-          }
-          writes.push([...stores]);
-        }
-        return open.call(this, stores, mode, options);
-      });
-    let deleted: boolean;
-    try {
-      deleted = await deleteLocalProject('proj-a', project.version);
-    } finally {
-      spy.mockRestore();
-    }
-
-    expect(deleted).toBe(false);
-    // One transaction, which both checked and would have deleted.
-    expect(writes).toHaveLength(1);
-    expect(writes[0]).toContain(DOCUMENT_STORE);
-    expect((await loadLocalProject('proj-a'))?.name).toBe('Edited');
-    expect(await loadLastSyncedVersion('proj-a')).toBe(project.version);
-    expect(await listLocalProjects()).toHaveLength(1);
-  });
-
-  it('deletes any version when none is expected', async () => {
-    const project = projectDocument('Bracket', 'proj-a');
-    await saveLocalProject({ ...project, version: project.version + 5 });
-    expect(await deleteLocalProject('proj-a')).toBe(true);
-    expect(await loadLocalProject('proj-a')).toBeNull();
   });
 
   it('ignores a projection whose document is gone', async () => {
