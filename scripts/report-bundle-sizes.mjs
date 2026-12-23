@@ -206,8 +206,13 @@ const APPROVED_LAZY_ASSETS = [
     // band measurement (remus#2854) had already taken it past 4.75 MiB at
     // v2026.3.35; the cylinder measurement (remus#2865) and the STEP
     // face-bound limits (remus#2882) are most of the rest.
+    // 2026-12-23: raised from 5 MiB to 5.5 MiB at the maintainer's
+    // direction. Remus a12a519 (v2026.3.51) is 5,276,106 bytes, 32.4 KiB past
+    // 5 MiB. Two thirds of the growth since v2026.3.41 came with v2026.3.50:
+    // cuts through a cone's apex (remus#2927), rounds joined at cap corners
+    // (remus#2948) and exact face measurement (remus#2934, #2938, #2946).
     pattern: TRANSLATOR_WASM_ASSET_PATTERN,
-    maxBytes: 5 * 1024 * 1024,
+    maxBytes: 5.5 * 1024 * 1024,
     reason:
       'Remus file-format translators, loaded only around an import or export'
   },
