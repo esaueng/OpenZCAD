@@ -71,12 +71,13 @@ export const EDGE_MODIFIER_PROBE_RATIOS = [1 / 2, 1 / 8, 1 / 64] as const;
  * comment on the bounds guard below says why that guess is wrong. It is used
  * ONLY to aim the probe ladder, which still has to prove a smaller size is
  * actually ACCEPTED: the cliff is the first thing the cascade hit, not a
- * promise that nothing else fails underneath it. Measured on the pin, the
- * reported ceiling is exclusive (r18 refuses, r17.999 builds).
+ * promise that nothing else fails underneath it. Measured on the pin, that
+ * box builds at r18, which takes the whole face, and refuses just past it. Up
+ * to Remus 2026.3.41 r18 itself refused.
  *
  * It is also per-face, and not monotone in the requested size: a 50x50x2
  * plate refuses r60 on one edge with `available radius 50` and r30 on the
- * SAME edge with `available radius 2`, while r2 still refuses. So a reported
+ * SAME edge with `available radius 2`, the real limit there. So a reported
  * ceiling is evidence about where the cascade stopped this time, not a limit
  * to hand back to a user — `edgeModifierFailureMessage` never quotes it, and
  * quotes the probed size instead.
@@ -675,13 +676,8 @@ export function chamferLadderAim(
  * neither a working value nor reliably a bound. Three things sit below it:
  * the cascade reports where it stopped FIRST, the face it stopped on changes
  * with the requested size, and this adapter's own acceptance rules are
- * stricter than the kernel's. Measured on the pin, a 30x18x24 box refuses a
- * 30 fillet with "available radius 18", and r17.999 builds a valid round
- * there (before Remus #926 the bounds guard above refused it, reading the
- * round's cylinder face as a full circle reaching 36 across an 18 x 24
- * section). On a
- * 50x50x2 plate the reported ceiling falls from 50 to 2 between r60 and r30
- * on one edge, and 2 still refuses.
+ * stricter than the kernel's. On a 50x50x2 plate the reported ceiling falls
+ * from 50 to 2 between r60 and r30 on one edge, and nothing past 2 builds.
  *
  * Being wrong about the ceiling therefore costs at most a wasted rung here,
  * which is why it is used at this end and not in the sentence.
@@ -1353,8 +1349,7 @@ export function edgeModifierRefusal(
       // requested size, so it is not a bound on what works: on a 50x50x2
       // plate, one edge, the refusal at r60 names `available radius 50`
       // (the long face) while r30 on the same edge names `available radius
-      // 2` (the thickness), and r2 still refuses — the real limit there is
-      // between 1 and 2. Quoting 50 would send a user round the same
+      // 2` (the thickness), the real limit there. Quoting 50 would send a user round the same
       // refusal at 40, at 20 and at 5. The ceiling still aims the ladder,
       // where being wrong only costs a rung; it does not go in the
       // sentence, where being wrong is bad advice.
