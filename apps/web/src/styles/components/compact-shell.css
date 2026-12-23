@@ -3871,6 +3871,11 @@
   font-size: var(--fs-base);
 }
 
+/* The rows stand edge to edge; these keys start clear of the menu over them. */
+.compact-sketch-palette .relation-glyph-filter {
+  margin-top: var(--sp-2);
+}
+
 /* What it sets leads the row and the switch ends it, as in Display. */
 .compact-sketch-palette label:has(> .oz-switch) {
   flex-direction: row-reverse;
