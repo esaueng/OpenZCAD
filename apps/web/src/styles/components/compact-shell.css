@@ -4757,6 +4757,13 @@
   opacity: 1;
 }
 
+/* Their first icon stands under the name, not a button's padding past it. */
+.compact-panel-list
+  .revision-row.is-open
+  :is(.revision-actions, .revision-detail-actions) {
+  margin-left: calc(-1 * var(--sp-2));
+}
+
 /* A closed row is its name and time: Preview, Restore and Branch on every
    row were a wall of buttons over a list read far more often than acted
    on (the iPhone polish review). A tap opens the row (I82), and the
