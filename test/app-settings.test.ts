@@ -510,23 +510,38 @@ describe('application settings', () => {
     expect(clean?.syncedRevision).toBe(7);
   });
 
-  it('keeps the newest sharing click through a save of the settings', () => {
-    expect(loadSharingClick()).toBeNull();
-    const click = {
-      n: 2,
-      on: false,
-      userId: 'user_a',
-      settled: false,
-      sent: [5],
-      asOf: 4
-    };
-    saveSharingClick(click);
+  it('keeps each account’s newest sharing click, whole or not at all', () => {
+    const click = { id: 0.5, on: false, settled: false, sent: [5], asOf: 4 };
+    const other = { ...click, id: 0.25, on: true };
+    expect(loadSharingClick('user_a')).toBeNull();
+    saveSharingClick('user_a', click);
+    saveSharingClick('user_b', other);
     saveLocalAppSettings(DEFAULT_APP_SETTINGS, 5);
-    expect(loadSharingClick()).toEqual(click);
-    for (const junk of ['{', 'null', '{"n":2}']) {
-      window.localStorage.setItem('openzcad-sharing-click:v1', junk);
-      expect(loadSharingClick()).toBeNull();
+    expect(loadSharingClick('user_a')).toEqual(click);
+    expect(loadSharingClick('user_b')).toEqual(other);
+    expect(loadSharingClick(null)).toBeNull();
+
+    const key = 'openzcad-sharing-click:v1:user_a';
+    for (const junk of [
+      '{',
+      'null',
+      ...Object.keys(click).map((field) =>
+        JSON.stringify({ ...click, [field]: undefined })
+      ),
+      JSON.stringify({ ...click, on: 'false' }),
+      JSON.stringify({ ...click, sent: [null] })
+    ]) {
+      window.localStorage.setItem(key, junk);
+      expect(loadSharingClick('user_a')).toBeNull();
     }
+
+    // A full storage still lets the older click go.
+    window.localStorage.setItem(key, JSON.stringify(other));
+    window.localStorage.setItem = () => {
+      throw new Error('QuotaExceededError');
+    };
+    saveSharingClick('user_a', click);
+    expect(loadSharingClick('user_a')).toBeNull();
   });
 
   it('round-trips what the account held, and whose account it was', () => {
@@ -589,25 +604,32 @@ describe('application settings', () => {
     });
 
     it.each([
-      ['openai/gpt-5.6-terra', 252],
-      ['openai/gpt-5.6-sol', 252],
-      ['openai/gpt-5.6-sol', 232]
+      ['openai/gpt-5.6-terra', 252, true, true],
+      ['openai/gpt-5.6-sol', 252, true, true],
+      ['openai/gpt-5.6-sol', 252, false, true],
+      ['openai/gpt-5.6-sol', 232, true, true],
+      // No release had these together, so something was chosen.
+      ['openai/gpt-5.6-terra', 252, false, false],
+      ['openai/gpt-5.6-terra', 232, true, false],
+      ['openai/gpt-5.6-sol', 232, false, false],
+      ['openai/gpt-5.6-sol', 300, true, false],
+      ['openai/gpt-6-luna', 252, true, false]
     ])(
-      'reads the defaults of an earlier release as untouched (%s, sidebar %s)',
-      (model, sidebarWidth) => {
+      'reads only the whole defaults of one release as untouched (%s, sidebar %s, snap %s)',
+      (model, sidebarWidth, snapEnabled, untouched) => {
         const former = defaultAppSettings();
         former.assistant.model = model;
         former.layout.sidebarWidth = sidebarWidth;
-        expect(stored(former, null).settings).toEqual(former);
-
-        // Off by default in some of those, but it may have been chosen.
-        const unsnapped = deepClone(former);
-        unsnapped.sketching.snapEnabled = false;
-        expect(stored(unsnapped, null).settings).toEqual(former);
+        const copy = deepClone(former);
+        copy.sketching.snapEnabled = snapEnabled;
+        // Snap off always counts as chosen: the base has it on.
+        expect(stored(copy, null).settings).toEqual(
+          untouched ? former : defaultAppSettings()
+        );
 
         // Beside another change, the rest may have been chosen as well.
-        former.general.defaultUnits = 'inch';
-        expect(stored(former, null).settings).toEqual(defaultAppSettings());
+        copy.general.defaultUnits = 'inch';
+        expect(stored(copy, null).settings).toEqual(defaultAppSettings());
       }
     );
 

@@ -6152,14 +6152,18 @@ had their access to encrypted projects back (#3343 closed two of the ways).
   the base until the device takes the account at a later revision: a field
   set back to its old value meanwhile is still an edit, and nothing is
   called saved.
-- **Project sharing follows the newest click.** Tabs of one browser share the
+- **Project sharing needs proof to go on.** Tabs of one browser share the
   stored copy, so a value found there does not say who chose it, or when.
-  The browser therefore keeps its newest click on the switch beside the copy
-  (`openzcad-sharing-click:v1`), and every tab asks it before it merges and
-  before it sends. An "on" is sent only while it is the newest click and no
-  save has settled it; an "off" is an edit until a save with it is answered,
-  whichever tab clicked it. An answered save settles a click: the switch
-  then follows the account in every tab.
+  The browser therefore keeps the newest click on the switch beside the copy,
+  one for each account (`openzcad-sharing-click:v1:` and the user ID). A save
+  turns sharing on, over an account last read as off, only for a click "on"
+  for that account that no answered save has settled, and that is stored now
+  or was made in this very tab with nothing newer read from the account since.
+  Any other "on" is dropped, and the page shows off. An entry that is
+  missing, damaged or unreadable is no proof, nor is one in a storage that
+  refuses writes. An "off" needs none: it is an edit until a save with it is
+  answered, whichever tab clicked it. An answered save settles a click, and
+  the switch then follows the account in every tab.
 - **An "on" that may have been undone.** The click also lists the revisions
   named by unanswered saves. Once the account is past the one such a save
   would have left, sharing may have been on and been turned off since, so an
@@ -6175,7 +6179,7 @@ had their access to encrypted projects back (#3343 closed two of the ways).
 - **Copies stored before this change** have no base. One in step with the
   account is its own base. An unsaved one is compared with what its account
   last held, as far as the device kept that, or else with the defaults (an
-  earlier release's model and sidebar width when it matches those); its
+  earlier release's when every setting matches that one release); its
   sharing switch always with the default, on. So a stored "on" never
   outranks the account's "off", and a stored "off" is kept.
 - **Sealed settings.** While a device cannot open the record, its base holds
@@ -6196,11 +6200,16 @@ had their access to encrypted projects back (#3343 closed two of the ways).
   "off" may be either device's.
 - An "on" that only restores what the tab last read from the account is no
   edit there, so an "off" saved meanwhile wins over it, by another tab too.
-- An earlier version still open in another tab keeps no clicks: an "on" from
-  it can be dropped as undone, and an "off" it left unsaved as outdated.
+  So it is after turning sharing off, reloading before that save is
+  answered, and turning it on again.
+- An earlier version keeps no clicks: an "on" it left unsaved is dropped, and
+  an "off" it left unsaved can be, as outdated.
 - Some earlier releases had grid snap off by default. A copy does not say
   which release stored it, so snap off counts as chosen, and an untouched
   copy from one of those turns snap off in the account.
+- A copy that matches an earlier release's defaults in every setting reads as
+  untouched, also when its model or sidebar width was chosen on purpose. The
+  first sign-in then takes the account's.
 - A tab that stores its copy replaces an edit another tab left unsaved, other
   than a sharing "off". The edit is lost if that tab was closed.
 - A list, such as the hidden relation glyphs, is one field.

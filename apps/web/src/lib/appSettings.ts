@@ -458,32 +458,32 @@ export interface LocalAppSettingsRecord {
   base?: AccountSettingsBase;
 }
 
-/** What `DEFAULT_APP_SETTINGS` named in earlier releases. */
-const FORMER_DEFAULT_MODELS = ['openai/gpt-5.6-terra', 'openai/gpt-5.6-sol'];
-const FORMER_DEFAULT_SIDEBAR_WIDTH = 252;
+/** Model, sidebar width and grid snap in earlier `DEFAULT_APP_SETTINGS`. */
+const FORMER_DEFAULTS = [
+  ['openai/gpt-5.6-terra', 252, true],
+  ['openai/gpt-5.6-sol', 252, true],
+  ['openai/gpt-5.6-sol', 252, false],
+  ['openai/gpt-5.6-sol', 232, true]
+] as const;
 
 /**
- * The defaults of the earlier release that stored `settings`, when nothing
- * was changed from them; today's otherwise. Grid snap may differ: some of
- * those releases had it off, but a copy does not say which one stored it, so
- * "off" counts as chosen.
+ * The defaults of the earlier release that stored `settings`, when all of
+ * them match that one; today's otherwise. Grid snap stays today's: a copy
+ * with it off may be one with it on by default where it was turned off.
  */
 function defaultsBehind(settings: AppSettings): AppSettings {
-  const former = copyDefaults();
-  const { model } = settings.assistant;
-  if (!FORMER_DEFAULT_MODELS.includes(model)) return former;
-  former.assistant.model = model;
-  if (settings.layout.sidebarWidth === FORMER_DEFAULT_SIDEBAR_WIDTH)
-    former.layout.sidebarWidth = FORMER_DEFAULT_SIDEBAR_WIDTH;
-  const { snapEnabled } = settings.sketching;
-  const untouched = {
-    ...former,
-    sketching: { ...former.sketching, snapEnabled }
-  };
-  return JSON.stringify(normalizeAppSettings(untouched)) ===
-    JSON.stringify(settings)
-    ? former
-    : copyDefaults();
+  const today = copyDefaults();
+  for (const [model, sidebarWidth, snapEnabled] of FORMER_DEFAULTS) {
+    const former = copyDefaults();
+    former.assistant.model = model;
+    former.layout.sidebarWidth = sidebarWidth;
+    former.sketching.snapEnabled = snapEnabled;
+    if (
+      JSON.stringify(normalizeAppSettings(former)) === JSON.stringify(settings)
+    )
+      return { ...former, sketching: today.sketching };
+  }
+  return today;
 }
 
 /** The base of a copy no account's settings were ever taken into. */
@@ -622,20 +622,16 @@ export function saveLocalAppSettings(
   }
 }
 
-const SHARING_CLICK_STORAGE_KEY = 'openzcad-sharing-click:v1';
-
 /**
- * The newest click on Project sharing in this browser. Its tabs share it, as
- * their copies of the settings cannot say which of two values is newer, nor
- * whether an "on" was chosen in a tab or found there (ADR-024 amendment
- * 2026-12-22).
+ * The newest click on Project sharing in this browser for one account. Its
+ * tabs share it, as their copies of the settings cannot say which of two
+ * values is newer, nor whether an "on" was chosen in a tab or found there
+ * (ADR-024 amendment 2026-12-22).
  */
 export interface SharingClick {
-  /** Rises with every click. */
-  n: number;
+  /** Tells it from every other click. */
+  id: number;
   on: boolean;
-  /** Whose account it is for; null while this device knows of none. */
-  userId: string | null;
   /**
    * The account took it, or may have and had it undone since. From then on
    * the switch follows the account.
@@ -643,31 +639,52 @@ export interface SharingClick {
   settled: boolean;
   /** The revisions named by saves of this browser still unanswered. */
   sent: number[];
-  /** Nothing read from the account before this revision settles it. */
+  /** Nothing read from the account before this revision is newer. */
   asOf: number;
 }
 
-export function loadSharingClick(): SharingClick | null {
+/** `userId` is null for a click made while no account was known here. */
+function sharingClickKey(userId: string | null): string {
+  return `openzcad-sharing-click:v1:${userId ?? ''}`;
+}
+
+/** The click kept for `userId`; anything but a whole, valid one is none. */
+export function loadSharingClick(userId: string | null): SharingClick | null {
   try {
-    const click = record(
-      JSON.parse(window.localStorage.getItem(SHARING_CLICK_STORAGE_KEY) ?? '')
+    const { id, on, settled, sent, asOf } = record(
+      JSON.parse(window.localStorage.getItem(sharingClickKey(userId)) ?? '')
     );
-    return typeof click.n === 'number' && Array.isArray(click.sent)
-      ? (click as unknown as SharingClick)
+    return typeof id === 'number' &&
+      typeof on === 'boolean' &&
+      typeof settled === 'boolean' &&
+      Array.isArray(sent) &&
+      sent.every(Number.isSafeInteger) &&
+      Number.isSafeInteger(asOf)
+      ? { id, on, settled, sent: sent as number[], asOf: asOf as number }
       : null;
   } catch {
     return null;
   }
 }
 
-export function saveSharingClick(click: SharingClick): void {
+/** Keeps `click` for `userId`, or none; an older one never stays instead. */
+export function saveSharingClick(
+  userId: string | null,
+  click: SharingClick | null
+): void {
+  const key = sharingClickKey(userId);
   try {
-    window.localStorage.setItem(
-      SHARING_CLICK_STORAGE_KEY,
-      JSON.stringify(click)
-    );
+    if (click) {
+      window.localStorage.setItem(key, JSON.stringify(click));
+      return;
+    }
   } catch {
-    // The tab still knows it.
+    // Full: there is still room for nothing.
+  }
+  try {
+    window.localStorage.removeItem(key);
+  } catch {
+    // The autosave notices that it was not kept.
   }
 }
 
