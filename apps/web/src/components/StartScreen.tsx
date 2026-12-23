@@ -2415,15 +2415,20 @@ export function StartScreen({
     );
   }
 
-  function commitProjectRename(project: ProjectSummary, name: string) {
+  /** `fromKey`: as `commitRename`'s, for the tile a project is named on. */
+  function commitProjectRename(
+    project: ProjectSummary,
+    name: string,
+    fromKey = false
+  ) {
     if (renamingProjectRef.current !== project.projectId) return;
     renamingProjectRef.current = null;
     setRenamingProject(null);
-    // Focus goes back to the tile, as it does after a folder is named.
-    tileRefs.current
-      .get(project.projectId)
-      ?.querySelector<HTMLElement>('.start-tile-open')
-      ?.focus({ preventScroll: true });
+    if (fromKey)
+      tileRefs.current
+        .get(project.projectId)
+        ?.querySelector<HTMLElement>('.start-tile-open')
+        ?.focus({ preventScroll: true });
     if (!onRename || projectNameProblem(name) || name.trim() === project.name)
       return;
     void onRename(project, name);
@@ -2461,10 +2466,10 @@ export function StartScreen({
             event.stopPropagation();
             if (event.key === 'Enter') {
               event.preventDefault();
-              commitProjectRename(project, event.currentTarget.value);
+              commitProjectRename(project, event.currentTarget.value, true);
             } else if (event.key === 'Escape') {
               event.preventDefault();
-              commitProjectRename(project, project.name);
+              commitProjectRename(project, project.name, true);
             }
           }}
           onBlur={(event) =>
