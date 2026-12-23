@@ -71,10 +71,39 @@ const SPLICED = new Map([
   ...componentTitles('SpaceMouseSettings.tsx')
 ]);
 
+// Controls shares JSX rows between two layouts. Compare the index in
+// Navigation order, and require the touch layout to use the same rows
+// (including the conditional Pencil row). Declarations are not render sites.
+function inlineControlRows(text: string): string {
+  const rows = new Map<string, string>();
+  const page = text.replace(
+    /^ {2}const (controls\w+Row) = \(\n([\s\S]*?)^ {2}\);/gm,
+    (_, name: string, jsx: string) => {
+      rows.set(name, jsx);
+      return '';
+    }
+  );
+  const touch: string[] = [];
+  const navigation: string[] = [];
+  let inNavigation = false;
+  const expanded = page.split('\n').map((line) => {
+    if (line.includes('<Group title="Navigation">')) inNavigation = true;
+    if (line.includes('</Group>')) inNavigation = false;
+    const name = line.match(/\b(controls\w+Row)\b/)?.[1];
+    if (!name) return line;
+    (inNavigation ? navigation : touch).push(name);
+    return inNavigation ? (rows.get(name) ?? '') : '';
+  });
+  expect(rows.size).toBeGreaterThan(0);
+  expect(navigation.slice().sort()).toEqual([...rows.keys()].sort());
+  expect(touch.sort()).toEqual([...rows.keys()].sort());
+  return expanded.join('\n');
+}
+
 function renderedSettingsBySection(): Map<string, string[]> {
   const bySection = new Map<string, string[]>();
   let section: string | null = null;
-  for (const { line, title } of rowTitles(SOURCE)) {
+  for (const { line, title } of rowTitles(inlineControlRows(SOURCE))) {
     const sectionMatch = line.match(/active === '([a-z]+)'/);
     if (sectionMatch) {
       section = sectionMatch[1]!;

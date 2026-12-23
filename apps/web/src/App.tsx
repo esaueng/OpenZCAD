@@ -8,6 +8,7 @@ import {
 } from './lib/appleTouch';
 import { compactSplineStatus } from './lib/compactTray';
 import { documentRevision } from './lib/documentRevision';
+import { historyMoveSteps } from './lib/historyMoveSteps';
 import { registerOfflineShell } from './lib/offlineShell';
 import {
   canShowWelcome,
@@ -41,7 +42,7 @@ import {
   formatDocumentHundredths,
   formatDocumentLength
 } from './lib/displayUnits';
-import { roundShownLength } from './lib/liveLabels';
+import { formatBodySize, roundShownLength } from './lib/liveLabels';
 import type { ConfigurationActions } from './components/ConfigurationTable';
 import {
   noteProjectMigrating,
@@ -139,6 +140,7 @@ import { LatestTask } from './lib/latestTask';
 import { rebuildProgressLabel } from './lib/rebuildProgressLabel';
 import {
   bodyIsolationState,
+  isolatedBodySuccessor,
   persistedHiddenBodyIds,
   releaseIsolationToParameter,
   toggleBodyIsolation,
@@ -249,6 +251,8 @@ import {
 import { useRetryingImport } from './hooks/useRetryingImport';
 import { ExportDialogBoundary } from './components/ExportDialogBoundary';
 import {
+  ArrowDown,
+  ArrowUp,
   Bot,
   Box,
   DraftingCompass,
@@ -296,6 +300,7 @@ import {
   CommandManager,
   assertFeatureReorderCommits,
   commandFactories,
+  placeDirectEditCandidate,
   composeCommands,
   resolveCommand,
   foldedFaceOffset,
@@ -421,6 +426,9 @@ import type {
   FeatureWarning,
   FaceGeometry,
   FaceRecognitionSummary,
+  ImportedFeatureEdit,
+  ImportedFeatureExpectation,
+  ImportedFeatureReading,
   ParamValue,
   ConfigurationSet,
   FaceTopology,
@@ -544,7 +552,9 @@ import type { CompositeShape } from './lib/sketch/composites';
 import type { SketchSnapHint } from './lib/sketch/inference';
 import type { DrawnEntity } from './lib/sketch/inferenceCommit';
 import {
+  commitSolvedSketchEdit,
   currentSketchRefusal,
+  sketchEditFailureBadge,
   sketchFinishStatus,
   startedSketchWork,
   type SketchEditRefusalRecord,
@@ -575,7 +585,7 @@ import {
   STALE_CHUNK_MESSAGE,
   type ReloadPrompt
 } from './lib/staleChunk';
-import { lockAccountsExcept } from './lib/e2ee/unlockedKeys';
+import { lockAccountsExcept, unlockedAccount } from './lib/e2ee/unlockedKeys';
 import {
   allowKeySession,
   announceKeySessionChange,
@@ -611,13 +621,22 @@ import { watchBuildVersion } from './lib/buildVersionWatch';
 import {
   commandOutcomeMessage,
   discardedRefusalMessage,
+  historyStepElsewhere,
   historyStepMessage
 } from './lib/commandOutcome';
+import {
+  historyEntryToStep,
+  historyStepCrossesSketch,
+  sketchHistoryBoundary,
+  sketchHistoryRefusal,
+  type SketchHistoryBoundary
+} from './lib/sketchHistoryBoundary';
 import { tintPreviewResultBodies } from './lib/previewBodyTint';
 import {
   blendInputPredecessor,
   remappedBlendEdge
 } from './lib/inPlace/blendEdgeRemap';
+import { blendJoinFor, type BlendJoin } from './lib/blendJoin';
 import { edgePickOf, refreshedEdgePicks } from './lib/inPlace/edgePick';
 import { cancelCommandChipEntry } from './lib/inPlace/chipCancel';
 import {
@@ -648,7 +667,6 @@ import { DeferredExactEntry } from './lib/deferredExactEntry';
 import type { SketchSolveStatus } from './components/SketchToolRail';
 import type { SharedLinkCopyDestination } from './components/SharedLinkCopyDialog';
 import {
-  accountSettingsAdopted,
   ApiError,
   api,
   assistantHeldUnsettled,
@@ -843,6 +861,7 @@ import type { DirectEditFixtureOutcome } from './lib/directEditFixture';
 import type * as InteractionDiagnostics from './lib/interactionDiagnostics';
 import { KERNEL_BUILD, supportsBlendGroupEdits } from './lib/kernelBuild';
 import { sampledShoulderMove } from './lib/interaction/sampledShoulderMove';
+import { pickAddsEdge } from './lib/interaction/pickAddsEdge';
 import {
   chordFromEvent,
   chordLeavesTypingAlone,
@@ -1087,8 +1106,8 @@ import {
   translationForRoundedMove
 } from '@openzcad/viewport/move-transform';
 import {
-  closedCircleLoopSelections,
-  edgeRunSelections
+  edgeRunSelections,
+  wholeEdgeSelections
 } from '@openzcad/viewport/edge-chain';
 import {
   faceBoundaryEdges,
@@ -1114,6 +1133,7 @@ import {
 import {
   CYLINDER_RADIUS_TOO_SMALL,
   cylinderRadiusCommand,
+  cylinderRadiusPreviewCandidate,
   localBlendGroupBoss as sharedLocalBlendGroupBoss,
   type CylinderRadiusCommand
 } from './lib/interaction/cylinderRadiusCommand';
@@ -1151,6 +1171,7 @@ import {
   resolveOffsetPreviewFace
 } from './lib/interaction/offsetPreview';
 import {
+  blendPullFields,
   blendRadialDirection,
   canRemoveImportedBlendFace,
   importedBlendCarriers,
@@ -1213,6 +1234,7 @@ import {
   dragSettlementEvent,
   projectedFrameSettlement,
   type PreviewSettlement,
+  type RadiusPreviewStatus,
   holdsRefusal,
   isParkableRefusal,
   refusalCancelledInPlace,
@@ -1270,6 +1292,8 @@ import {
   withFaceSweepReading,
   type FaceSweepReading
 } from './lib/refusalLanguage';
+import { importedFeatureParameterLabel } from './lib/importedFeatureLabels';
+import { withFeatureRefusalSource } from './lib/refusalSource';
 import { extrudeCapAncestor } from './lib/interaction/extrudeCapAncestry';
 import { updateProfileSelection } from './lib/profileSelection';
 import {
@@ -1335,7 +1359,11 @@ import {
   resolveFace
 } from './lib/topologyResolution';
 import { useLineageDemand } from './lib/lineageDemand';
-import { faceProducingFeature } from './lib/faceProducerName';
+import {
+  faceProducingFeature,
+  hasImportedStepFaceSource,
+  isCarriedStepBlend
+} from './lib/faceProducerName';
 import { persistsKernelSession } from './lib/kernelSessionPolicy';
 import {
   folderClickSelection,
@@ -1363,10 +1391,16 @@ import {
 import {
   SHEET_INERT_ATTRIBUTE,
   yieldCompactSheet,
+  type CompactInspectProps,
   type CompactProjectSheet,
   type CompactSelectionAction,
   type CompactSelectionSheet
 } from './components/compact/compactSlots';
+import type {
+  CompactDisplayControls,
+  CompactSectionControls,
+  CompactViewsControls
+} from './components/compact/inspectPages';
 import type CompactPanelBodyComponent from './components/compact/CompactPanels';
 import type { ModelPanelSource } from './components/modelPanels/modelPanelProps';
 import { useBuildToolNavigation } from './hooks/useBuildToolNavigation';
@@ -1375,6 +1409,7 @@ import { featurePaletteLabel, withDistinctLabels } from './lib/paletteLabels';
 import { DISPLAY_MODE_LABELS, DISPLAY_MODE_ORDER } from './lib/displayMode';
 import { ContextMenu, type ContextMenuState } from './components/ContextMenu';
 import {
+  EXPORT_FACE_DXF_ITEM_ID,
   FACE_VERB_PREFIX,
   LOOK_AT_FACE_ITEM_ID,
   selectOtherMenuItem,
@@ -1518,6 +1553,21 @@ function faceOffsetTargetFields(
   return box ? { resizeBodyFeatureId: box.primitive.featureId } : {};
 }
 
+/** A Boolean result can still carry the cylinder wall of its STEP operand. */
+function importedCylinderWall(document: ProjectDocument, target: FaceTarget) {
+  const body = ownEntry(
+    document.derived.bodyRepresentations,
+    target.bodyId as BodyId
+  );
+  if (body?.source === 'imported-step') return true;
+  const { hash, reference } = target;
+  return (
+    hash !== undefined &&
+    reference !== undefined &&
+    hasImportedStepFaceSource(document, { hash, reference })
+  );
+}
+
 /** `localBlendGroupBoss` for the kernel this bundle carries. */
 function localBlendGroupBoss(
   body: DerivedBodyRepresentation | undefined,
@@ -1630,6 +1680,8 @@ const reportProjectListingFailure = (error: unknown) =>
 const accountProjectRestoreRun = () => import('./lib/accountProjectRestoreRun');
 /** Settings → Sign out, after its guard (see the module). */
 const signOutRun = () => import('./lib/signOutRun');
+/** The settings refresh after the Worker refused a proposal's route. */
+const settingsRouteMismatchRun = () => import('./lib/settingsRouteMismatchRun');
 /** Library → Redraw project cards, with its regeneration modules. */
 const projectCardRedrawRun = () => import('./lib/thumbnailRegenerationRun');
 
@@ -2463,6 +2515,7 @@ import {
 } from './lib/projectShelfNames';
 import { useThumbnailCaptureActivity } from './hooks/useThumbnailCaptureActivity';
 import {
+  borrowPreviewResult,
   GEOMETRY_PREVIEW_SCHEDULING,
   LivePreview,
   type LivePreviewOptions
@@ -2487,6 +2540,8 @@ import {
   inPlaceRefKinds,
   inPlaceFacePickSurfaces,
   inPlaceFacesOverEdges,
+  clickKept,
+  keptSavedReference,
   takesFeatureFaces,
   toggledPatternSkip,
   patternCopyChip,
@@ -2765,12 +2820,7 @@ import {
   adoptAccountCopyLocally,
   stampLegacyViewUnits
 } from './lib/adoptAccountCopy';
-import {
-  defaultAppSettings,
-  saveLocalAppSettings,
-  shouldAdoptAccountSettings
-} from './lib/appSettings';
-import { refreshSettingsAfterRouteMismatch } from './lib/cloudSettingsAutosave';
+import { defaultAppSettings } from './lib/appSettings';
 import { useCommandFold } from './hooks/useCommandFold';
 import { sketchEnterAction } from './lib/interaction/sketchEnter';
 import type * as SketchStart from './lib/sketchStart';
@@ -2949,7 +2999,7 @@ const E2E_SLOW_FRAME_MS =
 const PANEL_PENDING_DELAY_MS = 400;
 /** How long a rebuild runs before the tool palette reads it as waiting. */
 const TOOLS_WAITING_DELAY_MS = 400;
-/** How long a hole's radius handle rests before the kernel checks the size. */
+/** How long a radius handle rests before the kernel checks the size. */
 const CYLINDER_RADIUS_REST_MS = 250;
 /** How long a fillet or chamfer handle rests before its complete rebuild. */
 const EDGE_BLEND_REST_MS = 250;
@@ -3883,16 +3933,16 @@ export function App() {
   // The callbacks read refs and setters declared further down; they only run
   // from effects and handlers, long after this render has declared them.
   const {
-    bootSettingsRef,
     appSettings,
     setAppSettings,
     appSettingsRef,
-    syncedRevisionRef,
     cloudSettingsAutosaveRef,
     preferencesSave,
     handleAppSettingsChange,
+    handleShownSettingsChange,
     commitPanelWidth,
     endCloudSettingsAutosave,
+    takeAccountSettings,
     syncCloudSettingsSession
   } = useAppSettingsSync({
     api,
@@ -5799,6 +5849,9 @@ export function App() {
   // #2471: each sketch opened, even straight from another one or the same
   // one again, so a pending Finish closes only the opening it was asked for.
   const sketchEntryRef = useRef(0);
+  // Audit #6: the history the open sketch started on. Undo and Redo inside
+  // a sketch step its own work only, never what came before it.
+  const sketchHistoryBoundaryRef = useRef<SketchHistoryBoundary | null>(null);
   // The opening a Finish already closed: a second Finish resuming before
   // React renders the exit must not publish a second status over it.
   const sketchFinishClaimRef = useRef<number | null>(null);
@@ -5818,7 +5871,12 @@ export function App() {
   }, []);
   const dispatchInteraction = useCallback(
     (event: Parameters<typeof interactionReducer>[1]) => {
-      if (event.type === 'enter-sketch') sketchEntryRef.current += 1;
+      if (event.type === 'enter-sketch') {
+        sketchEntryRef.current += 1;
+        sketchHistoryBoundaryRef.current = sketchHistoryBoundary(
+          managerRef.current
+        );
+      }
       dispatchInteractionEvent(event);
     },
     []
@@ -6301,7 +6359,7 @@ export function App() {
     // rebuild it waited for; a newer status set meanwhile is not its repeat.
     announce(
       feedback.message,
-      { label: 'Undo', run: handleUndo },
+      { label: 'Undo', run: undoAnnounced() },
       notice.statusAt === undefined
         ? undefined
         : { repeatsStatusAt: notice.statusAt }
@@ -6362,6 +6420,8 @@ export function App() {
       const document = managerRef.current?.document;
       if (document) setParameterPreviewBase({ ...document, derived });
     },
+    // #3149: a reopen onto ready geometry keeps the typed record a rebuild set.
+    onRetained: recordFeatureAttribution,
     onDerived: (derived) => {
       setGeometrySnapshot(null);
       const manager = managerRef.current;
@@ -6430,8 +6490,12 @@ export function App() {
       }),
     track: trackKernelRefusal
   });
-  const { syncCandidate, syncParameterCandidate, syncOperationForCommit } =
-    refusalHarvest;
+  const {
+    syncCandidate,
+    syncParameterCandidate,
+    syncOperationForCommit,
+    discardOperation
+  } = refusalHarvest;
   const reachProjectionBuilderRef = useRef(geometry.syncOnce);
   reachProjectionBuilderRef.current = geometry.syncOnce;
   const reachProjectionRequestRef = useRef<{
@@ -7019,6 +7083,7 @@ export function App() {
     onError: localDocumentSaveFailed,
     onDirtyChange: setLocalSaveDirty
   };
+  const savedOnCloseRef = useRef<ProjectDocument | null>(null);
   const [localAutosave] = useState(
     () =>
       new LocalProjectAutosave({
@@ -7125,12 +7190,12 @@ export function App() {
   const reusableRadiusPreview = useRef<{
     candidate: RadiusPreviewCandidate;
   } | null>(null);
-  const radiusRestRebuilds = useRef(
-    new PreviewRebuilds<ProjectDocument['derived']>()
-  ).current;
-  const reusableRadiusRestPreview = useRef<{
+  // Keep the raw check, including a refusal, for exactly this held value.
+  // LivePreview.running can still name an invalidated drag after cancel.
+  const radiusRestResult = useRef<{
     candidate: RadiusPreviewCandidate;
-    derived: ProjectDocument['derived'];
+    abort: AbortController;
+    derived: Promise<ProjectDocument['derived']>;
   } | null>(null);
   /**
    * The latest edit that was not applied, behind the top bar's "Edit not
@@ -7260,6 +7325,16 @@ export function App() {
       base.version === candidate.baseVersion
     );
   }
+  // Rest checks can supply the release verdict directly. Use the same
+  // placement as a release that starts its own check.
+  function restCheckDocument(
+    candidate: RadiusPreviewCandidate | EdgePreviewCandidate
+  ) {
+    const base = managerRef.current?.document;
+    return base && previewBaseIsCurrent(candidate)
+      ? placeDirectEditCandidate(base, candidate.document)
+      : candidate.document;
+  }
   function previewSelectionIsCurrent(
     candidate: OffsetPreviewCandidate | RadiusPreviewCandidate
   ) {
@@ -7279,30 +7354,40 @@ export function App() {
    * red toast between two sizes that both built.
    */
   const cylinderRadiusHandValue = useRef<number | null>(null);
+  const radiusNeedsRest = useRef(false);
+  function radiusDragStatus(status: RadiusPreviewStatus) {
+    const current = interactionRef.current;
+    // Do not rerender the workspace at pointer frequency for a projection.
+    if (
+      current.mode === 'face' &&
+      current.op === 'resize-cylinder-radius' &&
+      (status === 'built' ||
+        current.radiusPreview !== status ||
+        current.error ||
+        current.priorRefusal)
+    )
+      dispatchInteraction({ type: 'radius-preview', status });
+  }
+  function settleRadiusPreview(radius: number, full = false) {
+    if (radius !== cylinderRadiusHandValue.current) return;
+    setPreviewVerdict({ value: radius, status: 'built' });
+    const current = interactionRef.current;
+    if (current.mode === 'face' && current.phase === 'dragging') {
+      if (full || !radiusNeedsRest.current) radiusDragStatus('built');
+    } else recoverPreviewInteraction();
+  }
   const cylinderRadiusExact = {
     build: (radius: number) => {
       const plan = buildCylinderRadiusCommand(radius);
       const base = managerRef.current?.document;
       const current = interactionRef.current;
       if (!plan || !base || current.mode !== 'face') return null;
-      return {
+      // A second drag folded into the resize before it carries that
+      // feature (`amends`) through the held preview and the rest check.
+      return cylinderRadiusPreviewCandidate(base, plan, radius, {
         selectionKey: `${current.op}:${current.target.bodyId}:${current.target.topologyId}:${Boolean(current.target.localFaceOffset)}`,
-        document: plan.command.apply(base),
-        command: plan.command,
-        radius,
-        bodyId: current.target.bodyId as BodyId,
-        label: plan.command.label,
-        baseProjectId: base.projectId,
-        baseVersion: base.version,
-        ...(plan.sourceFeatureId
-          ? {
-              validationTargets: affectedFeatureTargets(
-                base,
-                plan.sourceFeatureId
-              )
-            }
-          : {})
-      };
+        bodyId: current.target.bodyId as BodyId
+      });
     },
     derive: async (candidate, signal) => {
       // New group-edit bindings keep the source picking metadata while
@@ -7334,12 +7419,12 @@ export function App() {
     if (value !== cylinderRadiusHandValue.current) return;
     const diagnostic =
       error instanceof PreviewRefusalError ? error.diagnostic : undefined;
+    // The diagnostic whole, as the offset preview reports it: split again
+    // from its sentence, it lost the kernel words behind it, and the Save
+    // reproduction no longer matched the rest check that captured it.
     reportPreviewFailure(
-      errorMessage(error, 'Exact radius preview failed.'),
-      value,
-      diagnostic?.advice,
-      diagnostic?.headline,
-      diagnostic
+      diagnostic ?? errorMessage(error, 'Exact radius preview failed.'),
+      value
     );
   }
   const cylinderRadiusPreview = useRef(
@@ -7356,18 +7441,9 @@ export function App() {
           });
         } else if (preview) {
           traceFaceDragPublish(preview.document.radius, preview.document);
-          setPreviewVerdict({
-            value: preview.document.radius,
-            status: 'built'
-          });
-          // A late success for a radius the hand has left is no verdict on
-          // the radius held now.
-          recoverPreviewInteraction(
-            builtPreviewSettlement(
-              preview.document.radius,
-              cylinderRadiusHandValue.current
-            )
-          );
+          // Intermediate geometry can follow the pointer without settling
+          // a newer value or pre-empting a full check on an imported wall.
+          settleRadiusPreview(preview.document.radius);
         }
         reusableRadiusPreview.current =
           preview && !startFrame ? { candidate: preview.document } : null;
@@ -7388,8 +7464,8 @@ export function App() {
     })
   ).current;
   /**
-   * Once a hole drag rests, fully validate its held size off screen. The
-   * visible drag can use a viewport projection or an exact display frame;
+   * Fully check a bore or imported wall when the drag rests. The visible
+   * drag can use a viewport projection or an exact display frame, but
    * neither display-only snapshot is an authoritative commit. A refusal is
    * reported while the hand still holds that size, before release.
    */
@@ -7398,16 +7474,42 @@ export function App() {
       ...cylinderRadiusExact,
       // Rest validates the actual candidate completely. The same result can
       // answer a release; a display-only snapshot cannot author a commit.
-      derive: async (candidate) => {
-        const derived = await radiusRestRebuilds.start(candidate, () =>
-          syncCandidate(
-            candidate.document,
+      derive: async (candidate, signal) => {
+        const current = interactionRef.current;
+        const retaken =
+          current.mode === 'face' && current.op === 'resize-cylinder-radius'
+            ? retakenRelease.matchingCheck(
+                current.op,
+                current.target,
+                candidate.radius
+              )
+            : null;
+        const base = managerRef.current?.document;
+        let result = retaken?.precomputed.derived;
+        let checked = candidate;
+        if (base && retaken && result) {
+          // Borrow the release's check, including the feature id it judged.
+          // The next pointer move must not abort the release Escape restores.
+          refusalHarvest.resumeOperation(retaken.precomputed.abort?.signal);
+          checked = {
+            ...candidate,
+            command: retaken.command,
+            document: retaken.command.apply(base)
+          };
+          result = borrowPreviewResult(result, signal);
+        } else {
+          const abort = new AbortController();
+          result = syncCandidate(
+            restCheckDocument(candidate),
             undefined,
-            geometry.liveLineageDemand()
-          )
-        );
+            geometry.liveLineageDemand(),
+            { signal: abort.signal }
+          );
+          radiusRestResult.current = { candidate, derived: result, abort };
+        }
+        const derived = await result;
         const rejection = offsetPreviewRejection({
-          ...candidate,
+          ...checked,
           derived,
           documentMoved: !previewBaseIsCurrent(candidate)
         });
@@ -7415,37 +7517,52 @@ export function App() {
         return derived;
       },
       publish: (preview) => {
-        reusableRadiusRestPreview.current = preview
-          ? { candidate: preview.document, derived: preview.derived }
-          : null;
-        if (!preview) return;
-        if (preview.document.radius === cylinderRadiusHandValue.current) {
-          setPreviewVerdict({
-            value: preview.document.radius,
-            status: 'built'
-          });
-          recoverPreviewInteraction();
-        }
+        if (preview) settleRadiusPreview(preview.document.radius, true);
       },
       onFailure: ({ error, value }) => reportRadiusPreviewFailure(error, value),
       ...GEOMETRY_PREVIEW_SCHEDULING
     })
   ).current;
   const cylinderRadiusRestTimer = useRef<number | null>(null);
-  function stopCylinderRadiusRestCheck() {
+  const stopCylinderRadiusRestCheck = useCallback(() => {
     if (cylinderRadiusRestTimer.current !== null) {
       window.clearTimeout(cylinderRadiusRestTimer.current);
       cylinderRadiusRestTimer.current = null;
     }
     cylinderRadiusRestCheck.clear();
-  }
+    radiusRestResult.current?.abort.abort();
+    radiusRestResult.current = null;
+    radiusNeedsRest.current = false;
+  }, [cylinderRadiusRestCheck]);
+  const clearCylinderRadiusPreview = useCallback(() => {
+    cylinderRadiusPreview.clear();
+    stopCylinderRadiusRestCheck();
+    reusableRadiusPreview.current = null;
+    if (cylinderRadiusHandValue.current !== null) {
+      cylinderRadiusHandValue.current = null;
+      discardOperation();
+      setPreviewVerdict(null);
+    }
+  }, [
+    cylinderRadiusPreview,
+    stopCylinderRadiusRestCheck,
+    discardOperation,
+    setPreviewVerdict
+  ]);
   function queueCylinderRadiusRestCheck(radius: number) {
     cylinderRadiusRestTimer.current = window.setTimeout(() => {
       cylinderRadiusRestTimer.current = null;
       if (cylinderRadiusHandValue.current !== radius) return;
       // Complete the live display frame before validating it for release.
-      if (cylinderRadiusPreview.running) queueCylinderRadiusRestCheck(radius);
-      else cylinderRadiusRestCheck.request(radius);
+      if (cylinderRadiusPreview.busy) queueCylinderRadiusRestCheck(radius);
+      else {
+        if (
+          interactionRef.current.mode === 'face' &&
+          !interactionRef.current.error
+        )
+          radiusDragStatus('checking');
+        cylinderRadiusRestCheck.request(radius);
+      }
     }, CYLINDER_RADIUS_REST_MS);
   }
 
@@ -7603,6 +7720,7 @@ export function App() {
           command: candidate.command,
           amends: candidate.amends,
           foldedOffset: candidate.foldedOffset,
+          document: candidate.document,
           ...(candidate.validationTargets
             ? { validationTargets: candidate.validationTargets }
             : {}),
@@ -7792,6 +7910,7 @@ export function App() {
           label: candidate.label,
           bodyId: candidate.bodyId,
           command: candidate.command,
+          document: candidate.document,
           derived,
           documentMoved: !previewBaseIsCurrent(candidate)
         });
@@ -9255,6 +9374,9 @@ export function App() {
           : mode === 'assemble'
             ? assembleModeDisabledReason
             : null;
+  // Read by Undo and Redo, whose toast action can outlive this render.
+  const workspaceModeLockRef = useRef(workspaceModeLock);
+  workspaceModeLockRef.current = workspaceModeLock;
   const nextWorkspaceMode: WorkspaceMode | null =
     [1, 2, 3, 4]
       .map(
@@ -9271,21 +9393,86 @@ export function App() {
   // histories) reads as unavailable, matching handleUndo and handleRedo.
   // The Draw workspace undoes its own sheet edits only, and Assemble its own
   // assembly edits only.
-  const undoAvailable = drawingMode
-    ? (managerRef.current?.undoIsDrawingOnly ?? false)
-    : assembleMode
-      ? (managerRef.current?.undoIsAssemblyOnly ?? false)
-      : (managerRef.current?.canUndoIn(tweakMode) ?? false);
-  const redoAvailable = drawingMode
-    ? (managerRef.current?.redoIsDrawingOnly ?? false)
-    : assembleMode
-      ? (managerRef.current?.redoIsAssemblyOnly ?? false)
-      : (managerRef.current?.canRedoIn(tweakMode) ?? false);
+  // Audit #6: a sketch steps its own entries only, so a step from before it
+  // opened reads as unavailable there, with the reason in its place. A
+  // notice's own Undo (`announced`, the entry it reported) also takes back
+  // that step from inside the sketch while it is still the next to undo.
+  const historyCrossesSketch = (
+    step: 'undo' | 'redo',
+    announced: string | null = null
+  ) =>
+    interactionRef.current.mode === 'sketch' &&
+    historyStepCrossesSketch(
+      step,
+      managerRef.current,
+      sketchHistoryBoundaryRef.current,
+      { announced }
+    );
+  const undoCrossesSketch = historyCrossesSketch('undo');
+  const redoCrossesSketch = historyCrossesSketch('redo');
+  const undoAvailable =
+    !undoCrossesSketch &&
+    (drawingMode
+      ? (managerRef.current?.undoIsDrawingOnly ?? false)
+      : assembleMode
+        ? (managerRef.current?.undoIsAssemblyOnly ?? false)
+        : (managerRef.current?.canUndoIn(tweakMode) ?? false));
+  const redoAvailable =
+    !redoCrossesSketch &&
+    (drawingMode
+      ? (managerRef.current?.redoIsDrawingOnly ?? false)
+      : assembleMode
+        ? (managerRef.current?.redoIsAssemblyOnly ?? false)
+        : (managerRef.current?.canRedoIn(tweakMode) ?? false));
   // Undo is spent, but only because older steps were dropped to keep the
   // history within its limits: the toolbar and palette say so rather than
   // "Nothing to undo". Dropping a step is not news while modeling — it only
   // matters to someone reaching for it.
   const undoFloorTrimmed = managerRef.current?.undoFloorTrimmed ?? false;
+  // #2114: an entry made in another workspace hides the steps behind it;
+  // the spent Undo or Redo, and Ctrl+Z, name it and where it steps.
+  const historyElsewhere = (step: 'undo' | 'redo', mode: WorkspaceMode) =>
+    managerRef.current
+      ? historyStepElsewhere(
+          step,
+          mode,
+          managerRef.current,
+          (owner) => workspaceModeLockRef.current(owner) !== null
+        )
+      : null;
+  const undoElsewhere = undoCrossesSketch
+    ? sketchHistoryRefusal('undo')
+    : undoAvailable
+      ? null
+      : historyElsewhere('undo', resolvedWorkspaceMode);
+  const redoElsewhere = redoCrossesSketch
+    ? sketchHistoryRefusal('redo')
+    : redoAvailable
+      ? null
+      : historyElsewhere('redo', resolvedWorkspaceMode);
+  /**
+   * Ctrl+Z's refusal for such a step. Read from refs, as the edit guards
+   * are: a toast's Undo can run a closure from before a workspace switch.
+   * A tab yielding the project, or offered it back, keeps that notice.
+   */
+  const refuseHistoryElsewhere = (
+    step: 'undo' | 'redo',
+    announced: string | null = null
+  ) => {
+    // The sketch boundary is read from refs too (audit #6): a gesture or a
+    // toast's Undo can land after the sketch opened, before a render.
+    const elsewhere =
+      projectYieldingRef.current || projectOpenElsewhereRef.current
+        ? null
+        : historyCrossesSketch(step, announced)
+          ? sketchHistoryRefusal(step)
+          : historyElsewhere(
+              step,
+              workspaceModeRef.current ?? resolvedWorkspaceMode
+            );
+    if (elsewhere) setStatus(`${elsewhere}.`, { refusal: true });
+    return elsewhere !== null;
+  };
   // Both reading workspaces disarm every modeling surface — tools, handles,
   // sketches, the inspector. Tweak differs from View in one thing only: the
   // parameter guard below lets `parameter.set` commands through.
@@ -9401,21 +9588,30 @@ export function App() {
   // View mode joins the same guard every other modeling edit uses. Project
   // rename has its own mode-aware guard below because it is workspace metadata:
   // owners may change it from either mode, while editors remain Build-only.
+  const workspaceEditDisabledReason = viewMode
+    ? // "Switch to Build" is only advice worth giving to someone who can.
+      // A read-only share pins the mode to View, so telling a viewer to
+      // switch names a route they will find disabled — say why instead.
+      (buildModeDisabledReason ??
+      'View mode is read-only — switch to Build to edit')
+    : tweakMode
+      ? 'Tweak mode adjusts parameters only — switch to Build to edit'
+      : drawingMode
+        ? 'Draw mode edits drawing sheets only — switch to Build to model'
+        : assembleMode
+          ? 'Assemble mode edits the assembly only — switch to Build to model'
+          : null;
   const editDisabledReason = projectOpenElsewhere
     ? projectEditDisabledReason
-    : viewMode
-      ? // "Switch to Build" is only advice worth giving to someone who can.
-        // A read-only share pins the mode to View, so telling a viewer to
-        // switch names a route they will find disabled — say why instead.
-        (buildModeDisabledReason ??
-        'View mode is read-only — switch to Build to edit')
-      : tweakMode
-        ? 'Tweak mode adjusts parameters only — switch to Build to edit'
-        : drawingMode
-          ? 'Draw mode edits drawing sheets only — switch to Build to model'
-          : assembleMode
-            ? 'Assemble mode edits the assembly only — switch to Build to model'
-            : projectEditDisabledReason;
+    : (workspaceEditDisabledReason ?? projectEditDisabledReason);
+  // #2233: Import CAD files is a model edit, refused at commit by the guard
+  // above; its pickers say so before a file is chosen. A project open in
+  // another tab keeps its takeover offer (the commit guard makes it, and a
+  // takeover may finish while the picker is open), so there only the
+  // workspace, which a takeover does not change, turns the import away.
+  const cadImportDisabledReason = projectOpenElsewhere
+    ? workspaceEditDisabledReason
+    : editDisabledReason;
   // The seat is waiting for the live session: one notice says so, and the
   // tools keep their own descriptions (design review I10).
   const liveSessionConnecting = editDisabledReason === LIVE_SESSION_CONNECTING;
@@ -10904,7 +11100,6 @@ export function App() {
     void (async () => {
       try {
         const keySessionRevision = getKeySessionRevision();
-        const startupSettings = appSettingsRef.current;
         const ownsCloudMode = cloudConfigurationReads.current.captureMode();
         const ownsHealthRead = cloudConfigurationReads.current.begin('health');
         const ownsAuthRead = cloudConfigurationReads.current.begin('auth');
@@ -11085,12 +11280,14 @@ export function App() {
             lastSyncedVersionPromise
           ]);
         if (!isCurrent()) return;
-        const merged = (listed?.projects ?? []).map((project) =>
-          withVerifiedShelfMetadata(
-            project,
-            verifiedMetadata.get(project.projectId)
-          )
-        );
+        const withVerified = (projects: ProjectSummary[]) =>
+          projects.map((project) =>
+            withVerifiedShelfMetadata(
+              project,
+              verifiedMetadata.get(project.projectId)
+            )
+          );
+        const merged = withVerified(listed?.projects ?? []);
         const rememberedRemote = rememberedRemoteResult.document;
         const accountOwnsStartupProject = Boolean(
           startupProjectId && listed?.cloudProjectIds.has(startupProjectId)
@@ -11208,7 +11405,16 @@ export function App() {
             activeSession?.userId ?? null
           );
           if (!kept) return;
-          setProjects(kept.projects(merged));
+          // Names verified while the thumbnails were prepared were applied to
+          // the shelf this replaces, so they are applied again here, unless
+          // the account has locked since.
+          setProjects(
+            kept.projects(
+              activeSession && unlockedAccount(activeSession.userId)
+                ? withVerified(merged)
+                : merged
+            )
+          );
           setCloudProjectIds(kept.cloudProjectIds());
           setAccountProjectListReached(listed.remoteReached);
           setCloudAvailable(canUseCloud);
@@ -11229,44 +11435,17 @@ export function App() {
         void remoteSettingsPromise.then((remoteSettings) => {
           if (
             !remoteSettings ||
+            !activeSession ||
             !isCurrent() ||
-            sessionRef.current?.userId !== activeSession?.userId
+            sessionRef.current?.userId !== activeSession.userId
           )
             return;
           accountSettingsRef.current = remoteSettings;
           setAccountSettings(remoteSettings);
-          // Adopting the account copy over an unsaved local change would revert
-          // it silently — for the assistant switch, that reads as the switch
-          // not working at all.
-          if (
-            remoteSettings.synced &&
-            appSettingsRef.current === startupSettings &&
-            shouldAdoptAccountSettings(bootSettingsRef.current)
-          ) {
-            appSettingsRef.current = remoteSettings.settings;
-            setAppSettings(remoteSettings.settings);
-            // Whether or not the autosave has connected yet: the page now
-            // shows an account copy (ADR-024 amendment 2026-11-14).
-            if (activeSession)
-              accountSettingsAdopted(activeSession.userId, remoteSettings);
-            const controller = cloudSettingsAutosaveRef.current;
-            if (controller) {
-              controller.adoptSyncedSettings(
-                remoteSettings.settings,
-                remoteSettings
-              );
-            } else {
-              syncedRevisionRef.current = remoteSettings.revision;
-              saveLocalAppSettings(
-                remoteSettings.settings,
-                remoteSettings.revision
-              );
-            }
-          } else {
+          if (takeAccountSettings(activeSession.userId, remoteSettings)) {
             setSettingsMessage(
               'This device has settings that are not saved to your account yet · saving to cloud profile…'
             );
-            cloudSettingsAutosaveRef.current?.schedule(appSettingsRef.current);
           }
         });
         setSaveState(
@@ -11554,14 +11733,18 @@ export function App() {
   // shared link's model (ephemeral until "Make a copy", ADR-024) and never a
   // collaborator's project. The ref is set before a share's document lands.
   const persistSession = persistsKernelSession({
-    document: doc,
+    // A following tab must leave the writer's cache alone after a takeover.
+    document: projectOpenElsewhere ? null : doc,
     shareSession: Boolean(shareSession || shareSessionRef.current),
     localUserId,
     accountUserId: session?.userId
   });
   function syncWorkspaceGeometry() {
+    const savedOnClose = savedOnCloseRef.current;
+    savedOnCloseRef.current = null;
     geometry.sync(doc, lineageDemand, {
       persistSession,
+      savedOnClose,
       // A restored session shows body by body only under a remembered
       // camera, which the arriving bodies never move (`restoredCamera`).
       progressiveRestore: doc ? restoredProjectCamera(doc.projectId) : false
@@ -12126,6 +12309,9 @@ export function App() {
       ),
     [partBodies, viewerHiddenBodyIds, localHiddenBodyIds, componentRows]
   );
+  // #2268: the committed document whose bodies partBodies draws, so a body
+  // a Fillet (or another one-to-one feature) replaced keeps its isolation.
+  const isolationSuccessorDocument = viewerRowDocument ?? doc;
   const isolationState = useMemo(
     () =>
       bodyIsolationState(
@@ -12133,18 +12319,24 @@ export function App() {
         hiddenBodyIds,
         localHiddenBodyIds,
         currentBodyIsolation,
-        previewDoc !== null
+        previewDoc !== null,
+        isolationSuccessorDocument
+          ? isolatedBodySuccessor(isolationSuccessorDocument)
+          : undefined
       ),
     [
       partBodies,
       hiddenBodyIds,
       localHiddenBodyIds,
       currentBodyIsolation,
-      previewDoc
+      previewDoc,
+      isolationSuccessorDocument
     ]
   );
   const isolatedBodyId =
-    isolationState.kind === 'active' ? isolationState.bodyId : null;
+    isolationState.kind === 'active' || isolationState.kind === 'moved'
+      ? isolationState.bodyId
+      : null;
   // A hidden set the user replaced, or another project, ends the session
   // permanently: merely hiding the indicator would let an old snapshot revive
   // if the same set returns later.
@@ -12153,6 +12345,20 @@ export function App() {
     (isolationState.kind === 'replaced' || isolationState.kind === 'none')
   )
     setBodyIsolation(null);
+  // The isolated body was replaced one-to-one (#2268): isolation follows it,
+  // keeping the hidden sets it recorded and taking the successor's name.
+  if (currentBodyIsolation && isolationState.kind === 'moved') {
+    const successor = partBodies.find(
+      (body) => body.bodyId === isolationState.bodyId
+    );
+    setBodyIsolation({
+      ...currentBodyIsolation,
+      bodyId: isolationState.bodyId,
+      followed: isolationState.followed,
+      visited: isolationState.visited,
+      bodyName: successor?.name ?? currentBodyIsolation.bodyName
+    });
+  }
   // The committed model took the isolated body away (deleted, consumed,
   // undone, or switched off by a parameter). Before QA 2026-11-14 #17 the
   // session ended silently and left every other body hidden, through a
@@ -12569,10 +12775,25 @@ export function App() {
   const importedFaceRecognitionCache = useRef(
     new Map<string, FaceRecognitionSummary>()
   ).current;
+  // The feature panel's `featureAt` readings, cached like recognition.
+  const importedFeatureReadingCache = useRef(
+    new Map<string, ImportedFeatureReading>()
+  ).current;
+  const carriedStepBlend = useMemo(
+    () =>
+      !!(
+        doc &&
+        !previewDoc &&
+        selectedBody &&
+        renderedSelectedTopology &&
+        isCarriedStepBlend(doc, selectedBody, renderedSelectedTopology)
+      ),
+    [doc, previewDoc, selectedBody, renderedSelectedTopology]
+  );
   const importedFaceRecognitionQuery =
     renderedSelectedTopology?.kind === 'face' &&
     renderedSelectedTopology.hash !== undefined &&
-    selectedBody?.source === 'imported-step' &&
+    (selectedBody?.source === 'imported-step' || carriedStepBlend) &&
     !previewDoc
       ? {
           bodyId: renderedSelectedTopology.bodyId,
@@ -13105,15 +13326,17 @@ export function App() {
     const bodyId = selectedBodyIds[0];
     const body = bodyId ? renderedRepresentations[bodyId] : null;
     if (body) {
-      const size = {
-        x: round(body.bbox.max.x - body.bbox.min.x),
-        y: round(body.bbox.max.y - body.bbox.min.y),
-        z: round(body.bbox.max.z - body.bbox.min.z)
-      };
-      const value = `${size.x} × ${size.y} × ${size.z} ${units}`;
       return {
         label: textLabelSegments(body.name),
-        detail: value
+        detail: formatBodySize(
+          [
+            body.bbox.max.x - body.bbox.min.x,
+            body.bbox.max.y - body.bbox.min.y,
+            body.bbox.max.z - body.bbox.min.z
+          ],
+          scale,
+          units
+        )
       };
     }
     return null;
@@ -13618,7 +13841,8 @@ export function App() {
       return null;
     }
     const body = renderedRepresentations[renderedSelectedTopology.bodyId];
-    if (body?.source !== 'imported-step') return null;
+    if (!body || (body.source !== 'imported-step' && !carriedStepBlend))
+      return null;
     if (commandSessionFor(interaction) !== null) return null;
     const featureType = body.topology?.faces.find(
       (face) => face.hash === renderedSelectedTopology.hash
@@ -14550,7 +14774,9 @@ export function App() {
       if (derived) {
         applyProjectionWriteBack(derived);
         // The broadcast this commit would post rebuilds the same result.
-        geometry.adoptValidatedResult(next, derived);
+        // A queued check can start before React renders the preceding
+        // commit. Test adoption against the latest worker state on landing.
+        geometryRef.current.adoptValidatedResult(next, derived);
       }
       if (isAnalyticsEnabled()) {
         trackUsage('feature_used');
@@ -14893,11 +15119,15 @@ export function App() {
       return;
     }
     setSelectedProfiles([]);
+    // Back in the same sketch with nothing committed since: its history
+    // starts where it did, so Undo still reaches what was drawn before.
+    const boundary = sketchHistoryBoundaryRef.current;
     dispatchInteraction({
       type: 'enter-sketch',
       plane: back.plane,
       sketchId: back.sketchId
     });
+    sketchHistoryBoundaryRef.current = boundary;
     setStatus('Extrude canceled · back in the sketch.');
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runs on the mode change alone
   }, [interaction.mode]);
@@ -18785,6 +19015,11 @@ export function App() {
     const activeSession =
       sessionRead.state === 'signed-in' ? sessionRead.session : null;
     organizationBackground.begin(activeSession?.userId ?? null);
+    if (sessionRef.current?.userId !== activeSession?.userId) {
+      // Until the new account's are read, below.
+      accountSettingsRef.current = null;
+      setAccountSettings(null);
+    }
     sessionRef.current = activeSession;
     setSession(activeSession);
     if (!activeSession) {
@@ -18812,6 +19047,9 @@ export function App() {
       }
       accountSettingsRef.current = remoteSettings;
       setAccountSettings(remoteSettings);
+      takeAccountSettings(activeSession.userId, remoteSettings, {
+        refresh: true
+      });
       accountKnown();
       setCollaborationRollout(collaborationCapabilities);
       if (activeSession.userId !== listedAccount) {
@@ -19006,15 +19244,16 @@ export function App() {
    * settings and the opt-in record again and shows what the account holds:
    * the account's copy is taken over this device's only when nothing here
    * is queued, in flight or failed, after a save in flight settles
-   * ({@link refreshSettingsAfterRouteMismatch}). Nothing is resent. A
-   * failed read is dropped: the refusal already says what happened, and
-   * the next send asks again.
+   * (`refreshSettingsAfterRouteMismatch`). Nothing is resent. A failed read,
+   * or a chunk that cannot load, is dropped: the refusal already says what
+   * happened, and the next send asks again.
    */
   async function handleAssistantRouteMismatch() {
     const account = sessionRef.current?.userId ?? null;
     if (!account) return;
     refreshBuiltInAssistantConsent(account, { fresh: true });
-    await refreshSettingsAfterRouteMismatch({
+    const run = await settingsRouteMismatchRun().catch(() => null);
+    await run?.refreshSettingsAfterRouteMismatch({
       controller: cloudSettingsAutosaveRef.current,
       getSettings: () => api.getSettings(),
       isCurrent: () => sessionRef.current?.userId === account,
@@ -19063,23 +19302,7 @@ export function App() {
     accountSettingsRef.current = remoteSettings;
     setAccountSettings(remoteSettings);
     setCollaborationRollout(collaborationCapabilities);
-    if (
-      remoteSettings.synced &&
-      shouldAdoptAccountSettings({
-        settings: appSettingsRef.current,
-        syncedRevision: syncedRevisionRef.current
-      })
-    ) {
-      appSettingsRef.current = remoteSettings.settings;
-      setAppSettings(remoteSettings.settings);
-      accountSettingsAdopted(activeSession.userId, remoteSettings);
-      cloudSettingsAutosaveRef.current?.adoptSyncedSettings(
-        remoteSettings.settings,
-        remoteSettings
-      );
-    } else {
-      cloudSettingsAutosaveRef.current?.schedule(appSettingsRef.current, 0);
-    }
+    takeAccountSettings(activeSession.userId, remoteSettings);
     const kept = keepingLandedCopies(
       listed,
       sessionRef.current?.userId ?? null
@@ -20482,6 +20705,17 @@ export function App() {
         shareSessionRef.current = null;
         clearProjectShareFragment();
       }
+      // Check before the layout cleanup releases the claim. A recovery copy
+      // drained autosave too, but did not save this project under its own id.
+      const claim = readWritableProjectClaim();
+      const saved = localAutosave.writtenDocument;
+      savedOnCloseRef.current =
+        claim?.owned &&
+        saved?.projectId === claim.projectId &&
+        managerRef.current &&
+        sameLocalProjectContent(saved, managerRef.current.document)
+          ? saved
+          : null;
       clearActiveProject();
       forgetProjectView();
       managerRef.current = null;
@@ -21934,13 +22168,24 @@ export function App() {
     return true;
   }
 
-  function handleUndo() {
+  /**
+   * A notice's Undo, made as the notice reports its step: it names the entry
+   * to undo then, which a sketch's own boundary lets through while that
+   * entry is still the next to undo and was taken in the sketch.
+   */
+  function undoAnnounced(): () => void {
+    const announced = historyEntryToStep('undo', managerRef.current);
+    return () => handleUndo({ announced });
+  }
+
+  function handleUndo(options?: { readonly announced?: string | null }) {
     if (!managerRef.current) {
       return;
     }
     if (discardHeldRefusal('undo')) return;
     // A spent history shortcut must leave an armed hole alone.
     if (!managerRef.current.canUndo && captureHoleHistorySelection()) return;
+    if (refuseHistoryElsewhere('undo', options?.announced ?? null)) return;
     // Tweak mode locks modeling, not parameters: an undo entry that touched
     // parameter sets only is Tweak's own vocabulary and stays available, so
     // a typo made seconds ago is one keypress away. Anything else — a
@@ -22034,6 +22279,7 @@ export function App() {
     if (discardHeldRefusal('redo')) return;
     // A spent history shortcut must leave an armed hole alone.
     if (!managerRef.current.canRedo && captureHoleHistorySelection()) return;
+    if (refuseHistoryElsewhere('redo')) return;
     // Same split as undo: redoing a parameter-only step is a parameter edit,
     // redoing anything else is modeling. Redo applies the entry at the
     // cursor, so its kinds decide — not the undo entry below it.
@@ -23319,6 +23565,7 @@ export function App() {
       newFeatureName,
       refuseImportOnCard,
       validatedFeature,
+      prewarmFirstStepImport: geometry.prewarmFirstStepImport,
       importMarks,
       archiveArtifact,
       editDisabledReason: () => editDisabledReasonRef.current,
@@ -25115,6 +25362,16 @@ export function App() {
   desktopMenuHandlerRef.current = (command) => {
     switch (command) {
       case 'open-model':
+        // #2233: refused before the native picker, as the File menu is.
+        if (cadImportDisabledReason) {
+          setStatus(
+            cannotSentence('import geometry', cadImportDisabledReason),
+            {
+              refusal: true
+            }
+          );
+          break;
+        }
         void openDesktopCadFile()
           .then((file) => (file ? handleImportFiles([file]) : undefined))
           .catch((error) => {
@@ -25628,22 +25885,23 @@ export function App() {
   }
 
   /**
-   * What a click on `selection` picks: the whole circle when it is one arc of
-   * a circle the body holds in pieces (see `closedCircleLoopSelections`),
-   * otherwise the selection itself.
+   * What a click on `selection` picks: every piece of the curve it is one
+   * piece of — a circle the body holds in pieces, or a curve split where it
+   * crosses a hidden seam (see `wholeEdgeSelections`) — otherwise the
+   * selection itself. Hover lights the same pieces.
    */
-  function wholeCircleOf(selection: TopologySelection): TopologySelection[] {
+  function wholeEdgeOf(selection: TopologySelection): TopologySelection[] {
     const edges =
       selection.kind === 'edge'
         ? representations[selection.bodyId]?.topology?.edges
         : undefined;
     if (!edges || !selection.topologyId) return [selection];
-    const loop = closedCircleLoopSelections(
+    const pieces = wholeEdgeSelections(
       edges,
       selection.topologyId,
       selection.bodyId
     );
-    return loop.length > 1 ? loop : [selection];
+    return pieces.length > 1 ? pieces : [selection];
   }
 
   /** Resolve every member before changing the command's edge selection. */
@@ -25668,7 +25926,7 @@ export function App() {
     }
     if (!toggle) return command.setEdges(picks);
 
-    // The pieces of one circle go in or come out together on a single click.
+    // The pieces of one curve go in or come out together on a single click.
     const held = command.slots.edges.filter(
       (edge) => edge.bodyId === picks[0]!.bodyId
     );
@@ -25839,7 +26097,7 @@ export function App() {
       // under it.
       const command = inPlaceRef.current;
       if (selection?.kind === 'edge' && command.spec?.edgeMode) {
-        const pieces = wholeCircleOf(selection);
+        const pieces = wholeEdgeOf(selection);
         if (pieces.length === 1) {
           const edge = inPlaceEdgeForSelection(selection);
           return edge ? command.pickEdge(edge) : true;
@@ -26131,12 +26389,16 @@ export function App() {
 
   function selectTopologyFromViewer(
     selection: TopologySelection | null,
-    additive: boolean,
+    shiftAdds: boolean,
     detail?: PickDetail
   ) {
     if (!doc) {
       return;
     }
+    // While a fillet or chamfer holds edges, a tap or click on another edge
+    // of that body adds it, and one on a held edge drops it, without Shift.
+    const additive =
+      shiftAdds || pickAddsEdge(selection, detail, interactionRef.current);
     if (selection && currentGeometrySnapshot !== null) {
       setStatus(
         'The model is still updating. Try that selection again when it finishes.'
@@ -26377,7 +26639,9 @@ export function App() {
     // Measuring owns the pick outright. Without this return the same click
     // went on to arm a sketch, arm a drag handle, and replace the selection —
     // so an inspection pass rewrote the state a modelling session was holding.
-    if (handleMeasurementPick(selection, additive, detail)) {
+    // Measure reads Shift itself (a run of edges, not a second pick): a
+    // pick that adds to a held fillet's edges is no Shift to it.
+    if (handleMeasurementPick(selection, shiftAdds, detail)) {
       return;
     }
     // The Plane and Axis cards ask for faces and edges: such a click is
@@ -26620,7 +26884,16 @@ export function App() {
                   filletRadialDirection.z
                 ] as [number, number, number]
               }
-            : {})
+            : {}),
+        ...(filletRadialDirection
+          ? blendPullFields(
+              geometry,
+              representations[selection.bodyId],
+              faceTopology,
+              detail.point,
+              detail.normal
+            )
+          : {})
       };
       dispatchInteraction({ type: 'select-face', target });
     } else if (
@@ -26638,7 +26911,7 @@ export function App() {
       const sameBody = selectedEdges.every(
         (edge) => edge.bodyId === selection.bodyId
       );
-      const pieces = wholeCircleOf(selection);
+      const pieces = wholeEdgeOf(selection);
       const pieceIds = new Set(pieces.map((piece) => piece.topologyId));
       const alreadySelected = selectedEdges.some(
         (edge) => edge.topologyId === selection.topologyId
@@ -26690,9 +26963,15 @@ export function App() {
       if (!additive) {
         setTool(null);
       }
+      const pickVerb =
+        detail?.pointerType === 'touch' || detail?.pointerType === 'pen'
+          ? 'Tap'
+          : detail?.pointerType === 'mouse'
+            ? 'Click'
+            : null;
       setStatus(
         nextEdges.length > 0
-          ? `${nextEdges.length} edge${nextEdges.length === 1 ? '' : 's'} selected.`
+          ? `${nextEdges.length} edge${nextEdges.length === 1 ? '' : 's'} selected.${pickVerb && appSettings.experiments.directManipulation ? ` ${pickVerb} more edges to round them together.` : ''}`
           : 'Edge selection cleared.'
       );
       return;
@@ -30626,12 +30905,14 @@ export function App() {
         ? `Edit ${spec.label.toLowerCase()} dimension`
         : `Add ${spec.label.toLowerCase()} dimension`;
       if (
-        await commitSketchEdit(
-          opening,
-          base,
-          sketchId,
-          [...dimensionCommands, ...solvedCommands],
-          label
+        await commitSolvedSketchEdit(
+          commitSketchEdit(
+            opening,
+            base,
+            sketchId,
+            [...dimensionCommands, ...solvedCommands],
+            label
+          )
         )
       ) {
         setSketchSolveStatus(
@@ -30644,9 +30925,10 @@ export function App() {
     } catch (error) {
       if (error instanceof FeatureBuildError) recordHistoryFailure(error, base);
       // The badge and error describe the open sketch, not one opened since
-      // (#2998).
+      // (#2998). A dependent feature's refusal keeps its badge (#2160).
       if (sketchEntryRef.current === opening) {
-        setSketchSolveStatus({ label: 'Solve failed', tone: 'warn' });
+        const badge = sketchEditFailureBadge(error);
+        if (badge) setSketchSolveStatus(badge);
         setSketchEditError(
           errorMessage(error, 'The sketch could not be solved.')
         );
@@ -31476,10 +31758,11 @@ export function App() {
         openingStatus('The sketch changed while the solver ran. Solve again.');
         return;
       }
-      setSketchSolveStatus(
-        solveStatusFor(outcome, findSketch(base, startedSketchId))
-      );
+      // The badge moves only with what the sketch keeps: a solved result a
+      // dependent feature refuses leaves the committed one showing (#2160).
+      const solved = solveStatusFor(outcome, findSketch(base, startedSketchId));
       if (!outcome.converged || outcome.rolledBack) {
+        setSketchSolveStatus(solved);
         setSketchEditError(
           'Constraints did not solve. Edit or remove a conflicting constraint; no geometry was changed.'
         );
@@ -31494,21 +31777,22 @@ export function App() {
         outcome
       );
       if (commands.length === 0) {
+        setSketchSolveStatus(solved);
         openingStatus('Sketch already satisfies its constraints.');
         return;
       }
       if (
-        await commitSketchEdit(
-          opening,
-          base,
-          startedSketchId,
-          commands,
-          'Solve sketch'
+        await commitSolvedSketchEdit(
+          commitSketchEdit(
+            opening,
+            base,
+            startedSketchId,
+            commands,
+            'Solve sketch'
+          )
         )
       ) {
-        setSketchSolveStatus(
-          solveStatusFor(outcome, findSketch(base, startedSketchId))
-        );
+        setSketchSolveStatus(solved);
         openingStatus(
           `Solved sketch · ${commands.length} ${commands.length === 1 ? 'entity' : 'entities'} updated · ${solveStatusLabel(outcome)}.`
         );
@@ -31516,17 +31800,18 @@ export function App() {
     } catch (error) {
       if (error instanceof FeatureBuildError) recordHistoryFailure(error, base);
       // The badge and error describe the open sketch, not one opened since
-      // (#2998).
+      // (#2998). A dependent feature's refusal keeps its badge (#2160).
+      const badge = sketchEditFailureBadge(error);
       if (sketchEntryRef.current === opening) {
-        setSketchSolveStatus({ label: 'Solve failed', tone: 'warn' });
+        if (badge) setSketchSolveStatus(badge);
         setSketchEditError(
           errorMessage(error, 'The sketch could not be solved.')
         );
       }
       openingStatus(
-        error instanceof Error
+        badge && error instanceof Error
           ? `Sketch solve failed: ${error.message}`
-          : 'Sketch solve failed.'
+          : errorMessage(error, 'Sketch solve failed.')
       );
     } finally {
       setSketchSolving(false, opening);
@@ -32258,7 +32543,11 @@ export function App() {
         } as ModelingOperationFormState,
         modelingFaceOptions(body?.topology, body)
       );
-      const built = modelingFeatureUpdate(edit.featureId, submission);
+      const built = modelingFeatureUpdate(
+        edit.featureId,
+        submission,
+        edit.data
+      );
       if (!built) throw new Error(`${edit.name} cannot be edited this way.`);
       // M11 (v170): the pieces of a Split by several tools, on the bodies
       // the feature has (by position), and fresh ones past them.
@@ -33481,6 +33770,7 @@ export function App() {
           {
             touched: inPlace.touched,
             raws: inPlace.raws,
+            sketchViews: availableSketchViews,
             ...(inPlace.editing ? { saved: inPlace.editing.data } : {})
           }
         ) ?? null
@@ -33497,7 +33787,8 @@ export function App() {
     inPlace.editing,
     inPlace.standingRefusal,
     inPlaceUnits,
-    inPlaceShownUnits
+    inPlaceShownUnits,
+    availableSketchViews
   ]);
   /**
    * A value typed in the Options panel: a number or an expression, as the
@@ -34058,8 +34349,10 @@ export function App() {
   // M01: where the Hole tool places its hole; sketch points are picked.
   const inPlacePlace = inPlace.options.place;
   const inPlaceSections = inPlace.slots.profiles;
+  const inPlacePathOffered =
+    inPlaceSpec?.offersPath?.(inPlace.slots, inPlace.options) !== false;
   const inPlaceCurveCandidates = useMemo(() => {
-    if (!doc || !inPlaceSpec?.wantsPath) return null;
+    if (!doc || !inPlaceSpec?.wantsPath || !inPlacePathOffered) return null;
     const resolve = sketchValueResolver(parameterScope.scope, doc.units);
     // M16: Bend offers the straight lines on the blank's plane, the
     // construction lines a bend is usually drawn as among them.
@@ -34163,7 +34456,8 @@ export function App() {
     parameterScope,
     inPlaceEditing,
     inPlacePlace,
-    inPlaceSections
+    inPlaceSections,
+    inPlacePathOffered
   ]);
   const inPlaceCurvePicker = useMemo(
     () =>
@@ -34388,9 +34682,13 @@ export function App() {
     const faces = inPlaceEditPicks.faces.flatMap((pick) => {
       const body = representations[pick.bodyId];
       if (!body?.topology) return [pick];
+      // The saved pair while the pick is still the face it was found on;
+      // a hinge clicked on it makes it a click, found as one.
+      const saved = keptSavedReference(pick);
+      const reference = saved ?? pick.reference;
       const found = resolveFace(body, {
         hash: pick.hash,
-        ...(pick.reference ? { reference: pick.reference } : {})
+        ...(reference ? { reference } : {})
       });
       if (!found.ok) return [];
       const fresh = inPlaceFacePickRef.current(
@@ -34409,7 +34707,10 @@ export function App() {
             }) ?? undefined)
           : pick.point;
       const next: FacePick = {
-        ...inPlaceEditFacePick(fresh, pick.reference)!,
+        // A saved pick keeps its saved pair; a click's stays its own.
+        ...inPlaceEditFacePick(fresh, reference, saved !== undefined)!,
+        // A clicked hinge keeps the pair it was seeded with, still a click.
+        ...clickKept(pick),
         ...(pick.savedPosition ? { savedPosition: true as const } : {}),
         ...(point ? { point } : {})
       };
@@ -35162,6 +35463,24 @@ export function App() {
     })();
   }
 
+  /** The size of the earlier blend the picked edges join, if they join one. */
+  const joinedBlendSize = useMemo(() => {
+    if (!doc || interaction.mode !== 'edges' || interaction.edges.length === 0)
+      return null;
+    const join = blendJoinFor(
+      doc,
+      representations,
+      interaction.edges,
+      interaction.op
+    );
+    if (!join) return null;
+    const size =
+      typeof join.size === 'number'
+        ? join.size
+        : evalParamValue(join.size, getParameterScope(doc).scope);
+    return size !== null && Number.isFinite(size) && size > 0 ? size : null;
+  }, [doc, representations, interaction]);
+
   /** Armed edge handle; memoized for the same rig-stability reason as faces. */
   const edgeHandleTarget = useMemo(() => {
     if (
@@ -35171,27 +35490,33 @@ export function App() {
       interaction.target.blendRadius !== undefined &&
       interaction.target.radialDirection
     ) {
+      const pull = interaction.target.blendPull;
+      const vector = (value: readonly [number, number, number]) => ({
+        x: value[0],
+        y: value[1],
+        z: value[2]
+      });
       return {
         bodyId: interaction.target.bodyId,
         topologyId: interaction.target.topologyId,
         op: 'fillet' as const,
         edgeCount: 1,
         initialValue: interaction.lastValue ?? interaction.target.blendRadius,
-        placement: {
-          origin: {
-            x: interaction.target.point[0],
-            y: interaction.target.point[1],
-            z: interaction.target.point[2]
-          },
-          direction: {
-            x: interaction.target.radialDirection[0],
-            y: interaction.target.radialDirection[1],
-            z: interaction.target.radialDirection[2]
-          },
-          // The arrow stands on the picked point at the radius it was picked
-          // at, and moves off it by the change.
-          baseValue: interaction.target.blendRadius
-        },
+        // Off the corner the fillet rounds, pulled away from the material to
+        // grow it: the arrow a sharp edge gives, standing the radius out.
+        placement: pull
+          ? {
+              origin: vector(pull.origin),
+              direction: vector(pull.direction),
+              reach: pull.reach
+            }
+          : {
+              origin: vector(interaction.target.point),
+              direction: vector(interaction.target.radialDirection),
+              // Failing that, it stands on the picked point at the radius it
+              // was picked at, and moves off it by the change.
+              baseValue: interaction.target.blendRadius
+            },
         label: 'Edit Fillet',
         allowRemoval: true
       };
@@ -35209,9 +35534,12 @@ export function App() {
       topologyId: last.topologyId ?? '',
       op: interaction.op,
       edgeCount: interaction.edges.length,
-      initialValue: interaction.lastValue ?? 0
+      // Edges joining an earlier blend start at its size: the whole blend
+      // rebuilds at whatever the handle holds, so starting at zero would
+      // flatten the corner already there.
+      initialValue: interaction.lastValue ?? joinedBlendSize ?? 0
     };
-  }, [interaction]);
+  }, [interaction, joinedBlendSize]);
 
   const offsetHandleTarget = useOffsetFaceHandle(
     doc,
@@ -35480,8 +35808,7 @@ export function App() {
     mode: DimensionMode;
   } | null>(null);
   useEffect(() => {
-    cylinderRadiusPreview.clear();
-    stopCylinderRadiusRestCheck();
+    clearCylinderRadiusPreview();
     const carried = carriedCylinderModeRef.current;
     // Between the commit handing the body back and the wall being picked
     // again there is no wall: keep the carried mode for it.
@@ -35490,7 +35817,7 @@ export function App() {
     setCylinderDimensionMode(
       carried?.key === cylinderSelectionKey ? carried.mode : 'diameter'
     );
-  }, [cylinderSelectionKey, cylinderRadiusPreview]);
+  }, [cylinderSelectionKey, clearCylinderRadiusPreview]);
 
   function buildCylinderRadiusCommand(
     radius: ParamValue
@@ -35515,30 +35842,25 @@ export function App() {
   function handleCylinderRadiusPreview(radius: number, exactGeometry = true) {
     const current = interactionRef.current;
     if (
-      current.mode === 'face' &&
-      current.op === 'resize-cylinder-radius' &&
-      current.target.radius !== undefined &&
-      !isValidCylinderRadius(radius, current.target.radius)
-    ) {
-      // Not a radius the kernel is asked about; the commit refuses it.
-      setPreviewVerdict({ value: radius, status: 'unchecked' });
-    }
-    if (
       current.mode !== 'face' ||
       current.phase === 'validating' ||
       current.op !== 'resize-cylinder-radius' ||
-      current.target.radius === undefined ||
-      !isValidCylinderRadius(radius, current.target.radius)
-    ) {
+      current.target.radius === undefined
+    )
+      return;
+    stopCylinderRadiusRestCheck();
+    // Typing another digit can leave the number unchanged (e.g. 12.0).
+    // LivePreview coalesces that request without publishing a second verdict.
+    if (cylinderRadiusHandValue.current !== radius) setPreviewVerdict(null);
+    discardOperation();
+    cylinderRadiusHandValue.current = radius;
+    if (current.phase !== 'dragging') recoverPreviewInteraction('left');
+    if (!isValidCylinderRadius(radius, current.target.radius)) {
+      cylinderRadiusPreview.clear();
+      radiusDragStatus('unchecked');
+      setPreviewVerdict({ value: radius, status: 'unchecked' });
       return;
     }
-    cylinderRadiusHandValue.current = radius;
-    stopCylinderRadiusRestCheck();
-    // A refusal belongs to the size it was given for. The hand has left that
-    // size, so the gesture is live again; the next size the kernel refuses
-    // says so when the hand rests on it. Until a size builds, the prompt
-    // keeps the refusal and says the release checks this size.
-    recoverPreviewInteraction('left');
     // Back at the starting size the part is simply itself again. Asking the
     // kernel to rebuild it there is refused ("must differ from its current
     // diameter"), which flagged a drag that merely passed its start as
@@ -35585,30 +35907,44 @@ export function App() {
         cylinderRadiusPreview.clear();
       }
       setLastValidPreview(null);
+      radiusDragStatus('unchecked');
       setPreviewVerdict({ value: radius, status: 'unchecked' });
       recoverPreviewInteraction();
       return;
     }
+    if (!directEditCommit.idle()) {
+      cylinderRadiusPreview.clear();
+      radiusDragStatus('unchecked');
+      setPreviewVerdict({ value: radius, status: 'unchecked' });
+      return;
+    }
+    // Bores already rest-check their projected wall. Imported exterior
+    // edits need that same check for a reproducible refusal. Leave simple
+    // viewport projections and native source edits on their fast path.
+    const base = managerRef.current?.document;
+    radiusNeedsRest.current =
+      current.target.concavity === 'hole' ||
+      (exactGeometry &&
+        !keypadRef.current &&
+        edit === 'cylindrical-face' &&
+        !!base &&
+        importedCylinderWall(base, current.target));
+    radiusDragStatus(exactGeometry ? 'checking' : 'unchecked');
     if (exactGeometry) {
-      if (!cylinderRadiusPreview.request(radius))
+      if (!cylinderRadiusPreview.request(radius)) {
+        radiusDragStatus('unchecked');
         setPreviewVerdict({ value: radius, status: 'unchecked' });
+      }
     } else {
-      // A simple standalone cylinder is projected with a disposable viewport
-      // transform during drag. Drop any older worker result so it cannot flash
-      // over that proxy; release still validates one exact kernel rebuild.
       cylinderRadiusPreview.clear();
     }
-    if (current.target.concavity === 'hole')
-      queueCylinderRadiusRestCheck(radius);
+    if (radiusNeedsRest.current) queueCylinderRadiusRestCheck(radius);
   }
 
   function handleCylinderRadiusCancel() {
     if (managerRef.current)
       geometry.releaseEditPreview?.(managerRef.current.document);
-    cylinderRadiusHandValue.current = null;
-    stopCylinderRadiusRestCheck();
-    cylinderRadiusPreview.clear();
-    reusableRadiusPreview.current = null;
+    clearCylinderRadiusPreview();
     setPreviewDeferred(false);
     setLastValidPreview(null);
     // A cancelled radius gesture forgets its value and any refusal of it, the
@@ -35758,18 +36094,20 @@ export function App() {
       return false;
     }
     const retaken = retakenRelease.take('resize-cylinder-radius');
-    if (exact === undefined && retaken?.submittedValue === radius)
+    if (exact === undefined && retaken?.submittedValue === radius) {
+      refusalHarvest.resumeOperation(retaken.precomputed.abort?.signal);
       return retakenRelease.commit(retaken);
+    }
+    const rest = radiusRestResult.current;
     const restReuse =
-      exact === undefined
-        ? radiusRestRebuilds.reusable(
-            reusableRadiusRestPreview.current,
-            cylinderRadiusRestCheck.running?.document,
-            (candidate) =>
-              candidate.radius === radius &&
-              previewSelectionIsCurrent(candidate)
-          )
+      exact === undefined &&
+      rest?.candidate.radius === radius &&
+      previewSelectionIsCurrent(rest.candidate)
+        ? rest
         : null;
+    // Transfer cancellation to the release before onValidationStart
+    // clears the drag. A superseded rest check stays the drag's to abort.
+    if (restReuse) radiusRestResult.current = null;
     const candidate =
       restReuse?.candidate ??
       (exact === undefined
@@ -35846,6 +36184,7 @@ export function App() {
         ? {
             baseProjectId: restReuse.candidate.baseProjectId,
             baseVersion: restReuse.candidate.baseVersion,
+            abort: restReuse.abort,
             derived: restReuse.derived
           }
         : undefined,
@@ -35889,7 +36228,10 @@ export function App() {
       if (current.mode === 'face' && current.op === 'edit-fillet') {
         target = editFilletPreviewTarget(base, current.target.filletFeatureId);
       } else if (current.mode === 'edges') {
-        target = newBlendValidationTarget(command);
+        const join = edgeBlendJoin(base);
+        target = join
+          ? joinedBlendTarget(join)
+          : newBlendValidationTarget(command);
       }
       return {
         command,
@@ -36026,7 +36368,7 @@ export function App() {
       ...edgeBlendExact,
       derive: async (candidate) => {
         const derived = await previewRebuilds.start(candidate, () =>
-          syncCandidate(candidate.document)
+          syncCandidate(restCheckDocument(candidate))
         );
         return { derived, rejection: edgePreviewRejection(candidate, derived) };
       },
@@ -36143,6 +36485,68 @@ export function App() {
     };
   }
 
+  /**
+   * The earlier blend the edges picked for a new fillet or chamfer join, if
+   * they meet it (see `blendJoinFor`).
+   */
+  function edgeBlendJoin(baseDocument?: ProjectDocument): BlendJoin | null {
+    const currentInteraction = interactionRef.current;
+    if (currentInteraction.mode !== 'edges') return null;
+    const base = baseDocument ?? managerRef.current?.document;
+    if (!base) return null;
+    // The topology the document itself carries: the preview's callbacks
+    // outlive the render that made them, and its representations with it.
+    return blendJoinFor(
+      base,
+      base.derived.bodyRepresentations,
+      currentInteraction.edges,
+      currentInteraction.op
+    );
+  }
+
+  /** The edit that adds a join's edges to its blend, at `size`. */
+  function joinedBlendCommand(
+    join: BlendJoin,
+    op: 'fillet' | 'chamfer',
+    size: ParamValue
+  ): BlendCommand {
+    return edgeModifierCommand(join.feature, op, {
+      name: join.feature.name,
+      targetBodyId: join.targetBodyId,
+      edgeHashes: join.edgeHashes,
+      ...(join.edgeReferences ? { edgeReferences: join.edgeReferences } : {}),
+      size
+    });
+  }
+
+  /**
+   * Whether `command` is the one `join` asks for: an edit of the joined
+   * blend when there is a join, a new feature when there is none.
+   */
+  function joinedBlendCommandMatches(
+    command: BlendCommand,
+    join: BlendJoin | null
+  ): boolean {
+    const payload = command.payload as { featureId?: FeatureId };
+    return join
+      ? 'featureId' in command.payload &&
+          !('targetBodyId' in command.payload) &&
+          payload.featureId === join.feature.featureId
+      : !('featureId' in command.payload) || 'targetBodyId' in command.payload;
+  }
+
+  /** The feature a joined blend's preview and commit are judged by. */
+  function joinedBlendTarget(join: BlendJoin): AffectedFeatureTarget | null {
+    const resultBodyId: BodyId | undefined = join.feature.bodyId;
+    return resultBodyId
+      ? {
+          featureId: join.feature.featureId,
+          featureName: join.feature.name,
+          resultBodyId
+        }
+      : null;
+  }
+
   function buildEdgeModifierCommand(
     size: ParamValue,
     baseDocument?: ProjectDocument
@@ -36244,6 +36648,13 @@ export function App() {
     if (currentInteraction.mode !== 'edges') {
       return null;
     }
+    // Edges that meet the fillet (or chamfer) that made their body join it:
+    // built one after the other the second is refused, built together they
+    // meet in a blended corner.
+    const join = edgeBlendJoin(baseDocument);
+    if (join) {
+      return joinedBlendCommand(join, currentInteraction.op, size);
+    }
     const edges = currentInteraction.edges;
     const bodyId = edges[0]?.bodyId;
     const edgeHashes = edges
@@ -36332,6 +36743,10 @@ export function App() {
       reportPreviewFailure(message, size, undefined, message);
       return;
     }
+    // Whether the edges join the blend they meet, read once from the
+    // committed document: a preview built either way is reused only if it
+    // was built the same way.
+    const join = edgeBlendJoin();
     // A passing preview at this size, or one still rebuilding it, is the
     // commit's rebuild: see handleOffsetCommit.
     const reuse =
@@ -36345,11 +36760,35 @@ export function App() {
                 managerRef.current?.document,
                 interactionRef.current,
                 rounded
-              )
+              ) && joinedBlendCommandMatches(candidate.command, join)
           )
         : null;
     const command =
       reuse?.candidate.command ?? buildEdgeModifierCommand(exact ?? rounded);
+    if (command && join) {
+      // An edit of the blend the edges meet: its body, judged under its name.
+      stopEdgePreview();
+      const target = joinedBlendTarget(join);
+      const op = interaction.op;
+      void executeValidatedDirectEdit(
+        command,
+        target?.resultBodyId ?? (join.feature.bodyId as BodyId),
+        `Added ${join.added === 1 ? '1 edge' : `${join.added} edges`} to ${join.feature.name} · ${op === 'fillet' ? 'radius' : 'distance'} ${formatDocumentLength(doc, rounded)}.`,
+        rounded,
+        () => clearEdgePreview(),
+        target ? [target] : undefined,
+        reuse
+          ? {
+              baseProjectId: reuse.candidate.baseProjectId,
+              baseVersion: reuse.candidate.baseVersion,
+              derived: reuse.derived
+            }
+          : undefined
+      ).then((committed) => {
+        if (!committed) clearEdgePreview();
+      });
+      return;
+    }
     if (
       !command ||
       !('targetBodyId' in command.payload) ||
@@ -36641,8 +37080,11 @@ export function App() {
                     z: current.target.normal[2]
                   }
             );
-            const { reference: _staleReference, ...stableTarget } =
-              current.target;
+            const {
+              reference: _staleReference,
+              blendPull: _stalePull,
+              ...stableTarget
+            } = current.target;
             const nextTarget: FaceTarget = {
               ...stableTarget,
               topologyId: regenerated.topologyId,
@@ -36683,7 +37125,26 @@ export function App() {
                       number
                     ]
                   }
-                : {})
+                : {}),
+              // The corner the fillet rounds stays put; it is read again
+              // from the regenerated arc rather than carried over.
+              ...blendPullFields(
+                regenerated.geometry,
+                committed?.derived.bodyRepresentations[
+                  current.target.bodyId as BodyId
+                ],
+                regenerated,
+                {
+                  x: current.target.point[0],
+                  y: current.target.point[1],
+                  z: current.target.point[2]
+                },
+                {
+                  x: current.target.normal[0],
+                  y: current.target.normal[1],
+                  z: current.target.normal[2]
+                }
+              )
             };
             const selection: TopologySelection = {
               bodyId: current.target.bodyId as BodyId,
@@ -36829,9 +37290,8 @@ export function App() {
       ...(headline ? { headline } : {}),
       ...(advice ? { advice } : {})
     };
-    // Under a held handle the refusal is the chip's to show: the drag keeps
-    // its Escape and its held rail until it is released, and its prompt
-    // says the release will not apply.
+    // A held refusal keeps the drag's Escape and rail. The prompt says
+    // whether release parks the refusal or checks the value.
     const dragging = current.phase === 'dragging';
     dispatchInteraction({
       type: dragging ? 'preview-refused' : 'validation-failed',
@@ -36932,7 +37392,11 @@ export function App() {
       current.handValue !== offset
     )
       dispatchInteraction({ type: 'drag-hand', value: offset });
-    if (!exactGeometry) {
+    // A frame queued behind another release would run on its old model,
+    // evicting the newly checked checkpoint before the next release can
+    // use it. Keep local feedback and let the queue re-plan on acceptance.
+    const waiting = !directEditCommit.idle();
+    if (!exactGeometry || waiting) {
       offsetPreview.clear();
       offsetLeadPreview.clear();
       setPreviewDeferred(false);
@@ -36940,7 +37404,11 @@ export function App() {
       // A projected frame is never checked: the hand has left any refusal.
       // At zero, letting go ends the gesture with nothing to check.
       recoverPreviewInteraction(projectedFrameSettlement(offset));
-      if (offsetHandleTarget?.stepProfilePreview && Math.abs(offset) > 1e-9) {
+      if (
+        !waiting &&
+        offsetHandleTarget?.stepProfilePreview &&
+        Math.abs(offset) > 1e-9
+      ) {
         const target = current.target;
         offsetRestTimer.current = window.setTimeout(() => {
           offsetRestTimer.current = null;
@@ -37042,13 +37510,7 @@ export function App() {
     regionExtrudePreview.clear();
     offsetPreview.clear();
     offsetLeadPreview.clear();
-    cylinderRadiusPreview.clear();
-    cylinderRadiusRestCheck.clear();
-    if (cylinderRadiusRestTimer.current !== null) {
-      window.clearTimeout(cylinderRadiusRestTimer.current);
-      cylinderRadiusRestTimer.current = null;
-    }
-    cylinderRadiusHandValue.current = null;
+    clearCylinderRadiusPreview();
     edgeRestCheck.clear();
     if (edgeRestTimer.current !== null) {
       window.clearTimeout(edgeRestTimer.current);
@@ -37060,7 +37522,6 @@ export function App() {
     setPreviewDeferred(false);
     offsetPreviewValueRef.current = null;
     reusableOffsetPreviewRef.current = null;
-    reusableRadiusPreview.current = null;
     setFaceGeometryPreview(null);
     setRenderedOffsetPreview(null);
     setLastValidPreview(null);
@@ -37068,8 +37529,7 @@ export function App() {
   }, [
     regionExtrudePreview,
     offsetPreview,
-    cylinderRadiusPreview,
-    cylinderRadiusRestCheck,
+    clearCylinderRadiusPreview,
     edgePreview,
     edgeRestCheck,
     stopOffsetRestCheck,
@@ -37600,7 +38060,11 @@ export function App() {
     if (atOriginal) retakenRelease.drop('resize-cylinder-radius');
     const retaken = retakenRelease.take('resize-cylinder-radius');
     handleCylinderRadiusCancel();
-    return retaken ? retakenRelease.commit(retaken) : false;
+    if (!retaken) return false;
+    // A later deselection must retire this resumed capture too.
+    cylinderRadiusHandValue.current = retaken.submittedValue;
+    refusalHarvest.resumeOperation(retaken.precomputed.abort?.signal);
+    return retakenRelease.commit(retaken);
   }
 
   /**
@@ -37983,6 +38447,40 @@ export function App() {
     );
   }
 
+  function handleEditImportedFeature(
+    selection: TopologySelection,
+    expect: ImportedFeatureExpectation,
+    edit: ImportedFeatureEdit,
+    featureLabel: string
+  ) {
+    if (!requireExactGeometryReady()) {
+      return;
+    }
+    const subject = featureLabel.toLowerCase();
+    void executeValidatedDirectEdit(
+      commandFactories.directEditBody({
+        name:
+          edit.kind === 'delete'
+            ? `Delete ${subject}`
+            : `Edit ${subject} ${importedFeatureParameterLabel(edit.parameter, edit.stage).toLowerCase()}`,
+        targetBodyId: selection.bodyId,
+        operation: {
+          kind: 'edit-feature',
+          faceHash: selection.hash ?? -1,
+          ...(selection.reference?.kind === 'face'
+            ? { faceReference: selection.reference }
+            : {}),
+          expect,
+          edit
+        }
+      }),
+      selection.bodyId,
+      edit.kind === 'delete'
+        ? `Deleted the ${subject}.`
+        : `Changed the ${subject}'s ${importedFeatureParameterLabel(edit.parameter, edit.stage).toLowerCase()}.`
+    );
+  }
+
   function handleRemoveFaceFeature(
     selection: TopologySelection,
     geometry: FaceGeometry
@@ -38144,8 +38642,10 @@ export function App() {
     // first render's closures, where `doc` was still null and the limit
     // came out without its unit.
     const current = managerRef.current?.document ?? doc;
-    return offsetLimitInUnits(error, (value) =>
-      formatDocumentHundredths(current, value)
+    return offsetLimitInUnits(
+      error,
+      (value) => formatDocumentHundredths(current, value),
+      current
     );
   }
   function shownToolCard<T extends { error?: CommandDiagnostic }>(
@@ -38178,6 +38678,7 @@ export function App() {
       {
         baseline: request.totalBaseline,
         sense: request.totalSense ?? 1,
+        unit: managerRef.current?.document ?? doc,
         formatLength: (length) =>
           formatDocumentHundredths(managerRef.current?.document ?? doc, length)
       }
@@ -38749,7 +39250,7 @@ export function App() {
         queueMicrotask(() =>
           announce(
             `Duplicated ${feature.name}.`,
-            { label: 'Undo', run: handleUndo },
+            { label: 'Undo', run: undoAnnounced() },
             { repeatsStatusAt: lastStatusAtRef.current }
           )
         );
@@ -38776,7 +39277,7 @@ export function App() {
       announce: (message: string) => announce(message),
       healed: (message: string) => {
         clearSelection();
-        announce(message, { label: 'Undo', run: handleUndo });
+        announce(message, { label: 'Undo', run: undoAnnounced() });
       },
       offerDetailCascade: (
         name: string,
@@ -38887,7 +39388,7 @@ export function App() {
       clearSelection();
       announce(
         deleteFeatureToastMessage(name, dependentCount),
-        { label: 'Undo', run: handleUndo },
+        { label: 'Undo', run: undoAnnounced() },
         { repeatsStatusAt: lastStatusAtRef.current }
       );
     };
@@ -39008,7 +39509,7 @@ export function App() {
       clearSelection();
       announce(
         message,
-        { label: 'Undo', run: handleUndo },
+        { label: 'Undo', run: undoAnnounced() },
         { repeatsStatusAt: lastStatusAtRef.current }
       );
     };
@@ -39423,7 +39924,7 @@ export function App() {
           queueMicrotask(() =>
             announce(
               feedback.message,
-              { label: 'Undo', run: handleUndo },
+              { label: 'Undo', run: undoAnnounced() },
               { repeatsStatusAt: lastStatusAtRef.current }
             )
           );
@@ -39497,7 +39998,7 @@ export function App() {
         queueMicrotask(() =>
           announce(
             message,
-            { label: 'Undo', run: handleUndo },
+            { label: 'Undo', run: undoAnnounced() },
             { repeatsStatusAt: lastStatusAtRef.current }
           )
         )
@@ -39631,7 +40132,7 @@ export function App() {
     if (requestTransaction(pending.label, pending.commands, pending.derived)) {
       announce(
         `${pending.message} ${pending.failures.length} ${pending.failures.length === 1 ? 'feature needs' : 'features need'} repair.`,
-        { label: 'Undo', run: handleUndo },
+        { label: 'Undo', run: undoAnnounced() },
         { repeatsStatusAt: lastStatusAtRef.current }
       );
     }
@@ -40902,6 +41403,52 @@ export function App() {
                 : [])
           ]
         : []),
+      // The compact History's rows have no grip: a step at a time from the
+      // menu is their keyboard's and screen reader's reorder. Which moves,
+      // and whether a rebuild holds them, are this render's: the menu is
+      // drawn again from the live document while it stands open.
+      ...(row?.move
+        ? (() => {
+            const move = row.move;
+            const steps = historyMoveSteps(features, feature.featureId);
+            const held = validatedBusy
+              ? {
+                  disabled: true,
+                  detail: 'Once the current rebuild finishes'
+                }
+              : {};
+            return [
+              ...(steps.up
+                ? [
+                    {
+                      item: {
+                        id: 'move-up',
+                        label: 'Move up',
+                        icon: <ArrowUp size={13} aria-hidden="true" />,
+                        section: true,
+                        ...held
+                      },
+                      run: () => move.step(-1)
+                    }
+                  ]
+                : []),
+              ...(steps.down
+                ? [
+                    {
+                      item: {
+                        id: 'move-down',
+                        label: 'Move down',
+                        icon: <ArrowDown size={13} aria-hidden="true" />,
+                        ...(steps.up ? {} : { section: true }),
+                        ...held
+                      },
+                      run: () => move.step(1)
+                    }
+                  ]
+                : [])
+            ];
+          })()
+        : []),
       ...(row
         ? (() => {
             const refusal =
@@ -41092,7 +41639,7 @@ export function App() {
       // global command bound to a bare key waits for the field to let go;
       // a function key types nothing and still runs.
       const global =
-        chord && (!typing || chordLeavesTypingAlone(chord))
+        chord && (!typing || chordLeavesTypingAlone(chord, event))
           ? keymap.commandFor(chord, ['global'])?.id
           : undefined;
       // Over the full compact sheet only a global command goes on, through
@@ -42266,7 +42813,7 @@ export function App() {
           encryptedProjectOpen={encryptedProjectOpen || assistantHeldEncrypted}
           documentUnits={doc?.units}
           onDesktopAuthorizationCodeChange={setDesktopAuthorizationCode}
-          onChange={handleAppSettingsChange}
+          onChange={handleShownSettingsChange}
           onCloudFunctionsEnabledChange={handleCloudFunctionsEnabledChange}
           onSaveCredential={(token) =>
             void handleSaveAssistantCredential(token)
@@ -43020,9 +43567,8 @@ export function App() {
       icon: <Undo2 size={16} aria-hidden="true" />,
       disabledReason: undoAvailable
         ? null
-        : undoFloorTrimmed
-          ? UNDO_FLOOR_TRIMMED_REASON
-          : 'Nothing to undo',
+        : (undoElsewhere ??
+          (undoFloorTrimmed ? UNDO_FLOOR_TRIMMED_REASON : 'Nothing to undo')),
       run: actionHandlers['edit-undo']
     },
     {
@@ -43031,7 +43577,9 @@ export function App() {
       group: 'Edit',
       shortcut: keymap.label('edit-redo'),
       icon: <Redo2 size={16} aria-hidden="true" />,
-      disabledReason: redoAvailable ? null : 'Nothing to redo',
+      disabledReason: redoAvailable
+        ? null
+        : (redoElsewhere ?? 'Nothing to redo'),
       run: actionHandlers['edit-redo']
     },
     {
@@ -43229,6 +43777,7 @@ export function App() {
       group: 'File',
       keywords: ['step', 'stl', '3mf', 'obj', 'glb', 'ply', 'mesh'],
       icon: <Upload size={16} aria-hidden="true" />,
+      disabledReason: cadImportDisabledReason,
       run: () => importInputRef.current?.click()
     },
     {
@@ -43476,6 +44025,10 @@ export function App() {
         ]
       : [])
   ]);
+  // A planar face's menu offers this same command (#2101).
+  const faceDxfCommand = paletteCommands.find(
+    (command) => command.id === 'file-export-face-dxf'
+  );
 
   const directMode =
     tool === 'sketch' || (tool === 'transform' && movePreview !== null);
@@ -43705,6 +44258,16 @@ export function App() {
     idleGuidance
   });
   const workspacePrompt = workspaceGuidance?.text ?? null;
+  // Compact hides the guidance lane. Put the live step where its Why will appear.
+  const compactRadiusStep =
+    compactShell &&
+    interaction.mode === 'face' &&
+    interaction.op === 'resize-cylinder-radius' &&
+    interaction.phase === 'dragging' &&
+    !keypad &&
+    !interaction.error
+      ? workspaceGuidance?.chip
+      : null;
   const openReferenceImageEntry =
     (openReferenceImageId &&
       doc?.referenceImages?.images.find(
@@ -44692,6 +45255,34 @@ export function App() {
   // L08 review comments: a floating panel in the regular workspace, the
   // panel sheet's Comments segment in the compact one (U12 slice 5).
   const commentsOffered = Boolean(doc) && projectCommentsOffered(shareSession);
+  const commentsAccountAction = (() => {
+    if (
+      !commentsOpen ||
+      !compactShell ||
+      !commentsUnavailableReason ||
+      shareSession ||
+      isEncryptedProject(doc.projectId)
+    ) {
+      return null;
+    }
+    if (
+      !session ||
+      !cloudFunctionsEnabled ||
+      !projectSharingPreferenceEnabled
+    ) {
+      return {
+        label:
+          !session && cloudFunctionsEnabled ? 'Sign in' : 'Account settings',
+        run: () => openSettingsAt('account')
+      };
+    }
+    // The sharing dialog explains what will be saved before upload.
+    if (!accountProjectListReached) return null;
+    return {
+      label: 'Open sharing options',
+      run: () => setSharingOpen(true)
+    };
+  })();
   const commentsPanel =
     commentsOpen && commentsOffered ? (
       <CommentsPanel
@@ -44702,6 +45293,9 @@ export function App() {
         }
         error={commentsError}
         unavailableReason={commentsUnavailableReason}
+        {...(commentsAccountAction && {
+          unavailableAction: commentsAccountAction
+        })}
         currentUserId={session?.userId ?? null}
         role={commentRole}
         activeId={activeCommentId}
@@ -44860,6 +45454,66 @@ export function App() {
       ...current,
       showGrid: !current.showGrid
     }));
+  // The cut, the display and the views as View's tray and the floating
+  // inspection palette both drive them: one object, so the two never drift.
+  const compactSectionControls: CompactSectionControls = {
+    current: viewportViewerSettings.sectionView ?? null,
+    rangeFor: sectionRange,
+    outline: sectionOutline,
+    units: viewportUnits ?? doc.units,
+    onToggle: toggleSectionView,
+    onPlane: setSectionPlane,
+    onOffset: setSectionOffset,
+    onCommit: commitSectionCut,
+    onFlip: flipSectionDirection,
+    onExport: () => void handleExportSectionDxf(),
+    onPick: toggleSectionPick,
+    picking: sectionPick,
+    sourceLost: shownSectionSourceLost
+  };
+  const compactDisplayControls: CompactDisplayControls = {
+    settings: viewerSettings,
+    projection,
+    onDisplayMode: setDisplayMode,
+    onToggleXray: toggleXray,
+    onToggleProjection: toggleProjection,
+    onToggleOrbitMode: toggleOrbitMode,
+    onToggleGrid: toggleGrid,
+    onFit: requestFit
+  };
+  const compactViewsControls: CompactViewsControls = {
+    onView: requestView,
+    ...(savedViewsControl ? { saved: savedViewsControl } : {})
+  };
+  // The floating inspection palette (U12, U13): in every 3D mode, Draw
+  // excepted. Measure in Build is a command of its own that ends the one
+  // running: with a command's input open, starting it would drop that
+  // input unasked, so the palette says why and leaves it (as Move's guard
+  // asks first on the rail).
+  const compactMeasureBlockedReason =
+    !modelingLocked &&
+    resolvedWorkspaceMode === 'build' &&
+    (extrudeEdit !== null ||
+      keypad !== null ||
+      tool !== null ||
+      inPlace.tool !== null ||
+      (interaction.mode !== 'idle' && interaction.mode !== 'sketch'))
+      ? 'Finish or cancel the running command, then measure.'
+      : null;
+  const compactInspect: CompactInspectProps | null =
+    compactShell && !drawingMode
+      ? {
+          measure: {
+            on: measuring,
+            toggle: toggleMeasure,
+            disabledReason: compactMeasureBlockedReason
+          },
+          section: compactSectionControls,
+          display: compactDisplayControls,
+          views: compactViewsControls,
+          onReason: (reason) => setStatus(reason)
+        }
+      : null;
   // U12 slice 7: View's and Tweak's tray in the compact sheet, in place of
   // View's bar and rail and Tweak's rail and flyouts. Each control runs the
   // handler those run. U12 slice 9: Draw's tray is the drawing workspace's
@@ -44892,7 +45546,9 @@ export function App() {
               onAnnounce: (message, options) =>
                 announce(
                   message,
-                  options?.undo ? { label: 'Undo', run: handleUndo } : undefined
+                  options?.undo
+                    ? { label: 'Undo', run: undoAnnounced() }
+                    : undefined
                 ),
               bodyBounds: bodyMeshBounds,
               reducedMotion: appSettings.appearance.reducedMotion,
@@ -44902,7 +45558,9 @@ export function App() {
                 ? { interferenceRows: assemblyInterferenceRows }
                 : {}),
               unavailableParts: componentRows.unavailable,
+              rowFailedParts: componentRows.rowFailed,
               checkingParts: componentRows.checking,
+              featureWarnings: attributedFeatureWarnings(),
               bomRowParts: componentRows.bom,
               ...(componentRows.stalled
                 ? { checkingStalled: componentRows.stalled }
@@ -44919,35 +45577,9 @@ export function App() {
               toggle: toggleMeasure,
               dock: measurementDock
             }}
-            section={{
-              current: viewportViewerSettings.sectionView ?? null,
-              rangeFor: sectionRange,
-              outline: sectionOutline,
-              units: viewportUnits ?? doc.units,
-              onToggle: toggleSectionView,
-              onPlane: setSectionPlane,
-              onOffset: setSectionOffset,
-              onCommit: commitSectionCut,
-              onFlip: flipSectionDirection,
-              onExport: () => void handleExportSectionDxf(),
-              onPick: toggleSectionPick,
-              picking: sectionPick,
-              sourceLost: shownSectionSourceLost
-            }}
-            display={{
-              settings: viewerSettings,
-              projection,
-              onDisplayMode: setDisplayMode,
-              onToggleXray: toggleXray,
-              onToggleProjection: toggleProjection,
-              onToggleOrbitMode: toggleOrbitMode,
-              onToggleGrid: toggleGrid,
-              onFit: requestFit
-            }}
-            views={{
-              onView: requestView,
-              ...(savedViewsControl ? { saved: savedViewsControl } : {})
-            }}
+            section={compactSectionControls}
+            display={compactDisplayControls}
+            views={compactViewsControls}
             parts={{
               bodies: partsProps.bodies,
               hiddenBodyIds: partsProps.hiddenBodyIds,
@@ -45023,6 +45655,14 @@ export function App() {
         )}
       </ErrorBoundary>
     ));
+  const directEditValidating =
+    isOperationState(interaction) && interaction.phase === 'validating';
+  // Not known to be device-only until the account has answered.
+  const offerSaveToAccount =
+    cloudFunctionsEnabled &&
+    !!session &&
+    !activeProjectIsCloud &&
+    accountProjectListReached;
   const workspace = (
     <WorkspaceAppShell
       covered={sharePage !== null}
@@ -45049,6 +45689,7 @@ export function App() {
               canRedo: !viewMode && redoAvailable,
               onUndo: actionHandlers['edit-undo'],
               onRedo: actionHandlers['edit-redo'],
+              ...(viewerBodies.length > 0 ? { onFit: requestFit } : {}),
               onHome: () => void handleGoHome(),
               onSearch: actionHandlers['command-palette'],
               onSettings: actionHandlers['app-settings'],
@@ -45069,6 +45710,7 @@ export function App() {
                   : selectedFeature && featureSelectionSource !== 'inferred'
                     ? selectedFeature.name
                     : commandContextLabel(commandSelection),
+              inspect: compactInspect,
               // U12 slice 6: an open sketch takes over the shell.
               sketch:
                 interaction.mode === 'sketch'
@@ -45227,13 +45869,8 @@ export function App() {
       }
       topBar={
         <TopBar
-          // The model panels (Diagnostics among them) exist while modeling.
-          warningCount={modelingLocked ? 0 : diagnostics.length}
-          onShowWarnings={() => showModelPanel('diagnostics')}
           reloadPrompt={reloadPrompt}
-          editPending={
-            isOperationState(interaction) && interaction.phase === 'validating'
-          }
+          editPending={directEditValidating}
           editRefusal={
             lastDirectEditFailure?.projectId === doc.projectId &&
             lastDirectEditFailure.version === doc.version
@@ -45296,13 +45933,7 @@ export function App() {
             shownExactExportState
           )}
           saveState={presentedSaveState}
-          saveToAccount={
-            // Not known to be device-only until the account has answered.
-            cloudFunctionsEnabled &&
-            !!session &&
-            !activeProjectIsCloud &&
-            accountProjectListReached
-          }
+          saveToAccount={offerSaveToAccount}
           knownDeviceOnly={knownDeviceOnlyProject({
             signedIn: !!session,
             cloudFunctionsEnabled,
@@ -45369,6 +46000,7 @@ export function App() {
           }
           onSaveAs={openSaveNameDialog}
           onImportFiles={(files) => void handleImportFiles(files)}
+          cadImportDisabledReason={cadImportDisabledReason}
           onExportStep={() => void handleExportStep()}
           onExportIges={() => void handleExportIges()}
           onExportCncLayout={handleExportCncLayout}
@@ -45525,6 +46157,7 @@ export function App() {
           resetKey={`${doc.projectId}:${doc.version}`}
         >
           <ViewerShell
+            deferShaderWarmup={localSaveDirty && !localSaveFailed}
             projectId={doc.projectId}
             geometryTrace={
               !previewDoc &&
@@ -45760,6 +46393,8 @@ export function App() {
               : {})}
             canUndo={!viewMode && undoAvailable}
             undoFloorTrimmed={undoFloorTrimmed}
+            undoElsewhere={undoElsewhere}
+            redoElsewhere={redoElsewhere}
             canRedo={!viewMode && redoAvailable}
             onUndo={handleUndo}
             onRedo={handleRedo}
@@ -45822,6 +46457,14 @@ export function App() {
               holdsRefusal(interaction) &&
               (interaction.mode !== 'region' ||
                 extrudeRefusedValue === 'distance')
+            }
+            offsetWallContact={
+              holdsRefusal(interaction) &&
+              interaction.mode === 'face' &&
+              interaction.op === 'offset-face' &&
+              Boolean(
+                interaction.error?.message.startsWith('The fillet of radius ')
+              )
             }
             offsetPreviewLimit={
               holdsRefusal(interaction) &&
@@ -46942,7 +47585,7 @@ export function App() {
                   announce(
                     message,
                     options?.undo
-                      ? { label: 'Undo', run: handleUndo }
+                      ? { label: 'Undo', run: undoAnnounced() }
                       : undefined
                   )
                 }
@@ -46954,7 +47597,9 @@ export function App() {
                   ? { interferenceRows: assemblyInterferenceRows }
                   : {})}
                 unavailableParts={componentRows.unavailable}
+                rowFailedParts={componentRows.rowFailed}
                 checkingParts={componentRows.checking}
+                featureWarnings={attributedFeatureWarnings()}
                 bomRowParts={componentRows.bom}
                 {...(componentRows.stalled
                   ? { checkingStalled: componentRows.stalled }
@@ -47113,6 +47758,7 @@ export function App() {
                 recognitionDocument={previewDoc ?? doc}
                 recognitionQuery={importedFaceRecognitionQuery}
                 recognitionCache={importedFaceRecognitionCache}
+                featureReadingCache={importedFeatureReadingCache}
                 recognitionWorker={geometry}
                 massPropertiesDocument={previewDoc ?? doc}
                 massPropertiesWorker={geometry}
@@ -47310,6 +47956,7 @@ export function App() {
                 }}
                 onResizeThroughHole={handleResizeThroughHole}
                 onRemoveFaceFeature={handleRemoveFaceFeature}
+                onEditImportedFeature={handleEditImportedFeature}
                 onPinFeature={(feature) =>
                   handleSelectFeatureFromTree(feature.id, false)
                 }
@@ -47452,7 +48099,7 @@ export function App() {
                 onCommand={(command) => requestCommand(command)}
                 onStatus={(message, options) => setStatus(message, options)}
                 onAnnounceUndoable={(message) =>
-                  announce(message, { label: 'Undo', run: handleUndo })
+                  announce(message, { label: 'Undo', run: undoAnnounced() })
                 }
                 pointerNavigation={appSettings.viewport.pointerNavigation}
                 onAssistantSource={handleDrawingAssistantSource}
@@ -47626,7 +48273,8 @@ export function App() {
             // The compact workspace has no guidance row: it is in the sheet.
             noticeInSheet={
               !savePreviewActive &&
-              (Boolean(!keypad && calloutWithOperation?.operation?.error) ||
+              (Boolean(compactRadiusStep) ||
+                Boolean(!keypad && calloutWithOperation?.operation?.error) ||
                 offsetSectionNoteShown)
             }
             notice={
@@ -47694,6 +48342,8 @@ export function App() {
                     <SectionHidesEditNotice onTurnOff={turnSectionViewOff} />
                   ) : null}
                 </>
+              ) : compactRadiusStep ? (
+                <span className="oz-step-chip">{compactRadiusStep}</span>
               ) : offsetSectionNoteShown ? (
                 <SectionHidesEditNotice onTurnOff={turnSectionViewOff} />
               ) : null
@@ -47742,6 +48392,9 @@ export function App() {
                   icon={inPlace.tool ? TOOL_META[inPlace.tool].icon : null}
                   hint={inPlace.hint}
                   refusal={inPlace.refusal}
+                  entryRefusals={inPlace.entryRefusals}
+                  sessionId={inPlace.sessionId}
+                  slots={inPlace.slots}
                   refusalClassification={inPlace.refusalClassification}
                   refusalFeatureName={inPlace.refusalFeatureName}
                   // U11: a kernel refusal says the input it is about; the
@@ -47850,7 +48503,10 @@ export function App() {
                     bendTable ? (
                       <SheetMetalBendPanel
                         rows={bendTable}
-                        unitLabel={displayLengthName(doc.units)}
+                        unitLabel={inPlaceShownName}
+                        units={inPlaceUnits}
+                        shownUnits={inPlaceShownUnits}
+                        scope={parameterScope.scope}
                         evaluate={(text) =>
                           evalParamValue(text, parameterScope.scope, doc.units)
                         }
@@ -48225,6 +48881,9 @@ export function App() {
             warningCount={diagnostics.length}
             documentVersion={doc.version}
             saveState={presentedSaveState}
+            // The top bar offers "Save to my account" through a check
+            // rather than reading it as Saving; the footer keeps Local only.
+            editPending={directEditValidating && !offerSaveToAccount}
             orbitMode={appSettings.viewport.orbitMode}
             repeatingToast={statusRepeatedByToast(toast)}
             searchBar={
@@ -48397,6 +49056,10 @@ export function App() {
                     ? null
                     : 'The face is not flat',
                   shortcut: menuShortcut('view-normal-to-face')
+                },
+                // #2101: File's face outline export, with its own reason.
+                faceDxfCommand && {
+                  disabledReason: faceDxfCommand.disabledReason ?? null
                 }
               )}
               closing={contextMenuExit.closing}
@@ -48410,6 +49073,9 @@ export function App() {
                   );
                 } else if (itemId === LOOK_AT_FACE_ITEM_ID) {
                   requestNormalToSelectedFace();
+                } else if (itemId === EXPORT_FACE_DXF_ITEM_ID) {
+                  if (faceDxfCommand && !faceDxfCommand.disabledReason)
+                    faceDxfCommand.run();
                 } else if (liveRowMenu) {
                   // The item as the live document gives it, never as it was
                   // when the menu opened (U12 review).
@@ -48648,7 +49314,16 @@ export function App() {
               failures={
                 doc
                   ? withNamesakeSteps(
-                      pendingResume.failures,
+                      // Worded for where a refused face came from, as the
+                      // edit's own refusal is (`refusalSource.ts`).
+                      pendingResume.failures.map((failure) => ({
+                        ...failure,
+                        kernelRefusal: withFeatureRefusalSource(
+                          failure.kernelRefusal,
+                          doc,
+                          failure.featureId
+                        )
+                      })),
                       listFeaturesInOrder(doc)
                     )
                   : pendingResume.failures

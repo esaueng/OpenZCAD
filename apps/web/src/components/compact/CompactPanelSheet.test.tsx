@@ -50,8 +50,19 @@ function held(landscape: boolean) {
 /** A slot whose requests hand back a withdraw spy. */
 function asking() {
   const withdraw = vi.fn();
-  const onStageCovered = vi.fn((_options?: { since?: number }) => withdraw);
+  const onStageCovered = vi.fn(
+    (_options?: { since?: number; giveBack?: boolean }) => withdraw
+  );
   return { slot: panels({ onStageCovered }), onStageCovered, withdraw };
+}
+
+/** The calls that asked for room, and those that gave it back. */
+function calls(spy: ReturnType<typeof asking>['onStageCovered']) {
+  const all = spy.mock.calls.map((call) => call[0] ?? {});
+  return {
+    covering: all.filter((options) => !options.giveBack),
+    givingBack: all.filter((options) => options.giveBack)
+  };
 }
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 600));
@@ -138,7 +149,9 @@ describe('CompactPanelSheet', () => {
 
     // Closed while still shown (the sheet sinking): taken back too.
     screen.turn(true);
-    await waitFor(() => expect(second.onStageCovered).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(calls(second.onStageCovered).covering).toHaveLength(2)
+    );
     rerender(
       <CompactPanelSheet
         panels={{ ...second.slot, open: null }}
@@ -146,6 +159,99 @@ describe('CompactPanelSheet', () => {
       />
     );
     expect(second.withdraw).toHaveBeenCalledTimes(2);
+  });
+
+  // The iPhone simulator review: closed, or turned upright, the side sheet
+  // left the model where it had been slid beside it, and upright the
+  // narrower stage carried it off the screen.
+  it('asks for its room back once closed or turned upright, as it settles', async () => {
+    const screen = held(true);
+    const first = asking();
+    const { unmount } = render(
+      <CompactPanelSheet panels={first.slot} segments={false} />
+    );
+    await waitFor(() => expect(first.onStageCovered).toHaveBeenCalledTimes(1));
+    const since = calls(first.onStageCovered).covering[0]!.since;
+    unmount();
+    // Not at once: the stage it leaves is measured once the sheet has gone.
+    expect(calls(first.onStageCovered).givingBack).toHaveLength(0);
+    await waitFor(() =>
+      expect(calls(first.onStageCovered).givingBack).toEqual([
+        { since, giveBack: true }
+      ])
+    );
+
+    const second = asking();
+    render(<CompactPanelSheet panels={second.slot} segments={false} />);
+    await waitFor(() => expect(second.onStageCovered).toHaveBeenCalledTimes(1));
+    screen.turn(false);
+    await waitFor(() =>
+      expect(calls(second.onStageCovered).givingBack).toHaveLength(1)
+    );
+    await settle();
+    expect(calls(second.onStageCovered).givingBack).toHaveLength(1);
+  });
+
+  // The iPhone 17 Pro Max simulator review: History reopened 80 ms after
+  // closing, the first sheet's give-back ran over the second, and the
+  // model stayed beside the sheet once it closed again.
+  it('drops the room still owed back when a side sheet stands again', async () => {
+    held(true);
+    const withdraws: ReturnType<typeof vi.fn>[] = [];
+    const onStageCovered = vi.fn(
+      (_options?: { since?: number; giveBack?: boolean }) => {
+        const withdraw = vi.fn();
+        withdraws.push(withdraw);
+        return withdraw;
+      }
+    );
+    const slot = panels({ onStageCovered });
+    const first = render(<CompactPanelSheet panels={slot} segments={false} />);
+    await waitFor(() => expect(onStageCovered).toHaveBeenCalledTimes(1));
+    // Closed, and opened again before the closing sheet settled: the room
+    // is never asked back, and only the new sheet asks for room.
+    first.unmount();
+    const second = render(<CompactPanelSheet panels={slot} segments={false} />);
+    await settle();
+    expect(calls(onStageCovered).givingBack).toHaveLength(0);
+    expect(calls(onStageCovered).covering).toHaveLength(2);
+
+    // Closed once it had asked back, before the viewer gave it: taken
+    // back as the next sheet stands.
+    second.unmount();
+    await waitFor(() =>
+      expect(calls(onStageCovered).givingBack).toHaveLength(1)
+    );
+    const owed = withdraws[onStageCovered.mock.calls.length - 1]!;
+    expect(owed).not.toHaveBeenCalled();
+    const third = render(<CompactPanelSheet panels={slot} segments={false} />);
+    expect(owed).toHaveBeenCalledTimes(1);
+
+    // Closed for good: the room is asked back once, for the last sheet.
+    await waitFor(() => expect(calls(onStageCovered).covering).toHaveLength(3));
+    const since = calls(onStageCovered).covering[2]!.since;
+    third.unmount();
+    await waitFor(() =>
+      expect(calls(onStageCovered).givingBack).toHaveLength(2)
+    );
+    expect(calls(onStageCovered).givingBack[1]).toEqual({
+      since,
+      giveBack: true
+    });
+  });
+
+  it('gives nothing back for a request it never made', async () => {
+    const screen = held(true);
+    const { slot, onStageCovered } = asking();
+    const { unmount } = render(
+      <CompactPanelSheet panels={slot} segments={false} />
+    );
+    // Turned upright before it settled: it never asked, so never took.
+    screen.turn(false);
+    await settle();
+    unmount();
+    await settle();
+    expect(onStageCovered).not.toHaveBeenCalled();
   });
 
   // Opened upright, then turned: the sheet now stands at the stage's side.

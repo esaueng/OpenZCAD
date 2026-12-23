@@ -59,6 +59,14 @@ describe('layout size class and preference', () => {
     }
   });
 
+  it('keeps Tablet on the touch shell even when Split View narrows', () => {
+    const storage = memoryStorage();
+    expect(writeLayoutPreference('tablet', storage)).toBe(true);
+    expect(readLayoutPreference(storage)).toBe('tablet');
+    expect(resolveWorkspaceShell('tablet', false)).toBe('compact');
+    expect(resolveWorkspaceShell('tablet', true)).toBe('compact');
+  });
+
   it('reads a stored choice and ignores anything else', () => {
     expect(readLayoutPreference(memoryStorage())).toBe('automatic');
     expect(

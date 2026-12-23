@@ -7,6 +7,7 @@ import {
   LIVE_AGENT_CONSENT_TRANSIT
 } from '../../lib/agent/liveAgentConsentCopy';
 import { useModalFocus } from '../../lib/useModalFocus';
+import { MoreText } from '../MoreText';
 
 /**
  * The question an encrypted project asks before a live agent's first tool
@@ -67,10 +68,13 @@ export function LiveAgentConsentDialog({
         <p>{LIVE_AGENT_CONSENT_TRANSIT}</p>
         <p>
           {LIVE_AGENT_CONSENT_FINALITY} This choice is for you, on this project
-          only. Allowing a local agent replaces an assistant allowance for this
+          only.
+        </p>
+        <MoreText summary="Details">
+          Allowing a local agent replaces an assistant allowance for this
           project; you can stop it from the project’s properties or Settings ›
           Encryption.
-        </p>
+        </MoreText>
         {error ? (
           <p className="assistant-consent-error" role="alert">
             {error}

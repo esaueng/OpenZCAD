@@ -277,6 +277,23 @@ for (const [scenario, title] of [
           };
         }, `${name} (copy)`);
       }
+      // Observe the actual close request even if the worker has no cache
+      // support. A recovery copy never authorizes a flush under the old id.
+      const closeRequests = await contender.evaluateHandle(() => {
+        const requests: (string | null)[] = [];
+        const send = Worker.prototype.postMessage;
+        Worker.prototype.postMessage = function (message, transfer) {
+          const input = message as {
+            type?: string;
+            requestId?: string;
+            saveSessionFor?: string;
+          };
+          if (input?.type === 'cancel' && input.requestId === undefined)
+            requests.push(input.saveSessionFor ?? null);
+          return send.call(this, message, transfer as StructuredSerializeOptions);
+        };
+        return requests;
+      });
       const home = contender.getByTitle('Back to projects', { exact: true });
       if (shareOwner) {
         await contender.evaluate((hash) => {
@@ -358,6 +375,7 @@ for (const [scenario, title] of [
           boxThumbnail
         );
       }
+      await expect.poll(() => closeRequests.jsonValue()).toEqual([null]);
       const recovery = await storedProject(contender, recoveryName);
       expect(recovery?.projectId).toBeTruthy();
       expect(recovery?.projectId).not.toBe(original.projectId);

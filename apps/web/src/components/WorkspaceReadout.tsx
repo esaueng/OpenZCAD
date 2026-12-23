@@ -210,6 +210,12 @@ interface WorkspaceReadoutProps {
   documentVersion: number | null;
   saveState: WorkspaceSaveState;
   /**
+   * A direct edit is being checked before it is saved. The top bar reads
+   * "Saving" for it; the footer names the step, so it never says "Saved"
+   * beside that.
+   */
+  editPending?: boolean;
+  /**
    * How a rotate drag turns the view. Shown on the orbit buttons and the
    * view cube's help; the summary carries it for assistive tech. Absent, it
    * is left out.
@@ -264,6 +270,7 @@ export function WorkspaceReadout({
   warningCount,
   documentVersion,
   saveState,
+  editPending = false,
   orbitMode,
   searchBar,
   repeatingToast = null
@@ -695,7 +702,12 @@ export function WorkspaceReadout({
   const featureLabel = `${featureCount} ${featureCount === 1 ? 'feature' : 'features'}`;
   const bodyLabel = `${bodyCount} ${bodyCount === 1 ? 'body' : 'bodies'}`;
   const workspaceSummary = `${projectName ?? 'Project'} · ${featureLabel} · ${bodyLabel}`;
-  const syncLabel = WORKSPACE_SAVE_STATE_PRESENTATION[saveState].statusBarLabel;
+  // The same condition the top bar's chip checks under (TopBar.tsx): a
+  // failure or a save in flight keeps its own word.
+  const syncLabel =
+    editPending && (saveState === 'synced' || saveState === 'local')
+      ? 'Checking'
+      : WORKSPACE_SAVE_STATE_PRESENTATION[saveState].statusBarLabel;
   // The bar's resting line, drawn in the field where the placeholder would
   // be; and the step chip, there while a step is in hand. Nothing else is
   // drawn at rest: the line is the status summary's (below) and the ⓘ's.

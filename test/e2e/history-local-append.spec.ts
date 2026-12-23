@@ -191,9 +191,16 @@ test(
     await expect(notice).toBeVisible();
     const noticeBox = (await notice.boundingBox())!;
     const hostBox = (await host.boundingBox())!;
-    expect(noticeBox.y).toBeGreaterThanOrEqual(hostBox.y);
+    // The shortcut has its own footer. It must stay entirely inside the
+    // panel without intercepting any part of a visible History row.
+    const panelBox = (await panel.boundingBox())!;
+    expect(noticeBox.y).toBeGreaterThanOrEqual(hostBox.y + hostBox.height);
     expect(noticeBox.y + noticeBox.height).toBeLessThanOrEqual(
-      hostBox.y + hostBox.height
+      panelBox.y + panelBox.height
+    );
+    expect(noticeBox.x).toBeGreaterThanOrEqual(panelBox.x);
+    expect(noticeBox.x + noticeBox.width).toBeLessThanOrEqual(
+      panelBox.x + panelBox.width
     );
     await page.screenshot({
       path: test.info().outputPath('history-reading-older.png')

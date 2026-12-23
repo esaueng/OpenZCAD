@@ -40,6 +40,16 @@ describe('clicking the same spot goes deeper', () => {
       seen.push(bodyOf(result.candidate));
     }
     expect(seen).toEqual(['front', 'middle', 'back']);
+    // Every click after the first continues the cycle, the wrap included.
+    let wrap: DepthCycle | null = null;
+    const repeats: boolean[] = [];
+    for (let i = 0; i < 4; i += 1) {
+      const result = cycleDepthPick(stack, wrap, 100, 100);
+      repeats.push(result.repeat);
+      wrap = result.cycle;
+    }
+    expect(repeats).toEqual([false, true, true, true]);
+    expect(cycleDepthPick(stack, wrap, 120, 100).repeat).toBe(false);
   });
 
   it('wraps to the front rather than sticking at the back', () => {

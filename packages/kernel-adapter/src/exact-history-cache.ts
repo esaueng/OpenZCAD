@@ -157,7 +157,7 @@ export function historyCheckpointIndices(
  * nothing is paused (-1 when the first feature is paused).
  *
  * A feature added while History is rolled back is committed at the marker
- * (`applyRollbackPlacement`), while its drag frames and release check build
+ * (`applyRollbackPlacement`), as is its release check. Drag frames build
  * the command applied to the document, which appends it after the paused
  * tail. Both restore the checkpoint at the marker: the committed document
  * builds only the edit there, the candidate the paused tail and the edit. A

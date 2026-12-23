@@ -544,12 +544,14 @@ const FULLY_CONTAINED = /^empty result\b.*\bfully contained\b/i;
  * serialized form and freed afterwards, so the document's arena is only read
  * (as for the sealed-cavity diagnosis in `exact-boolean-refusal.ts`).
  *
- * Measured on the pin (issue #2333): torus R20 r3 minus the coaxial r1.8
- * torus refuses as `exact_only_unattainable`; natively the two untouched
- * toroidal faces are discarded as "degenerate slivers". A sphere inside a
- * sphere, a sphere or box inside a torus and a torus inside a cylinder
- * refuse the same way, while a torus inside a box and a sphere inside a
- * cone build.
+ * Measured on Remus 2026.3.25 (issue #2333): a sphere or box inside a torus
+ * refuses as `exact_only_unattainable`, while a sphere or torus inside a
+ * sphere (refused through 2026.3.8), a torus inside a box, a cylinder or
+ * another torus and a sphere inside a cone build. Torus R20 r3 minus the coaxial
+ * r1.8 torus, the issue's case, refused the same way through Remus
+ * 2026.1.210, its two untouched toroidal faces discarded as "degenerate
+ * slivers"; Remus c1aa1cd (esaueng/remus#2319) keeps the inner one as a
+ * shell of its own.
  */
 function toolInsideTarget(
   kernel: RemusKernel,

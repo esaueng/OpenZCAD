@@ -22,8 +22,9 @@ import { expectPassedThrough } from './support/failed-pass-through';
  * that reaches the feature panel as engine noise, which is indistinguishable
  * to a user from the product being broken.
  *
- * Two offset unit spheres are the proven curved-curved case the exact
- * pipeline declines. This pins what the refusal reads as, and — more
+ * Two unit spheres offset off-axis by (0.5, 0.3, 0.2) are a proven
+ * curved-curved case the exact pipeline declines (Remus 2026.3.25 builds
+ * the on-axis (0.5, 0, 0) pair this used before). This pins what the refusal reads as, and — more
  * importantly — that the kernel's own taxonomy travels with it so nothing
  * downstream has to match on the sentence.
  */
@@ -48,7 +49,7 @@ describe('a union the exact pipeline cannot build', () => {
     document = transformBody(document, {
       name: 'Offset the second ball',
       targetBodyId: second,
-      translation: { x: 0.5, y: 0, z: 0 },
+      translation: { x: 0.5, y: 0.3, z: 0.2 },
       rotationDeg: { x: 0, y: 0, z: 0 }
     }).document;
     const offsetBody = document.bodyOrder.at(-1)!;

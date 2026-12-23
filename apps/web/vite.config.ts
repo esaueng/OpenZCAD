@@ -530,6 +530,18 @@ export default defineConfig(async ({ command, isPreview, mode }) => {
             import.meta.url
           )
         ),
+        '@openzcad/kernel-adapter/kernel-binary-prefetch': fileURLToPath(
+          new URL(
+            '../../packages/kernel-adapter/src/kernel-binary-prefetch.ts',
+            import.meta.url
+          )
+        ),
+        '@openzcad/kernel-adapter/mesh-file-import': fileURLToPath(
+          new URL(
+            '../../packages/kernel-adapter/src/mesh-file-import.ts',
+            import.meta.url
+          )
+        ),
         // The extrude operation classifier is pure arithmetic, but reaching it
         // through the adapter's index barrel put the whole exact kernel — and
         // its multi-megabyte wasm — into the launcher's entry chunk
@@ -762,6 +774,10 @@ export default defineConfig(async ({ command, isPreview, mode }) => {
               id.includes(
                 '/apps/web/src/lib/workspaceSaveStatePresentation.ts'
               ) ||
+              // The Project sharing rule reads and writes device storage
+              // before every settings save. Keep it resident beside the
+              // device copy of those settings.
+              id.includes('/apps/web/src/lib/sharingClicks.ts') ||
               // Chunk recovery is shared by the launcher, worker and lazy
               // panels. Keep it resident beside device durability in the
               // existing preloaded chunk, including while offline.

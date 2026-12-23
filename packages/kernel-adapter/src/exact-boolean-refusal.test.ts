@@ -23,16 +23,19 @@ function translation(x: number, y: number, z: number): Float64Array {
 }
 
 /**
- * Two unit spheres offset by half a radius: the curved-curved contact the
- * exact pipeline declines. Measured against the pin, `fuse` throws and
- * `fuseDetailed` answers `exact_only_unattainable` / `quality_refused`.
+ * Two unit spheres offset off-axis by (0.5, 0.3, 0.2): the curved-curved
+ * contact the exact pipeline declines. Measured against the pin, `fuse`
+ * throws and `fuseDetailed` answers `exact_only_unattainable` /
+ * `quality_refused`. Remus 2026.3.25 builds the on-axis pair (0.5, 0, 0)
+ * these tests used before; it is held to its closed form in
+ * `test/boolean-evolution-geometry-invariant.test.ts`.
  */
 function offsetSpheres(kernel: RemusKernel): [number, number] {
   return [
     kernel.makeSphere(1.0, 24),
     kernel.copyAndTransformSolid(
       kernel.makeSphere(1.0, 24),
-      translation(0.5, 0, 0)
+      translation(0.5, 0.3, 0.2)
     )
   ];
 }
@@ -58,10 +61,15 @@ function sliverContact(kernel: RemusKernel): [number, number] {
  * The e2e STEP export test previously asserted the old faceted-cut warning
  * for an r=14 cylinder severing an 18-deep box; the kernel then declined
  * that cut outright (through Remus 8d9ff1a), so the happy-path test uses the
- * clean r=6 tool. From Remus 2b99337 the exact pipeline builds the r=14 cut,
- * and this unit holds it to its closed form: never faceted, never refused.
+ * clean r=6 tool. The exact pipeline has built the r=14 cut since Remus
+ * 2b99337, except in 2026.3.18 through 2026.3.40. While the tool's cap was
+ * coplanar with the box's bottom face, whether a radius built came down to
+ * the last bit of a seam parameter: r=11, 12, 13, 14 and 16 refused and r=10
+ * did not (esaueng/remus#2786). Remus 2026.3.41 compares those parameters
+ * within tolerance (remus#2891), so every one of them is held to the closed
+ * form below.
  */
-describe('exact-only severing boolean refusal', () => {
+describe('exact-only severing boolean', () => {
   it('cuts cleanly with the default r=6 tool', () => {
     const kernel = new RemusKernel();
     const box = kernel.makeBox(60, 18, 24);
@@ -74,26 +82,26 @@ describe('exact-only severing boolean refusal', () => {
     expect(censusOfSolids(kernel, [cut]).curvedFaces).toBeGreaterThan(0);
   });
 
-  it('cuts the r=14 severing tool exactly, leaving the two ends apart', () => {
+  it.each([10, 11, 12, 13, 14, 16])('cuts r=%i exactly into two ends', (R) => {
     const kernel = new RemusKernel();
     const box = kernel.makeBox(60, 18, 24);
     const tool = kernel.copyAndTransformSolid(
-      kernel.makeCylinder(14, 28),
+      kernel.makeCylinder(R, 28),
       translation(30, 9, 0)
     );
     const cut = kernel.cut(box, tool);
     expect(kernel.validateSolid(cut)).toBe(0);
-    // The disc r=14 about (30, 9) clipped to the box's 18 mm, |t| <= 9 of
+    // The disc r=R about (30, 9) clipped to the box's 18 mm, |t| <= 9 of
     // its centre, times the 24 mm height, out of the 60 x 18 x 24 box.
     const segment = (t: number) =>
-      (t * Math.sqrt(196 - t * t) + 196 * Math.asin(t / 14)) / 2;
+      (t * Math.sqrt(R * R - t * t) + R * R * Math.asin(t / R)) / 2;
     expect(kernel.volume(cut, 0.0005)).toBeCloseTo(
       60 * 18 * 24 - 24 * 2 * (segment(9) - segment(-9)),
       6
     );
     // Exact cylinder walls, not facets: every curved face is the tool's
-    // r=14 cylinder, and together they are both walls whole, each the arc
-    // across the box's 18 mm (2 asin(9/14) of the circle) times 24 mm. Every
+    // r=R cylinder, and together they are both walls whole, each the arc
+    // across the box's 18 mm (2 asin(9/R) of the circle) times 24 mm. Every
     // flat face is one of the box's six planes.
     expect(censusOfSolids(kernel, [cut]).curvedFaces).toBeGreaterThan(0);
     let wall = 0;
@@ -107,7 +115,7 @@ describe('exact-only severing boolean refusal', () => {
         d?: number;
       };
       if (surface.type === 'cylinder') {
-        expect(surface.radius).toBeCloseTo(14, 9);
+        expect(surface.radius).toBeCloseTo(R, 9);
         expect(Math.abs(surface.axis![2]!)).toBeCloseTo(1, 9);
         expect(surface.origin![0]).toBeCloseTo(30, 9);
         expect(surface.origin![1]).toBeCloseTo(9, 9);
@@ -121,7 +129,7 @@ describe('exact-only severing boolean refusal', () => {
         );
       }
     }
-    expect(wall).toBeCloseTo(2 * 24 * 14 * 2 * Math.asin(9 / 14), 3);
+    expect(wall).toBeCloseTo(2 * 24 * R * 2 * Math.asin(9 / R), 3);
     // Two separate ends: the tool is wider than the box is deep.
     expect(
       countFaceConnectedComponents(
@@ -133,15 +141,15 @@ describe('exact-only severing boolean refusal', () => {
       kernel.classifyPoint(cut, x, y, 12, 1e-7);
     expect(material(5, 9)).toBe('inside');
     expect(material(55, 9)).toBe('inside');
-    expect(material(15.5, 9)).toBe('inside');
-    expect(material(44.5, 9)).toBe('inside');
+    expect(material(30 - R - 0.5, 9)).toBe('inside');
+    expect(material(30 + R + 0.5, 9)).toBe('inside');
     expect(material(30, 9)).toBe('outside');
-    expect(material(16.5, 9)).toBe('outside');
-    expect(material(19.5, 0.2)).toBe('outside');
-    expect(material(40.5, 17.8)).toBe('outside');
+    expect(material(30 - R + 0.5, 9)).toBe('outside');
+    expect(material(25.5, 0.2)).toBe('outside');
+    expect(material(34.5, 17.8)).toBe('outside');
     // Either side of each wall, 0.05 mm off the circle, across the strip.
     for (const y of [0.5, 4, 9, 14, 17.5]) {
-      const half = Math.sqrt(196 - (y - 9) ** 2);
+      const half = Math.sqrt(R * R - (y - 9) ** 2);
       for (const side of [-1, 1]) {
         expect(material(30 + side * (half + 0.05), y)).toBe('inside');
         expect(material(30 + side * (half - 0.05), y)).toBe('outside');
@@ -421,11 +429,7 @@ describe('a refused cluster fuse names its member', () => {
 
   it('says which instance the exact engine declined', () => {
     const kernel = new RemusKernel();
-    const anchor = kernel.makeSphere(1.0, 24);
-    const second = kernel.copyAndTransformSolid(
-      kernel.makeSphere(1.0, 24),
-      translation(0.5, 0, 0)
-    );
+    const [anchor, second] = offsetSpheres(kernel);
     let thrown: unknown;
     try {
       exactFuseAll(kernel, [anchor, second], ['the original', 'instance 2']);

@@ -48,6 +48,7 @@ import {
   type DrawingBomColumnKey,
   type DrawingGeometryAnnotation,
   type DrawingIntersectionMark,
+  DRAWING_CHARACTERISTIC_LABELS,
   isDrawingGeometryAnnotation,
   isDrawingToleranceAnnotation,
   drawingAnnotationHost,
@@ -66,7 +67,9 @@ import {
   type ProjectDocument,
   type UnitSystem,
   type Vector3,
-  isIsometricDrawingView
+  isIsometricDrawingView,
+  DRAWING_THREAD_CLASSES,
+  type DrawingThreadClass
 } from '@openzcad/shared';
 import {
   inspectTopologyWitness,
@@ -101,6 +104,7 @@ import {
   add,
   blendTube,
   chamferCorner,
+  coneAngleToAxis,
   cross,
   dot,
   neighbourFaces,
@@ -1200,6 +1204,11 @@ export type AnnotationBreak =
   | 'datum-undefined'
   /** v98: two datum feature symbols on the drawing share a letter. */
   | 'datum-duplicate'
+  /**
+   * #2257: a frame cites a datum whose symbol on the sheet is broken, so
+   * the frame cannot say what it is measured from either.
+   */
+  | 'datum-broken'
   /** v105: a fit's size is outside the ISO 286 tables (0 to 500 mm). */
   | 'fit-out-of-range'
   /** v105: a thread class on a bore that is not a tapped hole's. */
@@ -1381,6 +1390,11 @@ export type ResolvedAnnotation =
       label: string;
       /** v68: a stacked or framed label's parts; absent is `label` alone. */
       text?: DimensionText;
+      /**
+       * #2168: a diameter on a tapped hole's bore: its thread's system,
+       * whose classes alone it takes.
+       */
+      threadSystem?: ThreadSystem;
     }
   | {
       kind: 'chamfer';
@@ -1503,6 +1517,8 @@ export function annotationBreakMessage(reason: AnnotationBreak): string {
       return 'This frame names a datum that no datum feature symbol on the drawing declares.';
     case 'datum-duplicate':
       return 'Another datum feature symbol on the drawing has the same letter; each datum is declared once.';
+    case 'datum-broken':
+      return 'A datum this frame references is broken; repair that datum first.';
     case 'fit-out-of-range':
       return 'This diameter is outside the ISO 286 fit tables (over 0 up to 500 mm), so its fit has no stated limits.';
     case 'not-threaded':
@@ -1510,6 +1526,109 @@ export function annotationBreakMessage(reason: AnnotationBreak): string {
     case 'thread-class-mismatch':
       return 'This thread class is for the other thread system: ISO 965 classes (6H) for metric threads, UN classes (2B) for inch ones.';
   }
+}
+
+/**
+ * What Properties tells a person to do about a broken annotation. #2257: a
+ * frame broken only by its datum, or an attachment broken only by its host,
+ * is repaired where the break starts. Re-picking it would leave it broken
+ * and move it: a frame onto another edge, or a datum symbol hanging from a
+ * broken frame off that frame, for every frame citing it to follow. The
+ * message names what is broken; it may itself be waiting on another.
+ */
+export function brokenAnnotationAdvice(
+  annotation: Pick<DrawingAnnotation, 'kind'> & { threadClass?: string },
+  resolution: Extract<AnnotationResolution, { ok: false }>
+): string {
+  if (annotation.kind === 'image')
+    return 'Choose another picture, or delete it.';
+  if (resolution.reason === 'datum-broken')
+    return 'Repair that datum first (its own message says how), or delete this frame.';
+  if (resolution.reason === 'host-broken')
+    return 'Repair what it hangs from first, or delete it.';
+  // #2213: its target is right; only the class it takes is not there.
+  if (resolution.reason === 'not-threaded')
+    return 'Set Thread class to None, or delete it.';
+  // #2168: its target is right; only its class is in the other system.
+  if (resolution.reason === 'thread-class-mismatch' && annotation.threadClass) {
+    const system = otherThreadSystem(threadClassSystem(annotation.threadClass));
+    return `Class ${annotation.threadClass} does not apply to ${THREAD_SYSTEM_NAMES[system].thread}; choose ${THREAD_SYSTEM_NAMES[system].classes} in Thread class.`;
+  }
+  return 'Re-pick what it measures, or delete it.';
+}
+
+/** v105: the two thread systems a tapped hole's thread class is in. */
+export type ThreadSystem = 'metric' | 'inch';
+
+const THREAD_SYSTEM_NAMES: Readonly<
+  Record<ThreadSystem, { thread: string; classes: string }>
+> = {
+  metric: {
+    thread: 'a metric thread',
+    classes: 'an ISO 965 class (4H–8H, 4G–8G)'
+  },
+  inch: { thread: 'an inch (UN) thread', classes: 'a UN class (1B–3B)' }
+};
+
+/** v105: ISO 965 classes are metric; UN classes (1B–3B) are inch. */
+export function threadClassSystem(threadClass: string): ThreadSystem {
+  return threadClass.endsWith('B') ? 'inch' : 'metric';
+}
+
+/** A tapped hole's thread system by its designation: M6×1 is metric. */
+function designationThreadSystem(designation: string): ThreadSystem {
+  return designation.startsWith('M') ? 'metric' : 'inch';
+}
+
+function otherThreadSystem(system: ThreadSystem): ThreadSystem {
+  return system === 'inch' ? 'metric' : 'inch';
+}
+
+/**
+ * #2213: what a diameter's Thread class menu reads of its thread: the
+ * system of the tapped hole whose bore it measures, `'none'` where it
+ * measures no tapped hole's bore (a plain bore, a modeled Thread's rim: any
+ * class breaks it), or null while that is not known.
+ */
+export type DiameterThread = ThreadSystem | 'none' | null;
+
+/**
+ * #2168: the thread classes a diameter may take: its thread's system's,
+ * none where it is on no tapped hole (#2213), or every class while its
+ * thread is not known.
+ */
+export function threadClassOptions(
+  system: DiameterThread
+): readonly DrawingThreadClass[] {
+  if (system === 'none') return [];
+  return system
+    ? DRAWING_THREAD_CLASSES.filter((c) => threadClassSystem(c) === system)
+    : DRAWING_THREAD_CLASSES;
+}
+
+/**
+ * #2168: the thread system of the tapped hole a diameter measures, as its
+ * resolution read it. A class in the other system breaks it, so its stored
+ * class says which system it is not. #2213: `'none'` where the resolution
+ * read the diameter and found no tapped hole's bore there, or broke on a
+ * class for that reason; null where it did not read the bore (it is broken
+ * otherwise, or a fit, which is read before the bore, states it).
+ */
+export function annotationThreadSystem(
+  annotation: DrawingAnnotation,
+  resolution: AnnotationResolution | undefined
+): DiameterThread {
+  if (!resolution || annotation.kind !== 'diameter') return null;
+  if (resolution.ok) {
+    if (resolution.resolved.kind !== 'diameter') return null;
+    if (resolution.resolved.threadSystem)
+      return resolution.resolved.threadSystem;
+    return annotation.fit ? null : 'none';
+  }
+  if (resolution.reason === 'not-threaded') return 'none';
+  return resolution.reason === 'thread-class-mismatch' && annotation.threadClass
+    ? otherThreadSystem(threadClassSystem(annotation.threadClass))
+    : null;
 }
 
 /** Default decimal places per document unit, trailing zeros trimmed. */
@@ -3560,8 +3679,11 @@ export function resolveDrawingAnnotation(
           }
         };
       }
-      let callout =
-        annotation.kind === 'diameter' && holes && !annotation.tolerance
+      // #2168 review: the bore's thread is read even under a tolerance,
+      // which prints no callout, for the Thread class menu to offer its
+      // system's classes alone.
+      const bore =
+        annotation.kind === 'diameter' && holes
           ? boreCallout(
               annotationBody(bodies, view, annotation.edge.bodyId),
               found.edge,
@@ -3571,13 +3693,16 @@ export function resolveDrawingAnnotation(
               annotation.edge.bodyId
             )
           : null;
+      let callout = annotation.tolerance ? null : bore;
       // v105: a thread class follows the tapped hole's designation, in its
       // own system: ISO 965 for metric threads, UN for inch ones.
       if (annotation.kind === 'diameter' && annotation.threadClass) {
         const thread = callout?.thread;
         if (!callout || !thread) return failure('not-threaded');
-        const inch = annotation.threadClass.endsWith('B');
-        if (inch !== !thread.designation.startsWith('M'))
+        if (
+          threadClassSystem(annotation.threadClass) !==
+          designationThreadSystem(thread.designation)
+        )
           return failure('thread-class-mismatch');
         callout = {
           ...callout,
@@ -3603,7 +3728,10 @@ export function resolveDrawingAnnotation(
               ? holeCalloutLabel(callout, (n) => length(n))
               : measuredLength(annotation.kind === 'radius' ? 'R' : 'Ø', value),
             format
-          )
+          ),
+          ...(bore?.thread
+            ? { threadSystem: designationThreadSystem(bore.thread.designation) }
+            : {})
         }
       };
     }
@@ -3851,7 +3979,7 @@ export type CountersinkReading =
       ok: true;
       /** The cone's outer rim, where it opens onto the face. */
       rim: { center: Vector3; axis: Vector3; radius: number };
-      /** Its included angle, in degrees. */
+      /** Its included angle, in degrees: twice the cone's angle to its axis. */
       angleDeg: number;
       cone: FaceTopology;
       /** Where the countersink opens, and the hole's far end, on the axis. */
@@ -3911,20 +4039,74 @@ export function readCountersink(
   });
   if (!cone) return { ok: false, reason: 'not-a-countersink' };
   const opening = dot(sub(rim.center, hole.center), axis);
+  // The cone whole: a file may split it into patches along its length,
+  // faces of the same apex and angle joined by circles of their own. Only
+  // those it reaches across such joins: another piece of the same surface
+  // elsewhere on the part is not this countersink's.
+  const g = cone.geometry!;
+  const sameSurface = new Set(
+    faces
+      .filter((face) => {
+        const other = face.geometry;
+        return (
+          other?.apex !== undefined &&
+          other.halfAngle !== undefined &&
+          Math.abs(other.halfAngle - g.halfAngle!) <= 1e-9 &&
+          norm(sub(other.apex, g.apex!)) <= tol
+        );
+      })
+      .map((face) => face.hash)
+  );
+  const patches = new Set([cone.hash]);
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const edge of edges) {
+      const adjacent = edge.adjacentFaceHashes ?? [];
+      if (
+        adjacent.length < 2 ||
+        !adjacent.every((hash) => sameSurface.has(hash)) ||
+        !adjacent.some((hash) => patches.has(hash))
+      )
+        continue;
+      for (const hash of adjacent)
+        if (!patches.has(hash)) {
+          patches.add(hash);
+          grew = true;
+        }
+    }
+  }
+  const between = (edge: EdgeTopology) =>
+    (edge.adjacentFaceHashes ?? []).length > 1 &&
+    (edge.adjacentFaceHashes ?? []).every((hash) => patches.has(hash));
+  // A join between patches is no rim it opens from.
+  if (between(rimEdge)) return { ok: false, reason: 'not-a-countersink' };
   // Its narrow end: the cone's other coaxial circles. One narrower than the
   // hole ends on a floor or a point inside the hole's radius, with the
   // part between it and the bore (#2842).
   let narrowest = Infinity;
+  // Where along the axis it narrows to that, and the circles there.
+  let narrowAt = opening;
+  let narrowEdges: EdgeTopology[] = [];
   for (const edge of edges) {
     const c = edge.curve?.circle;
     if (
       !c ||
-      !(edge.adjacentFaceHashes ?? []).includes(cone.hash) ||
+      !(edge.adjacentFaceHashes ?? []).some((hash) => patches.has(hash)) ||
+      between(edge) ||
       !coaxial(c.axis, c.center) ||
       Math.abs(dot(sub(c.center, hole.center), axis) - opening) <= tol
     )
       continue;
-    narrowest = Math.min(narrowest, c.radius);
+    const t = dot(sub(c.center, hole.center), axis);
+    if (c.radius < narrowest - tol) {
+      narrowest = c.radius;
+      narrowAt = t;
+      narrowEdges = [edge];
+    } else if (
+      Math.abs(c.radius - narrowest) <= tol &&
+      Math.abs(t - narrowAt) <= tol
+    )
+      narrowEdges.push(edge);
   }
   if (!(narrowest >= hole.radius - tol))
     return { ok: false, reason: 'not-a-countersink' };
@@ -3981,6 +4163,31 @@ export function readCountersink(
     .reduce((far, t) =>
       (t - opening) * away > (far - opening) * away ? t : far
     );
+  // The bore starts where the cone narrows and runs on past it: the cone
+  // ends on the bore's rim, or on a floor that the bore's rim there also
+  // bounds. A coaxial cone that does not, a turned part's end chamfer or
+  // shoulder round a bore through it, is no countersink (#3165).
+  if (narrowest !== Infinity) {
+    const floors = new Set(
+      narrowEdges.flatMap((edge) =>
+        (edge.adjacentFaceHashes ?? []).filter((hash) => !patches.has(hash))
+      )
+    );
+    const meets =
+      Math.abs(narrowest - hole.radius) <= tol ||
+      edges.some((edge) => {
+        const c = edge.curve?.circle;
+        return (
+          c !== undefined &&
+          Math.abs(c.radius - hole.radius) <= tol &&
+          coaxial(c.axis, c.center) &&
+          Math.abs(dot(sub(c.center, hole.center), axis) - narrowAt) <= tol &&
+          (edge.adjacentFaceHashes ?? []).some((hash) => floors.has(hash))
+        );
+      });
+    if (!meets || (end - narrowAt) * away <= tol)
+      return { ok: false, reason: 'not-a-countersink' };
+  }
   let extreme = end;
   for (const edge of edges) {
     const p = edge.points;
@@ -3996,7 +4203,9 @@ export function readCountersink(
   return {
     ok: true,
     rim,
-    angleDeg: (2 * cone.geometry!.halfAngle! * 180) / Math.PI,
+    // Remus's halfAngle is from the radial plane; the included angle is
+    // twice the angle to the axis (#3162).
+    angleDeg: (2 * coneAngleToAxis(cone.geometry!.halfAngle!) * 180) / Math.PI,
     cone,
     opening: at(opening),
     end: at(end),
@@ -4077,7 +4286,9 @@ export function annotationModelReading(
   bodies: AnnotationBodies,
   units: UnitSystem,
   /** v73: the sheet's annotations, for points that marks mark. */
-  marks?: MarkLookup
+  marks?: MarkLookup,
+  /** #2169: the sheet's hole callouts, so a classed thread resolves. */
+  holes?: HoleCalloutLookup
 ): AnnotationModelReading | null {
   if (
     !view ||
@@ -4099,7 +4310,7 @@ export function annotationModelReading(
     view,
     bodies,
     units,
-    undefined,
+    holes,
     undefined,
     marks
   );
@@ -5117,14 +5328,19 @@ export function layoutAnnotation(
   k: number,
   anchor: XY,
   /** v98: the laid-out box of the dimension or frame this is attached to. */
-  host?: AnnotationBox
+  host?: AnnotationBox,
+  /**
+   * #2237: the box of the frame laid out last on the same dimension, which
+   * a frame attached to it stacks beneath.
+   */
+  above?: AnnotationBox
 ): AnnotationLayout {
   if (resolved.kind === 'note') return noteLayout(resolved, toPage, anchor);
   if (
     resolved.kind === 'datum-feature' ||
     resolved.kind === 'feature-control-frame'
   )
-    return toleranceLayout(resolved, toPage, anchor, host);
+    return toleranceLayout(resolved, toPage, anchor, host, above);
   if (resolved.kind === 'bom-table' || resolved.kind === 'general-tolerance')
     return bomTableLayout(resolved, anchor);
   if (resolved.kind === 'hole-table') {
@@ -5347,7 +5563,10 @@ interface LoosePiece {
   v: number;
   /** A cylinder's radius; a cone's widest, its rim's. */
   radius: number;
-  /** A cone's half angle, in radians. */
+  /**
+   * A cone's `halfAngle` as Remus publishes it, in radians: from the radial
+   * plane to the generator, not from the axis.
+   */
   halfAngle?: number;
   /** Its ends along the view's direction, the nearer the eye first. */
   near: number;
@@ -6651,7 +6870,7 @@ function holeTable(
       const diameter = measuredKey(2 * radius);
       const cskAngle =
         countersink?.halfAngle !== undefined
-          ? (2 * countersink.halfAngle * 180) / Math.PI
+          ? (2 * coneAngleToAxis(countersink.halfAngle) * 180) / Math.PI
           : null;
       bores.push({
         u: at.u,
@@ -6841,7 +7060,9 @@ const FRAME_BELOW_HOST_MM = 1;
  * from its nearer side to the nearest drawn point of its edge; a frame
  * attached to a dimension sits just below the dimension's text, left
  * aligned, and moves with it (Y14.5 fig. 3-25: a feature of size's frame
- * under its size). A datum symbol is centred on its placement, its
+ * under its size); a further frame on the same dimension (#2237) stacks
+ * directly under the one `above` it, sharing its border, still aligned
+ * with the dimension's text. A datum symbol is centred on its placement, its
  * triangle on the nearest drawn point of its edge or of its host's box.
  */
 function toleranceLayout(
@@ -6851,7 +7072,8 @@ function toleranceLayout(
   >,
   toPage: ((u: number, v: number) => XY) | null,
   anchor: XY,
-  host: AnnotationBox | undefined
+  host: AnnotationBox | undefined,
+  above?: AnnotationBox
 ): AnnotationLayout {
   const pieces = toPage ? leaderPagePieces(resolved, toPage) : [];
   if (resolved.kind === 'datum-feature') {
@@ -6863,7 +7085,7 @@ function toleranceLayout(
   }
   const topLeft: XY =
     resolved.attached && host
-      ? [host.x, host.y - FRAME_BELOW_HOST_MM]
+      ? [host.x, above ? above.y : host.y - FRAME_BELOW_HOST_MM]
       : [anchor[0], anchor[1] + FRAME_HEIGHT_MM / 2];
   const frame = featureControlFrameLayout(resolved.cells, topLeft);
   if (!resolved.attached) {
@@ -7242,26 +7464,89 @@ export function resolveSheetAnnotations(
 /**
  * v98: `resolutions` with every attachment whose host is broken marked
  * `host-broken`: it has nowhere to be drawn, and export must wait for the
- * host's repair. A datum symbol may hang from a frame that hangs from a
- * dimension, so this runs until nothing changes (at most twice).
+ * host's repair. #2257: a frame citing a datum whose symbol on this sheet
+ * is broken is `datum-broken`, naming the datum, and that symbol's message
+ * names the frames waiting on it: a frame never reads as resolved while
+ * its datum does not. A datum symbol may hang from a frame that hangs from
+ * a dimension, and a frame may cite a datum hanging from another frame, so
+ * this runs until nothing changes.
  */
 export function markBrokenHosts(
   sheet: Pick<DrawingSheet, 'annotations'>,
   resolutions: ReadonlyMap<DrawingAnnotationId, AnnotationResolution>
 ): Map<DrawingAnnotationId, AnnotationResolution> {
   const out = new Map(resolutions);
+  const annotations = sheet.annotations ?? [];
+  const datums = annotations.filter(
+    (annotation) => annotation.kind === 'datum-feature'
+  );
   let changed = true;
   while (changed) {
     changed = false;
-    for (const annotation of sheet.annotations ?? []) {
+    const brokenLetters = new Set(
+      datums
+        .filter((datum) => out.get(datum.annotationId)?.ok === false)
+        .map((datum) => datum.letter)
+    );
+    for (const annotation of annotations) {
+      if (!out.get(annotation.annotationId)?.ok) continue;
       const hostId = drawingAnnotationHost(annotation);
-      if (!hostId || !out.get(annotation.annotationId)?.ok) continue;
-      const host = out.get(hostId);
+      const host = hostId ? out.get(hostId) : undefined;
       if (host && !host.ok) {
         out.set(annotation.annotationId, failure('host-broken'));
         changed = true;
+        continue;
       }
+      if (annotation.kind !== 'feature-control-frame') continue;
+      const letter = (annotation.datums ?? []).find((reference) =>
+        brokenLetters.has(reference.letter)
+      )?.letter;
+      if (letter === undefined) continue;
+      out.set(annotation.annotationId, {
+        ok: false,
+        reason: 'datum-broken',
+        message: `Datum ${letter}, which this frame references, is broken; repair datum ${letter} first.`
+      });
+      changed = true;
     }
+  }
+  for (const datum of datums) {
+    const resolution = out.get(datum.annotationId);
+    if (!resolution || resolution.ok) continue;
+    // By characteristic, which is how a frame reads in Properties and the
+    // export list, with how many of each: which frames wait on this datum.
+    const counts = new Map<string, number>();
+    for (const annotation of annotations)
+      if (
+        annotation.kind === 'feature-control-frame' &&
+        (annotation.datums ?? []).some(
+          (reference) => reference.letter === datum.letter
+        )
+      ) {
+        const label =
+          DRAWING_CHARACTERISTIC_LABELS[
+            annotation.characteristic
+          ].toLowerCase();
+        counts.set(label, (counts.get(label) ?? 0) + 1);
+      }
+    if (counts.size === 0) continue;
+    const kinds = [...counts].map(([label, count]) =>
+      count === 1 ? label : `${count} ${label}`
+    );
+    const total = [...counts.values()].reduce((sum, count) => sum + count, 0);
+    const frames = `The ${
+      kinds.length === 1
+        ? kinds[0]
+        : `${kinds.slice(0, -1).join(', ')} and ${kinds.at(-1)}`
+    } ${total === 1 ? 'frame references' : 'frames reference'}`;
+    const named = `${frames} datum ${datum.letter} and ${total === 1 ? 'stays' : 'stay'} broken until it is repaired.`;
+    // The workspace marks a sheet's resolutions again after hiding
+    // leaders: say it once.
+    if (!resolution.message.endsWith(named))
+      out.set(datum.annotationId, {
+        ...resolution,
+        message: `${resolution.message} ${named}`
+      });
   }
   return out;
 }
@@ -7332,6 +7617,44 @@ export function markHiddenLeaders(
     );
   }
   return out;
+}
+
+/**
+ * #3172: a sheet's annotations as its drawn `views` show them: resolved
+ * (resolveSheetAnnotations), a leader its view no longer draws broken
+ * (markHiddenLeaders), then whatever hangs from or cites what that broke
+ * (v98 markBrokenHosts: a frame on a datum whose leader is hidden). The
+ * workspace and the assistant's digest both read this, so the assistant
+ * never calls resolved what the sheet shows broken.
+ */
+export function resolveDrawnSheetAnnotations(
+  sheet: DrawingSheet,
+  views: readonly ComposedView[],
+  bodies: AnnotationBodies,
+  units: UnitSystem,
+  holes?: HoleCalloutLookup,
+  bom?: SheetBom,
+  pictures?: SheetPictureLookup,
+  datums?: DatumLetters | null
+): Map<DrawingAnnotationId, AnnotationResolution> {
+  return markBrokenHosts(
+    sheet,
+    markHiddenLeaders(
+      sheet,
+      resolveSheetAnnotations(
+        sheet,
+        bodies,
+        units,
+        holes,
+        bom,
+        pictures,
+        datums
+      ),
+      views,
+      units,
+      bodies
+    )
+  );
 }
 
 /**
@@ -7548,12 +7871,22 @@ export function previewAnnotationLayer(
   draft: DrawingAnnotation,
   views: readonly ComposedView[],
   bodies: AnnotationBodies,
-  units: UnitSystem
+  units: UnitSystem,
+  /**
+   * #2237: the drawing's datum letters (drawingDatumLetters), as the sheet
+   * resolves against them; absent, this sheet's alone.
+   */
+  datums: DatumLetters = drawingDatumLetters([sheet]),
+  /**
+   * The sheet's own resolutions: a placed dimension takes its own, read
+   * through the marks and hole callouts the preview does not lay out.
+   */
+  placed?: ReadonlyMap<DrawingAnnotationId, AnnotationResolution>
 ): ReturnType<typeof composeSheetAnnotations> {
   // v98: an attachment is laid out against its host, so the host (and a
   // frame's own host) is laid out with it.
   const byId = sheetMarkLookup(sheet);
-  const hosts: DrawingAnnotation[] = [];
+  const hosts = new Set<DrawingAnnotationId>();
   for (
     let hostId = drawingAnnotationHost(draft), depth = 0;
     hostId && depth < 2;
@@ -7561,28 +7894,76 @@ export function previewAnnotationLayer(
   ) {
     const host = byId(hostId);
     if (!host) break;
-    hosts.unshift(host);
+    hosts.add(hostId);
     hostId = drawingAnnotationHost(host);
   }
-  const withDraft = { ...sheet, annotations: [...hosts, draft] };
+  // #2237: a frame's row on its dimension depends on the frames before it
+  // in sheet order, so they are laid out with it: those before a frame
+  // draft (all of them) or before the frame a datum symbol hangs from.
+  const draftHost = drawingAnnotationHost(draft);
+  const hostFrame = draftHost ? byId(draftHost) : undefined;
+  const stack =
+    draft.kind === 'feature-control-frame'
+      ? draftHost
+      : hostFrame?.kind === 'feature-control-frame'
+        ? drawingAnnotationHost(hostFrame)
+        : undefined;
+  const all = sheet.annotations ?? [];
+  const until =
+    hostFrame?.kind === 'feature-control-frame'
+      ? all.indexOf(hostFrame)
+      : all.length;
+  const kept = all.filter(
+    (entry, index) =>
+      entry.annotationId !== draft.annotationId &&
+      (hosts.has(entry.annotationId) ||
+        (stack !== undefined &&
+          index < until &&
+          entry.kind === 'feature-control-frame' &&
+          drawingAnnotationHost(entry) === stack))
+  );
+  const withDraft = { ...sheet, annotations: [...kept, draft] };
+  // The placed frames resolve as they will once the draft is placed: a
+  // datum symbol's letter may mend a frame that names it, which then takes
+  // its row. A placed dimension takes the sheet's own resolution, read
+  // through marks and hole callouts the preview does not lay out. The
+  // draft itself is checked against the letters once placed.
+  const letters = new Map(datums);
+  if (draft.kind === 'datum-feature')
+    letters.set(draft.letter, (letters.get(draft.letter) ?? 0) + 1);
+  const viewsById = new Map(sheet.views.map((view) => [view.viewId, view]));
+  const marks = sheetMarkLookup(withDraft);
+  const format = sheetNumberFormat(sheet, units);
+  const resolutions = new Map(
+    withDraft.annotations.map((entry) => {
+      const own =
+        entry === draft || isDrawingToleranceAnnotation(entry)
+          ? undefined
+          : placed?.get(entry.annotationId);
+      return [
+        entry.annotationId,
+        own ??
+          resolveDrawingAnnotation(
+            entry,
+            entry.viewId ? viewsById.get(entry.viewId) : undefined,
+            bodies,
+            units,
+            undefined,
+            format,
+            marks,
+            undefined,
+            undefined,
+            entry === draft ? undefined : letters
+          )
+      ] as const;
+    })
+  );
   return composeSheetAnnotations(
     withDraft,
     views,
-    markHiddenLeaders(
+    markBrokenHosts(
       withDraft,
-      resolveSheetAnnotations(
-        withDraft,
-        bodies,
-        units,
-        undefined,
-        undefined,
-        undefined,
-        // A draft is checked against the letters once it is placed.
-        null
-      ),
-      views,
-      units,
-      bodies
+      markHiddenLeaders(withDraft, resolutions, views, units, bodies)
     ),
     units
   );
@@ -7605,6 +7986,11 @@ export function composeSheetAnnotations(
   images: SheetImage[];
   boxes: Map<DrawingAnnotationId, AnnotationBox>;
   /**
+   * #3167: each drawn annotation's layout, where the sheet draws it: an
+   * attached frame under its host, stacked (#2237), not at its click point.
+   */
+  layouts: Map<DrawingAnnotationId, AnnotationLayout>;
+  /**
    * #2166: the annotations laid out partly or wholly past the paper's
    * edge, in layout order: the page would print them cut or not at all.
    */
@@ -7614,9 +8000,13 @@ export function composeSheetAnnotations(
   const texts: SheetText[] = [];
   const images: SheetImage[] = [];
   const boxes = new Map<DrawingAnnotationId, AnnotationBox>();
+  const layouts = new Map<DrawingAnnotationId, AnnotationLayout>();
   const offPaper: DrawingAnnotationId[] = [];
   const paper = drawingPaperMm(sheet.paper);
   const drawn = new Map(views.map((entry) => [entry.view.viewId, entry]));
+  // #2237: the lowest frame laid out so far on each dimension; the next
+  // frame on it stacks beneath, in sheet order, so frames never overdraw.
+  const stacks = new Map<DrawingAnnotationId, AnnotationBox>();
   // v98: attachments after their hosts (a datum symbol may hang from a
   // frame on a dimension), each in sheet order; a sheet without them keeps
   // its order, so it lays out byte-identical.
@@ -7652,22 +8042,29 @@ export function composeSheetAnnotations(
       // A detail (v78) draws its circles at its own scale.
       k = viewPaperPerModelUnit(view, sheet, units);
     }
+    const stacked =
+      hostId && annotation.kind === 'feature-control-frame'
+        ? hostId
+        : undefined;
     const layout = layoutAnnotation(
       resolution.resolved,
       toPage,
       k,
       annotationAnchor(annotation, view),
-      host
+      host,
+      stacked && stacks.get(stacked)
     );
+    if (stacked) stacks.set(stacked, layout.box);
     strokes.push(...layout.strokes);
     texts.push(...layout.texts);
     if (layout.images) images.push(...layout.images);
     boxes.set(annotation.annotationId, layout.box);
+    layouts.set(annotation.annotationId, layout);
     const picturesOn = (layout.images ?? []).every((image) =>
       sheetBoxOnPaper(image, paper)
     );
     if (!picturesOn || !sheetMarksOnPaper(layout.strokes, layout.texts, paper))
       offPaper.push(annotation.annotationId);
   }
-  return { strokes, texts, images, boxes, offPaper };
+  return { strokes, texts, images, boxes, layouts, offPaper };
 }

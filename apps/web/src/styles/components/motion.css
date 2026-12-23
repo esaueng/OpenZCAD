@@ -296,6 +296,12 @@ textarea {
   animation: oz-swap var(--dur-base) var(--ease-out);
 }
 
+/* Its words ease in over the last ones instead of snapping (TopBar.tsx keys
+   them by label), so Saving → Saved reads as one settle, not a flicker. */
+.save-state-text {
+  animation: oz-fade var(--dur-slow) var(--ease-out);
+}
+
 @keyframes oz-drop {
   from {
     opacity: 0;

@@ -24,10 +24,12 @@ import {
 } from '@openzcad/shared';
 import {
   annotationAnchor,
+  composeSheetAnnotations,
   dimensionPointInView,
   drawingPointInView,
   drawnCoincidence,
   layoutAnnotation,
+  markBrokenHosts,
   markHiddenLeaders,
   resolveDrawingAnnotation,
   resolveSheetAnnotations,
@@ -35,6 +37,7 @@ import {
   type AnnotationBodies,
   type AnnotationBox,
   type AnnotationLayout,
+  type HoleCalloutLookup,
   type ResolvedAnnotation
 } from './annotations';
 import { edgeRefFor, faceRefFor } from './annotationPicking';
@@ -235,9 +238,17 @@ export function planAutoDimensions(
   sourceViews: readonly ComposedView[],
   sourceBodies: AnnotationBodies,
   units: UnitSystem,
-  createId: () => DrawingAnnotationId = createDrawingAnnotationId
+  createId: () => DrawingAnnotationId = createDrawingAnnotationId,
+  /** #2169: the sheet's hole callouts, so a classed bore reads as stated. */
+  holes?: HoleCalloutLookup
 ): AutoDimensionPlan {
-  const state = readDimensionState(source, sourceBodies, units);
+  const state = readDimensionState(
+    source,
+    sourceBodies,
+    units,
+    undefined,
+    holes
+  );
   // F06: planned against each body as the views drawing it draw it, a view
   // on another configuration row its row's (`auditGeometry`); what it
   // returns names the model's bodies again.
@@ -1977,26 +1988,30 @@ function placeAll(
 
   // Everything already on the sheet is in the way.
   const taken: Footprint[] = [];
-  const resolutions = markHiddenLeaders(
+  // As the editor resolves them: what a hidden leader or a broken host or
+  // datum leaves undrawn takes no room, nor a row in a frame stack.
+  const resolutions = markBrokenHosts(
     sheet,
-    resolveSheetAnnotations(sheet, sheetBodies, units),
-    views,
-    units,
-    sheetBodies
+    markHiddenLeaders(
+      sheet,
+      resolveSheetAnnotations(sheet, sheetBodies, units),
+      views,
+      units,
+      sheetBodies
+    )
   );
+  // #3167: laid out as the sheet draws them, so an attached frame or datum
+  // symbol counts under its host (and a frame in its stacked row), not at
+  // the click point it stores.
+  const { layouts } = composeSheetAnnotations(sheet, views, resolutions, units);
   for (const annotation of sheet.annotations ?? []) {
     const resolution = resolutions.get(annotation.annotationId);
-    if (!resolution?.ok) continue;
+    const layout = layouts.get(annotation.annotationId);
+    if (!resolution?.ok || !layout) continue;
     const context = annotation.viewId
       ? byView.get(annotation.viewId)
       : undefined;
     if (annotation.viewId && !context) continue;
-    const layout = layoutAnnotation(
-      resolution.resolved,
-      context?.toPage ?? null,
-      viewPaperPerModelUnit(context?.view ?? {}, sheet, units),
-      annotationAnchor(annotation, context?.view)
-    );
     const print = annotationFootprint(
       layout,
       resolution.resolved,

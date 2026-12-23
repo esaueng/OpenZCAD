@@ -1,5 +1,16 @@
 import { denseBodyNeedsPreparation } from './viewer/bodyPreparationPolicy';
 import {
+  isPickPointer,
+  NO_PICKS,
+  pickPairSplitAcrossEdges,
+  pickRestartsDepthCycle,
+  recordPick,
+  pickSelectsOther,
+  secondTapOfPair,
+  type PickPair,
+  type ViewerPick
+} from './viewer/tapPicks';
+import {
   cylinderRadiusProxyBounds,
   type RadiusProxyBoundsState
 } from './viewer/radiusProxyBounds';
@@ -23,6 +34,7 @@ import { spaceMouseAction } from '../lib/spaceMouseActions';
 import { ParameterPreviewController } from './viewer/parameterPreviewController';
 import {
   useEffect,
+  useLayoutEffect,
   useImperativeHandle,
   useMemo,
   useRef,
@@ -88,6 +100,7 @@ import {
   SKETCH_CURVE_WIDTH
 } from './viewer/sketchCurve';
 import { pointerSlack } from '../lib/pointerSlack';
+import { isAppleTouchDevice } from '../lib/appleTouch';
 import { renderChipText, setElementText } from '../lib/domText';
 import { TouchLoupe } from './viewer/touchLoupe';
 import { StationaryDrawTimer } from './viewer/stationaryDrawTimer';
@@ -132,6 +145,7 @@ import {
   type SectionOverlapPair,
   exactSectionSnapshot,
   sectionClippingPlane,
+  updateSectionDisplayPlanes,
   CameraController,
   ANGLE_RIG_KIND,
   buildAngleHandle,
@@ -162,6 +176,7 @@ import {
   type FaceSetTickFace,
   type FaceSetTicks,
   screenDragAxis,
+  headOnPixelsPerUnit,
   screenDragValue,
   pointerAxisTravel,
   type ScreenDragAxis,
@@ -208,6 +223,7 @@ import {
   installSilhouetteUpdates,
   createAnalyticCylinderGhost,
   createFaceHighlightGeometry,
+  wholeFaceFrom,
   createAxesGizmo,
   createDimensionGraphic,
   createFatLine,
@@ -228,6 +244,7 @@ import {
   keepProgram,
   createShadowCatcher,
   fitShadowRig,
+  groundShadowMapType,
   shadowCasterBounds,
   aimCameraKey,
   createCameraKeyLight,
@@ -356,6 +373,10 @@ import {
   type OffsetFaceIdentity
 } from '../lib/offsetChip';
 import { chipLeader, separateChips } from '../lib/commandChipLayout';
+import {
+  compactStageObstacleRects,
+  INSPECT_PALETTE_PLACED_EVENT
+} from '../lib/inspectPalette';
 import { faceLift } from '../lib/faceDepthBehind';
 import { faceTotalSpan } from '../lib/opposingPlaneSpan';
 import { roundShownLength, setLiveDiameter } from '../lib/liveLabels';
@@ -377,7 +398,9 @@ import {
 } from '../lib/autoCamera';
 import {
   cornersClearOfStage,
+  cornersOffCanvas,
   cornersWithinFrame,
+  fitMargin,
   liftAboveFoot,
   measureClearStage,
   measureClearStageRequestFrame,
@@ -1292,12 +1315,18 @@ export interface EdgeHandleTarget {
   edgeCount: number;
   /** Restored after a failed exact-kernel validation. */
   initialValue?: number;
-  /** Face-backed fillet edits already have an exact pick/radial frame. */
+  /**
+   * A picked fillet's frame, read from its face: the corner it rounds and
+   * the pull off it (`blendPullPlacement`), or failing that the pick and its
+   * radial line.
+   */
   placement?: {
     origin: { x: number; y: number; z: number };
     direction: { x: number; y: number; z: number };
-    /** The value the arrow stands on `origin` at (the picked radius). */
+    /** The value the arrow stands on `origin` at; default 0, the corner. */
     baseValue?: number;
+    /** As `edgePullPlacement`'s: the arrow's travel per unit value. */
+    reach?: number;
   };
   /**
    * Names an edit of an existing blend. A labelled handle offers no
@@ -1436,6 +1465,7 @@ export interface ViewerPmiLabel {
 }
 
 export interface ModelViewerProps {
+  deferShaderWarmup?: boolean;
   parameterVisualPreview?: ParameterVisualPreview | null;
   bodies: GeometryBodyRepresentation[];
   sketches: SketchOverlay[];
@@ -1724,6 +1754,7 @@ export interface ModelViewerProps {
    * refusal named one. The chip shows it beside the value it refused.
    */
   offsetPreviewLimit?: number | null;
+  offsetWallContact?: boolean;
   /**
    * The live preview gave up on this gesture: the handle still moves, the
    * geometry no longer follows. Shown on the value chip so frozen geometry
@@ -2920,14 +2951,10 @@ function sameCylinderHandleTarget(
 
 /**
  * Where the live edge rig stands and how it moves: `edgePullPlacement`'s
- * signed blend `travel` and arrow `reach` for the armed operation. Absent,
- * the leader starts where the arrow did (a face-backed edit, or an edge whose
- * faces could not be read) and the arrow moves a unit per unit of value.
+ * arrow `reach` for the armed operation, or a picked fillet's own. Absent,
+ * the arrow moves a unit per unit of value.
  */
-type EdgeRigPlacement = NonNullable<EdgeHandleTarget['placement']> & {
-  travel?: number;
-  reach?: number;
-};
+type EdgeRigPlacement = NonNullable<EdgeHandleTarget['placement']>;
 
 /** Whether two edge handles round the same edge with the same tool. */
 function sameEdgeHandleTarget(
@@ -2950,7 +2977,6 @@ function sameEdgeRigPlacement(a: EdgeRigPlacement, b: EdgeRigPlacement) {
   return (
     near(a.origin, b.origin) &&
     near(a.direction, b.direction) &&
-    Math.abs((a.travel ?? 0) - (b.travel ?? 0)) < 1e-9 &&
     Math.abs((a.reach ?? 1) - (b.reach ?? 1)) < 1e-9 &&
     Math.abs((a.baseValue ?? 0) - (b.baseValue ?? 0)) < 1e-9
   );
@@ -3238,6 +3264,7 @@ const NO_PMI_LABELS: readonly ViewerPmiLabel[] = [];
 const NO_CLEAR_STAGE_REQUESTS: readonly ClearStageRequest[] = [];
 
 export function ModelViewer({
+  deferShaderWarmup = false,
   bodies: suppliedBodies,
   parameterVisualPreview = null,
   sketches,
@@ -3308,6 +3335,7 @@ export function ModelViewer({
   onOffsetCancel,
   offsetPreviewInvalid,
   offsetPreviewLimit = null,
+  offsetWallContact = false,
   previewDeferred,
   onOpenOffsetKeypad,
   onOffsetTotalOffered,
@@ -3479,6 +3507,8 @@ export function ModelViewer({
   // Bodies shown as their preparation returns: the opening fit frames them too.
   const waitingBodiesRef = useRef(waitingBodies);
   waitingBodiesRef.current = waitingBodies;
+  const deferShaderWarmupRef = useRef(deferShaderWarmup);
+  deferShaderWarmupRef.current = deferShaderWarmup;
   const hostRef = useRef<HTMLDivElement | null>(null);
   const contextRef = useRef<SceneContext | null>(null);
   /** The opening fit following the stage under the cover (see its use). */
@@ -3608,6 +3638,8 @@ export function ModelViewer({
   /** The selection as rendered: an exact preview may renumber the face. */
   const selectedTopologyRef = useRef(selectedTopology);
   selectedTopologyRef.current = selectedTopology;
+  const selectedEdgesRef = useRef(selectedEdges);
+  selectedEdgesRef.current = selectedEdges;
   const edgeHandleRef = useRef(edgeHandle);
   edgeHandleRef.current = edgeHandle;
   const cylinderDimensionModeRef = useRef(cylinderDimensionMode);
@@ -3783,6 +3815,8 @@ export function ModelViewer({
   onOffsetCancelRef.current = onOffsetCancel;
   const offsetPreviewInvalidRef = useRef(offsetPreviewInvalid);
   offsetPreviewInvalidRef.current = offsetPreviewInvalid;
+  const offsetWallContactRef = useRef(offsetWallContact);
+  offsetWallContactRef.current = offsetWallContact;
   const offsetPreviewLimitRef = useRef(offsetPreviewLimit);
   offsetPreviewLimitRef.current = offsetPreviewLimit;
   const previewDeferredRef = useRef(previewDeferred);
@@ -3936,6 +3970,13 @@ export function ModelViewer({
    * effect calls it when the command goes away under the pointer.
    */
   const retireCommandDragRef = useRef<(() => void) | null>(null);
+  /**
+   * Picks the sketch point under a command chip's click, as a click with no
+   * chip over it would; false when there is none (#2123).
+   */
+  const pickPointUnderChipRef = useRef<((event: MouseEvent) => boolean) | null>(
+    null
+  );
   const commandHandlesRef = useRef(commandHandles);
   commandHandlesRef.current = commandHandles;
   /** Lets the handle effect create chips on the viewer's HUD layer. */
@@ -4335,7 +4376,10 @@ export function ModelViewer({
     // silently substitutes this, warning on every renderer. Its sampler spreads
     // five Vogel-disk taps over `light.shadow.radius`, tuned in
     // tuneShadowFrustum — which is what PCFSoft used to be needed for.
-    renderer.shadowMap.type = THREE.PCFShadowMap;
+    // iOS and iPadOS WebKit fail that hardware depth comparison and painted
+    // the frustum's footprint as a flat dark square; there the catcher runs
+    // the same filter over a BasicShadowMap itself (groundShadowMapType).
+    renderer.shadowMap.type = groundShadowMapType(isAppleTouchDevice());
     host.appendChild(renderer.domElement);
 
     // Studio rig (viewport/render/studio.ts): the gradient environment gives
@@ -4371,7 +4415,8 @@ export function ModelViewer({
     };
     const interactionShaderWarmup = new InteractionShaderWarmup(
       renderer,
-      scene
+      scene,
+      () => deferShaderWarmupRef.current
     );
 
     const labelRenderer = new CSS2DRenderer();
@@ -5053,6 +5098,21 @@ export function ModelViewer({
         });
       }
     };
+    // The compact palette is placed after a turn has drawn the frame for
+    // the new size: drawn again, the chips come out from under it.
+    const shellElement = host.closest('.app-shell');
+    const onPalettePlaced = () => {
+      if (
+        (offsetChipRef.current && !offsetChipRef.current.hidden) ||
+        commandRigsRef.current.size > 0
+      ) {
+        requestRender();
+      }
+    };
+    shellElement?.addEventListener(
+      INSPECT_PALETTE_PLACED_EVENT,
+      onPalettePlaced
+    );
     const areaObserver = new MutationObserver(watchPanelLayer);
     if (viewerArea) areaObserver.observe(viewerArea, { childList: true });
     watchPanelLayer();
@@ -5073,6 +5133,18 @@ export function ModelViewer({
     const rightClickGesture = new RightClickGestureTracker();
     /** Where "select other" has reached, for repeated clicks on one spot. */
     let depthCycle: DepthCycle | null = null;
+    /**
+     * The last two picks behind each kind of double click, oldest first:
+     * finger taps (the touch recognizer's double tap) and mouse or pen
+     * clicks (a native `dblclick`). Two quick picks on two different edges
+     * add both to a held fillet, and are no double click.
+     */
+    let fingerPicks: PickPair = NO_PICKS;
+    let clickPicks: PickPair = NO_PICKS;
+    /** Each pointer's last pick, which times its next tap. */
+    const lastPickBy = new Map<string, ViewerPick>();
+    /** The touch recognizer's count for the release being handled. */
+    let recognizerTapCount: 1 | 2 | null = null;
     /**
      * Whether each of the last two primary releases ended a gesture — a
      * handle, camera, sweep or sketch drag — rather than a selection click.
@@ -6621,7 +6693,8 @@ export function ModelViewer({
       ]
         .filter((element) => !element.matches(RIGHT_LANE_MODEL_PANELS))
         .map((element) => element.getBoundingClientRect())
-        .filter((rect) => rect.width > 0 && rect.height > 0);
+        .filter((rect) => rect.width > 0 && rect.height > 0)
+        .concat(compactStageObstacleRects(renderer.domElement));
       const topbarBottom =
         otherPanels.length > 0
           ? (renderer.domElement.ownerDocument
@@ -9098,14 +9171,56 @@ export function ModelViewer({
               .pickAll(event)
               .filter((candidate) => candidate.selection?.kind === 'face')
           : shiftPickStack(event));
+      // A tap or click that adds or drops a fillet's edge, or the second
+      // tap of a double tap, takes the nearest thing under it rather than
+      // stepping to the one behind (see pickRestartsDepthCycle).
+      const byFinger = event.pointerType === 'touch';
+      const nearest = stack[0]?.selection;
+      const restart = pickRestartsDepthCycle({
+        pointerType: event.pointerType,
+        secondOfPair: secondTapOfPair({
+          pointerType: event.pointerType,
+          recognizerCount: recognizerTapCount,
+          previous: lastPickBy.get(event.pointerType) ?? null,
+          at: event.timeStamp
+        }),
+        blendArmed: edgeHandleRef.current != null,
+        measuring: Boolean(onMeasurePreviewRef.current),
+        nearestIsHeldEdge:
+          nearest?.kind === 'edge' &&
+          selectedEdgesRef.current.some(
+            (edge) => edge.topologyId === nearest.topologyId
+          )
+      });
       const stepped = cycleDepthPick(
         stack,
-        depthCycle,
+        restart ? null : depthCycle,
         event.clientX,
         event.clientY
       );
       depthCycle = stepped.cycle;
       const result = stepped.candidate;
+      const selectsOther = pickSelectsOther(
+        event.pointerType,
+        stepped.repeat,
+        stack.length
+      );
+      if (isPickPointer(event.pointerType)) {
+        const pick: ViewerPick = {
+          pointerType: event.pointerType,
+          edgeId:
+            result?.selection?.kind === 'edge'
+              ? (result.selection.topologyId ?? null)
+              : null,
+          at: event.timeStamp,
+          // Measure records both releases as its targets, so a double click
+          // there stays split even when its second click stepped behind.
+          selectsOther: selectsOther && !onMeasurePreviewRef.current
+        };
+        lastPickBy.set(event.pointerType, pick);
+        if (byFinger) fingerPicks = recordPick(fingerPicks, pick);
+        else clickPicks = recordPick(clickPicks, pick);
+      }
       // L08: placing a comment takes the nearest body surface under the
       // press and nothing else: no sketch profile, region, ghost plane,
       // datum or placement plane may act on it.
@@ -9241,7 +9356,9 @@ export function ModelViewer({
                     ...(snapped.source ? { source: snapped.source } : {})
                   }
                 }
-              : {})
+              : {}),
+            ...(event.pointerType ? { pointerType: event.pointerType } : {}),
+            ...(selectsOther ? { selectsOther: true } : {})
           }
         : undefined;
       // Orbiting should turn about whatever was just clicked, not the model
@@ -9339,11 +9456,31 @@ export function ModelViewer({
     }
 
     /** Six screen pixels at the orbit target, in world units. */
-    function curvePickThreshold(event: PointerEvent): number {
+    function curvePickThreshold(event: PointerEvent | MouseEvent): number {
       return (
-        worldPerPixelAt(cameraRig.controls.target) * 6 * pointerSlack(event)
+        worldPerPixelAt(cameraRig.controls.target) *
+        6 *
+        pointerSlack(event as { pointerType?: string })
       );
     }
+    // #2123: a value chip drawn over a sketch point the command can pick
+    // (a hole's counterbore chip over the next point to drill) hands the
+    // click to the point. Only a point's small mark: a chip over a long
+    // curve would otherwise never open its keypad.
+    pickPointUnderChipRef.current = (event) => {
+      const rig = curvePickerRigRef.current;
+      if (!rig) return false;
+      setRayFromEvent(event);
+      const id = rig.pick(
+        context.raycaster.ray,
+        curvePickThreshold(event),
+        true
+      );
+      if (!id) return false;
+      onPickCurveRef.current?.(id, addsToSelection(event));
+      requestRender();
+      return true;
+    };
 
     function setRayFromEvent(event: PointerEvent | MouseEvent) {
       picker.setRayFromEvent(event);
@@ -9516,10 +9653,10 @@ export function ModelViewer({
     /** Applies a hover now and tells the dwell that is what is on screen. */
     function applyHover(result: PickCandidate | null) {
       hoverDwellRef.current.reset(result);
-      // I01: Project takes the one edge under the pointer, never the smooth
-      // run it continues into, so its hover lights that edge alone.
+      // I01: Project takes the one edge under the pointer, never the rest
+      // of the curve it was cut from, so its hover lights that edge alone.
       selection.applyHover(result, {
-        edgeRun: !sketchToolTakesReference(sketchModeRef.current?.tool)
+        wholeEdge: !sketchToolTakesReference(sketchModeRef.current?.tool)
       });
       syncE2eHoverState(result);
       const nextProfileId = result?.region?.profileId ?? null;
@@ -9904,19 +10041,12 @@ export function ModelViewer({
       direction: THREE.Vector3
     ): ScreenDragAxis {
       const rect = renderer.domElement.getBoundingClientRect();
-      const distance = Math.max(camera.position.distanceTo(point), 1);
-      const fallbackPixelsPerUnit =
-        context.projection === 'orthographic'
-          ? (rect.height * orthographic.zoom) /
-            Math.max(orthographic.top - orthographic.bottom, 0.0001)
-          : rect.height /
-            (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * distance);
       return screenDragAxis(
         point,
         direction,
         context.activeCamera,
         rect,
-        fallbackPixelsPerUnit
+        headOnPixelsPerUnit(context.activeCamera, point, rect.height)
       );
     }
 
@@ -10133,6 +10263,7 @@ export function ModelViewer({
             if (limit !== null && limit !== undefined) {
               text = `${text} · ${offsetLimitChipText({
                 limit: limit * shownScaleRef.current,
+                wallContact: offsetWallContactRef.current,
                 mode: offsetChipModeRef.current,
                 span:
                   spanShown === null || spanShown === undefined
@@ -10222,7 +10353,8 @@ export function ModelViewer({
             rect.left < stageRect.left + stageRect.width / 2
         )
         .map(({ rect }) => rect)
-        .filter((rect) => rect.width > 0 && rect.height > 0);
+        .filter((rect) => rect.width > 0 && rect.height > 0)
+        .concat(compactStageObstacleRects(renderer.domElement));
       const pills = [chip, radiusLabelChip]
         .filter((element) => !element.hidden)
         .map((element) => element.getBoundingClientRect());
@@ -10520,8 +10652,8 @@ export function ModelViewer({
       } else if (e2eCanvasHooksEnabled && rig?.kind === 'offset-face') {
         const scale =
           (rig.group.userData.gizmoScale as number | undefined) ?? 1;
-        // On the shaft just below the pin: the arrow is half a unit long
-        // now, so anything further out misses its hit volume.
+        // On the shaft just below the grip, well inside the glyph's grab
+        // disc; anything past the arrow tip misses it.
         const hitCenter = rig.group.position
           .clone()
           .addScaledVector(rig.direction, -0.4 * scale);
@@ -10553,12 +10685,9 @@ export function ModelViewer({
             true
         );
       } else if (e2eCanvasHooksEnabled && rig?.kind === 'edge-radius') {
-        const scale =
-          (rig.group.userData.gizmoScale as number | undefined) ?? 1;
+        // The glyph lies flat in the screen round its centre.
         const hitScreen = projectToScreen(
-          rig.group.position
-            .clone()
-            .addScaledVector(rig.direction, 0.4 * scale),
+          rig.group.position,
           context.activeCamera,
           canvasWidth(),
           canvasHeight()
@@ -10636,6 +10765,10 @@ export function ModelViewer({
           : rig?.kind === 'offset-face' || dimensionChipBesidePin
             ? 'pin'
             : 'default';
+      // The fillet/chamfer value is a light tag beside its glyph at rest as
+      // well as on the line, so the number reads as the same label throughout.
+      const chipRig = rig?.kind ?? '';
+      if (chip.dataset.rig !== chipRig) chip.dataset.rig = chipRig;
       const pairedEdge =
         rig?.kind === 'edge-radius' &&
         !edgeHandleRef.current?.label &&
@@ -15312,6 +15445,19 @@ export function ModelViewer({
       )
         return;
       depthCycle = null;
+      // Two quick picks on two different edges added both to the fillet;
+      // they are not a double click on either. The touch recognizer's
+      // double tap reads finger taps; a native double click (which may carry
+      // no pointer type from a pen) reads mouse and pen clicks.
+      if (
+        pickPairSplitAcrossEdges(
+          (event as Partial<PointerEvent>).pointerType === 'touch'
+            ? fingerPicks
+            : clickPicks,
+          event.timeStamp
+        )
+      )
+        return;
       // Double-clicking an edge takes the whole smooth run it belongs to.
       // Rounding a lip means selecting every edge around it, and a filleted
       // rim is a run of lines and arcs rather than one edge.
@@ -15433,9 +15579,14 @@ export function ModelViewer({
           requestRender();
         }
       },
-      pressUp: (event) => {
+      pressUp: (event, tapCount) => {
         touchLoupe.hide();
-        handlePointerUp(event);
+        recognizerTapCount = tapCount ?? null;
+        try {
+          handlePointerUp(event);
+        } finally {
+          recognizerTapCount = null;
+        }
       },
       pressCancel: (event) => {
         touchLoupe.hide();
@@ -15462,12 +15613,16 @@ export function ModelViewer({
       beginOrbit: (press) => {
         pivotOrbitOnCursor(press);
         cameraRig.beginOrbitDrag();
+        renderer.domElement.dataset.touchOrbit = 'true';
       },
       orbitBy: (deltaX, deltaY) => cameraRig.orbitByPixels(deltaX, deltaY),
       beginPinch: () => cameraRig.beginPinchDrag(),
       panBy: (deltaX, deltaY) => cameraRig.panByPixels(deltaX, deltaY),
       zoomBy: (scale, x, y) => cameraRig.zoomByPinch(scale, x, y),
-      endNavigation: () => cameraRig.endOrbitDrag(),
+      endNavigation: () => {
+        delete renderer.domElement.dataset.touchOrbit;
+        cameraRig.endOrbitDrag();
+      },
       longPress: openTouchContextMenu,
       doubleTap: handleDoubleClick,
       history: (step) => onTouchHistoryRef.current?.(step),
@@ -16141,6 +16296,10 @@ export function ModelViewer({
         cubeLinkFresh = false;
       }
       aimCameraKey(cameraKey, context.activeCamera.quaternion);
+      // A section's clip planes keep a face lying in the cut whole by a
+      // margin sized for this frame's camera; before the occlusion pass,
+      // which draws the bodies with those planes too.
+      updateSectionDisplayPlanes(bodyGroup, context.activeCamera);
       // After everything above has posed the bodies and the camera: a change
       // to either hides the occlusion until the view rests again.
       const occlusion = ambientOcclusion?.beforeRender({
@@ -16468,7 +16627,12 @@ export function ModelViewer({
         onDirectManipulationChangeRef.current(false, 'teardown');
       }
       retireCommandDragRef.current = null;
+      pickPointUnderChipRef.current = null;
       areaObserver.disconnect();
+      shellElement?.removeEventListener(
+        INSPECT_PALETTE_PLACED_EVENT,
+        onPalettePlaced
+      );
       stopWatchingTheme();
       document.fonts?.removeEventListener?.('loadingdone', onCubeFontsLoaded);
       // The SVG paints the cube again for as long as it outlives this canvas.
@@ -17202,9 +17366,17 @@ export function ModelViewer({
               (face) => face.topologyId === selectedTopology.topologyId
             )
           : undefined;
+      // A wall an exporter wrote in pieces is selected whole: its film and
+      // rim cover every piece, as its hover did.
+      const selectedWall =
+        selectedFace && body.topology
+          ? wholeFaceFrom(body.topology, selectedFace.topologyId)
+          : [];
       edgeOverlay?.setSelectedFaceBoundary(
         selectedFace
-          ? selectedFace.hash
+          ? selectedWall.length > 1
+            ? selectedWall.map((face) => face.hash)
+            : selectedFace.hash
           : bodyFocusFaces.length > 0
             ? bodyFocusFaces.map((face) => face.hash)
             : null
@@ -17292,11 +17464,9 @@ export function ModelViewer({
         object.add(focusOverlay);
       }
       if (selectedFace) {
-        const geometry = createFaceHighlightGeometry(object, selectedFace);
-        const hiddenGeometry = createFaceHighlightGeometry(
-          object,
-          selectedFace
-        );
+        const filmFaces = selectedWall.length > 1 ? selectedWall : selectedFace;
+        const geometry = createFaceHighlightGeometry(object, filmFaces);
+        const hiddenGeometry = createFaceHighlightGeometry(object, filmFaces);
         if (!geometry || !hiddenGeometry) {
           geometry?.dispose();
           hiddenGeometry?.dispose();
@@ -18157,7 +18327,18 @@ export function ModelViewer({
       // clips it as it clips the body.
       overlay.userData.measureHighlight = true;
       const material = (overlay as THREE.Mesh).material as THREE.Material;
-      material.clippingPlanes = clip ? [clip] : null;
+      // The body's own GPU plane when the section pass has given it one:
+      // that plane keeps a face lying in the cut whole, where the true
+      // plane would speckle the highlight over it.
+      const bodyPlanes: THREE.Plane[][] = [];
+      if (clip) {
+        forEachMesh(object, (mesh) => {
+          if (mesh.material.clippingPlanes?.length) {
+            bodyPlanes.push(mesh.material.clippingPlanes);
+          }
+        });
+      }
+      material.clippingPlanes = clip ? (bodyPlanes[0] ?? [clip]) : null;
       overlay.raycast = () => undefined;
       object.add(overlay);
       overlays.push(overlay);
@@ -18680,7 +18861,7 @@ export function ModelViewer({
     offsetRigRef.current?.setWarning?.(offsetPreviewInvalid);
     edgeRigRef.current?.setWarning?.(offsetPreviewInvalid);
     contextRef.current?.requestRender();
-  }, [offsetPreviewInvalid, offsetPreviewLimit]);
+  }, [offsetPreviewInvalid, offsetPreviewLimit, offsetWallContact]);
   // The chip reads the deferred state in the frame loop. A hand at rest, or
   // a value typed into the keypad, asks for no frame of its own, so the
   // catching-up state would otherwise wait for an unrelated repaint.
@@ -18763,8 +18944,7 @@ export function ModelViewer({
           placement = {
             origin: pull.origin,
             direction: pull.direction,
-            reach: pull.reach,
-            ...(pull.travel !== undefined ? { travel: pull.travel } : {})
+            reach: pull.reach
           };
         }
       }
@@ -19831,7 +20011,9 @@ export function ModelViewer({
           onToggleCommandInstanceRef.current?.(label)
         );
       } else {
-        prepareCommandChip(chip, openKeypad);
+        prepareCommandChip(chip, openKeypad, (event) =>
+          Boolean(pickPointUnderChipRef.current?.(event))
+        );
       }
       rigs.set(handle.valueId, {
         key: handle.key,
@@ -20851,8 +21033,10 @@ export function ModelViewer({
   }, [sketchMode]);
 
   // Escape ends the line chain: clear the local anchor when the machine says
-  // drawing stopped.
-  useEffect(() => {
+  // drawing stopped. At commit, not after it: a press handled between a
+  // commit and its passive effects starts the next entity, and a late clear
+  // took that new anchor away, so the entity was never drawn.
+  useLayoutEffect(() => {
     if (!sketchMode?.drawing || sketchMode.tool !== 'slot') {
       resetSketchSlotRef.current?.();
     }
@@ -21146,12 +21330,13 @@ export function ModelViewer({
       return;
     }
     // Fit keeps the view the user chose (`4` and the view menu give home)
-    // and frames into the stage the side panels leave clear.
+    // and frames into the stage the side panels leave clear. On a touch
+    // stage, short of its edges (`fitMargin`).
     const pose = computeFitPose(
       context.camera,
       fitTargets,
       context.viewDirection(),
-      0,
+      fitMargin(context.renderer.domElement),
       measureFitFrame(context.renderer.domElement)
     );
     context.startCameraTween(
@@ -21300,6 +21485,16 @@ export function ModelViewer({
   // its own to replay. One withdrawn before it ran (its sheet closed, or
   // stopped standing over the stage) is no longer listed and never runs.
   const handledClearStageRef = useRef(latestClearStageId(clearStageRequests));
+  // A tablet inspector can temporarily fit the part into a much smaller
+  // area. Only give that space back automatically if we moved the camera
+  // for the sheet and the user hasn't taken it since.
+  const panelFitAt = useRef<number | null>(null);
+  // When this viewer mounted: room asked back for a sheet that stood before
+  // then was never taken here.
+  const mountedAtRef = useRef(Infinity);
+  useEffect(() => {
+    mountedAtRef.current = performance.now();
+  }, []);
   useEffect(() => {
     const context = contextRef.current;
     if (
@@ -21323,6 +21518,11 @@ export function ModelViewer({
         handledClearStageRef.current
       );
       if (!pending) return;
+      // Another project's sheet (`mountedAtRef`).
+      if (pending.giveBack && pending.since < mountedAtRef.current) {
+        handledClearStageRef.current = latest;
+        return;
+      }
       // A hand on a handle, a footprint or the camera itself (an orbit or
       // a pan held while the guide expands) owns the camera: the request
       // waits for it to let go, looked at again each frame, so a release
@@ -21352,7 +21552,9 @@ export function ModelViewer({
         frame = requestAnimationFrame(run);
         return;
       }
-      if (verdict === 'drop') {
+      // Room given back still looks once at a model the turn left off the
+      // screen altogether, whoever placed the camera (below).
+      if (verdict === 'drop' && !pending.giveBack && !pending.rescue) {
         handledClearStageRef.current = latest;
         return;
       }
@@ -21367,10 +21569,7 @@ export function ModelViewer({
         return;
       }
       handledClearStageRef.current = latest;
-      const stage = measureClearStageRequestFrame(context.renderer.domElement);
-      if (!stage) {
-        return;
-      }
+      const canvas = context.renderer.domElement;
       const camera = context.activeCamera;
       camera.updateMatrixWorld();
       const corners = Array.from({ length: 8 }, (_, index) =>
@@ -21380,15 +21579,84 @@ export function ModelViewer({
           index & 4 ? reached.max.z : reached.min.z
         ).project(camera)
       );
-      // In plain view, beside the guide's card or above it, it stays.
-      if (cornersClearOfStage(context.renderer.domElement, corners)) {
+      const tabletSheet = canvas
+        .closest('.app-shell[data-tablet-layout]')
+        ?.querySelector('.compact-sheet')
+        ?.getAttribute('data-detent');
+      // A phone's side sheet closed or turned upright: the room the viewer
+      // took beside it goes back to the stage it leaves, only if the viewer
+      // took it and the user has not taken the camera since. Otherwise the
+      // model stayed left of the gone sheet, and the narrower upright stage
+      // carried it off the screen (the iPhone simulator review). A model the
+      // turn left wholly off the screen is brought back whoever placed the
+      // camera: no view anyone chose shows none of it.
+      const giveBack = pending.giveBack === true && tabletSheet === undefined;
+      if (giveBack) {
+        const tookAt = panelFitAt.current;
+        panelFitAt.current = null;
+        const theirs =
+          verdict === 'drop' ||
+          tookAt === null ||
+          context.cameraInputAt() >= tookAt ||
+          context.cameraRequestedAt >= tookAt;
+        if (theirs && !cornersOffCanvas(corners)) return;
+      }
+      // Dropped, the user's view stands, but a phone turned upright that
+      // left none of the model on the screen brings it back
+      // (`ClearStageRequest.rescue`): Fit pressed beside the side sheet
+      // framed it left of the middle, off the narrow upright stage. A zoom
+      // that still shows part of it stays.
+      const rescued =
+        verdict === 'drop' &&
+        !giveBack &&
+        pending.rescue === true &&
+        tabletSheet === undefined &&
+        cornersOffCanvas(corners);
+      if (verdict === 'drop' && !giveBack && !rescued) return;
+      const measured = measureClearStageRequestFrame(canvas);
+      // Given back to, or brought back onto, a stage nothing covers: the
+      // whole canvas.
+      const stage =
+        measured ??
+        (giveBack || rescued
+          ? { minX: -1, maxX: 1, minY: -1, maxY: 1 }
+          : undefined);
+      if (!stage) {
         return;
       }
+      const sheet = tabletSheet;
+      const panelClosed = sheet === 'peek' || sheet === 'closed';
+      const previousFit = panelFitAt.current;
+      if (panelClosed) panelFitAt.current = null;
+      const tabletReclaim = panelClosed && previousFit !== null;
+      if (
+        tabletReclaim &&
+        (context.cameraInputAt() >= previousFit ||
+          context.cameraRequestedAt >= previousFit)
+      )
+        return;
+      const reclaim = giveBack || tabletReclaim;
+      // In plain view, beside the guide's card or above it, it stays.
+      // A pose the viewer took earlier and the user has left alone is still
+      // its own to give back: a side sheet reopened over a model already
+      // slid beside it found it clear, and forgetting that left the model
+      // beside the sheet once it closed (the iPhone simulator review).
+      if (!reclaim && cornersClearOfStage(canvas, corners)) {
+        return;
+      }
+      // Remembered so the room can be given back once the sheet has gone:
+      // the tablet's inspector at half, or anything a phone sheet asked
+      // for (only its side sheet gives back). Not a model brought back
+      // onto the screen over a view the user chose: that view was theirs.
+      if (sheet === 'half' || (sheet === undefined && !giveBack && !rescued))
+        panelFitAt.current = pending.since;
       const pose = computeFitPose(
         context.camera,
         targets,
         context.viewDirection(),
-        0,
+        // Leave room to grab the edge of the part in a narrow Split View,
+        // and on any touch stage, as Fit does.
+        sheet ? 0.08 : fitMargin(canvas),
         stage
       );
       context.startCameraTween(

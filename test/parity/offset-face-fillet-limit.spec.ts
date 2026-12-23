@@ -218,7 +218,9 @@ describe(
           expect(refusal.message).toContain(
             'A neighbouring face would shrink to nothing past -6.4.'
           );
-          expect(refusal.message).toContain('move-face would change topology');
+          expect(refusal.message).toMatch(
+            /(?:move-face|operation) would change topology/
+          );
         }
       });
     }

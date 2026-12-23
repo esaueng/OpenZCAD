@@ -22,6 +22,7 @@ import {
   type UnitSystem
 } from '@openzcad/shared';
 import { commandFactories } from '@openzcad/command-system';
+import { MoreText } from '../MoreText';
 import {
   datumsOnOtherProducts,
   draftModelPmi,
@@ -366,9 +367,14 @@ function PmiEditor(props: {
         </p>
       ) : null}
       {resolution?.ok && resolution.productScope ? (
-        <p className="pmi-scope" role="status">
-          {resolution.productScope.message}
-        </p>
+        // The verdict on one line; which parts and the way out, one tap
+        // away (the full sentence stays in the status's text).
+        <div className="pmi-scope" role="status">
+          Not written to AP242: its datum is on another part.
+          <MoreText summary="Details">
+            {resolution.productScope.message}
+          </MoreText>
+        </div>
       ) : null}
       {annotation.kind === 'datum-feature' ? (
         <label className="pmi-field">
@@ -447,6 +453,10 @@ function FrameFields(props: {
   );
   const datums = frame.datums ?? [];
   const required = DRAWING_DATUM_REQUIRED_CHARACTERISTICS.includes(
+    frame.characteristic
+  );
+  // #2259: per-reference material boundary, as on a drawing frame.
+  const datumModifiers = DRAWING_DATUM_MATERIAL_CHARACTERISTICS.includes(
     frame.characteristic
   );
   const withDatums = (list: Frame['datums'] & object) => {
@@ -586,7 +596,7 @@ function FrameFields(props: {
           const others = datums
             .filter((_, other) => other !== index)
             .map((entry) => entry.letter);
-          return (
+          return [
             <label key={index} className="pmi-field">
               <span>{PRECEDENCE[index]} datum</span>
               <select
@@ -623,8 +633,38 @@ function FrameFields(props: {
                     </option>
                   ))}
               </select>
-            </label>
-          );
+            </label>,
+            datumModifiers ? (
+              <label key={`${index}m`} className="pmi-field">
+                <span>Modifier</span>
+                <select
+                  aria-label={`${PRECEDENCE[index]} datum modifier`}
+                  value={reference?.material ?? ''}
+                  disabled={disabled || !reference}
+                  onChange={(event) => {
+                    const material = event.target.value as
+                      DrawingMaterialCondition | '';
+                    props.onUpdate(
+                      withDatums(
+                        datums.map((entry, at) =>
+                          at === index
+                            ? material
+                              ? { letter: entry.letter, material }
+                              : { letter: entry.letter }
+                            : entry
+                        )
+                      ),
+                      'Change frame datums'
+                    );
+                  }}
+                >
+                  <option value="">RMB</option>
+                  <option value="mmc">MMB (M)</option>
+                  <option value="lmc">LMB (L)</option>
+                </select>
+              </label>
+            ) : null
+          ];
         })
       )}
     </>

@@ -20,6 +20,7 @@
    action in the stretching middle row, so "Open demo" floated mid-card
    beside three that had it at the bottom. */
 .demo-card {
+  box-shadow: var(--surface-rim);
   display: flex;
   flex-direction: column;
   min-width: 0;

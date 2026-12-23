@@ -91,7 +91,9 @@ for (const refusal of ['oversize', 'rejected', 'update-required'] as const) {
     await createPrimitiveInPlace(page, 'box');
     await expect(page.getByRole('button', { name: /^Fillet/ })).toBeEnabled();
     await expect(
-      page.getByRole('status', { name: /^Syncing\b/ })
+      page
+        .getByRole('status', { name: 'Saving', exact: true })
+        .and(page.locator('[data-phase="syncing"]'))
     ).toBeVisible();
     await page.evaluate(
       ({ refusal, document }) => {

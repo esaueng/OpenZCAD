@@ -37,6 +37,43 @@ const SUMMARY = {
 const COMPACT = { host: null, report() {} };
 
 describe('WorkspaceReadout', () => {
+  // The top bar reads "Saving" while a direct edit is checked; the footer
+  // must not say "Saved" beside it (review of #3283).
+  it.each(['synced', 'local'] as const)(
+    'names an edit check instead of %s',
+    (saveState) => {
+      render(
+        <WorkspaceReadout
+          {...SUMMARY}
+          status=""
+          tone="ready"
+          onOpenLog={vi.fn()}
+          saveState={saveState}
+          editPending
+        />
+      );
+      expect(
+        screen.getByLabelText('Bracket · 2 features · 1 body. Sync Checking.')
+      ).toBeInTheDocument();
+    }
+  );
+
+  it('keeps a save failure over an edit check', () => {
+    render(
+      <WorkspaceReadout
+        {...SUMMARY}
+        status=""
+        tone="ready"
+        onOpenLog={vi.fn()}
+        saveState="offline"
+        editPending
+      />
+    );
+    expect(
+      screen.getByLabelText('Bracket · 2 features · 1 body. Sync Offline.')
+    ).toBeInTheDocument();
+  });
+
   it('opens and closes the compact refusal without clearing the pick', async () => {
     const user = userEvent.setup();
     const onPick = vi.fn();

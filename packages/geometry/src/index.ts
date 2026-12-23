@@ -26,6 +26,7 @@ export {
   chainPathCurves,
   pathPatternCurves,
   pathPatternFitProblem,
+  pathPatternFitWarning,
   pathStationAt,
   pathTurnDeg,
   type PathChain,
@@ -116,6 +117,7 @@ export {
 export {
   isSilhouetteSurfaceType,
   projectFaceSilhouette,
+  edgeBoundsRegion,
   seamConnectedPatches,
   silhouetteFaceFromTopology,
   sphereSiblingFaces,

@@ -7,6 +7,7 @@ import {
 /** A host that logs every call, with a manual clock and timer queue. */
 function setup({ claim = false, canOrbit = true } = {}) {
   const calls: string[] = [];
+  const tapCounts: (number | undefined)[] = [];
   let now = 0;
   let nextTimer = 1;
   const timers = new Map<number, { at: number; run: () => void }>();
@@ -23,7 +24,10 @@ function setup({ claim = false, canOrbit = true } = {}) {
     pressDown: log('pressDown'),
     pressClaimed: () => claim,
     pressMove: log('pressMove'),
-    pressUp: log('pressUp'),
+    pressUp: (event, tapCount) => {
+      calls.push('pressUp');
+      tapCounts.push(tapCount);
+    },
     pressCancel: log('pressCancel'),
     abandonPress: log('abandonPress'),
     canOrbit: () => canOrbit,
@@ -57,6 +61,7 @@ function setup({ claim = false, canOrbit = true } = {}) {
     ({ pointerId, clientX, clientY, pointerType, isPrimary }) as PointerEvent;
   return {
     calls,
+    tapCounts,
     touch,
     advance(ms: number) {
       now += ms;
@@ -111,6 +116,8 @@ describe('touch navigation', () => {
       'pressUp',
       'doubleTap'
     ]);
+    // The second release says it is a double tap's, whatever its timestamp.
+    expect(t.tapCounts).toEqual([1, 2]);
   });
 
   it('orbits a drag from empty space instead of selecting', () => {

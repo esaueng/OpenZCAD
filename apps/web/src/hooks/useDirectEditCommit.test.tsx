@@ -15,6 +15,7 @@ import {
   setNodeMetadata
 } from '@openzcad/document-core';
 import {
+  FEATURE_ROLLBACK_SUPPRESSED_METADATA_KEY,
   toUserId,
   type BodyId,
   type BodyRepresentation,
@@ -742,6 +743,32 @@ describe('a second route for a refused direct edit', () => {
       }
     });
   }
+
+  it('checks a release in the same feature order it commits at rollback', async () => {
+    const { manager, derive, run } = setup({});
+    manager.execute(
+      commandFactories.addPrimitive({
+        name: 'Later',
+        primitiveKind: 'box',
+        dimensions: { width: 1, height: 1, depth: 1 }
+      })
+    );
+    const later = listFeaturesInOrder(manager.document).at(-1)!;
+    manager.execute(
+      commandFactories.setNodeMetadata({
+        nodeId: later.id,
+        metadata: { [FEATURE_ROLLBACK_SUPPRESSED_METADATA_KEY]: true }
+      })
+    );
+    const before = manager.document.featureOrder;
+    expect(await run()).toBe(true);
+    expect(derive).toHaveBeenCalledTimes(1);
+    expect(derive.mock.calls[0]![0].featureOrder).toEqual(
+      manager.document.featureOrder
+    );
+    expect(manager.document.featureOrder.at(-1)).toBe(later.featureId);
+    expect(manager.undo().featureOrder).toEqual(before);
+  });
 
   function setup(options: {
     /** What the rebuild of the second route reports. */

@@ -27,7 +27,7 @@ import {
   scale,
   subtract
 } from './exact-math';
-import { measureFaceGeometry } from './exact-measure';
+import { isFaceMeasurementRefusal, measureFaceGeometry } from './exact-measure';
 import { edgeToFaceMapOf, surfaceTypeOf } from './exact-sync-memo';
 import {
   SolidFaceAdjacency,
@@ -500,6 +500,8 @@ export class RemusImportedFeatureQuery implements ExactFaceAdjacencyQuery {
 
   private readSurface(handle: number): ExactRecognitionFace['surface'] {
     const surfaceType = surfaceTypeOf(this.kernel, handle);
+    // Throws for a face the kernel refuses to measure, whatever its type: a
+    // proof, and any edit replayed on one, must not be built from that face.
     const geometry = measureFaceGeometry(this.kernel, handle);
     if (surfaceType === 'plane' && geometry?.normal) {
       const normal = normalized(geometry.normal);
@@ -832,6 +834,28 @@ function publishedKernelFeature(
 }
 
 /**
+ * `query` for finding what to recognize on a body about to be published: a
+ * face the kernel refuses to measure is one it does not have, so that face
+ * seeds nothing and the others are still recognized. Proofs are built from
+ * `query` itself, which throws for such a face.
+ */
+function withoutUnmeasurableFaces(
+  query: ExactFaceAdjacencyQuery
+): ExactFaceAdjacencyQuery {
+  return {
+    getFace(faceId) {
+      try {
+        return query.getFace(faceId);
+      } catch (error) {
+        if (isFaceMeasurementRefusal(error)) return undefined;
+        throw error;
+      }
+    },
+    getAdjacentFaces: (faceId) => query.getAdjacentFaces(faceId)
+  };
+}
+
+/**
  * Recognize every full cylindrical/conical seed once, then every planar
  * floor seed with a proved straight-edge loop, then read the kernel's own
  * recognizer for the families the exact proofs did not already claim.
@@ -859,6 +883,7 @@ export function collectRecognizedImportedFeatures(
   identities: ReadonlyMap<number, ImportedRecognitionFaceIdentity>
 ): RecognizedImportedFeature[] {
   const query = new RemusImportedFeatureQuery(kernel, solid, 'full');
+  const readable = withoutUnmeasurableFaces(query);
   const claimedOwnedFaces = new Set<string>();
   const exactProofs: ImportedFeatureProof[] = [];
   const attemptSeed = (face: number): void => {
@@ -877,7 +902,7 @@ export function collectRecognizedImportedFeatures(
     exactProofs.push(result.proof);
   };
   for (const face of kernel.getSolidFaces(solid)) {
-    const candidate = query.getFace(String(face));
+    const candidate = readable.getFace(String(face));
     if (
       candidate?.surface.kind !== 'cylinder' &&
       candidate?.surface.kind !== 'cone'
@@ -889,7 +914,7 @@ export function collectRecognizedImportedFeatures(
     }
     attemptSeed(face);
   }
-  for (const face of listPlanarFloorSeeds(kernel, solid, query)) {
+  for (const face of listPlanarFloorSeeds(kernel, solid, readable)) {
     attemptSeed(face);
   }
 
@@ -935,6 +960,12 @@ export function collectRecognizedImportedFeatures(
     if (!pocket || !owned || !isFree(owned)) {
       continue;
     }
+    const measured = [...owned, pocket.openingFaceId].every(
+      (faceId) => readable.getFace(String(faceId)) !== undefined
+    );
+    if (!measured) {
+      continue;
+    }
     const published = publishedKernelFeature(
       pocket.floorFaceId,
       [...owned, pocket.openingFaceId],
@@ -955,7 +986,7 @@ export function collectRecognizedImportedFeatures(
       kernel,
       solid,
       claim,
-      query,
+      readable,
       adjacency
     );
     if (!band || !isFree([band.faceId])) {

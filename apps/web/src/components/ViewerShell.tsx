@@ -168,6 +168,7 @@ type ProjectThumbnailSyncState = readonly [
 ];
 
 interface ViewerShellProps {
+  deferShaderWarmup?: boolean;
   projectId: string;
   /**
    * What the viewport is drawing, as the one value the workspace built it
@@ -270,6 +271,9 @@ interface ViewerShellProps {
   canUndo: boolean;
   /** Undo is spent because older steps were dropped, not because none exist. */
   undoFloorTrimmed?: boolean;
+  /** #2114: the next step is another workspace's (see `ViewerToolbar`). */
+  undoElsewhere?: string | null;
+  redoElsewhere?: string | null;
   canRedo: boolean;
   onUndo(): void;
   onRedo(): void;
@@ -324,6 +328,7 @@ interface ViewerShellProps {
   onOffsetCancel: ModelViewerProps['onOffsetCancel'];
   offsetPreviewInvalid: boolean;
   offsetPreviewLimit?: ModelViewerProps['offsetPreviewLimit'];
+  offsetWallContact?: boolean;
   previewDeferred: boolean;
   onOpenOffsetKeypad(
     currentOffset: number,
@@ -570,6 +575,7 @@ const AnalysisPanel = createLazyPanel<
 );
 
 export function ViewerShell({
+  deferShaderWarmup = false,
   projectId,
   view,
   assemblyOwnRowParts,
@@ -616,6 +622,8 @@ export function ViewerShell({
   measureHighlights,
   canUndo,
   undoFloorTrimmed = false,
+  undoElsewhere = null,
+  redoElsewhere = null,
   canRedo,
   onUndo,
   onRedo,
@@ -646,6 +654,7 @@ export function ViewerShell({
   onOffsetCancel,
   offsetPreviewInvalid,
   offsetPreviewLimit = null,
+  offsetWallContact = false,
   previewDeferred,
   onOpenOffsetKeypad,
   onOffsetTotalOffered,
@@ -1038,6 +1047,8 @@ export function ViewerShell({
       projection={projection}
       canUndo={canUndo}
       undoFloorTrimmed={undoFloorTrimmed}
+      undoElsewhere={undoElsewhere}
+      redoElsewhere={redoElsewhere}
       canRedo={canRedo}
       onUndo={onUndo}
       onRedo={onRedo}
@@ -1108,6 +1119,7 @@ export function ViewerShell({
         />
       ) : null}
       <ModelViewer
+        deferShaderWarmup={deferShaderWarmup}
         key={projectId}
         bodies={bodies}
         parameterVisualPreview={parameterVisualPreview}
@@ -1223,6 +1235,7 @@ export function ViewerShell({
         }}
         offsetPreviewInvalid={offsetPreviewInvalid}
         offsetPreviewLimit={offsetPreviewLimit}
+        offsetWallContact={offsetWallContact}
         previewDeferred={previewDeferred}
         onOpenOffsetKeypad={
           datumOffsetTarget && !offsetHandle

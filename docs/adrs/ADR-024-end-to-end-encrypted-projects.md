@@ -1634,14 +1634,42 @@ account whose library is encrypted (the rule above) stores them sealed.
 - **Writes.** The browser sends the readable part and a new record, at a
   sequence above both its own pin and every record it has seen the account
   hold (read from the header, which needs no key), so no device reuses or
-  lowers a sequence. A device with locked keys sends the readable part alone
-  and the Worker keeps the stored record; while the account's settings are
-  still readable from before and unsealed, it refuses that write instead
+  lowers a sequence. Where the account holds no record, the sequence also
+  moves past the settings revision (amended 2026-12-22): the account may
+  have sealed before and gone back to readable settings, and every sealed
+  write raised the revision too, so a device that pinned one of those
+  sequences does not refuse the new record as a rollback. A device with
+  locked keys sends the readable part alone and the Worker keeps the stored
+  record; while the account's settings are still readable from before and
+  unsealed, it refuses that write instead
   (`SETTINGS_SEAL_REQUIRED`), since it would reset them for every device.
   The Worker refuses a write that carries more than the readable part, or
   that omits fields it would fill from the stored copy
-  (`SETTINGS_ENCRYPTION_REQUIRED`); an account that stores settings readable
-  drops any sealed record on its next write.
+  (`SETTINGS_ENCRYPTION_REQUIRED`).
+  A stored record binds writes the same way once the library is no longer
+  encrypted (amended 2026-12-22, owner decision). The library rule is read
+  live, so it turns false when the account opts out with no encrypted project
+  left, or its last one goes, while its private settings are still only in the
+  record. A device with locked keys then still saves the readable part, and
+  the Worker keeps the record. A device that opened the record moves the
+  settings back to readable storage with its next save, which carries all of
+  them and says so (`replacesSealedSettings`); only that write drops the
+  record. Holding the current account key is not enough: a record under a
+  replaced key that this device never opened (superseded, below) is kept
+  too. If no device ever opens the record, every device still saves the
+  readable part, and its private settings stay on that device, reported as
+  not in the account. Encrypting the library again ends that: a save then
+  replaces a superseded record as on any encrypted account. A browser from
+  before that field seals the settings again instead. A readable write
+  carries the library rule in its own statement, so one admitted before
+  another tab turned encryption on stores nothing and answers 409. The other
+  way round, a record sealed over a superseded one says that this device
+  never opened it (`replacesSealedSettings: false`), and lands only while the
+  library is still encrypted; refused, the browser saves the readable part
+  and keeps the rest, without a retry. Until
+  this amendment such an account dropped the record on any write, so a new
+  browser changing one setting replaced the account's private settings with
+  its own.
 - **Never sealing over a record it has not opened.** Each device keeps,
   per account in device storage, the record the account held when it last
   read or wrote, that record's settings once opened, and what it showed in
@@ -1656,8 +1684,11 @@ account whose library is encrypted (the rule above) stores them sealed.
   settings: each field changed since what it showed or last sent keeps the
   device's value, every other field takes the account's. That ends once the
   page adopts an account copy it opened or a save catches up. Two devices
-  that can both open the record follow last-writer-wins on the whole
-  settings, as accounts that store them readable always have. A save that
+  that can both open the record merge field by field as well, and so do the
+  devices of an account that stores its settings readable (amended
+  2026-12-22, [settings merge field by
+  field](#amendment-2026-12-22-settings-merge-field-by-field); until then the
+  last writer won on the whole settings). A save that
   merged becomes the new base, so an edit queued behind it merges too, and the
   state survives a reload; the page folds the merged result into what it
   shows, keeping edits made meanwhile. A record sealed under a replaced
@@ -1670,9 +1701,9 @@ account whose library is encrypted (the rule above) stores them sealed.
   whatever its sequence (#2618): a removed device, or a K₁ recovered from a
   Seal 1 copy, could otherwise write settings, custom instructions included,
   that every device adopts. Such a record is superseded: the device keeps
-  its own values, and its next save replaces the record rather than waiting
-  for a device that may never come back, past the record's sequence unless
-  that is above the Worker's restart ceiling (it can then only be forged).
+  its own values, and while the library is encrypted its next save replaces
+  the record rather than waiting for a device that may never come back, past
+  the record's sequence unless that is above the Worker's restart ceiling (it can then only be forged).
   The carry-over is per device and durable (`accountRecordRotation.ts`):
   the page about to rotate reads the records first, under the key it is
   replacing; once its key changes it carries what it accepted over; and the
@@ -6111,3 +6142,104 @@ owner accepted, so they are recorded as accepted residuals, not fixed:
    device's tabs before the deletion, which narrows it.
 3. (Non-blocking) The boundary guarantee now uses the stored sequence the
    read reports, which can include a mismatched record's own sequence.
+
+## Amendment 2026-12-22: settings merge field by field
+
+### Status
+
+- **DECIDED (owner, 2026-12-22).** It replaces the rule of the
+  [amendment of 2026-11-14](#amendment-2026-11-14-the-account-library-rule)
+  that two devices which can both open the settings follow last-writer-wins
+  on the whole settings, for encrypted and readable accounts alike.
+- It changes the browser only: no Worker route, record format or D1 schema.
+
+### Why
+
+Every device uploaded its whole copy, so a device that had not seen a change
+undid it with its next save. The sharing switch made that a security
+problem: an owner turned **Project sharing** off, another tab or device
+still showing it on saved an unrelated setting, and blocked collaborators
+had their access to encrypted projects back (#3343 closed two of the ways).
+
+### The rule
+
+- **What a device's edits are.** Beside its copy of the settings, a device
+  stores what the account held when it last took the account's settings, at
+  which revision, and whose account it was (`base` in
+  `openzcad-app-settings:v1`). Its edits are the fields that differ.
+- **Every read merges.** Startup, sign-in, the refresh behind opening
+  Settings, and the read after a conflict all take the account's settings as
+  the new base, under this device's edits. The page shows the result, and
+  only a page with edits left saves.
+- **Every save names its base's revision.** An account that moved on since
+  answers with a conflict, so nothing is sent before its change is merged,
+  however long the device was offline.
+- **The same field on two devices.** The later save wins. Turning sharing on
+  again on purpose therefore works from any device.
+- **An unanswered save.** It may have landed, so what it sent is kept beside
+  the base until the device takes the account at a later revision: a field
+  set back to its old value meanwhile is still an edit, and nothing is
+  called saved.
+- **Project sharing needs proof to go on.** Tabs of one browser share the
+  stored copy, so a value found there does not say who chose it, or when.
+  The browser therefore keeps the newest click on the switch beside the copy,
+  one for each account (`openzcad-sharing-click:v1:` and the user ID). A save
+  turns sharing on, over an account last read as off, only for a click "on"
+  for that account that no answered save has settled, and that is stored now
+  or was made in this very tab with nothing newer read from the account since.
+  Any other "on" is dropped, and the page shows off. An entry that is
+  missing, damaged or unreadable is no proof, nor is one in a storage that
+  refuses writes. An "off" needs none: it is an edit until a save with it is
+  answered, whichever tab clicked it. An answered save settles a click, and
+  the switch then follows the account in every tab.
+  An edit is what changed from the settings the page showed, so one made
+  before the page shows newer settings carries no old switch along.
+- **An "on" that may have been undone.** The click also lists the revisions
+  named by unanswered saves. Once the account is past the one such a save
+  would have left, sharing may have been on and been turned off since, so an
+  account that has it off settles the click as undone. The switch then shows
+  off, and turning it on again works. A refused save is taken off the list.
+- **Another account.** Settings left on a device by one account, saved or
+  not, never go to the next one that signs in there. That account's own
+  settings replace them.
+- **A device that took no account's settings yet** compares its copy with the
+  defaults. Signing in with nothing changed there saves nothing. An account
+  that holds no settings, at revision 0, receives the device's, changed or
+  not.
+- **Copies stored before this change** have no base. One in step with the
+  account is its own base. An unsaved one is compared with what its account
+  last held, as far as the device kept that, or else with the defaults (an
+  earlier release's when every setting matches that one release); its
+  sharing switch always with the default, on. So a stored "on" never
+  outranks the account's "off", and a stored "off" is kept.
+- **Sealed settings.** While a device cannot open the record, its base holds
+  the readable part as the Worker has it and the device's own values for the
+  rest. A locked save moves the readable part of the base, the sharing
+  switch included, and leaves the rest pending. Once the record opens, the
+  save seals only the fields that differ from the base over it.
+
+### Limits
+
+- A browser tab still running an earlier version uploads its whole copy
+  until it reloads.
+- A tab that opened with another tab's unsaved edit sends it too, even after
+  that tab has undone it, for anything but the sharing switch.
+- An "on" that never reached the account is still sent after another device
+  turned sharing on and off, as the later save. So is one set back after an
+  "off" whose answer was lost, when the account moved by one revision: that
+  "off" may be either device's.
+- An "on" that only restores what the tab last read from the account is no
+  edit there, so an "off" saved meanwhile wins over it, by another tab too.
+  So it is after turning sharing off, reloading before that save is
+  answered, and turning it on again.
+- An earlier version keeps no clicks: an "on" it left unsaved is dropped, and
+  an "off" it left unsaved can be, as outdated.
+- Some earlier releases had grid snap off by default. A copy does not say
+  which release stored it, so snap off counts as chosen, and an untouched
+  copy from one of those turns snap off in the account.
+- A copy that matches an earlier release's defaults in every setting reads as
+  untouched, also when its model or sidebar width was chosen on purpose. The
+  first sign-in then takes the account's.
+- A tab that stores its copy replaces an edit another tab left unsaved, other
+  than a sharing "off". The edit is lost if that tab was closed.
+- A list, such as the hidden relation glyphs, is one field.

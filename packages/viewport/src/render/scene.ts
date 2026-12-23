@@ -1903,17 +1903,119 @@ const SHADOW_CATCHER_SIZE = 1400;
  */
 const MIN_SHADOW_EXTENT = 1e-4;
 
+/**
+ * The renderer's shadow-map type for the grounding shadow.
+ *
+ * Desktop keeps three's `PCFShadowMap`, whose soft edge comes from hardware
+ * depth comparison: a `sampler2DShadow` over a LINEAR depth texture. In the iOS
+ * and iPadOS simulators the entire frustum appeared occluded, leaving a
+ * flat dark square under the part (U13). Apple touch devices instead use
+ * a `BasicShadowMap` — a NEAREST depth
+ * texture read through an ordinary `sampler2D` — and the catcher filters it
+ * itself ({@link SOFT_BASIC_GROUND_SHADOW}), so the shadow stays soft.
+ */
+export function groundShadowMapType(
+  depthCompareUnreliable: boolean
+): THREE.ShadowMapType {
+  return depthCompareUnreliable ? THREE.BasicShadowMap : THREE.PCFShadowMap;
+}
+
+/**
+ * The PCF filter three's `PCFShadowMap` runs, rebuilt for a plain depth
+ * texture. Hardware PCF takes five Vogel-disk taps rotated per pixel by
+ * interleaved gradient noise, and the LINEAR compare sampler weights each
+ * tap's four nearest depth comparisons bilinearly; this does the same
+ * comparisons and weighting in the shader, so the shadow under a part looks
+ * the same as on desktop — same radius, pattern and softness.
+ *
+ * It replaces only the BASIC variant of `getShadow` (three's own is a single
+ * hard tap) and compiles to nothing under PCF: the desktop shader is
+ * unchanged. three's hard `getShadow` is renamed rather than edited, so the
+ * chunk can change around it without this silently matching nothing.
+ */
+export const SOFT_BASIC_GROUND_SHADOW = {
+  before: `#if defined( USE_SHADOWMAP ) && defined( SHADOWMAP_TYPE_BASIC )
+#define getShadow ozHardShadow
+#endif
+`,
+  after: `
+#if defined( USE_SHADOWMAP ) && defined( SHADOWMAP_TYPE_BASIC )
+#undef getShadow
+float ozShadowLit( sampler2D shadowMap, vec2 uv, float depth ) {
+	float stored = texture2D( shadowMap, uv ).r;
+	#ifdef USE_REVERSED_DEPTH_BUFFER
+		return step( stored, depth );
+	#else
+		return step( depth, stored );
+	#endif
+}
+float ozShadowTap( sampler2D shadowMap, vec2 uv, float depth, vec2 size ) {
+	vec2 texel = uv * size - 0.5;
+	vec2 cell = floor( texel );
+	vec2 weight = texel - cell;
+	vec2 texelSize = 1.0 / size;
+	vec2 origin = ( cell + 0.5 ) * texelSize;
+	float a = ozShadowLit( shadowMap, origin, depth );
+	float b = ozShadowLit( shadowMap, origin + vec2( texelSize.x, 0.0 ), depth );
+	float c = ozShadowLit( shadowMap, origin + vec2( 0.0, texelSize.y ), depth );
+	float d = ozShadowLit( shadowMap, origin + texelSize, depth );
+	return mix( mix( a, b, weight.x ), mix( c, d, weight.x ), weight.y );
+}
+float getShadow( sampler2D shadowMap, vec2 shadowMapSize, float shadowIntensity, float shadowBias, float shadowRadius, vec4 shadowCoord ) {
+	float shadow = 1.0;
+	shadowCoord.xyz /= shadowCoord.w;
+	#ifdef USE_REVERSED_DEPTH_BUFFER
+		shadowCoord.z -= shadowBias;
+	#else
+		shadowCoord.z += shadowBias;
+	#endif
+	bool inFrustum = shadowCoord.x >= 0.0 && shadowCoord.x <= 1.0 && shadowCoord.y >= 0.0 && shadowCoord.y <= 1.0;
+	bool frustumTest = inFrustum && shadowCoord.z <= 1.0;
+	if ( frustumTest ) {
+		float radius = shadowRadius / shadowMapSize.x;
+		float phi = fract( 52.9829189 * fract( dot( gl_FragCoord.xy, vec2( 0.06711056, 0.00583715 ) ) ) ) * PI2;
+		float lit = 0.0;
+		for ( int i = 0; i < 5; i ++ ) {
+			float r = sqrt( ( float( i ) + 0.5 ) / 5.0 );
+			float theta = float( i ) * 2.399963229728653 + phi;
+			lit += ozShadowTap( shadowMap, shadowCoord.xy + vec2( cos( theta ), sin( theta ) ) * r * radius, shadowCoord.z, shadowMapSize );
+		}
+		shadow = lit * 0.2;
+	}
+	return mix( 1.0, shadow, shadowIntensity );
+}
+#endif
+`
+} as const;
+
+const SHADOW_PARS_ANCHOR = '#include <shadowmap_pars_fragment>';
+
+/** Installs {@link SOFT_BASIC_GROUND_SHADOW} in the catcher's fragment shader. */
+function softenBasicGroundShadow(shader: { fragmentShader: string }) {
+  if (!shader.fragmentShader.includes(SHADOW_PARS_ANCHOR))
+    throw new Error(
+      'Shadow catcher shader changed: shadow-map anchor missing.'
+    );
+  shader.fragmentShader = shader.fragmentShader.replace(
+    SHADOW_PARS_ANCHOR,
+    `${SOFT_BASIC_GROUND_SHADOW.before}${SHADOW_PARS_ANCHOR}${SOFT_BASIC_GROUND_SHADOW.after}`
+  );
+}
+
 /** Invisible floor that only receives soft shadows, grounding the model. */
 export function createShadowCatcher(): THREE.Mesh {
+  const material = new THREE.ShadowMaterial({
+    ...DECORATION_STENCIL_TEST,
+    color: '#000000',
+    opacity: DARK_STAGE_PALETTE.shadowOpacity,
+    // An invisible floor must not occlude later transparent geometry.
+    depthWrite: false
+  });
+  // Soft on a BasicShadowMap too (groundShadowMapType); inert under PCF.
+  material.onBeforeCompile = softenBasicGroundShadow;
   const mesh = new THREE.Mesh(
     new THREE.PlaneGeometry(SHADOW_CATCHER_SIZE, SHADOW_CATCHER_SIZE),
-    new THREE.ShadowMaterial({
-      ...DECORATION_STENCIL_TEST,
-      color: '#000000',
-      opacity: DARK_STAGE_PALETTE.shadowOpacity,
-      // An invisible floor must not occlude later transparent geometry.
-      depthWrite: false
-    })
+    material
   );
   mesh.position.z = -0.05;
   mesh.receiveShadow = true;

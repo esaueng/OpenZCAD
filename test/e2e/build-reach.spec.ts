@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import {
+  clickHistoryEndRow,
   keepMeasurement,
   createPrimitiveInPlace,
   locateEdge,
@@ -310,7 +311,7 @@ test('F30: an opened fillet lists its edges by name, lights them, and drops one'
   const row = page.locator('.feature-row-main', {
     hasText: 'Wall top edge break'
   });
-  await row.click();
+  await clickHistoryEndRow(page, row);
   const bar = page.getByRole('group', {
     name: 'Edit Wall top edge break command'
   });

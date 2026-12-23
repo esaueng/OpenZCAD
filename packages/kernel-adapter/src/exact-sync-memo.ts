@@ -38,6 +38,7 @@
  * across an `await`.
  */
 import type { EdgeWitnessV1, FaceWitnessV1 } from '@openzcad/shared';
+import { MEASUREMENT_DEFLECTION } from './measurement-deflection';
 import type { RemusKernel } from './remus-runtime';
 
 /** Witnesses measured for one solid, keyed by face / edge handle. */
@@ -140,6 +141,9 @@ export class SyncReadMemo {
   readonly edgeWitnesses = new Map<number, EdgeWitnessV1>();
   /** Edge lengths, read once per edge although both of its faces sum it. */
   readonly edgeLengths = new Map<number, number>();
+  /** Enabled only while a history prefix can still earn an axial certificate. */
+  axialSurfaces?: Map<number, unknown>;
+  readonly resizeVolumes = new Map<number, number>();
   /** The stored record each face / edge of a registered solid belongs to. */
   private readonly faceOwners = new Map<number, SolidWitnessRecord>();
   private readonly edgeOwners = new Map<number, SolidWitnessRecord>();
@@ -253,11 +257,20 @@ let activeMemo: SyncReadMemo | null = null;
  * Runs `read` with `memo` answering memoized queries for its kernel. The
  * scope is synchronous and closes on return or throw.
  */
-export function withSyncReadMemo<T>(memo: SyncReadMemo, read: () => T): T {
+export function withSyncReadMemo<T>(
+  memo: SyncReadMemo,
+  read: () => T,
+  trackAxialSurfaces = false
+): T {
   const close = enterSyncReadMemo(memo);
+  // Witnesses and the axial proof run within one synchronous feature step.
+  // Drop the decoded control nets before yielding, even on cancellation.
+  const previous = memo.axialSurfaces;
   try {
+    if (trackAxialSurfaces) memo.axialSurfaces = new Map();
     return read();
   } finally {
+    memo.axialSurfaces = previous;
     close();
   }
 }
@@ -291,6 +304,42 @@ export function surfaceTypeOf(kernel: RemusKernel, face: number): string {
     memo.surfaceTypes.set(face, surfaceType);
   }
   return surfaceType;
+}
+
+/**
+ * Both the ADR-011 closure witness and the axial prefix proof read this
+ * exact payload. Retain only a small feature-local window of decoded data,
+ * never the whole history's control nets. A failed read or parse is retried
+ * by the next caller, which has its own failure policy.
+ */
+export function nurbsSurfaceParityOf(
+  kernel: RemusKernel,
+  face: number
+): unknown {
+  const surfaces = syncReadMemoFor(kernel)?.axialSurfaces;
+  if (surfaces?.has(face)) return surfaces.get(face);
+  const json = kernel.getNurbsSurfaceDataParity(face);
+  const data: unknown = JSON.parse(json);
+  if (surfaces && surfaces.size < 4 && json.length <= 256 * 1024)
+    surfaces.set(face, data);
+  return data;
+}
+
+/** The same wall may be checked as a result, the next input and a published face. */
+export function cylinderAreaOf(kernel: RemusKernel, face: number): number {
+  const read = () => kernel.faceArea(face, MEASUREMENT_DEFLECTION);
+  const memo = syncReadMemoFor(kernel);
+  return memo ? memo.faceValue('cylinder-area', face, read) : read();
+}
+
+/** A resize's immutable result can be the next resize's source. */
+export function resizeVolumeOf(kernel: RemusKernel, solid: number): number {
+  const volumes = syncReadMemoFor(kernel)?.resizeVolumes;
+  const known = volumes?.get(solid);
+  if (known !== undefined) return known;
+  const volume = kernel.volume(solid, MEASUREMENT_DEFLECTION);
+  volumes?.set(solid, volume);
+  return volume;
 }
 
 /** Edge handle (as a string key) to the faces that use it. */

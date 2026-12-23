@@ -20,6 +20,7 @@ import {
   type FeatureBuildError
 } from '../lib/featureValidation';
 import { plainRefusalSentence } from '../lib/refusalLanguage';
+import { withStoredRefusalSource } from '../lib/refusalSource';
 import { HistoryRevealContext } from './historyReveal';
 
 interface Props {
@@ -126,7 +127,14 @@ export function FeatureHistoryPanel({
   const warning = refusing
     ? plainRefusalSentence(
         refusing.reason,
-        refusing.kernelRefusal ?? refusing.category,
+        // A reopened project's saved refusal has no record: a resize's is
+        // read back from its words and this step's stored edit.
+        withStoredRefusalSource(
+          refusing.kernelRefusal ?? refusing.category,
+          refusing.reason,
+          document,
+          selected?.featureId
+        ),
         document
       )
     : null;
@@ -211,8 +219,7 @@ export function FeatureHistoryPanel({
             <>
               <p role="alert">
                 {blockedByLabel(blocked)} failed first, and this step’s pick was
-                made on the model it built. Until that step builds again, the
-                picked face or edge does not exist: repair it first.
+                made on the model it built. Repair it first.
               </p>
               <button
                 type="button"

@@ -9,17 +9,23 @@ import {
   SPACE_MOUSE_SPEED_BOUNDS,
   VIEWPORT_FIELD_OF_VIEW_BOUNDS,
   XRAY_OPACITY_BOUNDS,
-  toUserId
+  toUserId,
+  type AppSettings
 } from '@openzcad/shared';
 import {
   APP_SETTINGS_STORAGE_KEY,
   defaultAppSettings,
   loadLocalAppSettings,
+  loadLocalAppSettingsFor,
   loadLocalAppSettingsRecord,
   normalizeAppSettings,
   saveLocalAppSettings,
-  shouldAdoptAccountSettings
+  SETTINGS_MERGE_STATE_PREFIX
 } from '../apps/web/src/lib/appSettings';
+import {
+  loadSharingClick,
+  saveSharingClick
+} from '../apps/web/src/lib/sharingClicks';
 import {
   decryptAssistantCredential,
   encryptAssistantCredential,
@@ -40,7 +46,11 @@ function installLocalStorage(): void {
     getItem: (key: string) => entries.get(key) ?? null,
     setItem: (key: string, value: string) => void entries.set(key, value),
     removeItem: (key: string) => void entries.delete(key),
-    clear: () => entries.clear()
+    clear: () => entries.clear(),
+    key: (index: number) => [...entries.keys()][index] ?? null,
+    get length() {
+      return entries.size;
+    }
   };
   (globalThis as Record<string, unknown>).window = { localStorage: storage };
 }
@@ -488,25 +498,6 @@ describe('application settings', () => {
     expect(loadLocalAppSettings().layout.sidebarWidth).toBe(288);
   });
 
-  it('keeps an unsaved device change from being reverted by the account copy', () => {
-    // A boot-time account fetch is only allowed to replace what is on the
-    // device when the device has nothing unsaved; otherwise turning the
-    // assistant off and reloading would turn it back on.
-    expect(shouldAdoptAccountSettings(null)).toBe(true);
-    expect(
-      shouldAdoptAccountSettings({
-        settings: defaultAppSettings(),
-        syncedRevision: 4
-      })
-    ).toBe(true);
-    expect(
-      shouldAdoptAccountSettings({
-        settings: defaultAppSettings(),
-        syncedRevision: null
-      })
-    ).toBe(false);
-  });
-
   it('round-trips the synced revision alongside device settings', () => {
     const edited = defaultAppSettings();
     edited.collaboration.enabled = false;
@@ -515,12 +506,147 @@ describe('application settings', () => {
     const dirty = loadLocalAppSettingsRecord();
     expect(dirty?.syncedRevision).toBeNull();
     expect(dirty?.settings.collaboration.enabled).toBe(false);
-    expect(shouldAdoptAccountSettings(dirty)).toBe(false);
 
     expect(saveLocalAppSettings(edited, 7)).toBe(true);
     const clean = loadLocalAppSettingsRecord();
     expect(clean?.syncedRevision).toBe(7);
-    expect(shouldAdoptAccountSettings(clean)).toBe(true);
+  });
+
+  it('keeps each account’s newest sharing click, whole or not at all', () => {
+    const click = { id: 0.5, on: false, settled: false, sent: [5], asOf: 4 };
+    const other = { ...click, id: 0.25, on: true };
+    expect(loadSharingClick('user_a')).toBeNull();
+    saveSharingClick('user_a', click);
+    saveSharingClick('user_b', other);
+    saveLocalAppSettings(DEFAULT_APP_SETTINGS, 5);
+    expect(loadSharingClick('user_a')).toEqual(click);
+    expect(loadSharingClick('user_b')).toEqual(other);
+    expect(loadSharingClick(null)).toBeNull();
+
+    const key = 'openzcad-sharing-click:v1:user_a';
+    for (const junk of [
+      '{',
+      'null',
+      ...Object.keys(click).map((field) =>
+        JSON.stringify({ ...click, [field]: undefined })
+      ),
+      JSON.stringify({ ...click, on: 'false' }),
+      JSON.stringify({ ...click, sent: [null] })
+    ]) {
+      window.localStorage.setItem(key, junk);
+      expect(loadSharingClick('user_a')).toBeNull();
+    }
+
+    // A full storage still lets the older click go.
+    window.localStorage.setItem(key, JSON.stringify(other));
+    window.localStorage.setItem = () => {
+      throw new Error('QuotaExceededError');
+    };
+    saveSharingClick('user_a', click);
+    expect(loadSharingClick('user_a')).toBeNull();
+  });
+
+  it('round-trips what the account held, and whose account it was', () => {
+    const base = {
+      userId: 'user_a',
+      revision: 7,
+      settings: defaultAppSettings(),
+      sealed: true as const
+    };
+    saveLocalAppSettings(defaultAppSettings(), null, base);
+    expect(loadLocalAppSettingsRecord()?.base).toEqual(base);
+    expect(loadLocalAppSettingsFor('user_a')).toEqual(defaultAppSettings());
+
+    const inches = defaultAppSettings();
+    inches.general.defaultUnits = 'inch';
+    saveLocalAppSettings(inches, null, base);
+    expect(loadLocalAppSettingsFor('user_a').general.defaultUnits).toBe('inch');
+    // Another account never sees them.
+    expect(loadLocalAppSettingsFor('user_b')).toEqual(defaultAppSettings());
+  });
+
+  describe('a copy stored before the account’s was kept beside it', () => {
+    function stored(
+      settings: AppSettings,
+      syncedRevision: number | null,
+      mergeState?: object
+    ) {
+      window.localStorage.setItem(
+        APP_SETTINGS_STORAGE_KEY,
+        JSON.stringify({ settings, syncedRevision })
+      );
+      if (mergeState)
+        window.localStorage.setItem(
+          `${SETTINGS_MERGE_STATE_PREFIX}:user_a`,
+          JSON.stringify(mergeState)
+        );
+      return loadLocalAppSettingsRecord()!.base!;
+    }
+    const inches = () => {
+      const settings = defaultAppSettings();
+      settings.general.defaultUnits = 'inch';
+      return settings;
+    };
+
+    it('is its own base when it was in step', () => {
+      expect(stored(inches(), 4)).toEqual({
+        userId: null,
+        revision: 4,
+        settings: inches()
+      });
+      expect(stored(inches(), 4, { revision: 4 }).userId).toBe('user_a');
+    });
+
+    it('is compared with the defaults when no account was read here', () => {
+      expect(stored(inches(), null)).toEqual({
+        userId: null,
+        revision: null,
+        settings: defaultAppSettings()
+      });
+    });
+
+    it.each([
+      ['openai/gpt-5.6-terra', 252, true, true],
+      ['openai/gpt-5.6-sol', 252, true, true],
+      ['openai/gpt-5.6-sol', 252, false, true],
+      ['openai/gpt-5.6-sol', 232, true, true],
+      // No release had these together, so something was chosen.
+      ['openai/gpt-5.6-terra', 252, false, false],
+      ['openai/gpt-5.6-terra', 232, true, false],
+      ['openai/gpt-5.6-sol', 232, false, false],
+      ['openai/gpt-5.6-sol', 300, true, false],
+      ['openai/gpt-6-luna', 252, true, false]
+    ])(
+      'reads only the whole defaults of one release as untouched (%s, sidebar %s, snap %s)',
+      (model, sidebarWidth, snapEnabled, untouched) => {
+        const former = defaultAppSettings();
+        former.assistant.model = model;
+        former.layout.sidebarWidth = sidebarWidth;
+        const copy = deepClone(former);
+        copy.sketching.snapEnabled = snapEnabled;
+        // Snap off always counts as chosen: the base has it on.
+        expect(stored(copy, null).settings).toEqual(
+          untouched ? former : defaultAppSettings()
+        );
+
+        // Beside another change, the rest may have been chosen as well.
+        copy.general.defaultUnits = 'inch';
+        expect(stored(copy, null).settings).toEqual(defaultAppSettings());
+      }
+    );
+
+    it('is compared with what its account held, except that sharing off wins', () => {
+      const held = inches();
+      held.collaboration.enabled = false;
+      const base = stored(defaultAppSettings(), null, {
+        revision: 4,
+        readable: held
+      });
+      expect(base).toMatchObject({ userId: 'user_a', revision: null });
+      expect(base.settings.general.defaultUnits).toBe('inch');
+      // Stored "on" reads as no edit, stored "off" as one.
+      expect(base.settings.collaboration.enabled).toBe(true);
+    });
   });
 
   it('treats settings stored before revision tracking as already in sync', () => {
@@ -535,7 +661,8 @@ describe('application settings', () => {
 
     const stored = loadLocalAppSettingsRecord();
     expect(stored?.settings.appearance.density).toBe('comfortable');
-    expect(shouldAdoptAccountSettings(stored)).toBe(true);
+    expect(stored?.syncedRevision).toBe(0);
+    expect(stored?.base?.settings).toEqual(stored?.settings);
   });
 
   it('falls back to defaults when device storage is empty or corrupt', () => {

@@ -186,6 +186,18 @@ export interface PickDetail {
    * rather than whatever the bare selection would derive.
    */
   snap?: PickSnap;
+  /**
+   * The pointer that picked (`'mouse'`, `'touch'`, `'pen'`), when the pick
+   * came from one: while a fillet holds edges, a pick on another edge adds
+   * it without Shift.
+   */
+  pointerType?: string;
+  /**
+   * The pick stepped the depth cycle past the nearest candidate (a repeat
+   * click at the same spot: "select other"), so it replaces rather than
+   * adds.
+   */
+  selectsOther?: boolean;
 }
 
 /** A snap a pick was locked onto: the kind its glyph named, and its source. */

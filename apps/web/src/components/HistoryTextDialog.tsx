@@ -23,7 +23,8 @@ export interface HistoryTextDialogProps {
   editBlocked?: string | null;
   /**
    * Checks the proposal on the exact kernel and commits it as one undo step;
-   * resolves false when it was refused (the app says why). Absent, the text
+   * resolves false when it was refused (the app says why, and tells
+   * `source.refused` an exact check's refusal). Absent, the text
    * is read only.
    */
   onApply?(proposal: CadPatchProposal, source: PatchSource): Promise<boolean>;
@@ -139,8 +140,16 @@ export default function HistoryTextDialog({
     }
     const result = check();
     if (!result.proposal) return;
-    const finish = startApply(draft.text);
+    const appliedText = draft.text;
+    // Marks the draft this Apply checks: its refusal is shown on that draft
+    // only, never on one reloaded, edited or opened in another project since.
+    const mark = Symbol('history text apply');
+    setDraft((held) =>
+      held?.text === appliedText ? { ...held, applyMark: mark } : held
+    );
+    const finish = startApply(appliedText);
     let applied = false;
+    let refusal = null as string | null;
     try {
       applied = await onApply(result.proposal, {
         label: 'Edit history text',
@@ -148,7 +157,10 @@ export default function HistoryTextDialog({
         checking: 'Checking the history text against exact geometry…',
         moved:
           'The model changed while the history text was checked. Reload the text and make the edit again.',
-        baseVersion: draft.baseVersion
+        baseVersion: draft.baseVersion,
+        refused: (reason) => {
+          refusal = reason;
+        }
       });
     } finally {
       // Clears the draft only while it is still the text applied, and
@@ -157,8 +169,20 @@ export default function HistoryTextDialog({
         applied,
         applied
           ? 'Applied as one undo step.'
-          : 'Not applied. The status bar says why.'
+          : refusal
+            ? 'Not applied.'
+            : 'Not applied. The status bar says why.'
       );
+      // #2141: the exact refusal stays with the text it refused, shown here
+      // until that text changes: the status bar's copy expires, and at
+      // tablet width it sits inert under this modal.
+      if (!applied) {
+        setDraft((held) => {
+          if (held?.applyMark !== mark) return held;
+          const { rebuildRefusal: _previous, applyMark: _mark, ...rest } = held;
+          return refusal ? { ...rest, rebuildRefusal: refusal } : rest;
+        });
+      }
     }
     if (applied) setChecked(null);
   }
@@ -186,6 +210,8 @@ export default function HistoryTextDialog({
   // Once Check found a problem, Apply waits for a Check that passes
   // (#2303), however the draft changed since or the dialog reopened.
   const refused = draft?.refused === true;
+  // The exact check's refusal of this very text at its last Apply (#2141).
+  const rebuildRefusal = applying ? undefined : draft?.rebuildRefusal;
   // Why Apply is unavailable, shown in the status line: a tooltip alone
   // never shows on a phone.
   const blocked = editable && editBlocked !== null ? editBlocked : null;
@@ -282,8 +308,13 @@ export default function HistoryTextDialog({
             }}
           />
         )}
-        {diagnostics.length > 0 && (
+        {(diagnostics.length > 0 || rebuildRefusal) && (
           <ul className="history-text-diagnostics" aria-label="Problems">
+            {rebuildRefusal && (
+              <li data-severity="error">
+                <span role="alert">Apply refused: {rebuildRefusal}</span>
+              </li>
+            )}
             {diagnostics.map((diagnostic, index) => (
               <li key={index} data-severity={diagnostic.severity}>
                 <button

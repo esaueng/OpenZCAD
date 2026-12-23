@@ -185,10 +185,9 @@ describe('the section panel', () => {
     // UX-013: two holes cut into 64-sided polygons were labelled Exact.
     expect(screen.queryByText('Exact')).toBeNull();
     expect(screen.getByText('Approximate')).toBeTruthy();
+    expect(screen.getByText('About 3143.54 mm² of material')).toBeTruthy();
     expect(
-      screen.getByText(
-        'About 3143.54 mm² of material. Curved edges are cut as straight segments.'
-      )
+      screen.getByText('Curved edges are cut as straight segments.')
     ).toBeTruthy();
     const button = screen.getByLabelText('Export the section as DXF');
     expect(button).toHaveProperty('disabled', false);
@@ -205,9 +204,8 @@ describe('the section panel', () => {
       missed: 1,
       unsectioned: 0
     });
-    expect(
-      screen.getByText('540 mm² of material, 1 body is not cut here')
-    ).toBeTruthy();
+    expect(screen.getByText('540 mm² of material')).toBeTruthy();
+    expect(screen.getByText('1 body is not cut here.')).toBeTruthy();
     // The exporter treats a plane that misses a body as an ordinary section,
     // so the drawing is complete and the button stays live.
     expect(screen.getByLabelText('Export the section as DXF')).toHaveProperty(
@@ -233,9 +231,10 @@ describe('the section panel', () => {
     // the rail still names it; the drawing would be missing the other body's
     // material, and `exportSectionDxf` refuses rather than dropping it.
     expect(screen.getByText('Partial')).toBeTruthy();
+    expect(screen.getByText('540 mm² of material')).toBeTruthy();
     expect(
       screen.getByText(
-        '540 mm² of material, 1 body has no exact section, so there is no drawing to export'
+        '1 body has no exact section, so there is no drawing to export.'
       )
     ).toBeTruthy();
     const button = screen.getByLabelText('Export the section as DXF');
@@ -448,7 +447,12 @@ describe('Undo at the oldest kept step', () => {
   // The history drops its oldest steps past its limits. That used to be a
   // toast that never left the screen; now the spent Undo button says it, and
   // only when someone reaches for it.
-  function undoHelp(canUndo: boolean, undoFloorTrimmed: boolean) {
+  function undoHelp(
+    canUndo: boolean,
+    undoFloorTrimmed: boolean,
+    elsewhere: { undo?: string; redo?: string } = {},
+    button: 'Undo' | 'Redo' = 'Undo'
+  ) {
     vi.useFakeTimers();
     const noop = () => undefined;
     try {
@@ -458,6 +462,8 @@ describe('Undo at the oldest kept step', () => {
           projection="perspective"
           canUndo={canUndo}
           undoFloorTrimmed={undoFloorTrimmed}
+          undoElsewhere={elsewhere.undo ?? null}
+          redoElsewhere={elsewhere.redo ?? null}
           canRedo={false}
           sectionRange={null}
           onUndo={noop}
@@ -477,7 +483,7 @@ describe('Undo at the oldest kept step', () => {
           units="mm"
         />
       );
-      fireEvent.pointerEnter(screen.getByRole('button', { name: 'Undo' }));
+      fireEvent.pointerEnter(screen.getByRole('button', { name: button }));
       act(() => {
         vi.advanceTimersByTime(TOOLTIP_OPEN_DELAY_MS);
       });
@@ -496,6 +502,17 @@ describe('Undo at the oldest kept step', () => {
   it('keeps the plain label while undo is live or nothing was ever dropped', () => {
     expect(undoHelp(true, true)).not.toContain(UNDO_FLOOR_TRIMMED_REASON);
     expect(undoHelp(false, false)).not.toContain(UNDO_FLOOR_TRIMMED_REASON);
+  });
+
+  it("names another workspace's step that is ahead in the history (#2114)", () => {
+    const undo = "Undo the drawing's Update drawing in Draw first";
+    const redo = "Redo the drawing's Update drawing in Draw first";
+    expect(undoHelp(false, false, { undo })).toContain(undo);
+    expect(undoHelp(false, false, { undo })).not.toContain('Nothing to undo');
+    expect(undoHelp(false, false, { redo }, 'Redo')).toContain(redo);
+    expect(undoHelp(false, false, {}, 'Redo')).toContain('Nothing to redo');
+    // A live Undo keeps its plain label.
+    expect(undoHelp(true, false, { undo })).not.toContain(undo);
   });
 });
 

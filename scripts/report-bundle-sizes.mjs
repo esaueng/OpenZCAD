@@ -158,8 +158,12 @@ const APPROVED_LAZY_ASSETS = [
     // shoulder and pocket-ceiling recognition and the staged exact cuts the
     // kernel accepts there, taking the largest copy to 1,164,013 bytes, 749
     // over the edge. The tripwire stays a tripwire.
+    //
+    // 2026-12-21: raised by 8 KiB at the maintainer's direction. Reading
+    // imported features and replaying their edits (#3330) takes the largest
+    // copy to 1,177,474 bytes. Other chunk limits stay unchanged.
     pattern: /^assets\/exact-[A-Za-z0-9_-]{8}\.js$/,
-    maxBytes: (1024 + 120) * 1024,
+    maxBytes: (1024 + 128) * 1024,
     reason: 'Exact geometry adapter, loaded behind its lazy boundary'
   },
   {
@@ -186,8 +190,17 @@ const APPROVED_LAZY_ASSETS = [
     // structure reader (I02) and the exact IGES B-rep reader and writer (I06)
     // took it 32 KiB past 4 MiB. It is still fetched only around an import
     // or export, never at start-up.
+    // 2026-12-15: raised from 4.5 MiB to 4.75 MiB at the maintainer's
+    // direction. Remus 2db76e4 (v2026.2.17) is 4,741,243 bytes: the kernel
+    // fixes it links in (remus#2377, #2380, #2383) took it 22.1 KiB past
+    // 4.5 MiB.
+    // 2026-12-22: raised from 4.75 MiB to 5 MiB at the maintainer's
+    // direction. Remus 86c5a12 (v2026.3.41) is 5,118,078 bytes. The torus
+    // band measurement (remus#2854) had already taken it past 4.75 MiB at
+    // v2026.3.35; the cylinder measurement (remus#2865) and the STEP
+    // face-bound limits (remus#2882) are most of the rest.
     pattern: TRANSLATOR_WASM_ASSET_PATTERN,
-    maxBytes: 4.5 * 1024 * 1024,
+    maxBytes: 5 * 1024 * 1024,
     reason:
       'Remus file-format translators, loaded only around an import or export'
   },

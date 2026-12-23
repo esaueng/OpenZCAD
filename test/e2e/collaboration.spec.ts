@@ -14,7 +14,7 @@ import {
   createCheckpoint,
   createProjectDocument
 } from '@openzcad/document-core';
-import type { ProjectDocument } from '@openzcad/shared';
+import type { AppSettings, ProjectDocument } from '@openzcad/shared';
 import { DEFAULT_APP_SETTINGS, toUserId } from '@openzcad/shared';
 import type { Page } from '@playwright/test';
 import { PROJECT_INVITATION_SESSION_KEY } from '../../apps/web/src/lib/projectInvitationLink';
@@ -2204,6 +2204,54 @@ test('signs in with an email code only when cloud profile access is requested', 
   await page.getByRole('button', { name: 'Account', exact: true }).click();
   await page.getByRole('button', { name: 'Sign out' }).click();
   await expect(page.getByText('Email sign-in', { exact: true })).toBeVisible();
+});
+
+test('keeps Project sharing off when a new browser signs in', { tag: '@ci-smoke' }, async ({
+  page
+}) => {
+  await stubEmailLoginApi(page);
+  const uploads: { settings: AppSettings; expectedRevision: number }[] = [];
+  let account = {
+    settings: { ...DEFAULT_APP_SETTINGS, collaboration: { enabled: false } },
+    revision: 8,
+    synced: true,
+    credential: { stored: false, storageAvailable: true },
+    effectiveAssistant: {
+      configured: false,
+      source: 'deployment',
+      provider: 'openrouter',
+      model: 'openai/gpt-5.6-sol',
+      reasoningEffort: 'high'
+    }
+  };
+  await page.route('**/api/settings', (route) => {
+    if (route.request().method() === 'PATCH') {
+      const upload = route.request().postDataJSON() as (typeof uploads)[number];
+      uploads.push(upload);
+      account = {
+        ...account,
+        settings: upload.settings,
+        revision: account.revision + 1
+      };
+    }
+    return route.fulfill({ json: account });
+  });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Open settings' }).click();
+  await page.getByRole('button', { name: 'Account', exact: true }).click();
+  await page.getByLabel('Email address').fill('maker@example.com');
+  await page.getByRole('button', { name: 'Email me a code' }).click();
+  await page.getByLabel('Email sign-in code').fill('123456');
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible();
+  await expect(page.locator('.settings-save-message')).toContainText(
+    'Signed in'
+  );
+  await expect(
+    page.getByRole('checkbox', { name: 'Project sharing' })
+  ).not.toBeChecked();
+  // The account's own settings are taken as they are.
+  expect(uploads).toEqual([]);
 });
 
 test('explains beta auth and Turnstile readiness failures', async ({

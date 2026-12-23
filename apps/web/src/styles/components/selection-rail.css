@@ -62,7 +62,7 @@
 }
 
 .selection-rail .selection-rail-heading-count {
-  font-weight: var(--fw-regular);
+  font-weight: var(--fw-medium);
   font-variant-numeric: tabular-nums;
 }
 

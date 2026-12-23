@@ -11,7 +11,7 @@ import type { EdgePick } from './tools';
  * A model edge as a fillet's or chamfer's edge slot holds it: its lineage
  * name, the two faces it borders in the kernel's order (#2273), and where
  * its handles stand (the middle of its drawn polyline, pointing out of the
- * body, and its far end). Null when `body` has no such edge.
+ * body, and its two ends). Null when `body` has no such edge.
  *
  * Pure, and kept in the preloaded model chunk (see `vite.config.ts`) rather
  * than in App, so the entry chunk does not grow.
@@ -57,7 +57,15 @@ export function edgePickOf(
     bodyId,
     hash: edge.hash,
     topologyId: edge.topologyId,
-    ...(edge.reference ? { reference: edge.reference } : {}),
+    ...(edge.reference
+      ? {
+          reference: edge.reference,
+          curve: {
+            curveType: edge.reference.witness.curveType,
+            closed: edge.reference.witness.closed
+          }
+        }
+      : {}),
     faces: edgeFacesInKernelOrder(body, edge),
     ...(middle && away
       ? {
@@ -70,6 +78,7 @@ export function edgePickOf(
       : {}),
     ...(last >= 0
       ? {
+          start: { x: points[0]!, y: points[1]!, z: points[2]! },
           end: {
             x: points[last]!,
             y: points[last + 1]!,
@@ -83,8 +92,8 @@ export function edgePickOf(
 /**
  * A blend command's edges read again from the model as it is now: by
  * lineage first, and afresh where they stand (the handle's middle and way
- * out, a variable fillet's far end), so the chips and the highlight follow
- * an edge an update moved or renamed. An edge the model no longer has is
+ * out, a variable fillet's two ends), so the chips, the station arrow and
+ * the highlight follow an edge an update moved or renamed. An edge the model no longer has is
  * dropped. The faces it borders count as a move too (#2273): an upstream
  * change can reorder them without moving the edge, and a two-distance
  * chamfer's values are named by them.
@@ -108,6 +117,7 @@ export function refreshedEdgePicks(
       pick.middle,
       pick.outward,
       pick.end,
+      pick.start,
       pick.faces
     ]);
   const edges = picks.flatMap((pick) => {
@@ -123,11 +133,14 @@ export function refreshedEdgePicks(
       found.entry.topologyId,
       found.entry.hash
     );
+    // The curve is the live edge's alone (#3171): one the body no longer
+    // names is not kept from the held pick.
+    const { curve: _held, ...held } = pick;
     // An input that publishes no drawn edge keeps the blend face anchor
     // its seed placed the handle on.
     const next: EdgePick = fresh
       ? {
-          ...pick,
+          ...held,
           ...(Object.fromEntries(
             Object.entries(fresh).filter(([, part]) => part !== undefined)
           ) as EdgePick),
@@ -138,7 +151,14 @@ export function refreshedEdgePicks(
           hash: found.entry.hash,
           topologyId: found.entry.topologyId
         };
-    if (placed(next) === placed(pick)) return [pick];
+    if (placed(next) === placed(pick)) {
+      if (JSON.stringify(next.curve) === JSON.stringify(pick.curve))
+        return [pick];
+      // Only the curve changed: the held pick takes that alone, so a pick
+      // held hash-only is not named by the refresh (#3171 review).
+      moved = true;
+      return [{ ...held, ...(next.curve ? { curve: next.curve } : {}) }];
+    }
     moved = true;
     return [next];
   });

@@ -19,6 +19,7 @@ import {
   TrayPage,
   TrayRow,
   useTrayPagesLeaveWithTray,
+  useTrayWork,
   type TrayItem
 } from './CompactTray';
 import { useMeasurePage, type CompactMeasure } from './CompactViewTray';
@@ -63,6 +64,22 @@ function cardPage(state: ReturnType<typeof getAssemblyRuntime>) {
 }
 
 /**
+ * Why an open card keeps its page: leaving the page closes the card and
+ * the setup in it (the cleanup below), so Measure, which opens its own
+ * page in its place, says this instead. A page standing over the card
+ * keeps it: the card is the runtime's, and comes back with its page.
+ */
+function cardWork(state: ReturnType<typeof getAssemblyRuntime>) {
+  return state.jointTool
+    ? 'Finish or cancel the joint first.'
+    : state.motionSetup
+      ? 'Finish or cancel the motion setup first.'
+      : state.gearMesh
+        ? 'Finish or cancel the gear setup first.'
+        : null;
+}
+
+/**
  * Assemble in the compact workspace (U12 slice 8): Joints, Motion, Explode,
  * Parts and the player in the tray, each page in the sheet. The pages are
  * Assemble's own sidebar, a few sections at a time, so every control runs
@@ -76,6 +93,8 @@ export function CompactAssembleTray(props: CompactAssembleTrayProps) {
   useMeasurePage(measure);
   useTrayPagesLeaveWithTray();
   const card = useAssemblyRuntime(cardPage);
+  const work = useAssemblyRuntime(cardWork);
+  useTrayWork(work ? { reason: work, keptUnderPage: true } : null);
   const exploded = useAssemblyRuntime((s) => s.exploded);
   const playing = useAssemblyRuntime((s) => s.playback !== null);
 

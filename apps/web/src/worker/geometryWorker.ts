@@ -20,6 +20,7 @@ import type {
 import type {
   BodyId,
   FaceRecognitionSummary,
+  ImportedFeatureReading,
   FeatureId,
   ProjectDocument,
   ProjectId,
@@ -116,6 +117,13 @@ import {
   stepTranslationFormatOf
 } from '../lib/stepTranslationStore';
 import { KernelSessionPersistence } from './kernelSessionPersistence';
+import { prefetchKernelBinary } from '@openzcad/kernel-adapter/kernel-binary-prefetch';
+import {
+  epochNow,
+  kernelFetchSpans,
+  WorkerReadinessTimeline,
+  type WorkerReadiness
+} from '../lib/workerReadiness';
 import {
   measureSketchEntityFreedom,
   type SketchEntityFreedomReport
@@ -548,6 +556,22 @@ export type GeometryWorkerRequest =
     }
   | {
       /**
+       * The feature Remus's feature model reads at one face of an imported
+       * body (`featureAt`) for the face panel: kind, dimensions, quality and
+       * whether it can be deleted. Display-only, like
+       * `recognize-imported-face`.
+       */
+      type: 'read-imported-feature';
+      requestId: string;
+      document: ProjectDocument;
+      bodyId: BodyId;
+      /** ADR-011 face hash of the selected face. */
+      faceHash: number;
+      /** Rebuild-local face identity the pick was made against. */
+      topologyId?: string;
+    }
+  | {
+      /**
        * Abandon a caller-owned request. A job still queued is skipped
        * without executing or posting anything; a job already running
        * completes (wasm cannot be interrupted) and the main thread discards
@@ -555,6 +579,8 @@ export type GeometryWorkerRequest =
        */
       type: 'cancel';
       requestId?: string;
+      /** Returning to the library after saving an owned local project. */
+      saveSessionFor?: ProjectId;
     }
   | {
       /**
@@ -649,6 +675,8 @@ export interface GeometryWorkerState {
   stale: boolean;
   error?: string;
   progress?: RebuildProgress;
+  /** This worker's first live `ready` only: where its time went. */
+  readiness?: WorkerReadiness;
 }
 
 /**
@@ -954,6 +982,23 @@ export type GeometryRecognizeImportedFaceResult =
       error: string;
     };
 
+/** The feature panel's reading of one imported face. */
+export type GeometryReadImportedFeatureResult =
+  | {
+      type: 'read-imported-feature';
+      ok: true;
+      requestId: string;
+      bodyId: BodyId;
+      faceHash: number;
+      reading: ImportedFeatureReading;
+    }
+  | {
+      type: 'read-imported-feature';
+      ok: false;
+      requestId: string;
+      error: string;
+    };
+
 export type GeometrySheetMetalFlatPatternResult =
   | {
       type: 'sheet-metal-flat-pattern';
@@ -1089,6 +1134,7 @@ export type GeometryWorkerResult =
   | GeometrySurfaceAnalysisResult
   | GeometrySketch2dOpResult
   | GeometryRecognizeImportedFaceResult
+  | GeometryReadImportedFeatureResult
   | GeometrySheetMetalFlatPatternResult;
 
 type ExactKernel = Awaited<ReturnType<typeof createExactKernelAdapter>>;
@@ -1134,6 +1180,15 @@ async function rowMeshBodies(exact: ExactKernel, document: ProjectDocument) {
     scope
   };
 }
+/**
+ * The steps behind this worker's first live `ready` (see
+ * `lib/workerReadiness.ts`). Module evaluation reaches here once the static
+ * imports above have loaded and run, which is what `boot` covers.
+ */
+const readiness = new WorkerReadinessTimeline(epochNow, {
+  start: performance.timeOrigin,
+  end: epochNow()
+});
 let exactKernelStatus: 'idle' | 'loading' | 'ready' | 'failed' = 'idle';
 let exactKernelError: unknown;
 let exactKernelPromise: Promise<ExactKernel | null> | null = null;
@@ -1264,6 +1319,11 @@ function loadExactKernel(): Promise<ExactKernel | null> {
     return exactKernelPromise;
   }
   exactKernelStatus = 'loading';
+  readiness.begin('kernel');
+  const kernelLoadStartedMs = performance.now();
+  // The core binary's fetch and compile run beside the module's chunks
+  // instead of after them; its loader adopts the result.
+  prefetchKernelBinary();
   const attempt = import('@openzcad/kernel-adapter/exact').then((module) => {
     booleanProbeNeeded =
       'booleanEvolutionProbeNeeded' in module
@@ -1347,6 +1407,8 @@ function loadExactKernel(): Promise<ExactKernel | null> {
     (adapter) => {
       clearTimeout(budgetTimer);
       exactKernelStatus = 'ready';
+      readiness.end('kernel');
+      noteKernelFetches(kernelLoadStartedMs);
       return adapter;
     },
     (error: unknown) => {
@@ -1364,6 +1426,29 @@ function loadExactKernel(): Promise<ExactKernel | null> {
     }
   );
   return exactKernelPromise;
+}
+
+/** The kernel load's own fetches, for the first readiness (`kernel*`). */
+function noteKernelFetches(sinceMs: number): void {
+  if (readiness.done || typeof performance.getEntriesByType !== 'function')
+    return;
+  try {
+    const { scripts, wasm } = kernelFetchSpans(
+      performance.getEntriesByType('resource') as PerformanceResourceTiming[],
+      sinceMs
+    );
+    const origin = performance.timeOrigin;
+    if (scripts)
+      readiness.record(
+        'kernelScripts',
+        origin + scripts.start,
+        origin + scripts.end
+      );
+    if (wasm)
+      readiness.record('kernelWasm', origin + wasm.start, origin + wasm.end);
+  } catch {
+    // Timing only.
+  }
 }
 
 /** Results the adapter says waited on a font face or source still to come. */
@@ -1413,6 +1498,7 @@ const kernelSessions = new KernelSessionPersistence({
     sessionModule?.estimateStructuredBytes(session) ?? Number.POSITIVE_INFINITY,
   maxBytes: MAX_KERNEL_SESSION_BYTES,
   workSerial: () => workRequestSerial,
+  readBarrier: () => messageBarrier.wait(),
   yieldControl: () => geometryYield(),
   now: () => performance.now(),
   setTimer: (callback, ms) => setTimeout(callback, ms),
@@ -2156,6 +2242,7 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
       request.type === 'surface-analysis' ||
       request.type === 'sketch-2d-op' ||
       request.type === 'recognize-imported-face' ||
+      request.type === 'read-imported-feature' ||
       request.type === 'sheet-metal-fold' ||
       request.type === 'sheet-metal-flat-pattern'
     ) {
@@ -2212,7 +2299,10 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
         post(stateFor('ready', request, { stale: false }));
         return;
       }
-      if (request.type === 'recognize-imported-face') {
+      if (
+        request.type === 'recognize-imported-face' ||
+        request.type === 'read-imported-feature'
+      ) {
         // The face reference is resolved worker-side against the rebuilt
         // document: the main thread's pick carries rebuild-local identity
         // (hash + topology id) that only matches the live derived topology.
@@ -2227,6 +2317,24 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
                 (face) => face.topologyId === request.topologyId
               )?.reference
             : undefined;
+        if (request.type === 'read-imported-feature') {
+          const reading = await exact.readImportedFeature({
+            document,
+            bodyId: request.bodyId,
+            faceHash: request.faceHash,
+            ...(faceReference?.kind === 'face' ? { faceReference } : {})
+          });
+          post({
+            type: 'read-imported-feature',
+            ok: true,
+            requestId: request.requestId,
+            bodyId: request.bodyId,
+            faceHash: request.faceHash,
+            reading
+          });
+          post(stateFor('ready', request, { stale: false }));
+          return;
+        }
         const summary = await exact.recognizeImportedFace({
           document,
           bodyId: request.bodyId,
@@ -2761,14 +2869,17 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
             }
             // A reopened project's stored session, when this worker's
             // history kernel does not hold the project yet.
-            const persistedSession =
+            const offersSession =
               request.type === 'sync' &&
               !request.requestId &&
               persistsLiveSession(document.projectId) &&
               !request.analysis &&
-              !request.proposeCarry
-                ? await kernelSessions.offer(exact, document, contentKey!)
-                : undefined;
+              !request.proposeCarry;
+            if (offersSession) readiness.begin('session');
+            const persistedSession = offersSession
+              ? await kernelSessions.offer(exact, document, contentKey!)
+              : undefined;
+            if (offersSession) readiness.end('session');
             // Shown body by body only when the app asked; its packets are
             // tagged so the app can still hold them (`restore`).
             const progressiveRestore =
@@ -2786,6 +2897,10 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
                   ? cancelledRequests.has(job.requestId)
                   : false) || !broadcastGate.isCurrent(job.broadcastToken)
             };
+            if (!request.requestId) {
+              readiness.begin('build');
+              readiness.begin('geometry');
+            }
             const result = await exact.syncDocument(
               document,
               geometryProgress((progress) => {
@@ -2830,6 +2945,7 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
                       onGeometryReady: (geometry: GeometryReadyState) => {
                         if (!broadcastGate.isCurrent(job.broadcastToken))
                           return;
+                        readiness.end('geometry');
                         const encodingStartedMs = performance.now();
                         const packet = projectionSender.encode(
                           document.projectId,
@@ -2868,6 +2984,7 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
                 ...(defersAnalysis(request) ? { deferAnalysis: true } : {})
               }
             );
+            if (!request.requestId) readiness.end('build');
             if (persistedSession)
               kernelSessions.noteOutcome(
                 document.projectId,
@@ -2985,7 +3102,19 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
         if (transient) scheduleEnvironmentRetry();
       }
     }
-    post(stateFor('ready', request, { stale: transient }));
+    // The first complete live result hands over where its time went; a
+    // superseded job's post is dropped, so it must not take the spans.
+    const firstReadiness =
+      !request.requestId &&
+      !transient &&
+      !readiness.done &&
+      broadcastGate.isCurrent(job.broadcastToken)
+        ? readiness.take()
+        : undefined;
+    post({
+      ...stateFor('ready', request, { stale: transient }),
+      ...(firstReadiness ? { readiness: firstReadiness } : {})
+    });
     if (request.type === 'sync')
       noteDisplayRefinement(request, derived, job.broadcastToken);
     if (request.type === 'sync' && !request.requestId)
@@ -3173,6 +3302,13 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
     } else if (request.type === 'recognize-imported-face') {
       post({
         type: 'recognize-imported-face',
+        ok: false,
+        requestId: request.requestId,
+        error: message
+      });
+    } else if (request.type === 'read-imported-feature') {
+      post({
+        type: 'read-imported-feature',
         ok: false,
         requestId: request.requestId,
         error: message
@@ -3890,6 +4026,7 @@ self.onmessage = (
     messageBarrier.settle(event.data.id);
     return;
   }
+  readiness.end('waiting');
   // Not input: preparing the kernel must not cancel a queued warm-up.
   if (event.data.type === 'prepare-kernel') {
     void loadExactKernel();
@@ -3986,11 +4123,18 @@ self.onmessage = (
       // Nothing is live: no draft is left to refine, no analysis to run.
       noteLiveContent(null);
       pendingAnalysisCompletion = null;
-      // The project closed: nothing of it is captured or warmed any more,
-      // so deleting it right after cannot be undone by a late write.
+      // Normal close can finish a pending snapshot of the live result.
+      // A deletion still wins in the store's retirement transaction.
+      const closing = request.saveSessionFor;
+      if (
+        closing &&
+        persistsLiveSession(closing) &&
+        liveCapturable?.document.projectId === closing
+      )
+        kernelSessions.close(closing, liveCapturable.contentKey);
+      else kernelSessions.forget();
       liveSessionPolicy = null;
       liveCapturable = null;
-      kernelSessions.forget();
     }
     // Idle again unless a drag is under way, which holds refinement back
     // until it ends or goes quiet.

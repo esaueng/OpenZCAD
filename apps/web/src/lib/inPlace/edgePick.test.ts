@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type {
   BodyId,
   BodyRepresentation,
+  EdgeTopology,
   FaceTopology
 } from '@openzcad/shared';
 import { edgePickOf, refreshedEdgePicks } from './edgePick';
@@ -98,5 +99,126 @@ describe('edge picks name their faces in the kernel order (#2273)', () => {
     const again = refreshedEdgePicks(edges, after, pick);
     expect(again.moved).toBe(false);
     expect(again.edges[0]).toBe(edges[0]);
+  });
+});
+
+describe('edge picks follow the near end too (#2286)', () => {
+  const line = (from: number[], to: number[]): EdgeTopology => ({
+    topologyId: 'e1',
+    hash: 1,
+    curve: { type: 'LINE' },
+    points: [...from, ...to]
+  });
+  const pickOn = (edge: EdgeTopology) =>
+    edgePickOf(
+      BODY,
+      { topology: { edges: [edge], faces: [] } } as never,
+      undefined,
+      edge.hash,
+      () => null
+    );
+
+  it('records both drawn ends of the edge', () => {
+    expect(pickOn(line([0, 0, 44], [60, 0, 44]))).toMatchObject({
+      start: { x: 0, y: 0, z: 44 },
+      end: { x: 60, y: 0, z: 44 }
+    });
+  });
+
+  it('re-places a pick whose near end alone moved', () => {
+    // A two-point polyline's middle sample is its far end, so only the near
+    // end says the edge grew: without it the pick, and the fillet station
+    // placed from it, stayed where the edge was.
+    const stored = pickOn(line([0, 0, 44], [60, 0, 44]))!;
+    const grown = line([-20, 0, 44], [60, 0, 44]);
+    const representations = {
+      [BODY]: { topology: { edges: [grown], faces: [] } }
+    } as never;
+    const pick = () => pickOn(grown);
+    const { edges, moved } = refreshedEdgePicks(
+      [stored],
+      representations,
+      pick
+    );
+    expect(moved).toBe(true);
+    expect(edges[0]?.start).toEqual({ x: -20, y: 0, z: 44 });
+    const again = refreshedEdgePicks(edges, representations, pick);
+    expect(again.moved).toBe(false);
+    expect(again.edges[0]).toBe(edges[0]);
+  });
+});
+
+describe('edge picks carry the live curve (#3171)', () => {
+  const named = (curveType: string, closed: boolean) =>
+    ({
+      kind: 'edge',
+      currentHash: 1,
+      producingFeatureId: 'feat_1',
+      lineageName: 'edge.1',
+      witness: { curveType, closed, length: 1 }
+    }) as never;
+  const edgeOn = (reference?: never): EdgeTopology => ({
+    topologyId: 'e1',
+    hash: 1,
+    points: [0, 0, 0, 10, 0, 0],
+    ...(reference ? { reference } : {})
+  });
+  const pickOn = (edge: EdgeTopology) =>
+    edgePickOf(
+      BODY,
+      { topology: { edges: [edge], faces: [] } } as never,
+      undefined,
+      edge.hash,
+      () => null
+    );
+
+  it('reads the curve from the live witness', () => {
+    expect(pickOn(edgeOn(named('CIRCLE', true)))?.curve).toEqual({
+      curveType: 'CIRCLE',
+      closed: true
+    });
+    expect(pickOn(edgeOn())).not.toHaveProperty('curve');
+  });
+
+  it('follows a curve change in place, beside the stored name', () => {
+    // A held pick keeps its stored name; only the curve the body names now
+    // changes, so the refresh must report it.
+    const stored = named('LINE', false);
+    const held = { ...pickOn(edgeOn(stored))!, reference: stored };
+    const now = edgeOn(named('CIRCLE', false));
+    const representations = {
+      [BODY]: { topology: { edges: [now], faces: [] } }
+    } as never;
+    const { edges, moved } = refreshedEdgePicks([held], representations, () =>
+      pickOn(now)
+    );
+    expect(moved).toBe(true);
+    expect(edges[0]?.curve).toEqual({ curveType: 'CIRCLE', closed: false });
+    expect(edges[0]?.reference).toBe(stored);
+    // A body that no longer names the edge leaves no curve behind.
+    const unnamed = edgeOn();
+    const dropped = refreshedEdgePicks(
+      edges,
+      { [BODY]: { topology: { edges: [unnamed], faces: [] } } } as never,
+      () => pickOn(unnamed)
+    );
+    expect(dropped.moved).toBe(true);
+    expect(dropped.edges[0]).not.toHaveProperty('curve');
+  });
+
+  it('names no pick held hash-only when its body starts naming the edge', () => {
+    // Review: a hash-only pick seeded before the body published lineage
+    // takes the curve the body now names, and not its name, while the
+    // edge stays where it was.
+    const { reference: _none, ...held } = pickOn(edgeOn())!;
+    const now = edgeOn(named('LINE', false));
+    const { edges, moved } = refreshedEdgePicks(
+      [held],
+      { [BODY]: { topology: { edges: [now], faces: [] } } } as never,
+      () => pickOn(now)
+    );
+    expect(moved).toBe(true);
+    expect(edges[0]).not.toHaveProperty('reference');
+    expect(edges[0]?.curve).toEqual({ curveType: 'LINE', closed: false });
   });
 });

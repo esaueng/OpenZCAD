@@ -37,7 +37,14 @@ function renderPanel(
     onAnnounce?: (message: string, options?: { undo?: boolean }) => void;
     sections?: AssemblyPanelProps['sections'];
     touch?: boolean;
-  } = {}
+  } & Pick<
+    AssemblyPanelProps,
+    | 'featureWarnings'
+    | 'checkingParts'
+    | 'checkingStalled'
+    | 'unavailableParts'
+    | 'rowFailedParts'
+  > = {}
 ) {
   const recorder = recordingExecute(manager.manager);
   registerAssemblyCommitHandlers({
@@ -108,7 +115,9 @@ describe('AssemblyPanel (one left sidebar)', () => {
 
     for (const name of ['Blade A', 'Blade A 2']) {
       const row = parts.getByText(name, { exact: true }).closest('li')!;
-      expect(within(row).getByText('Stale source')).toBeVisible();
+      // #2185: a source that is gone says so, not that it needs repair.
+      expect(within(row).getByText('Body deleted')).toBeVisible();
+      expect(within(row).queryByText('Needs repair')).toBeNull();
       expect(
         within(row).getByRole('button', { name: `Activate ${name}` })
       ).toBeDisabled();
@@ -116,6 +125,185 @@ describe('AssemblyPanel (one left sidebar)', () => {
     const joints = within(screen.getByRole('region', { name: 'Joints' }));
     expect(joints.getByText('Pivot', { exact: true })).toBeVisible();
     expect(joints.getByText('Stale source')).toBeVisible();
+  });
+
+  // #2185: the rebuild built Blade B only. Blade A's feature, body and part
+  // are all still in the document, as after a root-land failure.
+  const bladeAFailed = () => {
+    const fixture = scissorsManager({ joint: true });
+    const bladeA = listFeaturesInOrder(fixture.manager.document).find(
+      (feature) => feature.name === 'Blade A'
+    )!;
+    return {
+      fixture: {
+        ...fixture,
+        live: () =>
+          withLiveBodies(fixture.manager.document, { [fixture.b]: 'Blade B' })
+      },
+      failed: [
+        {
+          featureId: bladeA.featureId,
+          featureName: 'Blade A',
+          message: 'Feature "Blade A": root land failed',
+          kind: 'build-failed' as const
+        }
+      ]
+    };
+  };
+  const bladeARow = () =>
+    within(screen.getByRole('region', { name: 'Parts' }))
+      .getByText('Blade A', { exact: true })
+      .closest('li')!;
+  const REPAIR =
+    'Blade A failed to rebuild. Repair it in Build to bring this part back.';
+
+  it('says a part whose source failed to rebuild needs repair, naming the feature (#2185)', () => {
+    const { fixture, failed } = bladeAFailed();
+    renderPanel(fixture, { featureWarnings: failed });
+    const row = bladeARow();
+    const flag = within(row).getByText('Needs repair');
+    expect(flag).toBeVisible();
+    expect(flag).toHaveAttribute('title', REPAIR);
+    expect(within(row).queryByText('Body deleted')).toBeNull();
+    expect(
+      within(row).getByRole('button', { name: 'Activate Blade A' })
+    ).toBeDisabled();
+    // Its details say the same, and the part and its joint are kept.
+    fireEvent.click(within(row).getByText('Blade A', { exact: true }));
+    expect(within(row).getByText(REPAIR)).toBeVisible();
+    expect(fixture.manager.document.assembly?.components).toHaveLength(2);
+    const joints = within(screen.getByRole('region', { name: 'Joints' }));
+    expect(joints.getByText('Pivot', { exact: true })).toBeVisible();
+  });
+
+  it('claims no repair before the build says anything failed (#2185)', () => {
+    const { fixture } = bladeAFailed();
+    renderPanel(fixture, { featureWarnings: [] });
+    expect(within(bladeARow()).getByText('Stale source')).toBeVisible();
+    expect(within(bladeARow()).queryByText('Needs repair')).toBeNull();
+  });
+
+  it('lets a part pinned to its own row say that row is checking (#2185)', () => {
+    const { fixture, failed } = bladeAFailed();
+    renderPanel(fixture, {
+      featureWarnings: failed,
+      checkingParts: new Set(['comp_a'])
+    });
+    expect(within(bladeARow()).getByText('Checking')).toBeVisible();
+    expect(within(bladeARow()).queryByText('Needs repair')).toBeNull();
+  });
+
+  // #3196: Blade A is pinned to row "B", which built without it.
+  const rowBFailed = () => {
+    const { fixture, failed } = bladeAFailed();
+    return {
+      fixture,
+      failed,
+      rowFailedParts: new Map([
+        [
+          'comp_a',
+          {
+            rowId: 'row_b',
+            rowName: 'B',
+            featureId: failed[0]!.featureId,
+            featureName: 'Blade A'
+          }
+        ]
+      ])
+    };
+  };
+  const ROW_REPAIR =
+    'Blade A failed to rebuild in configuration “B”. Repair it there in Build to bring this part back.';
+
+  it('names the feature that failed in a pinned part’s own row, not a stale source (#3196)', () => {
+    const { fixture, rowFailedParts } = rowBFailed();
+    // The active row's record says nothing failed there.
+    renderPanel(fixture, { featureWarnings: [], rowFailedParts });
+    const row = bladeARow();
+    const flag = within(row).getByText('Needs repair');
+    expect(flag).toHaveAttribute('title', ROW_REPAIR);
+    expect(within(row).queryByText('Stale source')).toBeNull();
+    expect(
+      within(row).getByRole('button', { name: 'Activate Blade A' })
+    ).toBeDisabled();
+    fireEvent.click(within(row).getByText('Blade A', { exact: true }));
+    expect(within(row).getByText(ROW_REPAIR)).toBeVisible();
+    expect(within(row).queryByText(/stale source/)).toBeNull();
+  });
+
+  it('flags a pinned row’s failure even when the active row builds the part (#3196)', () => {
+    const fixture = scissorsManager({ joint: true });
+    const { rowFailedParts } = rowBFailed();
+    renderPanel(fixture, { rowFailedParts });
+    const row = bladeARow();
+    expect(within(row).getByText('Needs repair')).toHaveAttribute(
+      'title',
+      ROW_REPAIR
+    );
+    expect(
+      within(row).getByRole('button', { name: 'Activate Blade A' })
+    ).toBeDisabled();
+    fireEvent.click(within(row).getByText('Blade A', { exact: true }));
+    expect(within(row).getByText(ROW_REPAIR)).toBeVisible();
+    expect(within(row).queryByText(/^Source body:/)).toBeNull();
+  });
+
+  it('details say the pinned row is checking, as its badge does (#3196)', () => {
+    const { fixture, failed } = bladeAFailed();
+    renderPanel(fixture, {
+      featureWarnings: failed,
+      checkingParts: new Set(['comp_a'])
+    });
+    const row = bladeARow();
+    expect(within(row).getByText('Checking')).toBeVisible();
+    fireEvent.click(within(row).getByText('Blade A', { exact: true }));
+    expect(
+      within(row).getByText(
+        'Its configuration is still being built; the part shows once it is'
+      )
+    ).toBeVisible();
+    expect(within(row).queryByText(/stale source/)).toBeNull();
+  });
+
+  it('details say why a pinned row can’t be loaded, as its badge does (#3196)', () => {
+    const { fixture } = bladeAFailed();
+    const stalled = 'Configurations did not load. Trying again.';
+    renderPanel(fixture, {
+      checkingParts: new Set(['comp_a']),
+      checkingStalled: stalled
+    });
+    const row = bladeARow();
+    expect(within(row).getByText('Not loaded')).toHaveAttribute(
+      'title',
+      stalled
+    );
+    fireEvent.click(within(row).getByText('Blade A', { exact: true }));
+    expect(within(row).getByText(stalled)).toBeVisible();
+    expect(within(row).queryByText(/stale source/)).toBeNull();
+  });
+
+  it('details give a pinned row’s build failure, as its badge does (#3196)', () => {
+    const { fixture, failed } = bladeAFailed();
+    renderPanel(fixture, {
+      featureWarnings: failed,
+      unavailableParts: new Map([
+        [
+          'comp_a',
+          {
+            rowId: 'row_b',
+            rowName: 'B',
+            failure: { stage: 'build' as const, reason: 'Kernel refused.' }
+          }
+        ]
+      ])
+    });
+    const row = bladeARow();
+    expect(within(row).getByText('Not built')).toBeVisible();
+    fireEvent.click(within(row).getByText('Blade A', { exact: true }));
+    expect(
+      within(row).getByText(/Not shown: configuration “B” can't be built\./)
+    ).toBeVisible();
+    expect(within(row).queryByText(/stale source/)).toBeNull();
   });
 
   it('lists the bill of materials and downloads it as CSV (AS03)', () => {
@@ -599,6 +787,198 @@ describe('AssemblyPanel (one left sidebar)', () => {
     expect(getAssemblyRuntime().playback).toBeNull();
   });
 
+  // #2311: a value past the limit clamps to it. Typed again while the joint
+  // already stands at that limit, the clamp changes nothing, so no new value
+  // re-renders over the draft: the field must still put the limit back.
+  it.each([
+    {
+      label: 'Distance',
+      dof: 1,
+      limit: { min: -8.75, max: 22.125 },
+      typed: ['50', '60'],
+      clamped: 22.125
+    },
+    {
+      label: 'Angle',
+      dof: 0,
+      limit: { min: -90, max: 40 },
+      typed: ['80', '95'],
+      clamped: 40
+    },
+    {
+      label: 'Distance',
+      dof: 1,
+      limit: { min: -8.75, max: 22.125 },
+      typed: ['-50', '-60'],
+      clamped: -8.75
+    }
+  ])(
+    'shows the $label limit, not the typed value, when $typed clamps to it twice (#2311)',
+    ({ label, dof, limit, typed, clamped }) => {
+      const fixture = scissorsManager({ joint: true, cylindrical: true });
+      fixture.manager.execute(
+        commandFactories.updateAssemblyJoint(
+          {
+            jointId: 'joint_pin',
+            limits: dof === 0 ? [limit, null] : [null, limit]
+          },
+          'Set joint limits'
+        )
+      );
+      fixture.manager.execute(
+        commandFactories.setAssemblyPose({ values: { joint_pin: [12, 4.25] } })
+      );
+      select(() => assemblyRuntime.selectJoint('joint_pin'));
+      const { commands, rerender } = renderPanel(fixture);
+      const field = () =>
+        screen.getByRole<HTMLInputElement>('textbox', {
+          name: label
+        });
+      const jointValue = () =>
+        fixture.manager.document.assembly?.joints[0]?.values[dof];
+
+      for (const value of typed) {
+        act(() => field().focus());
+        fireEvent.change(field(), { target: { value } });
+        fireEvent.keyDown(field(), { key: 'Enter' });
+        rerender();
+        expect(jointValue()).toBe(clamped);
+        expect(field().value).toBe(String(clamped));
+      }
+      // Leaving the field neither brings the typed value back nor commits it.
+      const committed = commands.length;
+      fireEvent.blur(field());
+      rerender();
+      expect(field().value).toBe(String(clamped));
+      expect(jointValue()).toBe(clamped);
+      expect(commands).toHaveLength(committed);
+    }
+  );
+
+  // #2180: a browser keeps a range input on the step grid its `min` starts.
+  // A rack-and-pinion's −32.398…43 mm is no whole number of 0.1 mm steps,
+  // so End stopped at 42.902 mm. Both ends of the track must be steps, and
+  // landing on either is the exact limit; steps between keep their size.
+  it.each([
+    {
+      label: 'Distance',
+      dof: 1,
+      limit: { min: -32.398223686155006, max: 43 },
+      step: 0.1,
+      between: 10.3
+    },
+    {
+      label: 'Angle',
+      dof: 0,
+      limit: { min: -37.25, max: 123.2 },
+      step: 0.5,
+      between: 12.5
+    }
+  ])(
+    'reaches the exact $label limits from the slider ends when they fall between steps (#2180)',
+    ({ label, dof, limit, step, between }) => {
+      const fixture = scissorsManager({ joint: true, cylindrical: true });
+      fixture.manager.execute(
+        commandFactories.updateAssemblyJoint(
+          {
+            jointId: 'joint_pin',
+            limits: dof === 0 ? [limit, null] : [null, limit]
+          },
+          'Set joint limits'
+        )
+      );
+      select(() => assemblyRuntime.selectJoint('joint_pin'));
+      const { commands, rerender } = renderPanel(fixture);
+      const slider = screen.getByRole<HTMLInputElement>('slider', {
+        name: `${label} slider`
+      });
+      const [min, max] = [Number(slider.min), Number(slider.max)];
+      expect(Number(slider.step)).toBe(step);
+      // A browser can land on both ends: each is a whole number of steps.
+      for (const end of [min, max])
+        expect(Math.abs(end / step - Math.round(end / step))).toBeLessThan(
+          1e-9
+        );
+      expect(min).toBeLessThanOrEqual(limit.min);
+      expect(min).toBeGreaterThan(limit.min - step);
+      expect(max).toBeGreaterThanOrEqual(limit.max);
+      expect(max).toBeLessThan(limit.max + step);
+      const shown = () =>
+        getAssemblyRuntime().overrides.get('joint_pin')?.[dof];
+
+      // End, then Home: the exact maximum and minimum.
+      fireEvent.change(slider, { target: { value: slider.max } });
+      expect(shown()).toBe(limit.max);
+      fireEvent.pointerUp(slider);
+      expect(fixture.manager.document.assembly?.joints[0]?.values[dof]).toBe(
+        limit.max
+      );
+      // The thumb shows the limit at the end of the track, not the step a
+      // browser would round it to (123.2° at 123°).
+      rerender();
+      expect(slider.value).toBe(slider.max);
+      fireEvent.change(slider, { target: { value: slider.min } });
+      expect(shown()).toBe(limit.min);
+      fireEvent.pointerUp(slider);
+      expect(fixture.manager.document.assembly?.joints[0]?.values[dof]).toBe(
+        limit.min
+      );
+      rerender();
+      expect(slider.value).toBe(slider.min);
+      // A step between the ends is taken as it is.
+      fireEvent.change(slider, { target: { value: String(between) } });
+      expect(shown()).toBe(between);
+      expect(commands).toHaveLength(2);
+    }
+  );
+
+  // #2180 review: a browser rounds the thumb to the nearest step. A value
+  // drawn on an end of the track gets no input event from that end's key,
+  // so a value short of a limit must show inside the track, and a span
+  // inside one step (no step between its ends) runs without a grid.
+  it.each([
+    {
+      name: 'a span inside one step',
+      limit: { min: 0.06, max: 0.07 },
+      at: 0.065,
+      track: ['0.06', '0.07', 'any'],
+      shown: '0.065'
+    },
+    {
+      name: 'a value within half a step of an end',
+      limit: { min: 0, max: 43.08 },
+      at: 43.06,
+      track: ['0', '43.1', '0.1'],
+      shown: '43'
+    }
+  ])(
+    'shows $name where End and Home still reach the limits (#2180)',
+    ({ limit, at, track, shown }) => {
+      const fixture = scissorsManager({ joint: true, cylindrical: true });
+      fixture.manager.execute(
+        commandFactories.updateAssemblyJoint(
+          { jointId: 'joint_pin', limits: [null, limit] },
+          'Set joint limits'
+        )
+      );
+      fixture.manager.execute(
+        commandFactories.setAssemblyPose({ values: { joint_pin: [12, at] } })
+      );
+      select(() => assemblyRuntime.selectJoint('joint_pin'));
+      renderPanel(fixture);
+      const slider = screen.getByRole<HTMLInputElement>('slider', {
+        name: 'Distance slider'
+      });
+      expect([slider.min, slider.max, slider.step]).toEqual(track);
+      expect(slider.value).toBe(shown);
+      const landed = () => getAssemblyRuntime().overrides.get('joint_pin')?.[1];
+      fireEvent.change(slider, { target: { value: slider.max } });
+      expect(landed()).toBe(limit.max);
+      fireEvent.change(slider, { target: { value: slider.min } });
+      expect(landed()).toBe(limit.min);
+    }
+  );
+
   it('saves a position from its own section, applies, renames and deletes it (I58)', () => {
     const fixture = scissorsManager({ joint: true });
     const { commands, rerender } = renderPanel(fixture);
@@ -659,7 +1039,7 @@ describe('AssemblyPanel (one left sidebar)', () => {
     });
     rerender();
     expect(screen.getByRole('note')).toHaveTextContent(
-      'Recording into Animation 1: a value set here is keyed at 2.00 s.'
+      'Recording into Animation 1: values key at 2.00 s.'
     );
   });
 

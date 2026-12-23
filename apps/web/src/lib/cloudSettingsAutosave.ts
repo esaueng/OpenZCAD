@@ -1,13 +1,24 @@
-import type {
-  AppSettings,
-  AppSettingsResponse,
-  UpdateAppSettingsRequest
+import {
+  withAccountServerSettings,
+  type AppSettings,
+  type AppSettingsResponse
 } from '@openzcad/shared';
 import {
   accountSettingsAdopted,
   ApiError,
-  SETTINGS_SEAL_DEFERRED_CODE
+  SETTINGS_SEAL_DEFERRED_CODE,
+  SettingsSealDeferredError,
+  type AccountSettingsRead,
+  type AccountSettingsSave
 } from './api';
+import {
+  assumedSettingsBase,
+  defaultAppSettings,
+  normalizeAppSettings,
+  type AccountSettingsBase
+} from './appSettings';
+import { mergeSettingsOntoAccount, sameSettings } from './settingsMerge';
+import { SharingClicks, type SharingClickStore } from './sharingClicks';
 
 export const SETTINGS_AUTOSAVE_DELAY_MS = 450;
 export const SETTINGS_AUTOSAVE_RETRY_DELAY_MS = 2_000;
@@ -26,11 +37,13 @@ export interface CloudSettingsAutosaveConnectivity {
 export interface CloudSettingsAutosaveOptions {
   initialSettings: AppSettings;
   initialSyncedRevision: number | null;
+  /** What `initialSettings` were last taken from; see `AccountSettingsBase`. */
+  initialBase?: AccountSettingsBase;
+  /** Where the tabs of this browser keep each account's newest sharing click. */
+  sharingClicks?: SharingClickStore;
   api: {
-    getSettings(): Promise<AppSettingsResponse>;
-    updateSettings(
-      request: UpdateAppSettingsRequest
-    ): Promise<AppSettingsResponse>;
+    getSettings(): Promise<AccountSettingsRead>;
+    updateSettings(request: AccountSettingsSave): Promise<AppSettingsResponse>;
   };
   connectivity?: CloudSettingsAutosaveConnectivity;
   autosaveDelayMs?: number;
@@ -47,8 +60,11 @@ export interface CloudSettingsAutosaveOptions {
   onAccountSettings?: (response: AppSettingsResponse) => void;
   onLocalSettings?: (
     settings: AppSettings,
-    syncedRevision: number | null
+    syncedRevision: number | null,
+    base: AccountSettingsBase
   ) => void;
+  /** Another device's changes joined these settings: the page shows them. */
+  onSettings?: (settings: AppSettings) => void;
   onStatus?: (status: CloudSettingsAutosaveStatus) => void;
 }
 
@@ -61,7 +77,16 @@ interface PendingSave {
 interface ActiveSession {
   userId: string;
   epoch: number;
-  account: AppSettingsResponse;
+}
+
+export interface TakeAccountSettingsOptions {
+  /** What the page shows, when it may be ahead of the autosave. */
+  settings?: AppSettings;
+  /**
+   * A later read for an account already taken here. One no newer than the
+   * autosave's own last answer changes nothing.
+   */
+  refresh?: boolean;
 }
 
 type SaveResult =
@@ -99,12 +124,38 @@ function defaultKeptOnDeviceCheck(error: unknown): boolean {
 }
 
 /**
- * Serializes and coalesces cloud settings writes while keeping the device copy
- * authoritative until the server acknowledges the latest edit.
+ * What `account` holds, as far as this device can tell: `known` stands in
+ * for a sealed part it could not open. An answer to a write carries that
+ * part unopened too.
+ */
+function heldSettings(
+  account: AccountSettingsRead,
+  known: AppSettings
+): AppSettings {
+  if (account.held) return normalizeAppSettings(account.held);
+  return normalizeAppSettings(
+    account.held === null || account.sealedSettings
+      ? withAccountServerSettings(known, account.settings)
+      : account.settings
+  );
+}
+
+/**
+ * Serializes and coalesces cloud settings writes while keeping this device's
+ * edits until the server acknowledges the latest one.
+ *
+ * An edit is a field that differs from `#base`, what the account held when
+ * this device last took its settings (ADR-024 amendment 2026-12-22). Every
+ * save names the base's revision, so an account that moved on since answers
+ * with a conflict; its settings are then taken as the new base, under this
+ * device's edits, before anything is sent. No path sends a value nobody
+ * chose here over one another device saved.
+ *
+ * Project sharing also needs proof of a click (`SharingClicks`): any other
+ * "on" is dropped. An unsaved "off" is always an edit.
  *
  * `connectSession` deliberately creates a fresh epoch on every call. Call it
- * only at an authentication boundary; use `updateAccountSettings` when another
- * account operation merely returns fresher metadata for the same session.
+ * only at an authentication boundary.
  */
 export class CloudSettingsAutosave {
   readonly #options: CloudSettingsAutosaveOptions;
@@ -120,8 +171,12 @@ export class CloudSettingsAutosave {
   #editEpoch = 0;
   #currentSettings: AppSettings;
   #syncedRevision: number | null;
+  #base: AccountSettingsBase;
+  /** The settings this visit began with. */
+  readonly #initialSettings: AppSettings;
+  readonly #clicks: SharingClicks;
   #pending: PendingSave | null = null;
-  /** Saves taken off `#pending` and queued behind another, not yet sent. */
+  /** Saves taken off `#pending` and not yet answered. */
   readonly #queued = new Set<PendingSave>();
   #timer: ReturnType<typeof setTimeout> | null = null;
   #queue: Promise<SaveResult> = Promise.resolve({ state: 'stale' });
@@ -135,6 +190,7 @@ export class CloudSettingsAutosave {
 
   constructor(options: CloudSettingsAutosaveOptions) {
     this.#options = options;
+    this.#clicks = new SharingClicks(options.sharingClicks);
     this.#connectivity = options.connectivity ?? browserConnectivity();
     this.#autosaveDelayMs =
       options.autosaveDelayMs ?? SETTINGS_AUTOSAVE_DELAY_MS;
@@ -144,7 +200,17 @@ export class CloudSettingsAutosave {
     this.#isConflict = options.isConflict ?? defaultConflictCheck;
     this.#isKeptOnDevice = options.isKeptOnDevice ?? defaultKeptOnDeviceCheck;
     this.#currentSettings = options.initialSettings;
+    this.#initialSettings = options.initialSettings;
     this.#syncedRevision = options.initialSyncedRevision;
+    this.#base =
+      options.initialBase ??
+      (options.initialSyncedRevision === null
+        ? assumedSettingsBase()
+        : {
+            userId: null,
+            revision: options.initialSyncedRevision,
+            settings: options.initialSettings
+          });
     this.#unsubscribeConnectivity = this.#connectivity.subscribe((online) =>
       this.#handleConnectivityChange(online)
     );
@@ -174,38 +240,228 @@ export class CloudSettingsAutosave {
     );
   }
 
-  connectSession(userId: string, account: AppSettingsResponse): void {
+  connectSession(userId: string, account: AccountSettingsRead): void {
     this.#assertUsable();
-    const epoch = ++this.#sessionEpoch;
-    if (this.#pending?.userId && this.#pending.userId !== userId) {
-      // Never carry one account's queued write into another account. The local
-      // copy remains dirty and continues to be the device source of truth.
-      this.#pending = null;
-    } else if (this.#pending) {
-      this.#pending.userId = userId;
-    }
-    this.#session = { userId, epoch, account };
-    this.#automaticRetries = 0;
-    this.#lastFailedEditEpoch = null;
-    // An edit queued before the session (made signed out, say) is said as
-    // it is: saving, or paused offline, never as synced.
-    if (this.#pending) {
-      const online = this.#connectivity.isOnline();
-      this.#options.onStatus?.({ state: online ? 'pending' : 'offline' });
-      if (online) this.#armTimer(0);
-    }
+    // Normally the page took the account's settings already.
+    if (this.#base.userId !== userId || this.#base.revision === null)
+      this.#take(userId, account);
+    this.#connect(userId);
   }
 
-  updateAccountSettings(account: AppSettingsResponse): void {
-    if (this.#session) {
-      this.#session.account = account;
+  #connect(userId: string): void {
+    if (this.#pending) this.#pending.userId = userId;
+    this.#session = { userId, epoch: ++this.#sessionEpoch };
+    this.#automaticRetries = 0;
+    this.#lastFailedEditEpoch = null;
+    this.#sendPending();
+  }
+
+  /**
+   * An edit queued before the session (made signed out, say) is said as it
+   * is: saving, or paused offline, never as synced.
+   */
+  #sendPending(): void {
+    if (!this.#pending || !this.#session) return;
+    const online = this.#connectivity.isOnline();
+    this.#options.onStatus?.({ state: online ? 'pending' : 'offline' });
+    if (online) this.#armTimer(0);
+  }
+
+  /**
+   * Takes `account`, just read for `userId`, under this device's edits: the
+   * page shows both, and what the account lacks is queued. Settings that
+   * belong to another account are never carried into this one; the account's
+   * own replace them. Returns whether anything is left to save.
+   */
+  takeAccountSettings(
+    userId: string,
+    account: AccountSettingsRead,
+    options: TakeAccountSettingsOptions = {}
+  ): boolean {
+    this.#assertUsable();
+    // Read after another tab switched accounts.
+    if (account.userId !== undefined && account.userId !== userId)
+      return this.hasPendingChanges;
+    if (this.#session && this.#session.userId !== userId) this.endSession();
+    if (this.#savesInFlight > 0 && this.#session) {
+      // The save may already be in `account`, or not: its answer says.
+      const epoch = this.#sessionEpoch;
+      void this.#queue.then(() => {
+        if (!this.#disposed && this.#sessionEpoch === epoch)
+          this.takeAccountSettings(userId, account, {
+            refresh: options.refresh
+          });
+      });
+      return true;
     }
+    if (options.settings) this.#currentSettings = options.settings;
+    const { revision } = this.#base;
+    const nothingNewer =
+      options.refresh === true &&
+      this.#base.userId === userId &&
+      revision !== null &&
+      (account.revision < revision ||
+        // The same settings, unless this device can open more of them now.
+        (account.revision === revision && !account.held));
+    if (nothingNewer && this.#pending) return true;
+    this.#take(userId, nothingNewer ? null : account);
+    this.#sendPending();
+    return this.hasPendingChanges;
+  }
+
+  /** Notes the page's settings, and a sharing click among their changes. */
+  noteEdit(settings: AppSettings): void {
+    const { enabled } = settings.collaboration;
+    if (enabled !== this.#currentSettings.collaboration.enabled)
+      this.#clicks.note(
+        this.#base.userId,
+        enabled === true,
+        this.#base.revision ?? 0
+      );
+    this.#currentSettings = settings;
+  }
+
+  /**
+   * `settings` with the sharing switch as the newest click leaves it. `held`
+   * is what the account has at `revision`; null when it has nothing.
+   */
+  #followSharingClick(
+    settings: AppSettings,
+    userId: string | null,
+    held: AppSettings | null,
+    revision: number
+  ): AppSettings {
+    const { enabled } = settings.collaboration;
+    const on = this.#clicks.follow(
+      userId,
+      enabled === true,
+      held && held.collaboration.enabled === true,
+      revision
+    );
+    return on === enabled
+      ? settings
+      : {
+          ...settings,
+          collaboration: { ...settings.collaboration, enabled: on }
+        };
+  }
+
+  /** The same for every edit here not saved yet, over the present base. */
+  #followSharingClicks(): void {
+    const { userId, revision, settings: held } = this.#base;
+    const shown = this.#currentSettings;
+    this.rebaseUnsent((settings) =>
+      this.#followSharingClick(
+        settings,
+        userId,
+        revision ? held : null,
+        revision ?? 0
+      )
+    );
+    if (this.#currentSettings !== shown)
+      this.#options.onSettings?.(this.#currentSettings);
+  }
+
+  /**
+   * Makes `account` the base (null: it stays), and queues this device's
+   * settings when they differ from it or when the account may hold none.
+   */
+  #take(userId: string, account: AccountSettingsRead | null): void {
+    this.#clearTimer();
+    const foreign = account !== null && this.#rebaseOnto(userId, account);
+    if (!account) this.#followSharingClicks();
+    const settled =
+      foreign ||
+      (account?.synced !== false &&
+        // No settings yet: the first copy is saved, changed or not.
+        account?.revision !== 0 &&
+        // What an unanswered save sent may be what the account holds.
+        !this.#base.sent &&
+        // Nor may it have an "off" chosen here, or be as old as this.
+        !this.#clicks.holdsBack(userId, this.#base.revision ?? 0) &&
+        sameSettings(this.#currentSettings, this.#base.settings));
+    if (settled) {
+      const waited = this.#pending !== null;
+      this.#pending = null;
+      this.#syncedRevision = this.#base.revision;
+      if (waited && this.#session && this.#base.revision !== null)
+        this.#options.onStatus?.({
+          state: 'saved',
+          revision: this.#base.revision
+        });
+    } else {
+      this.#pending = {
+        settings: this.#currentSettings,
+        editEpoch: ++this.#editEpoch,
+        userId
+      };
+      this.#syncedRevision = null;
+    }
+    this.#automaticRetries = 0;
+    this.#lastFailedEditEpoch = null;
+    this.#keepLocal(this.#currentSettings);
+  }
+
+  /**
+   * Makes what `account` holds the base, and moves every setting not
+   * changed on this device to it. Returns whether the settings here were
+   * another account's, in which case all of them moved.
+   */
+  #rebaseOnto(userId: string, account: AccountSettingsRead): boolean {
+    const base = this.#base;
+    // Settings the person has changed from these are edits whatever the base
+    // says: it only guesses which stored settings are, or a save it does not
+    // know the answer of may have landed.
+    const since =
+      base.revision === null ? this.#initialSettings : (base.sent ?? null);
+    const foreign = base.userId !== null && base.userId !== userId;
+    const held = heldSettings(
+      account,
+      foreign ? defaultAppSettings() : base.settings
+    );
+    const holdsNone = !account.synced || account.revision === 0;
+    if (base.userId === null) this.#clicks.claim(userId);
+    if (!foreign && !holdsNone)
+      this.#clicks.settle(userId, held.collaboration.enabled, account.revision);
+    const rebase = (settings: AppSettings): AppSettings => {
+      if (foreign) return held;
+      if (holdsNone) return this.#followSharingClick(settings, userId, null, 0);
+      const merged = mergeSettingsOntoAccount(base.settings, settings, held);
+      const next = this.#followSharingClick(
+        since ? mergeSettingsOntoAccount(since, settings, merged) : merged,
+        userId,
+        held,
+        account.revision
+      );
+      return sameSettings(next, settings) ? settings : next;
+    };
+    const shown = this.#currentSettings;
+    this.rebaseUnsent(rebase);
+    this.#base = {
+      userId,
+      revision: account.revision,
+      settings: held,
+      ...(account.sealedSettings ? { sealed: true } : {}),
+      // Read before that save landed, if it did. What it left as it was
+      // follows the account, so it never reads as an edit.
+      ...(!foreign && base.sent && account.revision === base.revision
+        ? { sent: mergeSettingsOntoAccount(base.settings, base.sent, held) }
+        : {})
+    };
+    accountSettingsAdopted(userId, account);
+    if (this.#currentSettings !== shown)
+      this.#options.onSettings?.(this.#currentSettings);
+    return foreign;
+  }
+
+  #keepLocal(settings: AppSettings): void {
+    this.#options.onLocalSettings?.(settings, this.#syncedRevision, this.#base);
   }
 
   /** Adopts a server copy that the caller also selected as the device copy. */
   adoptSyncedSettings(
     settings: AppSettings,
-    account: AppSettingsResponse
+    account: AccountSettingsRead
   ): void {
     this.#assertUsable();
     this.#clearTimer();
@@ -215,20 +471,25 @@ export class CloudSettingsAutosave {
     this.#syncedRevision = account.revision;
     this.#automaticRetries = 0;
     this.#lastFailedEditEpoch = null;
+    this.#base = {
+      userId: this.#session?.userId ?? this.#base.userId,
+      revision: account.revision,
+      settings: heldSettings(account, this.#base.settings),
+      ...(account.sealedSettings ? { sealed: true } : {})
+    };
     if (this.#session) accountSettingsAdopted(this.#session.userId, account);
     if (this.#session) {
       this.#session = {
         userId: this.#session.userId,
-        epoch: ++this.#sessionEpoch,
-        account
+        epoch: ++this.#sessionEpoch
       };
     }
-    this.#options.onLocalSettings?.(settings, account.revision);
+    this.#keepLocal(settings);
   }
 
   /**
-   * Rewrites every save not yet sent — the pending edit and any queued
-   * behind the request in flight — with `rebase`. A save that merged onto
+   * Rewrites every save not yet answered — the pending edit, the one in
+   * flight and any queued behind it — with `rebase`. A save that merged onto
    * the account's sealed settings answers with settings the page then
    * shows; a snapshot taken before that answer would otherwise send the
    * device's values for fields the merge took from the account.
@@ -257,7 +518,7 @@ export class CloudSettingsAutosave {
 
   schedule(settings: AppSettings, delay = this.#autosaveDelayMs): void {
     this.#assertUsable();
-    this.#currentSettings = settings;
+    this.noteEdit(settings);
     this.#editEpoch += 1;
     this.#syncedRevision = null;
     this.#automaticRetries = 0;
@@ -267,7 +528,7 @@ export class CloudSettingsAutosave {
       editEpoch: this.#editEpoch,
       userId: this.#session?.userId ?? null
     };
-    this.#options.onLocalSettings?.(settings, null);
+    this.#keepLocal(settings);
     this.#clearTimer();
 
     if (!this.#session) {
@@ -367,7 +628,7 @@ export class CloudSettingsAutosave {
       return await erase();
     } finally {
       if (session && this.#sessionEpoch === epoch && this.#session === null) {
-        this.connectSession(session.userId, session.account);
+        this.#connect(session.userId);
       }
     }
   }
@@ -383,20 +644,50 @@ export class CloudSettingsAutosave {
     this.#session = null;
   }
 
+  /**
+   * Sends `next` over the account as the base has it, and notes how the
+   * newest sharing click fared.
+   */
+  async #send(next: PendingSave): Promise<AppSettingsResponse> {
+    const expectedRevision = this.#base.revision ?? 0;
+    const answered = this.#clicks.sending(next.userId, expectedRevision);
+    // After that write, which shows whether storage can be relied on.
+    this.#followSharingClicks();
+    const sending = next.settings;
+    const { settings, sent = settings } = this.#base;
+    // Kept before the answer: a reload may come first.
+    this.#base = {
+      ...this.#base,
+      sent: mergeSettingsOntoAccount(settings, next.settings, sent)
+    };
+    this.#keepLocal(this.#currentSettings);
+    try {
+      const response = await this.#options.api.updateSettings({
+        settings: sending,
+        expectedRevision,
+        ...(this.#base.sealed ? { base: this.#base.settings } : {})
+      });
+      answered(response.revision, sending.collaboration.enabled);
+      return response;
+    } catch (error) {
+      if (error instanceof SettingsSealDeferredError)
+        answered(error.savedRevision, sending.collaboration.enabled);
+      else if (this.#isConflict(error)) answered(null);
+      throw error;
+    }
+  }
+
   async #persist(next: PendingSave, sessionEpoch: number): Promise<SaveResult> {
-    this.#queued.delete(next);
     if (!this.#isActiveSession(sessionEpoch, next.userId)) {
+      this.#queued.delete(next);
       return { state: 'stale' };
     }
+    const { userId } = this.#session!;
 
     try {
-      let session = this.#session!;
       let response: AppSettingsResponse;
       try {
-        response = await this.#options.api.updateSettings({
-          settings: next.settings,
-          expectedRevision: session.account.revision
-        });
+        response = await this.#send(next);
       } catch (error) {
         if (!this.#isConflict(error)) {
           throw error;
@@ -405,24 +696,58 @@ export class CloudSettingsAutosave {
         if (!this.#isActiveSession(sessionEpoch, next.userId)) {
           return { state: 'stale' };
         }
-        session = this.#session!;
-        session.account = currentAccount;
+        if (
+          currentAccount.userId !== undefined &&
+          currentAccount.userId !== userId
+        ) {
+          // Another tab signed in to another account.
+          throw new Error(
+            'The signed-in account changed. Reload to save your settings.',
+            { cause: error }
+          );
+        }
         this.#options.onAccountSettings?.(currentAccount);
-        response = await this.#options.api.updateSettings({
-          settings: next.settings,
-          expectedRevision: currentAccount.revision
-        });
+        this.#rebaseOnto(userId, currentAccount);
+        response = await this.#send(next);
       }
 
       if (!this.#isActiveSession(sessionEpoch, next.userId)) {
         return { state: 'stale' };
       }
-      this.#session!.account = response;
+      this.#base = {
+        userId,
+        revision: response.revision,
+        // A sealed save may have merged what another device sealed.
+        settings: response.sealedSettings ? response.settings : next.settings,
+        ...(response.sealedSettings ? { sealed: true } : {})
+      };
       this.#options.onAccountSettings?.(response);
+      const shown = this.#currentSettings;
+      this.#followSharingClicks();
+      // Another tab turned sharing off while this save was on its way.
+      if (this.#currentSettings !== shown)
+        this.schedule(this.#currentSettings, 0);
       return { state: 'saved', response };
     } catch (error) {
       if (!this.#isActiveSession(sessionEpoch, next.userId)) {
         return { state: 'stale' };
+      }
+      if (
+        error instanceof SettingsSealDeferredError &&
+        error.savedRevision !== null
+      ) {
+        // The readable part is the account's now, the sharing switch with
+        // it: left out of the base, it would be sent again as an edit over
+        // what another device saves next.
+        this.#base = {
+          ...this.#base,
+          revision: error.savedRevision,
+          settings: withAccountServerSettings(
+            this.#base.settings,
+            next.settings
+          ),
+          sent: undefined
+        };
       }
       if (next.editEpoch === this.#editEpoch && !this.#pending) {
         this.#pending = next;
@@ -431,9 +756,11 @@ export class CloudSettingsAutosave {
         this.#lastFailureKeptOnDevice = this.#isKeptOnDevice(error);
       }
       this.#syncedRevision = null;
-      this.#options.onLocalSettings?.(this.#currentSettings, null);
+      this.#keepLocal(this.#currentSettings);
       this.#options.onStatus?.({ state: 'error', error });
       return { state: 'failed' };
+    } finally {
+      this.#queued.delete(next);
     }
   }
 
@@ -443,14 +770,14 @@ export class CloudSettingsAutosave {
       this.#lastFailedEditEpoch = null;
       if (next.editEpoch === this.#editEpoch && !this.#pending) {
         this.#syncedRevision = result.response.revision;
-        this.#options.onLocalSettings?.(
-          next.settings,
-          result.response.revision
-        );
+        this.#keepLocal(next.settings);
         this.#options.onStatus?.({
           state: 'saved',
           revision: result.response.revision
         });
+      } else {
+        // A newer edit waits, over what the account now holds.
+        this.#keepLocal(this.#currentSettings);
       }
       return;
     }
@@ -511,47 +838,5 @@ export class CloudSettingsAutosave {
     if (this.#disposed) {
       throw new Error('Cloud settings autosave has been disposed.');
     }
-  }
-}
-
-export interface RouteMismatchRefreshOptions {
-  controller: CloudSettingsAutosave | null;
-  getSettings(): Promise<AppSettingsResponse>;
-  /** False once the session the refusal came from has ended or switched. */
-  isCurrent(): boolean;
-  /** Shows the account's copy (its route, credential and revision). */
-  showAccount(account: AppSettingsResponse): void;
-  /** Takes the account's copy as this device's settings. */
-  adoptSettings(settings: AppSettings): void;
-}
-
-/**
- * The refresh after the Worker refused a proposal's route
- * (`ASSISTANT_ROUTE_MISMATCH`): once a save in flight has settled, reads
- * the account's settings again and takes them as this device's copy only
- * when the autosave holds nothing unsaved and the copy is not older than
- * its last save ({@link CloudSettingsAutosave.canAdoptServerCopy}). An
- * edit queued, in flight or failed is never overwritten, and its save
- * keeps its own completion: its error, retry and conflict merge (review
- * round 7).
- */
-export async function refreshSettingsAfterRouteMismatch(
-  options: RouteMismatchRefreshOptions
-): Promise<void> {
-  const { controller } = options;
-  await controller?.whenIdle();
-  let remote: AppSettingsResponse;
-  try {
-    remote = await options.getSettings();
-  } catch {
-    return;
-  }
-  if (!options.isCurrent()) return;
-  // A save that landed during the read already showed a newer copy.
-  const saved = controller?.syncedRevision ?? null;
-  if (saved === null || remote.revision >= saved) options.showAccount(remote);
-  if (remote.synced && controller?.canAdoptServerCopy(remote)) {
-    options.adoptSettings(remote.settings);
-    controller.adoptSyncedSettings(remote.settings, remote);
   }
 }

@@ -198,7 +198,7 @@ describe('CloudDataDeletionDialog', () => {
     ).not.toBeInTheDocument();
     expect(
       screen.getByText(
-        /Profile deletion does not revoke collaborator access to 2 retained end-to-end encrypted projects\./
+        /Profile deletion does not revoke collaborator access to 2 retained end-to-end encrypted projects\. Share links to those projects will stop working\./
       )
     ).toBeVisible();
   });

@@ -92,7 +92,7 @@ describe('privacy policy page', () => {
     expect(document.querySelector('h1')?.textContent?.trim()).toBe(
       'Privacy policy'
     );
-    expect(pageText()).toContain('Effective November 30, 2026');
+    expect(pageText()).toContain('Effective December 22, 2026');
     // The security policy refuses analytics the edge could inject, and the
     // page says so instead of saying it allows them.
     expect(pageText()).toContain('blocks every other third-party script');
@@ -124,6 +124,7 @@ describe('privacy policy page', () => {
       'analytics',
       'cookies',
       'email',
+      'payments',
       'processors',
       'retention',
       'deletion',
@@ -233,6 +234,79 @@ describe('privacy policy page', () => {
     expect(sectionText('assistant')).toContain('up to 12 earlier turns');
   });
 
+  it('covers both hosted channels and the native apps', () => {
+    renderPolicy();
+    const scope = sectionText('who-we-are');
+    for (const covered of ['zcad.app', 'beta.zcad.app', 'macOS', 'iPhone'])
+      expect(scope).toContain(covered);
+    // Nothing deletes an App Attest key record, and the policy says so. When
+    // that changes, update sections 15 and 17 with it.
+    const auth = readFileSync(
+      resolve(REPO_ROOT, 'apps/web/worker/auth.ts'),
+      'utf8'
+    );
+    const deletion = readFileSync(
+      resolve(REPO_ROOT, 'apps/web/worker/accountDeletion.ts'),
+      'utf8'
+    );
+    expect(auth).toContain('INSERT INTO ios_app_attest_keys');
+    expect(auth + deletion).not.toMatch(/DELETE FROM ios_app_attest_keys/);
+    expect(sectionText('desktop')).toContain(
+      'We keep this record without a set expiry'
+    );
+    expect(sectionText('retention')).toContain('App Attest key records');
+  });
+
+  it('names every cookie the server sets and how long it lasts', () => {
+    renderPolicy();
+    const cookies = sectionText('cookies');
+    const worker = ['auth.ts', 'sessionCredentials.ts']
+      .map((file) =>
+        readFileSync(resolve(REPO_ROOT, 'apps/web/worker', file), 'utf8')
+      )
+      .join('\n');
+    const names = new Set(worker.match(/__Host-\w+/g));
+    // Testers on beta only: set for whoever holds a secret token
+    // (docs/qa/temporary-turnstile-capability.md), never by signing in.
+    expect(names.delete('__Host-openzcad_qa_turnstile')).toBe(true);
+    expect(names).toContain(SESSION_COOKIE_NAME);
+    expect(names.size).toBe(2);
+    for (const name of names) expect(cookies).toContain(name);
+    const knownDeviceSeconds = sourceConstant(
+      'apps/web/worker/auth.ts',
+      'KNOWN_DEVICE_MAX_AGE_SECONDS'
+    );
+    expect(cookies).toContain(
+      `lasts ${knownDeviceSeconds / 86_400} days and stays after you sign out or delete your account`
+    );
+  });
+
+  it('covers comments, connected agents and device use', () => {
+    renderPolicy();
+    expect(sectionText('projects')).toContain('measurements, comments');
+    const encrypted = sectionText('encrypted-projects');
+    expect(encrypted).toContain('measurements, comments');
+    expect(encrypted).toContain('first and last day each device was recorded');
+    expect(sectionText('sharing')).toContain(
+      'without an account, under a name'
+    );
+    expect(sectionText('assistant')).toContain('Your own AI agent');
+    // Deleting only the profile keeps the account's comments.
+    expect(sectionText('deletion')).toContain('Comments you wrote stay');
+    // `project_comments.parent_id` cascades, whoever wrote the reply.
+    expect(sectionText('deletion')).toContain(
+      'A thread you started goes with every reply in it'
+    );
+    // Migration 0087 clears the resolver with the account.
+    expect(sectionText('deletion')).toContain(
+      'threads you marked resolved stay resolved, without your name'
+    );
+    // `AgentRelayAccount.erase`, for both the profile and all data.
+    expect(sectionText('assistant')).toContain(
+      'or when you delete your cloud profile or all cloud data'
+    );
+  });
+
   it('matches the official deployment configuration', () => {
     renderPolicy();
     const official = wranglerConfig(resolve(REPO_ROOT, 'wrangler.jsonc'));
@@ -305,6 +379,36 @@ describe('privacy policy page', () => {
     expect(sectionText('analytics')).toContain(
       'always on for the hosted service'
     );
+  });
+
+  // Paid plans are not on sale yet (docs/plans/welcome-and-plans.md). The
+  // policy names Stripe as their payment processor ahead of launch, in the
+  // future tense; when checkout ships, rewrite section 13 in the present tense.
+  it('names Stripe as the payment processor for paid plans', () => {
+    renderPolicy();
+    const payments = sectionText('payments').replace(/\s+/g, ' ');
+    expect(payments).toContain('Premium, our paid plan, is not on sale yet');
+    expect(payments).toContain('payments will be processed by Stripe');
+    expect(payments).toContain(
+      'we will not receive or store your full card number'
+    );
+    // The link to Stripe's own policy sits in section 13, before the next
+    // heading, not anywhere later on the page.
+    const sectionLinks: string[] = [];
+    for (
+      let node = document.getElementById('payments')?.nextElementSibling;
+      node && node.tagName !== 'H2';
+      node = node.nextElementSibling
+    ) {
+      for (const link of node.querySelectorAll('a[href]')) {
+        sectionLinks.push(link.getAttribute('href') ?? '');
+      }
+    }
+    expect(sectionLinks).toContain('https://stripe.com/privacy');
+    const processors = sectionText('processors');
+    expect(processors).toContain('Stripe');
+    expect(sectionText('retention')).toContain('Billing records');
+    expect(sectionText('transfers')).toContain('Stripe');
   });
 
   it.each(['wrangler.jsonc', 'apps/web/wrangler.jsonc'])(

@@ -6,6 +6,7 @@ import { verbIcon } from '../SelectionRail';
 import type { CompactBuildProps } from './compactSlots';
 import { TrayCaption } from './CompactTray';
 import { trayVerbLabel } from './shortLabels';
+import { TOOL_NAME_ATTRIBUTE, TOOL_NAMES_SIDE_ATTRIBUTE } from './ToolNames';
 
 /** How long a disabled verb's reason stays after the tap that asked. */
 export const TRAY_REASON_MS = 4000;
@@ -48,11 +49,20 @@ export function ContextTray({
   build,
   allToolsOpen,
   onAllTools,
-  onReason
+  onLaunch,
+  onReason,
+  iconOnly = false
 }: {
   build: CompactBuildProps;
+  /**
+   * An iPad's tray (U13): fixed-size icons with no word under them; each
+   * name stands above its button on demand, or always (`ToolNames`).
+   */
+  iconOnly?: boolean;
   allToolsOpen: boolean;
   onAllTools(): void;
+  /** Release the inspector for an enabled tool or selection action. */
+  onLaunch?(): void;
   /**
    * A disabled verb's reason came (true) or went (false). The reason stands
    * under the row, below the peek's fold, so the sheet makes room for it
@@ -76,7 +86,12 @@ export function ContextTray({
     ? []
     : trayTools(build.context, build.availability, build.recentTools);
   return (
-    <div className="compact-tray" role="group" aria-label="Build tray">
+    <div
+      className={`compact-tray${iconOnly ? ' is-icon-only' : ''}`}
+      role="group"
+      aria-label="Build tray"
+      {...(iconOnly ? { [TOOL_NAMES_SIDE_ATTRIBUTE]: 'above' } : {})}
+    >
       <div className="compact-tray-row">
         <div className="compact-tray-verbs">
           {pick
@@ -93,13 +108,20 @@ export function ContextTray({
                     aria-pressed={verb.pressed}
                     aria-disabled={!enabled}
                     title={verb.title}
+                    {...(iconOnly
+                      ? { [TOOL_NAME_ATTRIBUTE]: trayVerbLabel(verb) }
+                      : {})}
                     onClick={() => {
-                      if (enabled) pick.onVerb(verb.id);
-                      else showReason(verb.title || `${verb.label} is off`);
+                      if (enabled) {
+                        onLaunch?.();
+                        pick.onVerb(verb.id);
+                      } else showReason(verb.title || `${verb.label} is off`);
                     }}
                   >
                     {verbIcon(verb)}
-                    <TrayCaption label={trayVerbLabel(verb)} />
+                    {iconOnly ? null : (
+                      <TrayCaption label={trayVerbLabel(verb)} />
+                    )}
                   </button>
                 );
               })
@@ -115,13 +137,20 @@ export function ContextTray({
                     aria-label={TOOL_META[tool].label}
                     aria-disabled={disabled !== null}
                     title={toolTitle(tool, build.availability, null)}
+                    {...(iconOnly
+                      ? { [TOOL_NAME_ATTRIBUTE]: compactToolLabel(tool) }
+                      : {})}
                     onClick={() => {
-                      if (disabled === null) build.onLaunchTool(tool);
-                      else showReason(disabled);
+                      if (disabled === null) {
+                        onLaunch?.();
+                        build.onLaunchTool(tool);
+                      } else showReason(disabled);
                     }}
                   >
                     {TOOL_META[tool].icon}
-                    <TrayCaption label={compactToolLabel(tool)} />
+                    {iconOnly ? null : (
+                      <TrayCaption label={compactToolLabel(tool)} />
+                    )}
                   </button>
                 );
               })}
@@ -132,11 +161,14 @@ export function ContextTray({
           aria-label="All tools"
           aria-expanded={allToolsOpen}
           onClick={onAllTools}
+          {...(iconOnly ? { [TOOL_NAME_ATTRIBUTE]: 'All tools' } : {})}
         >
           <LayoutGrid size={22} aria-hidden="true" />
-          <span className="compact-tray-label" aria-hidden="true">
-            Tools
-          </span>
+          {iconOnly ? null : (
+            <span className="compact-tray-label" aria-hidden="true">
+              Tools
+            </span>
+          )}
         </button>
       </div>
       {reason ? (

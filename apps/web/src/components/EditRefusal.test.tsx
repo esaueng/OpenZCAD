@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from 'vitest';
 import type { SelectionCalloutOperation } from '../lib/selectionCallout';
 import { enterSkipsExactEntry } from '../lib/exactEntryShortcut';
 import { EditRefusal } from './EditRefusal';
+import { COMPACT_SHEET_RAISE_EVENT } from './compact/compactSlots';
+import { CHANGE_IN_SOURCE_FILE } from '../lib/refusalLanguage';
 
 function refused(
   overrides: Partial<SelectionCalloutOperation> = {}
@@ -210,4 +212,79 @@ describe('EditRefusal in the display unit', () => {
       screen.getAllByRole('button', { name: 'Try 0.49996 in' }).length
     ).toBeGreaterThan(0);
   });
+});
+
+// Issue #3309: in the compact sheet a refused drag's line stood at peek with
+// its Why? cut off under it, and the explanation it opened stood below the
+// fold. The refusal now asks the sheet for room, as a command's does.
+describe('EditRefusal in the compact sheet', () => {
+  it('asks the sheet for room when it appears and when its Why opens', () => {
+    const raises: string[] = [];
+    const host = document.createElement('div');
+    host.addEventListener(COMPACT_SHEET_RAISE_EVENT, (event) =>
+      raises.push((event as CustomEvent<string>).detail)
+    );
+    document.body.append(host);
+    const { rerender } = render(
+      <EditRefusal operation={refused()} variant="control" unitLabel="mm" />,
+      { container: host }
+    );
+    expect(raises).toEqual(['half']);
+    const why = screen.getByRole('button', { name: 'Why?' });
+    fireEvent.click(why);
+    expect(raises).toEqual(['half', 'half']);
+    // The explanation stays the accessible group Why? controls.
+    expect(why).toHaveAttribute('aria-expanded', 'true');
+    expect(
+      screen.getByRole('group', { name: 'Can’t resize this cylinder here' })
+    ).toHaveTextContent('Refused.');
+    // Rendering the same refusal again asks for nothing more.
+    rerender(
+      <EditRefusal operation={refused()} variant="control" unitLabel="mm" />
+    );
+    expect(raises).toEqual(['half', 'half']);
+    host.remove();
+  });
+});
+
+// Review of #3314: a held drag of an imported tee's wall reports its
+// refusal whole (`reportRadiusPreviewFailure`). Its Why explains all of it,
+// the way out included, wherever the refusal stands.
+describe('a held imported-wall refusal', () => {
+  const cause =
+    "This wall meets another curved face along a curve, such as where a tee's branch joins its run. Resizing can't follow that curve yet.";
+  const held = refused({
+    error: {
+      message: `${cause} ${CHANGE_IN_SOURCE_FILE}`,
+      detail:
+        'offset: move-face does not support face Id(1) (cylinder): partial-wall boundaries must be lines and circles',
+      category: 'unsupported',
+      code: 'unsupported_move_face'
+    }
+  });
+
+  it.each(['control', 'bar'] as const)(
+    'explains the cause and the way out in full (%s)',
+    (variant) => {
+      const sheet = document.createElement('div');
+      // The compact sheet's page, which the bar stands in on a phone.
+      if (variant === 'bar') sheet.className = 'compact-sheet';
+      document.body.append(sheet);
+      render(
+        <EditRefusal operation={held} variant={variant} unitLabel="mm" />,
+        {
+          container: sheet
+        }
+      );
+      const why = screen.getByRole('button', { name: 'Why?' });
+      fireEvent.click(why);
+      expect(why).toHaveAttribute('aria-expanded', 'true');
+      const card = document.getElementById(why.getAttribute('aria-controls')!);
+      expect(card).toHaveAttribute('role', 'group');
+      expect(card).toHaveTextContent(cause);
+      expect(card).toHaveTextContent(CHANGE_IN_SOURCE_FILE);
+      expect(card).not.toHaveTextContent(/History instead/);
+      sheet.remove();
+    }
+  );
 });

@@ -34,6 +34,7 @@ button.command-rail.selection-rail-verb[aria-pressed='true'],
 .compact-choice[aria-checked='true'],
 .compact-relation-chip[aria-pressed='true'],
 .compact-menu-row[aria-pressed='true'],
+.inspect-palette-button[aria-pressed='true'],
 .command-tile.active {
   color: var(--color-on-accent);
   background: var(--color-accent);
@@ -63,6 +64,7 @@ button.command-rail.selection-rail-verb[aria-pressed='true'],
     .compact-choice[aria-checked='true'],
     .compact-relation-chip[aria-pressed='true'],
     .compact-menu-row[aria-pressed='true'],
+    .inspect-palette-button[aria-pressed='true'],
     .command-tile.active
   )
   :not(.rail-count, .sketch-relation-name, .sketch-relation-name *) {
@@ -752,7 +754,7 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
 
 /* A sheet dragged over the current tab still marks where it lands. */
 .drawing-sheet-tab.active.is-drop-target {
-  box-shadow: inset 2px 0 0 var(--color-on-accent);
+  box-shadow: inset 0 0 0 2px var(--color-on-accent);
 }
 
 /* On and off switch at once, by property (motion.css's default and its
@@ -925,6 +927,7 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
     .compact-choice[aria-checked='true'],
     .compact-relation-chip[aria-pressed='true'],
     .compact-menu-row[aria-pressed='true'],
+    .inspect-palette-button[aria-pressed='true'],
     .command-tile.active,
     .oz-segment:is(
       [aria-pressed='true'],
@@ -1019,6 +1022,7 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
       .compact-choice[aria-checked='true'],
       .compact-relation-chip[aria-pressed='true'],
       .compact-menu-row[aria-pressed='true'],
+      .inspect-palette-button[aria-pressed='true'],
       .command-tile.active,
       .oz-segment:is(
         [aria-pressed='true'],
@@ -1098,6 +1102,7 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
       .compact-choice[aria-checked='true'],
       .compact-relation-chip[aria-pressed='true'],
       .compact-menu-row[aria-pressed='true'],
+      .inspect-palette-button[aria-pressed='true'],
       .command-tile.active,
       .oz-segment:is(
         [aria-pressed='true'],
@@ -1177,6 +1182,7 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
       .compact-choice[aria-checked='true'],
       .compact-relation-chip[aria-pressed='true'],
       .compact-menu-row[aria-pressed='true'],
+      .inspect-palette-button[aria-pressed='true'],
       .command-tile.active,
       .oz-segment:is(
         [aria-pressed='true'],
@@ -1256,6 +1262,7 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
     .compact-choice[aria-checked='true'],
     .compact-relation-chip[aria-pressed='true'],
     .compact-menu-row[aria-pressed='true'],
+    .inspect-palette-button[aria-pressed='true'],
     .command-tile.active,
     .oz-segment:is(
       [aria-pressed='true'],
@@ -1334,6 +1341,7 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
     .compact-choice[aria-checked='true'],
     .compact-relation-chip[aria-pressed='true'],
     .compact-menu-row[aria-pressed='true'],
+    .inspect-palette-button[aria-pressed='true'],
     .command-tile.active,
     .oz-segment:is(
       [aria-pressed='true'],
@@ -1429,6 +1437,7 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
       .compact-choice[aria-checked='true'],
       .compact-relation-chip[aria-pressed='true'],
       .compact-menu-row[aria-pressed='true'],
+      .inspect-palette-button[aria-pressed='true'],
       .command-tile.active,
       .oz-segment:is(
         [aria-pressed='true'],
@@ -1549,6 +1558,7 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
       .compact-choice[aria-checked='true'],
       .compact-relation-chip[aria-pressed='true'],
       .compact-menu-row[aria-pressed='true'],
+      .inspect-palette-button[aria-pressed='true'],
       .command-tile.active,
       .oz-segment:is(
         [aria-pressed='true'],
@@ -1633,6 +1643,7 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
     .compact-choice[aria-checked='true'],
     .compact-relation-chip[aria-pressed='true'],
     .compact-menu-row[aria-pressed='true'],
+    .inspect-palette-button[aria-pressed='true'],
     .command-tile.active,
     .oz-segment:is(
       [aria-pressed='true'],
@@ -1717,6 +1728,7 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
       .compact-choice[aria-checked='true'],
       .compact-relation-chip[aria-pressed='true'],
       .compact-menu-row[aria-pressed='true'],
+      .inspect-palette-button[aria-pressed='true'],
       .command-tile.active,
       .oz-segment:is(
         [aria-pressed='true'],
@@ -1892,6 +1904,7 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
       .compact-choice[aria-checked='true'],
       .compact-relation-chip[aria-pressed='true'],
       .compact-menu-row[aria-pressed='true'],
+      .inspect-palette-button[aria-pressed='true'],
       .command-tile.active,
       .oz-segment:is(
         [aria-pressed='true'],
@@ -1983,6 +1996,7 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
       .compact-choice[aria-checked='true'],
       .compact-relation-chip[aria-pressed='true'],
       .compact-menu-row[aria-pressed='true'],
+      .inspect-palette-button[aria-pressed='true'],
       .command-tile.active,
       .oz-segment:is(
         [aria-pressed='true'],
@@ -2126,6 +2140,7 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
       .compact-choice[aria-checked='true'],
       .compact-relation-chip[aria-pressed='true'],
       .compact-menu-row[aria-pressed='true'],
+      .inspect-palette-button[aria-pressed='true'],
       .command-tile.active,
       .oz-segment:is(
         [aria-pressed='true'],
