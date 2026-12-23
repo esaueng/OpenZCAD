@@ -8,12 +8,14 @@ import {
 } from '@openzcad/document-core';
 import { toUserId } from '@openzcad/shared';
 import {
+  blendEdgesInPlace,
   createPrimitiveInPlace,
   createProject,
   enableFullRender,
   expect,
   promptField,
   revealModelPanel,
+  selectBodyFromObjects,
   stubApi,
   test
 } from './openzcad-fixtures';
@@ -328,6 +330,52 @@ test('isolation survives a new body, restores earlier visibility and is never sa
   });
   await expect(
     objects.getByRole('button', { name: 'Hide body Upper' })
+  ).toBeAttached();
+  await expect(objects.locator('.hidden-body')).toHaveCount(2);
+});
+
+// #2268: a Fillet consumes the isolated body and makes its one successor
+// under a new id. Isolation ended with "is no longer in the model" and showed
+// every other body; it now carries over to the filleted body.
+test('isolation follows a body through a fillet that replaces it', async ({
+  page
+}) => {
+  test.setTimeout(180_000);
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await openModel(page);
+  const objects = page.getByRole('list', { name: 'Objects' });
+  const status = page.getByRole('contentinfo');
+  await expect(objects.getByRole('listitem')).toHaveCount(4);
+  await objects.getByRole('button', { name: 'Hide body Spare' }).click();
+  await objects.getByRole('button', { name: 'Isolate body Plate' }).click();
+  const exitPlate = objects.getByRole('button', {
+    name: 'Exit isolation of Plate'
+  });
+  await expect(exitPlate).toBeAttached();
+  await expect(objects.locator('.hidden-body')).toHaveCount(3);
+
+  await selectBodyFromObjects(page, 'Plate');
+  await blendEdgesInPlace(page, { tool: 'Fillet', allEdges: 12, size: '1' });
+  await expect(
+    page.locator('.feature-row', { hasText: /Fillet/ })
+  ).toBeAttached({ timeout: 20_000 });
+  await revealModelPanel(page, 'Objects');
+  await expect(exitPlate).toBeAttached({ timeout: 20_000 });
+  await expect(status).not.toContainText('Left isolation');
+  await expect(
+    objects.getByRole('button', { name: 'Show body Upper' })
+  ).toBeAttached();
+  await expect(objects.locator('.hidden-body')).toHaveCount(3);
+
+  // Exit puts back the visibility from before isolating, as it would have
+  // for the body before the fillet.
+  await exitPlate.click();
+  await expect(exitPlate).toHaveCount(0);
+  await expect(
+    objects.getByRole('button', { name: 'Hide body Upper' })
+  ).toBeAttached();
+  await expect(
+    objects.getByRole('button', { name: 'Show body Spare' })
   ).toBeAttached();
   await expect(objects.locator('.hidden-body')).toHaveCount(2);
 });
