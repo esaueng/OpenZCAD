@@ -14,7 +14,7 @@ import {
 import { AssemblyPlayer, playerStudies } from '../assembly/AssemblyPlayer';
 import type { MotionStudyExportTarget } from '../assembly/MotionStudyExport';
 import { MotionStudyTimelineSlot } from '../assembly/MotionStudyTimelineSlot';
-import { revealInside } from './BottomSheet';
+import { revealInside } from '../../lib/fieldReveal';
 import { useCompactTray } from './compactSlots';
 import {
   TrayPage,
