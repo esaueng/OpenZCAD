@@ -9698,7 +9698,11 @@ export function App() {
           goHome: () => handleGoHome(),
           destroy: (remove) =>
             destroyProjects([summarizeLocalDocument(made)], remove),
-          signedIn: session !== null,
+          deleteAccountCopy: session
+            ? (version) => api.deleteProject(made.projectId, version)
+            : null,
+          deleteDeviceCopy: (version) =>
+            deleteLocalProject(made.projectId, version),
           accountCopyGone: () =>
             forgetAccountCopies(new Set([made.projectId]), false),
           setStatus,
