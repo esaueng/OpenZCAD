@@ -1471,10 +1471,27 @@ test.describe('touch review followups', () => {
         const railButtons = page.locator(
           'button.command-rail, .instrument-rail .rail-button'
         );
+        const waiting: string[] = [];
         const touchSized = async (controls: Locator[]) => {
           for (const control of controls) {
             if (await railOmits(control, size.height, true)) {
               await expect(control).toBeHidden();
+              continue;
+            }
+            // Upright, the one column has room for two suggestions beside a
+            // command's card; the third waits in Tools (phone-stage.css).
+            if (
+              size.width <= 520 &&
+              (await control.evaluate((element) =>
+                element.matches(
+                  '.command-rail-suggested > button:nth-of-type(3)'
+                )
+              ))
+            ) {
+              await expect(control).toBeHidden();
+              waiting.push(
+                (await control.getAttribute('aria-label'))!.split(' — ')[0]!
+              );
               continue;
             }
             await reachable(control);
@@ -1507,6 +1524,14 @@ test.describe('touch review followups', () => {
           page.getByRole('button', { name: 'Close tools drawer', exact: true })
         );
         await expect(page.locator('.command-tile')).toHaveCount(TOOL_TILES);
+        expect(waiting).toHaveLength(size.width <= 520 ? 1 : 0);
+        for (const name of waiting) {
+          const tile = page
+            .locator('.command-tile')
+            .filter({ has: page.getByText(name, { exact: true }) });
+          await tile.scrollIntoViewIfNeeded();
+          await reachable(tile);
+        }
         const last = page.locator('.command-tile').last();
         await last.scrollIntoViewIfNeeded();
         await reachable(last);
