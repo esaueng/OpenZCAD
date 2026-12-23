@@ -33838,25 +33838,32 @@ export function App() {
   function askCreationFrame() {
     if (creating) setCreationFrameAsk((ask) => ask + 1);
   }
-  const [creationFrame, setCreationFrame] = useState<AutoFrameRequest | null>(
-    null
-  );
+  const [creationFrame, setCreationFrame] = useState<
+    AutoFrameRequest | 'cancelled' | null
+  >(null);
   const creationFrameAnswered = useRef(0);
+  /** The document the framed preview was built on. */
+  const creationFrameBase = useRef<number | null>(null);
   const inPlaceCanFinish = inPlace.canFinish;
   // A pattern's copies run on past the body it repeats: its first preview
-  // asks too, once, or the last copy opened under the rail and the bar.
-  const framedPattern = useRef<unknown>(null);
+  // asks too, or the last copy opened under the rail and the bar, and so
+  // does the first each new direction makes: along Z the copies stood under
+  // the header.
+  const framedPattern = useRef<string | null>(null);
   const patternStarting = inPlaceCreating && isInPlacePatternTool(inPlace.tool);
+  const patternRun = patternStarting
+    ? JSON.stringify([
+        inPlace.sessionId,
+        inPlace.slots.axis?.id,
+        ...['axis', 'axis2', 'axis3'].map((id) => inPlace.options[id]),
+        ...['dirX', 'dirY', 'dirZ'].map((id) => inPlace.values[id])
+      ])
+    : null;
   useEffect(() => {
-    if (
-      !patternStarting ||
-      !inPlaceCanFinish ||
-      framedPattern.current === inPlace.sessionId
-    )
-      return;
-    framedPattern.current = inPlace.sessionId;
-    setCreationFrameAsk((ask) => ask + 1);
-  }, [patternStarting, inPlace.sessionId, inPlaceCanFinish]);
+    if (!inPlaceCanFinish || framedPattern.current === patternRun) return;
+    framedPattern.current = patternRun;
+    if (patternRun !== null) setCreationFrameAsk((ask) => ask + 1);
+  }, [patternRun, inPlaceCanFinish]);
   useEffect(() => {
     if (creationFrameAsk === creationFrameAnswered.current) return;
     if (!creating) {
@@ -33873,6 +33880,7 @@ export function App() {
       : !regionExtrudePreview.lagging;
     if (!drawn || !previewDoc || !doc) return;
     creationFrameAnswered.current = creationFrameAsk;
+    creationFrameBase.current = doc.version;
     setCreationFrame({
       before: doc.derived.bodyRepresentations,
       after: previewDoc.derived.bodyRepresentations,
@@ -33891,9 +33899,17 @@ export function App() {
   ]);
   // A request is the running command's: once it ends, a viewport rebuilt
   // later (a hot update, a remount) must not frame its last preview again.
+  // Ended with the document as it was, the command was cancelled, and the
+  // view it was framed out of comes back. The document, not its bodies: a
+  // finished command's are still being built when it ends.
+  const documentVersion = doc?.version ?? null;
   useEffect(() => {
-    if (!creating) setCreationFrame(null);
-  }, [creating]);
+    if (creating) return;
+    const unchanged = creationFrameBase.current === documentVersion;
+    setCreationFrame((current) =>
+      current && current !== 'cancelled' && unchanged ? 'cancelled' : null
+    );
+  }, [creating, documentVersion]);
   /**
    * Takes a value entered on a command's keypad. Refused, the value goes
    * back to what the chip showed when entry opened, set or unset as it was.

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createElement, type ReactElement } from 'react';
 import { act, fireEvent, render } from '@testing-library/react';
 import type * as Three from 'three';
+import type { AutoFrameRequest } from '../lib/autoFrame';
 import type * as FitFrame from '../lib/fitFrame';
 import type { ModelViewerProps, SketchModeState } from './ModelViewer';
 import type { RequestClearStage } from '../lib/autoCamera';
@@ -1295,7 +1296,7 @@ describe('ModelViewer compact stage', () => {
         before: {},
         after: { plate },
         features: []
-      } as unknown as ModelViewerProps['creationFrame']
+      } as unknown as AutoFrameRequest
     };
   };
 
@@ -1346,9 +1347,9 @@ describe('ModelViewer compact stage', () => {
         ...props,
         bodies: [far, ...bodies],
         creationFrame: {
-          ...creationFrame!,
+          ...creationFrame,
           before: { far } as never,
-          after: { ...creationFrame!.after, far } as never
+          after: { ...creationFrame.after, far } as never
         }
       });
       settle();
@@ -1378,6 +1379,61 @@ describe('ModelViewer compact stage', () => {
     } finally {
       stage.view.unmount();
     }
+  });
+
+  // A Linear pattern framed its copies as it opened, and cancelled it left
+  // the box at 40% of its size.
+  describe('a command cancelled after its preview was framed', () => {
+    const framed = () => {
+      const props = viewerProps();
+      const stage = mount(props);
+      stage.rerender({ ...props, ...grown(200) });
+      settle();
+      expect(stage.glides).toHaveBeenCalledTimes(1);
+      return { props, stage };
+    };
+
+    it('gives back the view from before the framing', () => {
+      const { props, stage } = framed();
+      try {
+        // Framed again as its direction changes: still the first view's.
+        stage.rerender({ ...props, ...grown(900) });
+        settle();
+        expect(stage.glides).toHaveBeenCalledTimes(2);
+        stage.rerender({ ...props, creationFrame: 'cancelled' });
+        settle();
+        const { position, target } = props.initialView!;
+        near(settled(stage.glides).at(-1)!, [...position, ...target]);
+        expect(stage.glides).toHaveBeenCalledTimes(3);
+      } finally {
+        stage.view.unmount();
+      }
+    });
+
+    it('leaves a view the user has moved since', () => {
+      const { props, stage } = framed();
+      try {
+        swipe(stage.view);
+        stage.rerender({ ...props, creationFrame: 'cancelled' });
+        settle();
+        expect(stage.glides).toHaveBeenCalledTimes(1);
+      } finally {
+        stage.view.unmount();
+      }
+    });
+
+    it('stays where the made body was framed once it is committed', () => {
+      const { props, stage } = framed();
+      try {
+        stage.rerender({ ...props, bodies: grown(200).bodies });
+        settle();
+        stage.rerender({ ...props, creationFrame: 'cancelled' });
+        settle();
+        expect(stage.glides).toHaveBeenCalledTimes(1);
+      } finally {
+        stage.view.unmount();
+      }
+    });
   });
 
   describe('a zoom the screen was turned over', () => {

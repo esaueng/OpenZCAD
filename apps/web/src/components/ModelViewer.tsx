@@ -1608,9 +1608,10 @@ export interface ModelViewerProps {
   /**
    * A value typed for a command that is creating a body, with the preview
    * it built: a preview that left the clear stage is reframed into it. Never
-   * set for an edit, whose camera is the user's.
+   * set for an edit, whose camera is the user's. `cancelled` once that
+   * command ends having made nothing: the view from before comes back.
    */
-  creationFrame?: AutoFrameRequest | null;
+  creationFrame?: AutoFrameRequest | 'cancelled' | null;
   /**
    * Added to when something has just opened over the stage (the section
    * controls, an assistant proposal's preview): the model, previews
@@ -4123,6 +4124,12 @@ export function ModelViewer({
     point: { x: number; y: number; z: number };
   } | null>(null);
   const stageCameraRef = useRef(CLEAR_STAGE_CAMERA);
+  /** The view a creation preview was framed out of, for its command's cancel. */
+  const creationReturnRef = useRef<{
+    view: ViewportCameraState;
+    projection: ProjectionMode;
+    at: number;
+  } | null>(null);
   const sketchModeRef = useRef(sketchMode);
   sketchModeRef.current = sketchMode;
   // I40: selecting sketch geometry opens its editor beside the rail, over
@@ -18655,7 +18662,12 @@ export function ModelViewer({
         onViewSettledRef.current(view);
       };
       const open = () => {
-        let frame = measureOpeningFrame(canvas);
+        // Past the reveal it is a command's first body that arrives, and
+        // the command's own bar stands over the foot of the canvas: a new
+        // box had its near corner under it.
+        let frame = openingCoverHides(canvas)
+          ? measureOpeningFrame(canvas)
+          : measureCreationFrame(canvas);
         fitOpening(frame);
         context.hasFitCamera = true;
         // A model built before the workspace's panels mount (a second project
@@ -22223,7 +22235,23 @@ export function ModelViewer({
   // an existing body never moves the camera. The view keeps its direction.
   useEffect(() => {
     const context = contextRef.current;
-    if (!context || !creationFrame || !context.hasFitCamera) {
+    if (!creationFrame || creationFrame === 'cancelled') {
+      // Cancelled, what was framed has gone, and the model stood small in a
+      // view made for a row of copies. A view the user has moved since stays.
+      const back = creationReturnRef.current;
+      creationReturnRef.current = null;
+      if (
+        !context ||
+        !creationFrame ||
+        !back ||
+        takenSince(back.at, cameraUse(context))
+      )
+        return;
+      stageCameraRef.current = { ...stageCameraRef.current, held: null };
+      glideToView(context, back.view, back.projection);
+      return;
+    }
+    if (!context || !context.hasFitCamera) {
       return;
     }
     // Two frames: the preview's meshes and the panels' layout are in place.
@@ -22273,6 +22301,14 @@ export function ModelViewer({
           CREATION_FRAME_MARGIN,
           stage
         );
+        const before = creationReturnRef.current;
+        if (!before || takenSince(before.at, cameraUse(context))) {
+          creationReturnRef.current = {
+            view: context.captureView(),
+            projection: context.projection,
+            at: performance.now()
+          };
+        }
         // From here the view is of what is being made. The keypad it was
         // typed on goes at once: the view from before it is not given back,
         // a box typed wider ran off both sides of that, but the box is
