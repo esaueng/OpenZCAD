@@ -22,7 +22,10 @@ import {
   repairLegacyBracketModel,
   UnstorableDocumentError
 } from '@openzcad/document-core';
-import type { StoredMeasurementRecord } from './measurementRecord';
+import {
+  measurementRecordAfterWrite,
+  type StoredMeasurementRecord
+} from './measurementRecord';
 import type { SourceBlobClaim } from './sourceBlobClaims';
 import { withQuotaRelief } from './stepTranslationEviction';
 import { retireKernelSession } from './kernelSessionStore';
@@ -1019,7 +1022,10 @@ function projectTransaction<T>(
   mode: IDBTransactionMode,
   projectId: string,
   storeName: string,
-  action: (store: IDBObjectStore, projectId: string) => IDBRequest<T>
+  action: (
+    store: IDBObjectStore,
+    projectId: string
+  ) => IDBRequest<T> | Promise<IDBRequest<T>>
 ): Promise<T> {
   return scopedTransaction(
     mode,
@@ -1031,7 +1037,7 @@ function projectTransaction<T>(
       );
       if (mode === 'readwrite' && resolved !== projectId)
         throw new LocalProjectIdentityChangedError(resolved);
-      return settled(action(store(storeName), resolved));
+      return settled(await action(store(storeName), resolved));
     }
   );
 }
@@ -1732,21 +1738,38 @@ export function loadProjectThumbnail(
 }
 
 /**
- * Writes this project's measurements, replacing whatever was there.
+ * Writes this project's measurements by the one rule for every tab and every
+ * writer, `measurementRecordAfterWrite`, in one transaction. Resolves whether
+ * the device now holds exactly `record`; if not, the caller loads what it
+ * does hold.
  *
  * The whole record at once rather than row-by-row: the list is small, it is
  * always read whole, and a partial write is a state the reader would have to
  * be taught to distinguish from a genuinely short list.
  */
 export function saveProjectMeasurements(
-  record: StoredMeasurementRecord
-): Promise<void> {
-  return projectTransaction(
+  record: StoredMeasurementRecord,
+  known?: StoredMeasurementRecord
+): Promise<boolean> {
+  let written = false;
+  return projectTransaction<IDBValidKey>(
     'readwrite',
     record.projectId,
     MEASUREMENT_STORE_NAME,
-    (store) => store.put(record)
-  ).then(() => undefined);
+    async (store, projectId) => {
+      const next = measurementRecordAfterWrite(
+        await settled(
+          store.get(projectId) as IDBRequest<
+            StoredMeasurementRecord | undefined
+          >
+        ),
+        record,
+        known
+      );
+      written = next === record;
+      return store.put(next);
+    }
+  ).then(() => written);
 }
 
 /**
