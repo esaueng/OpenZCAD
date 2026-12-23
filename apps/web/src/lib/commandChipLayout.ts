@@ -83,14 +83,20 @@ function inside(rect: Rect, bounds: ChipBounds): boolean {
  * beside an earlier chip clears inside `bounds` stays too, rather than
  * leaving the stage.
  *
- * One that moves keeps off the `grips` too, the handles a hand drags: a
- * pattern copy's number, stepping off the Spacing chip, landed on its arrow
- * and took the press meant for it.
+ * One that moves keeps off the `grips` too, the handles a hand drags and
+ * the line an extrude measures: a pattern copy's number, stepping off the
+ * Spacing chip, landed on its arrow and took the press meant for it.
+ *
+ * Every chip keeps off `fixed`, what stands on the stage and does not move
+ * for a chip: an extrude's distance arrow, which its Draft chip lay across
+ * after a short drag, and the name of the axis a revolve turns about, which
+ * its angle chip hid.
  */
 export function separateChips(
   chips: readonly ChipBox[],
   bounds: ChipBounds,
   grips: readonly { x: number; y: number }[] = [],
+  fixed: readonly ChipBounds[] = [],
   gap = COMMAND_CHIP_GAP_PX
 ): Map<string, ChipOffset> {
   const held = grips.map(({ x, y }) =>
@@ -102,7 +108,7 @@ export function separateChips(
     )
   );
   const offsets = new Map<string, ChipOffset>();
-  const placed: Rect[] = [];
+  const placed: Rect[] = [...fixed];
   for (const chip of chips) {
     const { width, height } = chip;
     const home = rectOf(chip.x, chip.y, width, height);

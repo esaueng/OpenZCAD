@@ -376,12 +376,14 @@ import {
   offsetTotalReading,
   rearmedChipMode,
   regionChipState,
+  settledDodge,
   continuesOffsetFace,
   type OffsetChipMode,
   type OffsetFaceIdentity
 } from '../lib/offsetChip';
 import {
   chipLeader,
+  type ChipBounds,
   COMMAND_CHIP_GRIP_CLEARANCE_PX,
   separateChips
 } from '../lib/commandChipLayout';
@@ -1236,6 +1238,10 @@ function sectionPlaneKey(plane: THREE.Plane | null): string {
 }
 /** How far inside the canvas edge a command chip is kept, in CSS pixels. */
 const COMMAND_CHIP_MARGIN_PX = 12;
+/** How far the offset arrow's glyph reaches each way, in its rig's units. */
+const OFFSET_ARROW_REACH = 0.5;
+/** Half the width of its heads and its grip, in CSS pixels. */
+const OFFSET_ARROW_HALF_WIDTH_PX = 10;
 /** How far an axis name tag sits along its line from the line's origin. */
 const AXIS_LABEL_OFFSET_PX = 72;
 /** An axis tag closer than this to the canvas edge is moved or hidden. */
@@ -3057,6 +3063,13 @@ const FOOT_SHEET_STATUS_CLEAR_PX = 56;
 const HANDLE_CHIP_OBSTACLES = `${MODEL_PANEL_OBSTACLES}, .workspace-column-float > *, .workspace-tour`;
 
 /**
+ * A pinned handle's grip and its arrow, whichever way it points. Less above
+ * than below, so the pair has one nearest place: level, rounding picked the
+ * other side every frame.
+ */
+const PIN_KEEP_OUT_PX = { beside: 12, above: 40, below: 52 } as const;
+
+/**
  * How far inside the right lane's edge a pin's value chip may start before
  * it swaps to the pin's other side: room for the chip itself.
  */
@@ -4181,6 +4194,9 @@ export function ModelViewer({
       element: HTMLDivElement;
       origin: THREE.Vector3;
       direction: THREE.Vector3;
+      size?: { width: number; height: number };
+      /** Where it stands, in canvas pixels, for the value chips to clear. */
+      box?: ChipBounds;
     }[]
   >([]);
   const axisPickerRigRef = useRef<ReturnType<typeof buildAxisPickerRig> | null>(
@@ -6893,7 +6909,82 @@ export function ModelViewer({
           continue;
         }
         hud.showAt(label.element, at.x, at.y);
+        // Its name never changes, so its size is read once, as first shown.
+        label.size ??= {
+          width: label.element.offsetWidth,
+          height: label.element.offsetHeight
+        };
+        const { width: across, height: tall } = label.size;
+        label.box = {
+          left: at.x - across / 2,
+          right: at.x + across / 2,
+          top: at.y - tall / 2,
+          bottom: at.y + tall / 2
+        };
       }
+    }
+    /** Where the camera draws `world`, in canvas pixels. */
+    function canvasPoint(world: THREE.Vector3) {
+      const ndc = world.clone().project(context.activeCamera);
+      return {
+        x: ((ndc.x + 1) / 2) * canvasCssWidth,
+        y: ((1 - ndc.y) / 2) * canvasCssHeight
+      };
+    }
+    /**
+     * The region's or face's arrows as drawn, in canvas pixels, for the
+     * command chips to stand clear of: a short drag leaves an extrude's
+     * arrow right under the wall its Draft chip hangs from.
+     */
+    function offsetArrowBoxes() {
+      const rig = offsetRigRef.current;
+      if (!rig) return [];
+      const camera = context.activeCamera;
+      return [rig, ...regionFollowerRigsRef.current].flatMap(
+        ({ group, direction }) => {
+          if (isBehindCamera(group.position, camera)) return [];
+          const reach =
+            ((group.userData.gizmoScale as number | undefined) ?? 1) *
+            OFFSET_ARROW_REACH;
+          const ends = [reach, -reach].map((along) =>
+            canvasPoint(
+              group.position.clone().addScaledVector(direction, along)
+            )
+          );
+          const [tip, tail] = ends as [(typeof ends)[0], (typeof ends)[0]];
+          return [
+            {
+              left: Math.min(tip.x, tail.x) - OFFSET_ARROW_HALF_WIDTH_PX,
+              right: Math.max(tip.x, tail.x) + OFFSET_ARROW_HALF_WIDTH_PX,
+              top: Math.min(tip.y, tail.y) - OFFSET_ARROW_HALF_WIDTH_PX,
+              bottom: Math.max(tip.y, tail.y) + OFFSET_ARROW_HALF_WIDTH_PX
+            }
+          ];
+        }
+      );
+    }
+    /**
+     * The measured line behind that arrow, as spots along it: a chip that
+     * has to move off the arrow does not land across what it measures.
+     */
+    function offsetSpanSpots() {
+      const line = offsetRigRef.current?.chipLine?.();
+      if (
+        !line ||
+        isBehindCamera(line.start, context.activeCamera) ||
+        isBehindCamera(line.end, context.activeCamera)
+      )
+        return [];
+      const from = canvasPoint(line.start);
+      const to = canvasPoint(line.end);
+      const steps = Math.ceil(
+        Math.hypot(to.x - from.x, to.y - from.y) /
+          (COMMAND_CHIP_GRIP_CLEARANCE_PX * 2)
+      );
+      return Array.from({ length: steps + 1 }, (_, step) => ({
+        x: from.x + ((to.x - from.x) * step) / Math.max(steps, 1),
+        y: from.y + ((to.y - from.y) * step) / Math.max(steps, 1)
+      }));
     }
     /** Places each command chip at its handle; hides any off screen. */
     function updateCommandChips() {
@@ -7219,17 +7310,6 @@ export function ModelViewer({
       shown.sort((a, b) => a.order - b.order);
       const separated = separateChips(
         [
-          ...(offsetRect
-            ? [
-                {
-                  id: '__offset__',
-                  x: (offsetRect.left + offsetRect.right) / 2 - stageRect.left,
-                  y: (offsetRect.top + offsetRect.bottom) / 2 - stageRect.top,
-                  width: offsetRect.width,
-                  height: offsetRect.height
-                }
-              ]
-            : []),
           ...shown.map(({ valueId, entry, x, y }) => ({
             id: valueId,
             x,
@@ -7257,18 +7337,29 @@ export function ModelViewer({
                   footTop - COMMAND_CHIP_MARGIN_PX
                 )
         },
-        shown.flatMap(({ entry }) => {
-          if (!entry.rig) return [];
-          const grip = entry.rig.group.position
-            .clone()
-            .project(context.activeCamera);
-          return [
-            {
-              x: ((grip.x + 1) / 2) * canvasCssWidth,
-              y: ((1 - grip.y) / 2) * canvasCssHeight
-            }
-          ];
-        })
+        [
+          ...shown.flatMap(({ entry }) =>
+            entry.rig ? [canvasPoint(entry.rig.group.position)] : []
+          ),
+          ...offsetSpanSpots()
+        ],
+        [
+          // The arrow's own value first, then the arrow, and any axis name.
+          ...(offsetRect
+            ? [
+                {
+                  left: offsetRect.left - stageRect.left,
+                  right: offsetRect.right - stageRect.left,
+                  top: offsetRect.top - stageRect.top,
+                  bottom: offsetRect.bottom - stageRect.top
+                }
+              ]
+            : []),
+          ...offsetArrowBoxes(),
+          ...axisLabelsRef.current.flatMap(({ element, box }) =>
+            box && !element.hidden ? [box] : []
+          )
+        ]
       );
       for (const { valueId, entry, x, y } of shown) {
         const { dx, dy } = separated.get(valueId) ?? { dx: 0, dy: 0 };
@@ -10478,7 +10569,7 @@ export function ModelViewer({
      * (not the left dock, nor a window floating over the model). Null when
      * nothing is drawn there. `withRail` counts the viewer's instrument rail
      * too, which is all that is left of the lane once a narrow window has
-     * folded the panels away.
+     * folded the panels away, and a sketch's relations beside it.
      */
     function rightLaneLeft(withRail = false): number | null {
       const canvasRect = renderer.domElement.getBoundingClientRect();
@@ -10487,7 +10578,7 @@ export function ModelViewer({
           .closest('.viewer-area')
           ?.querySelectorAll<HTMLElement>(
             `.stage-right > *, ${RIGHT_LANE_MODEL_PANELS}${
-              withRail ? ', .instrument-rail' : ''
+              withRail ? ', .instrument-rail, .sketch-relations' : ''
             }`
           ) ?? [])
       ]
@@ -10706,10 +10797,37 @@ export function ModelViewer({
           compactStageObstacleRects(renderer.domElement),
           openCommandOptionsRects(renderer.domElement)
         );
+      // The open Tools drawer hangs outside its column's box. Beside it the
+      // stage can be too narrow for the pair on either side of its handle:
+      // the handle is something to come out from over as well, so the pair
+      // goes above it rather than onto it.
+      const drawer = renderer.domElement
+        .closest('.viewer-area')
+        ?.querySelector('.command-flyout')
+        ?.getBoundingClientRect();
+      if (drawer?.width && chip.dataset.variant !== 'line') {
+        otherPanels.push(drawer);
+        const pin = projectToScreen(
+          anchor,
+          context.activeCamera,
+          canvasWidth(),
+          canvasHeight()
+        );
+        if (pin)
+          otherPanels.push(
+            new DOMRect(
+              stageRect.left + pin.x - PIN_KEEP_OUT_PX.beside,
+              stageRect.top + pin.y - PIN_KEEP_OUT_PX.above,
+              PIN_KEEP_OUT_PX.beside * 2,
+              PIN_KEEP_OUT_PX.above + PIN_KEEP_OUT_PX.below
+            )
+          );
+      }
       const pills = [chip, radiusLabelChip]
         .filter((element) => !element.hidden)
         .map((element) => element.getBoundingClientRect());
-      chipDodge =
+      chipDodge = settledDodge(
+        chipDodge,
         pills.length > 0 && otherPanels.length > 0
           ? chipPanelDodge(
               {
@@ -10735,7 +10853,8 @@ export function ModelViewer({
                 ? null
                 : stageRect.top + footTop - COMMAND_CHIP_MARGIN_PX
             )
-          : { dx: 0, dy: 0 };
+          : { dx: 0, dy: 0 }
+      );
       const place = (element: HTMLElement, x: number, y: number) =>
         hud.showAt(
           element,
@@ -16658,10 +16777,11 @@ export function ModelViewer({
       const offsetBodyProxyFrame = flushOffsetBodyProxy();
       if (!offsetBodyProxyFrame || !offsetDrag) syncOffsetVeil();
       updateOffsetChip();
-      // After the offset chip, which clears the keypad anchor without a rig
-      // of its own: the command's anchor has to be the frame's last word.
-      updateCommandChips();
       updateAxisLabels();
+      // After the offset chip, which clears the keypad anchor without a rig
+      // of its own: the command's anchor has to be the frame's last word. And
+      // after the axis names, which its chips stand clear of.
+      updateCommandChips();
       updateCommentPinsRef.current?.();
       // Read the current presentation after every preview has posed its meshes.
       // Reuse the body's bounds for the scale bar, then include sketches in the

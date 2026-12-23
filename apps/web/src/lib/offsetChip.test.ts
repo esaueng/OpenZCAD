@@ -16,6 +16,7 @@ import {
   pinChipPairStart,
   rearmedChipMode,
   regionChipState,
+  settledDodge,
   continuesOffsetFace,
   valueInsideLimit,
   type OffsetChipState
@@ -955,5 +956,49 @@ describe('the offset chip tag', () => {
     // A re-armed face falls back to Offset when its span is gone
     // (`rearmedChipMode`); the tag cannot claim Total meanwhile.
     expect(offsetChipTag('total', false).text).toBe('Offset');
+  });
+});
+
+describe('settledDodge', () => {
+  // A fillet's pair beside the open Tools drawer at 900 px, over its handle:
+  // measured each frame where the browser snapped it (1/64 px).
+  const drawer = { left: 49, right: 285, top: 60, bottom: 874 };
+  const handle = { left: 438, right: 462, top: 749.478, bottom: 841.478 };
+  const stage = { left: 0, right: 900, top: 0, bottom: 1000 };
+  const start = { x: 277.2, y: 775.478 };
+  const snap = (value: number) => Math.round(value * 64) / 64;
+  const moves = (settle: typeof settledDodge) => {
+    let dodge = { dx: 0, dy: 0 };
+    return Array.from({ length: 12 }, () => {
+      const left = snap(start.x + dodge.dx) - dodge.dx;
+      const top = snap(start.y + dodge.dy) - dodge.dy;
+      dodge = settle(
+        dodge,
+        chipPanelDodge(
+          { left, right: left + 150.5, top, bottom: top + 28 },
+          [drawer, handle],
+          stage,
+          550
+        )
+      );
+      return `${dodge.dx},${dodge.dy}`;
+    });
+  };
+
+  it('comes to rest clear of the drawer and the handle', () => {
+    const settled = moves(settledDodge);
+    expect(new Set(settled.slice(1)).size).toBe(1);
+    const [dx, dy] = settled.at(-1)!.split(',').map(Number);
+    expect(start.x + dx!).toBeGreaterThan(drawer.right);
+    expect(start.y + dy! + 28).toBeLessThan(handle.top);
+    // Unsettled, every frame asked for one more.
+    expect(new Set(moves((_, next) => next).slice(1)).size).toBeGreaterThan(1);
+  });
+
+  it('follows a move of any size that shows', () => {
+    const last = { dx: 4, dy: -20 };
+    expect(settledDodge(last, { dx: 4.4, dy: -20.4 })).toBe(last);
+    const next = { dx: 4, dy: -21 };
+    expect(settledDodge(last, next)).toBe(next);
   });
 });
