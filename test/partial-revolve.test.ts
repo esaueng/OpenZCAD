@@ -618,6 +618,51 @@ function endCapFilletCut(radius: number): number {
   )(radius, 0.1, PROFILE_HEIGHT);
 }
 
+/**
+ * Material a fillet of radius r removes from the rim where the inner wall of
+ * radius R meets a flat side, over `angleDeg` of sweep (Pappus). The section
+ * is the r-square less its quarter disc: area (1-pi/4)r^2, with first moment
+ * (5/6-pi/4)r^3 about the wall, which lies R from the axis.
+ */
+function innerRimFilletCut(R: number, r: number, angleDeg: number): number {
+  const area = (1 - Math.PI / 4) * r * r;
+  const moment = (5 / 6 - Math.PI / 4) * r ** 3;
+  return ((angleDeg * Math.PI) / 180) * (R * area + moment);
+}
+
+/** The arc where the inner wall meets a flat side of the wedge. */
+function isInnerRim(edge: EdgeTopology): boolean {
+  return (
+    edge.curve?.type === 'CIRCLE' &&
+    [0, edge.points.length - 3].every(
+      (start) =>
+        Math.abs(
+          Math.hypot(edge.points[start]!, edge.points[start + 1]!) -
+            PROFILE_INNER_RADIUS
+        ) < 1e-9
+    )
+  );
+}
+
+/**
+ * What a 0.1 fillet of `edge` removes and the faces it leaves, for the edges
+ * of the quarter-turn wedge the kernel can round.
+ */
+function wedgeFillet(
+  edge: EdgeTopology
+): { removed: number; faceCount: number } | undefined {
+  const radius = endCapRadius(edge);
+  if (radius !== undefined) {
+    return { removed: endCapFilletCut(radius), faceCount: 9 };
+  }
+  return isInnerRim(edge)
+    ? {
+        removed: innerRimFilletCut(PROFILE_INNER_RADIUS, 0.1, 90),
+        faceCount: 7
+      }
+    : undefined;
+}
+
 function expectStrictSolid(document: ProjectDocument, bodyId: BodyId): void {
   const native = new RemusKernel();
   try {
@@ -633,14 +678,15 @@ function expectStrictSolid(document: ProjectDocument, bodyId: BodyId): void {
 }
 
 describe('partial revolve and edge modifiers', () => {
-  it('rounds all four radial end-cap edges and explains the remaining wedge refusals', async () => {
+  it('rounds the four upright end-cap edges and one inner rim, and explains the other refusals', async () => {
     const { document, body } = await buildRevolve(annulusProfile(1), 90);
     const bodyId = getLatestBodyId(document)!;
     const edges = body!.topology!.edges;
     expect(edges).toHaveLength(12);
 
     const source = JSON.stringify(document);
-    let accepted = 0;
+    let endCaps = 0;
+    let innerRims = 0;
     let refused = 0;
     for (const edge of edges) {
       const candidate = filletEdges(document, {
@@ -650,23 +696,29 @@ describe('partial revolve and edge modifiers', () => {
         size: 0.1
       });
       const derived = await kernel.syncDocument(candidate.document);
-      // Both inner and outer vertical end-cap edges now round. Identify them
+      // The upright end-cap edges round, and from Remus 2026.3.51 so does one
+      // of the two inner rims; the other is still refused. Identify them
       // geometrically, independently of kernel hash or topology ordering.
-      const radius = endCapRadius(edge);
-      if (radius !== undefined) {
-        accepted += 1;
+      const fillet = wedgeFillet(edge);
+      if (
+        fillet &&
+        (endCapRadius(edge) !== undefined || derived.warnings.length === 0)
+      ) {
+        if (isInnerRim(edge)) innerRims += 1;
+        else endCaps += 1;
         expect(derived.warnings).toEqual([]);
         const rounded = derived.bodyRepresentations[candidate.bodyId]!;
         expect(rounded).toBeDefined();
-        expect(rounded.faceCount).toBe(9);
+        expect(rounded.faceCount).toBe(fillet.faceCount);
         expect(derived.exportableBodyIds).toContain(candidate.bodyId);
         expect(derived.bodyRepresentations[bodyId]!.consumed).toBe(true);
         expectSoundSolid(rounded, 2);
         expect(meshSignedVolume(rounded.mesh)).toBeGreaterThan(0);
         expectStrictSolid(candidate.document, candidate.bodyId);
-        const removed = endCapFilletCut(radius);
         expect(
-          Math.abs(rounded.volume - (partialRevolveVolume(90, 1) - removed))
+          Math.abs(
+            rounded.volume - (partialRevolveVolume(90, 1) - fillet.removed)
+          )
         ).toBeLessThan(1e-9);
       } else {
         refused += 1;
@@ -684,8 +736,11 @@ describe('partial revolve and edge modifiers', () => {
       }
       expect(JSON.stringify(document)).toBe(source);
     }
-    expect(accepted).toBe(4);
-    expect(refused).toBe(8);
+    expect({ endCaps, innerRims, refused }).toEqual({
+      endCaps: 4,
+      innerRims: 1,
+      refused: 7
+    });
   }, 300_000);
 
   /** Every published result must enclose the independently computed volume. */
@@ -719,19 +774,16 @@ describe('partial revolve and edge modifiers', () => {
           9
         );
       } else {
-        const radius = endCapRadius(edge);
-        expect(radius).toBeDefined();
+        const fillet = wedgeFillet(edge);
+        expect(fillet).toBeDefined();
         const filleted = derived.bodyRepresentations[resultId]!;
-        expect(filleted.volume).toBeCloseTo(
-          WEDGE - endCapFilletCut(radius!),
-          9
-        );
+        expect(filleted.volume).toBeCloseTo(WEDGE - fillet!.removed, 9);
         expectSoundSolid(filleted, 2);
         expect(meshSignedVolume(filleted.mesh)).toBeGreaterThan(0);
         expectStrictSolid(candidate, resultId);
       }
     }
-    expect(refused).toBe(8);
+    expect(refused).toBe(7);
   }, 300_000);
 
   it('leaves the full revolve able to round four of its six edges', async () => {

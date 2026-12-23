@@ -465,9 +465,9 @@ describe('#2161: a bore cut on the semicircular cap of a capsule', () => {
   }, 300_000);
 
   it('builds the breakout 1 µm inside coincidence, which the overlap measure used to refuse', async () => {
-    // The kernel declines both the intersection and the union of this pair
-    // and subtracts it exactly. The stored cut was refused before it ran as
-    // "could not measure extrusion overlap".
+    // The kernel subtracts this pair exactly. Until Remus 2026.3.51 it
+    // declined both the intersection and the union, and the stored cut was
+    // once refused before it ran as "could not measure extrusion overlap".
     const { document, cutId } = padWithCut(capsule(3.999), cutter);
     const body = await built(document, cutId);
     expect(body.volume).toBeCloseTo(notchedArea(3.999) * 8, 3);
@@ -485,11 +485,19 @@ describe('#2161: a bore cut on the semicircular cap of a capsule', () => {
   }, 300_000);
 
   it("refuses a cut handed back with the tool's material still in it, where the overlap is unmeasured", async () => {
-    // Both overlap probes refuse this pair, so nothing measured says how
-    // much the cut should remove. The kernel is made to hand back the R3
-    // cutter's correct body for the R4 cutter: 4,014.768 mm³ where the R4
-    // cut leaves 3,838.940 mm³. It removed something, and still kept
-    // material inside the target and the R4 tool.
+    // Both overlap probes are made to refuse this pair, as the kernel itself
+    // did until Remus 2026.3.51, so nothing measured says how much the cut
+    // should remove. The kernel is also made to hand back the R3 cutter's
+    // correct body for the R4 cutter: 4,014.768 mm³ where the R4 cut leaves
+    // 3,838.940 mm³. It removed something, and still kept material inside
+    // the target and the R4 tool.
+    let declined = 0;
+    const probes = vi
+      .spyOn(RemusKernel.prototype, 'booleanWithQuality')
+      .mockImplementation(() => {
+        declined += 1;
+        throw new Error('exact-only policy: declined by this test');
+      });
     // The sync runs its cut through the cancellable entry point.
     const boolean = RemusKernel.prototype.booleanWithCancellation;
     const near = (a: number, b: number) => Math.abs(a - b) < 1e-6;
@@ -563,7 +571,10 @@ describe('#2161: a bore cut on the semicircular cap of a capsule', () => {
         3
       );
       expect(injected).toBeGreaterThan(0);
+      // The intersection and the union: the overlap was really unmeasured.
+      expect(declined).toBeGreaterThanOrEqual(2);
     } finally {
+      probes.mockRestore();
       spy.mockRestore();
       own.dispose();
     }

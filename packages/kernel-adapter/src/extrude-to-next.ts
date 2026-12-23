@@ -186,6 +186,39 @@ export function facesOnPlane(
 }
 
 /**
+ * How many corners of the profile, on the sweep `tool`'s start caps, lie
+ * outside `body` by more than the kernel's own linear tolerance.
+ */
+function startCornersOutside(
+  kernel: RemusKernel,
+  tool: number,
+  body: number,
+  reach: ToNextReach,
+  startTolerance: number
+): { outside: number; total: number } {
+  const corners = facesOnPlane(
+    kernel,
+    tool,
+    reach.start,
+    reach.direction,
+    startTolerance
+  ).flatMap((face) => Array.from(kernel.getFaceVertices(face)));
+  const outside = corners.filter((vertex) => {
+    const p = kernel.getVertexPosition(vertex);
+    return (
+      kernel.classifyPoint(
+        body,
+        p[0]!,
+        p[1]!,
+        p[2]!,
+        GEOMETRY_LINEAR_TOLERANCE
+      ) === 'outside'
+    );
+  });
+  return { outside: outside.length, total: corners.length };
+}
+
+/**
  * F01 (v130): the part of the long sweep `extrusion` that runs from the
  * start plane up to the next face of `target`.
  *
@@ -212,6 +245,11 @@ export function trimToNext(
 ): ExactShape {
   const tool = collapseShape(kernel, extrusion);
   const body = collapseShape(kernel, target);
+  const tolerance = 1e-7 * Math.max(1, reach.length);
+  // The start plane itself, tightly: a face a thin ledge below it is not a
+  // start cap.
+  const startTolerance = 1e-9 * Math.max(1, reach.length);
+  const offTheFace = `${label} does not start in ${targetName}: the profile lies off the body's face; sketch on or inside the body.`;
   let regions: number[];
   try {
     regions = Array.from(
@@ -224,15 +262,25 @@ export function trimToNext(
       )
     );
   } catch (error) {
+    // A profile a few nanometres off the face is a gap the kernel will not
+    // cut through. Name that rather than the boolean's own reason.
+    if (operation === 'cut') {
+      const corners = startCornersOutside(
+        kernel,
+        tool,
+        body,
+        reach,
+        startTolerance
+      );
+      if (corners.total > 0 && corners.outside === corners.total) {
+        throw new Error(offTheFace, { cause: error });
+      }
+    }
     throw new Error(
       `${label} could not be split against ${targetName} exactly: ${error instanceof Error ? error.message : String(error)}`,
       { cause: error }
     );
   }
-  const tolerance = 1e-7 * Math.max(1, reach.length);
-  // The start plane itself, tightly: a face a thin ledge below it is not a
-  // start cap.
-  const startTolerance = 1e-9 * Math.max(1, reach.length);
   const far = {
     x: reach.start.x + reach.direction.x * reach.length,
     y: reach.start.y + reach.direction.y * reach.length,
@@ -277,24 +325,10 @@ export function trimToNext(
     // Each corner of the profile must start in the body or on its face,
     // within the kernel's own linear tolerance: a start a gap off the body
     // is no start in it.
-    const outside = capsOf([tool])
-      .flatMap((face) => Array.from(kernel.getFaceVertices(face)))
-      .some((vertex) => {
-        const p = kernel.getVertexPosition(vertex);
-        return (
-          kernel.classifyPoint(
-            body,
-            p[0]!,
-            p[1]!,
-            p[2]!,
-            GEOMETRY_LINEAR_TOLERANCE
-          ) === 'outside'
-        );
-      });
-    if (outside) {
-      throw new Error(
-        `${label} does not start in ${targetName}: the profile lies off the body's face; sketch on or inside the body.`
-      );
+    if (
+      startCornersOutside(kernel, tool, body, reach, startTolerance).outside > 0
+    ) {
+      throw new Error(offTheFace);
     }
   }
   // Exactly one stretch per line of travel: every face of a kept region but
