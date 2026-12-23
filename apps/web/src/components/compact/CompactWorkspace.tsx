@@ -9,7 +9,9 @@ import {
   FileText,
   FolderOpen,
   PanelsTopLeft,
+  PencilOff,
   Map as MapIcon,
+  Maximize2,
   Redo2,
   Search,
   Settings,
@@ -36,12 +38,13 @@ import type { WorkspaceSaveState } from '../../lib/cloudProjectAutosave';
 import { OWN_ENTER_ATTRIBUTE } from '../../lib/exactEntryShortcut';
 import type { PaletteCommand } from '../CommandBar';
 import { AllToolsSheet } from './AllToolsSheet';
-import { BottomSheet, useSheet } from './BottomSheet';
+import { BottomSheet, useSheet, type SheetPageView } from './BottomSheet';
 import {
   ANALYSIS_LABELS,
   analysisRuntime,
   useAnalysisRuntime
 } from '../../lib/analysis/analysisRuntime';
+import CompactActionSheet from './CompactActionSheet';
 import { MenuList } from './CompactMenuList';
 import { CompactPanelSheet, PANEL_ICONS } from './CompactPanelSheet';
 import { CompactSelectionPage } from './CompactSelectionPage';
@@ -58,7 +61,9 @@ import {
   type CompactChromeProps,
   type CompactSheetLower,
   type CompactSheetRaise,
-  type CompactTraySlot
+  type CompactInspectProps,
+  type CompactTraySlot,
+  type CompactTrayWork
 } from './compactSlots';
 import {
   COMPACT_PANEL_TITLES,
@@ -67,15 +72,25 @@ import {
   type CompactPanelId
 } from './panelSheet';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
-import { TrayCaption } from './CompactTray';
+import {
+  PHONE_TURN_FIT,
+  TABLET_OPENING_FIT,
+  TrayCaption,
+  whenSheetSettles,
+  whenWindowTurns
+} from './CompactTray';
 import { SheetHeadAction } from './sheetHeadAction';
 import { ContextTray } from './ContextTray';
-import {
-  ProjectSheet,
-  SheetRows,
-  type ProjectSheetRow
-} from './ProjectSheet';
+import { ProjectSheet, SheetRows, type ProjectSheetRow } from './ProjectSheet';
 import { shortLabel } from './shortLabels';
+import { InspectPalette } from './InspectPalette';
+import { DisplayPage, SectionPage, ViewsPage } from './inspectPages';
+import {
+  TOOL_NAME_ATTRIBUTE,
+  TOOL_NAMES_SIDE_ATTRIBUTE,
+  ToolNames
+} from './ToolNames';
+import { useToolNamesMode } from '../../hooks/useInspectPalette';
 
 /** The save dot's tone: settled, under way, or worth a look. */
 function saveTone(state: WorkspaceSaveState): 'ok' | 'busy' | 'local' | 'warn' {
@@ -128,6 +143,10 @@ function FilePage({
 }
 
 export interface CompactWorkspaceProps extends CompactChromeProps {
+  /** Enough space for the tablet rail, mode switch and side inspector. */
+  tablet?: boolean;
+  /** Still true while Split View narrows the tablet to the phone frame. */
+  tabletLayout?: boolean;
   /** The sheet's root page: what the workspace puts in it now. */
   sheetContent: ReactNode;
   /** Whether that page holds anything. */
@@ -182,7 +201,28 @@ type CompactPage =
   | 'project'
   | 'selection'
   | 'all-tools'
+  | typeof INSPECT_DISPLAY_PAGE
+  | typeof INSPECT_SECTION_PAGE
   | typeof PANEL_SHEET_PAGE;
+
+/** The inspection palette's pages: Display (with the views), and Section. */
+const INSPECT_DISPLAY_PAGE = 'inspect-display';
+const INSPECT_SECTION_PAGE = 'inspect-section';
+
+/**
+ * The pages that are menus over the current mode rather than its own
+ * work, which a mode switch takes away.
+ */
+const MODE_TRANSIENT_PAGES: readonly CompactPage[] = [
+  'more',
+  'file',
+  'project',
+  'all-tools'
+];
+
+function isInspectPage(key: string | undefined): boolean {
+  return key === INSPECT_DISPLAY_PAGE || key === INSPECT_SECTION_PAGE;
+}
 
 /** The header's mode menu: each mode's one line, short enough for a phone. */
 const MODE_MENU_HINTS: Readonly<
@@ -206,6 +246,8 @@ const TRAY_PAGE = 'tray:';
  * handler that workspace already has.
  */
 export default function CompactWorkspace({
+  tablet = false,
+  tabletLayout = tablet,
   projectName,
   saveState,
   workspaceMode,
@@ -216,6 +258,7 @@ export default function CompactWorkspace({
   canRedo,
   onUndo,
   onRedo,
+  onFit,
   onHome,
   onSearch,
   onSettings,
@@ -225,7 +268,7 @@ export default function CompactWorkspace({
   onCloseSearch,
   project = null,
   fileCommands,
-  selectionLabel,
+  selectionLabel: modelSelectionLabel,
   onClearSelection,
   onMakeCopy,
   onOpenOwnProject,
@@ -235,6 +278,7 @@ export default function CompactWorkspace({
   editRefusal,
   build = null,
   sketch = null,
+  inspect = null,
   sheetContent,
   hasSheetContent,
   sheetKey,
@@ -247,6 +291,22 @@ export default function CompactWorkspace({
   onSheetFull
 }: CompactWorkspaceProps) {
   const chromeRef = useRef<HTMLDivElement | null>(null);
+  // The same element as state, for the tool-names layer it hosts.
+  const [chromeElement, setChromeElement] = useState<HTMLDivElement | null>(
+    null
+  );
+  const chromeCallback = useCallback((element: HTMLDivElement | null) => {
+    chromeRef.current = element;
+    setChromeElement(element);
+  }, []);
+  const [toolNamesMode] = useToolNamesMode();
+  // Draw works on sheets, not the model: the model's pick (an edge, a
+  // face) is no business of its pages, so its chip and page stand down
+  // there, and the pick, kept, comes back with the 3D mode (the iPhone
+  // audit: "1 edge" stayed over Draw's empty screen, a new sheet and
+  // export).
+  const selectionLabel =
+    workspaceMode === 'drawing' ? null : modelSelectionLabel;
   const projectNameHintId = useId();
   const headerRef = useRef<HTMLElement | null>(null);
   const tabsRef = useRef<HTMLElement | null>(null);
@@ -462,10 +522,30 @@ export default function CompactWorkspace({
   const trayPageOnTop =
     trayEntry !== undefined &&
     state.stack[state.stack.length - 1]?.key === trayEntry.key;
+  // The work the tray's open page holds (`useTrayWork`): the first holder's
+  // stands for all of them.
+  const trayWorkHolders = useRef(new Map<object, CompactTrayWork>());
+  const [trayWork, setTrayWork] = useState<CompactTrayWork | null>(null);
+  const holdWork = useCallback(
+    (holder: object, work: CompactTrayWork | null) => {
+      const holders = trayWorkHolders.current;
+      if (work) holders.set(holder, work);
+      else holders.delete(holder);
+      const first = holders.values().next();
+      setTrayWork(first.done ? null : first.value);
+    },
+    []
+  );
+  // A joint's manually selected type and a motion's edited range live in
+  // the card itself. Keep its portal mounted behind inspection pages.
+  const coveredTrayKey =
+    trayWork?.keptUnderPage && isInspectPage(state.stack.at(-1)?.key)
+      ? (trayEntry?.key ?? null)
+      : null;
   const traySlot = useMemo<CompactTraySlot>(
     () => ({
       page: trayPage,
-      pageHost: trayPageOnTop ? trayPageHost : null,
+      pageHost: trayPageOnTop || coveredTrayKey ? trayPageHost : null,
       openPage(key, title) {
         trayTitles.current.set(key, title);
         // One tray page at a time: another one open goes first. A sheet
@@ -481,9 +561,18 @@ export default function CompactWorkspace({
       closePage() {
         dispatch({ type: 'close' });
       },
-      stageHost: trayStageHost
+      stageHost: trayStageHost,
+      holdWork
     }),
-    [dispatch, trayPage, trayPageOnTop, trayPageHost, trayStageHost]
+    [
+      dispatch,
+      trayPage,
+      coveredTrayKey,
+      trayPageOnTop,
+      trayPageHost,
+      trayStageHost,
+      holdWork
+    ]
   );
   // Back from a tray page (its Back, Escape, or the page closing itself)
   // lowers the sheet to the tray's peek, unless the workspace has content
@@ -518,6 +607,73 @@ export default function CompactWorkspace({
     ],
     []
   );
+  // Keep checking the same model across the Split View boundary, including
+  // when a narrow pane shrinks further. A manual camera move takes priority.
+  const requestClearStage = panels.onStageCovered;
+  const checkTabletStage =
+    tabletLayout &&
+    state.detent !== 'full' &&
+    !sketch &&
+    workspaceMode !== 'drawing' &&
+    !commandRowPresent &&
+    !keypadUp;
+  useEffect(() => {
+    if (!checkTabletStage || !requestClearStage) return;
+    let withdraw: (() => void) | undefined;
+    let stop: (() => void) | undefined;
+    const resize = () => {
+      stop?.();
+      withdraw?.();
+      const request = () => {
+        withdraw = requestClearStage(TABLET_OPENING_FIT);
+      };
+      if (tablet) request();
+      // Below the tablet breakpoint the sheet animates to its new height.
+      else
+        stop = whenSheetSettles(
+          chromeRef.current?.querySelector('.compact-sheet') ?? null,
+          request
+        );
+    };
+    resize();
+    window.addEventListener('resize', resize);
+    return () => {
+      window.removeEventListener('resize', resize);
+      stop?.();
+      withdraw?.();
+    };
+  }, [checkTabletStage, requestClearStage, tablet, state.detent]);
+  // A phone turned continues the opening fit too (`PHONE_TURN_FIT`), once
+  // its sheet has settled into the new stage: the camera's distance framed
+  // for the stage held landscape cropped both sides of the upright one.
+  // Only while the viewer still owns the pose: a gesture or a view the user
+  // asked for drops it, unless the turn left the model wholly off screen.
+  const checkPhoneTurn =
+    !tabletLayout &&
+    state.detent !== 'full' &&
+    !sketch &&
+    workspaceMode !== 'drawing';
+  useEffect(() => {
+    if (!checkPhoneTurn || !requestClearStage) return;
+    let withdraw: (() => void) | undefined;
+    let stop: (() => void) | undefined;
+    const stopTurns = whenWindowTurns(() => {
+      stop?.();
+      withdraw?.();
+      stop = whenSheetSettles(
+        chromeRef.current?.querySelector('.compact-sheet') ?? null,
+        () => {
+          withdraw = requestClearStage(PHONE_TURN_FIT);
+        }
+      );
+    });
+    return () => {
+      stopTurns();
+      stop?.();
+      withdraw?.();
+    };
+  }, [checkPhoneTurn, requestClearStage]);
+
   // The notice host stands beside the sheet, outside the stage it makes
   // inert at full height: its Undo (a toast's, the status line's) is part
   // of the sheet's focus trap there.
@@ -603,6 +759,39 @@ export default function CompactWorkspace({
   const push = (key: CompactPage, detent?: 'half' | 'full') =>
     dispatch({ type: 'push', page: { key }, ...(detent ? { detent } : {}) });
   const closePages = () => dispatch({ type: 'close' });
+  // The inspection palette's pages: one at a time, standing over whatever
+  // the sheet holds (a tray's page, More) rather than closing it, so an
+  // Assemble card, Measure's picks or a running command's input are there
+  // again behind Back. At half (a sheet pulled to full stays there).
+  // Pressed again while on top, the page goes. Over a page whose work
+  // would not outlive being covered (a parameter's keypad draft), it says
+  // why instead.
+  const openInspectPage = (
+    key: typeof INSPECT_DISPLAY_PAGE | typeof INSPECT_SECTION_PAGE
+  ) => {
+    const current = stateRef.current;
+    const top = current.stack.at(-1)?.key;
+    if (top === key) {
+      dispatch({ type: 'pop' });
+      return;
+    }
+    if (trayWork && !trayWork.keptUnderPage && !isInspectPage(top)) {
+      inspect?.onReason?.(trayWork.reason);
+      return;
+    }
+    if (isInspectPage(top)) dispatch({ type: 'pop' });
+    dispatch({
+      type: 'push',
+      page: { key },
+      detent: current.detent === 'full' ? 'full' : 'half'
+    });
+  };
+  /** The palette's page goes, back to what it stood over. */
+  const closeInspectPage = () => {
+    if (isInspectPage(stateRef.current.stack.at(-1)?.key)) {
+      dispatch({ type: 'pop' });
+    }
+  };
   // More is open when it is the page in view: under a panel opened from
   // More › Panels, its button brings More back (with Search) instead of
   // shutting the sheet.
@@ -689,13 +878,53 @@ export default function CompactWorkspace({
   useEffect(() => {
     if (lastMode.current === workspaceMode) return;
     lastMode.current = workspaceMode;
+    // The palette's pages belong to no mode's tray: a new mode starts
+    // without them, as it starts without the last tray's.
+    if (stateRef.current.stack.some((page) => isInspectPage(page.key))) {
+      dispatch({ type: 'close' });
+    }
+    // More (and what it opened in place: File, Project) and All tools are
+    // menus over the mode left behind: switched from the header, they stood
+    // over the new mode's tools until dismissed (the iPhone audit). They
+    // go; a panel they stood over stays.
+    dispatch({ type: 'drop', keys: MODE_TRANSIENT_PAGES });
     const slot = traySlotRef.current;
     if (!slot) return;
     slot.classList.remove('is-entering');
     // Restarts the entrance when modes change again before it ends.
     void slot.offsetWidth;
     slot.classList.add('is-entering');
-  }, [workspaceMode]);
+  }, [dispatch, workspaceMode]);
+
+  // While a section pick is armed the stage is the control: the palette's
+  // Section page goes down (back to what it stood over), and comes back
+  // once the pick lands or is cancelled (as View's tray does with its own),
+  // in the mode the pick was armed in only: another mode starts without
+  // the palette's pages, and Draw has no palette at all.
+  const sectionPicking = inspect?.section.picking === true;
+  const inspectShown = inspect !== null;
+  const pickContext = useRef({ mode: workspaceMode, inspectShown });
+  pickContext.current = { mode: workspaceMode, inspectShown };
+  const reopenSectionPageIn = useRef<string | null>(null);
+  useEffect(() => {
+    if (sectionPicking) {
+      if (stateRef.current.stack.at(-1)?.key === INSPECT_SECTION_PAGE) {
+        reopenSectionPageIn.current = pickContext.current.mode;
+        dispatch({ type: 'pop' });
+      }
+    } else if (reopenSectionPageIn.current !== null) {
+      const armedIn = reopenSectionPageIn.current;
+      reopenSectionPageIn.current = null;
+      const { mode, inspectShown: shown } = pickContext.current;
+      if (armedIn === mode && shown) {
+        dispatch({
+          type: 'push',
+          page: { key: INSPECT_SECTION_PAGE },
+          detent: 'half'
+        });
+      }
+    }
+  }, [dispatch, sectionPicking]);
 
   // The bottom bar's panels (Diagnostics stays behind the header's warning
   // count). A sketch takes the shell over, so it has no bar.
@@ -709,6 +938,16 @@ export default function CompactWorkspace({
   const panelsInStack = state.stack.some(
     (page) => page.key === PANEL_SHEET_PAGE
   );
+  // Keep the left thumb's targets stationary beside a side inspector.
+  // When docked below, put the switcher in reach on the sheet instead.
+  const wide = useMediaQuery('(min-width: 900px) and (orientation: landscape)');
+  const panelInspector =
+    tablet &&
+    state.stack.at(-1)?.key === PANEL_SHEET_PAGE &&
+    (state.detent === 'half' || state.detent === 'full');
+  const panelSegments = panelInspector && !wide;
+  const pinBuild =
+    panelInspector && state.detent === 'half' && build !== null && trayOnly;
   const panelsWereInStack = useRef(false);
   const panelOpen = panels.open;
   const onPanelOpen = panels.onOpen;
@@ -773,9 +1012,24 @@ export default function CompactWorkspace({
   const CommentsIcon = PANEL_ICONS.comments;
   const commentsOpen = panels.open === 'comments';
   const panelsLocked = panels.disabledReason;
+  const inspectPalette = inspect !== null;
+  // Measure opens its own page in place of the tray's (`useMeasurePage`):
+  // over work that page holds, it says why instead of dropping the work.
+  const paletteInspect: CompactInspectProps | null =
+    inspect &&
+    trayWork &&
+    !inspect.measure.on &&
+    !inspect.measure.disabledReason
+      ? {
+          ...inspect,
+          measure: { ...inspect.measure, disabledReason: trayWork.reason }
+        }
+      : inspect;
   const trayValue = useMemo<CompactTraySlot>(
     () => ({
       ...traySlot,
+      inspectPalette,
+      iconOnly: tablet,
       trailing: commentsInTray ? (
         <button
           type="button"
@@ -785,14 +1039,21 @@ export default function CompactWorkspace({
           disabled={panelsLocked !== null}
           title={panelsLocked ?? COMPACT_PANEL_TITLES.comments}
           onClick={() => togglePanel('comments')}
+          {...(tablet
+            ? { [TOOL_NAME_ATTRIBUTE]: COMPACT_PANEL_TITLES.comments }
+            : {})}
         >
           <CommentsIcon size={22} aria-hidden="true" />
-          <TrayCaption label={COMPACT_PANEL_TITLES.comments} />
+          {tablet ? null : (
+            <TrayCaption label={COMPACT_PANEL_TITLES.comments} />
+          )}
         </button>
       ) : null
     }),
     [
       traySlot,
+      inspectPalette,
+      tablet,
       commentsInTray,
       commentsOpen,
       panelsLocked,
@@ -803,9 +1064,7 @@ export default function CompactWorkspace({
 
   // Each page is drawn from the workspace's state as it is now, so a row
   // disabled while the model was updating comes back when it finishes.
-  const renderPage = (
-    key: string
-  ): { title: string; content: ReactNode } | null => {
+  const renderPage = (key: string): SheetPageView | null => {
     if (key.startsWith(TRAY_PAGE)) {
       const trayKey = key.slice(TRAY_PAGE.length);
       return {
@@ -851,7 +1110,7 @@ export default function CompactWorkspace({
             <MenuList
               label="More"
               rows={[
-                // The command bar: the header's mode menu took its button.
+                // Always reachable here, even when the header is crowded.
                 {
                   id: 'search',
                   label: 'Search',
@@ -970,6 +1229,28 @@ export default function CompactWorkspace({
               )
             }
           : null;
+      case INSPECT_DISPLAY_PAGE:
+        return inspect
+          ? {
+              title: 'Display',
+              content: (
+                <>
+                  <DisplayPage display={inspect.display} />
+                  <ViewsPage
+                    views={inspect.views}
+                    onChosen={closeInspectPage}
+                  />
+                </>
+              )
+            }
+          : null;
+      case INSPECT_SECTION_PAGE:
+        return inspect
+          ? {
+              title: 'Section',
+              content: <SectionPage section={inspect.section} />
+            }
+          : null;
       case 'selection':
         return {
           title: selectionLabel ?? 'Nothing picked',
@@ -1000,6 +1281,7 @@ export default function CompactWorkspace({
       case PANEL_SHEET_PAGE:
         return {
           title: panels.open ? COMPACT_PANEL_TITLES[panels.open] : 'Panels',
+          topLevel: true,
           content: (
             <>
               {commentsInTray && panels.open === 'comments' ? (
@@ -1018,7 +1300,18 @@ export default function CompactWorkspace({
                   </button>
                 </SheetHeadAction>
               ) : null}
-              <CompactPanelSheet panels={panels} segments={!panelBarShown} />
+              <CompactPanelSheet
+                stageManaged={tabletLayout}
+                panels={
+                  panelSegments &&
+                  panels.warningCount === 0 &&
+                  panels.open !== 'diagnostics'
+                    ? { ...panels, available: panelTabs }
+                    : panels
+                }
+                segments={panelSegments || !panelBarShown}
+                showLabels={panelSegments}
+              />
             </>
           )
         };
@@ -1026,6 +1319,19 @@ export default function CompactWorkspace({
         return null;
     }
   };
+
+  const [alertsOpen, setAlertsOpen] = useState(false);
+  const pairedAlerts = Boolean(editRefusal && panels.warningCount > 0);
+  const warnings = `${panels.warningCount} ${panels.warningCount === 1 ? 'warning' : 'warnings'}`;
+  useEffect(() => {
+    if (!pairedAlerts) setAlertsOpen(false);
+  }, [pairedAlerts]);
+  const reviewEdit = () => {
+    // The edit returns as the sheet's content, with no page over it.
+    dispatch({ type: 'leave' });
+    editRefusal?.onReview();
+  };
+  const showDiagnostics = () => panels.onOpen('diagnostics');
 
   const [modeMenuOpen, setModeMenuOpen] = useState(false);
   const modeMenuRef = useRef<HTMLDivElement | null>(null);
@@ -1044,8 +1350,8 @@ export default function CompactWorkspace({
       document.removeEventListener('pointerdown', onPointerDown, true);
   }, [modeMenuOpen]);
   useEffect(() => {
-    if (sketch) setModeMenuOpen(false);
-  }, [sketch]);
+    if (sketch || tablet) setModeMenuOpen(false);
+  }, [sketch, tablet]);
   useEffect(() => {
     if (!modeMenuOpen) return;
     // The current mode first; a list's querySelector would take the first
@@ -1102,13 +1408,60 @@ export default function CompactWorkspace({
           ({ mode }) => modeLockedReason(mode) === null
         )
       : WORKSPACE_MODE_OPTIONS;
+  const historyButtons = (
+    <div className="compact-history" role="group" aria-label="History">
+      <button
+        type="button"
+        className="compact-float-button"
+        aria-label="Undo"
+        disabled={!canUndo}
+        onClick={onUndo}
+      >
+        <Undo2 size={20} aria-hidden="true" />
+      </button>
+      <button
+        type="button"
+        className="compact-float-button"
+        aria-label="Redo"
+        disabled={!canRedo}
+        onClick={onRedo}
+      >
+        <Redo2 size={20} aria-hidden="true" />
+      </button>
+    </div>
+  );
   const presentation = WORKSPACE_SAVE_STATE_PRESENTATION[saveState];
   const currentMode =
     WORKSPACE_MODE_OPTIONS.find(({ mode }) => mode === workspaceMode) ??
     WORKSPACE_MODE_OPTIONS[0]!;
 
   return (
-    <div ref={chromeRef} className="compact-chrome">
+    <div ref={chromeCallback} className="compact-chrome">
+      {alertsOpen && pairedAlerts ? (
+        <CompactActionSheet
+          menu={{
+            x: 0,
+            y: 0,
+            heading: 'Project alerts',
+            items: [
+              {
+                id: 'edit',
+                label: 'Edit not applied',
+                detail: 'Reopen edit',
+                icon: <PencilOff size={20} />
+              },
+              {
+                id: 'diagnostics',
+                label: warnings,
+                detail: 'Show Diagnostics',
+                icon: <AlertTriangle size={20} />
+              }
+            ]
+          }}
+          onSelect={(id) => (id === 'edit' ? reviewEdit() : showDiagnostics())}
+          onClose={() => setAlertsOpen(false)}
+        />
+      ) : null}
       {modeMenuOpen ? (
         // Takes the tap that closes the menu, so it never lands on the
         // model (a pick) or a tray under it.
@@ -1119,52 +1472,54 @@ export default function CompactWorkspace({
         />
       ) : null}
       <header ref={headerRef} className="compact-header" {...OWN_ENTER}>
-        <button
-          type="button"
-          className="compact-icon-button"
-          aria-label="Back to projects"
-          onClick={onHome}
-        >
-          <ChevronLeft size={24} aria-hidden="true" />
-        </button>
-        {sketch ? (
-          <div className="compact-title">
-            <h1 className="compact-project-name">{sketch.name}</h1>
-            <span
-              className={`compact-save-dot compact-solve-dot is-${
-                sketch.solve?.tone ?? 'unsolved'
-              }`}
-              role="img"
-              aria-label={`Sketch state: ${sketch.solve?.label ?? 'not solved yet'}`}
-              title={sketch.solve?.label ?? 'Not solved yet'}
-            />
-          </div>
-        ) : (
-          <div className="compact-title">
-            <h1 className="compact-project-name">
-              {/* The name opens the project sheet: rename, properties,
+        <div className="compact-project-group">
+          <button
+            type="button"
+            className="compact-icon-button"
+            aria-label="Back to projects"
+            onClick={onHome}
+          >
+            <ChevronLeft size={24} aria-hidden="true" />
+          </button>
+          {sketch ? (
+            <div className="compact-title">
+              <h1 className="compact-project-name">{sketch.name}</h1>
+              <span
+                className={`compact-save-dot compact-solve-dot is-${
+                  sketch.solve?.tone ?? 'unsolved'
+                }`}
+                role="img"
+                aria-label={`Sketch state: ${sketch.solve?.label ?? 'not solved yet'}`}
+                title={sketch.solve?.label ?? 'Not solved yet'}
+              />
+            </div>
+          ) : (
+            <div className="compact-title">
+              <h1 className="compact-project-name">
+                {/* The name opens the project sheet: rename, properties,
                 sharing, revisions, export and import, units, storage. */}
-              <button
-                type="button"
-                className="compact-project-button"
-                aria-expanded={projectOpen}
-                aria-describedby={projectNameHintId}
-                onClick={() => (projectOpen ? closePages() : push('project'))}
-              >
-                {projectName}
-              </button>
-            </h1>
-            <span id={projectNameHintId} className="visually-hidden">
-              Opens the project sheet
-            </span>
-            <span
-              className={`compact-save-dot is-${saveTone(saveState)}`}
-              role="img"
-              aria-label={presentation.topBarLabel}
-              title={presentation.title}
-            />
-          </div>
-        )}
+                <button
+                  type="button"
+                  className="compact-project-button"
+                  aria-expanded={projectOpen}
+                  aria-describedby={projectNameHintId}
+                  onClick={() => (projectOpen ? closePages() : push('project'))}
+                >
+                  {projectName}
+                </button>
+              </h1>
+              <span id={projectNameHintId} className="visually-hidden">
+                Opens the project sheet
+              </span>
+              <span
+                className={`compact-save-dot is-${saveTone(saveState)}`}
+                role="img"
+                aria-label={presentation.topBarLabel}
+                title={presentation.title}
+              />
+            </div>
+          )}
+        </div>
         {sketch ? (
           <button
             type="button"
@@ -1176,38 +1531,89 @@ export default function CompactWorkspace({
             <span aria-hidden="true">Finish</span>
           </button>
         ) : null}
-        {editRefusal ? (
-          // The top bar's "Edit not applied", with its handler: it brings
-          // back the refused edit, its value and why it was refused.
+        {editRefusal || panels.warningCount > 0 ? (
+          <div className="compact-alerts">
+            {pairedAlerts ? (
+              <button
+                type="button"
+                className="compact-refusal-chip"
+                aria-label={`Project alerts: edit not applied, ${warnings}`}
+                aria-haspopup="menu"
+                aria-expanded={alertsOpen}
+                onClick={() => setAlertsOpen(true)}
+              >
+                <AlertTriangle size={18} aria-hidden="true" />
+                <span className="compact-warning-count mono">
+                  {panels.warningCount + 1}
+                </span>
+              </button>
+            ) : editRefusal ? (
+              <button
+                type="button"
+                className="compact-refusal-chip"
+                aria-label="Edit not applied: reopen it"
+                title={`${editRefusal.message} Reopen the edit to see why.`}
+                onClick={reviewEdit}
+              >
+                <PencilOff size={19} aria-hidden="true" />
+                <span className="compact-refusal-text">Edit not applied</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="compact-warning-badge"
+                aria-label={`${warnings}: show Diagnostics`}
+                onClick={showDiagnostics}
+              >
+                <AlertTriangle size={18} aria-hidden="true" />
+                <span className="compact-warning-count mono">
+                  {panels.warningCount}
+                </span>
+              </button>
+            )}
+          </div>
+        ) : null}
+        {tablet && modes.length > 1 ? (
+          <div
+            className="tablet-modes"
+            role="group"
+            aria-label="Workspace mode"
+          >
+            {modes.map(({ mode, label, Icon }) => {
+              const reason = modeLockedReason(mode);
+              return (
+                <button
+                  type="button"
+                  key={mode}
+                  disabled={reason !== null}
+                  aria-label={label}
+                  aria-pressed={workspaceMode === mode}
+                  title={reason ?? MODE_MENU_HINTS[mode]}
+                  onClick={() => {
+                    if (mode !== workspaceMode) {
+                      closePages();
+                      onWorkspaceMode(mode);
+                    }
+                  }}
+                >
+                  <Icon size={20} aria-hidden="true" />
+                  <span>{label}</span>
+                </button>
+              );
+            })}
+          </div>
+        ) : null}
+        {!searchOpen && !editRefusal && !panels.warningCount ? (
           <button
             type="button"
-            className="compact-refusal-chip"
-            aria-label="Edit not applied: reopen it"
-            title={`${editRefusal.message} Reopen the edit to see why.`}
+            className="compact-icon-button compact-quick-search"
+            aria-label="Search commands"
             onClick={() => {
-              // The edit comes back as the sheet's content: no page stays
-              // over it.
-              dispatch({ type: 'leave' });
-              editRefusal.onReview();
+              closePages();
+              onSearch();
             }}
           >
-            <AlertTriangle size={16} aria-hidden="true" />
-            <span className="compact-refusal-text">Edit not applied</span>
-          </button>
-        ) : null}
-        {panels.warningCount > 0 ? (
-          <button
-            type="button"
-            className="compact-warning-badge"
-            aria-label={`${panels.warningCount} ${
-              panels.warningCount === 1 ? 'warning' : 'warnings'
-            }: show Diagnostics`}
-            onClick={() => panels.onOpen('diagnostics')}
-          >
-            <AlertTriangle size={18} aria-hidden="true" />
-            <span className="compact-warning-count mono">
-              {panels.warningCount}
-            </span>
+            <Search size={21} aria-hidden="true" />
           </button>
         ) : null}
         {searchOpen && onCloseSearch ? (
@@ -1223,7 +1629,7 @@ export default function CompactWorkspace({
             <X size={22} aria-hidden="true" />
           </button>
         ) : null}
-        {modes.length > 1 ? (
+        {!tablet && modes.length > 1 ? (
           // The mode, as a menu in the header: the bottom bar is the
           // panels' now.
           <div
@@ -1326,26 +1732,32 @@ export default function CompactWorkspace({
 
       <div className="compact-stage-layer">
         <div ref={floatRef} className="compact-stage-controls" {...OWN_ENTER}>
-          <div className="compact-history" role="group" aria-label="History">
+          {historyButtons}
+          {pinBuild ? (
+            <ContextTray
+              iconOnly={tablet}
+              build={build}
+              allToolsOpen={false}
+              onAllTools={() => push('all-tools', 'half')}
+              onLaunch={closePages}
+            />
+          ) : null}
+          {onFit &&
+          !sketch &&
+          workspaceMode !== 'drawing' &&
+          !selectionLabel &&
+          !analysisKind &&
+          !trayPage &&
+          !commandRowPresent ? (
             <button
               type="button"
-              className="compact-float-button"
-              aria-label="Undo"
-              disabled={!canUndo}
-              onClick={onUndo}
+              className="compact-float-button compact-fit"
+              aria-label="Fit view"
+              onClick={onFit}
             >
-              <Undo2 size={20} aria-hidden="true" />
+              <Maximize2 size={20} aria-hidden="true" />
             </button>
-            <button
-              type="button"
-              className="compact-float-button"
-              aria-label="Redo"
-              disabled={!canRedo}
-              onClick={onRedo}
-            >
-              <Redo2 size={20} aria-hidden="true" />
-            </button>
-          </div>
+          ) : null}
           {analysisKind && !analysisPanelShown ? (
             <button
               type="button"
@@ -1375,12 +1787,25 @@ export default function CompactWorkspace({
               undo pair and the chip: last, so it wraps to a row above. */}
           <div ref={setTrayStageHost} className="compact-stage-tray" />
         </div>
+        {inspect ? (
+          <InspectPalette
+            inspect={paletteInspect ?? inspect}
+            frame={tablet ? 'tablet' : 'phone'}
+            hidden={sheetFull || searchOpen || workspaceMode === 'drawing'}
+            sketchOpen={Boolean(sketch)}
+            displayOpen={state.stack.at(-1)?.key === INSPECT_DISPLAY_PAGE}
+            onDisplay={() => openInspectPage(INSPECT_DISPLAY_PAGE)}
+            onSectionPage={() => openInspectPage(INSPECT_SECTION_PAGE)}
+            promptHost={trayStageHost}
+          />
+        ) : null}
         <BottomSheet
           label="Workspace sheet"
           state={state}
           dispatch={dispatch}
           hasRoot={hasRoot}
           renderPage={renderPage}
+          coveredPageKey={coveredTrayKey}
           reducedMotion={reducedMotion}
           background={background}
           companions={companions}
@@ -1395,7 +1820,7 @@ export default function CompactWorkspace({
               running command's bar brings its own row, which stands in for
               it: Build's tray goes, and View's or Tweak's waits, hidden,
               with its state, until the command ends. */}
-          {trayShown ? (
+          {trayShown && !pinBuild ? (
             <CompactTrayContext.Provider value={trayValue}>
               <div
                 ref={traySlotRef}
@@ -1414,10 +1839,13 @@ export default function CompactWorkspace({
                 {build ? (
                   commandRowPresent ? null : (
                     <ContextTray
+                      iconOnly={tablet}
                       build={build}
                       allToolsOpen={allToolsOpen}
                       onAllTools={() =>
-                        allToolsOpen ? closePages() : push('all-tools', 'full')
+                        allToolsOpen
+                          ? closePages()
+                          : push('all-tools', tablet ? 'half' : 'full')
                       }
                       onReason={onTrayReason}
                     />
@@ -1448,13 +1876,15 @@ export default function CompactWorkspace({
         />
       </div>
 
-      {panelBarShown && !commentsInTray ? (
+      {panelBarShown && !commentsInTray && !panelSegments ? (
         <nav
           ref={tabsRef}
           className="compact-tabs"
           {...OWN_ENTER}
           role="group"
           aria-label="Panels"
+          // An iPad's rail is icons alone: their names stand beside it.
+          {...(tablet ? { [TOOL_NAMES_SIDE_ATTRIBUTE]: 'right' } : {})}
         >
           {panelTabs.map((id) => {
             const Icon = PANEL_ICONS[id];
@@ -1469,11 +1899,16 @@ export default function CompactWorkspace({
                 disabled={panels.disabledReason !== null}
                 title={panels.disabledReason ?? undefined}
                 onClick={() => togglePanel(id)}
+                {...(tablet
+                  ? { [TOOL_NAME_ATTRIBUTE]: COMPACT_PANEL_TITLES[id] }
+                  : {})}
               >
                 <Icon size={22} aria-hidden="true" />
-                <span className="compact-tab-label" aria-hidden="true">
-                  {COMPACT_PANEL_TITLES[id]}
-                </span>
+                {tablet ? null : (
+                  <span className="compact-tab-label" aria-hidden="true">
+                    {COMPACT_PANEL_TITLES[id]}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -1494,6 +1929,7 @@ export default function CompactWorkspace({
         className="compact-overlay-host"
         {...{ [SHEET_OVERLAY_ATTRIBUTE]: '' }}
       />
+      <ToolNames root={chromeElement} mode={toolNamesMode} />
     </div>
   );
 }

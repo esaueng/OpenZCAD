@@ -1891,9 +1891,11 @@ test('a workspace view sync notice gives way to a live drag and is not reissued'
       bounds.y + handle.y + handle.dy * handle.pixelsPerUnit * 4,
       { steps: 8 }
     );
-    await expect(
-      page.locator('.workspace-hint').filter({ hasText: 'Release to apply' })
-    ).toBeVisible();
+    // The drag is live: its step stands on the pick's card. A cylinder size
+    // no check has built yet promises a check, not an apply.
+    const step = page.locator('.workspace-hint .workspace-step-chip');
+    await expect(step).toBeVisible();
+    await expect(step).toHaveText('Release to check');
     await expect(toast).toHaveCount(0);
     const notice = await page.evaluate(
       () =>

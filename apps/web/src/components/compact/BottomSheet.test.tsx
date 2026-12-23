@@ -7,6 +7,7 @@ import {
   CLOSED_SHEET,
   SHEET_PEEK_PX,
   nearestDetent,
+  flickDetent,
   sheetEscape,
   sheetReducer,
   type SheetAction,
@@ -21,7 +22,9 @@ const renderPage = (key: string) => {
   const title = key.charAt(0).toUpperCase() + key.slice(1);
   return {
     title,
-    content: <button type="button">{`${title} item`}</button>
+    content: <button type="button">{`${title} item`}</button>,
+    // A panel from the bottom bar opens on its own.
+    topLevel: key === 'panels'
   };
 };
 
@@ -180,6 +183,47 @@ describe('sheet state', () => {
     expect(arrivedUnder.detent).toBe('half');
   });
 
+  it('drops the named pages off the top only, as so many pops', () => {
+    // The iPhone audit: More stayed over a new mode's tools. Dropped, it
+    // goes back to the root's height; a page under it or over it stays.
+    const tray: SheetState = { detent: 'peek', stack: [] };
+    const drilled = reduce(
+      tray,
+      true,
+      { type: 'push', page: page('more') },
+      { type: 'push', page: page('file') }
+    );
+    expect(drilled.detent).toBe('half');
+    expect(
+      reduce(drilled, true, { type: 'drop', keys: ['more', 'file'] })
+    ).toEqual(tray);
+    expect(
+      reduce(drilled, false, { type: 'drop', keys: ['more', 'file'] })
+    ).toEqual({
+      detent: 'closed',
+      stack: []
+    });
+    const overPanel = reduce(
+      tray,
+      true,
+      { type: 'push', page: page('panel') },
+      { type: 'push', page: page('more') }
+    );
+    expect(
+      reduce(overPanel, true, { type: 'drop', keys: ['more'] }).stack
+    ).toEqual([page('panel')]);
+    const underPanel = reduce(
+      tray,
+      true,
+      { type: 'push', page: page('more') },
+      { type: 'push', page: page('panel') }
+    );
+    expect(reduce(underPanel, true, { type: 'drop', keys: ['more'] })).toBe(
+      underPanel
+    );
+    expect(reduce(tray, true, { type: 'drop', keys: ['more'] })).toBe(tray);
+  });
+
   it('comes up for new content and leaves with it', () => {
     const arrived = reduce(CLOSED_SHEET, true, {
       type: 'root',
@@ -217,6 +261,19 @@ describe('sheet state', () => {
     expect(sheetEscape({ detent: 'peek', stack: [] }, false)?.detent).toBe(
       'closed'
     );
+  });
+
+  it('lets a short flick reach one stop without overriding a drag or lifting a side panel past its top', () => {
+    expect(flickDetent('peek', 'peek', 65, 90, false)).toBe('half');
+    expect(flickDetent('half', 'half', 65, 90, false)).toBe('full');
+    expect(flickDetent('full', 'full', -65, 90, false)).toBe('half');
+    expect(flickDetent('half', 'half', -65, 90, true)).toBe('peek');
+    expect(flickDetent('half', 'half', 65, 90, true)).toBe('half');
+    expect(flickDetent('peek', 'peek', -65, 90, false)).toBe('peek');
+    expect(flickDetent('peek', 'peek', 15, 10, false)).toBe('peek');
+    expect(flickDetent('peek', 'peek', 65, 180, false)).toBe('peek');
+    expect(flickDetent('peek', 'peek', 200, 310, true)).toBe('peek');
+    expect(flickDetent('peek', 'half', 250, 100, false)).toBe('half');
   });
 
   it('snaps a drag to the nearest height', () => {
@@ -434,6 +491,55 @@ describe('BottomSheet', () => {
     const event = fireEvent.keyDown(item, { key: 'Escape' });
     expect(event).toBe(false);
     expect(screen.queryByRole('heading', { name: 'More' })).toBeNull();
+  });
+
+  it('gives a top-level page alone over the root Close only, and Back over it', () => {
+    const head = () => document.querySelector('.compact-sheet-head')!;
+    const back = () => screen.queryByRole('button', { name: 'Back' });
+    render(
+      <Harness hasRoot initial={[{ type: 'push', page: page('panels') }]}>
+        <p>Tray</p>
+      </Harness>
+    );
+    expect(screen.getByRole('heading', { name: 'Panels' })).toBeInTheDocument();
+    // One way out: Back went to the same tray as Close.
+    expect(back()).toBeNull();
+    expect(head()).toHaveClass('is-top-level');
+    expect(
+      screen.getByRole('button', { name: 'Close sheet' })
+    ).toBeInTheDocument();
+    // A page drilled into over it goes back to it.
+    fireEvent.click(screen.getByRole('button', { name: 'Open more' }));
+    expect(screen.getByRole('heading', { name: 'More' })).toBeInTheDocument();
+    expect(head()).not.toHaveClass('is-top-level');
+    fireEvent.click(back()!);
+    expect(screen.getByRole('heading', { name: 'Panels' })).toBeInTheDocument();
+    expect(back()).toBeNull();
+    // Escape still steps back from it to the tray.
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Panels item' }), {
+      key: 'Escape'
+    });
+    expect(screen.queryByRole('heading', { name: 'Panels' })).toBeNull();
+    expect(sheet().dataset.detent).not.toBe('closed');
+  });
+
+  it("closes a top-level page back to the root's own height", () => {
+    render(
+      <Harness
+        hasRoot
+        initial={[
+          { type: 'set-detent', detent: 'half' },
+          { type: 'push', page: page('panels') }
+        ]}
+      >
+        <p>Inspector</p>
+      </Harness>
+    );
+    expect(screen.getByRole('heading', { name: 'Panels' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Close sheet' }));
+    expect(screen.queryByRole('heading', { name: 'Panels' })).toBeNull();
+    // Where Back left it: the inspector at half, not lowered to peek.
+    expect(sheet().dataset.detent).toBe('half');
   });
 
   it('takes Escape for an open page wherever focus is', () => {
@@ -834,6 +940,44 @@ describe('BottomSheet at peek on its row', () => {
     });
     expect(sheet().dataset.detent).toBe('peek');
     expect(sheet()).not.toHaveClass('is-row');
+  });
+
+  it('keeps the first finger in control and distinguishes a short flick from a mouse drag', () => {
+    render(
+      <Harness hasRoot initial={[{ type: 'set-detent', detent: 'peek' }]} />
+    );
+    vi.spyOn(sheet(), 'getBoundingClientRect').mockReturnValue(rect(64));
+    vi.spyOn(sheet().parentElement!, 'getBoundingClientRect').mockReturnValue(
+      rect(800)
+    );
+    const grip = screen.getByRole('slider', { name: 'Sheet height' });
+    for (const pointerType of ['mouse', 'touch']) {
+      const send = (
+        type: string,
+        pointerId: number,
+        clientY: number,
+        time: number
+      ) => {
+        const event = new PointerEvent(type, {
+          bubbles: true,
+          pointerType,
+          pointerId,
+          clientY,
+          button: 0
+        });
+        Object.defineProperty(event, 'timeStamp', { value: time });
+        fireEvent(grip, event);
+      };
+      send('pointerdown', 1, 700, 10);
+      send('pointermove', 1, 650, 70);
+      send('pointerdown', 2, 710, 74);
+      send('pointercancel', 2, 710, 75);
+      expect(sheet()).toHaveClass('is-dragging');
+      send('pointerup', 1, 640, 90);
+      expect(sheet().dataset.detent).toBe(
+        pointerType === 'touch' ? 'half' : 'peek'
+      );
+    }
   });
 
   it('drags from its surface, and a tap there moves nothing', () => {

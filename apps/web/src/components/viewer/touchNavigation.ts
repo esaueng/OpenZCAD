@@ -29,7 +29,12 @@ export interface TouchNavigationHost {
    */
   pressClaimed(event: PointerEvent): boolean;
   pressMove(event: PointerEvent): void;
-  pressUp(event: PointerEvent): void;
+  /**
+   * `tapCount` is the recognizer's count when the release was a tap (2 for
+   * the second of a double tap), so the viewport reads a double tap the same
+   * way `doubleTap` does rather than from event timestamps.
+   */
+  pressUp(event: PointerEvent, tapCount?: 1 | 2): void;
   pressCancel(event: PointerEvent): void;
   /** Drops an unclaimed press without selecting anything. */
   abandonPress(pointerId: number): void;
@@ -117,7 +122,7 @@ export function createTouchNavigation(
         case 'tap':
           if (event && pendingPress === event.pointerId) {
             pendingPress = null;
-            host.pressUp(event);
+            host.pressUp(event, gesture.count);
             if (gesture.count === 2) host.doubleTap(event);
           }
           break;

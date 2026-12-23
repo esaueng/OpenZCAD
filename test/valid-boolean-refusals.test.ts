@@ -10,7 +10,8 @@ import {
   transformBody
 } from '@openzcad/document-core';
 import {
-  requireExactBody, toUserId,
+  requireExactBody,
+  toUserId,
   type BodyId,
   type DerivedState,
   type FeatureWarning,
@@ -23,7 +24,6 @@ import {
 } from '@openzcad/kernel-adapter/exact';
 import {
   BOOLEAN_COINCIDENT_FACES,
-  BOOLEAN_CREATES_SEALED_CAVITY,
   BOOLEAN_FREEFORM_FACE_CROSSED,
   plainRefusalSentence
 } from '../apps/web/src/lib/refusalLanguage';
@@ -31,7 +31,10 @@ import {
   inspectTriangleMeshClosure,
   isClosedConsistentlyOrientedMesh
 } from '../packages/kernel-adapter/src/boolean-result-validation';
-import { RemusKernel } from '../packages/kernel-adapter/src/remus-runtime';
+import {
+  RemusKernel,
+  loadRemusTranslators
+} from '../packages/kernel-adapter/src/remus-runtime';
 
 /**
  * Issues #2333, #2075, #2161 and #2175 through the document: exact Subtracts
@@ -39,14 +42,16 @@ import { RemusKernel } from '../packages/kernel-adapter/src/remus-runtime';
  * not theirs.
  *
  * Each must build the correct body or refuse with a typed cause and a
- * sentence that names it. The pinned kernel (Remus 2026.1.173) cannot build
- * the four as filed, so each case pins its typed refusal and the sentence a
- * person reads; the kernel-level twin
+ * sentence that names it. Remus 2026.1.173 could not build the four as
+ * filed, so each case that still refuses pins its typed refusal and the
+ * sentence a person reads; the kernel-level twin
  * (`packages/kernel-adapter/src/valid-boolean-refusals.test.ts`) carries the
  * body each should build and fails the moment a kernel update builds one.
  * The controls and the neighbours that do build are held to closed-form
  * volume, bounds, a closed mesh and a STEP round trip. From Remus 2b99337
- * the kernel builds the #2075 side-opening groove, which is held to the same.
+ * the kernel builds the #2075 side-opening groove, and from Remus c1aa1cd
+ * (esaueng/remus#2319) the #2333 torus inside a torus; both are held to the
+ * same.
  */
 
 const user = toUserId('user_valid_boolean');
@@ -91,6 +96,34 @@ async function built(
     'closed mesh'
   ).toBe(true);
   return { volume: body!.volume, min: body!.bbox.min, max: body!.bbox.max };
+}
+
+type Point = [number, number, number];
+
+/**
+ * Where `points` fall in `bodyId`: its exact STEP export read back into a
+ * kernel of its own and asked by the point classifier, so a body with the
+ * right volume, bounds and shells but its features in the wrong place fails.
+ */
+async function sidesOf(
+  document: ProjectDocument,
+  bodyId: BodyId,
+  points: readonly Point[]
+): Promise<string[]> {
+  const io = await loadRemusTranslators();
+  const stepText = await adapter.exportStep(document, [bodyId]);
+  const kernel = new RemusKernel();
+  try {
+    const solids = kernel.deserializeSolids(
+      io.importStep(new TextEncoder().encode(stepText))
+    );
+    expect(solids.length, 'one solid').toBe(1);
+    return points.map((point) =>
+      kernel.classifyPoint(solids[0]!, ...point, 1e-7)
+    );
+  } finally {
+    kernel.free();
+  }
 }
 
 function expectBounds(body: Built, min: Vec, max: Vec): void {
@@ -248,10 +281,12 @@ function integrate(
   return (sum * h) / 3;
 }
 
-describe('#2333: Subtract of a torus wholly inside another', () => {
+describe('#2333: Subtract of a tool wholly inside its target', () => {
   const TORUS = (minor: number) => 2 * Math.PI ** 2 * 20 * minor ** 2;
 
-  it('refuses by naming the sealed cavity it would leave, and keeps both tori', async () => {
+  it('builds the toroidal cavity: one solid with one void, through STEP', async () => {
+    // Refused as `creates_sealed_cavity` through Remus 2026.1.210. Remus
+    // c1aa1cd (esaueng/remus#2319) keeps the whole inner torus as a void.
     const outer = placed(createProjectDocument('Tori', user), 'Outer', {
       primitiveKind: 'torus',
       dimensions: { majorRadius: 20, minorRadius: 3 }
@@ -265,25 +300,86 @@ describe('#2333: Subtract of a torus wholly inside another', () => {
       operation: 'subtract',
       targetBodyIds: [outer.bodyId, inner.bodyId]
     });
-    const { derived, message } = await refused(
-      subtract.document,
-      'Hollow',
-      EXACT_ONLY('creates_sealed_cavity'),
-      BOOLEAN_CREATES_SEALED_CAVITY
-    );
-    expect(message).toContain(
-      'because the tool lies entirely inside the body, so the cut would leave a sealed internal cavity'
-    );
-    expect(message).not.toMatch(/reposition/i);
-    // The refused operation leaves its operands as they were.
-    expect(requireExactBody(derived.bodyRepresentations[outer.bodyId]!).volume).toBeCloseTo(
-      TORUS(3),
-      3
-    );
-    expect(requireExactBody(derived.bodyRepresentations[inner.bodyId]!).volume).toBeCloseTo(
-      TORUS(1.8),
-      3
-    );
+    const body = await built(subtract.document, subtract.bodyId);
+    expect(body.volume).toBeCloseTo(TORUS(3) - TORUS(1.8), 3);
+    expectBounds(body, { x: -23, y: -23, z: -3 }, { x: 23, y: 23, z: 3 });
+    // The void is the r1.8 tube about the R20 ring and the material the
+    // shell between r1.8 and r3: a cavity shifted or resized inside the
+    // tube keeps the measures above but moves these points.
+    expect(
+      await sidesOf(subtract.document, subtract.bodyId, [
+        [20, 0, -1.6],
+        [20, 0, 1.6],
+        [21.6, 0, 0],
+        [20, 0, 2.4],
+        [20, 0, -2.4],
+        [17.6, 0, 0],
+        [20, 0, 3.4]
+      ])
+    ).toEqual([
+      'outside',
+      'outside',
+      'outside',
+      'inside',
+      'inside',
+      'inside',
+      'outside'
+    ]);
+    const again = await roundTrip(subtract.document, subtract.bodyId);
+    expect({ plain: again.plain, withVoids: again.withVoids }).toEqual({
+      plain: 0,
+      withVoids: 1
+    });
+    expect(again.body.volume).toBeCloseTo(TORUS(3) - TORUS(1.8), 3);
+  }, 300_000);
+
+  it('builds the spherical cavity: one solid with one void, through STEP', async () => {
+    // Refused as `creates_sealed_cavity` through Remus 2026.3.8; Remus
+    // 2026.3.25 keeps the whole inner sphere as a void.
+    const SHELL = (4 / 3) * Math.PI * (10 ** 3 - 5 ** 3);
+    const outer = placed(createProjectDocument('Spheres', user), 'Outer', {
+      primitiveKind: 'sphere',
+      dimensions: { radius: 10 }
+    });
+    const inner = placed(outer.document, 'Inner', {
+      primitiveKind: 'sphere',
+      dimensions: { radius: 5 }
+    });
+    const subtract = booleanBodies(inner.document, {
+      name: 'Hollow',
+      operation: 'subtract',
+      targetBodyIds: [outer.bodyId, inner.bodyId]
+    });
+    const body = await built(subtract.document, subtract.bodyId);
+    expect(body.volume).toBeCloseTo(SHELL, 3);
+    expectBounds(body, { x: -10, y: -10, z: -10 }, { x: 10, y: 10, z: 10 });
+    // Void inside r5, material between r5 and r10: a cavity shifted or
+    // resized keeps the volume but moves these points.
+    expect(
+      await sidesOf(subtract.document, subtract.bodyId, [
+        [0, 0, 0],
+        [4, 0, 0],
+        [0, 0, -4],
+        [7.5, 0, 0],
+        [0, -7.5, 0],
+        [0, 0, 7.5],
+        [10.5, 0, 0]
+      ])
+    ).toEqual([
+      'outside',
+      'outside',
+      'outside',
+      'inside',
+      'inside',
+      'inside',
+      'outside'
+    ]);
+    const again = await roundTrip(subtract.document, subtract.bodyId);
+    expect({ plain: again.plain, withVoids: again.withVoids }).toEqual({
+      plain: 0,
+      withVoids: 1
+    });
+    expect(again.body.volume).toBeCloseTo(SHELL, 3);
   }, 300_000);
 
   it('builds the same toroidal cavity in a box: one solid with one void, through STEP', async () => {
@@ -363,10 +459,9 @@ describe('#2161: a bore cut on the semicircular cap of a capsule', () => {
     expect(message).toContain(
       'a cylindrical face of one lies exactly on a cylindrical face of the other'
     );
-    expect(requireExactBody(derived.bodyRepresentations[padId]!).volume).toBeCloseTo(
-      (60 * 8 + Math.PI * 16) * 8,
-      3
-    );
+    expect(
+      requireExactBody(derived.bodyRepresentations[padId]!).volume
+    ).toBeCloseTo((60 * 8 + Math.PI * 16) * 8, 3);
   }, 300_000);
 
   it('builds the breakout 1 µm inside coincidence, which the overlap measure used to refuse', async () => {
@@ -584,10 +679,9 @@ describe('#2175: two bores cut in a plate with a spline wall', () => {
     // What the issue was told: a measurement failure that named no boolean.
     expect(message).not.toMatch(/measure extrusion overlap/i);
     // The edit is refused whole: the plate is as it was before the cut.
-    expect(requireExactBody(derived.bodyRepresentations[padId]!).volume).toBeCloseTo(
-      plateArea(24) * 8,
-      2
-    );
+    expect(
+      requireExactBody(derived.bodyRepresentations[padId]!).volume
+    ).toBeCloseTo(plateArea(24) * 8, 2);
   }, 300_000);
 });
 
@@ -932,10 +1026,9 @@ describe('#2075: a side-opening groove across a blind bore', () => {
     expect(warnings[0]!.message).toContain(
       'lies inside the result and outside the target'
     );
-    expect(requireExactBody(derived.bodyRepresentations[pocketed.bodyId]!).volume).toBeCloseTo(
-      20 ** 3 - 2,
-      3
-    );
+    expect(
+      requireExactBody(derived.bodyRepresentations[pocketed.bodyId]!).volume
+    ).toBeCloseTo(20 ** 3 - 2, 3);
     // The same cut, left alone, builds.
     const body = await built(cut.document, cut.bodyId);
     expect(body.volume).toBeCloseTo(20 ** 3 - 2 - (2 / 3) * Math.PI * 125, 3);
@@ -978,10 +1071,9 @@ describe('#2075: a side-opening groove across a blind bore', () => {
     expect(warnings[0]!.message).toMatch(
       /0\.03\d* outside the target's bounding box/
     );
-    expect(requireExactBody(derived.bodyRepresentations[stock.bodyId]!).volume).toBeCloseTo(
-      Math.PI * 100 * 20,
-      3
-    );
+    expect(
+      requireExactBody(derived.bodyRepresentations[stock.bodyId]!).volume
+    ).toBeCloseTo(Math.PI * 100 * 20, 3);
     const body = await built(cut.document, cut.bodyId);
     expect(body.volume).toBeCloseTo(Math.PI * 100 * 20 - 64, 3);
   }, 300_000);
@@ -1070,10 +1162,9 @@ describe('#2075: a side-opening groove across a blind bore', () => {
     expect(warnings[0]!.message).toContain(
       'lies inside the result and outside the target'
     );
-    expect(requireExactBody(derived.bodyRepresentations[notched.bodyId]!).volume).toBeCloseTo(
-      20 * 20 * 8 - 6,
-      3
-    );
+    expect(
+      requireExactBody(derived.bodyRepresentations[notched.bodyId]!).volume
+    ).toBeCloseTo(20 * 20 * 8 - 6, 3);
     const body = await built(pocketed.document, pocketed.bodyId);
     expect(body.volume).toBeCloseTo(20 * 20 * 8 - 6 - 106, 3);
   }, 300_000);

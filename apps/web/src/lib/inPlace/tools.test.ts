@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   CURRENT_CANONICAL_BASIS_REVISION,
   canonicalPlaneBasis,
-  planeIntersectionDatumAxis
+  planeIntersectionDatumAxis,
+  type PathCurve2
 } from '@openzcad/geometry';
 import type {
   BodyId,
@@ -51,6 +52,7 @@ import {
 } from './tools';
 import { profileTravelDirection } from './profileTravelDirection';
 import { chamferSetbackFaces } from './chamferSetbacks';
+import { inPlacePanelSections, inPlacePanelState } from './panel';
 
 const CTX: InPlaceContext = {
   sketchViews: [],
@@ -300,9 +302,14 @@ describe('face tools build the card state', () => {
       path: [pick('p_a'), pick('p_b'), pick('p_c', 'sketch_other' as SketchId)]
     };
     expect(spec.ready(slots, options, ctx)).toBe(true);
+    // The count is the points it will drill: this sketch's, once each
+    // (#2123), so a click a chip took shows as one missing.
     expect(spec.hint(slots, options, ctx)).toBe(
-      'Click more points · drag the diameter'
+      'Click more points · 2 picked · drag the diameter'
     );
+    expect(
+      spec.hint({ ...face, path: [pick('p_a'), pick('p_a')] }, options, ctx)
+    ).toBe('Click more points · 1 picked · drag the diameter');
     expect(spec.request(slots, { diameter: 4 }, options, ctx)).toMatchObject({
       tool: 'modeling',
       state: {
@@ -1854,6 +1861,60 @@ describe('body tools', () => {
     ).toEqual([expect.objectContaining({ valueId: 'factor', kind: 'chip' })]);
   });
 
+  it('thicken: a conical wall offers its signed thickness without a handle (#2199)', () => {
+    const spec = IN_PLACE_TOOL_SPECS.thicken;
+    // A frustum's wall, R12 at Z0 to R6 at Z30: a curved face publishes no
+    // normal, so no handle stands on it.
+    const wall: FacePick = {
+      bodyId: 'body_a' as BodyId,
+      hash: 7,
+      topologyId: 'f7',
+      surfaceType: 'cone',
+      point: { x: 9, y: 0, z: 15 },
+      center: { x: 0, y: 0, z: 15 },
+      cone: {
+        apex: { x: 0, y: 0, z: 60 },
+        axis: { x: 0, y: 0, z: 1 },
+        halfAngle: Math.atan(5)
+      }
+    };
+    const slots = { ...EMPTY, faces: [wall] };
+    expect(spec.handles(slots, {}, CTX, {})).toEqual([]);
+    expect(spec.hint(slots)).toBe('Set the thickness in Options, either side');
+    // A flat face still drags its thickness.
+    expect(
+      spec.hint({
+        ...EMPTY,
+        faces: [{ ...wall, normal: { x: 0, y: 0, z: 1 } }]
+      })
+    ).toBe('Drag the thickness, either side');
+    const rows = inPlacePanelSections(
+      spec,
+      inPlacePanelState(spec, {}, {}),
+      new Set()
+    ).flatMap((section) =>
+      section.rows.flatMap((row) => (row.kind === 'value' ? [row.id] : []))
+    );
+    expect(rows).toEqual(['thickness']);
+    const thickness = spec.values.find((value) => value.id === 'thickness')!;
+    for (const signed of [-1.5, 3]) {
+      expect(valueInRange(thickness, signed)).toBe(true);
+      expect(spec.request(slots, { thickness: signed }, {}, CTX)).toMatchObject(
+        {
+          tool: 'modeling',
+          state: {
+            operation: 'thicken',
+            value: {
+              targetBodyId: 'body_a',
+              faceHash: 7,
+              thickness: `${signed}`
+            }
+          }
+        }
+      );
+    }
+  });
+
   it('solid offset: a curved-only body still gets its offset handle', () => {
     const spec = IN_PLACE_TOOL_SPECS['solid-offset'];
     // A sphere's face publishes no normal.
@@ -2242,6 +2303,24 @@ describe('M02 feature patterns and skipped copies', () => {
     feature: { featureId: HOLE, name: 'Hole' }
   };
   const FEATURES = { repeat: 'features' } as const;
+
+  it('Point pattern offers its sketch points only once the seed is picked (#2125)', () => {
+    // The points' marks take a click before any face, so while they are
+    // offered a visible point drawn over the hole takes the hole's click.
+    const spec = IN_PLACE_TOOL_SPECS['point-pattern'];
+    const offers = (slots: InPlaceSlots, options: Record<string, string>) =>
+      spec.offersPath?.(slots, options);
+    expect(offers(EMPTY, FEATURES)).toBe(false);
+    expect(offers({ ...EMPTY, faces: [BORE] }, FEATURES)).toBe(true);
+    // A face that names no feature is not a seed.
+    const { feature: _feature, ...plain } = BORE;
+    expect(offers({ ...EMPTY, faces: [plain] }, FEATURES)).toBe(false);
+    // An edit's kept features are the seed though no face shows them.
+    expect(offers(EMPTY, { ...FEATURES, keepSources: HOLE })).toBe(true);
+    // Repeat: Body waits for the body.
+    expect(offers(EMPTY, {})).toBe(false);
+    expect(offers({ ...EMPTY, bodies: [BODY] }, {})).toBe(true);
+  });
 
   it('Repeat: Features takes faces, many on one body, instead of the body', () => {
     for (const id of [
@@ -2650,6 +2729,136 @@ describe('M02 feature patterns and skipped copies', () => {
     expect(spec.hint(slots, {}, apart)).toMatch(/join end to end/);
   });
 
+  it('Path pattern: a last copy back on the original at a closed seam is named (#2140)', () => {
+    const spec = IN_PLACE_TOOL_SPECS['path-pattern'];
+    const SKETCH = 'sketch_path' as SketchId;
+    const basis = {
+      origin: { x: 0, y: 0, z: 0 },
+      u: { x: 1, y: 0, z: 0 },
+      v: { x: 0, y: 1, z: 0 },
+      normal: { x: 0, y: 0, z: 1 }
+    };
+    // The issue's stadium: 40 straights at y 55 and 95, R20 ends about
+    // (120, 75) and (80, 75), picked from the bottom straight.
+    const stadium: PathCurve2[] = [
+      {
+        kind: 'line',
+        id: 'l_b',
+        start: { x: 80, y: 55 },
+        end: { x: 120, y: 55 }
+      },
+      {
+        kind: 'arc',
+        id: 'a_r',
+        center: { x: 120, y: 75 },
+        radius: 20,
+        startAngle: -Math.PI / 2,
+        sweep: Math.PI
+      },
+      {
+        kind: 'line',
+        id: 'l_t',
+        start: { x: 120, y: 95 },
+        end: { x: 80, y: 95 }
+      },
+      {
+        kind: 'arc',
+        id: 'a_l',
+        center: { x: 80, y: 75 },
+        radius: 20,
+        startAngle: Math.PI / 2,
+        sweep: Math.PI
+      }
+    ];
+    const ctx: InPlaceContext = {
+      ...CTX,
+      sketchPath: (sketchId, entityIds) =>
+        sketchId === SKETCH
+          ? {
+              basis,
+              curves: entityIds.map((id) =>
+                stadium.find((curve) => curve.id === id)!
+              )
+            }
+          : null
+    };
+    const slots = {
+      ...EMPTY,
+      bodies: [BODY],
+      path: stadium.map((curve) => ({ sketchId: SKETCH, entityId: curve.id }))
+    };
+    const hint = (count: number, spacing: number) => {
+      const numbers = { count, spacing };
+      return spec.hint(
+        slots,
+        {},
+        ctx,
+        spec.request(slots, numbers, {}, ctx, numbers)
+      );
+    };
+    const spacing = 25.707963267948966; // (80 + 40π) / 8
+    expect(hint(9, spacing)).toBe(
+      'Copy 9 would land on the original where the path starts: 9 copies 25.708 apart go exactly once round the 205.664 path, and Count includes the original. Use 8 copies, or a spacing of 1/9 of the path for 9.'
+    );
+    // #3208: a millimetre model shown in inches reads each length in
+    // inches, named; one shown in its own unit reads as before.
+    const shownIn = (units: 'mm' | 'm', shown?: 'inch' | 'mm') => {
+      const numbers = { count: 9, spacing };
+      const unitCtx: InPlaceContext = {
+        ...ctx,
+        units,
+        ...(shown ? { displayUnits: shown } : {})
+      };
+      return [
+        spec.hint(
+          slots,
+          {},
+          unitCtx,
+          spec.request(slots, numbers, {}, unitCtx, numbers)
+        ),
+        spec.standingRefusal?.(numbers, {}, slots, unitCtx)?.message
+      ];
+    };
+    expect(shownIn('mm', 'inch')).toEqual(
+      Array(2).fill(
+        'Copy 9 would land on the original where the path starts: 9 copies 1.012 in apart go exactly once round the 8.097 in path, and Count includes the original. Use 8 copies, or a spacing of 1/9 of the path for 9.'
+      )
+    );
+    expect(shownIn('mm')).toEqual(Array(2).fill(hint(9, spacing)));
+    // From the exact values, not the stored-unit text's three places: in a
+    // metre document shown in millimetres, 25.708 m is not 25708 mm.
+    expect(shownIn('m', 'mm')[0]).toMatch(
+      /^Copy 9 would land on the original where the path starts: 9 copies 25707\.963 mm apart go exactly once round the 205663\.706 mm path, /
+    );
+    // Said over the exact preview's refusal, for the fields to blame.
+    expect(
+      spec.standingRefusal?.({ count: 9, spacing }, {}, slots, ctx)
+    ).toEqual({ valueIds: ['count', 'spacing'], message: hint(9, spacing) });
+    // A count out of range once the build rounds it (an expression's 101,
+    // 100.5 or 1.4) is the preview's to refuse as such, not as the count
+    // the plan clamps it to.
+    const loop = 80 + 40 * Math.PI;
+    for (const count of [101, 100.5, 1.4]) {
+      expect(
+        spec.standingRefusal?.({ count, spacing: loop / 99 }, {}, slots, ctx)
+      ).toBeNull();
+    }
+    // A fraction is read as the build rounds it: 9.5 copies a ninth of the
+    // loop apart are 10, and the tenth lands on the original.
+    expect(
+      spec.standingRefusal?.({ count: 9.5, spacing: loop / 9 }, {}, slots, ctx)
+        ?.message
+    ).toMatch(/^Copy 10 would land on the original where the path starts: /);
+    expect(
+      spec.standingRefusal?.({ count: 8, spacing }, {}, slots, ctx)
+    ).toBeNull();
+    const eight = { count: 8, spacing };
+    expect(spec.request(slots, eight, {}, ctx, eight)).toMatchObject({
+      patternKind: 'path',
+      count: 8
+    });
+  });
+
   it('Path pattern: an edit that re-picks the same curves keeps the stored start (#2128)', () => {
     const spec = IN_PLACE_TOOL_SPECS['path-pattern'];
     const SKETCH = 'sketch_path' as SketchId;
@@ -2759,6 +2968,112 @@ describe('M02 feature patterns and skipped copies', () => {
       { x: 50, y: 25, z: 2 }
     ]);
     expect(run(['r_3', 'r_4', 'r_2', 'r_1'], ring)).toEqual(kept);
+  });
+
+  it('Path pattern: an edit opens Start on the end its saved start stands at (#2127)', () => {
+    const spec = IN_PLACE_TOOL_SPECS['path-pattern'];
+    const SKETCH = 'sketch_path' as SketchId;
+    const basis = {
+      origin: { x: 0, y: 0, z: 0 },
+      u: { x: 1, y: 0, z: 0 },
+      v: { x: 0, y: 1, z: 0 },
+      normal: { x: 0, y: 0, z: 1 }
+    };
+    // The report's plate: a Ø7 seed at (80, 55), a line from it to
+    // (116, 55) joining an R24 quarter arc up to (140, 79).
+    const seed: BodyPick = {
+      bodyId: 'body_a' as BodyId,
+      min: { x: 76.5, y: 51.5, z: 0 },
+      max: { x: 83.5, y: 58.5, z: 12 }
+    };
+    const curves = {
+      line: {
+        kind: 'line' as const,
+        id: 'line',
+        start: { x: 80, y: 55 },
+        end: { x: 116, y: 55 }
+      },
+      arc: {
+        kind: 'arc' as const,
+        id: 'arc',
+        center: { x: 116, y: 79 },
+        radius: 24,
+        startAngle: -Math.PI / 2,
+        sweep: Math.PI / 2
+      }
+    };
+    const ctx = (path: PatternPath): InPlaceContext => ({
+      ...CTX,
+      sketchPath: (_sketchId, entityIds) => ({
+        basis,
+        curves: entityIds.map((id) => curves[id as 'line' | 'arc'])
+      }),
+      saved: {
+        featureKind: 'pattern',
+        targetBodyId: 'body_a' as BodyId,
+        patternKind: 'path',
+        count: 7,
+        axis: 'x',
+        spacing: 12,
+        angleDeg: 360,
+        path
+      }
+    });
+    const numbers = { count: 7, spacing: 12 };
+    const reopen = (path: PatternPath) => {
+      const slots = {
+        ...EMPTY,
+        bodies: [seed],
+        path: path.entityIds.map((entityId) => ({
+          sketchId: SKETCH,
+          entityId
+        }))
+      };
+      const shown = spec.editOptions!(slots, {}, ctx(path));
+      const applied = (options: Record<string, string>) => {
+        const request = spec.request(
+          slots,
+          numbers,
+          options,
+          ctx(path),
+          numbers
+        );
+        return request?.tool === 'pattern' ? request.path : null;
+      };
+      return { shown, applied };
+    };
+    // Listed line first, the path runs from the seed: Other end, saved,
+    // reopens as Other end, and applying it again changes nothing.
+    const far: PatternPath = {
+      sketchId: SKETCH,
+      entityIds: ['line', 'arc'],
+      reversed: true
+    };
+    const reversed = reopen(far);
+    expect(reversed.shown).toEqual({ start: 'far' });
+    expect(reversed.applied(reversed.shown!)).toEqual(far);
+    // Until Start is read, the stored start holds; Near end is the seed's.
+    expect(reversed.applied({})).toEqual(far);
+    expect(reversed.applied({ start: 'near' })).toEqual({
+      sketchId: SKETCH,
+      entityIds: ['line', 'arc']
+    });
+    const near = reopen({ sketchId: SKETCH, entityIds: ['line', 'arc'] });
+    expect(near.shown).toEqual({ start: 'near' });
+    // Listed arc first, the stored order runs from (140, 79): its reversal
+    // starts at the seed, so it reopens as Near end, and stays put.
+    const fromSeed: PatternPath = {
+      sketchId: SKETCH,
+      entityIds: ['arc', 'line'],
+      reversed: true
+    };
+    const listed = reopen(fromSeed);
+    expect(listed.shown).toEqual({ start: 'near' });
+    expect(listed.applied(listed.shown!)).toEqual(fromSeed);
+    expect(listed.applied({ start: 'far' })).toEqual({
+      sketchId: SKETCH,
+      entityIds: ['arc', 'line']
+    });
   });
 
   it('Mirror pattern: repeats the picked features reflected in a picked plane', () => {
@@ -3986,6 +4301,20 @@ describe('fillet and chamfer run in place', () => {
       expect(
         filletVariableSpineProblem([A, B, unnamed as EdgePick])
       ).toBeNull();
+      // #3171: the live curve rules over the stored name's witness, and
+      // reaches a pick stored with no name at all.
+      const rim = { curveType: 'CIRCLE', closed: true };
+      expect(filletVariableSpineProblem([{ ...unnamed, curve: rim }])).toMatch(
+        /^Use Constant on this circle:/
+      );
+      expect(filletVariableSpineProblem([{ ...A, curve: rim }])).toMatch(
+        /^Use Constant on this circle:/
+      );
+      expect(
+        filletVariableSpineProblem([
+          { ...curve('CIRCLE'), curve: { curveType: 'LINE', closed: false } }
+        ])
+      ).toBeNull();
       const along = { law: 'scurve', radiusAt: 'along' };
       expect(spec.ready({ ...EMPTY, edges: [A] }, along)).toBe(true);
       expect(
@@ -4395,6 +4724,21 @@ describe('axes and directions picked in the model', () => {
     expect(resolveNewAxis(request, null)).toBeNull();
   });
 
+  it('revolve: the axis prompt names datum axes among its picks (#2129)', () => {
+    const spec = IN_PLACE_TOOL_SPECS.revolve;
+    const profile: ProfilePick = {
+      sketchId: 'sketch_1' as SketchId,
+      reference: { all: true, sourceEntityIds: ['a'] },
+      regionFingerprint: 1
+    };
+    // A datum axis in the profile's plane is taken as the axis, so the
+    // prompt that waits for one lists it beside the other picks.
+    const hint = spec.hint({ ...EMPTY, profiles: [profile] }, {}, CTX);
+    expect(hint).toBe(
+      'Pick an axis: datum axis, sketch line, edge or cylinder'
+    );
+  });
+
   it('revolve: offers a world axis in the sketch plane that is not its own', () => {
     const view = {
       sketchId: 'sketch_1' as SketchId,
@@ -4622,6 +4966,36 @@ describe('Wrap in place', () => {
     expect(wrap.request(slots, {}, {}, CTX)).toBeNull();
     expect(wrap.hint(slots, {}, {} as never)).toMatch(/one sketch/);
   });
+
+  it('drags the depth away from the material of a bore as of a boss', () => {
+    // A radius-10 cylinder on Z, clicked at +X: a curved face carries no
+    // normal, only its mesh's word on which side the material lies.
+    const wall = (boss: boolean): FacePick => ({
+      bodyId: 'tube' as BodyId,
+      hash: 5,
+      topologyId: 'f5',
+      surfaceType: 'cylinder',
+      point: { x: 10, y: 0, z: 5 },
+      center: { x: 10, y: 0, z: 5 },
+      cylinder: {
+        axisStart: { x: 0, y: 0, z: 0 },
+        axisEnd: { x: 0, y: 0, z: 20 },
+        radius: 10,
+        boss
+      }
+    });
+    const outward = (boss: boolean, mode: string) => {
+      const depth = wrap
+        .handles({ ...EMPTY, faces: [wall(boss)] }, {}, CTX, { mode })
+        .find((handle) => handle.valueId === 'depth')!;
+      return (depth.params as { direction: { x: number } }).direction.x;
+    };
+    expect(outward(true, 'emboss')).toBeCloseTo(1, 9);
+    expect(outward(true, 'engrave')).toBeCloseTo(-1, 9);
+    // A bore's emboss stands toward the axis, its engrave cuts away.
+    expect(outward(false, 'emboss')).toBeCloseTo(-1, 9);
+    expect(outward(false, 'engrave')).toBeCloseTo(1, 9);
+  });
 });
 
 describe('M11: Mirror of several bodies', () => {
@@ -4766,5 +5140,222 @@ describe('M11: Mirror of several bodies', () => {
     for (const state of request.states) {
       expect(state.value).toMatchObject({ origin: { x: 'wall' } });
     }
+  });
+});
+
+describe('#2118: a helix reads its rise apart from the spring end to end', () => {
+  // The issue's spring: a Ø3 mm wire in XZ, centred 12 mm out, coiled
+  // about the sketch's vertical axis (world Z), sampled as the sketch view
+  // samples a circle (64 points, from 0°).
+  const circle = (x: number, y: number, radius: number) =>
+    Array.from({ length: 64 }, (_, index) => {
+      const angle = (index / 64) * Math.PI * 2;
+      return {
+        x: x + radius * Math.cos(angle),
+        y: y + radius * Math.sin(angle)
+      };
+    });
+  const XZ = {
+    origin: { x: 0, y: 0, z: 0 },
+    u: { x: 1, y: 0, z: 0 },
+    v: { x: 0, y: 0, z: 1 },
+    normal: { x: 0, y: -1, z: 0 }
+  };
+  // The same sketch holds another circle, 20 mm up, that the coil does not
+  // take: its height is none of the spring's.
+  const sketchViews = [
+    {
+      sketchId: 'xz' as SketchId,
+      basis: XZ,
+      regions: [
+        {
+          regionFingerprint: 7,
+          outer: circle(12, 0, 1.5),
+          sourceEntityIds: ['wire']
+        },
+        {
+          regionFingerprint: 8,
+          outer: circle(12, 20, 1),
+          sourceEntityIds: ['other']
+        }
+      ]
+    }
+  ];
+  const slots: InPlaceSlots = {
+    ...EMPTY,
+    profiles: [
+      {
+        sketchId: 'xz' as SketchId,
+        reference: { all: true as const, sourceEntityIds: ['wire'] },
+        regionFingerprint: 7
+      }
+    ],
+    axis: {
+      id: 'vertical',
+      label: 'Vertical axis',
+      origin: { x: 0, y: 0, z: 0 },
+      direction: { x: 0, y: 0, z: 1 },
+      choice: { axis: 'vertical' as const }
+    }
+  };
+  const helix = IN_PLACE_TOOL_SPECS['helical-sweep'];
+
+  it('names the value the rise, and keeps pitch × turns as it', () => {
+    const rise = helix.values.find((value) => value.id === 'height')!;
+    expect(rise.label).toBe('Rise');
+    const sizeBy = helix.options!.find((option) => option.id === 'size')!;
+    expect(sizeBy.choices.map((choice) => [choice.label, choice.tip])).toEqual([
+      [
+        'Rise & turns',
+        'How far the coil climbs along its axis; the pitch follows'
+      ],
+      ['Pitch & turns', 'How far one turn climbs; the rise follows']
+    ]);
+  });
+
+  it('adds the profile’s axial height to the rise for the overall height', () => {
+    // 6.25 turns at 5.25 mm rise 32.8125 mm between the wire's centres;
+    // the wire stands 1.5 mm past each, so the spring is 35.8125 mm tall.
+    const byPitch = {
+      options: { size: 'pitch' },
+      numbers: { pitch: 5.25, turns: 6.25 }
+    };
+    expect(helix.summary?.(byPitch, 'mm', slots, { sketchViews })).toBe(
+      'Climbs 32.813 mm along its axis · about 35.81 mm overall'
+    );
+    const byRise = {
+      options: {},
+      numbers: { height: 32.8125, turns: 6.25 }
+    };
+    expect(helix.summary?.(byRise, 'mm', slots, { sketchViews })).toBe(
+      'Each turn climbs 5.25 mm · about 35.81 mm overall'
+    );
+    // A pitch running back climbs as far.
+    expect(
+      helix.summary?.(
+        { ...byPitch, numbers: { pitch: -5.25, turns: 6.25 } },
+        'mm',
+        slots,
+        { sketchViews }
+      )
+    ).toBe('Climbs 32.813 mm along its axis · about 35.81 mm overall');
+  });
+
+  it('reads only the regions the profile pick builds', () => {
+    const byPitch = {
+      options: { size: 'pitch' },
+      numbers: { pitch: 5.25, turns: 6.25 }
+    };
+    const region = (regionFingerprint: number, sourceEntityIds: string[]) => ({
+      ...slots,
+      profiles: [
+        {
+          sketchId: 'xz' as SketchId,
+          reference: {
+            regionFingerprint,
+            samplePoint: { x: 12, y: 0 },
+            sourceArea: Math.PI * 2.25,
+            sourceEntityIds
+          },
+          regionFingerprint
+        }
+      ]
+    });
+    // By its fingerprint, or by its own entities once renumbered.
+    for (const pick of [region(7, ['wire']), region(99, ['wire'])]) {
+      expect(helix.summary?.(byPitch, 'mm', pick, { sketchViews })).toBe(
+        'Climbs 32.813 mm along its axis · about 35.81 mm overall'
+      );
+    }
+    // A pick matching nothing is not read as the whole sketch.
+    expect(
+      helix.summary?.(byPitch, 'mm', region(99, ['gone']), { sketchViews })
+    ).toBe('Climbs 32.813 mm along its axis');
+    // A sweep takes exactly one closed profile: where the pick names two
+    // (a fingerprint they share, or an entity-wide pick of two glyphs)
+    // there is no single coil, and no overall height to read.
+    const twice = [
+      {
+        ...sketchViews[0]!,
+        regions: [
+          sketchViews[0]!.regions[0]!,
+          { ...sketchViews[0]!.regions[1]!, regionFingerprint: 7 }
+        ]
+      }
+    ];
+    expect(
+      helix.summary?.(byPitch, 'mm', region(7, ['wire']), {
+        sketchViews: twice
+      })
+    ).toBe('Climbs 32.813 mm along its axis');
+    const glyphs = [
+      {
+        ...sketchViews[0]!,
+        regions: sketchViews[0]!.regions.map((glyph) => ({
+          ...glyph,
+          sourceEntityIds: ['text']
+        }))
+      }
+    ];
+    expect(
+      helix.summary?.(
+        byPitch,
+        'mm',
+        {
+          ...slots,
+          profiles: [
+            {
+              sketchId: 'xz' as SketchId,
+              reference: { all: true as const, sourceEntityIds: ['text'] },
+              regionFingerprint: 7
+            }
+          ]
+        },
+        { sketchViews: glyphs }
+      )
+    ).toBe('Climbs 32.813 mm along its axis');
+  });
+
+  it('reads the overall height to four figures in any unit', () => {
+    // A Ø1 mm wire 10 mm out, in a metre document: one turn at 2 mm.
+    const metres = [
+      {
+        sketchId: 'xz' as SketchId,
+        basis: XZ,
+        regions: [
+          {
+            regionFingerprint: 7,
+            outer: circle(0.01, 0, 0.0005),
+            sourceEntityIds: ['wire']
+          }
+        ]
+      }
+    ];
+    expect(
+      helix.summary?.(
+        { options: { size: 'pitch' }, numbers: { pitch: 0.002, turns: 1 } },
+        'm',
+        slots,
+        { sketchViews: metres }
+      )
+    ).toBe('Climbs 0.002 m along its axis · about 0.003 m overall');
+  });
+
+  it('says only the rise where the profile or the build does not read', () => {
+    const byPitch = {
+      options: { size: 'pitch' },
+      numbers: { pitch: 5.25, turns: 6.25 }
+    };
+    // No sketch to read the profile from.
+    expect(helix.summary?.(byPitch, 'mm', slots, {})).toBe(
+      'Climbs 32.813 mm along its axis'
+    );
+    // A faceted helix saved before need not stand its profile upright.
+    expect(
+      helix.summary?.(byPitch, 'mm', slots, {
+        sketchViews,
+        saved: { featureKind: 'helical-sweep' } as never
+      })
+    ).toBe('Climbs 32.813 mm along its axis');
   });
 });

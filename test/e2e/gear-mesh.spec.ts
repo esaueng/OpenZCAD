@@ -244,7 +244,7 @@ test(
     await expect(
       card.getByRole('combobox', { name: 'Part the gears are mounted on' })
     ).toHaveValue('comp_plate');
-    await expect(card).toContainText('which Place fixes in place');
+    await expect(card).toContainText('which Place fixes.');
     await expect(card.getByRole('definition').nth(0)).toHaveText('60 mm');
     await card.getByRole('button', { name: 'Place', exact: true }).click();
     await expect(card).toHaveCount(0);

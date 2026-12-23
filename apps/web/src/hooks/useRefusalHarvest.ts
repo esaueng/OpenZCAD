@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { BodyId, FeatureWarning, ProjectDocument } from '@openzcad/shared';
 import { listFeaturesInOrder } from '@openzcad/document-core';
 import type { GeometryWorkerApi } from './useGeometryWorker';
 import type { KernelRefusalObservation } from '../lib/analytics';
 import type { RefusalCapture, RefusalHarvester } from '../lib/refusalHarvest';
 import { splitRefusal } from '../lib/featureValidation';
+import { withFeatureRefusalSource } from '../lib/refusalSource';
 import type { CommandDiagnostic } from '../lib/interaction/machine';
 
 /**
@@ -20,6 +21,14 @@ interface OwnedCapture {
   version: number;
 }
 
+function mayCarry(document: ProjectDocument): boolean {
+  return listFeaturesInOrder(document).some(
+    ({ data }) =>
+      (data.featureKind === 'fillet' || data.featureKind === 'chamfer') &&
+      data.edgeReferences === undefined
+  );
+}
+
 /** Only explicit user edit checks enter here; background rebuilds use syncOnce. */
 export function useRefusalHarvest(options: {
   document: ProjectDocument | null;
@@ -32,7 +41,10 @@ export function useRefusalHarvest(options: {
   live.current = options;
   const [held, setHeld] = useState<OwnedCapture | null>(null);
   const heldRef = useRef<OwnedCapture | null>(null);
-  const request = useRef({ generation: 0 });
+  const request = useRef({ generation: 0, owner: '' });
+  // Only the release holding this exact worker check can reclaim it. A
+  // detached check may finish while another size owns the same diagnostic.
+  const resumable = useRef(new WeakMap<AbortSignal, () => void>());
   // The harvester loads in its own chunk, off the launcher's entry chunk.
   // It is asked for on mount, so it is there long before the first edit
   // check; a chunk that fails to load is asked for again by the next check,
@@ -75,6 +87,7 @@ export function useRefusalHarvest(options: {
   const projectId = options.document?.projectId;
   const version = options.document?.version;
   useEffect(() => {
+    resumable.current = new WeakMap();
     const pending = request.current;
     ++pending.generation;
     harvesterRef.current?.clear();
@@ -93,12 +106,7 @@ export function useRefusalHarvest(options: {
   ) {
     // Legacy blends can propose a changed edge pick during an edit. Keep
     // their full validation and ordinary commit replay.
-    const mayCarry = listFeaturesInOrder(document).some(
-      ({ data }) =>
-        (data.featureKind === 'fillet' || data.featureKind === 'chamfer') &&
-        data.edgeReferences === undefined
-    );
-    return mayCarry
+    return mayCarry(document)
       ? syncFor(owner, document)
       : syncFor(owner, document, undefined, lineageDemand, {
           proposeCarry: false
@@ -116,37 +124,57 @@ export function useRefusalHarvest(options: {
       featureWarnings: live.current.warnings,
       derived: base.derived
     };
-    const token = ++request.current.generation;
+    request.current.owner = owner;
+    const attempt: { token: number; publish?: () => void } = {
+      token: ++request.current.generation
+    };
+    const signal = args[3]?.signal;
+    if (owner === 'operation' && signal) {
+      resumable.current.set(signal, () => {
+        const current = live.current.currentDocument();
+        if (
+          signal.aborted ||
+          current?.projectId !== base.projectId ||
+          current.version !== base.version ||
+          attempt.token === request.current.generation
+        )
+          return;
+        request.current.owner = owner;
+        attempt.token = ++request.current.generation;
+        heldRef.current = null;
+        setHeld(null);
+        attempt.publish?.();
+      });
+    }
     heldRef.current = null;
     setHeld(null);
     const harvesterReady = loadHarvester();
     const derived = await live.current.rebuild(...args);
     const harvester =
       harvesterRef.current ?? (await harvesterWithin(harvesterReady));
-    const current = live.current.currentDocument();
-    if (
-      !harvester ||
-      token !== request.current.generation ||
-      !current ||
-      current.projectId !== base.projectId ||
-      current.version !== base.version
-    )
-      return derived;
-    try {
-      const capture = harvester.observe(args[0], derived, baseline);
-      const next = capture
-        ? {
-            capture,
-            owner,
-            projectId: base.projectId,
-            version: base.version
-          }
-        : null;
-      heldRef.current = next;
-      setHeld(next);
-    } catch {
-      // Diagnostics must never fail the edit they observe.
-    }
+    attempt.publish = () => {
+      const current = live.current.currentDocument();
+      if (
+        !harvester ||
+        signal?.aborted ||
+        attempt.token !== request.current.generation ||
+        !current ||
+        current.projectId !== base.projectId ||
+        current.version !== base.version
+      )
+        return;
+      try {
+        const capture = harvester.observe(args[0], derived, baseline);
+        const next = capture
+          ? { capture, owner, projectId: base.projectId, version: base.version }
+          : null;
+        heldRef.current = next;
+        setHeld(next);
+      } catch {
+        // Diagnostics must never fail the edit they observe.
+      }
+    };
+    attempt.publish();
     return derived;
   }
 
@@ -170,9 +198,14 @@ export function useRefusalHarvest(options: {
     const warning = record.capture.warning;
     if (typeof diagnostic === 'string')
       return diagnostic === warning.message ? record.capture : null;
+    // Worded as the refusal it is matched against was (`directEditVerdict`).
     const plain = splitRefusal(
       warning.message.replace(/^Feature "[^"]+":\s*/, '').trim(),
-      warning.kernelRefusal
+      withFeatureRefusalSource(
+        warning.kernelRefusal,
+        record.capture.document,
+        warning.featureId
+      )
     );
     return diagnostic.message === plain.message &&
       diagnostic.detail === plain.detail &&
@@ -185,6 +218,19 @@ export function useRefusalHarvest(options: {
   return {
     // Read state so a new capture, even another refusal, refreshes its surfaces.
     held,
+    // Two sizes of one wall can fail with identical wording. Invalidate
+    // both the capture and any pending observation as soon as the hand moves.
+    discardOperation: useCallback(() => {
+      if (request.current.owner !== 'operation') return;
+      request.current.owner = '';
+      ++request.current.generation;
+      harvesterRef.current?.clear();
+      heldRef.current = null;
+      setHeld(null);
+    }, []),
+    resumeOperation(signal: AbortSignal | undefined) {
+      if (signal) resumable.current.get(signal)?.();
+    },
     captureFor,
     reproductionFor(
       owner: string,
@@ -197,8 +243,23 @@ export function useRefusalHarvest(options: {
         if (captureFor(owner, diagnostic) === capture) save(capture);
       };
     },
-    syncCandidate: ((...args) =>
-      syncFor('operation', ...args)) as GeometryWorkerApi['syncOnce'],
+    // With live lineage the workspace may adopt this exact check without
+    // broadcasting again. A proposal cannot seed a persisted session, so
+    // request a plain build when no edge selection can possibly carry.
+    syncCandidate: ((...args) => {
+      const [document, analysis, demand, options] = args;
+      if (
+        !analysis &&
+        demand !== undefined &&
+        options?.proposeCarry === undefined &&
+        !mayCarry(document)
+      )
+        return syncFor('operation', document, undefined, demand, {
+          ...options,
+          proposeCarry: false
+        });
+      return syncFor('operation', ...args);
+    }) as GeometryWorkerApi['syncOnce'],
     syncOperationForCommit: (
       document: ProjectDocument,
       demand: readonly BodyId[]

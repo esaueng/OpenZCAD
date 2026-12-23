@@ -14,6 +14,8 @@ import {
   type ParameterDefinition
 } from './forms/parameterDefinition';
 import { lazyWithStaleChunkNotice } from '../lib/staleChunk';
+import { useLayoutPreference } from '../hooks/useWorkspaceShell';
+import { useMediaQuery } from '../hooks/useMediaQuery';
 import { markDocumentCompact } from '../lib/compactDocument';
 import {
   CompactAnalysisSlotContext,
@@ -309,6 +311,15 @@ function CompactAppShell({
 }: AppShellProps & {
   compact: NonNullable<AppShellProps['compact']>;
 }) {
+  // Keep the tablet tools in wider Split View panes. Dock below the part
+  // until there is room to put the inspector alongside it.
+  // Only the chrome changes when a Split View pane crosses this boundary.
+  const [layout] = useLayoutPreference();
+  const roomy = useMediaQuery('(min-width: 600px) and (min-height: 600px)');
+  const tablet = layout === 'tablet' && roomy;
+  const tall = useMediaQuery('(min-height: 600px)');
+  const floatingHeader =
+    tall && !compact.sketch && compact.workspaceMode !== 'drawing';
   const [commandRowHost, setCommandRowHost] = useState<HTMLElement | null>(
     null
   );
@@ -364,7 +375,13 @@ function CompactAppShell({
           <CompactAnalysisSlotContext.Provider value={analysisSlot}>
             <CompactTrayHostContext.Provider value={trayHostSlot}>
               <CompactNoticeHostContext.Provider value={noticeHost}>
-                <div className="app-shell column-layout" data-shell="compact">
+                <div
+                  className="app-shell column-layout"
+                  data-shell="compact"
+                  data-tablet-layout={layout === 'tablet' || undefined}
+                  data-tablet={tablet || undefined}
+                  data-floating-header={floatingHeader || undefined}
+                >
                   {/* Kept mounted for what it owns (its menus' file inputs, the
               rename field), and hidden: the compact header stands in. */}
                   {topBar}
@@ -403,6 +420,8 @@ function CompactAppShell({
                   </main>
                   <Suspense fallback={null}>
                     <LazyCompactWorkspace
+                      tablet={tablet}
+                      tabletLayout={layout === 'tablet'}
                       {...chrome}
                       sheetKey={`${sheetKey}|${commandRowPresent ? 'row' : ''}`}
                       hasSheetContent={hasSheetContent}

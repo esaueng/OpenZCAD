@@ -34,6 +34,10 @@ import { POINTER_CONTROL_GROUPS } from '../lib/controlReference';
 import { api } from '../lib/api';
 import { modalHoldsKeyboard, useModalFocus } from '../lib/useModalFocus';
 import { updateSettingsViewState } from '../lib/settingsViewState';
+import {
+  TOOL_NAMES_STORAGE_KEY,
+  resetInspectPaletteForTests
+} from '../lib/inspectPalette';
 import { loadAssistantStatus } from '../lib/assistantStream';
 import { resetBuiltInAssistantConsentStore } from '../lib/assistant/builtInAssistantConsent';
 
@@ -550,9 +554,33 @@ describe('settings layout choice', () => {
       within(layout)
         .getAllByRole('radio')
         .map((radio) => radio.closest('label')?.textContent)
-    ).toEqual(['Automatic', 'Phone', 'Full']);
+    ).toEqual(['Automatic', 'Phone', 'Tablet', 'Full']);
     expect(screen.getByText('This device only.')).toBeInTheDocument();
     expect(screen.queryByText(/preview/i)).toBeNull();
+  });
+});
+
+describe('settings tool names', () => {
+  afterEach(() => {
+    resetInspectPaletteForTests();
+    localStorage.removeItem(TOOL_NAMES_STORAGE_KEY);
+  });
+
+  it('shows touch tool names on demand by default, or always, on this device', () => {
+    // A device habit beside the touch rows: it never reaches the account.
+    const onChange = vi.fn();
+    renderSettings(null, { initialSection: 'controls', onChange });
+    const names = screen.getByRole('radiogroup', { name: 'Tool names' });
+    const radios = within(names).getAllByRole('radio');
+    expect(radios.map((radio) => radio.closest('label')?.textContent)).toEqual([
+      'On demand',
+      'Always show'
+    ]);
+    expect(radios[0]).toBeChecked();
+    fireEvent.click(radios[1]!);
+    expect(localStorage.getItem(TOOL_NAMES_STORAGE_KEY)).toBe('always');
+    expect(within(names).getAllByRole('radio')[1]).toBeChecked();
+    expect(onChange).not.toHaveBeenCalled();
   });
 });
 
@@ -1983,6 +2011,48 @@ describe('settings desktop account section', () => {
         .__TAURI_INTERNALS__;
     }
   });
+  // iPhone audit #8: the native apps say where records live as Saving
+  // does, on this device, not in a browser or its tab.
+  it('says local data and the activity log stay on this device in a native app', () => {
+    Object.defineProperty(window, '__TAURI_INTERNALS__', {
+      configurable: true,
+      value: {}
+    });
+    try {
+      const { unmount } = renderSettings(null, { initialSection: 'privacy' });
+      expect(
+        screen.getByText('Stays on this device until you empty Trash.')
+      ).toBeVisible();
+      expect(screen.queryByText(/this browser/)).toBeNull();
+      unmount();
+      renderSettings(null, { initialSection: 'activity' });
+      expect(
+        screen.getByText(
+          'Kept on this device, never sent. Only recent errors outlast the session.'
+        )
+      ).toBeVisible();
+      expect(screen.queryByText(/this tab|this browser/)).toBeNull();
+    } finally {
+      delete (window as Window & { __TAURI_INTERNALS__?: unknown })
+        .__TAURI_INTERNALS__;
+    }
+  });
+
+  it('says local data and the activity log stay in this browser on the web', () => {
+    const { unmount } = renderSettings(null, { initialSection: 'privacy' });
+    expect(
+      screen.getByText('Stays in this browser until you empty Trash.')
+    ).toBeVisible();
+    unmount();
+    renderSettings(null, { initialSection: 'activity' });
+    expect(
+      screen.getByText(
+        'Kept in this browser, never sent. Only recent errors outlast the session.'
+      )
+    ).toBeVisible();
+    expect(screen.queryByText(/this tab/)).toBeNull();
+  });
+
   it('turns project sharing off from the account section', async () => {
     const user = userEvent.setup();
     const onChange = vi.fn();
@@ -2652,7 +2722,7 @@ describe('settings privacy and data section', () => {
     ).toBeEnabled();
     expect(
       screen.getByText(
-        /Projects stay anonymously owned\. Sharing on unencrypted projects is revoked; encrypted-project collaborators keep access\./
+        /Projects stay anonymously owned\. Sharing on unencrypted projects is revoked\. Share links stop working; collaborators on encrypted projects keep the access they have\./
       )
     ).toBeVisible();
     await user.click(within(scope).getByText('Everything'));

@@ -4,6 +4,7 @@ import {
   projectionTransferables
 } from '../lib/projectionStream';
 import { GeometryWorkerError } from '../lib/workerRefusal';
+import { sameLocalProjectContent } from '../lib/localProjectAutosave';
 import { beginEditTrace, recordEditPhase } from '../lib/editTrace';
 import type { GeometryReadyState } from '@openzcad/shared';
 import type { EditAnalysisRequest } from '@openzcad/shared';
@@ -51,6 +52,7 @@ import { prefersSavingData } from '../lib/saveData';
 import type {
   BodyId,
   FaceRecognitionSummary,
+  ImportedFeatureReading,
   FeatureId,
   ProjectDocument,
   SketchId,
@@ -258,6 +260,14 @@ export interface GeometryWorkerHost {
   manager(): CommandManager | null;
   /** A rebuild arrived for the document currently on screen. */
   onDerived(derived: DerivedState): void;
+  /**
+   * `retainReadyGeometry` kept the live result for `document` (the same
+   * project, geometry inputs and warnings as the revision it was built
+   * for), whose `derived` is a new object. `live` is that worker result, so
+   * its typed record (`featureWarnings`, which a committed document never
+   * carries) still describes `document` and can be re-keyed onto it (#3149).
+   */
+  onRetained?(document: ProjectDocument, live: DerivedState): void;
   /** Ephemeral upstream display only. Never commits derived state or marks ready. */
   onProjection?(derived: DerivedState): void;
   onGeometryReady?(
@@ -358,6 +368,8 @@ export interface GeometryWorkerApi {
        * someone else's project. Unset means false.
        */
       persistSession?: boolean;
+      /** On sync(null), the revision written under the departing tab's claim. */
+      savedOnClose?: ProjectDocument | null;
       /**
        * A stored session the worker restores for this broadcast may be
        * shown body by body: the viewer opens on a remembered camera, which
@@ -678,6 +690,17 @@ export interface GeometryWorkerApi {
     topologyId?: string;
   }): Promise<FaceRecognitionSummary>;
   /**
+   * The feature Remus's feature model reads at one face of an imported body
+   * (`featureAt`): kind, dimensions, quality and deletability, or why it
+   * could not read one. Display-only, never a document edit.
+   */
+  readImportedFeature(input: {
+    document: ProjectDocument;
+    bodyId: BodyId;
+    faceHash: number;
+    topologyId?: string;
+  }): Promise<ImportedFeatureReading>;
+  /**
    * M16: a sheet-metal feature's flat pattern, rebuilt from `document` —
    * display and export only, never a document edit.
    */
@@ -788,6 +811,9 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
   );
   const recognizeImportedFaceRequests = useRef(
     new Map<string, PendingRequest<FaceRecognitionSummary>>()
+  );
+  const readImportedFeatureRequests = useRef(
+    new Map<string, PendingRequest<ImportedFeatureReading>>()
   );
   const flatPatternRequests = useRef(
     new Map<string, PendingRequest<SheetMetalFlatPattern>>()
@@ -951,6 +977,7 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
       sectionRequests.current,
       sketchPlanarRequests.current,
       recognizeImportedFaceRequests.current,
+      readImportedFeatureRequests.current,
       flatPatternRequests.current,
       syncRequests.current,
       geometryPreviewRequests.current
@@ -1105,8 +1132,7 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
           : `${message} The geometry worker could not be restarted; reload the page to recover.`;
         // #3000: no worker is left to build any document, whatever an
         // edit's `invalidate` says of the phase.
-        if (!disposed)
-          setStall({ reason, liveSequence: liveSequence.current });
+        if (!disposed) setStall({ reason, liveSequence: liveSequence.current });
         hostRef.current.onError(reason);
       }
     };
@@ -1746,6 +1772,21 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
           }
           return;
         }
+        if (message.type === 'read-imported-feature') {
+          const pending = readImportedFeatureRequests.current.get(
+            message.requestId
+          );
+          if (!pending) {
+            return;
+          }
+          readImportedFeatureRequests.current.delete(message.requestId);
+          if (message.ok) {
+            pending.resolve(message.reading);
+          } else {
+            pending.reject(new Error(message.error));
+          }
+          return;
+        }
         if (message.type === 'sheet-metal-flat-pattern') {
           const pending = flatPatternRequests.current.get(message.requestId);
           if (!pending) {
@@ -2139,7 +2180,19 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
       if (!document) {
         retainedAnalysis.current = null;
         if (broadcastDocument.current) {
-          worker.postMessage({ type: 'cancel' });
+          const closing = broadcastDocument.current;
+          worker.postMessage({
+            type: 'cancel',
+            ...(persistSessionFor(persistSessionRef, closing) &&
+            options?.savedOnClose &&
+            // Local save points retain the broadcast's geometry and version.
+            sameLocalProjectContent(options.savedOnClose, {
+              ...closing,
+              checkpoints: options.savedOnClose.checkpoints
+            })
+              ? { saveSessionFor: closing.projectId }
+              : {})
+          } satisfies GeometryWorkerRequest);
           // Cancel recovery work without retiring a completed geometry witness.
           broadcastDocument.current = null;
           lastSyncedKey.current = null;
@@ -2541,6 +2594,20 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
         ? posted.promise
         : Promise.reject(new Error('Geometry worker is unavailable.'));
     },
+    readImportedFeature(input) {
+      const posted = postRequest(readImportedFeatureRequests.current, {
+        type: 'read-imported-feature',
+        document: documentForWorker(input.document),
+        bodyId: input.bodyId,
+        faceHash: input.faceHash,
+        ...(input.topologyId !== undefined
+          ? { topologyId: input.topologyId }
+          : {})
+      });
+      return posted.ok
+        ? posted.promise
+        : Promise.reject(new Error('Geometry worker is unavailable.'));
+    },
     sheetMetalFlatPattern(document, featureId) {
       const posted = postRequest(flatPatternRequests.current, {
         type: 'sheet-metal-flat-pattern',
@@ -2641,6 +2708,16 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
         lastDemandRef.current ?? []
       );
       setState((current) => ({ ...current, version: document.version }));
+      // The typed record annotates `warnings`: re-key it only onto the same
+      // list, never onto a copy that arrived without it (a room echo).
+      const retained = readyDerived.current;
+      const warnings = document.derived.warnings;
+      if (
+        retained &&
+        retained.warnings.length === warnings.length &&
+        retained.warnings.every((warning, index) => warning === warnings[index])
+      )
+        hostRef.current.onRetained?.(document, retained);
       return true;
     },
     prewarmFirstStepImport,

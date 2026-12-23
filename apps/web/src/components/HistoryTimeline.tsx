@@ -52,6 +52,7 @@ import {
   Move3d,
   PenLine,
   Radius,
+  ScanSearch,
   Search,
   SquaresIntersect,
   SquaresSubtract,
@@ -181,7 +182,8 @@ const DIRECT_EDIT_ICONS: Record<string, ReactNode> = {
   'resize-imported-countersink': RESIZE_DIAMETER_ICON,
   'resize-blend': FILLET_ICON,
   'remove-face-feature': <Eraser size={14} aria-hidden="true" />,
-  'remove-blends': <BrushCleaning size={14} aria-hidden="true" />
+  'remove-blends': <BrushCleaning size={14} aria-hidden="true" />,
+  'edit-feature': <ScanSearch size={14} aria-hidden="true" />
 };
 const OTHER_FEATURE_ICON = <FileBox size={14} aria-hidden="true" />;
 const GRIP_ICON = <GripVertical size={12} aria-hidden="true" />;
@@ -427,6 +429,13 @@ export interface HistoryRowActions {
   rollBack(): void;
   resume(): void;
   rename?(): void;
+  /**
+   * One step up or down the list, where the row has no grip of its own to
+   * drag or arrow (the compact History). The menu decides which moves to
+   * offer, and whether a rebuild holds them, from the live document
+   * (`historyMoveSteps`): an open menu outlives the row's render.
+   */
+  move?: { step(direction: -1 | 1): void };
   /**
    * Present when the row is part of a multi-row History selection: its
    * menu's Delete removes every selected step, not this one alone.

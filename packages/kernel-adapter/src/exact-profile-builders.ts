@@ -147,7 +147,8 @@ import {
   PATH_ARC_END_TOLERANCE_MM,
   pathArcSpan,
   pathJoinTolerance,
-  roundLineCorners,
+  planRoundLineCorners,
+  type RoundedPathPiece,
   sampledSweepPathRuns,
   type DrawnCurveEnds,
   type SampledPathRun
@@ -3555,13 +3556,9 @@ function exactSweepSolid(
     sketchBases,
     profilePoint
   );
-  // The result is checked, not the kernel's tolerance predicted: a path
-  // drawn open sweeps to a solid with two end caps. The kernel joins a
-  // path's ends across a distance that grows with how far the path stands
-  // from the origin, and then returns a capless ring for a path drawn with
-  // a gap (an arc 0.05 mm short of a full turn, 100 km out). That ring is
-  // never published: the gap may be meant. Whether the path is open is read
-  // from the document, not from anything the kernel built.
+  // An open sweep needs two end caps. The kernel can join ends that are
+  // distinct at the document's tolerance, especially in metre documents.
+  // Check the result against the path as drawn before publishing it.
   if (
     sweepPathDrawnOpen(document, path, scope) &&
     !sweepHasEndCaps(
@@ -3881,6 +3878,15 @@ function exactSweepAlongPath(
   if (options) {
     const endScale =
       typeof options.endScale === 'number' ? options.endScale : 1;
+    const touching = touchingRoundPath(
+      kernel,
+      edges,
+      document,
+      path,
+      options,
+      scope,
+      sketchBases
+    );
     try {
       return {
         solid: typedExactSweep(() =>
@@ -3893,15 +3899,8 @@ function exactSweepAlongPath(
         endScale
       };
     } catch (error) {
-      const rounded = touchingRoundPathEdges(
-        kernel,
-        document,
-        path,
-        options,
-        scope,
-        sketchBases
-      );
-      if (!rounded) throw error;
+      if (!touching) throw error;
+      const rounded = touchingRoundPathEdges(kernel, touching, options);
       // What refuses the joined path is the sweep's own reason: the first
       // refusal only said the rounds did not fit, and they do.
       return {
@@ -3927,23 +3926,19 @@ function exactSweepAlongPath(
 }
 
 /**
- * The path a refused round-corner sweep asked for, rounded here, when its
- * rounds fit only by meeting: the kernel's search wants a positive length
- * of every line kept, so it refuses two rounds whose tangent points meet on
- * the line between them, which is a valid tangent path (and builds when
- * drawn as arcs). That is read from the path's own arithmetic, a line the
- * rounds leave nothing of, never from the kernel's sentence. Only a path of
- * straight lines is rounded here; null leaves the kernel's refusal
- * standing, as for rounds that truly overlap or a path it rounds itself.
+ * Check straight sketch segments before asking the kernel to round them.
+ * Its linear tolerance can absorb a real overlap between two tangent arcs.
+ * Keep an exact meeting for a possible retry without allocating kernel edges.
  */
-function touchingRoundPathEdges(
+function touchingRoundPath(
   kernel: RemusKernel,
+  edges: readonly number[],
   document: ProjectDocument,
   path: SketchPathReference,
   options: Record<string, number | string>,
   scope: Record<string, number>,
   sketchBases: ReadonlyMap<SketchId, PlaneBasis>
-): { edges: number[]; options: Record<string, number | string> | null } | null {
+): { basis: PlaneBasis; pieces: RoundedPathPiece[] } | null {
   const radius = options.cornerRadius;
   if (options.corner !== 'round' || typeof radius !== 'number') return null;
   const basis = sketchBases.get(path.sketchId);
@@ -3966,8 +3961,8 @@ function touchingRoundPathEdges(
       end: { x: value(data.x2, 'path end X'), y: value(data.y2, 'path end Y') }
     });
   }
-  // The kernel joins across a distance set by how far the path stands from
-  // the model's origin, so that is read in the world, not in the sketch.
+  // Preserve the adapter's existing world-space reach for the explicit
+  // arc retry. The overlap check accounts for gaps at the adjacent joints.
   const reach = Math.max(
     ...lines.flatMap((line) =>
       [line.start, line.end].map((point) => {
@@ -3976,8 +3971,50 @@ function touchingRoundPathEdges(
       })
     )
   );
-  const rounded = roundLineCorners(lines, radius, pathJoinTolerance(reach));
-  if (!rounded || rounded.consumedLines === 0) return null;
+  // Straight path edges are created in entity order. Match Remus's
+  // normalization (multiply by reciprocal length) on the actual edges.
+  // A sketch-space atan2 can land on the other side of its G1 cutoff.
+  const byId = new Map(lines.map((line, i) => [line.id, edges[i]!]));
+  const rounded = planRoundLineCorners(
+    lines,
+    radius,
+    pathJoinTolerance(reach),
+    (id) => {
+      const edge = byId.get(id)!;
+      const ends = kernel.getEdgeVertices(edge);
+      const inv = 1 / kernel.getEdgeCurveParameters(edge)[1]!;
+      return {
+        start: { x: ends[0]!, y: ends[1]!, z: ends[2]! },
+        end: { x: ends[3]!, y: ends[4]!, z: ends[5]! },
+        tangent: {
+          x: (ends[3]! - ends[0]!) * inv,
+          y: (ends[4]! - ends[1]!) * inv,
+          z: (ends[5]! - ends[2]!) * inv
+        }
+      };
+    }
+  );
+  if (!rounded) return null;
+  if ('overlap' in rounded) {
+    const message = `No round corner of radius ${radius} fits at joint ${rounded.overlap}.`;
+    throw new KernelRefusal({
+      family: 'modeling',
+      category: 'unsupported',
+      kernelCode: 'exact_sweep_refused',
+      kernelMessage: message,
+      reason: message,
+      message
+    });
+  }
+  return rounded.consumedLines ? { basis, pieces: rounded.pieces } : null;
+}
+
+function touchingRoundPathEdges(
+  kernel: RemusKernel,
+  rounded: { basis: PlaneBasis; pieces: RoundedPathPiece[] },
+  options: Record<string, number | string>
+): { edges: number[]; options: Record<string, number | string> | null } {
+  const { basis } = rounded;
   const edges = rounded.pieces.map((piece) => {
     const start = planePoint3(basis, piece.start);
     const end = planePoint3(basis, piece.end);

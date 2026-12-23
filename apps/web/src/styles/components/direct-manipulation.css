@@ -539,6 +539,66 @@
   border-color: var(--hud-warning);
 }
 
+/* A tag, not a pill: the small radius token on the line and at rest alike. */
+.handle-value-chip:is(
+  [data-rig='edge-radius'],
+  [data-rig='offset-face'],
+  [data-rig='cylinder-radius']
+) {
+  border-radius: var(--radius-sm);
+}
+
+/* The value at rest on every flat-glyph handle (fillet/chamfer, face offset,
+   hole radius): the line variant's light tag, upright beside the glyph, so
+   the label does not change look when the drag starts. (At rest the chip is
+   the pin variant, or the default one beside the mode switch.) */
+.handle-value-chip:is(
+    [data-rig='edge-radius'],
+    [data-rig='offset-face'],
+    [data-rig='cylinder-radius']
+  ):not([data-variant='line']) {
+  color: #1c2026;
+  background: rgba(252, 253, 255, 0.96);
+  border: 1.5px solid color-mix(in srgb, var(--color-select) 75%, transparent);
+  backdrop-filter: none;
+  font-family: var(--font-ui);
+  font-weight: 700;
+}
+
+.handle-value-chip:is(
+    [data-rig='edge-radius'],
+    [data-rig='offset-face'],
+    [data-rig='cylinder-radius']
+  ):not([data-variant='line']):hover {
+  color: #1c2026;
+  background: #ffffff;
+  border-color: var(--color-select);
+}
+
+.handle-value-chip:is(
+    [data-rig='edge-radius'],
+    [data-rig='offset-face'],
+    [data-rig='cylinder-radius']
+  ):not([data-variant='line'])
+  .chip-prefix,
+.handle-value-chip:is(
+    [data-rig='edge-radius'],
+    [data-rig='offset-face'],
+    [data-rig='cylinder-radius']
+  ):not([data-variant='line'])
+  .chip-units {
+  opacity: 0.8;
+}
+
+.handle-value-chip:is(
+    [data-rig='edge-radius'],
+    [data-rig='offset-face'],
+    [data-rig='cylinder-radius']
+  ):not([data-variant='line'])[data-state='warning'] {
+  background: #fff4dc;
+  border-color: var(--hud-warning);
+}
+
 .handle-dimension-prefix {
   padding: 0;
   color: inherit;
@@ -1586,6 +1646,18 @@
 .sketch-plane-dismiss:hover {
   color: var(--color-text);
   background: var(--color-surface-hover);
+}
+
+/* The phone's way out (iPhone audit #5): a labelled Cancel, outlined like
+   a button, in place of a key a phone lacks and a × a finger can miss. The
+   compact sheet gives it a finger's width and height. */
+.sketch-plane-dismiss.is-labelled {
+  min-height: 44px;
+  padding: 0 var(--sp-3);
+  color: var(--color-text);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
+  border-color: var(--color-border-strong);
 }
 
 /* One tile per principal plane, keyed to the ghost plane's colour in the

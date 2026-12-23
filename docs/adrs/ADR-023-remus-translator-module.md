@@ -37,7 +37,9 @@ bytes to the translator; imports hand the translator's bytes to
 cache is unchanged: it already restores arena documents.
 
 The translator asset (`assets/remus_wasm_io_bg-*.wasm`) is an approved lazy
-asset in `scripts/report-bundle-sizes.mjs` with its own 4 MiB raw budget and
+asset in `scripts/report-bundle-sizes.mjs` with its own raw budget (4 MiB at
+first; 4.5 MiB from 2026-11-17, 4.75 MiB from 2026-12-15 and 5 MiB from
+2026-12-22, all at the maintainer's direction) and
 stays outside the kernel size policy by construction. The Remus updater pins
 both packages together and refuses a lockfile that resolves them to different
 commits; `apps/web/vite.config.ts` enforces the same when it records the

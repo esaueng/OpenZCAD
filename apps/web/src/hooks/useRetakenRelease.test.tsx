@@ -167,8 +167,21 @@ describe('a release taken again while it validates', () => {
     const box = retakeableBox();
     box.releaseAndRetake();
     expect(box.result.current.retaken.holds('offset-face')).toBe(true);
+    const { matchingCheck } = box.result.current.retaken;
+    expect(matchingCheck('offset-face', target, 24)).toBeNull();
+    expect(matchingCheck('resize-cylinder-radius', target, 23)).toBeNull();
+    expect(
+      matchingCheck('offset-face', { ...target, topologyId: 'other' }, 23)
+    ).toBeNull();
+    expect(
+      matchingCheck('offset-face', { ...target, localFaceOffset: true }, 23)
+    ).toBeNull();
+    const borrowed = matchingCheck('offset-face', target, 23);
+    expect(borrowed?.precomputed.derived).toBeInstanceOf(Promise);
     // The hand lets go where the release was.
     const edit = box.result.current.retaken.take('offset-face')!;
+    expect(edit).toBe(borrowed);
+    expect(matchingCheck('offset-face', target, 23)).toBeNull();
     expect(edit.submittedValue).toBe(23);
     act(() => {
       expect(box.result.current.retaken.commit(edit)).toBe(true);
@@ -305,6 +318,9 @@ describe('a release taken again while it validates', () => {
         'Resize Box'
       )
     );
+    expect(
+      box.result.current.retaken.matchingCheck('offset-face', target, 23)
+    ).toBeNull();
     expect(box.result.current.retaken.land('offset-face')).toBe(false);
     expect(box.onStatus).toHaveBeenCalledWith(RETAKEN_DOCUMENT_CHANGED);
   });

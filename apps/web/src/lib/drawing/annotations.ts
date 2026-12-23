@@ -67,7 +67,9 @@ import {
   type ProjectDocument,
   type UnitSystem,
   type Vector3,
-  isIsometricDrawingView
+  isIsometricDrawingView,
+  DRAWING_THREAD_CLASSES,
+  type DrawingThreadClass
 } from '@openzcad/shared';
 import {
   inspectTopologyWitness,
@@ -102,6 +104,7 @@ import {
   add,
   blendTube,
   chamferCorner,
+  coneAngleToAxis,
   cross,
   dot,
   neighbourFaces,
@@ -1387,6 +1390,11 @@ export type ResolvedAnnotation =
       label: string;
       /** v68: a stacked or framed label's parts; absent is `label` alone. */
       text?: DimensionText;
+      /**
+       * #2168: a diameter on a tapped hole's bore: its thread's system,
+       * whose classes alone it takes.
+       */
+      threadSystem?: ThreadSystem;
     }
   | {
       kind: 'chamfer';
@@ -1529,7 +1537,7 @@ export function annotationBreakMessage(reason: AnnotationBreak): string {
  * message names what is broken; it may itself be waiting on another.
  */
 export function brokenAnnotationAdvice(
-  annotation: Pick<DrawingAnnotation, 'kind'>,
+  annotation: Pick<DrawingAnnotation, 'kind'> & { threadClass?: string },
   resolution: Extract<AnnotationResolution, { ok: false }>
 ): string {
   if (annotation.kind === 'image')
@@ -1538,7 +1546,89 @@ export function brokenAnnotationAdvice(
     return 'Repair that datum first (its own message says how), or delete this frame.';
   if (resolution.reason === 'host-broken')
     return 'Repair what it hangs from first, or delete it.';
+  // #2213: its target is right; only the class it takes is not there.
+  if (resolution.reason === 'not-threaded')
+    return 'Set Thread class to None, or delete it.';
+  // #2168: its target is right; only its class is in the other system.
+  if (resolution.reason === 'thread-class-mismatch' && annotation.threadClass) {
+    const system = otherThreadSystem(threadClassSystem(annotation.threadClass));
+    return `Class ${annotation.threadClass} does not apply to ${THREAD_SYSTEM_NAMES[system].thread}; choose ${THREAD_SYSTEM_NAMES[system].classes} in Thread class.`;
+  }
   return 'Re-pick what it measures, or delete it.';
+}
+
+/** v105: the two thread systems a tapped hole's thread class is in. */
+export type ThreadSystem = 'metric' | 'inch';
+
+const THREAD_SYSTEM_NAMES: Readonly<
+  Record<ThreadSystem, { thread: string; classes: string }>
+> = {
+  metric: {
+    thread: 'a metric thread',
+    classes: 'an ISO 965 class (4H–8H, 4G–8G)'
+  },
+  inch: { thread: 'an inch (UN) thread', classes: 'a UN class (1B–3B)' }
+};
+
+/** v105: ISO 965 classes are metric; UN classes (1B–3B) are inch. */
+export function threadClassSystem(threadClass: string): ThreadSystem {
+  return threadClass.endsWith('B') ? 'inch' : 'metric';
+}
+
+/** A tapped hole's thread system by its designation: M6×1 is metric. */
+function designationThreadSystem(designation: string): ThreadSystem {
+  return designation.startsWith('M') ? 'metric' : 'inch';
+}
+
+function otherThreadSystem(system: ThreadSystem): ThreadSystem {
+  return system === 'inch' ? 'metric' : 'inch';
+}
+
+/**
+ * #2213: what a diameter's Thread class menu reads of its thread: the
+ * system of the tapped hole whose bore it measures, `'none'` where it
+ * measures no tapped hole's bore (a plain bore, a modeled Thread's rim: any
+ * class breaks it), or null while that is not known.
+ */
+export type DiameterThread = ThreadSystem | 'none' | null;
+
+/**
+ * #2168: the thread classes a diameter may take: its thread's system's,
+ * none where it is on no tapped hole (#2213), or every class while its
+ * thread is not known.
+ */
+export function threadClassOptions(
+  system: DiameterThread
+): readonly DrawingThreadClass[] {
+  if (system === 'none') return [];
+  return system
+    ? DRAWING_THREAD_CLASSES.filter((c) => threadClassSystem(c) === system)
+    : DRAWING_THREAD_CLASSES;
+}
+
+/**
+ * #2168: the thread system of the tapped hole a diameter measures, as its
+ * resolution read it. A class in the other system breaks it, so its stored
+ * class says which system it is not. #2213: `'none'` where the resolution
+ * read the diameter and found no tapped hole's bore there, or broke on a
+ * class for that reason; null where it did not read the bore (it is broken
+ * otherwise, or a fit, which is read before the bore, states it).
+ */
+export function annotationThreadSystem(
+  annotation: DrawingAnnotation,
+  resolution: AnnotationResolution | undefined
+): DiameterThread {
+  if (!resolution || annotation.kind !== 'diameter') return null;
+  if (resolution.ok) {
+    if (resolution.resolved.kind !== 'diameter') return null;
+    if (resolution.resolved.threadSystem)
+      return resolution.resolved.threadSystem;
+    return annotation.fit ? null : 'none';
+  }
+  if (resolution.reason === 'not-threaded') return 'none';
+  return resolution.reason === 'thread-class-mismatch' && annotation.threadClass
+    ? otherThreadSystem(threadClassSystem(annotation.threadClass))
+    : null;
 }
 
 /** Default decimal places per document unit, trailing zeros trimmed. */
@@ -3589,8 +3679,11 @@ export function resolveDrawingAnnotation(
           }
         };
       }
-      let callout =
-        annotation.kind === 'diameter' && holes && !annotation.tolerance
+      // #2168 review: the bore's thread is read even under a tolerance,
+      // which prints no callout, for the Thread class menu to offer its
+      // system's classes alone.
+      const bore =
+        annotation.kind === 'diameter' && holes
           ? boreCallout(
               annotationBody(bodies, view, annotation.edge.bodyId),
               found.edge,
@@ -3600,13 +3693,16 @@ export function resolveDrawingAnnotation(
               annotation.edge.bodyId
             )
           : null;
+      let callout = annotation.tolerance ? null : bore;
       // v105: a thread class follows the tapped hole's designation, in its
       // own system: ISO 965 for metric threads, UN for inch ones.
       if (annotation.kind === 'diameter' && annotation.threadClass) {
         const thread = callout?.thread;
         if (!callout || !thread) return failure('not-threaded');
-        const inch = annotation.threadClass.endsWith('B');
-        if (inch !== !thread.designation.startsWith('M'))
+        if (
+          threadClassSystem(annotation.threadClass) !==
+          designationThreadSystem(thread.designation)
+        )
           return failure('thread-class-mismatch');
         callout = {
           ...callout,
@@ -3632,7 +3728,10 @@ export function resolveDrawingAnnotation(
               ? holeCalloutLabel(callout, (n) => length(n))
               : measuredLength(annotation.kind === 'radius' ? 'R' : 'Ø', value),
             format
-          )
+          ),
+          ...(bore?.thread
+            ? { threadSystem: designationThreadSystem(bore.thread.designation) }
+            : {})
         }
       };
     }
@@ -3880,7 +3979,7 @@ export type CountersinkReading =
       ok: true;
       /** The cone's outer rim, where it opens onto the face. */
       rim: { center: Vector3; axis: Vector3; radius: number };
-      /** Its included angle, in degrees. */
+      /** Its included angle, in degrees: twice the cone's angle to its axis. */
       angleDeg: number;
       cone: FaceTopology;
       /** Where the countersink opens, and the hole's far end, on the axis. */
@@ -3940,20 +4039,74 @@ export function readCountersink(
   });
   if (!cone) return { ok: false, reason: 'not-a-countersink' };
   const opening = dot(sub(rim.center, hole.center), axis);
+  // The cone whole: a file may split it into patches along its length,
+  // faces of the same apex and angle joined by circles of their own. Only
+  // those it reaches across such joins: another piece of the same surface
+  // elsewhere on the part is not this countersink's.
+  const g = cone.geometry!;
+  const sameSurface = new Set(
+    faces
+      .filter((face) => {
+        const other = face.geometry;
+        return (
+          other?.apex !== undefined &&
+          other.halfAngle !== undefined &&
+          Math.abs(other.halfAngle - g.halfAngle!) <= 1e-9 &&
+          norm(sub(other.apex, g.apex!)) <= tol
+        );
+      })
+      .map((face) => face.hash)
+  );
+  const patches = new Set([cone.hash]);
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const edge of edges) {
+      const adjacent = edge.adjacentFaceHashes ?? [];
+      if (
+        adjacent.length < 2 ||
+        !adjacent.every((hash) => sameSurface.has(hash)) ||
+        !adjacent.some((hash) => patches.has(hash))
+      )
+        continue;
+      for (const hash of adjacent)
+        if (!patches.has(hash)) {
+          patches.add(hash);
+          grew = true;
+        }
+    }
+  }
+  const between = (edge: EdgeTopology) =>
+    (edge.adjacentFaceHashes ?? []).length > 1 &&
+    (edge.adjacentFaceHashes ?? []).every((hash) => patches.has(hash));
+  // A join between patches is no rim it opens from.
+  if (between(rimEdge)) return { ok: false, reason: 'not-a-countersink' };
   // Its narrow end: the cone's other coaxial circles. One narrower than the
   // hole ends on a floor or a point inside the hole's radius, with the
   // part between it and the bore (#2842).
   let narrowest = Infinity;
+  // Where along the axis it narrows to that, and the circles there.
+  let narrowAt = opening;
+  let narrowEdges: EdgeTopology[] = [];
   for (const edge of edges) {
     const c = edge.curve?.circle;
     if (
       !c ||
-      !(edge.adjacentFaceHashes ?? []).includes(cone.hash) ||
+      !(edge.adjacentFaceHashes ?? []).some((hash) => patches.has(hash)) ||
+      between(edge) ||
       !coaxial(c.axis, c.center) ||
       Math.abs(dot(sub(c.center, hole.center), axis) - opening) <= tol
     )
       continue;
-    narrowest = Math.min(narrowest, c.radius);
+    const t = dot(sub(c.center, hole.center), axis);
+    if (c.radius < narrowest - tol) {
+      narrowest = c.radius;
+      narrowAt = t;
+      narrowEdges = [edge];
+    } else if (
+      Math.abs(c.radius - narrowest) <= tol &&
+      Math.abs(t - narrowAt) <= tol
+    )
+      narrowEdges.push(edge);
   }
   if (!(narrowest >= hole.radius - tol))
     return { ok: false, reason: 'not-a-countersink' };
@@ -4010,6 +4163,31 @@ export function readCountersink(
     .reduce((far, t) =>
       (t - opening) * away > (far - opening) * away ? t : far
     );
+  // The bore starts where the cone narrows and runs on past it: the cone
+  // ends on the bore's rim, or on a floor that the bore's rim there also
+  // bounds. A coaxial cone that does not, a turned part's end chamfer or
+  // shoulder round a bore through it, is no countersink (#3165).
+  if (narrowest !== Infinity) {
+    const floors = new Set(
+      narrowEdges.flatMap((edge) =>
+        (edge.adjacentFaceHashes ?? []).filter((hash) => !patches.has(hash))
+      )
+    );
+    const meets =
+      Math.abs(narrowest - hole.radius) <= tol ||
+      edges.some((edge) => {
+        const c = edge.curve?.circle;
+        return (
+          c !== undefined &&
+          Math.abs(c.radius - hole.radius) <= tol &&
+          coaxial(c.axis, c.center) &&
+          Math.abs(dot(sub(c.center, hole.center), axis) - narrowAt) <= tol &&
+          (edge.adjacentFaceHashes ?? []).some((hash) => floors.has(hash))
+        );
+      });
+    if (!meets || (end - narrowAt) * away <= tol)
+      return { ok: false, reason: 'not-a-countersink' };
+  }
   let extreme = end;
   for (const edge of edges) {
     const p = edge.points;
@@ -4025,7 +4203,9 @@ export function readCountersink(
   return {
     ok: true,
     rim,
-    angleDeg: (2 * cone.geometry!.halfAngle! * 180) / Math.PI,
+    // Remus's halfAngle is from the radial plane; the included angle is
+    // twice the angle to the axis (#3162).
+    angleDeg: (2 * coneAngleToAxis(cone.geometry!.halfAngle!) * 180) / Math.PI,
     cone,
     opening: at(opening),
     end: at(end),
@@ -4106,7 +4286,9 @@ export function annotationModelReading(
   bodies: AnnotationBodies,
   units: UnitSystem,
   /** v73: the sheet's annotations, for points that marks mark. */
-  marks?: MarkLookup
+  marks?: MarkLookup,
+  /** #2169: the sheet's hole callouts, so a classed thread resolves. */
+  holes?: HoleCalloutLookup
 ): AnnotationModelReading | null {
   if (
     !view ||
@@ -4128,7 +4310,7 @@ export function annotationModelReading(
     view,
     bodies,
     units,
-    undefined,
+    holes,
     undefined,
     marks
   );
@@ -5381,7 +5563,10 @@ interface LoosePiece {
   v: number;
   /** A cylinder's radius; a cone's widest, its rim's. */
   radius: number;
-  /** A cone's half angle, in radians. */
+  /**
+   * A cone's `halfAngle` as Remus publishes it, in radians: from the radial
+   * plane to the generator, not from the axis.
+   */
   halfAngle?: number;
   /** Its ends along the view's direction, the nearer the eye first. */
   near: number;
@@ -6685,7 +6870,7 @@ function holeTable(
       const diameter = measuredKey(2 * radius);
       const cskAngle =
         countersink?.halfAngle !== undefined
-          ? (2 * countersink.halfAngle * 180) / Math.PI
+          ? (2 * coneAngleToAxis(countersink.halfAngle) * 180) / Math.PI
           : null;
       bores.push({
         u: at.u,
@@ -7435,6 +7620,44 @@ export function markHiddenLeaders(
 }
 
 /**
+ * #3172: a sheet's annotations as its drawn `views` show them: resolved
+ * (resolveSheetAnnotations), a leader its view no longer draws broken
+ * (markHiddenLeaders), then whatever hangs from or cites what that broke
+ * (v98 markBrokenHosts: a frame on a datum whose leader is hidden). The
+ * workspace and the assistant's digest both read this, so the assistant
+ * never calls resolved what the sheet shows broken.
+ */
+export function resolveDrawnSheetAnnotations(
+  sheet: DrawingSheet,
+  views: readonly ComposedView[],
+  bodies: AnnotationBodies,
+  units: UnitSystem,
+  holes?: HoleCalloutLookup,
+  bom?: SheetBom,
+  pictures?: SheetPictureLookup,
+  datums?: DatumLetters | null
+): Map<DrawingAnnotationId, AnnotationResolution> {
+  return markBrokenHosts(
+    sheet,
+    markHiddenLeaders(
+      sheet,
+      resolveSheetAnnotations(
+        sheet,
+        bodies,
+        units,
+        holes,
+        bom,
+        pictures,
+        datums
+      ),
+      views,
+      units,
+      bodies
+    )
+  );
+}
+
+/**
  * The parts of a flat `[u, v, …]` piece that lie inside a page circle, each
  * a `[u0, v0, u1, v1]` segment: a detail (v78) draws only inside its
  * circle, so a leader may end only there. The page transform is affine, so
@@ -7763,6 +7986,11 @@ export function composeSheetAnnotations(
   images: SheetImage[];
   boxes: Map<DrawingAnnotationId, AnnotationBox>;
   /**
+   * #3167: each drawn annotation's layout, where the sheet draws it: an
+   * attached frame under its host, stacked (#2237), not at its click point.
+   */
+  layouts: Map<DrawingAnnotationId, AnnotationLayout>;
+  /**
    * #2166: the annotations laid out partly or wholly past the paper's
    * edge, in layout order: the page would print them cut or not at all.
    */
@@ -7772,6 +8000,7 @@ export function composeSheetAnnotations(
   const texts: SheetText[] = [];
   const images: SheetImage[] = [];
   const boxes = new Map<DrawingAnnotationId, AnnotationBox>();
+  const layouts = new Map<DrawingAnnotationId, AnnotationLayout>();
   const offPaper: DrawingAnnotationId[] = [];
   const paper = drawingPaperMm(sheet.paper);
   const drawn = new Map(views.map((entry) => [entry.view.viewId, entry]));
@@ -7830,11 +8059,12 @@ export function composeSheetAnnotations(
     texts.push(...layout.texts);
     if (layout.images) images.push(...layout.images);
     boxes.set(annotation.annotationId, layout.box);
+    layouts.set(annotation.annotationId, layout);
     const picturesOn = (layout.images ?? []).every((image) =>
       sheetBoxOnPaper(image, paper)
     );
     if (!picturesOn || !sheetMarksOnPaper(layout.strokes, layout.texts, paper))
       offPaper.push(annotation.annotationId);
   }
-  return { strokes, texts, images, boxes, offPaper };
+  return { strokes, texts, images, boxes, layouts, offPaper };
 }

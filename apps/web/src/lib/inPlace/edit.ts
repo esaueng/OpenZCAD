@@ -150,12 +150,21 @@ export interface InPlaceEditContext {
 /** Keep the authored face identity together while placing handles on its live geometry. */
 export function inPlaceEditFacePick(
   pick: FacePick | null,
-  reference: FaceTopologyReferenceV5 | undefined
+  reference: FaceTopologyReferenceV5 | undefined,
+  /** False when refreshing a click: only the edited feature's pair is saved. */
+  saved = true
 ): FacePick | null {
   // A later feature may publish a different reference on the live face.
   // Preserve the original target's reference AND its hash until a re-pick.
   return pick && reference
-    ? { ...pick, hash: reference.currentHash, reference }
+    ? {
+        ...pick,
+        hash: reference.currentHash,
+        reference,
+        ...(saved
+          ? { savedReference: { reference, topologyId: pick.topologyId } }
+          : {})
+      }
     : pick;
 }
 
@@ -491,11 +500,14 @@ export function inPlaceEditSeed(
     hashes: readonly number[],
     references?: readonly FaceTopologyReferenceV5[]
   ) => {
-    for (const [index, hash] of hashes.entries()) {
-      // References run beside the hashes only when there is one per face.
-      const reference =
-        references?.length === hashes.length ? references[index] : undefined;
-      const face = ctx.face(bodyId, hash, reference);
+    // As replay binds them: by the reference saved at each hash (the last,
+    // if two are), and a hash with none by itself. A set may name some faces
+    // and not others (#3245).
+    const byHash = new Map(
+      references?.map((reference) => [reference.currentHash, reference])
+    );
+    for (const hash of hashes) {
+      const face = ctx.face(bodyId, hash, byHash.get(hash));
       if (face) seed.slots.faces.push(face);
       else missing.push('face');
     }
@@ -1138,7 +1150,9 @@ export function inPlaceEditSeed(
         }
         const { reference: _current, ...placed } = edge;
         // Placed where the edge is now (found by name if its hash moved),
-        // but stored back as it was stored.
+        // but stored back as it was stored. Its live curve stays, so a
+        // hash-only variable fillet on a rim still meets the straight-edge
+        // gate (#3171).
         seed.slots.edges.push({
           ...placed,
           hash,
@@ -1272,6 +1286,9 @@ export function inPlaceEditSeed(
         }
         if (data.path?.orientation === 'tangent')
           seed.options.orient = 'tangent';
+        // Start names an end of the path as it stands, read once the picks
+        // do (the tool's editOptions); until then the stored start holds.
+        delete seed.options.start;
         break;
       }
       if (data.patternKind === 'linear') {

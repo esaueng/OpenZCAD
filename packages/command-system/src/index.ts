@@ -2491,12 +2491,15 @@ function validateShellInput(
   if (!input.openingFaceReferences) {
     return;
   }
+  // Replay binds each opening by the reference whose `currentHash` is its
+  // hash, and an opening with none by its hash, so a set may name some of
+  // its openings and not others (#3245): an unnamed face beside a named one.
   const referenceHashes = new Set(
     input.openingFaceReferences.map((reference) => reference.currentHash)
   );
   if (
+    referenceHashes.size === 0 ||
     referenceHashes.size !== input.openingFaceReferences.length ||
-    referenceHashes.size !== hashes.size ||
     [...referenceHashes].some((hash) => !hashes.has(hash))
   ) {
     throw new Error(
@@ -6774,6 +6777,18 @@ export function rollbackPlacementCommands(
         'Place at rollback marker'
       )
     );
+}
+
+/** @internal Validate new direct edits in the order execute will commit.
+ * A checked append after the paused tail cannot seed the next edit's
+ * checkpoint at the marker. Keep the moves out of the candidate's log. */
+export function placeDirectEditCandidate(
+  previous: ProjectDocument,
+  candidate: ProjectDocument
+): ProjectDocument {
+  return candidate.featureOrder.length > previous.featureOrder.length
+    ? applyRollbackPlacement(previous, candidate, [])
+    : candidate;
 }
 
 /** Applies each placement move the reorder rules accept, in order. */

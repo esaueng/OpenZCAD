@@ -57,7 +57,15 @@ export function edgePickOf(
     bodyId,
     hash: edge.hash,
     topologyId: edge.topologyId,
-    ...(edge.reference ? { reference: edge.reference } : {}),
+    ...(edge.reference
+      ? {
+          reference: edge.reference,
+          curve: {
+            curveType: edge.reference.witness.curveType,
+            closed: edge.reference.witness.closed
+          }
+        }
+      : {}),
     faces: edgeFacesInKernelOrder(body, edge),
     ...(middle && away
       ? {
@@ -125,11 +133,14 @@ export function refreshedEdgePicks(
       found.entry.topologyId,
       found.entry.hash
     );
+    // The curve is the live edge's alone (#3171): one the body no longer
+    // names is not kept from the held pick.
+    const { curve: _held, ...held } = pick;
     // An input that publishes no drawn edge keeps the blend face anchor
     // its seed placed the handle on.
     const next: EdgePick = fresh
       ? {
-          ...pick,
+          ...held,
           ...(Object.fromEntries(
             Object.entries(fresh).filter(([, part]) => part !== undefined)
           ) as EdgePick),
@@ -140,7 +151,14 @@ export function refreshedEdgePicks(
           hash: found.entry.hash,
           topologyId: found.entry.topologyId
         };
-    if (placed(next) === placed(pick)) return [pick];
+    if (placed(next) === placed(pick)) {
+      if (JSON.stringify(next.curve) === JSON.stringify(pick.curve))
+        return [pick];
+      // Only the curve changed: the held pick takes that alone, so a pick
+      // held hash-only is not named by the refresh (#3171 review).
+      moved = true;
+      return [{ ...held, ...(next.curve ? { curve: next.curve } : {}) }];
+    }
     moved = true;
     return [next];
   });

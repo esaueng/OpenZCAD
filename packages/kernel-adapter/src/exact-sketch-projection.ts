@@ -497,8 +497,8 @@ function finitePoint(value: unknown): Vec3 | null {
 /**
  * I01 (schema v169): one kernel face as a silhouette input, read the way the
  * browser reads the published face: its analytic surface, its boundary edges
- * other than seams (the same seam rule the topology publishes), and, for a
- * sphere, its tessellation's triangle centroids.
+ * other than seams inside the traced region (the same seam rule the topology
+ * publishes), and, for a sphere, its tessellation's triangle centroids.
  */
 export function silhouetteFaceOf(
   kernel: RemusKernel,
@@ -591,7 +591,17 @@ export function silhouetteFaceOf(
       patches.flatMap((patch) => Array.from(kernel.getFaceEdges(patch)))
     )
   ]
-    .filter((edge) => brepEdgeDisplayRole(kernel, edge, edgeToFaces) !== 'seam')
+    // A seam bounds nothing only inside the region: one joining the face to
+    // another face of the same surface that is not traced with it (a gear
+    // tip flush on its collar, an exporter's half cylinder) is still where
+    // this face ends.
+    .filter(
+      (edge) =>
+        brepEdgeDisplayRole(kernel, edge, edgeToFaces) !== 'seam' ||
+        !(edgeToFaces[String(edge)] ?? []).every((owner) =>
+          patches.includes(owner)
+        )
+    )
     .map((edge) => projectableEdgeCurve(kernel, edge));
   const interior: Vec3[] = [];
   let area = 0;

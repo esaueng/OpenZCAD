@@ -39,8 +39,12 @@ import {
   type BlendCarrierSnapshot
 } from './exact-measure';
 import { coaxialCylinderFacesAt } from './result-acceptance';
-import { edgeToFaceMapOf, surfaceTypeOf } from './exact-sync-memo';
-import { faceWitnessOf, MEASUREMENT_DEFLECTION } from './exact-witnesses';
+import {
+  edgeToFaceMapOf,
+  resizeVolumeOf,
+  surfaceTypeOf
+} from './exact-sync-memo';
+import { faceWitnessOf } from './exact-witnesses';
 import { sameAnalyticCarrier } from './exact-lineage-builders';
 import { requireValidSolid } from './kernel-validation';
 import { dot, length, normalized, scale, subtract } from './exact-math';
@@ -256,8 +260,7 @@ export function resizeWallThroughBlends(
       input.axisTolerance,
       input.radiusTolerance
     );
-  const volume = (solid: number) =>
-    kernel.volume(solid, MEASUREMENT_DEFLECTION);
+  const volume = (solid: number) => resizeVolumeOf(kernel, solid);
 
   let sharp = input.solid;
   for (const blend of input.blends) {

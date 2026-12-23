@@ -681,7 +681,15 @@ export type SketchCompositeId = Brand<string, 'SketchCompositeId'>;
 // would take them as stored and sweep another solid, so it must refuse the
 // document. Additive: absent takes the curves as stored, and every earlier
 // sweep replays bit-identically. Builds on v172.
-export const PROJECT_DOCUMENT_SCHEMA_VERSION = 173 as const;
+// v174 lets a Shell or Draft face set save a reference for each named face
+// and none for an unnamed one (#3245), and an edit that re-picks a face
+// without one clears the saved reference (#3264). Replay binds each hash by
+// the reference saved at it, as before, so a v173 client builds such a set
+// the same; but its editor pairs references with faces only when there is
+// one per face, so it would reopen the set without a renamed named face and
+// commit the edit without it. It must refuse the document. Additive:
+// earlier documents open unchanged. Builds on v173.
+export const PROJECT_DOCUMENT_SCHEMA_VERSION = 174 as const;
 /** M04 (v133): a section vertex a loft connection starts from. */
 export type LoftConnectionVertex =
   | {
@@ -1651,6 +1659,124 @@ export type DirectEditOperation =
       faceReference?: FaceTopologyReferenceV5;
       /** Every band to remove, the seed's carrier included. */
       blends: RecordedBlendCarrier[];
+    }
+  | {
+      /**
+       * Delete, or change one dimension of, the feature Remus's feature
+       * model reads at the picked face (`featureAt`, then `editFeature`):
+       * a fillet or chamfer, a hole, counterbore or countersink, a boss, a
+       * pocket, a through slot or a pad. The kernel reads the feature again
+       * from the rebuilt body and refuses the edit (`feature:stale`) when
+       * that reading no longer matches `expect`, so a rebuild that drifted
+       * never edits a different feature.
+       */
+      kind: 'edit-feature';
+      faceHash: number;
+      faceReference?: FaceTopologyReferenceV5;
+      /** The feature as read when the edit was made, in document units. */
+      expect: ImportedFeatureExpectation;
+      edit: ImportedFeatureEdit;
+    };
+
+/** Feature kinds Remus's feature model reads (`featureAt`'s `kind`). */
+export type ImportedFeatureKind =
+  | 'fillet'
+  | 'chamfer'
+  | 'through_hole'
+  | 'blind_hole'
+  | 'counterbore'
+  | 'countersink'
+  | 'boss'
+  | 'pocket'
+  | 'through_slot'
+  | 'pad'
+  | 'faces';
+
+/** Dimensions the feature model reports, every one a length. */
+export type ImportedFeatureParameterName =
+  | 'radius'
+  | 'distance'
+  | 'depth'
+  | 'height'
+  | 'width'
+  | 'length'
+  | 'stage_radius'
+  | 'stage_depth';
+
+/** One dimension's value, naming a stepped hole's stage where it has one. */
+export interface ImportedFeatureParameterValue {
+  name: ImportedFeatureParameterName;
+  /** Index of a stepped hole's stage, for `stage_radius` and `stage_depth`. */
+  stage?: number;
+  value: number;
+}
+
+/** What an `edit-feature` edit expects the picked face to read as. */
+export interface ImportedFeatureExpectation {
+  featureKind: ImportedFeatureKind;
+  parameters: ImportedFeatureParameterValue[];
+}
+
+/** One dimension of a feature reading, with whether it can be changed. */
+export interface ImportedFeatureDimension extends ImportedFeatureParameterValue {
+  editable: boolean;
+  /** Why the dimension cannot be changed, when it cannot. */
+  reason?: string;
+}
+
+/**
+ * The feature Remus's feature model reads at one face of an imported body
+ * (display only; never stored). Dimensions are in document units.
+ */
+export type ImportedFeatureReading =
+  | {
+      kind: 'read';
+      featureKind: ImportedFeatureKind;
+      /** Faces the feature spans, the picked one included. */
+      faceCount: number;
+      parameters: ImportedFeatureDimension[];
+      deletable: boolean;
+      notDeletableReason?: string;
+      /**
+       * `exact`, or `approximate` when a fillet band was read within a
+       * bound (a fitted NURBS band from another CAD system).
+       */
+      quality:
+        | { kind: 'exact' }
+        | {
+            kind: 'approximate';
+            maxDeviation: number;
+            tier: 'recognized' | 'approximate';
+          };
+      /** The feature's own volume, in document units cubed. */
+      volume: number;
+      /**
+       * For a `faces` reading: why each recognizer declined the face (the
+       * kernel's own sentences), so the panel can say why it is no named
+       * feature.
+       */
+      declines?: {
+        recognizer: 'blend' | 'axial' | 'prismatic';
+        reason: string;
+      }[];
+      /** What an `edit-feature` made against this reading expects. */
+      expect: ImportedFeatureExpectation;
+    }
+  | {
+      kind: 'unavailable';
+      message: string;
+      /** The kernel's refusal code, when the kernel refused the reading. */
+      kernelCode?: string;
+    };
+
+/** What an `edit-feature` edit does to the feature. */
+export type ImportedFeatureEdit =
+  | { kind: 'delete' }
+  | {
+      kind: 'set-parameter';
+      parameter: ImportedFeatureParameterName;
+      stage?: number;
+      value: ParamValue;
     };
 
 /** One face a `remove-faces` edit deletes, pinned as it was when picked. */

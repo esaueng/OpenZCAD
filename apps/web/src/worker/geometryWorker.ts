@@ -20,6 +20,7 @@ import type {
 import type {
   BodyId,
   FaceRecognitionSummary,
+  ImportedFeatureReading,
   FeatureId,
   ProjectDocument,
   ProjectId,
@@ -555,6 +556,22 @@ export type GeometryWorkerRequest =
     }
   | {
       /**
+       * The feature Remus's feature model reads at one face of an imported
+       * body (`featureAt`) for the face panel: kind, dimensions, quality and
+       * whether it can be deleted. Display-only, like
+       * `recognize-imported-face`.
+       */
+      type: 'read-imported-feature';
+      requestId: string;
+      document: ProjectDocument;
+      bodyId: BodyId;
+      /** ADR-011 face hash of the selected face. */
+      faceHash: number;
+      /** Rebuild-local face identity the pick was made against. */
+      topologyId?: string;
+    }
+  | {
+      /**
        * Abandon a caller-owned request. A job still queued is skipped
        * without executing or posting anything; a job already running
        * completes (wasm cannot be interrupted) and the main thread discards
@@ -562,6 +579,8 @@ export type GeometryWorkerRequest =
        */
       type: 'cancel';
       requestId?: string;
+      /** Returning to the library after saving an owned local project. */
+      saveSessionFor?: ProjectId;
     }
   | {
       /**
@@ -963,6 +982,23 @@ export type GeometryRecognizeImportedFaceResult =
       error: string;
     };
 
+/** The feature panel's reading of one imported face. */
+export type GeometryReadImportedFeatureResult =
+  | {
+      type: 'read-imported-feature';
+      ok: true;
+      requestId: string;
+      bodyId: BodyId;
+      faceHash: number;
+      reading: ImportedFeatureReading;
+    }
+  | {
+      type: 'read-imported-feature';
+      ok: false;
+      requestId: string;
+      error: string;
+    };
+
 export type GeometrySheetMetalFlatPatternResult =
   | {
       type: 'sheet-metal-flat-pattern';
@@ -1098,6 +1134,7 @@ export type GeometryWorkerResult =
   | GeometrySurfaceAnalysisResult
   | GeometrySketch2dOpResult
   | GeometryRecognizeImportedFaceResult
+  | GeometryReadImportedFeatureResult
   | GeometrySheetMetalFlatPatternResult;
 
 type ExactKernel = Awaited<ReturnType<typeof createExactKernelAdapter>>;
@@ -1461,6 +1498,7 @@ const kernelSessions = new KernelSessionPersistence({
     sessionModule?.estimateStructuredBytes(session) ?? Number.POSITIVE_INFINITY,
   maxBytes: MAX_KERNEL_SESSION_BYTES,
   workSerial: () => workRequestSerial,
+  readBarrier: () => messageBarrier.wait(),
   yieldControl: () => geometryYield(),
   now: () => performance.now(),
   setTimer: (callback, ms) => setTimeout(callback, ms),
@@ -2204,6 +2242,7 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
       request.type === 'surface-analysis' ||
       request.type === 'sketch-2d-op' ||
       request.type === 'recognize-imported-face' ||
+      request.type === 'read-imported-feature' ||
       request.type === 'sheet-metal-fold' ||
       request.type === 'sheet-metal-flat-pattern'
     ) {
@@ -2260,7 +2299,10 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
         post(stateFor('ready', request, { stale: false }));
         return;
       }
-      if (request.type === 'recognize-imported-face') {
+      if (
+        request.type === 'recognize-imported-face' ||
+        request.type === 'read-imported-feature'
+      ) {
         // The face reference is resolved worker-side against the rebuilt
         // document: the main thread's pick carries rebuild-local identity
         // (hash + topology id) that only matches the live derived topology.
@@ -2275,6 +2317,24 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
                 (face) => face.topologyId === request.topologyId
               )?.reference
             : undefined;
+        if (request.type === 'read-imported-feature') {
+          const reading = await exact.readImportedFeature({
+            document,
+            bodyId: request.bodyId,
+            faceHash: request.faceHash,
+            ...(faceReference?.kind === 'face' ? { faceReference } : {})
+          });
+          post({
+            type: 'read-imported-feature',
+            ok: true,
+            requestId: request.requestId,
+            bodyId: request.bodyId,
+            faceHash: request.faceHash,
+            reading
+          });
+          post(stateFor('ready', request, { stale: false }));
+          return;
+        }
         const summary = await exact.recognizeImportedFace({
           document,
           bodyId: request.bodyId,
@@ -3246,6 +3306,13 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
         requestId: request.requestId,
         error: message
       });
+    } else if (request.type === 'read-imported-feature') {
+      post({
+        type: 'read-imported-feature',
+        ok: false,
+        requestId: request.requestId,
+        error: message
+      });
     } else if (request.type === 'sheet-metal-flat-pattern') {
       post({
         type: 'sheet-metal-flat-pattern',
@@ -4056,11 +4123,18 @@ self.onmessage = (
       // Nothing is live: no draft is left to refine, no analysis to run.
       noteLiveContent(null);
       pendingAnalysisCompletion = null;
-      // The project closed: nothing of it is captured or warmed any more,
-      // so deleting it right after cannot be undone by a late write.
+      // Normal close can finish a pending snapshot of the live result.
+      // A deletion still wins in the store's retirement transaction.
+      const closing = request.saveSessionFor;
+      if (
+        closing &&
+        persistsLiveSession(closing) &&
+        liveCapturable?.document.projectId === closing
+      )
+        kernelSessions.close(closing, liveCapturable.contentKey);
+      else kernelSessions.forget();
       liveSessionPolicy = null;
       liveCapturable = null;
-      kernelSessions.forget();
     }
     // Idle again unless a drag is under way, which holds refinement back
     // until it ends or goes quiet.

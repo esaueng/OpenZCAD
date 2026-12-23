@@ -6,8 +6,11 @@ import {
   useState,
   useSyncExternalStore,
   type KeyboardEvent as ReactKeyboardEvent,
-  type PointerEvent as ReactPointerEvent
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+  type RefObject
 } from 'react';
+import { createPortal } from 'react-dom';
 import {
   DiamondPlus,
   Pause,
@@ -35,10 +38,12 @@ import {
   type MotionStudyExportTarget
 } from './MotionStudyExport';
 import { useStageFootClaim } from '../../hooks/useStageFootClaim';
+import { useMenuKeyboard } from '../../lib/useMenuKeyboard';
 import {
   assemblyRuntime,
   getAssemblyRuntime,
   registerStudyPoseSink,
+  subscribeAssemblyRuntime,
   useAssemblyRuntime
 } from '../../lib/assembly/assemblyRuntime';
 import {
@@ -77,6 +82,7 @@ import {
   studyLoopBlocks,
   subscribeShownAssemblyDocument
 } from '../../lib/assembly/loopDrive';
+import { trackReadouts } from '../../lib/assembly/motionTrackReadout';
 
 export interface MotionStudyTimelineProps {
   /** The open document's assembly section. */
@@ -174,11 +180,38 @@ function capture(element: HTMLElement, pointerId: number) {
   }
 }
 
+/** Which parts are not built, as a key: loops through them are open. */
+function staleKeyOf(stale: ReadonlySet<string> | undefined): string {
+  return JSON.stringify([...(stale ?? [])].sort());
+}
+
+/**
+ * The edit values that show the study's pose, set by `showAt` or by an
+ * edit that paused it there (#2985), and the parts not built then
+ * (#3190): other values are an edit over that pose.
+ */
+let shownPose: ReadonlyMap<string, readonly number[]> | null = null;
+let shownStale = '';
+function markShown(pose: ReadonlyMap<string, readonly number[]>) {
+  shownPose = pose;
+  shownStale = staleKeyOf(loopStudyContext().staleComponents);
+}
+
 /** Shows the study's pose at `t` with the clock stopped, its loops closed. */
 function showAt(set: AssemblySet, study: AssemblyMotionStudy, t: number) {
   assemblyRuntime.setStudyTime(t);
   const pose = loopStudyPose(set, study, t);
+  markShown(pose.overrides);
   assemblyRuntime.setOverrides(pose.overrides, pose.drivers, [], pose.notice);
+}
+
+/** Whether focus is in a text field, whose typed value is not yet kept. */
+function typing(): boolean {
+  const active = document.activeElement;
+  return (
+    active instanceof HTMLTextAreaElement ||
+    (active instanceof HTMLInputElement && active.type === 'text')
+  );
 }
 
 /**
@@ -215,12 +248,21 @@ export function MotionStudyTimeline({
     shownAssemblyDocument,
     shownAssemblyDocument
   );
+  const stale = loopStudyContext().staleComponents;
+  const staleKey = staleKeyOf(stale);
+  // Whether the parts show the study's pose with nothing over it: no
+  // drag, slider step or player preview (#3190).
+  const poseShown = useAssemblyRuntime(
+    (s) => s.editOverrides === shownPose && s.preview === null
+  );
+  const [focusLeft, setFocusLeft] = useState(0);
 
   const [speed, setSpeed] = useState<number>(1);
   const [selection, setSelection] = useState<KeySelection | null>(null);
   const [selectedTrack, setSelectedTrack] = useState<number | null>(null);
   const [draft, setDraft] = useState<AssemblyMotionStudy | null>(null);
   const [addOpen, setAddOpen] = useState(false);
+  const addButtonRef = useRef<HTMLButtonElement | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const dragRef = useRef<KeyDrag | null>(null);
   const scrubRef = useRef<number | null>(null);
@@ -252,10 +294,12 @@ export function MotionStudyTimeline({
         : '',
     [assembly]
   );
-  // The loops the study keys on one motion (AS09 slice 4).
+  // The loops the study keys on one motion (AS09 slice 4): a loop through
+  // a part that is not built is not one.
   const drivenLoops = useMemo(
     () => (assembly ? studyLoopBlocks(assembly) : []),
-    [assembly]
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [assembly, staleKey]
   );
 
   // Paused, the parts show the study at the playhead: on open, after every
@@ -294,6 +338,47 @@ export function MotionStudyTimeline({
     showAt(set, saved, t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [studyKey, poseKey, playing]);
+
+  // An edit that pauses playback shows the study's pose under it: a drag
+  // cancelled puts that pose back.
+  useEffect(() => {
+    let pause = getAssemblyRuntime().studyEditPause;
+    return subscribeAssemblyRuntime(() => {
+      const runtime = getAssemblyRuntime();
+      if (runtime.studyEditPause === pause) return;
+      pause = runtime.studyEditPause;
+      markShown(runtime.editOverrides);
+    });
+  }, []);
+
+  // Paused, a part that builds (or stops building) changes the loops the
+  // shown pose closes: it is solved again with them (#3190). Not over an
+  // edit (a drag, a slider step, a preview), which its commit keys, nor
+  // while a field has focus, whose typed value a new pose would replace:
+  // once that ends (a cancelled drag, focus leaving) it is solved then.
+  useEffect(() => {
+    const set = setRef.current;
+    if (!set || !saved || playing || !poseShown || staleKey === shownStale)
+      return;
+    if (typing()) {
+      const retry = () => setFocusLeft((n) => n + 1);
+      document.addEventListener('focusout', retry, { once: true });
+      // A field removed with focus in it need not send a focusout.
+      const check = setInterval(() => {
+        if (!typing()) retry();
+      }, 250);
+      return () => {
+        document.removeEventListener('focusout', retry);
+        clearInterval(check);
+      };
+    }
+    showAt(
+      set,
+      saved,
+      Math.min(getAssemblyRuntime().studyTimeS, saved.durationS)
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [staleKey, playing, poseShown, focusLeft]);
 
   // A study removed under the timeline (undo, another tab) closes it.
   useEffect(() => {
@@ -380,6 +465,21 @@ export function MotionStudyTimeline({
   const ticks = rulerTicks(duration);
   const jointById = new Map(set.joints.map((j) => [j.id, j]));
   const untracked = untrackedMotions(set, saved, drivenLoops);
+  // #2155: what each joint is solved to at the playhead, from the pose the
+  // parts show there: the saved study's (loops closed, limits applied).
+  // Keyed by motion, not row: a draft's rows need not line up with the
+  // saved study's (a track removed mid-drag).
+  const readouts = new Map(
+    trackReadouts(set, saved, t, loopStudyPose(set, saved, t), stale).map(
+      (readout, index) => {
+        const track = saved.tracks[index] as AssemblyTrack;
+        return [
+          `${track.jointId}/${track.dof}`,
+          { readout, keys: JSON.stringify(track.keys) }
+        ] as const;
+      }
+    )
+  );
   /** "Gear B" or "Spindle · Slide": how a track is named on its row. */
   function trackName(track: AssemblyTrack): string {
     const joint = jointById.get(track.jointId);
@@ -393,11 +493,7 @@ export function MotionStudyTimeline({
   // edit to them says it changes only those keys.
   // The parts the viewport solves as stale: a coupling through one ties
   // nothing there, so it overrides nothing here.
-  const overridden = overriddenTracks(
-    set,
-    study,
-    loopStudyContext().staleComponents
-  );
+  const overridden = overriddenTracks(set, study, stale);
   const focusedTrack = selection?.trackIndex ?? selectedTrack;
   const focusedLead =
     focusedTrack === null ? undefined : overridden.get(focusedTrack);
@@ -608,6 +704,13 @@ export function MotionStudyTimeline({
     const target = event.target as HTMLElement;
     if (target.closest('input, textarea, select, [contenteditable="true"]'))
       return;
+    // The open Add track menu keeps its keys, from the timeline and from
+    // the workspace behind it: Space there played, Delete there removed
+    // whatever the workspace had selected (#2156). Escape closes it below.
+    if (target.closest('[role="menu"]') && event.key !== 'Escape') {
+      event.stopPropagation();
+      return;
+    }
     let handled = true;
     if (event.key === ' ') {
       // Buttons other than keys keep Space for their own activation.
@@ -1026,6 +1129,7 @@ export function MotionStudyTimeline({
           {!readOnly && untracked.length > 0 && (
             <div className="motion-track-add">
               <button
+                ref={addButtonRef}
                 type="button"
                 className="motion-icon-button motion-track-add-button"
                 aria-label="Add track"
@@ -1037,10 +1141,10 @@ export function MotionStudyTimeline({
                 <Plus size={12} aria-hidden="true" />
               </button>
               {addOpen && (
-                <div
-                  className="motion-track-menu"
-                  role="menu"
-                  aria-label="Joint motions"
+                <TrackMenu
+                  anchorRef={addButtonRef}
+                  floating={floating}
+                  onClose={() => setAddOpen(false)}
                 >
                   {untracked.map(({ joint, dof }) => (
                     <button
@@ -1079,7 +1183,7 @@ export function MotionStudyTimeline({
                       </span>
                     </button>
                   ))}
-                </div>
+                </TrackMenu>
               )}
             </div>
           )}
@@ -1122,11 +1226,25 @@ export function MotionStudyTimeline({
             leadIndex === undefined
               ? null
               : trackName(study.tracks[leadIndex] as AssemblyTrack);
-          const authored = formatDofValue(
-            evaluateTrack(track, t),
-            unit,
-            lengthUnit
-          );
+          // A key drag's draft is not shown until it lands: the track it
+          // changes reads its keys alone; the others keep their readout.
+          const shown = readouts.get(`${track.jointId}/${track.dof}`);
+          const readout =
+            shown && (!draft || JSON.stringify(track.keys) === shown.keys)
+              ? shown.readout
+              : undefined;
+          const requested = readout?.requested ?? evaluateTrack(track, t);
+          const authored = formatDofValue(requested, unit, lengthUnit);
+          // #2155: a limit tightened after keying, or a loop's reach, holds
+          // the joint short of its keys. The row reads the solved value and
+          // says so; the keys keep what was authored. An overridden track's
+          // lead sets it.
+          const solved =
+            !leadName && readout?.limit
+              ? formatDofValue(readout.solved, unit, lengthUnit)
+              : authored;
+          // Held short by less than the row shows: one value.
+          const limit = solved === authored ? null : (readout?.limit ?? null);
           return (
             <div
               key={`${track.jointId}/${track.dof}`}
@@ -1170,10 +1288,24 @@ export function MotionStudyTimeline({
                   title={
                     leadName
                       ? `This track's keys give ${authored} here; ${leadName} sets the joint.`
-                      : undefined
+                      : limit === 'held'
+                        ? `Held at ${solved} by the parts it moves with: the keys ask for ${authored} here and are kept.`
+                        : limit
+                          ? `Held at its ${limit}imum, ${solved}: the keys ask for ${authored} here and are kept.`
+                          : undefined
                   }
                 >
-                  {authored}
+                  {solved}
+                  {limit && (
+                    <>
+                      <span className="motion-track-limit">
+                        {limit === 'held' ? ' held' : ` at ${limit}`}
+                      </span>
+                      <span className="visually-hidden">
+                        , requested {authored}
+                      </span>
+                    </>
+                  )}
                 </span>
                 {!readOnly && (
                   <button
@@ -1269,6 +1401,118 @@ export function MotionStudyTimeline({
       </div>
     </section>
   );
+}
+
+/**
+ * Add track's joint motions (#2156). The floating timeline's track grid
+ * scrolls, so a menu drawn inside it was clipped above the button and the
+ * toolbar took the click at its options. There it is portalled and fixed
+ * to the window: above the button where it fits, else below, inside the
+ * window. React still bubbles its keys to the timeline, whose Escape
+ * closes it. The compact sheet keeps it in the page's flow.
+ */
+function TrackMenu({
+  anchorRef,
+  floating,
+  onClose,
+  children
+}: {
+  anchorRef: RefObject<HTMLButtonElement | null>;
+  floating: boolean;
+  onClose(): void;
+  children: ReactNode;
+}) {
+  const ref = useRef<HTMLDivElement | null>(null);
+  const [at, setAt] = useState<{ x: number; y: number; h: number } | null>(
+    null
+  );
+  // Safari does not focus a clicked button, so the menu keyboard would
+  // record the body and Escape return focus nowhere: start from Add track.
+  // Layout effects run before the hook's.
+  useLayoutEffect(() => {
+    if (!ref.current?.contains(document.activeElement))
+      anchorRef.current?.focus({ preventScroll: true });
+  }, [anchorRef]);
+  useMenuKeyboard(ref);
+  useLayoutEffect(() => {
+    if (!floating) return;
+    const place = () => {
+      const anchor = anchorRef.current?.getBoundingClientRect();
+      const element = ref.current;
+      if (!anchor || !element) return;
+      const menu = element.getBoundingClientRect();
+      // Its whole height, not the height a short window held it to.
+      const full = Math.min(
+        240,
+        element.scrollHeight + element.offsetHeight - element.clientHeight
+      );
+      const above = anchor.top - 10;
+      const below = window.innerHeight - anchor.bottom - 10;
+      // Above where it fits, else below; else the roomier side, scrolling,
+      // never over the button that closes it.
+      const up = full <= above || (full > below && above >= below);
+      const h = Math.max(0, Math.min(full, up ? above : below));
+      setAt({
+        x: Math.max(
+          8,
+          Math.min(anchor.left, window.innerWidth - menu.width - 8)
+        ),
+        y: up ? anchor.top - 2 - h : anchor.bottom + 2,
+        h
+      });
+    };
+    place();
+    // The grid scrolls the button under it; follow it.
+    window.addEventListener('resize', place);
+    window.addEventListener('scroll', place, true);
+    return () => {
+      window.removeEventListener('resize', place);
+      window.removeEventListener('scroll', place, true);
+    };
+  }, [anchorRef, floating]);
+  useEffect(() => {
+    if (!floating) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node;
+      if (
+        !ref.current?.contains(target) &&
+        !anchorRef.current?.contains(target)
+      )
+        onClose();
+    };
+    window.addEventListener('pointerdown', onPointerDown, true);
+    return () => window.removeEventListener('pointerdown', onPointerDown, true);
+  }, [anchorRef, floating, onClose]);
+  const menu = (
+    <div
+      ref={ref}
+      className="motion-track-menu"
+      role="menu"
+      aria-label="Joint motions"
+      tabIndex={-1}
+      // Placed before the first paint; never hidden meanwhile, which would
+      // refuse the focus the menu keyboard gives it.
+      style={
+        floating && at ? { left: at.x, top: at.y, maxHeight: at.h } : undefined
+      }
+      // The menu keyboard focuses without scrolling: End reached an option
+      // below the menu's scroll (#2156).
+      onFocus={(event) => {
+        if (event.target !== event.currentTarget)
+          event.target.scrollIntoView?.({ block: 'nearest' });
+      }}
+      onKeyDown={(event) => {
+        // Last in the document, Tab would leave for the page's end: leave
+        // from the button instead, as when the menu sat beside it.
+        if (!floating || event.key !== 'Tab') return;
+        anchorRef.current?.focus({ preventScroll: true });
+        onClose();
+      }}
+    >
+      {children}
+    </div>
+  );
+  return floating ? createPortal(menu, document.body) : menu;
 }
 
 interface NumberFieldProps {

@@ -1,4 +1,12 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ComponentType,
+  type ReactNode
+} from 'react';
 import { ChevronDown, Eye, EyeOff, Pencil, Plus, Trash2 } from 'lucide-react';
 import type {
   BodyId,
@@ -29,7 +37,42 @@ interface ToggleBindingProps {
   bodies?: ToggleBody[];
   onConfigureToggle?: (name: string, bodyIds: BodyId[]) => void;
 }
+/** Where a touch row's menu was asked for, to open it from. */
+export interface ParameterMenuAt {
+  clientX: number;
+  clientY: number;
+}
+
+/**
+ * A parameter row's actions, for a touch frame (`ParameterRowProps.frame`)
+ * to offer by a swipe and in the row's menu rather than as icons on it.
+ */
+export interface ParameterRowActions {
+  /** The parameter's identifier. */
+  name: string;
+  /** What the row calls it on screen: its readable name. */
+  label: string;
+  /** Present where the row may be renamed: opens its name for editing. */
+  rename?: () => void;
+  /** Present where the Tweak curation applies, with whether it is on. */
+  tweak?: { shown: boolean; set(shown: boolean): void };
+  /** Present where the row may be deleted. */
+  remove?: () => void;
+}
+
+export interface ParameterRowFrameProps {
+  actions: ParameterRowActions;
+  /** The row, given the frame's way to open its menu (from the name). */
+  children(openMenu: (at: ParameterMenuAt) => void): ReactNode;
+}
+
 interface ParameterRowProps extends ToggleBindingProps {
+  /**
+   * The compact sheet's touch frame: the row's actions leave it for a swipe
+   * and its menu, and a tap on the name opens that menu, so a parameter
+   * takes one line. Absent, the actions are the row's own icons.
+   */
+  frame?: ComponentType<ParameterRowFrameProps>;
   /** Reader-friendly label with the exact expression identifier underneath. */
   readableName?: boolean;
   parameter: ParameterNode;
@@ -185,7 +228,8 @@ export function ParameterRow({
   onDescribe,
   bodies = [],
   onConfigureToggle,
-  table
+  table,
+  frame: Frame
 }: ParameterRowProps) {
   const displayName = parameterDisplayName(
     parameter.name,
@@ -366,274 +410,332 @@ export function ParameterRow({
   const formattedValue = value === undefined ? 'err' : formatQuantity(value);
   const showValue =
     value === undefined || formattedValue !== parameter.expression.trim();
-  return (
-    <div className={describable ? 'param-entry' : undefined}>
-      <div
-        className="param-row"
-        title={`${parameter.name} = ${parameter.expression}`}
-      >
-        {renaming ? (
-          <input
-            ref={nameEditorRef}
-            className="param-name-editor mono"
-            value={nameDraft}
-            spellCheck={false}
-            autoFocus
-            aria-label={`Rename parameter ${parameter.name}`}
-            aria-invalid={renameError ? true : undefined}
-            aria-describedby={
-              renameError
-                ? `parameter-feedback-${parameter.parameterId}`
-                : undefined
+  const rowRef = useRef<HTMLDivElement | null>(null);
+  const startRename = () => {
+    setNameDraft(parameter.name);
+    setRenameError(null);
+    setRenaming(true);
+  };
+  /** Deletes, then moves focus on once the row is gone (not on a refusal). */
+  const remove = (from: HTMLElement) => {
+    if (!onDelete) return;
+    const next = focusAfterDelete(from);
+    onDelete(parameter.name);
+    // The delete re-renders synchronously; once this row is gone, focus
+    // moves on instead of falling to <body>. A refused delete leaves the
+    // row, and focus, where they were.
+    setTimeout(() => {
+      if (!from.isConnected && next?.isConnected) next.focus();
+    }, 0);
+  };
+  const actions: ParameterRowActions = {
+    name: parameter.name,
+    label: useIdentifier ? parameter.name : displayName,
+    ...(onRename ? { rename: startRename } : {}),
+    ...(onExpose
+      ? {
+          tweak: {
+            shown: exposedInTweak ?? false,
+            set: (shown: boolean) => onExpose(parameter.name, shown)
+          }
+        }
+      : {}),
+    ...(onDelete
+      ? {
+          remove: () => {
+            if (rowRef.current) remove(rowRef.current);
+          }
+        }
+      : {})
+  };
+  const renderRow = (openMenu?: (at: ParameterMenuAt) => void) => (
+    <div
+      ref={rowRef}
+      className="param-row"
+      title={`${parameter.name} = ${parameter.expression}`}
+    >
+      {renaming ? (
+        <input
+          ref={nameEditorRef}
+          className="param-name-editor mono"
+          value={nameDraft}
+          spellCheck={false}
+          autoFocus
+          aria-label={`Rename parameter ${parameter.name}`}
+          aria-invalid={renameError ? true : undefined}
+          aria-describedby={
+            renameError
+              ? `parameter-feedback-${parameter.parameterId}`
+              : undefined
+          }
+          onFocus={(event) => event.currentTarget.select()}
+          onChange={(event) => {
+            setNameDraft(event.target.value);
+            setRenameError(null);
+          }}
+          onBlur={() => void commitRename()}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') {
+              // Cancelled, or the same key press went on to click the name
+              // button that takes focus back, and reopened this editor.
+              event.preventDefault();
+              refocusName.current = true;
+              event.currentTarget.blur();
             }
-            onFocus={(event) => event.currentTarget.select()}
-            onChange={(event) => {
-              setNameDraft(event.target.value);
-              setRenameError(null);
-            }}
-            onBlur={() => void commitRename()}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter') {
-                // Cancelled, or the same key press went on to click the name
-                // button that takes focus back, and reopened this editor.
-                event.preventDefault();
-                refocusName.current = true;
-                event.currentTarget.blur();
-              }
-              if (event.key === 'Escape') {
-                refocusName.current = true;
-                setNameDraft(parameter.name);
-                setRenameError(null);
-                setRenaming(false);
-              }
-            }}
-          />
-        ) : onRename ? (
-          <button
-            ref={renameButtonRef}
-            type="button"
-            className={`param-name param-name-button${readableName ? '' : ' mono'}`}
-            title={`Rename parameter ${parameter.name}`}
-            aria-label={`Rename parameter ${parameter.name}`}
-            onClick={() => {
+            if (event.key === 'Escape') {
+              refocusName.current = true;
               setNameDraft(parameter.name);
               setRenameError(null);
-              setRenaming(true);
-            }}
-          >
-            {readableName ? readableLabel : <span>{parameter.name}</span>}
-            <Pencil size={12} aria-hidden="true" />
-          </button>
-        ) : readableName ? (
-          readableLabel
-        ) : (
-          <span className="param-name mono">{parameter.name}</span>
-        )}
-        {parameter.toggle ? (
-          <button
-            type="button"
-            role="switch"
-            className="param-toggle"
-            aria-label={`Toggle ${parameter.name}`}
-            aria-checked={value === 1}
-            onClick={() => {
-              void onSet(parameter.name, value === 1 ? '0' : '1');
-            }}
-          >
-            <span aria-hidden="true" />
-            {value === 1 ? 'On' : 'Off'}
-          </button>
-        ) : (
-          <input
-            className="param-expression mono"
-            value={expression}
-            // Where the cell is still too narrow, the whole expression is
-            // one hover away.
-            title={expression}
-            spellCheck={false}
-            aria-label={`Expression for ${parameter.name}`}
-            aria-invalid={
-              error && expression !== parameter.expression ? true : undefined
+              setRenaming(false);
             }
-            aria-describedby={
-              error || pending || minimum !== undefined
-                ? `parameter-feedback-${parameter.parameterId}`
-                : undefined
+          }}
+        />
+      ) : openMenu ? (
+        // A touch row's name opens its menu (Rename, Tweak, Delete): the
+        // actions are not icons on the row, and this reaches them without
+        // a swipe or a hold, for a keyboard and a screen reader too.
+        <button
+          ref={renameButtonRef}
+          type="button"
+          className={`param-name param-name-button${readableName ? '' : ' mono'}`}
+          aria-label={`More actions for parameter ${parameter.name}`}
+          aria-haspopup="menu"
+          onClick={(event) => {
+            const box = event.currentTarget.getBoundingClientRect();
+            openMenu({ clientX: box.left, clientY: box.bottom });
+          }}
+        >
+          {readableName ? readableLabel : <span>{parameter.name}</span>}
+        </button>
+      ) : onRename ? (
+        <button
+          ref={renameButtonRef}
+          type="button"
+          className={`param-name param-name-button${readableName ? '' : ' mono'}`}
+          title={`Rename parameter ${parameter.name}`}
+          aria-label={`Rename parameter ${parameter.name}`}
+          onClick={startRename}
+        >
+          {readableName ? readableLabel : <span>{parameter.name}</span>}
+          <Pencil size={12} aria-hidden="true" />
+        </button>
+      ) : readableName ? (
+        readableLabel
+      ) : (
+        <span className="param-name mono">{parameter.name}</span>
+      )}
+      {parameter.toggle ? (
+        <button
+          type="button"
+          role="switch"
+          className="param-toggle"
+          aria-label={`Toggle ${parameter.name}`}
+          aria-checked={value === 1}
+          onClick={() => {
+            void onSet(parameter.name, value === 1 ? '0' : '1');
+          }}
+        >
+          <span aria-hidden="true" />
+          {value === 1 ? 'On' : 'Off'}
+        </button>
+      ) : (
+        <input
+          className="param-expression mono"
+          value={expression}
+          // Where the cell is still too narrow, the whole expression is
+          // one hover away.
+          title={expression}
+          spellCheck={false}
+          aria-label={`Expression for ${parameter.name}`}
+          aria-invalid={
+            error && expression !== parameter.expression ? true : undefined
+          }
+          aria-describedby={
+            error || pending || minimum !== undefined
+              ? `parameter-feedback-${parameter.parameterId}`
+              : undefined
+          }
+          onChange={(event) => {
+            changedByUser.current = true;
+            ++submission.current;
+            setError(null);
+            setPending(false);
+            setExpression(event.target.value);
+            onPreview?.(parameter.name, event.target.value);
+          }}
+          onFocus={() => {
+            changedByUser.current = false;
+            setEditing(true);
+          }}
+          onBlur={() => {
+            setEditing(false);
+            void commit();
+          }}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') {
+              event.currentTarget.blur();
             }
-            onChange={(event) => {
-              changedByUser.current = true;
+            if (event.key === 'Escape') {
               ++submission.current;
-              setError(null);
               setPending(false);
-              setExpression(event.target.value);
-              onPreview?.(parameter.name, event.target.value);
-            }}
-            onFocus={() => {
+              setError(null);
+              onPreview?.(parameter.name, null);
               changedByUser.current = false;
-              setEditing(true);
-            }}
-            onBlur={() => {
-              setEditing(false);
-              void commit();
-            }}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter') {
-                event.currentTarget.blur();
-              }
-              if (event.key === 'Escape') {
-                ++submission.current;
-                setPending(false);
-                setError(null);
-                onPreview?.(parameter.name, null);
-                changedByUser.current = false;
-                setExpression(parameter.expression);
-              }
-            }}
-          />
-        )}
-        {/* Always a cell, empty when it would repeat the expression: the
+              setExpression(parameter.expression);
+            }
+          }}
+        />
+      )}
+      {/* Always a cell, empty when it would repeat the expression: the
             row is a grid, and a missing cell moved the buttons after it
             one track to the left. */}
-        {!parameter.toggle && (
-          <span
-            className={`param-value mono ${value === undefined ? 'error' : ''}`}
-          >
-            {showValue ? formattedValue : ''}
-            {onSetQuantity && (
-              <span
-                className={`param-quantity-chip${suggestedQuantity && !parameter.quantity ? ' suggested' : ''}`}
-              >
-                {/* What shows: the type's glyph and a chevron, so the cell
+      {!parameter.toggle && (
+        <span
+          className={`param-value mono ${value === undefined ? 'error' : ''}`}
+        >
+          {/* In a touch frame its own element, so the row can set the
+                value under the field and the type beside it. */}
+          {Frame ? (
+            <span className="param-value-text">
+              {showValue ? formattedValue : ''}
+            </span>
+          ) : showValue ? (
+            formattedValue
+          ) : (
+            ''
+          )}
+          {onSetQuantity && (
+            <span
+              className={`param-quantity-chip${suggestedQuantity && !parameter.quantity ? ' suggested' : ''}`}
+            >
+              {/* What shows: the type's glyph and a chevron, so the cell
                     reads as a picker. The select lies over them, unseen, and
                     lists the types by their full names. */}
-                <span className="param-quantity-glyph" aria-hidden="true">
-                  {QUANTITY_GLYPHS[
-                    (parameter.quantity ?? 'unitless') as ParameterKind
-                  ] ?? parameter.quantity}
-                </span>
-                <ChevronDown size={9} aria-hidden="true" />
-                <Tooltip
-                  label={`Type · ${typeHint.label}`}
-                  description={typeHint.detail}
-                  multiline
-                >
-                  <select
-                    className={`param-quantity${suggestedQuantity && !parameter.quantity ? ' suggested' : ''}`}
-                    aria-label={`Type of ${parameter.name}`}
-                    // Always there for a screen reader; the tooltip's own
-                    // description takes over while it shows.
-                    aria-description={`${typeHint.label}. ${typeHint.detail}`}
-                    // Empty, so the row's own title ("width = 80") does not
-                    // show under the tooltip.
-                    title=""
-                    value={parameter.quantity ?? 'unitless'}
-                    onChange={(event) => {
-                      const next = event.target.value as
-                        ParameterKind | 'unitless';
-                      // Each choice supersedes the last: its refusal clears now,
-                      // and a slower answer to an earlier choice is ignored.
-                      const token = ++quantitySubmission.current;
-                      // Choosing a type blurs the expression first, starting its
-                      // commit; the retype would supersede it with the stored
-                      // expression. It carries the draft instead, and the
-                      // expression commit's own answer is dropped.
-                      const draft =
-                        submittingExpression.current ??
-                        (changedByUser.current &&
-                        expression.trim() &&
-                        expression.trim() !== parameter.expression
-                          ? expression.trim()
-                          : undefined);
-                      if (draft !== undefined) {
-                        ++submission.current;
-                        submittingExpression.current = null;
-                        changedByUser.current = false;
-                        setPending(false);
-                      }
-                      setError(null);
-                      void (async () => {
-                        const refusal = await onSetQuantity(
-                          parameter.name,
-                          next === 'unitless' ? null : next,
-                          ...(draft !== undefined ? [draft] : [])
-                        );
-                        if (token !== quantitySubmission.current) return;
-                        setError(
-                          refusal
-                            ? { message: refusal, detailsAvailable: false }
-                            : null
-                        );
-                      })();
-                    }}
-                  >
-                    {QUANTITY_OPTIONS.map((option) => (
-                      <option key={option} value={option}>
-                        {QUANTITY_LABELS[option]}
-                        {option === 'unitless'
-                          ? ' (any use)'
-                          : option === suggestedQuantity && !parameter.quantity
-                            ? ' · suggested'
-                            : ''}
-                      </option>
-                    ))}
-                    {parameter.quantity &&
-                      !(QUANTITY_OPTIONS as readonly string[]).includes(
-                        parameter.quantity
-                      ) && (
-                        // A stored type this build does not know still
-                        // shows as the chosen one.
-                        <option value={parameter.quantity}>
-                          {parameter.quantity}
-                        </option>
-                      )}
-                  </select>
-                </Tooltip>
+              <span className="param-quantity-glyph" aria-hidden="true">
+                {QUANTITY_GLYPHS[
+                  (parameter.quantity ?? 'unitless') as ParameterKind
+                ] ?? parameter.quantity}
               </span>
-            )}
-          </span>
-        )}
-        {onExpose && (
-          <button
-            type="button"
-            className={`param-expose${exposedInTweak ? ' on' : ''}`}
-            aria-pressed={exposedInTweak ?? false}
-            title={
-              exposedInTweak
-                ? `${parameter.name} is offered in Tweak mode and share links`
-                : `${parameter.name} is hidden from Tweak mode and share links`
-            }
-            aria-label={`${exposedInTweak ? 'Hide' : 'Show'} ${parameter.name} in Tweak mode`}
-            onClick={() => onExpose(parameter.name, !exposedInTweak)}
-          >
-            {exposedInTweak ? (
-              <Eye size={12} aria-hidden="true" />
-            ) : (
-              <EyeOff size={12} aria-hidden="true" />
-            )}
-          </button>
-        )}
-        {onDelete && (
-          <button
-            type="button"
-            className="row-delete"
-            title={`Delete parameter ${parameter.name}`}
-            aria-label={`Delete parameter ${parameter.name}`}
-            onClick={(event) => {
-              const button = event.currentTarget;
-              const next = focusAfterDelete(button);
-              onDelete(parameter.name);
-              // The delete re-renders synchronously; once this row is gone,
-              // focus moves on instead of falling to <body>. A refused
-              // delete leaves the row, and focus, where they were.
-              setTimeout(() => {
-                if (!button.isConnected && next?.isConnected) next.focus();
-              }, 0);
-            }}
-          >
-            <Trash2 size={12} aria-hidden="true" />
-          </button>
-        )}
-      </div>
+              <ChevronDown size={9} aria-hidden="true" />
+              <Tooltip
+                label={`Type · ${typeHint.label}`}
+                description={typeHint.detail}
+                multiline
+              >
+                <select
+                  className={`param-quantity${suggestedQuantity && !parameter.quantity ? ' suggested' : ''}`}
+                  aria-label={`Type of ${parameter.name}`}
+                  // Always there for a screen reader; the tooltip's own
+                  // description takes over while it shows.
+                  aria-description={`${typeHint.label}. ${typeHint.detail}`}
+                  // Empty, so the row's own title ("width = 80") does not
+                  // show under the tooltip.
+                  title=""
+                  value={parameter.quantity ?? 'unitless'}
+                  onChange={(event) => {
+                    const next = event.target.value as
+                      ParameterKind | 'unitless';
+                    // Each choice supersedes the last: its refusal clears now,
+                    // and a slower answer to an earlier choice is ignored.
+                    const token = ++quantitySubmission.current;
+                    // Choosing a type blurs the expression first, starting its
+                    // commit; the retype would supersede it with the stored
+                    // expression. It carries the draft instead, and the
+                    // expression commit's own answer is dropped.
+                    const draft =
+                      submittingExpression.current ??
+                      (changedByUser.current &&
+                      expression.trim() &&
+                      expression.trim() !== parameter.expression
+                        ? expression.trim()
+                        : undefined);
+                    if (draft !== undefined) {
+                      ++submission.current;
+                      submittingExpression.current = null;
+                      changedByUser.current = false;
+                      setPending(false);
+                    }
+                    setError(null);
+                    void (async () => {
+                      const refusal = await onSetQuantity(
+                        parameter.name,
+                        next === 'unitless' ? null : next,
+                        ...(draft !== undefined ? [draft] : [])
+                      );
+                      if (token !== quantitySubmission.current) return;
+                      setError(
+                        refusal
+                          ? { message: refusal, detailsAvailable: false }
+                          : null
+                      );
+                    })();
+                  }}
+                >
+                  {QUANTITY_OPTIONS.map((option) => (
+                    <option key={option} value={option}>
+                      {QUANTITY_LABELS[option]}
+                      {option === 'unitless'
+                        ? ' (any use)'
+                        : option === suggestedQuantity && !parameter.quantity
+                          ? ' · suggested'
+                          : ''}
+                    </option>
+                  ))}
+                  {parameter.quantity &&
+                    !(QUANTITY_OPTIONS as readonly string[]).includes(
+                      parameter.quantity
+                    ) && (
+                      // A stored type this build does not know still
+                      // shows as the chosen one.
+                      <option value={parameter.quantity}>
+                        {parameter.quantity}
+                      </option>
+                    )}
+                </select>
+              </Tooltip>
+            </span>
+          )}
+        </span>
+      )}
+      {onExpose && !Frame && (
+        <button
+          type="button"
+          className={`param-expose${exposedInTweak ? ' on' : ''}`}
+          aria-pressed={exposedInTweak ?? false}
+          title={
+            exposedInTweak
+              ? `${parameter.name} is offered in Tweak mode and share links`
+              : `${parameter.name} is hidden from Tweak mode and share links`
+          }
+          aria-label={`${exposedInTweak ? 'Hide' : 'Show'} ${parameter.name} in Tweak mode`}
+          onClick={() => onExpose(parameter.name, !exposedInTweak)}
+        >
+          {exposedInTweak ? (
+            <Eye size={12} aria-hidden="true" />
+          ) : (
+            <EyeOff size={12} aria-hidden="true" />
+          )}
+        </button>
+      )}
+      {onDelete && !Frame && (
+        <button
+          type="button"
+          className="row-delete"
+          title={`Delete parameter ${parameter.name}`}
+          aria-label={`Delete parameter ${parameter.name}`}
+          onClick={(event) => remove(event.currentTarget)}
+        >
+          <Trash2 size={12} aria-hidden="true" />
+        </button>
+      )}
+    </div>
+  );
+  return (
+    <div
+      className={describable ? 'param-entry' : undefined}
+      data-param-entry=""
+    >
+      {Frame ? <Frame actions={actions}>{renderRow}</Frame> : renderRow()}
       {(renameError || error || pending || minimum !== undefined) && (
         <p
           ref={feedbackRef}
@@ -701,9 +803,8 @@ export function ParameterRow({
  * (or expression, where names are read-only), the add row's name field after
  * the last one, or the previous parameter at the end of a list without one.
  */
-function focusAfterDelete(deleteButton: HTMLElement): HTMLElement | null {
-  const row = deleteButton.closest('.param-row');
-  const entry = row?.parentElement;
+function focusAfterDelete(inRow: HTMLElement): HTMLElement | null {
+  const entry = inRow.closest('[data-param-entry]');
   if (!entry) return null;
   for (const sibling of [
     entry.nextElementSibling,

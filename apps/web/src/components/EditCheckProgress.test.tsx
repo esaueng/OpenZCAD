@@ -47,7 +47,7 @@ describe('EditCheckProgress', () => {
     renderCard(onCancel);
     advance(5000);
     const card = screen.getByRole('region', { name: 'Edit check' });
-    expect(card.textContent).toContain('2 more edits wait behind it.');
+    expect(card.textContent).toContain('2 more queued');
     expect(card.textContent).toContain('5 s');
     expect(card.className).not.toContain('is-slow');
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
@@ -68,7 +68,7 @@ describe('EditCheckProgress', () => {
     advance(2000);
     expect(
       screen.getByRole('region', { name: 'Edit check' }).textContent
-    ).not.toContain('behind it');
+    ).not.toContain('queued');
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(onCancel).toHaveBeenCalledTimes(1);
   });
@@ -78,9 +78,9 @@ describe('EditCheckProgress', () => {
     advance(EDIT_CHECK_SLOW_AFTER_MS + 500);
     const card = screen.getByRole('region', { name: 'Edit check' });
     expect(card.textContent).toContain(
-      'after the model finishes rebuilding (Building: Offset face (23/60))'
+      'after the rebuild (Building: Offset face (23/60))'
     );
-    expect(card.textContent).toContain('taking longer than usual');
+    expect(card.textContent).toContain('Slow: Cancel keeps the model as it is');
     expect(card.className).toContain('is-slow');
   });
 

@@ -5,6 +5,7 @@ import {
   FIXED_REFERENCE_SEARCH_TERMS,
   REMAPPABLE_REFERENCE_SEARCH_TERMS,
   SETTINGS_SECTIONS,
+  compactSettingMatches,
   settingsFoldForQuery,
   visibleSettingsSections,
   type SettingRowContext
@@ -26,8 +27,29 @@ describe('find a setting', () => {
     }
   });
 
+  // Review of #3312: in the iPhone and iPad app, About has no Plans, so a
+  // search for pricing must not lead there.
+  it('finds About by pricing only where the app presents plans', () => {
+    const ids = (query: string, plansPresented?: boolean) =>
+      visibleSettingsSections({
+        query,
+        ...(plansPresented !== undefined && { plansPresented })
+      }).map((section) => section.id);
+    for (const query of ['pricing', 'premium', 'plans', 'free plan']) {
+      expect(ids(query)).toContain('advanced');
+      expect(ids(query, false)).not.toContain('advanced');
+    }
+    expect(ids('about', false)).toContain('advanced');
+  });
+
   it('finds the library card size by thumbnail', () => {
     for (const query of ['thumbnail', 'card size']) {
+      expect(matches(query)).toContain('appearance');
+    }
+  });
+
+  it('finds the touch layouts by device name', () => {
+    for (const query of ['Tablet', 'iPad', 'iPhone', 'tablet layout']) {
       expect(matches(query)).toContain('appearance');
     }
   });
@@ -240,5 +262,48 @@ describe('closed groups in the search index', () => {
         assistant: { credentialSource: 'personal', provider: 'openrouter' }
       })
     ).toEqual({ fold: 'Limits', title: 'Output budget' });
+  });
+});
+
+describe('compact search results (iPhone audit #9)', () => {
+  const context: SettingRowContext = {
+    signedIn: false,
+    profileShown: false,
+    assistant: { credentialSource: 'deployment', provider: 'openrouter' }
+  };
+  const results = (query: string, rowContext = context) =>
+    compactSettingMatches(
+      visibleSettingsSections({ query, rowContext }),
+      query,
+      rowContext
+    ).map(({ section, title }) => `${section.id}:${title ?? ''}`);
+
+  it('lists only rows by name when any row matches', () => {
+    // Controls holds "grid" only in its key reference.
+    expect(
+      visibleSettingsSections({ query: 'grid' }).map((s) => s.id)
+    ).toContain('controls');
+    expect(results('Grid')).toEqual([
+      'viewport:Show construction grid',
+      'sketching:Show sketch grid',
+      'sketching:Snap to sketch grid'
+    ]);
+  });
+
+  it('still finds a section by its own name beside matching rows', () => {
+    expect(results('Controls')).toContain('controls:');
+    expect(results('Sketching')).toEqual(['sketching:']);
+  });
+
+  it('finds a section by its other words when no row is named', () => {
+    expect(results('dark mode')).toEqual(['appearance:']);
+    expect(results('turntable')).toEqual(['controls:']);
+  });
+
+  it('draws no Pencil row where no Pencil can be used', () => {
+    expect(results('Pencil')).toEqual(['controls:Only Apple Pencil draws']);
+    expect(results('Pencil', { ...context, pencilAvailable: false })).toEqual(
+      []
+    );
   });
 });

@@ -94,7 +94,6 @@ import {
   DRAWING_MATERIAL_CHARACTERISTICS,
   DRAWING_DATUM_MATERIAL_CHARACTERISTICS,
   MAX_DRAWING_DATUM_REFERENCES,
-  DRAWING_THREAD_CLASSES,
   DRAWING_ISO_GEOMETRIC_CLASSES,
   type DrawingThreadClass,
   type DrawingRadialDimension,
@@ -167,6 +166,10 @@ import {
 } from '../lib/drawing/sheetEdits';
 import { pruneProjectionCache } from '../lib/drawing/projectionCache';
 import {
+  loadActiveSheet,
+  rememberActiveSheet
+} from '../lib/drawing/activeSheetMemory';
+import {
   DrawingProjectionClient,
   type DrawingProjectionViewRequest
 } from '../lib/drawing/projectionClient';
@@ -197,6 +200,7 @@ import {
   titleBlockBox,
   viewPageBox,
   viewPlacementIssue,
+  overlappingViews,
   type SheetPage,
   type SheetStroke,
   type SheetText,
@@ -242,14 +246,18 @@ import {
   printedToleranceAmount,
   formatDrawingNumber,
   type DrawingNumberFormat,
-  markHiddenLeaders,
-  markBrokenHosts,
   brokenAnnotationAdvice,
+  annotationThreadSystem,
+  threadClassOptions,
+  threadClassSystem,
+  type DiameterThread,
+  type ThreadSystem,
   sheetBom,
   type SheetBomRows,
   sheetPictures,
   balloonComponent,
   previewAnnotationLayer,
+  resolveDrawnSheetAnnotations,
   resolveSheetAnnotations,
   drawingDatumLetters,
   type DatumLetters,
@@ -386,6 +394,7 @@ import {
   partSheetFingerprint,
   projectionViewPartRows,
   sheetNamedRows,
+  viewConfigurationNames,
   viewConfigurationRows,
   viewNamedRows,
   type ProjectionView
@@ -440,10 +449,8 @@ import {
   customViewAt,
   CUSTOM_VIEW_SOURCE_REFUSAL
 } from '../lib/drawing/detailTool';
-import {
-  drawingAssistantDigest,
-  type DrawingAssistantSource
-} from '../lib/drawing/assistantContext';
+import type { DrawingAssistantSource } from '../lib/drawing/assistantContext';
+import { drawingAssistantSource } from '../lib/drawing/assistantSource';
 import { drawingBodyReplacements } from '../lib/drawing/bodySuccessors';
 import { viewLabelBaselineMm } from '../lib/drawing/viewLabelPlacement';
 import {
@@ -1234,6 +1241,18 @@ function retainedFor(projectId: string) {
       kept: new Map()
     };
   return retainedProjections;
+}
+
+/**
+ * The sheet to show on opening `projectId`: the one shown in this visit, else
+ * the one last shown on this device (#2104). An id no sheet has any more
+ * falls back to the project's opening sheet.
+ */
+function shownSheetFor(projectId: string): DrawingSheetId | null {
+  return (
+    retainedFor(projectId).selectedSheetId ??
+    (loadActiveSheet(projectId) as DrawingSheetId | null)
+  );
 }
 
 function projectionCacheFor(projectId: string): Map<string, ViewState> {
@@ -2343,7 +2362,7 @@ function rowsUnavailableMessage(
  * in cannot be told from the drawing, so it waits on an Update.
  */
 const KEPT_PINNED_PART_REASON =
-  'This sheet shows its drawing from before the model changed, and it draws a part the assembly pins to a configuration. Update the sheet to check that part, then export.';
+  'This sheet is out of date and draws a part pinned to a configuration. Update it, then export.';
 
 /**
  * #2463: why a sheet is not exported while a view is drawn from a row build
@@ -2354,10 +2373,10 @@ const KEPT_PINNED_PART_REASON =
  * configuration row is still being built: its line is not known yet.
  */
 const BOM_WAITING_REASON =
-  'A part this sheet lists shows a configuration that is still being built. Export once it has.';
+  'A listed part’s configuration is still building. Export once it has.';
 
 const WAITING_ROW_REASON =
-  'A configuration this sheet draws is still waiting for a font or an imported file. Export once it has built.';
+  'A configuration on this sheet waits for a font or imported file. Export once it has built.';
 
 /** D01 (v171): the New view choices beyond the named orientations. */
 const CUSTOM_FROM_CAMERA = 'custom-camera';
@@ -2391,6 +2410,18 @@ function statusMessage(status: SheetStatus): string | null {
     case 'missing':
       return `${status.bodyNames.join(', ')} no longer exists. Remove it from its views.`;
   }
+}
+
+/**
+ * #2112: a view's name with the configuration it draws, "Front · Wide",
+ * where the sheet's views draw several (`viewConfigurationNames`).
+ */
+function configuredViewLabel(
+  view: DrawingView,
+  names: ReadonlyMap<DrawingViewId, string>
+): string {
+  const name = names.get(view.viewId);
+  return name ? `${viewLabel(view)} · ${name}` : viewLabel(view);
 }
 
 /** "The Front view", "The Front and Top views", "The Front, Top and Left views". */
@@ -3430,6 +3461,7 @@ function AnnotationProperties(props: {
           selected={selected}
           editable={editable}
           units={props.numberFormat.units}
+          threadSystem={annotationThreadSystem(selected, resolution)}
           onUpdate={props.onUpdate}
         />
       )}
@@ -3901,6 +3933,8 @@ function DimensionFormat(props: {
   editable: boolean;
   /** The units the sheet prints lengths in. */
   units: UnitSystem;
+  /** #2168: the measured tapped hole's thread system; #2213: or none. */
+  threadSystem: DiameterThread;
   onUpdate: (annotation: DrawingAnnotation, label?: string) => void;
 }) {
   const { selected, editable } = props;
@@ -4048,6 +4082,7 @@ function DimensionFormat(props: {
           <FitFields
             selected={selected}
             editable={editable}
+            threadSystem={props.threadSystem}
             onUpdate={props.onUpdate}
           />
         )}
@@ -4061,17 +4096,35 @@ function DimensionFormat(props: {
   );
 }
 
+const THREAD_CLASS_GROUPS: readonly {
+  system: ThreadSystem;
+  label: string;
+}[] = [
+  { system: 'metric', label: 'ISO 965 (metric)' },
+  { system: 'inch', label: 'UN (inch)' }
+];
+
 /**
  * D07 (v105): a diameter's ISO 286 fit class, which is its tolerance, and a
  * tapped hole's thread class on its callout. A fit replaces any tolerance
- * and the callout, so choosing one drops them.
+ * and the callout, so choosing one drops them. #2168: only the classes of
+ * the tapped hole's thread system are offered; a stored class of the other
+ * system shows, disabled, until another is chosen. #2213: a diameter on no
+ * tapped hole's bore is offered none, and is told why.
  */
-function FitFields(props: {
+export function FitFields(props: {
   selected: DrawingRadialDimension;
   editable: boolean;
+  threadSystem: DiameterThread;
   onUpdate: (annotation: DrawingAnnotation, label?: string) => void;
 }) {
   const { selected, editable } = props;
+  const classes = threadClassOptions(props.threadSystem);
+  const stored = selected.threadClass;
+  // #2213: a diameter on no tapped hole's bore takes no class; one stored
+  // there anyway (it breaks it) stays choosable away from, to None.
+  const unthreaded = props.threadSystem === 'none';
+  const unthreadedHint = useId();
   return (
     <>
       <label className="drawing-field">
@@ -4127,7 +4180,10 @@ function FitFields(props: {
         <span>Thread class</span>
         <select
           value={selected.threadClass ?? ''}
-          disabled={!editable || selected.fit !== undefined}
+          disabled={
+            !editable || selected.fit !== undefined || (unthreaded && !stored)
+          }
+          aria-describedby={unthreaded ? unthreadedHint : undefined}
           onChange={(event) => {
             const {
               threadClass: _previous,
@@ -4135,6 +4191,8 @@ function FitFields(props: {
               ...rest
             } = selected;
             const value = event.target.value as DrawingThreadClass | '';
+            // #2168: a class of the other system would break the callout.
+            if (value && !classes.includes(value)) return;
             props.onUpdate(
               value ? { ...rest, threadClass: value } : rest,
               'Class thread'
@@ -4142,26 +4200,33 @@ function FitFields(props: {
           }}
         >
           <option value="">None</option>
-          <optgroup label="ISO 965 (metric)">
-            {DRAWING_THREAD_CLASSES.filter((c) => !c.endsWith('B')).map(
-              (threadClass) => (
-                <option key={threadClass} value={threadClass}>
-                  {threadClass}
-                </option>
-              )
-            )}
-          </optgroup>
-          <optgroup label="UN (inch)">
-            {DRAWING_THREAD_CLASSES.filter((c) => c.endsWith('B')).map(
-              (threadClass) => (
-                <option key={threadClass} value={threadClass}>
-                  {threadClass}
-                </option>
-              )
-            )}
-          </optgroup>
+          {stored && !classes.includes(stored) && (
+            <option value={stored} disabled>
+              {`${stored} (${unthreaded ? 'not a tapped hole' : 'other thread system'})`}
+            </option>
+          )}
+          {THREAD_CLASS_GROUPS.map(({ system, label }) => {
+            const shown = classes.filter(
+              (threadClass) => threadClassSystem(threadClass) === system
+            );
+            return shown.length > 0 ? (
+              <optgroup key={system} label={label}>
+                {shown.map((threadClass) => (
+                  <option key={threadClass} value={threadClass}>
+                    {threadClass}
+                  </option>
+                ))}
+              </optgroup>
+            ) : null;
+          })}
         </select>
       </label>
+      {unthreaded && (
+        <p className="drawing-hint" id={unthreadedHint}>
+          Thread class applies only to the bore of a tapped hole. This diameter
+          measures none, so it takes no class.
+        </p>
+      )}
     </>
   );
 }
@@ -5233,8 +5298,22 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   const geometryPending = props.geometryPending || hasDraftDisplay(bodies);
   const sheets = document.drawings?.sheets ?? NO_SHEETS;
   const [selectedSheetId, setSelectedSheetId] = useState<DrawingSheetId | null>(
-    () => retainedFor(document.projectId).selectedSheetId ?? null
+    () => shownSheetFor(document.projectId)
   );
+  // #2104: another project opened in this mount starts from its own sheet,
+  // not from an id of the last one that would fall back to its first sheet.
+  // One with no sheet of its own that still has the shown one (the same
+  // drawing saved to an account under a new id) keeps showing it.
+  const [selectionProjectId, setSelectionProjectId] = useState(
+    document.projectId
+  );
+  if (selectionProjectId !== document.projectId) {
+    setSelectionProjectId(document.projectId);
+    const own = shownSheetFor(document.projectId);
+    const has = (id: DrawingSheetId | null) =>
+      sheets.some((entry) => entry.sheetId === id);
+    if (has(own) || !has(selectedSheetId)) setSelectedSheetId(own);
+  }
   // Resolve first entry after geometry is ready too: a project restored in
   // Draw initially has no visible bodies until its rebuild completes.
   const initialSheet = useMemo(() => {
@@ -5307,6 +5386,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   useEffect(() => {
     if (geometryPending || !editingSheet) return;
     retainedFor(document.projectId).selectedSheetId = editingSheet.sheetId;
+    rememberActiveSheet(document.projectId, editingSheet.sheetId);
     if (selectedSheetId !== editingSheet.sheetId)
       setSelectedSheetId(editingSheet.sheetId);
   }, [document.projectId, geometryPending, selectedSheetId, editingSheet]);
@@ -6456,6 +6536,17 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
             (entry) => withoutActiveDraw(entry.fingerprint) === storedFence
           ) ?? null)
       : null;
+  // #2112: views told apart by the configuration each draws: as kept,
+  // while a stale sheet shows the drawing from before a row switch.
+  const keptConfigurations = keptDrawing?.configurations;
+  const configurationNames = useMemo(
+    () =>
+      sheet
+        ? viewConfigurationNames(sheet, document, keptConfigurations)
+        : new Map<DrawingViewId, string>(),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [sheet, document.configurations, keptConfigurations]
+  );
   /**
    * #2463: the views this sheet draws from a row that cannot be built (its
    * build failed, or it stood in for a failed feature), each as the
@@ -7191,33 +7282,21 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   // Every annotation against the model the sheet draws: the current one, or
   // the kept one of a sheet not yet updated. Only a drawn sheet draws or
   // reports them. A leader whose edge its view no longer draws at all is
-  // broken too.
-  const resolutions = useMemo(
-    () =>
-      shownSheet
-        ? // v98: a frame whose leader is hidden leaves what hangs from it
-          // with nowhere to be drawn.
-          markBrokenHosts(
-            shownSheet,
-            markHiddenLeaders(
-              shownSheet,
-              resolveSheetAnnotations(
-                shownSheet,
-                drawBodies,
-                document.units,
-                holeCallouts,
-                bomTable,
-                pictures,
-                datumLetters
-              ),
-              drawnViews,
-              document.units,
-              drawBodies
-            )
-          )
-        : new Map<DrawingAnnotationId, AnnotationResolution>(),
+  // broken too, and (v98) a frame whose leader is hidden leaves what hangs
+  // from it with nowhere to be drawn (resolveDrawnSheetAnnotations).
+  const resolveDrawn = useCallback(
+    (target: DrawingSheet) =>
+      resolveDrawnSheetAnnotations(
+        target,
+        drawnViews,
+        drawBodies,
+        document.units,
+        holeCallouts,
+        bomTable,
+        pictures,
+        datumLetters
+      ),
     [
-      shownSheet,
       drawBodies,
       document.units,
       drawnViews,
@@ -7226,6 +7305,13 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       pictures,
       datumLetters
     ]
+  );
+  const resolutions = useMemo(
+    () =>
+      shownSheet
+        ? resolveDrawn(shownSheet)
+        : new Map<DrawingAnnotationId, AnnotationResolution>(),
+    [shownSheet, resolveDrawn]
   );
   /** Drawn and usable: matches the model, or keeps its earlier drawing. */
   const sheetReady = status?.kind === 'ready' || keptDrawing !== null;
@@ -7263,36 +7349,32 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       onAssistantSource(null);
       return;
     }
-    let digest: ReturnType<typeof drawingAssistantDigest> | null = null;
-    onAssistantSource({
-      sheetId: sheet.sheetId,
-      ready: assistantReady,
-      bodies: drawBodies,
-      units: document.units,
-      digest: () =>
-        (digest ??= drawingAssistantDigest({
-          sheet,
-          views: drawnViews,
-          bodies: drawBodies,
-          units: document.units,
-          ready: assistantReady
-        })),
-      // D06 slice E: the assistant's auto-dimension request runs the same
-      // generator as the button, on the sheet's own annotations.
-      ...(assistantReady
-        ? {
-            autoDimension: () =>
-              planAutoDimensions(sheet, drawnViews, drawBodies, document.units)
-          }
-        : {})
-    });
+    onAssistantSource(
+      drawingAssistantSource({
+        sheet,
+        views: drawnViews,
+        bodies: drawBodies,
+        units: document.units,
+        ready: assistantReady,
+        // #3201: its tapped bores read as the sheet reads them.
+        holeCallouts,
+        // #3172: broken as the sheet shows it. A preview or a drag shows
+        // another sheet, so the sheet's own are resolved then, on demand.
+        resolutions: () =>
+          shownSheet === sheet ? resolutions : resolveDrawn(sheet)
+      })
+    );
   }, [
     onAssistantSource,
     sheet,
+    shownSheet,
     drawnViews,
     drawBodies,
     document.units,
-    assistantReady
+    assistantReady,
+    holeCallouts,
+    resolutions,
+    resolveDrawn
   ]);
   useEffect(() => () => onAssistantSource?.(null), [onAssistantSource]);
   /** Drawn from an earlier model than the document's: Update redraws it. */
@@ -7380,7 +7462,8 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         shownSheet,
         drawBodies,
         document.units,
-        uncheckedViews
+        uncheckedViews,
+        holeCallouts
       );
     // #2889: a view not yet drawn from its pinned parts' rows is read for
     // nothing (listed unchecked above): no body of it, never the active
@@ -7405,7 +7488,8 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       },
       bodies,
       document.units,
-      uncheckedViews
+      uncheckedViews,
+      holeCallouts
     );
   }, [
     shownSheet,
@@ -7413,7 +7497,8 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     drawBodies,
     document.units,
     uncheckedViews,
-    pendingPartRows
+    pendingPartRows,
+    holeCallouts
   ]);
   // A tool picks from one sheet's drawn model: a sheet that stops being
   // ready (a collaborator's model edit, a rebuild), or another sheet taking
@@ -7591,7 +7676,9 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       shownSheet,
       drawnViews,
       drawBodies,
-      document.units
+      document.units,
+      undefined,
+      holeCallouts
     );
     setAutoPlan({ sheet, plan });
     if (plan.annotations.length === 0)
@@ -8555,6 +8642,15 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     }
     return issues;
   }, [shownSheet, viewExtents, document.units]);
+  // #2105: views printed over each other, such as an enlarged detail across
+  // a neighbour that "Fit views to sheet" moved with it. Said, not blocking.
+  const overlaps = useMemo(
+    () =>
+      shownSheet
+        ? overlappingViews(shownSheet, viewExtents, document.units)
+        : [],
+    [shownSheet, viewExtents, document.units]
+  );
 
   /**
    * Why the sheet cannot export as laid out: a view, or an annotation laid
@@ -8570,7 +8666,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         const issue = placements.get(view.viewId);
         return issue === 'off-page' || issue === 'partly-off-page';
       })
-      .map((view) => viewLabel(view));
+      .map((view) => configuredViewLabel(view, configurationNames));
     const marks = annotationIds.flatMap((annotationId) => {
       const annotation = sheet.annotations?.find(
         (entry) => entry.annotationId === annotationId
@@ -9713,6 +9809,9 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
 
   const selectSheet = (sheetId: DrawingSheetId) => {
     setSelectedSheetId(sheetId);
+    // Chosen by hand, so remembered even before the model has rebuilt.
+    retainedFor(document.projectId).selectedSheetId = sheetId;
+    rememberActiveSheet(document.projectId, sheetId);
     setSelectedViewId(null);
     setSelectedAnnotationId(null);
     setTool(null);
@@ -10067,10 +10166,18 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         const issue = placements.get(view.viewId);
         return issue === 'past-border' || issue === 'over-title-block';
       })
-      .map((view) => viewLabel(view));
-    return names.length === 0
-      ? null
-      : `${listNames(names)} ${names.length === 1 ? 'crosses' : 'cross'} the sheet border or the title block.`;
+      .map((view) => configuredViewLabel(view, configurationNames));
+    const parts =
+      names.length === 0
+        ? []
+        : [
+            `${listNames(names)} ${names.length === 1 ? 'crosses' : 'cross'} the sheet border or the title block.`
+          ];
+    if (overlaps.length > 0)
+      parts.push(
+        `${overlaps.map(([a, b]) => `The ${configuredViewLabel(a, configurationNames)} and ${configuredViewLabel(b, configurationNames)} views overlap`).join('; ')}. Move them apart, or change a scale, before printing.`
+      );
+    return parts.length === 0 ? null : parts.join(' ');
   })();
   const zoom = sheetZoom ?? fitSheetZoom(paper);
   const zoomBy = (factor: number) =>
@@ -10716,10 +10823,12 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
                   <Camera size={13} aria-hidden="true" /> Match 3D view
                 </button>
                 <p className="drawing-hint">
-                  Azimuth turns from the front toward the right side; elevation
-                  looks down from above. Lengths are true only where they lie
-                  parallel to this view.
+                  Lengths are true only parallel to this view.
                 </p>
+                <MoreText summary="Details">
+                  Azimuth turns from the front toward the right side; elevation
+                  looks down from above.
+                </MoreText>
               </>
             );
           })()}
@@ -11038,7 +11147,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
                 setSelectedAnnotationId(null);
               }}
             >
-              {viewLabel(view)}
+              {configuredViewLabel(view, configurationNames)}
               {issue ? ` (${PLACEMENT_LABELS[issue]})` : ''}
             </button>
           );
@@ -11948,7 +12057,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
               const box = viewPageBox(view, extent, shownSheet, document.units);
               const pad = 3;
               const ready = state?.state === 'ready';
-              const name = viewLabel(view);
+              const name = configuredViewLabel(view, configurationNames);
               const scale = differingViewScale(view, shownSheet);
               const label = scale ? `${name} (${scale})` : name;
               const notBuilt =

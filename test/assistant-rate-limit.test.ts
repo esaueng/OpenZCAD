@@ -150,6 +150,7 @@ function assistantGuardD1(
 }
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -351,6 +352,15 @@ describe('assistant provider usage guard', () => {
   });
 
   it('blocks repeated proposal-route dispatches after the configured limit', async () => {
+    // The route counts fixed windows of `Date.now()` (600 s by default, and
+    // one minute for the API limits); on the real clock the third dispatch
+    // could land in a fresh window (#3182). Freeze `Date` only, so the stream
+    // and provider I/O keep real timers, in the middle of the current
+    // 600 s window and of a minute. SQLite's `unixepoch()` stays real, so
+    // the frozen clock stays within minutes of it.
+    const windowStart = Math.floor(Date.now() / 600_000) * 600_000;
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(windowStart + 330_000);
     using sqlite = migratedDatabase();
     const id = 'user_allowed_test';
     const token = 's'.repeat(43);

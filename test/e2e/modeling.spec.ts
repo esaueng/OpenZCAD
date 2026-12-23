@@ -477,7 +477,11 @@ test('switches a planar-face selection into an editable arc sketch', async ({
     'Lengths and radii must be greater than zero.'
   );
   await expect(editor.getByRole('button', { name: 'Apply' })).toBeDisabled();
+  // Back to the stored radius there is nothing to write, so Apply stays
+  // disabled rather than recording an empty undo step (#2209).
   await radiusInput.fill(radius);
+  await expect(editor.getByRole('button', { name: 'Apply' })).toBeDisabled();
+  await radiusInput.fill(String(Number(radius) + 1));
   await editor.getByRole('button', { name: 'Apply' }).click();
   await expect(page.getByRole('contentinfo')).toContainText(
     'Updated arc geometry'

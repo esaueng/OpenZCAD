@@ -50,6 +50,7 @@ import {
   SWEEP_REST_NOTE
 } from '../../lib/assembly/interferenceUi';
 import { formatNumber } from '../../lib/model';
+import { MoreText } from '../MoreText';
 
 type SweepState =
   | { kind: 'idle' }
@@ -542,7 +543,7 @@ export function AssemblyMotionInterference({
                               done.label,
                               done.report.heldOnly === true
                             ).headline
-                          : 'Checks the parts that move against each other, at positions along the motion.'}
+                          : 'Checks moving pairs along the motion.'}
         </p>
         <button
           type="button"
@@ -689,11 +690,18 @@ export function AssemblyMotionInterference({
               .filter(Boolean)
               .join(' · ')}
           </p>
-          <p className="assembly-muted">
+          {/* One line; how the positions were picked, and what a step can
+              miss, one tap away (the full sentence stays in the text). */}
+          <div className="assembly-muted">
             {done.report.heldOnly
-              ? SWEEP_HELD_CAPTION
-              : `Sampled: ${plural(evenly, 'position')}, every ${span(done.report.step, done.unit)}${refined > 0 ? `, plus ${refined} more between them where a result changes` : ''}, with each start and end found to within ${bound(done.report.resolution, done.unit)} where the positions beside it could be checked exactly. An overlap shorter than one step can fall between positions.`}
-          </p>
+              ? 'Checked once, parts held in one position'
+              : `Sampled at ${plural(evenly, 'position')}, every ${span(done.report.step, done.unit)}`}
+            <MoreText summary="Details">
+              {done.report.heldOnly
+                ? SWEEP_HELD_CAPTION
+                : `Sampled: ${plural(evenly, 'position')}, every ${span(done.report.step, done.unit)}${refined > 0 ? `, plus ${refined} more between them where a result changes` : ''}, with each start and end found to within ${bound(done.report.resolution, done.unit)} where the positions beside it could be checked exactly. An overlap shorter than one step can fall between positions.`}
+            </MoreText>
+          </div>
         </>
       ) : null}
     </div>

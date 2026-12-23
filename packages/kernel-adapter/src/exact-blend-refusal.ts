@@ -267,8 +267,10 @@ export function variableFilletOutcome(
 /**
  * The report string a refused blend travels on inside the adapter.
  *
- * Byte-identical by construction to what the legacy bare calls threw:
- * `` `${code}: ${message}` ``. The matchers the allowance list still
+ * `` `${code}: ${message}` ``: what the legacy bare calls threw, byte for
+ * byte, followed from Remus 2026.3.25 by a parenthetical describing the
+ * named edge and face that only the typed message carries. Matchers must
+ * therefore not anchor at the end of the string. The matchers the allowance list still
  * records (the refused-edge counts, the `available radius` ceiling) read
  * counts the kernel measured only in that prose, so they keep reading this
  * string until their own typed fields exist — and this shim is what lets

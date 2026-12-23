@@ -195,3 +195,19 @@ describe('settings choices on the phone', () => {
     expect(body).toMatch(/grid-auto-columns:\s*minmax\(min-content, 1fr\)/);
   });
 });
+
+describe('settings menus on a touch screen', () => {
+  it('grows a closed menu with its text past the fields’ 30px (iPhone audit #11)', () => {
+    // touch.css raises every field to 16px on a coarse pointer, more than
+    // the 30px field height holds: AP242's descenders were cut off.
+    const coarse = css.slice(css.indexOf('@media (pointer: coarse) {'));
+    const at = coarse.indexOf('.setting-control select {');
+    expect(at).toBeGreaterThan(0);
+    const body = coarse.slice(
+      coarse.indexOf('{', at) + 1,
+      coarse.indexOf('}', at)
+    );
+    expect(body).toMatch(/height:\s*auto/);
+    expect(body).toMatch(/line-height:\s*1\.3/);
+  });
+});

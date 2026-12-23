@@ -545,6 +545,7 @@
 
 .cloud-deletion-dialog header p,
 .cloud-deletion-impact p,
+.cloud-deletion-impact > div,
 .cloud-deletion-impact small,
 .cloud-deletion-loading {
   color: var(--color-text-muted);
@@ -1245,6 +1246,13 @@
 .convert-units-warnings li span {
   flex-basis: 100%;
   color: var(--color-text-muted);
+}
+
+/* Why the kept measurements above will show Unresolved, once for all. */
+.convert-units-lost-note {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--fs-sm);
 }
 
 .convert-units-undo {

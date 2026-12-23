@@ -8,12 +8,14 @@ import {
 
 import { createdFeatureId, directEditRejection } from './directEdit';
 import {
+  refusalTravelLimit,
   refusingWarningDetail,
   splitRefusal,
   validatedFeatureRejection
 } from './featureValidation';
 import type { CommandDiagnostic } from './interaction/machine';
 import { foldedOffsetLimit } from './interaction/offsetPreview';
+import { commandOperation, withRefusalSource } from './refusalSource';
 import type { ValidatedFeatureTarget } from '../hooks/useValidatedFeatureCommit';
 
 export interface DirectEditVerdictInput {
@@ -95,19 +97,25 @@ export function directEditVerdict(
     featureId
   );
   if (!message) return null;
+  // Worded for where its face came from: an imported wall has no size in
+  // History to change (`refusalSource.ts`).
   const refusal = splitRefusal(
     message,
-    warning?.kernelRefusal ?? warning?.category
+    withRefusalSource(
+      warning?.kernelRefusal ?? warning?.category,
+      base,
+      commandOperation(resolved.payload)
+    )
   );
-  // A fold's limit is on the feature's total; said, as the preview says it,
-  // in the drag's own travel, so its sentence and "Keep" do not offer the
-  // total as a drag (`foldedOffsetLimit`).
-  const limit = resolved.amends
-    ? foldedOffsetLimit(
-        warning?.kernelRefusal?.limit,
-        foldedFaceOffset(base, resolved.amends)
-      )
-    : undefined;
+  // How far the face can go, as the preview carries it, so a typed value
+  // refused at commit offers the value just inside the limit too. A fold's
+  // limit is on the feature's total; said, as the preview says it, in the
+  // drag's own travel, so its sentence and "Keep" do not offer the total as
+  // a drag (`foldedOffsetLimit`).
+  const limit = foldedOffsetLimit(
+    refusalTravelLimit(warning),
+    resolved.amends ? foldedFaceOffset(base, resolved.amends) : undefined
+  );
   return limit === undefined ? refusal : { ...refusal, limit };
 }
 

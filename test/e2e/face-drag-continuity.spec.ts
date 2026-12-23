@@ -942,7 +942,7 @@ test('a refused release retains the accepted face, handle and next pick', async 
  * finishes inside the same frame.
  *
  * A validated edit's slow part is its commit check: the complete exact
- * rebuild (`sync` with `proposeCarry`) it commits from and the live view then
+ * rebuild it commits from and the live view then
  * adopts (`adoptValidatedResult`), so no follow-up rebuild re-analyses it.
  * Its reply is held. A commit that is not adopted still posts the live
  * broadcast, whose early meshes are let through and whose analysis is held.
@@ -962,8 +962,17 @@ async function slowAnalysis(page: Page) {
         type?: string;
         requestId?: string;
         proposeCarry?: boolean;
+        lineageDemand?: unknown[];
+        analysis?: unknown;
       } | null;
-      if (request?.type === 'sync' && request.requestId && request.proposeCarry)
+      // Direct edits without legacy edge picks validate with live lineage
+      // demand alone. Exclude broadcasts and separate edit-analysis probes.
+      if (
+        request?.type === 'sync' &&
+        request.requestId &&
+        (request.proposeCarry ||
+          (Array.isArray(request.lineageDemand) && !request.analysis))
+      )
         checks.add(request.requestId);
       return (post as (...args: unknown[]) => void).call(
         this,

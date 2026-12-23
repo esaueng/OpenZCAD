@@ -869,24 +869,18 @@ describe('custom instructions with each assistant request', () => {
 });
 
 describe('adopting account settings in the app', () => {
-  it('ends the sealed-settings merge wherever the page adopts an account copy', () => {
-    // An adoption that skipped it would keep a merge base from a locked
-    // read, so adopted account values would later count as this device's
-    // edits (ADR-024 amendment 2026-11-14, #1519 review).
+  it('takes every account copy through the merge that keeps this device’s edits', () => {
+    // Startup, sign-in and the refresh behind opening Settings. One that set
+    // the page itself, or left it alone, would let the next save put back
+    // what another device changed (ADR-024 amendment 2026-12-22), and would
+    // keep a merge base from a locked read (#1519 review).
     const source = readFileSync(
       new URL('../apps/web/src/App.tsx', import.meta.url),
       'utf8'
     );
-    const lines = source.split('\n');
-    const adoptions = lines
-      .map((line, index) => ({ line, index }))
-      .filter(({ line }) =>
-        line.includes('setAppSettings(remoteSettings.settings)')
-      );
-    expect(adoptions.length).toBeGreaterThanOrEqual(2);
-    for (const { index } of adoptions) {
-      const near = lines.slice(index, index + 6).join('\n');
-      expect(near, `App.tsx:${index + 1}`).toContain('accountSettingsAdopted(');
-    }
+    expect(source).not.toContain('setAppSettings(remoteSettings.settings)');
+    expect(
+      source.match(/takeAccountSettings\(activeSession\.userId/g)
+    ).toHaveLength(3);
   });
 });

@@ -272,8 +272,20 @@ describe('overlap inside the cut (M09 display-only slice)', () => {
 
   it('names the bodies and labels the highlight as display evidence', () => {
     overlapping();
-    expect(screen.getByRole('note')).toHaveTextContent(
+    const note = screen.getByRole('note');
+    // The whole sentence names the note; the panel shows one line and keeps
+    // the pairs and the caveat under Details, closed.
+    expect(note).toHaveAccessibleName(
       'Overlap in this cut: Plate and Pin (about 12.5 mm²). From the screen mesh, not an exact clash check.'
+    );
+    expect(note.querySelector('.rail-section-overlap-line')).toHaveTextContent(
+      'Overlap in this cut · 1 pair · mesh estimate'
+    );
+    const details = note.querySelector('details');
+    expect(details?.open).toBe(false);
+    expect(details).toHaveTextContent('Plate and Pin · about 12.5 mm²');
+    expect(details).toHaveTextContent(
+      'From the screen mesh, not an exact clash check.'
     );
   });
 

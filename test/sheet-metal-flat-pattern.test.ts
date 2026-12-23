@@ -759,7 +759,8 @@ describe('review fixes (PR #1560)', { timeout: 240_000 }, () => {
         }
       ],
       changedBy: [],
-      scaledBy: []
+      scaledBy: [],
+      advisories: []
     };
     expect(flatPatternBendNote(pattern.bends[0]!)).toBe('UP 90° R0.0004');
     expect(flatPatternDxf(pattern, 'm')).toContain('UP 90\\U+00B0 R0.0004');
@@ -1049,7 +1050,7 @@ const flangePlane = {
   origin: { x: 20, y: 0, z: 0 },
   normal: { x: 1, y: 0, z: 0 }
 };
-/** Along the bracket, through its bend: the kernel refuses this Split. */
+/** Along the bracket, halfway across its width, through its bend. */
 const throughBendPlane = {
   origin: { x: 0, y: WIDTH / 2, z: 0 },
   normal: { x: 0, y: 1, z: 0 }
@@ -1244,12 +1245,34 @@ describe(
       ).toEqual([2]);
     });
 
+    it('splits through the bend into equal halves and detects a scale on only one', async () => {
+      const bracket = lBracket();
+      const whole = await volumeOf(bracket.document, bracket.bodyId);
+      const split = addSplitFeature(bracket.document, {
+        name: 'Split 1',
+        targetBodyId: bracket.bodyId,
+        plane: throughBendPlane
+      });
+      for (const half of [split.bodyId, split.secondBodyId]) {
+        expect(await volumeOf(split.document, half)).toBeCloseTo(whole / 2, 3);
+      }
+      const scaled = scaleOf(split.document, split.secondBodyId, 2);
+      expect(await volumeOf(scaled, split.secondBodyId)).toBeCloseTo(
+        whole * 4,
+        3
+      );
+      await expect(
+        adapter.sheetMetalFlatPattern(scaled, bracket.featureId)
+      ).rejects.toThrow('"Scale 1" scales only part of what "Bracket" became');
+    });
+
     it('leaves the sheet whole under its own id when the build refuses a Split', async () => {
       const bracket = lBracket();
       const split = addSplitFeature(bracket.document, {
         name: 'Split 1',
         targetBodyId: bracket.bodyId,
-        plane: throughBendPlane
+        // Place the plane clear of the sheet so there is no second piece.
+        plane: { ...throughBendPlane, origin: { x: 0, y: WIDTH + 1, z: 0 } }
       });
       const document = scaleOf(split.document, bracket.bodyId, 2);
       const derived = await adapter.syncDocument(document);
@@ -1514,3 +1537,52 @@ describe(
     });
   }
 );
+
+describe('flat-pattern advisories (#2121)', { timeout: 240_000 }, () => {
+  // The issue's part: a 160 × 100 blank, a bend line at X = 40, 2 mm sheet,
+  // 90° up at R3, K 0.44, centre line. The zone runs to X ≈ 43.0473.
+  const holed = (centreX: number) =>
+    sheet(
+      [rectangle(0, 0, 160, 100), circle(centreX, 22, 3)],
+      [line(40, 0, 40, 100)],
+      ([lineId], sketchId) => [bend('b1', sketchId, lineId!)],
+      [{ x: 5, y: 5 }],
+      { bendRadius: 3 }
+    );
+
+  it("carries the build's near-bend advisory for a hole 3.9527 from the zone", async () => {
+    const part = holed(50);
+    const derived = await adapter.syncDocument(part.document);
+    const built = (derived.featureWarnings ?? [])
+      .filter(
+        (warning) =>
+          warning.featureId === part.featureId && warning.kind === 'advisory'
+      )
+      .map((warning) => warning.message);
+    const pattern = await adapter.sheetMetalFlatPattern(
+      part.document,
+      part.featureId
+    );
+    expect(pattern.advisories).toHaveLength(1);
+    expect(pattern.advisories[0]).toMatch(
+      /^A hole or rounded cut-out is closer than 4 \(2 × thickness\) to the zone of /
+    );
+    // The same words the build raises on the feature (which names the
+    // feature first; the dialog's title already does), not a second copy.
+    expect(built).toEqual(
+      pattern.advisories.map((advisory) => `Feature "Bracket": ${advisory}`)
+    );
+    // Still a pattern to cut: the hole is in the outline.
+    expect(pattern.loops.filter((loop) => !loop.outer)).toHaveLength(1);
+  });
+
+  it('carries none for a hole 4 mm or more clear of the zone', async () => {
+    // Hole edge at X = 48: 4.9527 from the zone.
+    const part = holed(51);
+    const pattern = await adapter.sheetMetalFlatPattern(
+      part.document,
+      part.featureId
+    );
+    expect(pattern.advisories).toEqual([]);
+  });
+});

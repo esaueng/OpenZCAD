@@ -390,6 +390,12 @@ function assertCornerPostRoot(
   expect(cylinders(after)).toEqual(cylinders(part.body));
 }
 
+/** A cap join cell: see CAP_JOIN_PINS. */
+interface CapJoin {
+  prismaticResidual: number;
+  sourceRefusal: { message: string; kernelRefusal: object };
+}
+
 async function assertCornerPostOffset(
   session: Session,
   part: ReferencePart,
@@ -397,12 +403,20 @@ async function assertCornerPostOffset(
   face: FaceGeometry,
   distance: number,
   after: BodyRepresentation,
-  join?: { excessVolume: number }
+  join?: CapJoin
 ) {
   const bottom = ladder.target === 'bottom';
   const cap = ladder.target === 'post-cap';
   const shoulder = ladder.target === 'shoulder';
   const dz = face.normal!.z * distance;
+  // The base chamfer moves with the bottom. The prismatic section above
+  // it includes the round post, which stays fixed in a shoulder offset.
+  const disk = Math.PI * POST.radius ** 2;
+  const section = cap ? disk : part.baseSection! - (shoulder ? disk : 0);
+  const sourceSize = {
+    depth: BOX.depth + (bottom || shoulder ? distance : 0),
+    postHeight: POST.height + (bottom || cap ? distance : 0)
+  };
   if (join) {
     expect(faceCensus(after)).toEqual(
       [...faceCensus(part.body), 'torus', 'bspline', 'bspline'].sort()
@@ -433,12 +447,21 @@ async function assertCornerPostOffset(
           g.center.z < capZ
       )
     ).toHaveLength(2);
+    // The residual on its own: expectVolume's 0.05 floor would accept zero
+    // or a reversed correction. The two cells measure +0.0200884 and
+    // +0.0201361, so 1e-3 holds both with margin and rejects either.
+    const residual = after.volume - part.body.volume - section * distance;
+    expect(
+      Math.abs(residual - join.prismaticResidual),
+      `cap join residual ${residual}`
+    ).toBeLessThan(1e-3);
+    // No from-scratch reference exists past the limit: the kernel refuses it.
+    await expect(referencePart(session, 'A', sourceSize)).rejects.toMatchObject(
+      join.sourceRefusal
+    );
+    return;
   } else {
     expect(faceCensus(after)).toEqual(faceCensus(part.body));
-    // The base chamfer moves with the bottom. The prismatic section above
-    // it includes the round post, which stays fixed in a shoulder offset.
-    const disk = Math.PI * POST.radius ** 2;
-    const section = cap ? disk : part.baseSection! - (shoulder ? disk : 0);
     const group = part.body
       .topology!.faces.map((f) => f.geometry!)
       .filter((g) =>
@@ -453,16 +476,9 @@ async function assertCornerPostOffset(
     for (const g of group) assertShift(g, after, dz, false);
     expectVolume(after.volume - part.body.volume, section * distance);
   }
-  const rebuilt = await referencePart(session, 'A', {
-    depth: BOX.depth + (bottom || shoulder ? distance : 0),
-    postHeight: POST.height + (bottom || cap ? distance : 0)
-  });
-  if (join) {
-    expectVolume(after.volume - rebuilt.body.volume, join.excessVolume);
-  } else {
-    expectVolume(after.volume, rebuilt.body.volume);
-    expect(faceCensus(after)).toEqual(faceCensus(rebuilt.body));
-  }
+  const rebuilt = await referencePart(session, 'A', sourceSize);
+  expectVolume(after.volume, rebuilt.body.volume);
+  expect(faceCensus(after)).toEqual(faceCensus(rebuilt.body));
 }
 
 export async function assertEditedShape(
@@ -473,7 +489,7 @@ export async function assertEditedShape(
   distance: number,
   after: BodyRepresentation,
   cornerOnly: boolean,
-  join?: { excessVolume: number }
+  join?: CapJoin
 ): Promise<void> {
   if (ladder.part === 'A') {
     if (ladder.operation === 'blend-radius')

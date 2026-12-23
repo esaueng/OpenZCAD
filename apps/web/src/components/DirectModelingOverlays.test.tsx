@@ -319,7 +319,9 @@ describe('Move overlay', () => {
       });
     });
     const banner = screen.getByRole('status').textContent ?? '';
-    expect(banner).toContain('Snaps to 5 mm —');
+    expect(banner).toContain(
+      'Snaps to 5 mm (finer when zoomed in) · Shift: free move'
+    );
     expect(banner).not.toContain('15°');
   });
 

@@ -780,7 +780,7 @@ describe('ExportDialog', () => {
 
     expect(
       await screen.findByText(
-        /it still measures over the 0\.08 mm allowed\. Choose a finer quality, or accept the deviation to export\./
+        /Still over 0\.08 mm after refining the mesh to [\d.]+ mm\. Choose a finer quality, or accept the deviation\./
       )
     ).toBeInTheDocument();
     // The first check, then at most three tighter meshes.

@@ -18,7 +18,9 @@ import {
 test('says the undo history was trimmed only when undo reaches its floor', async ({
   page
 }) => {
-  test.setTimeout(120_000);
+  // MAX_UNDO_STEPS + 1 edits and as many undos: on a busy 2-core CI shard
+  // they ran past two minutes while each step stayed quick.
+  test.setTimeout(240_000);
   // Parameters only, so the notice's Revisions action is seen to open it.
   await stubApi(page, { panelLayout: { right: [['parameters']] } });
   await createProject(page, 'Undo floor');

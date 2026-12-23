@@ -1,7 +1,13 @@
 import { BRACKET_BOSS_HEIGHT } from '../../apps/web/src/lib/bracketDemoPlacement';
 import type { Page } from '@playwright/test';
 import type { ProjectDocument } from '@openzcad/shared';
-import { expect, expectBodyCount, stubApi, test } from './openzcad-fixtures';
+import {
+  clickHistoryEndRow,
+  expect,
+  expectBodyCount,
+  stubApi,
+  test
+} from './openzcad-fixtures';
 
 async function savedState(page: Page, name: string) {
   return page.evaluate(async (parameterName) => {
@@ -265,9 +271,10 @@ for (const mode of ['new', 'reopen', 'restore'] as const)
         await expect(input).toHaveValue(value!);
         await expect(page.getByRole('contentinfo')).toContainText('warnings0');
       }
-      await page
-        .locator('.feature-row-main', { hasText: 'Wall top edge break' })
-        .click();
+      await clickHistoryEndRow(
+        page,
+        page.locator('.feature-row-main', { hasText: 'Wall top edge break' })
+      );
       // U09 phase 7: the row re-arms the fillet in place; its radius is
       // still the parameter, which its chip's keypad opens on.
       const edit = page.getByRole('group', {

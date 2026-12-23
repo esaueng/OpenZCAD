@@ -62,7 +62,7 @@ import {
   panelValueText,
   resolveNewAxis
 } from './tools';
-import { inPlacePanelState } from './panel';
+import { inPlacePanelSections, inPlacePanelState } from './panel';
 import { edgePickOf, refreshedEdgePicks } from './edgePick';
 import { refreshEdgeFormReferencesForCommit } from '../topologyResolution';
 
@@ -1569,6 +1569,9 @@ describe('an untouched edit writes the feature back as stored', () => {
       { sketchId: SKETCH_P, entityId: 'l_a' }
     ]);
     expect(armed.seed.options).toMatchObject({ skip: '2', orient: 'tangent' });
+    // Start is read from the path once it reads, not opened on Near end
+    // over a saved reversal (#2127).
+    expect(armed.seed.options).not.toHaveProperty('start');
     expect(armed.seed.values).toMatchObject({ count: 3, spacing: 25 });
     const spec = IN_PLACE_TOOL_SPECS[armed.tool];
     const basis = {
@@ -2788,6 +2791,109 @@ describe('an untouched edit writes the feature back as stored', () => {
     ]);
   });
 
+  it.each([
+    {
+      label: 'a cylinder rim',
+      curveType: 'CIRCLE',
+      hint: 'Use Constant on this circle: Linear and Eased need straight edges.',
+      ready: false,
+      handles: ['radius']
+    },
+    {
+      label: 'a straight edge',
+      curveType: 'LINE',
+      hint: undefined,
+      ready: true,
+      handles: ['radius', 'endRadius']
+    }
+  ])(
+    'fillet: a hash-only variable fillet reopened on $label is gated by the live curve (#3171)',
+    ({ curveType, hint, ready, handles }) => {
+      // The body names the edge now; the fillet was stored hash-only.
+      const witness =
+        curveType === 'CIRCLE'
+          ? {
+              curveType,
+              length: 1,
+              closed: true,
+              center: [0, 0, 0],
+              axis: null
+            }
+          : {
+              curveType,
+              length: 1,
+              closed: false,
+              endpoints: [
+                [0, 0, 0],
+                [10e6, 0, 0]
+              ],
+              midpoint: [5e6, 0, 0]
+            };
+      const edge = {
+        topologyId: 'e21',
+        hash: 21,
+        curve: { type: curveType },
+        points: [0, 0, 0, 5, 0, 0, 10, 0, 0],
+        reference: {
+          kind: 'edge',
+          currentHash: 21,
+          producingFeatureId: 'feat_cyl',
+          lineageName: 'cylinder.edge.top',
+          witness
+        }
+      } as unknown as EdgeTopology;
+      const body = { topology: { edges: [edge], faces: [] } };
+      const live = (bodyId: string) =>
+        edgePickOf(bodyId as BodyId, body as never, undefined, 21, () => null);
+      const context: InPlaceEditContext = {
+        ...EDIT_CTX,
+        edge: (bodyId, hash) => (hash === 21 ? live(bodyId) : null)
+      };
+      const data: FeatureData = {
+        featureKind: 'fillet',
+        targetBodyId: BODY,
+        edgeHashes: [21],
+        radius: 1,
+        endRadius: 3,
+        radiusLaw: 'linear'
+      };
+      const node = feature(data, 'body_f' as BodyId);
+      const armed = inPlaceEditSeed(node, context)!;
+      // The refresh after the rebuild finds the edge where it was and keeps
+      // the seed.
+      const { edges, moved } = refreshedEdgePicks(
+        armed.seed.slots.edges,
+        { [BODY]: body } as never,
+        (bodyId) => live(bodyId)
+      );
+      expect(moved).toBe(false);
+      // Stored back hash-only, as it was stored.
+      expect(edges[0]).not.toHaveProperty('reference');
+      const spec = IN_PLACE_TOOL_SPECS.fillet;
+      const slots = { ...EMPTY_SLOTS_FOR_EDIT, edges };
+      const ctx: InPlaceContext = {
+        sketchViews: [],
+        datumAxes: undefined,
+        datumLabel: () => 'Axis',
+        evaluate: EDIT_CTX.evaluate
+      };
+      expect(armed.seed.options.law).toBe('linear');
+      expect(spec.ready(slots, armed.seed.options)).toBe(ready);
+      if (hint) expect(spec.hint(slots, armed.seed.options)).toBe(hint);
+      else
+        expect(spec.hint(slots, armed.seed.options) ?? '').not.toMatch(
+          /straight/
+        );
+      expect(
+        spec
+          .handles(slots, armed.seed.values, ctx, armed.seed.options)
+          .map((handle) => handle.valueId)
+      ).toEqual(handles);
+      // An untouched edit still writes the stored set back, hash-only.
+      expect(untouched(node, {}, context)).not.toHaveProperty('edgeReferences');
+    }
+  );
+
   it('fillet: an edge that no longer resolves is left for a new pick', () => {
     const data: FeatureData = {
       featureKind: 'fillet',
@@ -3834,7 +3940,8 @@ describe('an untouched edit writes the feature back as stored', () => {
     const reference = {
       kind: 'face',
       producingFeatureId: 'feat_box',
-      lineageName: 'top'
+      lineageName: 'top',
+      currentHash: 99
     } as unknown as FaceTopologyReferenceV5;
     const asked: unknown[] = [];
     const ctx: InPlaceEditContext = {
@@ -3858,6 +3965,68 @@ describe('an untouched edit writes the feature back as stored', () => {
     expect(armed.seed.notice).toBeNull();
   });
 
+  it('pairs each saved face with the reference saved at its hash, as replay does (#3245)', () => {
+    // A set naming one face of two: the reference goes with its own hash,
+    // wherever it stands, and the unnamed face is looked up by its hash.
+    const reference = {
+      kind: 'face',
+      producingFeatureId: 'feat_box',
+      lineageName: 'top',
+      currentHash: 99
+    } as unknown as FaceTopologyReferenceV5;
+    const asked: unknown[] = [];
+    const ctx: InPlaceEditContext = {
+      ...EDIT_CTX,
+      face: (bodyId, hash, ref) => {
+        asked.push([hash, ref]);
+        return { ...TOP, bodyId, hash };
+      }
+    };
+    for (const data of [
+      {
+        featureKind: 'shell',
+        targetBodyId: BODY,
+        openingFaceHashes: [7, 99],
+        openingFaceReferences: [reference],
+        thickness: 1
+      },
+      {
+        featureKind: 'draft',
+        targetBodyId: BODY,
+        faceHashes: [7, 99],
+        faceReferences: [reference],
+        pullDirection: { x: 0, y: 0, z: 1 },
+        neutralPoint: { x: 0, y: 0, z: 0 },
+        angleDeg: 3
+      }
+    ] satisfies FeatureData[]) {
+      asked.length = 0;
+      const armed = inPlaceEditSeed(feature(data), ctx)!;
+      expect(asked).toEqual([
+        [7, undefined],
+        [99, reference]
+      ]);
+      expect(armed.seed.slots.faces).toHaveLength(2);
+    }
+    // Two references at one hash: replay keeps the last, and so does the
+    // seed.
+    const other = { ...reference, lineageName: 'bottom' };
+    asked.length = 0;
+    inPlaceEditSeed(
+      feature({
+        featureKind: 'draft',
+        targetBodyId: BODY,
+        faceHashes: [99],
+        faceReferences: [reference, other],
+        pullDirection: { x: 0, y: 0, z: 1 },
+        neutralPoint: { x: 0, y: 0, z: 0 },
+        angleDeg: 3
+      }),
+      ctx
+    );
+    expect(asked).toEqual([[99, other]]);
+  });
+
   it('names what no longer resolves, and leaves that slot to pick again', () => {
     const data: FeatureData = {
       featureKind: 'shell',
@@ -3871,6 +4040,156 @@ describe('an untouched edit writes the feature back as stored', () => {
     expect(armed.seed.raws.thickness).toBe('wall');
     expect(armed.seed.values.thickness).toBe(2.5);
     expect(armed.seed.touched).toEqual(['thickness']);
+  });
+});
+
+describe('a saved conical Wrap reopens with Depth, Turn and Along (#2195)', () => {
+  // A 30 mm frustum on Z, R12 at the bottom and R6 at the top: its apex at
+  // Z60, its half-angle (radial plane to generator) atan(60 / 12).
+  const apex = { x: 0, y: 0, z: 60 };
+  const halfAngle = Math.atan(5);
+  const wall = (center: FacePick['center']): FacePick => ({
+    bodyId: BODY,
+    hash: 11,
+    topologyId: 'f11',
+    surfaceType: 'cone',
+    reference: { currentHash: 11 } as never,
+    // A stored face resolves with no click, and a curved face publishes no
+    // centroid: only its vertex mean, off the surface.
+    ...(center ? { center } : {}),
+    cone: { apex, axis: { x: 0, y: 0, z: 1 }, halfAngle }
+  });
+  const saved = feature({
+    featureKind: 'wrap',
+    targetBodyId: BODY,
+    faceReference: { currentHash: 11 } as never,
+    sketchId: 'sketch_w' as SketchId,
+    profiles: [7, 8, 9].map((regionFingerprint) => ({
+      regionFingerprint
+    })) as never,
+    depth: 1.2,
+    rotationDeg: 30,
+    axialOffset: 1.5,
+    mode: 'emboss'
+  });
+  const spec = IN_PLACE_TOOL_SPECS.wrap;
+  const reopen = (center: FacePick['center']) => {
+    const armed = inPlaceEditSeed(saved, {
+      ...EDIT_CTX,
+      face: (bodyId, hash) => (hash === 11 ? { ...wall(center), bodyId } : null)
+    })!;
+    const slots: InPlaceSlots = {
+      profiles: armed.seed.slots.profiles,
+      axis: null,
+      path: [],
+      guide: [],
+      faces: armed.seed.slots.faces,
+      bodies: [],
+      plane: null,
+      edges: [],
+      refs: [],
+      image: null
+    };
+    const ctx: InPlaceContext = {
+      sketchViews: [],
+      datumAxes: undefined,
+      datumLabel: () => 'Axis',
+      saved: saved.data
+    };
+    return {
+      armed,
+      handles: spec.handles(slots, armed.seed.values, ctx, armed.seed.options),
+      slots,
+      ctx
+    };
+  };
+  const onCone = (point: { x: number; y: number; z: number }) =>
+    Math.hypot(point.x, point.y) - (apex.z - point.z) / Math.tan(halfAngle);
+
+  it('restores its values and stands its handles on the cone', () => {
+    for (const center of [
+      { x: 0.4, y: 3, z: 14 },
+      // A vertex mean on the axis still finds a side of the cone.
+      { x: 0, y: 0, z: 15 }
+    ]) {
+      const { armed, handles } = reopen(center);
+      expect(armed.tool).toBe('wrap');
+      expect(armed.seed.values).toMatchObject({
+        depth: 1.2,
+        rotation: 30,
+        offset: 1.5
+      });
+      expect(handles.map((handle) => handle.valueId)).toEqual([
+        'depth',
+        'rotation',
+        'offset'
+      ]);
+      for (const handle of handles) {
+        for (const entry of Object.values(handle.params) as unknown[]) {
+          const numbers =
+            typeof entry === 'object' && entry !== null
+              ? Object.values(entry as Record<string, unknown>)
+              : [entry];
+          for (const component of numbers)
+            expect(Number.isFinite(component)).toBe(true);
+        }
+      }
+      const depth = handles[0]!.params as {
+        origin: { x: number; y: number; z: number };
+        direction: { x: number; y: number; z: number };
+      };
+      expect(onCone(depth.origin)).toBeCloseTo(0, 9);
+      // Emboss stands out of the wall: away from the axis, and up as the
+      // cone narrows.
+      expect(
+        depth.direction.x * depth.origin.x + depth.direction.y * depth.origin.y
+      ).toBeGreaterThan(0);
+      expect(depth.direction.z).toBeGreaterThan(0);
+    }
+  });
+
+  it('offers each value in Options, with or without its handle', () => {
+    const { armed, handles } = reopen({ x: 0.4, y: 3, z: 14 });
+    const state = inPlacePanelState(
+      spec,
+      armed.seed.options,
+      armed.seed.values
+    );
+    const rows = (handled: ReadonlySet<string>) =>
+      inPlacePanelSections(spec, state, handled).flatMap((section) =>
+        section.rows.flatMap((row) =>
+          row.kind === 'value' ? [row.id] : row.kind === 'option' ? [] : row.ids
+        )
+      );
+    expect(rows(new Set(handles.map((handle) => handle.valueId)))).toEqual([
+      'depth',
+      'rotation',
+      'offset'
+    ]);
+    // Keyboard entry never waits on a handle.
+    expect(rows(new Set())).toEqual(['depth', 'rotation', 'offset']);
+  });
+
+  it('writes back each changed value', () => {
+    const live: InPlaceEditContext = {
+      ...EDIT_CTX,
+      face: (bodyId, hash) =>
+        hash === 11 ? { ...wall({ x: 0.4, y: 3, z: 14 }), bodyId } : null
+    };
+    expect(untouched(saved, {}, live)).toMatchObject({
+      tool: 'wrap',
+      depth: 1.2,
+      rotationDeg: 30,
+      axialOffset: 1.5,
+      mode: 'emboss'
+    });
+    expect(
+      untouched(saved, { depth: 2, rotation: 45, offset: -1 }, live)
+    ).toMatchObject({
+      depth: 2,
+      rotationDeg: 45,
+      axialOffset: -1
+    });
   });
 });
 

@@ -31,6 +31,7 @@ import {
   coupledJointLimits,
   createId,
   type BodyId,
+  type FeatureWarning,
   type ProjectDocument
 } from '@openzcad/shared';
 import {
@@ -45,7 +46,14 @@ import {
   useAssemblyRuntime
 } from '../../lib/assembly/assemblyRuntime';
 import type { InterferenceRows } from '../../lib/assembly/interferenceRows';
-import type { AssemblyUnavailablePart } from '../../lib/assembly/componentRows';
+import type {
+  AssemblyRowFailedPart,
+  AssemblyUnavailablePart
+} from '../../lib/assembly/componentRows';
+import {
+  assemblyStaleSource,
+  staleSourceFlag
+} from '../../lib/assembly/staleSource';
 import {
   assemblyStatusChip,
   jointValueSummary,
@@ -145,6 +153,12 @@ export interface AssemblyPanelProps {
    */
   unavailableParts?: ReadonlyMap<string, AssemblyUnavailablePart>;
   /**
+   * #3196: parts pinned to a configuration row that built, but not them: a
+   * feature that makes their body failed there. They need repair in that
+   * row, as its own failure record says.
+   */
+  rowFailedParts?: ReadonlyMap<string, AssemblyRowFailedPart>;
+  /**
    * F06 (#2463): parts pinned to a configuration row that is still being
    * built, by part id. The view leaves them out until it lands rather than
    * draw the active row in its place.
@@ -155,6 +169,11 @@ export interface AssemblyPanelProps {
    * rows did not load); they say it rather than "Checking".
    */
   checkingStalled?: string;
+  /**
+   * #2185: the typed failure record of `document`'s build, which tells a
+   * part whose source failed to rebuild from one whose source is gone.
+   */
+  featureWarnings?: readonly FeatureWarning[];
   /** AS04: a check or sweep was asked for (the view retries its rows). */
   onInterferenceCheckStart?(): void;
   /**
@@ -188,6 +207,10 @@ export type AssemblyPanelSection =
 
 type MenuTarget =
   { kind: 'component'; id: string } | { kind: 'joint'; id: string };
+
+/** A pinned part's row is still being built (`checkingParts`). */
+const CHECKING_NOTE =
+  'Its configuration is still being built; the part shows once it is';
 
 /**
  * Assemble's one sidebar (AS01/AS02/AS06/AS07), on the left like every
@@ -284,8 +307,10 @@ function AssemblyLists({
   checkInterferenceSweep,
   interferenceRows,
   unavailableParts,
+  rowFailedParts,
   checkingParts,
   checkingStalled,
+  featureWarnings,
   bomRowParts,
   onInterferenceCheckStart,
   sections,
@@ -314,6 +339,13 @@ function AssemblyLists({
   );
   if (!model) return null;
   const { set, solution, bodyByComponent } = model;
+  const shownDocument = displayDocument ?? document;
+  // A row's own build is shown in place of `document`'s: its own record,
+  // which this one is not, would say what failed there.
+  const shownWarnings =
+    shownDocument.derived.warnings === document.derived.warnings
+      ? featureWarnings
+      : undefined;
   const app = { document, execute, onStatus };
   const chip = assemblyStatusChip(set, solution);
   // Set up motion only adds a joint: with every part fixed or already
@@ -541,6 +573,39 @@ function AssemblyLists({
             {set.components.map((component) => {
               const missing = bodyByComponent.get(component.id) === null;
               const unavailable = unavailableParts?.get(component.id);
+              const checking = checkingParts?.has(component.id) ?? false;
+              const checkingNote = checking
+                ? (checkingStalled ?? CHECKING_NOTE)
+                : undefined;
+              const rowFailed = rowFailedParts?.get(component.id);
+              // #2185: a deleted source and one that failed to rebuild
+              // differ: repairing the latter brings the same part back. A
+              // part pinned to its own row says that row's state instead,
+              // and the record describes only `document`'s own build.
+              // #3196: that row's own record names what failed there, even
+              // when the active row builds the part.
+              const staleSource = rowFailed
+                ? ({
+                    kind: 'failed',
+                    featureId: rowFailed.featureId,
+                    featureName:
+                      rowFailed.featureName.trim() || 'Its source feature',
+                    rowName: rowFailed.rowName
+                  } as const)
+                : missing
+                  ? assemblyStaleSource(
+                      shownDocument,
+                      component.bodyId,
+                      unavailable || checking || bomRowParts?.has(component.id)
+                        ? undefined
+                        : shownWarnings
+                    )
+                  : null;
+              const stale =
+                staleSource &&
+                (staleSource.kind === 'deleted' || (!unavailable && !checking))
+                  ? staleSourceFlag(staleSource)
+                  : null;
               const selected = selectedComponentIds.includes(component.id);
               const expanded = component.id === selectedComponentId;
               const role = solution.roles.get(component.id) ?? 'free';
@@ -604,13 +669,13 @@ function AssemblyLists({
                         <span className="assembly-row-name">
                           {component.name}
                         </span>
-                        {missing ? (
+                        {stale ? (
                           <span
                             className="assembly-row-flag"
-                            title="The source body no longer resolves"
+                            title={stale.title}
                           >
                             <TriangleAlert size={12} aria-hidden="true" />
-                            Stale source
+                            {stale.label}
                           </span>
                         ) : unavailable ? (
                           <span
@@ -623,11 +688,11 @@ function AssemblyLists({
                             <TriangleAlert size={12} aria-hidden="true" />
                             Not built
                           </span>
-                        ) : checkingParts?.has(component.id) ? (
+                        ) : checking ? (
                           checkingStalled ? (
                             <span
                               className="assembly-row-flag"
-                              title={checkingStalled}
+                              title={checkingNote}
                             >
                               <TriangleAlert size={12} aria-hidden="true" />
                               Not loaded
@@ -635,7 +700,7 @@ function AssemblyLists({
                           ) : (
                             <span
                               className="assembly-row-value"
-                              title="Its configuration is still being built; the part shows once it is"
+                              title={checkingNote}
                             >
                               Checking
                             </span>
@@ -662,9 +727,7 @@ function AssemblyLists({
                       aria-label={`Activate ${component.name}`}
                       aria-pressed={expanded}
                       disabled={
-                        missing ||
-                        !!unavailable ||
-                        checkingParts?.has(component.id)
+                        missing || !!unavailable || !!rowFailed || checking
                       }
                       onClick={() =>
                         assemblyRuntime.selectComponent(component.id)
@@ -695,11 +758,13 @@ function AssemblyLists({
                     <ComponentDetails
                       {...detailProps}
                       component={component}
+                      {...(stale ? { staleNote: stale.title } : {})}
                       onInstanceAdded={(id) => {
                         focusNewInstance.current = id;
                         assemblyRuntime.selectComponent(id);
                       }}
                       {...(unavailable ? { unavailable } : {})}
+                      {...(checkingNote ? { checking: checkingNote } : {})}
                       {...(bomRowParts?.has(component.id)
                         ? { rowPart: bomRowParts.get(component.id)! }
                         : {})}

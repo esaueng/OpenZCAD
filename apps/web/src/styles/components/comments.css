@@ -133,10 +133,30 @@
   border-radius: var(--radius-sm);
 }
 
-.comment-composer-actions,
-.comment-thread-actions {
+/* A reply: one row, its button beside the field, growing with what is
+   typed where the browser can size a field to its content. */
+.comment-composer.is-inline {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+}
+
+.comment-composer.is-inline textarea {
+  min-height: 32px;
+  max-height: 8lh;
+  resize: none;
+  field-sizing: content;
+}
+
+.comment-composer-actions {
   display: flex;
   justify-content: flex-end;
+  gap: var(--sp-1);
+}
+
+/* What the opened thread's reader may do to it, before its replies. */
+.comment-thread-actions {
+  display: flex;
+  flex-wrap: wrap;
   gap: var(--sp-1);
 }
 
@@ -151,25 +171,33 @@
 
 .comment-thread {
   display: grid;
-  gap: 2px;
   padding: var(--sp-1) var(--sp-2);
-  border: 1px solid transparent;
   border-radius: var(--radius-md);
 }
 
 .comment-thread.is-active {
   background: var(--color-surface-raised);
-  border-color: var(--color-border);
 }
 
 .comment-thread.is-resolved .comment-thread-text {
   color: var(--color-text-muted);
 }
 
+/* Its number as its resolved pin is drawn: out of the accent. */
+.comment-thread.is-resolved .comment-number {
+  color: var(--color-text-muted);
+  background: var(--color-surface-raised);
+  box-shadow: inset 0 0 0 1px var(--color-border-strong);
+}
+
+/* The pin's number, then who, when and what in one column beside it, so
+   every line of a thread starts at the same edge. */
 .comment-thread-head {
-  display: flex;
-  align-items: flex-start;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
   gap: var(--sp-2);
+  width: 100%;
   padding: 0;
   color: inherit;
   font: inherit;
@@ -177,6 +205,12 @@
   background: none;
   border: 0;
   cursor: pointer;
+}
+
+.comment-thread-main {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
 }
 
 .comment-number {
@@ -192,6 +226,29 @@
   border-radius: 10px 10px 10px 2px;
 }
 
+.comment-byline {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.comment-author {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--color-text);
+  font-weight: var(--fw-semibold);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.comment-time {
+  flex: none;
+  color: var(--color-text-subtle);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+}
+
 .comment-thread-text,
 .comment-reply-text {
   margin: 0;
@@ -200,31 +257,43 @@
 }
 
 .comment-meta {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-1);
   margin: 0;
   color: var(--color-text-subtle);
   font-size: var(--fs-xs);
 }
 
+/* Under the opened thread, level with its text rather than its number. */
 .comment-thread-body {
   display: grid;
   gap: var(--sp-2);
-  padding-top: var(--sp-1);
+  padding-top: var(--sp-2);
+  padding-inline-start: calc(20px + var(--sp-2));
+}
+
+/* Replies hang off a rule, as a conversation, not cards in a card. */
+.comment-replies {
+  gap: var(--sp-2);
+  padding-inline-start: var(--sp-2);
+  border-left: 2px solid var(--color-border);
 }
 
 .comment-reply {
-  padding-left: var(--sp-3);
-  padding-block: var(--sp-1);
-  border-radius: var(--radius-md);
-  background: var(--color-surface-2);
+  display: grid;
+  gap: 2px;
+}
+
+.comment-reply-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-1);
+  min-width: 0;
 }
 
 .comment-action {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: 4px;
   min-height: 24px;
   padding: 0 6px;
   color: var(--color-text-muted);
@@ -236,8 +305,53 @@
   cursor: pointer;
 }
 
+.comment-action.is-icon {
+  justify-content: center;
+  min-width: 24px;
+  padding: 0;
+}
+
+.comment-action.is-destructive {
+  color: var(--color-error-text);
+}
+
 .comment-action:hover {
   color: var(--color-text);
   background: var(--color-surface-raised);
   border-color: var(--color-border);
+}
+
+/* Resolved threads fold away under a quiet heading with their count. */
+.comments-resolved-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  gap: 4px;
+  min-height: 24px;
+  padding: 0 var(--sp-1) 0 0;
+  color: var(--color-text-muted);
+  font: inherit;
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-semibold);
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+
+.comments-resolved-toggle svg {
+  transition: transform var(--dur-base) var(--ease-out);
+}
+
+.comments-resolved-toggle[aria-expanded='true'] svg {
+  transform: rotate(90deg);
+}
+
+.comments-resolved-toggle:hover {
+  color: var(--color-text);
+}
+
+.comments-resolved-toggle:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+  border-radius: var(--radius-sm);
 }

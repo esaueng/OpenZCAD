@@ -235,14 +235,47 @@ describe('TopBar save chip', () => {
     'shows an uncommitted edit being checked instead of %s',
     (saveState) => {
       renderTopBar({ saveState, editPending: true });
-      const chip = screen.getByRole('status', { name: 'Checking' });
-      expect(chip).toHaveTextContent('Checking');
+      const chip = screen.getByRole('status', { name: 'Saving' });
+      expect(chip).toHaveTextContent('Saving');
+      expect(chip).toHaveAttribute('data-phase', 'checking');
       expect(chip.querySelector('.spin')).not.toBeNull();
       expect(tooltipFor(chip)).toHaveTextContent(
         'Checking the edit before saving.'
       );
     }
   );
+
+  // Beta recording, 2026-12-12: one edit read Checking, Saving, Syncing,
+  // Saved in two seconds, and the chip kept room for "Checking" after
+  // "Saved". The busy steps now share one label and one reservation.
+  it.each([
+    [{ saveState: 'synced' as const, editPending: true }, 'checking'],
+    [{ saveState: 'saving' as const }, 'saving'],
+    [{ saveState: 'syncing' as const }, 'syncing']
+  ])('reads Saving for every step of an edit (%o)', (props, phase) => {
+    renderTopBar({ ...props, signedIn: true });
+    const chip = screen.getByRole('status', { name: 'Saving' });
+    expect(chip).toHaveAttribute('data-phase', phase);
+    expect(chip.querySelector('.spin')).not.toBeNull();
+  });
+
+  it('reserves no wider label than Saving beside Saved', () => {
+    renderTopBar({ saveState: 'synced', signedIn: true });
+    const chip = screen.getByRole('status', { name: 'Saved' });
+    expect(chip.querySelector('.stable-label')).toHaveAttribute(
+      'data-reserve',
+      'Saving'
+    );
+  });
+
+  it('keeps Local only’s width while a signed-out edit saves', () => {
+    renderTopBar({ saveState: 'saving' });
+    const chip = screen.getByRole('status', { name: 'Saving' });
+    expect(chip.querySelector('.stable-label')).toHaveAttribute(
+      'data-reserve',
+      'Local only'
+    );
+  });
 
   it('keeps a save failure actionable while an edit is being checked', () => {
     renderTopBar({ saveState: 'repair', editPending: true });
@@ -325,8 +358,9 @@ describe('TopBar save chip', () => {
       editPending: true,
       editRefusal: 'The previous proposal was refused.'
     });
-    expect(screen.getByRole('status', { name: 'Checking' })).toHaveTextContent(
-      'Checking'
+    expect(screen.getByRole('status', { name: 'Saving' })).toHaveAttribute(
+      'data-phase',
+      'checking'
     );
     expect(
       screen.queryByRole('button', { name: 'Edit not applied' })

@@ -9,16 +9,19 @@ import type {
 } from '@openzcad/shared';
 import type { ConfigurationRowGeometry } from '../configurationRowGeometry';
 import type { ConfigurationRowHealth } from '../configurationRowHealth';
+import { rowFailureReader } from '../modelExportScope';
 import {
   NO_COMPONENT_ROWS,
   ownRowBodies,
   type AssemblyComponentRows,
+  type AssemblyRowFailedPart,
   type AssemblyUnavailablePart
 } from './componentRows';
 
 export {
   NO_COMPONENT_ROWS,
   type AssemblyComponentRows,
+  type AssemblyRowFailedPart,
   type AssemblyUnavailablePart
 } from './componentRows';
 
@@ -44,6 +47,7 @@ export function assemblyComponentRows(
   const swaps = new Map<string, DerivedBodyRepresentation | null>();
   const added: DerivedBodyRepresentation[] = [];
   const unavailable = new Map<string, AssemblyUnavailablePart>();
+  const rowFailed = new Map<string, AssemblyRowFailedPart>();
   const checking = new Set<string>();
   // Only a build of the model as it stands is drawn: one kept from before
   // an edit is not this model's row, and a row the check found failing for
@@ -61,8 +65,23 @@ export function assemblyComponentRows(
   };
   // `assemblyRowDrawnParts` decides what each part draws; an export reads
   // the same answer (`exportDraw`), so a file cannot differ from this.
-  const parts = assemblyRowDrawnParts(document, current).map((part) => {
-    if (!part.pending) return part;
+  // #3196: a built row that shows nothing for a part because a feature
+  // failed there says so from that row's own record, as an export does.
+  const parts = assemblyRowDrawnParts(
+    document,
+    current,
+    undefined,
+    rowFailureReader()
+  ).map((part) => {
+    if (!part.pending) {
+      if (part.rowFailure)
+        rowFailed.set(part.componentId, {
+          rowId: part.rowId,
+          rowName: part.rowName,
+          ...part.rowFailure
+        });
+      return part;
+    }
     // `failures` holds only rows whose build failed for the model as it
     // stands; a row the worker could not take is still being built.
     const answer = health?.get(part.rowId);
@@ -119,6 +138,7 @@ export function assemblyComponentRows(
     ...ownRowBodies(draw, (componentId) => shownFor(byId.get(componentId)!)),
     draw,
     unavailable,
+    rowFailed,
     checking,
     bom
   };

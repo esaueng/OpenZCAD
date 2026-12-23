@@ -246,16 +246,17 @@ it('releases a connected blend resize as its preview and replay build it', async
       draft.execute(ladderCommand(part, ladder, faces, radius - RIM));
       return draft.document;
     };
-    // 3.75 is the ladder's L/2 step and 5.88 the last radius at which the
-    // twelve-edge Fillet still builds. From 5.89 the group route itself
-    // re-blends only the picked corner; 5.9 is the ladder's L − 0.1 step.
+    // 3.75 is the ladder's L/2 step and 5.99 the last radius at which the
+    // twelve-edge Fillet still builds (5.88 through Remus 2026.3.22; 6 is
+    // half the 12 mm plate). From 6 the group route itself re-blends only the
+    // picked corner; 6 and 6.1 are the ladder's L and L + 0.1 steps.
     // The closed form holds the corpus tolerance at the ladder step; next to
     // the limit only the independent Fillet history does.
     for (const [radius, uniform, closedForm] of [
       [3.75, true, true],
-      [5.88, true, false],
-      [5.89, false, false],
-      [5.9, false, false]
+      [5.99, true, false],
+      [6, false, false],
+      [6.1, false, false]
     ] as const) {
       session.deadline = Date.now() + 120_000;
       prepare.mockClear();
