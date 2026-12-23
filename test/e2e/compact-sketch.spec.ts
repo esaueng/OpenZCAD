@@ -864,8 +864,7 @@ test.describe('the compact sketch', () => {
     // Rows scrolled past the tabs showed in a strip above them (v-iphone-8).
     const over = await page.locator('.compact-sketch-parts').evaluate((bar) => {
       let body = bar.parentElement!;
-      while (body.scrollHeight <= body.clientHeight || body.scrollTop !== 0)
-        body = body.parentElement!;
+      while (body.scrollHeight <= body.clientHeight) body = body.parentElement!;
       body.scrollTop = 40;
       const top = body.getBoundingClientRect().top;
       const tabs = bar.firstElementChild!.getBoundingClientRect();

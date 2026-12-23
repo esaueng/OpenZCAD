@@ -1135,6 +1135,8 @@ test.describe('the compact workspace panels', () => {
     await expect(actions).toHaveCount(0);
     reached('view-normal-to-face');
 
+    // The view has turned and framed the face: hold where it stands now.
+    center = await modelPoint(page);
     actions = await holdModel(page, center.x, center.y);
     await actions.getByRole('menuitem', { name: 'Isolate body' }).tap();
     await expect(actions).toHaveCount(0);
