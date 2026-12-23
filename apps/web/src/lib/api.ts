@@ -2076,7 +2076,7 @@ async function writeAccountSettings(
   knownLibrary?: boolean,
   options: AccountSettingsWriteOptions = {}
 ): Promise<AppSettingsResponse> {
-  const library = knownLibrary ?? (await encryptsAccountLibrary());
+  let library = knownLibrary ?? (await encryptsAccountLibrary());
   if (!library && !payload.base) {
     try {
       return await requestJson<AppSettingsResponse>('/api/settings', {
@@ -2087,15 +2087,16 @@ async function writeAccountSettings(
         })
       });
     } catch (error) {
-      // The account started encrypting since it was asked, or holds a
-      // sealed record this page has not seen.
       if (
-        error instanceof ApiError &&
-        error.code === SETTINGS_ENCRYPTION_REQUIRED_CODE
+        !(error instanceof ApiError) ||
+        error.code !== SETTINGS_ENCRYPTION_REQUIRED_CODE
       ) {
-        return writeAccountSettings(payload, true);
+        throw error;
       }
-      throw error;
+      // The account started encrypting since it was asked, or holds a
+      // sealed record this page has not seen. Ask which: only an encrypted
+      // library replaces a record this device never opened.
+      library = await encryptsAccountLibrary();
     }
   }
   const userId = await sessionUserId();
@@ -2176,9 +2177,12 @@ async function writeSealedAccountSettings(
     if (theirs && state.readable)
       theirs = withAccountServerSettings(theirs, state.readable);
   }
-  // The account holds a record this device has not opened: keep it.
+  // The account holds a record this device has not opened: keep it. A
+  // superseded one gives way only while the library is encrypted; after
+  // that it may be the only copy of the account's settings, and only a
+  // device that opened it replaces it.
   const keepRecord =
-    !sealed || (Boolean(state?.record) && !theirs && !superseded);
+    !sealed || (Boolean(state?.record) && !theirs && !(superseded && library));
   const readablePatch = (
     settings: AppSettings,
     sealedSettings?: string,
@@ -2251,11 +2255,18 @@ async function writeSealedAccountSettings(
   // no device could have counted that high: the Worker starts the sequence
   // again for the first record under a new key, which is how a forged
   // top-of-range record under the old one is left behind.
+  // With no record held, the account may have sealed before and gone back to
+  // readable settings: other devices pinned sequences this one never saw,
+  // and would refuse a lower one as a rollback. Each sealed write moves both
+  // by one, so the revision is at or past any an honest device wrote.
   const floor = superseded
     ? supersededSequence <= sealed.sealing.SEALED_SEQUENCE_RESET_CEILING
       ? supersededSequence
       : 0
-    : (accountRecordSequences.get(sealed.keys.userId) ?? 0);
+    : Math.max(
+        accountRecordSequences.get(sealed.keys.userId) ?? 0,
+        state?.record ? 0 : payload.expectedRevision
+      );
   const sealing = await sealed.sealing.sealSettings(
     sealed.keys,
     settings,

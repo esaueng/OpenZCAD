@@ -1249,6 +1249,12 @@ export async function updateAppSettings(
      * the stored sealed record is replaced only by a new one.
      */
     libraryEncrypted?: boolean;
+    /**
+     * The rule behind `libraryEncrypted` as SQL (`encryptedLibraryCondition`),
+     * null when it does not apply: a readable write lands only while it is
+     * still false.
+     */
+    libraryRule?: { sql: string; binds: string[] } | null;
     /** The request's `replacesSealedSettings`. */
     replacesSealedSettings?: boolean;
     /** The admitting session; see `sessionGuard`. */
@@ -1427,12 +1433,18 @@ export async function updateAppSettings(
   // still saves the sharing switch and the assistant's route) or a device
   // that opened it stores the whole settings readable.
   const sealed = sealedOnly ? (request.sealedSettings ?? current.sealed) : null;
-  // The admitting session (`sessionGuard`) and, for a sealed record, the
-  // account key it was sealed under (`keyFence`): both hold in the write.
+  // The admitting session (`sessionGuard`), for a sealed record the account
+  // key it was sealed under (`keyFence`), and for readable settings a
+  // library still not encrypted: all hold in the write. The rule was read
+  // before it, and another tab may have turned encryption on since.
   const guard = sessionGuard(options.liveSession);
+  const libraryFence =
+    !sealedOnly && options.libraryRule
+      ? { ...options.libraryRule, sql: `NOT ${options.libraryRule.sql}` }
+      : { sql: '1', binds: [] };
   const writeGuard = {
-    sql: `(${guard.sql}) AND (${keyFence.sql})`,
-    binds: [...guard.binds, ...keyFence.binds]
+    sql: `(${guard.sql}) AND (${keyFence.sql}) AND (${libraryFence.sql})`,
+    binds: [...guard.binds, ...keyFence.binds, ...libraryFence.binds]
   };
   const write = !sealedReady
     ? current.revision === 0

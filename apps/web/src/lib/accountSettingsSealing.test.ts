@@ -1551,10 +1551,10 @@ describe('an account that stopped encrypting its library with its settings still
    * The Worker's settings route once the library rule reads false: a stored
    * record stays until a write says it replaces it (`updateAppSettings`).
    */
-  async function sealedAccount() {
+  async function sealedAccount(accountKey = ACCOUNT_KEY) {
     const { record } = await sealSettings(
       {
-        accountKey: ACCOUNT_KEY,
+        accountKey,
         userId: state.userId,
         pins: { read: () => 0, write: () => undefined }
       },
@@ -1731,6 +1731,79 @@ describe('an account that stopped encrypting its library with its settings still
     }
   });
 
+  /**
+   * The record is under an account key the account has since replaced, and
+   * this device, which holds the current one, never opened it.
+   */
+  async function supersededAccount() {
+    const { accountKeyCommitment } = await import('@openzcad/crypto');
+    const formerKey = Uint8Array.from({ length: 32 }, (_, index) => 90 + index);
+    history.older = [
+      { commitment: await accountKeyCommitment(formerKey), key: formerKey }
+    ];
+    state.account = { accountKey: ACCOUNT_KEY };
+    return sealedAccount(formerKey);
+  }
+
+  it('keeps a record under a replaced key that this device never opened', async () => {
+    const { account, record, patches } = await supersededAccount();
+    const { autosave, edit } = await openPage();
+    try {
+      edit((settings) => {
+        settings.general.defaultUnits = 'cm';
+        settings.collaboration.enabled = false;
+      });
+      await autosave.flush();
+      expect(account.sealed).toBe(record);
+      expect(patches).toHaveLength(1);
+      expect(patches[0]).not.toHaveProperty('replacesSealedSettings');
+      expect(patches[0]).not.toHaveProperty('sealedSettings');
+      // The readable part still saves, and the edit waits on this device.
+      expect(account.settings).toEqual({
+        ...accountServerSettings(privateSettings()),
+        collaboration: { enabled: false }
+      });
+      expect(autosave.hasPendingChanges).toBe(true);
+
+      // Encrypting again recovers: the next save replaces the record, as on
+      // any encrypted account, and takes the waiting edit with it.
+      state.libraryEncrypted = true;
+      edit((settings) => {
+        settings.appearance.theme = 'dark';
+      });
+      await autosave.flush();
+      expect(account.sealed).not.toBe(record);
+      const sealed = await openSettings(
+        {
+          accountKey: ACCOUNT_KEY,
+          userId: state.userId,
+          pins: { read: () => 0, write: () => undefined }
+        },
+        account.sealed!
+      );
+      expect(sealed?.general.defaultUnits).toBe('cm');
+      expect(sealed?.appearance.theme).toBe('dark');
+      expect(autosave.hasPendingChanges).toBe(false);
+    } finally {
+      autosave.dispose();
+    }
+  });
+
+  it('keeps such a record when a page that has not seen it saves', async () => {
+    const { account, record, patches } = await supersededAccount();
+    // As a page open since before the record: no `base`, so the save first
+    // goes out readable and the Worker refuses it.
+    await expect(
+      api.updateSettings({ settings: privateSettings(), expectedRevision: 1 })
+    ).rejects.toMatchObject({ code: 'SETTINGS_SEAL_DEFERRED' });
+    expect(account.sealed).toBe(record);
+    expect(patches).toHaveLength(2);
+    expect(patches[1]).toEqual({
+      settings: accountServerSettings(privateSettings()),
+      expectedRevision: 1
+    });
+  });
+
   it('does not seal them again after moving them in a visit that began encrypted', async () => {
     const { account, record, patches } = await sealedAccount();
     state.account = { accountKey: ACCOUNT_KEY };
@@ -1881,6 +1954,30 @@ describe('reads on a device that may not sign for the account', () => {
     expect(read.revision).toBe(1);
     expect(read.settings.assistant.customInstructions).toBe(SECRET);
     expect(patches).toEqual([]);
+  });
+});
+
+describe('an account that encrypts its library again', () => {
+  it('seals past every sequence its other devices opened before', async () => {
+    // Seven sealed saves, then readable settings again: the account holds
+    // no record to name the sequence, and this device never saw one.
+    const revision = 8;
+    state.libraryEncrypted = true;
+    state.account = { accountKey: ACCOUNT_KEY };
+    const patches = worker(() => response(privateSettings(), { revision }));
+    // The first read seals what is still readable.
+    await api.getSettings();
+    // A device that opened sequence 7 takes it instead of refusing it as a
+    // rollback.
+    const opened = await openSettings(
+      {
+        accountKey: ACCOUNT_KEY,
+        userId: state.userId,
+        pins: { read: () => 7, write: () => undefined }
+      },
+      patches[0]!.sealedSettings as string
+    );
+    expect(opened?.assistant.customInstructions).toBe(SECRET);
   });
 });
 

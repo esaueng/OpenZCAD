@@ -1634,9 +1634,14 @@ account whose library is encrypted (the rule above) stores them sealed.
 - **Writes.** The browser sends the readable part and a new record, at a
   sequence above both its own pin and every record it has seen the account
   hold (read from the header, which needs no key), so no device reuses or
-  lowers a sequence. A device with locked keys sends the readable part alone
-  and the Worker keeps the stored record; while the account's settings are
-  still readable from before and unsealed, it refuses that write instead
+  lowers a sequence. Where the account holds no record, the sequence also
+  moves past the settings revision (amended 2026-12-22): the account may
+  have sealed before and gone back to readable settings, and every sealed
+  write raised the revision too, so a device that pinned one of those
+  sequences does not refuse the new record as a rollback. A device with
+  locked keys sends the readable part alone and the Worker keeps the stored
+  record; while the account's settings are still readable from before and
+  unsealed, it refuses that write instead
   (`SETTINGS_SEAL_REQUIRED`), since it would reset them for every device.
   The Worker refuses a write that carries more than the readable part, or
   that omits fields it would fill from the stored copy
@@ -1649,7 +1654,15 @@ account whose library is encrypted (the rule above) stores them sealed.
   the Worker keeps the record. A device that opened the record moves the
   settings back to readable storage with its next save, which carries all of
   them and says so (`replacesSealedSettings`); only that write drops the
-  record. A browser from before that field seals them again instead. Until
+  record. Holding the current account key is not enough: a record under a
+  replaced key that this device never opened (superseded, below) is kept
+  too. If no device ever opens the record, every device still saves the
+  readable part, and its private settings stay on that device, reported as
+  not in the account. Encrypting the library again ends that: a save then
+  replaces a superseded record as on any encrypted account. A browser from
+  before that field seals the settings again instead. A readable write
+  carries the library rule in its own statement, so one admitted before
+  another tab turned encryption on stores nothing and answers 409. Until
   this amendment such an account dropped the record on any write, so a new
   browser changing one setting replaced the account's private settings with
   its own.
@@ -1684,9 +1697,9 @@ account whose library is encrypted (the rule above) stores them sealed.
   whatever its sequence (#2618): a removed device, or a K₁ recovered from a
   Seal 1 copy, could otherwise write settings, custom instructions included,
   that every device adopts. Such a record is superseded: the device keeps
-  its own values, and its next save replaces the record rather than waiting
-  for a device that may never come back, past the record's sequence unless
-  that is above the Worker's restart ceiling (it can then only be forged).
+  its own values, and while the library is encrypted its next save replaces
+  the record rather than waiting for a device that may never come back, past
+  the record's sequence unless that is above the Worker's restart ceiling (it can then only be forged).
   The carry-over is per device and durable (`accountRecordRotation.ts`):
   the page about to rotate reads the records first, under the key it is
   replacing; once its key changes it carries what it accepted over; and the

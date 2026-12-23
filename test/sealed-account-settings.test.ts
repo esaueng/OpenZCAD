@@ -871,6 +871,86 @@ describe('PATCH /api/settings for a readable account', () => {
     expect(storedRow().settings_json).not.toContain('sliding clearances');
   });
 
+  /** Runs `change` right before the settings write reaches the database. */
+  function beforeSettingsWrite(d1: D1Database, change: () => void) {
+    let raced = false;
+    const racing = new Proxy(d1, {
+      get(target, property) {
+        if (property === 'prepare') {
+          return (sql: string) => {
+            if (!raced && /(UPDATE|INTO) user_settings/.test(sql)) {
+              raced = true;
+              change();
+            }
+            return target.prepare(sql);
+          };
+        }
+        const value = Reflect.get(target, property) as unknown;
+        return typeof value === 'function'
+          ? (value as (...args: unknown[]) => unknown).bind(target)
+          : value;
+      }
+    });
+    return { racing, raced: () => raced };
+  }
+
+  it.each([
+    ['the first save', 0, false],
+    ['a later save', 1, false],
+    ['a save that replaces the sealed record', 1, true]
+  ] as const)(
+    'stores nothing readable when encryption is turned on before the write: %s',
+    async (_, expectedRevision, replacesSealedSettings) => {
+      const optIn = () =>
+        db!
+          .prepare(
+            `INSERT INTO e2ee_project_preferences
+               (user_id, encrypt_new_projects, record, record_mac, sequence, updated_at)
+             VALUES (?, 1, 'record', ?, 1, ?)`
+          )
+          .run(USER, 'm'.repeat(43), NOW);
+      const encryptProject = () =>
+        db!
+          .prepare(
+            `INSERT INTO projects (id, user_id, name, document_json, updated_at, storage_format)
+             VALUES ('proj_new', ?, '', 'e2ee-v1:x', ?, 2)`
+          )
+          .run(USER, NOW);
+      for (const encrypt of [optIn, encryptProject]) {
+        const d1 = await seed(false);
+        if (expectedRevision === 1) {
+          db!
+            .prepare(
+              `INSERT INTO user_settings
+                 (user_id, settings_json, revision, updated_at, sealed_settings)
+               VALUES (?, ?, 1, ?, ?)`
+            )
+            .run(
+              USER,
+              JSON.stringify(accountServerSettings(privateSettings())),
+              NOW,
+              replacesSealedSettings ? SEALED() : null
+            );
+        }
+        const before = storedRow();
+        const { racing, raced } = beforeSettingsWrite(d1, encrypt);
+        const response = await worker.fetch(
+          await patch({
+            expectedRevision,
+            settings: privateSettings(),
+            replacesSealedSettings
+          }),
+          env(racing, projectsOn)
+        );
+        expect(raced()).toBe(true);
+        expect(response.status).toBe(409);
+        expect(storedRow()).toEqual(before);
+        db!.close();
+      }
+      db = undefined;
+    }
+  );
+
   it('leaves an encrypted library alone while the rollout flag is off', async () => {
     const d1 = await seed(true);
     const response = await worker.fetch(

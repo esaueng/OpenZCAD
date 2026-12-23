@@ -32,6 +32,7 @@ import { withEncryptedProjectInfo } from './e2eeProjectDocuments';
 import { withProjectSharing } from './projectSharingListing';
 import {
   accountRequiresEncryptedLibrary,
+  encryptedLibraryCondition,
   accountRequiresEncryptedProjects,
   isE2eeProjectPreferenceStorageReady
 } from './e2eeProjectPreferences';
@@ -2788,9 +2789,13 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     // ADR-024 amendment 2026-11-14: an account whose library is encrypted
     // stores only what the Worker acts on readable; the rest arrives sealed
     // under its account key, or stays as last sealed.
+    const projectsEnabled = isE2eeProjectsEnabled(
+      env,
+      session.email ?? undefined
+    );
     const libraryEncrypted =
       isE2eeDefaultOn(env, session.email ?? undefined) ||
-      (isE2eeProjectsEnabled(env, session.email ?? undefined) &&
+      (projectsEnabled &&
         (await accountRequiresEncryptedLibrary(env.DB, userId)));
     const keepStoredKeymap = settingsRequestOmitsKeymap(body);
     const keepStoredRelationGlyphs = settingsRequestOmitsRelationGlyphs(body);
@@ -2814,6 +2819,9 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
           settingsRequestOmitsReferenceDisplayUnit(body),
         keepStoredViewportFields,
         libraryEncrypted,
+        libraryRule: projectsEnabled
+          ? await encryptedLibraryCondition(env.DB, userId)
+          : null,
         replacesSealedSettings: settingsRequestReplacesSealed(body),
         liveSession: await admittedSession(request, session, env),
         recordSignature: recordSignatureOf(body)
