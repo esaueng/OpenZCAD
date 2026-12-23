@@ -128,3 +128,106 @@ export async function importStartScreenFiles(
     host.pending.current = null;
   }
 }
+
+/** What tells an untouched project from one that holds anything. */
+interface ImportedProject {
+  projectId: string;
+  version: number;
+  /** Its save points: making one leaves the version as it was. */
+  checkpoints: readonly unknown[];
+}
+
+/** What a finished Library import is checked against (#2246). */
+export interface StartScreenImportCleanupHost {
+  /** The document open now; null on the Library. */
+  current(): ImportedProject | null;
+  /** True while another import, or a save point being made, holds it. */
+  busy(): boolean;
+  /** The project's saved device copy, once Home closed it. */
+  saved(): Promise<
+    { documentVersion?: number; revisionCount: number } | undefined
+  >;
+  /** The last status line written, and when. */
+  lastStatus(): { text: string; at: number };
+  /**
+   * Closes the project for the Library, as Home does. Resolves to whether
+   * nothing has been opened or made since, not even one still loading.
+   */
+  goHome(): Promise<() => boolean>;
+  /** Moves a project to the trash, as its tile's "Move to trash" does. */
+  moveToTrash(projectId: string): Promise<unknown>;
+  setStatus(text: string, options: { refusal: true }): void;
+  /** A warning toast. */
+  warn(message: string): void;
+}
+
+/**
+ * After the files made a project from the Library have been imported into
+ * it: when nothing landed — the file had no geometry the importer takes,
+ * failed to read, or the import was cancelled — the project is only the
+ * empty shell made to receive them. It is closed and moved to the trash, and
+ * the Library restates why, rather than listing a "No geometry" project named
+ * after a file that never imported (#2246). Anything committed to it, by the
+ * import or the user, keeps it, and so does a save point made in it. Only the
+ * project made for the files is ever a candidate, never one that existed
+ * before the import.
+ *
+ * It is not deleted: another tab or device can save into it at any moment,
+ * and what it saved then comes back with the project from the trash.
+ */
+export async function trashEmptyStartScreenImport(
+  host: StartScreenImportCleanupHost,
+  made: ImportedProject,
+  files: File[],
+  statusAtStart: number
+): Promise<boolean> {
+  // A Shapr3D pair stops at its preview card and applies later; a lone
+  // .shapr or a wrong set is refused before any preview, like a bad file.
+  if (
+    files.length === 2 &&
+    files.some((file) => /\.shapr$/i.test(file.name)) &&
+    files.some((file) => /\.(?:step|stp)$/i.test(file.name))
+  )
+    return false;
+  const open = host.current();
+  if (
+    open?.projectId !== made.projectId ||
+    open.version !== made.version ||
+    open.checkpoints.length !== made.checkpoints.length ||
+    host.busy()
+  )
+    return false;
+  const status = host.lastStatus();
+  const reason =
+    status.at !== statusAtStart && status.text
+      ? status.text
+      : files.length === 1
+        ? `${files[0]!.name} was not imported.`
+        : `${countLabel(files.length, 'file', 'files')} were not imported.`;
+  const stillHome = await host.goHome();
+  // Home stops when the save failed or another navigation took over: the
+  // project is then still open, or another one is, and either way kept.
+  if (host.current() !== null) return false;
+  // Home saved whatever was edited or marked while it closed the project:
+  // kept then, as is one being opened again: Home waits for the account's
+  // listing with the project's tile already on the shelf.
+  const saved = await host.saved();
+  if (
+    saved?.documentVersion !== made.version ||
+    saved.revisionCount !== made.checkpoints.length ||
+    !stillHome()
+  )
+    return false;
+  let said: string;
+  try {
+    // Nothing is waited for between the checks above and this.
+    await host.moveToTrash(made.projectId);
+    said = `${reason} Its empty project is in the trash.`;
+  } catch {
+    // Still listed: the Library shows the empty project it could not move.
+    said = `${reason} Its empty project could not be moved to the trash.`;
+  }
+  host.setStatus(said, { refusal: true });
+  host.warn(said);
+  return true;
+}

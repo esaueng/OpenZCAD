@@ -1,6 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import type { Page } from '@playwright/test';
+import type {
+  ProjectDocument,
+  ProjectStatus,
+  ProjectSummary
+} from '@openzcad/shared';
 import {
   expect,
   expectBodyCount,
@@ -362,6 +367,384 @@ test('a file the import cannot take makes no project', async ({ page }) => {
   );
   await expect(page.locator('.start-screen')).toBeVisible();
 });
+
+// #2246: a DXF whose only entity the sketch importer refuses was reported
+// correctly, but the project made for it stayed saved in the Library as
+// "No geometry", one more each time. It now goes to the trash.
+const DEGREE_FOUR_SPLINE_DXF = [
+  ['0', 'SECTION'],
+  ['2', 'HEADER'],
+  ['9', '$INSUNITS'],
+  ['70', '4'],
+  ['0', 'ENDSEC'],
+  ['0', 'SECTION'],
+  ['2', 'ENTITIES'],
+  ['0', 'SPLINE'],
+  ['70', '8'],
+  ['71', '4'],
+  ['72', '10'],
+  ['73', '5'],
+  ['74', '0'],
+  ...[0, 0, 0, 0, 0, 1, 1, 1, 1, 1].map((knot) => ['40', String(knot)]),
+  ...[
+    [0, 0],
+    [10, 4],
+    [20, 12],
+    [30, 8],
+    [40, 0]
+  ].flatMap(([x, y]) => [
+    ['10', String(x)],
+    ['20', String(y)],
+    ['30', '0']
+  ]),
+  ['0', 'ENDSEC'],
+  ['0', 'EOF']
+]
+  .flat()
+  .join('\r\n');
+
+/** An account that keeps its projects, as the Worker would, and their shelf. */
+async function stubAccountLibrary(page: Page) {
+  const rows = new Map<string, ProjectSummary>();
+  const patched: [string, unknown][] = [];
+  const state = {
+    rows,
+    patched,
+    /** Runs while the account is taking a move to the trash. */
+    onPatch: null as ((projectId: string) => Promise<void>) | null,
+    /** Runs before the account lists its projects. */
+    onList: null as (() => Promise<void>) | null
+  };
+  await page.route('**/api/projects', async (route) => {
+    if (route.request().method() !== 'POST') {
+      await state.onList?.();
+      return route.fulfill({ json: { projects: [...rows.values()] } });
+    }
+    const { initialDocument: document } = route.request().postDataJSON() as {
+      initialDocument: ProjectDocument;
+    };
+    const project: ProjectSummary = {
+      projectId: document.projectId,
+      name: document.name,
+      revisionCount: 1,
+      documentVersion: document.version,
+      updatedAt: new Date().toISOString(),
+      organization: { status: 'active', pinned: false, sortOrder: 0 }
+    };
+    rows.set(document.projectId, project);
+    return route.fallback();
+  });
+  await page.route('**/api/projects/*', async (route) => {
+    if (route.request().method() !== 'PATCH') return route.fallback();
+    const projectId = decodeURIComponent(
+      new URL(route.request().url()).pathname.split('/').at(-1)!
+    );
+    await state.onPatch?.(projectId);
+    const row = rows.get(projectId);
+    if (!row)
+      return route.fulfill({
+        status: 404,
+        json: { error: 'Project not found.', code: 'PROJECT_NOT_FOUND' }
+      });
+    const { status } = route.request().postDataJSON() as {
+      status: ProjectStatus;
+    };
+    patched.push([projectId, status]);
+    const project: ProjectSummary = {
+      ...row,
+      organization: {
+        status,
+        pinned: false,
+        sortOrder: 0,
+        ...(status === 'deleted' ? { deletedAt: new Date().toISOString() } : {})
+      }
+    };
+    rows.set(projectId, project);
+    return route.fulfill({ json: { project } });
+  });
+  return state;
+}
+
+/** Permanent deletions asked of the account: this cleanup sends none. */
+function projectDeletions(page: Page) {
+  const deleted: string[] = [];
+  page.on('request', (request) => {
+    const { pathname } = new URL(request.url());
+    if (request.method() === 'DELETE' && pathname.startsWith('/api/projects/'))
+      deleted.push(pathname);
+  });
+  return deleted;
+}
+
+const libraryShown = (page: Page) =>
+  expect(page.locator('.start-screen > .file-drop-target')).toHaveCount(1);
+const tileNames = (page: Page) => page.locator('.start-tile-name');
+const openShelf = (page: Page, name: 'Projects' | 'Trash') =>
+  page.getByRole('tab', { name: new RegExp(`^${name}`) }).click();
+
+async function makeExistingPart(page: Page) {
+  await page.getByLabel('Project name').fill('Existing part');
+  await page.getByRole('button', { name: 'New project' }).click();
+  await expect(
+    page.getByRole('button', { name: 'Rename project Existing part' })
+  ).toBeVisible();
+  await page.getByTitle('Back to projects').click();
+  await libraryShown(page);
+  await expect(tileNames(page)).toHaveText(['Existing part']);
+}
+
+async function dropRefusedSpline(page: Page, toAccount: boolean) {
+  expect(
+    await dropOnStartScreen(page, 'spline.dxf', DEGREE_FOUR_SPLINE_DXF)
+  ).toBe(false);
+  if (toAccount)
+    await page
+      .getByRole('dialog', { name: 'Where should spline be kept?' })
+      .getByRole('button', { name: 'Save to my account' })
+      .click();
+}
+
+/** Back on the Library with the importer's own reason, and where it went. */
+async function expectRefusedIntoTrash(page: Page) {
+  const toast = page.locator('.toast.warning');
+  await expect(toast).toContainText('SPLINE (degree 4)', { timeout: 30_000 });
+  await expect(toast).toContainText('Its empty project is in the trash.');
+  await expect(page.locator('.start-screen')).toBeVisible();
+}
+
+for (const account of [false, true]) {
+  test(
+    `a Library DXF import with nothing to sketch leaves the Library as it was${account ? ', in the account too' : ''}`,
+    { tag: '@ci-smoke' },
+    async ({ page }) => {
+      test.setTimeout(90_000);
+      if (account) await stubApi(page);
+      else await stubAnonymousApi(page);
+      const library = account ? await stubAccountLibrary(page) : null;
+      const deleted = projectDeletions(page);
+      await page.goto('/');
+      await makeExistingPart(page);
+      await dropRefusedSpline(page, account);
+      await expectRefusedIntoTrash(page);
+      await expect(tileNames(page)).toHaveText(['Existing part']);
+
+      // The same after a reload, with the empty project in the trash alone.
+      for (const reload of [false, true]) {
+        if (reload) {
+          await page.reload();
+          await libraryShown(page);
+        }
+        await expect(tileNames(page)).toHaveText(['Existing part']);
+        await openShelf(page, 'Trash');
+        await expect(tileNames(page)).toHaveText(['spline']);
+        await openShelf(page, 'Projects');
+      }
+      if (library) {
+        // Exactly the project made for the file, never the one before it.
+        const spline = [...library.rows.values()].find(
+          ({ name }) => name === 'spline'
+        )!;
+        expect(library.patched).toEqual([[spline.projectId, 'deleted']]);
+      }
+      expect(deleted).toEqual([]);
+    }
+  );
+}
+
+// The project may be open elsewhere, so it is never deleted: what another tab
+// or device saves while the cleanup runs comes back with Restore.
+for (const place of ['another device', 'another tab'] as const) {
+  test(
+    `an edit ${place} saves while a refused import is cleaned up comes back with Restore`,
+    { tag: '@ci-smoke' },
+    async ({ page }) => {
+      test.setTimeout(90_000);
+      await stubApi(page);
+      const library = await stubAccountLibrary(page);
+      const deleted = projectDeletions(page);
+      let edits = 0;
+      library.onPatch = async (projectId) => {
+        if (edits++) return;
+        if (place === 'another device') {
+          const row = library.rows.get(projectId)!;
+          library.rows.set(projectId, {
+            ...row,
+            name: 'spline edited',
+            documentVersion: row.documentVersion! + 1,
+            updatedAt: new Date().toISOString()
+          });
+          return;
+        }
+        await page.evaluate(async (id) => {
+          const db = await new Promise<IDBDatabase>((resolve, reject) => {
+            const request = indexedDB.open('openzcad-v2');
+            request.onsuccess = () => resolve(request.result);
+            request.onerror = () =>
+              reject(request.error ?? new Error('Store open failed'));
+          });
+          try {
+            await new Promise<void>((resolve, reject) => {
+              const tx = db.transaction(
+                ['projects', 'projectSummaries'],
+                'readwrite'
+              );
+              const projects = tx.objectStore('projects');
+              const summaries = tx.objectStore('projectSummaries');
+              // As a save does, both move the version and the time.
+              const updatedAt = new Date().toISOString();
+              const document = projects.get(id) as IDBRequest<{
+                version: number;
+                derived: object;
+              }>;
+              document.onsuccess = () =>
+                projects.put({
+                  ...document.result,
+                  name: 'spline edited',
+                  version: document.result.version + 1,
+                  derived: { ...document.result.derived, updatedAt }
+                });
+              const summary = summaries.get(id) as IDBRequest<{
+                documentVersion: number;
+              }>;
+              summary.onsuccess = () =>
+                summaries.put({
+                  ...summary.result,
+                  name: 'spline edited',
+                  documentVersion: summary.result.documentVersion + 1,
+                  updatedAt
+                });
+              tx.oncomplete = () => resolve();
+              tx.onerror = () =>
+                reject(tx.error ?? new Error('Store write failed'));
+            });
+          } finally {
+            db.close();
+          }
+        }, projectId);
+      };
+      await page.goto('/');
+      await libraryShown(page);
+      await dropRefusedSpline(page, true);
+      await expectRefusedIntoTrash(page);
+      expect(edits).toBe(1);
+
+      await page.reload();
+      await libraryShown(page);
+      await expect(tileNames(page)).toHaveCount(0);
+      await openShelf(page, 'Trash');
+      await expect(tileNames(page)).toHaveText(['spline edited']);
+      await page.getByRole('button', { name: 'Restore spline edited' }).click();
+      await openShelf(page, 'Projects');
+      await expect(tileNames(page)).toHaveText(['spline edited']);
+      await page.reload();
+      await libraryShown(page);
+      await expect(tileNames(page)).toHaveText(['spline edited']);
+      if (place === 'another tab') {
+        // The document itself, not only its tile.
+        await page.locator('.start-tile-project').first().click();
+        await expect(
+          page.getByRole('button', { name: 'Rename project spline edited' })
+        ).toBeVisible();
+      }
+      expect(deleted).toEqual([]);
+    }
+  );
+}
+
+// A save point leaves the document's version as it was, so the version alone
+// would call this project untouched.
+for (const account of [false, true]) {
+  test(
+    `a save point named while a refused import reads keeps its project${account ? ', in the account too' : ''}`,
+    { tag: '@ci-smoke' },
+    async ({ page }) => {
+      test.setTimeout(90_000);
+      if (account) await stubApi(page);
+      else await stubAnonymousApi(page);
+      if (account) await stubAccountLibrary(page);
+      // The file is read only once the save point is made.
+      await page.addInitScript(() => {
+        const read = File.prototype.text;
+        const released = new Promise<void>((resolve) =>
+          window.addEventListener('test:read-file', () => resolve())
+        );
+        File.prototype.text = async function (this: File) {
+          await released;
+          return read.call(this);
+        };
+      });
+      await page.goto('/');
+      await libraryShown(page);
+      await dropRefusedSpline(page, account);
+      const rename = page.getByRole('button', {
+        name: 'Rename project spline'
+      });
+      await expect(rename).toBeVisible();
+      await page.keyboard.press('ControlOrMeta+Shift+s');
+      const dialog = page.getByRole('dialog', { name: 'Name this save' });
+      await dialog.getByLabel('Save name').fill('Before the outline');
+      await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+      await expect(
+        page.getByText(/^Made (a )?save point/).first()
+      ).toBeVisible();
+
+      await page.evaluate(() =>
+        window.dispatchEvent(new Event('test:read-file'))
+      );
+      await expect(page.getByText(/SPLINE \(degree 4\)/).first()).toBeVisible({
+        timeout: 30_000
+      });
+      await page.getByTitle('Back to projects').click();
+      await libraryShown(page);
+      await expect(tileNames(page)).toHaveText(['spline']);
+    }
+  );
+}
+
+// Home shows the project's tile while it waits for the account's listing.
+test(
+  'a refused import keeps its project when it is opened again before the Library is listed',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    test.setTimeout(90_000);
+    await stubApi(page);
+    const library = await stubAccountLibrary(page);
+    await page.goto('/');
+    await libraryShown(page);
+    let answerListing = () => {};
+    const listing = new Promise<void>((resolve) => (answerListing = resolve));
+    let answerOpening = () => {};
+    const opening = new Promise<void>((resolve) => (answerOpening = resolve));
+    let opened = false;
+    library.onList = () => listing;
+    await page.route('**/api/projects/*', async (route) => {
+      if (route.request().method() !== 'GET') return route.fallback();
+      opened = true;
+      await opening;
+      return route.fallback();
+    });
+    await dropRefusedSpline(page, true);
+    await expect(tileNames(page)).toHaveText(['spline'], { timeout: 30_000 });
+    await page.locator('.start-tile-project').first().click();
+    await expect.poll(() => opened).toBe(true);
+
+    // The listing answers while the project is still loading.
+    const listed = page.waitForResponse(
+      (response) => new URL(response.url()).pathname === '/api/projects'
+    );
+    answerListing();
+    await listed;
+    await page.waitForTimeout(500);
+    answerOpening();
+    await expect(
+      page.getByRole('button', { name: 'Rename project spline' })
+    ).toBeVisible();
+    expect(library.patched).toEqual([]);
+    await page.getByTitle('Back to projects').click();
+    await libraryShown(page);
+    await expect(tileNames(page)).toHaveText(['spline']);
+  }
+);
 
 // I14: renaming meant opening the project; copies of a sample kept "Demo ·".
 test(
