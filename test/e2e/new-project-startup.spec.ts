@@ -138,7 +138,9 @@ test('refused creation returns to the library with the error and allows retry', 
       : route.fallback()
   );
   await page.getByRole('button', { name: 'New project', exact: true }).click();
-  await expect(page.getByText('Creation refused for this test.')).toBeVisible();
+  await expect(page.locator('.toast-message')).toHaveText(
+    'Creation refused for this test.'
+  );
   await expect(
     page.getByRole('button', { name: 'New project', exact: true })
   ).toBeEnabled();
