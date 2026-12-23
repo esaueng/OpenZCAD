@@ -44,6 +44,33 @@ export function isOffline(): boolean {
   return typeof navigator !== 'undefined' && navigator.onLine === false;
 }
 
+/**
+ * How long after a reconnect a failed download is still put down to the
+ * connection. Browsers report `online` before requests get through, and can
+ * deliver the failure of a download begun offline after it.
+ */
+export const RECONNECT_SETTLE_MS = 2_000;
+const RECONNECT_RETRY_MS = 250;
+
+let wasOffline = isOffline();
+let settledAt = 0;
+
+/** True while offline and for {@link RECONNECT_SETTLE_MS} after it. */
+function connectionUnsettled(): boolean {
+  if (isOffline()) wasOffline = true;
+  else if (wasOffline) {
+    wasOffline = false;
+    settledAt = performance.now() + RECONNECT_SETTLE_MS;
+  }
+  return wasOffline || performance.now() < settledAt;
+}
+
+if (typeof window !== 'undefined') {
+  // Read on both, so an interruption counts even when nothing failed in it.
+  window.addEventListener('offline', connectionUnsettled);
+  window.addEventListener('online', connectionUnsettled);
+}
+
 /** Resolves on the next `online` event, or at once when already online. */
 export function waitForOnline(): Promise<void> {
   return new Promise<void>((resolve) => {
@@ -71,6 +98,8 @@ const retryingFailures = new WeakSet<object>();
  * app shell — and the state stayed after the connection returned. A browser
  * that re-fetches a failed dynamic import (Chromium does) recovers here; one
  * that does not fails again once online, and only then reports.
+ * The tries go on until the connection has settled, so a chunk that is
+ * really gone still fails then.
  */
 export async function loadRetryingOnReconnect<T>(
   load: () => Promise<T>
@@ -79,11 +108,13 @@ export async function loadRetryingOnReconnect<T>(
     try {
       return await load();
     } catch (error) {
-      if (!isChunkLoadError(error) || !isOffline()) throw error;
+      if (!isChunkLoadError(error) || !connectionUnsettled()) throw error;
       if (typeof error === 'object' && error !== null) {
         retryingFailures.add(error);
       }
-      await waitForOnline();
+      if (isOffline()) await waitForOnline();
+      else
+        await new Promise((resolve) => setTimeout(resolve, RECONNECT_RETRY_MS));
     }
   }
 }
@@ -104,7 +135,8 @@ export async function loadWhenOnline<T>(load: () => Promise<T>): Promise<T> {
   return load();
 }
 
-type StaleChunkListener = () => void;
+/** `unsettled`: it failed offline, or before a reconnect had settled. */
+type StaleChunkListener = (unsettled: boolean) => void;
 const listeners = new Set<StaleChunkListener>();
 
 /** Reports a chunk-load symptom, not proof of a newer deployment. */
@@ -115,9 +147,12 @@ export function onStaleChunk(listener: StaleChunkListener): () => void {
   };
 }
 
-export function reportStaleChunk(error?: unknown): void {
+export function reportStaleChunk(
+  error?: unknown,
+  unsettled = isOffline()
+): void {
   if (error !== undefined) refreshFailedChunk(error);
-  for (const listener of listeners) listener();
+  for (const listener of listeners) listener(unsettled);
 }
 
 /**
@@ -249,10 +284,12 @@ export function watchPreloadErrors(target: Window = window): () => void {
     // Vite announces the failure before the import rejects with this same
     // error; decide once the rejection has reached its importer, so a
     // warm-up's failure can be told apart from one the user is waiting on.
+    // The connection may return before then, so its state is read now.
+    const unsettled = connectionUnsettled();
     const timer = window.setTimeout(() => {
       timers.delete(timer);
       if (!isSpeculativeFailure(error) && !isRetrying(error)) {
-        reportStaleChunk(error);
+        reportStaleChunk(error, unsettled);
       }
     }, 0);
     timers.add(timer);

@@ -4979,7 +4979,12 @@ export function App() {
       watch.checkNow();
     };
     window.addEventListener('online', onOnline);
-    const stopStale = onStaleChunk(() => {
+    const stopStale = onStaleChunk((unsettled) => {
+      // The connection failed it and is back: nothing to reload for.
+      if (unsettled && !isOffline()) {
+        watch.checkNow();
+        return;
+      }
       if (isOffline()) {
         failedOffline = true;
         if (offlineAnswered) return;
