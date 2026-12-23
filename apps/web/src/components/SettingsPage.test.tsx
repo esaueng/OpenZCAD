@@ -3466,6 +3466,27 @@ describe('settings search inside a closed group', () => {
     );
   });
 
+  it('goes to the found button on Enter without pressing it', async () => {
+    // Enter moved the focus onto Sign out during its own keydown, so the
+    // same press activated it and ended the session.
+    const user = userEvent.setup();
+    const onLogout = vi.fn();
+    renderSettings(null, {
+      onLogout,
+      session: {
+        userId: toUserId('user_search_enter'),
+        displayName: 'person',
+        mode: 'email-code'
+      }
+    });
+    await user.type(screen.getByLabelText('Find a setting'), 'sign out{Enter}');
+    expect(screen.getByRole('button', { name: 'Sign out' })).toHaveFocus();
+    expect(onLogout).not.toHaveBeenCalled();
+    expect(
+      screen.queryByRole('button', { name: 'Remove device keys' })
+    ).toBeNull();
+  });
+
   it('opens the fold for its own words, such as the 3D mouse’s maker', async () => {
     const user = userEvent.setup();
     renderSettings();

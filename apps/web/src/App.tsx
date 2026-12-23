@@ -2679,6 +2679,7 @@ import type { SyncEntry } from './lib/syncRun';
 import { useGeometryWorker } from './hooks/useGeometryWorker';
 import { useProjectView } from './hooks/useProjectView';
 import { useAppSettingsSync } from './hooks/useAppSettingsSync';
+import { PROFILE_CONNECTED } from './lib/settingsSaveStatus';
 import { pageTitle, usePageTitle } from './hooks/usePageTitle';
 import {
   useDirectEditCommit,
@@ -19181,7 +19182,7 @@ export function App() {
         setCloudProjectIds(kept.cloudProjectIds());
         setAccountProjectListReached(listed.remoteReached);
       }
-      setSettingsMessage('Cloud profile connected.');
+      setSettingsMessage(PROFILE_CONNECTED);
       setStatus(LIBRARY_MODE_STATUS.cloudReady);
     } catch {
       accountKnown();

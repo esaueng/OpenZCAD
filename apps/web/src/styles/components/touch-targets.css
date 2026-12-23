@@ -390,6 +390,13 @@
     min-height: 44px;
   }
 
+  /* A search's results in Settings' column stand directly on each other. The
+     class outweighs the section rows' rule above, so it has its own. */
+  .settings-nav nav button.settings-nav-match {
+    min-height: 44px;
+    padding-block: 12px;
+  }
+
   .share-link-copy-caret {
     width: 44px;
     justify-content: center;

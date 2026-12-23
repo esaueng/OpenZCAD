@@ -1173,6 +1173,9 @@
 .settings-page[data-shell='compact'] .settings-head-title {
   flex: 1 1 auto;
   min-width: 0;
+  /* As tall as a section's Back beside it: the root's line was 4px shorter,
+     so the title and the × dropped 2px as a section opened. */
+  min-height: var(--compact-target);
   margin: 0;
   font-size: 22px;
   font-weight: var(--fw-semibold);
@@ -1219,6 +1222,9 @@
   /* All the room the title leaves: shared evenly with it, "Saved on this
      device." was cut on a phone. */
   flex: 100 1 0;
+  /* Not the narrow head's, for a line under the title: it lifted the words
+     off the title's middle. */
+  padding: 0;
   overflow: hidden;
   color: var(--color-text-muted);
   font-size: var(--fs-xs);
