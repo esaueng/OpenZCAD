@@ -434,6 +434,10 @@ fieldset.field > legend {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: var(--sp-2);
+  /* An expression's field has its "= 32" line and a number's has none:
+     stretched, the shorter one spread that height through its label and
+     dropped its box below its neighbours'. */
+  align-items: start;
 }
 
 /* A primitive's Position row, and a Move's Move, Rotate and Pivot: one

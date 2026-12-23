@@ -717,7 +717,7 @@
   color: var(--color-surface);
   background: var(--color-accent);
   border-radius: 50%;
-  font-size: 10px;
+  font-size: var(--fs-tab);
   font-weight: var(--fw-bold);
 }
 
@@ -781,21 +781,25 @@
   font-size: var(--fs-mini);
 }
 
+/* Rows as every other list draws them: the names on the figure's own edge,
+   the chosen one's fill reaching past it. */
 .measurement-readings {
   display: grid;
-  margin-top: 6px;
+  gap: 1px;
+  margin: 6px -6px 0;
 }
 
 .measurement-readings button {
   min-height: 26px;
   display: flex;
+  align-items: center;
   justify-content: space-between;
   gap: 8px;
   padding: 3px 6px;
   color: var(--color-text-muted);
   background: none;
   border: 0;
-  border-top: var(--border-thin);
+  border-radius: var(--radius-md);
   font: inherit;
   font-size: var(--fs-xs);
   text-align: left;

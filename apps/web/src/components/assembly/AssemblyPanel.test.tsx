@@ -650,7 +650,7 @@ describe('AssemblyPanel (one left sidebar)', () => {
     expect(getAssemblyRuntime().selectedJointId).toBe('joint_pin');
     rerender();
     const details = screen.getByLabelText('Pivot details');
-    expect(details).toHaveTextContent('Revolute · turns about an axis');
+    expect(details).toHaveTextContent('Revolute · turns on an axis');
     const slider = within(details).getByRole('slider', {
       name: 'Angle slider'
     });
@@ -1200,6 +1200,17 @@ describe('AssemblyPanel (one left sidebar)', () => {
     cancel.focus();
     fireEvent.click(cancel);
     expect(screen.getByRole('button', { name: 'Joint' })).toHaveFocus();
+
+    // J opens it with focus outside the panel, on the Assemble mode button:
+    // the step takes it, and closing gives it back.
+    const mode = document.createElement('button');
+    document.body.append(mode);
+    mode.focus();
+    act(() => assemblyRuntime.openJointTool());
+    expect(document.activeElement).toHaveAttribute('aria-current', 'step');
+    act(() => assemblyRuntime.closeJointTool());
+    expect(mode).toHaveFocus();
+    mode.remove();
 
     fireEvent.click(screen.getByRole('button', { name: /^Pivot/ }));
     rerender();

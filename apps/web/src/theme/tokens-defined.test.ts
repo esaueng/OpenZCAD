@@ -241,6 +241,46 @@ describe('literals the tokens replace', () => {
     ).toEqual([]);
   });
 
+  it('sets nothing under the type scale but the figures inside a mark', () => {
+    // Two marks 14 and 22px tall, where the scale's smallest step does not
+    // fit, and three drawn labels, sized in their drawing's own units.
+    const small = [...css].flatMap(([name, text]) =>
+      [...text.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+        .filter(([, , rules]) =>
+          /font-size:\s*(?:\d|10)(?:\.\d+)?px/.test(rules!)
+        )
+        .map(([, selector]) => `${name}: ${selector!.trim()}`)
+    );
+    expect(small).toEqual([
+      'drawing.css: .drawing-annotation-broken text',
+      'quiet-stage.css: .rail-badge',
+      'quiet-stage.css: .workspace-column .sketch-rail .sketch-dof-chip',
+      'viewport-overlays.css: .cube-face-label',
+      'viewport-overlays.css: .orientation-axis-label'
+    ]);
+  });
+
+  it('dims what is disabled by the one token', () => {
+    // A corner a fillet cannot take stays readable against the sketch.
+    const allowed = ['sketch-mode.css: .sketch-fillet-corner:disabled'];
+    const dims = [...css].flatMap(([name, text]) =>
+      [...text.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+        .filter(
+          ([, selector, rules]) =>
+            /:disabled|aria-disabled|\[inert\]/.test(
+              selector!.replace(/:not\((?:[^()]|\([^()]*\))*\)/g, '')
+            ) && /(?<![-\w])opacity:\s*(?:0?\.\d+|[1-9]\d?%)/.test(rules!)
+        )
+        .map(([, selector]) => `${name}: ${selector!.trim()}`)
+    );
+    expect(dims.filter((entry) => !allowed.includes(entry))).toEqual([]);
+  });
+
+  it('weighs type with the two weights the tokens name', () => {
+    // The HUD's typed-prefix letter and a refusal's headline sit between.
+    expect(found(/font-weight:\s*(?:500|700)\b/g)).toEqual([]);
+  });
+
   it('stacks by name past the shell’s own few layers', () => {
     expect(found(/z-index:\s*\d{3,}/g)).toEqual([]);
   });

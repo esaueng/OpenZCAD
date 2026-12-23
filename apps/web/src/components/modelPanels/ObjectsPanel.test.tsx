@@ -224,6 +224,21 @@ describe('ObjectsPanel', () => {
     expect(
       screen.queryByRole('group', { name: 'Appearance of Plate' })
     ).toBeNull();
+    // Nothing follows it in the page: Tab from its last control goes back to
+    // the row, and so does Shift+Tab from its first.
+    // (Reset is off here, so the opacity is the last.)
+    for (const [last, shift] of [
+      ['Opacity of Plate', false],
+      ['Close appearance of Plate', true]
+    ] as const) {
+      await user.click(swatch);
+      act(() => screen.getByLabelText(last).focus());
+      await user.tab({ shift });
+      expect(
+        screen.queryByRole('group', { name: 'Appearance of Plate' })
+      ).toBeNull();
+      await vi.waitFor(() => expect(swatch).toHaveFocus());
+    }
     // Picking the body closes appearance so the next Escape clears selection.
     await user.click(swatch);
     await user.click(screen.getByRole('button', { name: 'Plate' }));

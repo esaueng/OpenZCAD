@@ -754,6 +754,23 @@
     inset: -8px 0;
   }
 
+  .assembly-panel
+    :is(
+      .assembly-link-button,
+      .assembly-add-button,
+      .assembly-kind-option,
+      .assembly-position-apply,
+      .assembly-position-delete,
+      .assembly-study-action,
+      .assembly-name-field,
+      .assembly-study-rename,
+      .oz-segment,
+      select,
+      input:not([type='checkbox'], [type='radio']),
+      .primary,
+      .secondary,
+      summary
+    ),
   .assembly-tool-button,
   .assembly-row-text-action,
   .assembly-row-main,

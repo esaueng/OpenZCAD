@@ -387,7 +387,7 @@
 
 .relation-glyph-toggle:disabled {
   cursor: default;
-  opacity: 0.4;
+  opacity: var(--opacity-disabled);
 }
 
 .sketch-reference-dimensions {

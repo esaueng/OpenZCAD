@@ -294,7 +294,7 @@
 /* Held while a resolution runs: aria-disabled keeps focus on the choice. */
 .conflict-dialog button[aria-disabled='true'] {
   cursor: not-allowed;
-  opacity: 0.45;
+  opacity: var(--opacity-disabled);
 }
 
 .conflict-dialog-actions {
@@ -484,7 +484,7 @@
 
 .cloud-deletion-confirm[aria-disabled='true'] {
   cursor: not-allowed;
-  opacity: 0.45;
+  opacity: var(--opacity-disabled);
 }
 
 /* ── Name this save (checkpoint naming at save time) ── */
@@ -2472,7 +2472,7 @@ label.sharing-link-mode-option.is-checked {
 .share-link-card-chevron {
   flex: 0 0 auto;
   color: var(--color-text-dim);
-  transition: transform 0.15s;
+  transition: transform var(--dur-fast) var(--ease-out);
 }
 
 .share-link-card-toggle[aria-expanded='true'] .share-link-card-chevron {

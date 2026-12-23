@@ -172,7 +172,7 @@ function sameTabStop(a: Element | null, b: HTMLElement): boolean {
  * Tab, so its unchecked siblings are dropped: counting the unchecked first
  * radio as the first stop let Shift+Tab from the checked one leave the dialog.
  */
-function tabStops(dialog: HTMLElement): HTMLElement[] {
+export function tabStops(dialog: HTMLElement): HTMLElement[] {
   // A control under a `hidden` ancestor (an inactive tab's panel) is not
   // a Tab stop: aiming the wrap at it left focus where it was.
   const candidates = Array.from(

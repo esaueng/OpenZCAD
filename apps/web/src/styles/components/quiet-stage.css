@@ -3879,8 +3879,6 @@ button.command-rail.is-suggested {
 .panel-float-body {
   position: absolute;
   inset: 0;
-  overflow: clip;
-  overflow-clip-margin: 24px;
 }
 
 .panel-float-body.is-scrolling {
@@ -4016,7 +4014,7 @@ button.command-rail.is-suggested {
 
 .panel-float-resize:disabled {
   cursor: default;
-  opacity: 0.4;
+  opacity: var(--opacity-disabled);
 }
 
 .panel-float-resize:disabled:hover {
@@ -5369,7 +5367,7 @@ button.model-panel-grip[aria-expanded='true'] {
 }
 
 .sketch-point-relation:disabled {
-  opacity: 0.45;
+  opacity: var(--opacity-disabled);
   cursor: not-allowed;
 }
 
@@ -6268,9 +6266,9 @@ button.model-panel-grip[aria-expanded='true'] {
   box-sizing: border-box;
   min-height: 24px;
   padding: 0 6px;
-  background: var(--color-bg);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
+  background: var(--field-bg);
+  border: var(--field-border);
+  border-radius: var(--radius-md);
 }
 
 .in-place-params-grid.is-compact
@@ -6319,9 +6317,9 @@ button.model-panel-grip[aria-expanded='true'] {
   box-sizing: border-box;
   min-height: 24px;
   padding: 0 6px;
-  background: var(--color-bg);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
+  background: var(--field-bg);
+  border: var(--field-border);
+  border-radius: var(--radius-md);
 }
 
 .in-place-params-section.is-boxed

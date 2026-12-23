@@ -729,7 +729,7 @@
 
 .diagnostic-note strong {
   color: var(--color-text);
-  font-weight: 500;
+  font-weight: var(--fw-medium);
 }
 
 :is(.diagnostic-row, .diagnostic-note) > span {
@@ -800,17 +800,6 @@
   .object-row .row-visibility,
   .body-row .row-visibility {
     opacity: 1;
-  }
-
-  /* Always there, so in the row rather than over the name's end. */
-  .row-hover-actions {
-    position: static;
-    margin-top: 0;
-    height: auto;
-  }
-
-  :is(.body-row, .object-folder-row) > .body-row-main {
-    padding-inline-end: 6px !important;
   }
 }
 
@@ -988,7 +977,7 @@
 
 /* Held while an exact check runs, Resume's own included. */
 .history-resume:disabled {
-  opacity: 0.5;
+  opacity: var(--opacity-disabled);
   cursor: progress;
 }
 
@@ -1049,7 +1038,7 @@
   padding: 0 8px;
   color: var(--color-text-subtle);
   background: var(--field-bg);
-  border: 1px solid var(--field-border);
+  border: var(--field-border);
   border-radius: var(--radius-md);
 }
 

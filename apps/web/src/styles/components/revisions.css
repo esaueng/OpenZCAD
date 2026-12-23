@@ -20,6 +20,9 @@
 /* Two lines: the name, then when and where it was saved, with the row's
    actions laid over the end of the second line while the row is in use. */
 .revision-row {
+  /* The middle of the name's line, where its dot stands on the rail. A
+     layout that makes the name taller moves the mark with it. */
+  --revision-mark: 11px;
   position: relative;
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr) max-content;
@@ -45,12 +48,12 @@
 }
 
 .revision-row:first-child::before {
-  top: 11px;
+  top: var(--revision-mark);
 }
 
 .revision-row:last-child::before {
   bottom: auto;
-  height: 11px;
+  height: var(--revision-mark);
 }
 
 .revision-row:only-child::before {
@@ -59,7 +62,7 @@
 
 .revision-dot {
   position: absolute;
-  top: 8px;
+  top: calc(var(--revision-mark) - 3px);
   left: 2px;
   width: 7px;
   height: 7px;

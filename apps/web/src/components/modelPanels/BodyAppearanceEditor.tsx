@@ -13,6 +13,7 @@ import {
   type DerivedBodyRepresentation
 } from '@openzcad/shared';
 import { useTouchFrame } from '../../hooks/useWorkspaceShell';
+import { tabStops } from '../../lib/useModalFocus';
 import { ColorPicker } from '../ColorPicker';
 import type { BodyAppearancePreview } from '../ModelViewer';
 
@@ -174,10 +175,21 @@ export function BodyAppearanceEditor({
       role="group"
       tabIndex={-1}
       aria-label={`Appearance of ${body.name}`}
+      onKeyDown={(event) => {
+        // Tab past the last control, or back over the first, closes the
+        // editor and goes on from the row. The editor is the last thing in
+        // the page, so there Tab leaves the page: focus fell to <body> with
+        // the editor still open.
+        if (event.key !== 'Tab') return;
+        const stops = tabStops(event.currentTarget);
+        if (event.target !== stops.at(event.shiftKey ? 0 : -1)) return;
+        event.preventDefault();
+        dismiss(true);
+      }}
       onBlur={(event) => {
-        // Tab went past the last control, or back over the first: the editor
-        // goes with the focus rather than staying open behind it. Focus that
-        // went nowhere is a press, which the listener above answers.
+        // Focus moved elsewhere in the page: the editor goes with it rather
+        // than staying open behind it. Focus that went nowhere is a press,
+        // which the listener above answers.
         const next = event.relatedTarget;
         if (
           next instanceof Node &&

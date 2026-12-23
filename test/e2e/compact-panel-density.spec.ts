@@ -163,6 +163,29 @@ for (const size of [PORTRAIT, LANDSCAPE]) {
       const rowBox = await box(body.locator('.body-row-main').first());
       const toggleBox = await box(toggle);
       expect(toggleBox.bottom - toggleBox.top).toBe(rowBox.bottom - rowBox.top);
+      // A row's actions stand in it, level with its name and its swatch and
+      // clear of both: laid over the row, Hide sat on the swatch.
+      const parts = [
+        '.body-row-main',
+        '.row-hover-actions button',
+        '.object-color-swatch'
+      ].map((part) => body.locator('.body-row').first().locator(part));
+      const line = (
+        await Promise.all(
+          parts.map(async (part) =>
+            Promise.all((await part.all()).map((one) => box(one)))
+          )
+        )
+      ).flat();
+      expect(line.length).toBeGreaterThan(3);
+      for (const [index, part] of line.entries()) {
+        expect((part.top + part.bottom) / 2).toBeCloseTo(
+          (rowBox.top + rowBox.bottom) / 2,
+          0
+        );
+        if (index)
+          expect(part.left).toBeGreaterThanOrEqual(line[index - 1]!.right);
+      }
 
       // N9: Revisions' actions in secondary type with 18px glyphs, the time
       // not in mono, and "This device" said once, not on every row. A
@@ -172,6 +195,12 @@ for (const size of [PORTRAIT, LANDSCAPE]) {
       await settled(page);
       expect(await smallTargets(page, '.compact-panel-body')).toEqual([]);
       await expect(body.locator('.revision-action').first()).toBeHidden();
+      // Its mark on the rail stands on the middle of its name.
+      const dot = await box(body.locator('.revision-dot').first());
+      const name = await box(body.locator('.revision-reason').first());
+      expect(
+        Math.abs((dot.top + dot.bottom) / 2 - (name.top + name.bottom) / 2)
+      ).toBeLessThanOrEqual(1);
       const time = body.locator('.revision-time').first();
       await expect(time).toHaveCSS('font-size', '13px');
       expect(

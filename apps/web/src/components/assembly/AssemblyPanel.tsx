@@ -226,24 +226,31 @@ export function AssemblyPanel(props: AssemblyPanelProps) {
   const setup = useAssemblyRuntime((s) => s.motionSetup !== null);
   const gearMesh = useAssemblyRuntime((s) => s.gearMesh !== null);
   const hasParts = (document.assembly?.components.length ?? 0) > 0;
-  // Add joint takes the panel over, and the button that opened it with it:
-  // focus goes to its first step, and back to Joint once it closes, rather
-  // than to <body>.
+  // Add joint takes the panel over: focus goes to its first step, wherever
+  // it was (J opens it from anywhere). Once it closes, focus goes back to
+  // what had it, or to Joint where the panel's own button opened it and went
+  // with the lists, rather than to <body>.
   const panelRef = useRef<HTMLElement | null>(null);
   const toolWasOpen = useRef(tool);
+  const toolOpener = useRef<Element | null>(null);
   useEffect(() => {
     if (toolWasOpen.current === tool) return;
     toolWasOpen.current = tool;
     const panel = panelRef.current;
-    const page = panel?.ownerDocument;
-    if (!panel || page?.activeElement !== page?.body) return;
-    panel
-      .querySelector<HTMLElement>(
-        tool
-          ? '.assembly-step[aria-current]'
-          : '.assembly-panel-header .assembly-tool-button'
-      )
-      ?.focus({ preventScroll: true });
+    if (!panel) return;
+    const { activeElement, body } = panel.ownerDocument;
+    let target: Element | null;
+    if (tool) {
+      toolOpener.current = activeElement === body ? null : activeElement;
+      if (panel.contains(activeElement)) return;
+      target = panel.querySelector('.assembly-step[aria-current]');
+    } else {
+      if (activeElement !== body) return;
+      target = toolOpener.current?.isConnected
+        ? toolOpener.current
+        : panel.querySelector('.assembly-panel-header .assembly-tool-button');
+    }
+    if (target instanceof HTMLElement) target.focus({ preventScroll: true });
   }, [tool]);
   return (
     <aside ref={panelRef} className="assembly-panel" aria-label="Assembly">

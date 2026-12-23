@@ -106,6 +106,11 @@ interface MeasurementDockProps {
   onExport(): void;
 }
 
+/** Whether a reading's second line adds to its name rather than repeating it. */
+function saysMore(detail: string | undefined, name: string): boolean {
+  return !!detail && detail !== name;
+}
+
 /** How long an update must run before the dock marks its rows as updating. */
 export const MEASUREMENT_UPDATING_MS = 400;
 
@@ -274,7 +279,7 @@ export function MeasurementDock({
           <output className="measurement-live-value" aria-live="polite">
             {primary.formatted.value}
           </output>
-          {primary.formatted.detail ? (
+          {saysMore(primary.formatted.detail, primary.title) ? (
             <small className="measurement-live-detail">
               {primary.formatted.detail}
             </small>
@@ -576,7 +581,8 @@ export function MeasurementDock({
                         <span className="measurement-row-value">
                           {updating ? 'Updating…' : formatted.value}
                         </span>
-                        {!updating && formatted.detail ? (
+                        {!updating &&
+                        saysMore(formatted.detail, entry.label) ? (
                           <small className="measurement-row-note">
                             {formatted.detail}
                           </small>
