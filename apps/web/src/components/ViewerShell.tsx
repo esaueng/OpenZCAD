@@ -109,11 +109,7 @@ import type {
   TopologySelection
 } from '@openzcad/shared';
 import type { ViewportCameraState } from '../lib/workspaceSession';
-import type {
-  Measurement,
-  MeasurementDisplayOptions,
-  MeasurementViewportAnnotation
-} from '../lib/measurements';
+import type { MeasurementViewportAnnotation } from '../lib/measurements';
 import type { RegionPickData } from './viewer/regionOverlay';
 import type { SelectionCalloutContent } from '../lib/selectionCallout';
 import {
@@ -141,13 +137,9 @@ type MeasurementCloudSyncState = readonly [
   projectId: string | undefined,
   enabled: boolean | undefined,
   cloudProjectIds: ReadonlySet<string>,
-  hydratedProjectId: string | null,
-  measurements: readonly Measurement[],
-  display: MeasurementDisplayOptions,
-  setMeasurements: MeasurementCloudSyncAgentProps['setMeasurements'],
-  setUnit: MeasurementCloudSyncAgentProps['setUnit'],
-  setPrecision: MeasurementCloudSyncAgentProps['setPrecision'],
-  setRadialDisplay: MeasurementCloudSyncAgentProps['setRadialDisplay'],
+  record: MeasurementCloudSyncAgentProps['record'] | null,
+  savedRef: MeasurementCloudSyncAgentProps['savedRef'],
+  applyRecord: MeasurementCloudSyncAgentProps['applyRecord'],
   loadLocal: MeasurementCloudSyncAgentProps['loadLocal'],
   saveLocal: MeasurementCloudSyncAgentProps['saveLocal']
 ];
@@ -1048,11 +1040,12 @@ export function ViewerShell({
     ((radius: number | null) => void) | null
   >(null);
   const cloudProjectId = measurementCloudSync?.[0];
+  const measurementRecord = measurementCloudSync?.[3];
   const cloudEnabled =
     cloudProjectId &&
     measurementCloudSync[1] &&
     measurementCloudSync[2].has(cloudProjectId) &&
-    measurementCloudSync[3] === cloudProjectId;
+    measurementRecord?.projectId === cloudProjectId;
 
   const compactAnalysis = useContext(CompactAnalysisSlotContext);
   const analysisPanel =
@@ -1137,14 +1130,11 @@ export function ViewerShell({
       {cloudEnabled ? (
         <MeasurementCloudSyncAgent
           projectId={cloudProjectId}
-          measurements={measurementCloudSync[4]}
-          display={measurementCloudSync[5]}
-          setMeasurements={measurementCloudSync[6]}
-          setUnit={measurementCloudSync[7]}
-          setPrecision={measurementCloudSync[8]}
-          setRadialDisplay={measurementCloudSync[9]}
-          loadLocal={measurementCloudSync[10]}
-          saveLocal={measurementCloudSync[11]}
+          record={measurementRecord}
+          savedRef={measurementCloudSync[4]}
+          applyRecord={measurementCloudSync[5]}
+          loadLocal={measurementCloudSync[6]}
+          saveLocal={measurementCloudSync[7]}
         />
       ) : null}
       <ModelViewer
