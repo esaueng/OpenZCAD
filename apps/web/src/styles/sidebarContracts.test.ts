@@ -58,6 +58,15 @@ describe('row actions without a pointer', () => {
     // And no sheet has to take the overlay back for touch.
     expect(touchBlock(sheet('sidebar.css'))).not.toContain('row-hover-actions');
   });
+
+  it('stay on a picked body, whose name gives way to them', () => {
+    const css = sheet('viewport-overlays.css');
+    const inUse = '.body-row:is(:hover, :has(:focus-visible), .selected)';
+    expect(css).toContain(`${inUse} .row-visibility,`);
+    expect(rule(css, `${inUse} > .body-row-main`)).toMatch(
+      /padding-inline-end:\s*78px/
+    );
+  });
 });
 
 describe('revision list', () => {

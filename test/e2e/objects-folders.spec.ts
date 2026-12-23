@@ -283,7 +283,12 @@ for (const operation of ['Union', 'Subtract', 'Intersect'] as const) {
       await expect(bar).toHaveClass(/\brefused\b/, { timeout: 30_000 });
       await expect(bar.getByRole('button', { name: /Done/ })).toBeDisabled();
     } else {
-      await expect(bar).toContainText('2 bodies');
+      // The row names both operands where it would only have counted them.
+      await expect(bar).toContainText(
+        operation === 'Union'
+          ? 'Join Base and Lug'
+          : 'Keep what Base and Lug share'
+      );
       await expect(bar.getByRole('button', { name: /Done/ })).toBeEnabled({
         timeout: 30_000
       });

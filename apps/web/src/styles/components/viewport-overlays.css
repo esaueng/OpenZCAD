@@ -260,11 +260,11 @@
   flex: 0 0 auto;
 }
 
-/* A state that is on keeps its icon with nothing over the row: hidden here,
-   isolated below. */
+/* A picked body offers its actions without a pointer over it, and a state that
+   is on keeps its icon: hidden here, isolated below. */
 .feature-row:hover .row-visibility,
 .object-row:is(:hover, :has(:focus-visible)) .row-visibility,
-.body-row:is(:hover, :has(:focus-visible)) .row-visibility,
+.body-row:is(:hover, :has(:focus-visible), .selected) .row-visibility,
 .row-visibility.is-hidden,
 .row-visibility:focus-visible {
   opacity: 1;
@@ -283,8 +283,8 @@
   gap: 1px;
 }
 
-/* With one they are laid over the end of the name while it is over the row:
-   at rest they take no room, so a name is cut only by the panel's own
+/* With one they are laid over the end of the name while it is over the row or
+   the body is picked: at rest they take no room, so a name is cut only by the panel's own
    width; it gives way while the icons show. */
 @media (hover: hover) {
   .row-hover-actions {
@@ -300,7 +300,7 @@
     right: 26px;
   }
 
-  .body-row:is(:hover, :has(:focus-visible)) > .body-row-main {
+  .body-row:is(:hover, :has(:focus-visible), .selected) > .body-row-main {
     padding-inline-end: 78px;
   }
 
@@ -308,11 +308,12 @@
     padding-inline-end: 53px;
   }
 
-  .body-row:not(:hover, :has(:focus-visible)).hidden-body > .body-row-main {
+  .body-row:not(:hover, :has(:focus-visible), .selected).hidden-body
+    > .body-row-main {
     padding-inline-end: 28px;
   }
 
-  .body-row:not(:hover, :has(:focus-visible)):has(
+  .body-row:not(:hover, :has(:focus-visible), .selected):has(
       > .row-hover-actions > .row-visibility.is-active
     )
     > .body-row-main {
