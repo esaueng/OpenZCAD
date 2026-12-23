@@ -126,6 +126,8 @@ export interface PlanePickerRig {
    * sketch it starts will actually land rather than always at the origin.
    */
   setOffset(offset: number): void;
+  /** The panels' outer corners in the world, as they stand now. */
+  corners(): THREE.Vector3[];
   /**
    * World points on a panel that a ray from `camera` picks over any other
    * panel (see preferredGhostHit), from the outer corner inward. For tests that click a ghost
@@ -479,6 +481,16 @@ export function buildPlanePickerRig(
     setScale(worldPerPixel) {
       group.scale.setScalar(Math.max(worldPerPixel, MIN_WORLD_PER_PIXEL));
       applyOffset();
+    },
+    corners() {
+      group.updateMatrixWorld(true);
+      return [...panels.values()].flatMap(({ holder }) =>
+        [0, EXTENT_PX].flatMap((x) =>
+          [0, EXTENT_PX].map((y) =>
+            new THREE.Vector3(x, y, 0).applyMatrix4(holder.matrixWorld)
+          )
+        )
+      );
     },
     exposedPoints(plane, camera) {
       const exposed: THREE.Vector3[] = [];

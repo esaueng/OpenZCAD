@@ -95,9 +95,15 @@ import {
 import type { SketchEditOverlay } from '../hooks/useSketchEditPreview';
 import {
   alreadyFacesSketch,
+  centredSketchPose,
   clearSketchPose,
   drawnPose,
-  sketchReturnUp
+  sameSketchObjects,
+  screenSlide,
+  sketchClearMove,
+  sketchReturnUp,
+  slideIntoStage,
+  withRelationsLane
 } from './viewer/sketchCamera';
 import { sketchObjectsInBox } from '../lib/sketch/boxSelect';
 import {
@@ -4121,26 +4127,46 @@ export function ModelViewer({
   sketchModeRef.current = sketchMode;
   // I40: selecting sketch geometry opens its editor beside the rail, over
   // the canvas. When that card lands on the selection it edits, the view
-  // pans the selection clear of it, once per selection.
+  // pans the selection clear of it, once per selection, and again when a
+  // dimension or a size entered there moves or grows it (`resized`).
   // Returns false while the editor has not laid out yet.
-  const keepSketchSelectionClearRef = useRef<(() => boolean) | null>(null);
+  const keepSketchSelectionClearRef = useRef<
+    ((resized: boolean) => boolean) | null
+  >(null);
   const selectedSketchObjectId = sketchMode?.selectedObjectId ?? null;
+  // The list is made anew for every tool, snap or selection change; only an
+  // edit gives an object new data.
+  const sketchObjectsRef = useRef(sketchMode?.objects);
+  if (!sameSketchObjects(sketchObjectsRef.current, sketchMode?.objects))
+    sketchObjectsRef.current = sketchMode?.objects;
+  const sketchObjects = sketchObjectsRef.current;
+  const clearedSketchObjectRef = useRef<string | null>(null);
+  /** A drag's own commit is on its way: the hand chose where the shape is. */
+  const sketchPlacedByHandRef = useRef(false);
   useEffect(() => {
+    const resized = clearedSketchObjectRef.current === selectedSketchObjectId;
+    clearedSketchObjectRef.current = selectedSketchObjectId;
+    const placed = sketchPlacedByHandRef.current;
+    sketchPlacedByHandRef.current = false;
     if (!selectedSketchObjectId) return;
+    if (resized && (placed || sketchModeRef.current?.drawing)) return;
     // The editor is loaded on demand, so the first selection can take some
     // frames to show it: look each frame, for about a second.
     let frame = 0;
     let tries = 0;
     const attempt = () => {
       tries += 1;
-      if (keepSketchSelectionClearRef.current?.() !== false || tries > 60) {
+      if (
+        keepSketchSelectionClearRef.current?.(resized) !== false ||
+        tries > 60
+      ) {
         return;
       }
       frame = window.requestAnimationFrame(attempt);
     };
     frame = window.requestAnimationFrame(attempt);
     return () => window.cancelAnimationFrame(frame);
-  }, [selectedSketchObjectId]);
+  }, [selectedSketchObjectId, sketchObjects]);
   const onSelectRegionRef = useRef(onSelectRegion);
   onSelectRegionRef.current = onSelectRegion;
   const onHoverRegionRef = useRef(onHoverRegion);
@@ -6257,7 +6283,7 @@ export function ModelViewer({
       // a typed offset left the viewport awake.
       disposeRetiringOverlays(retiringOverlaysRef.current);
     };
-    keepSketchSelectionClearRef.current = () => {
+    keepSketchSelectionClearRef.current = (resized) => {
       const mode = sketchModeRef.current;
       const object = mode?.selectedObjectId
         ? mode.objects.find(({ id }) => id === mode.selectedObjectId)
@@ -6300,66 +6326,53 @@ export function ModelViewer({
               bottom: Math.max(...screen.map(({ y }) => y))
             };
       };
-      const margin = 24;
-      // The free span runs from the cards to the right lane's rails.
-      const lane = document
+      const railRect = document
         .querySelector('[role="toolbar"][aria-label="Relations"]')
         ?.getBoundingClientRect();
-      const freeLeft = cover.right + margin;
-      const freeRight =
-        (lane && lane.width > 0 ? lane.left : canvasRect.right) -
-        canvasRect.left -
-        margin;
+      const rail =
+        railRect && railRect.width > 0
+          ? {
+              left: railRect.left - canvasRect.left,
+              right: railRect.right - canvasRect.left,
+              top: railRect.top - canvasRect.top,
+              bottom: railRect.bottom - canvasRect.top
+            }
+          : null;
       // One side of a rectangle or polygon is picked, and the card resizes
       // the whole shape: the shape is what has to stay in view, where the
-      // free span can hold it.
+      // room beside the card can hold it.
       const shape = mode.composites?.find(({ edgeIds }) =>
         edgeIds.some((id) => id === object.id)
       );
-      const whole =
-        shape &&
-        boundsOf(
-          mode.objects.filter(({ id }) =>
+      const whole = shape
+        ? mode.objects.filter(({ id }) =>
             shape.edgeIds.some((edgeId) => edgeId === id)
           )
-        );
-      const bounds =
-        whole && whole.right - whole.left <= freeRight - freeLeft
-          ? whole
-          : boundsOf([object]);
-      if (!bounds) return true;
-      const { left, right, top, bottom } = bounds;
-      // Only a selection the cards actually hide moves the view: enough of
-      // it under them that an end or a corner cannot be taken hold of. One
-      // beside the cards, or merely touching them, stays where the user put
-      // it, so a press that follows lands where it was aimed. (A straight
-      // line's box is given some depth to measure.)
-      const pad = 4;
-      const box = {
-        left: left - pad,
-        right: right + pad,
-        top: top - pad,
-        bottom: bottom + pad
+        : [object];
+      const moveFor = (objects: typeof mode.objects, moving = false) => {
+        const bounds = boundsOf(objects);
+        const move =
+          bounds &&
+          sketchClearMove(bounds, cover, rail, canvasRect.width, moving);
+        return bounds && move ? { ...move, bounds } : null;
       };
-      const hiddenWidth = Math.max(
-        0,
-        Math.min(box.right, cover.right) - Math.max(box.left, cover.left)
-      );
-      const hiddenHeight = Math.max(
-        0,
-        Math.min(box.bottom, cover.bottom) - Math.max(box.top, cover.top)
-      );
-      if (hiddenWidth < pad + 12 || hiddenHeight < pad) return true;
-      if (freeRight <= freeLeft) return true;
-      // Its left edge just past the cards when it fits; centred in the
-      // free span when it does not.
-      const deltaX =
-        right - left <= freeRight - freeLeft
-          ? freeLeft - left
-          : (freeLeft + freeRight) / 2 - (left + right) / 2;
-      if (Math.abs(deltaX) < 1) return true;
+      let move = moveFor(whole);
+      if (move && move.scale < 1 && !resized) move = moveFor([object]);
+      if (!move) return true;
       cameraRig.beginPinchDrag();
-      cameraRig.panByPixels(deltaX, 0);
+      if (resized && move.scale < 1) {
+        // A size just entered that no slide can show whole: backed off until
+        // the room beside the card holds it.
+        const { left, right, top, bottom } = move.bounds;
+        cameraRig.zoomByPinch(
+          move.scale,
+          canvasRect.left + (left + right) / 2,
+          canvasRect.top + (top + bottom) / 2
+        );
+        context.activeCamera.updateMatrixWorld();
+        move = moveFor(whole, true);
+      }
+      if (move) cameraRig.panByPixels(move.deltaX, 0);
       cameraRig.endOrbitDrag();
       return true;
     };
@@ -13528,6 +13541,7 @@ export function ModelViewer({
       };
       const rebased = primary.data;
       sketchMoveCommitPendingRef.current = pending;
+      sketchPlacedByHandRef.current = true;
       const settle = (accepted: boolean) => {
         if (sketchMoveCommitPendingRef.current !== pending) {
           return;
@@ -13537,6 +13551,7 @@ export function ModelViewer({
         // draws the result when it lands; redrawing here would flash the
         // old position for a frame first.
         if (!accepted) {
+          sketchPlacedByHandRef.current = false;
           redraw();
         }
       };
@@ -20405,7 +20420,84 @@ export function ModelViewer({
     context.scene.add(rig.group);
     planePickerRigRef.current = rig;
     context.requestRender();
+    // The Sketch tool's chooser asks for one of these planes to be clicked:
+    // they are slid into the room between the rails and below its card, which
+    // covered the edge of Right YZ at 1280 px and the name of Top XY at
+    // 1024. The view comes back once a plane is chosen or the tool put away.
+    // Not in the compact shell, whose sheet asks for its own room.
+    const canvas = context.renderer.domElement;
+    let tries = 0;
+    let framed = false;
+    const frame = () => {
+      tries += 1;
+      const card = canvas
+        .closest('.app-shell:not([data-shell="compact"])')
+        ?.querySelector('.sketch-plane-prompt');
+      if (!card || tries < 3) {
+        // The card is loaded on demand; the planes are sized as drawn.
+        if (tries < 60) waiting = requestAnimationFrame(frame);
+        return;
+      }
+      const stage = measureFitFrame(canvas);
+      const camera = context.activeCamera;
+      camera.updateMatrixWorld();
+      const corners = rig.corners().map((corner) => corner.project(camera));
+      const slide =
+        stage && !cornersOffCanvas(corners) && !context.cameraGestureHeld()
+          ? slideIntoStage(corners, stage)
+          : null;
+      if (!slide) return;
+      framed = true;
+      const { width, height } = canvas.getBoundingClientRect();
+      stageCameraRef.current = {
+        ...stageCameraRef.current,
+        held: {
+          view: context.captureView(),
+          projection: context.projection,
+          at: performance.now(),
+          width,
+          height,
+          model: '',
+          // Given back as it was, whatever the window does meanwhile.
+          whole: false,
+          fit: stageCameraRef.current.fit
+        }
+      };
+      const travel = screenSlide(
+        camera,
+        new THREE.Vector3(),
+        slide.dx,
+        slide.dy
+      );
+      context.startCameraTween(
+        {
+          position: context.camera.position.clone().add(travel),
+          target: context.controls.target.clone().add(travel),
+          near: context.camera.near,
+          far: context.camera.far,
+          ...heldRoll(context.camera)
+        },
+        () => {
+          if (context.projection === 'orthographic') {
+            context.syncOrthographic(false);
+          }
+        },
+        { ease: viewJumpEase }
+      );
+    };
+    let waiting = requestAnimationFrame(frame);
     return () => {
+      cancelAnimationFrame(waiting);
+      if (framed) {
+        // A sketch started from here takes the view held, to come back to.
+        requestAnimationFrame(() => {
+          const { held } = stageCameraRef.current;
+          if (contextRef.current !== context || sketchModeRef.current) return;
+          stageCameraRef.current = { ...stageCameraRef.current, held: null };
+          if (held?.view && !takenSince(held.at, cameraUse(context)))
+            glideToView(context, held.view, held.projection);
+        });
+      }
       context.scene.remove(rig.group);
       rig.dispose();
       if (planePickerRigRef.current === rig) {
@@ -21392,7 +21484,17 @@ export function ModelViewer({
             near: context.camera.near,
             far: context.camera.far
           }
-        : (framedPose ?? clearPose() ?? planePose),
+        : (framedPose ??
+            clearPose() ??
+            centredSketchPose(
+              context.camera,
+              planePose,
+              origin,
+              withRelationsLane(
+                context.renderer.domElement,
+                measureFitFrame(context.renderer.domElement)
+              )
+            )),
       finishEntry,
       { ease: sketchGlideEase, durationMs: SKETCH_GLIDE_MS }
     );

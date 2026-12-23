@@ -113,3 +113,177 @@ export function clearSketchPose(
     .getCenter(new THREE.Vector3());
   return computeNormalToFacePose(camera, points, center, normal, up, stage);
 }
+
+/**
+ * How far the camera travels for what it draws at `anchor` to move by
+ * (`dx`, `dy`) across the canvas, in normalized device coordinates, without
+ * turning or changing size.
+ */
+export function screenSlide(
+  camera: THREE.Camera,
+  anchor: THREE.Vector3,
+  dx: number,
+  dy: number
+): THREE.Vector3 {
+  const moved = anchor.clone().project(camera);
+  moved.set(moved.x + dx, moved.y + dy, moved.z);
+  return anchor.clone().sub(moved.unproject(camera));
+}
+
+/**
+ * `pose`, head-on over a new sketch's origin, slid sideways so the origin
+ * stands midway across `stage`: in the middle of the canvas it was up
+ * against the relations rail with a panel docked at 1024 px, with no room
+ * for the first shape beside it.
+ */
+export function centredSketchPose(
+  camera: THREE.PerspectiveCamera,
+  pose: CameraPose,
+  origin: THREE.Vector3,
+  stage: NdcFrame | undefined
+): CameraPose {
+  if (!stage) return pose;
+  const there = camera.clone();
+  there.position.copy(pose.position);
+  if (pose.up) there.up.copy(pose.up);
+  else there.up.set(0, 0, 1);
+  there.lookAt(pose.target);
+  there.updateMatrixWorld();
+  const slide = screenSlide(
+    there,
+    origin,
+    (stage.minX + stage.maxX) / 2 - origin.clone().project(there).x,
+    0
+  );
+  return {
+    ...pose,
+    position: pose.position.clone().add(slide),
+    target: pose.target.clone().add(slide)
+  };
+}
+
+/** The relations rail and its gap, beside the instrument rail. */
+const RELATIONS_LANE_PX = 50;
+
+/**
+ * `stage` as a sketch leaves it: short of the relations rail, which stands
+ * inside the instrument rail the stage is measured to. The first sketch's is
+ * loaded after its view is set, so until it is there its lane is taken off.
+ */
+export function withRelationsLane(
+  canvas: HTMLElement,
+  stage: NdcFrame | undefined
+): NdcFrame | undefined {
+  const shell = canvas.closest('.app-shell');
+  const { left, width } = canvas.getBoundingClientRect();
+  if (
+    !stage ||
+    !shell ||
+    width <= 0 ||
+    shell.getAttribute('data-shell') === 'compact'
+  )
+    return stage;
+  const rail = shell
+    .querySelector('.sketch-relations')
+    ?.getBoundingClientRect();
+  const maxX = rail?.width
+    ? Math.min(stage.maxX, ((rail.left - left) / width) * 2 - 1)
+    : stage.maxX - (2 * RELATIONS_LANE_PX) / width;
+  return maxX > stage.minX ? { ...stage, maxX } : stage;
+}
+
+/**
+ * How far to slide something drawn at `corners` for it to stand in `stage`,
+ * in normalized device coordinates: along each axis it runs out of, to that
+ * axis's middle. Null when it is in the stage already.
+ */
+export function slideIntoStage(
+  corners: readonly { x: number; y: number }[],
+  stage: NdcFrame
+): { dx: number; dy: number } | null {
+  const along = (values: number[], min: number, max: number) => {
+    const low = Math.min(...values);
+    const high = Math.max(...values);
+    return low >= min && high <= max ? 0 : (min + max) / 2 - (low + high) / 2;
+  };
+  const dx = along(
+    corners.map(({ x }) => x),
+    stage.minX,
+    stage.maxX
+  );
+  const dy = along(
+    corners.map(({ y }) => y),
+    stage.minY,
+    stage.maxY
+  );
+  return dx === 0 && dy === 0 ? null : { dx, dy };
+}
+
+export interface ScreenBox {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+/** Whether two readings of a sketch hold the same objects, unedited. */
+export function sameSketchObjects(
+  a: readonly { id: string; data: unknown }[] | undefined,
+  b: readonly { id: string; data: unknown }[] | undefined
+): boolean {
+  if (!a || !b) return a === b;
+  return (
+    a.length === b.length &&
+    a.every(({ id, data }, i) => b[i]!.id === id && b[i]!.data === data)
+  );
+}
+
+/** The room kept between a sketch's shape and what stands beside it. */
+const SKETCH_CLEAR_MARGIN_PX = 24;
+
+/**
+ * How a sketch's view moves for the shape its card edits, in CSS pixels:
+ * off the card and off the relations rail, whichever hides it, and midway
+ * between them when they leave less room than it takes; `scale` is what
+ * would make it fit there.
+ *
+ * Only a shape they actually hide moves the view: enough of it under them
+ * that an end or a corner cannot be taken hold of. One beside them, or
+ * merely touching, stays where the user put it, so a press that follows
+ * lands where it was aimed. Null leaves the view alone. With `moving`, the
+ * view is on its way already (backed off to fit) and the shape is placed
+ * whether or not it is still hidden.
+ */
+export function sketchClearMove(
+  shape: ScreenBox,
+  cards: ScreenBox,
+  rail: ScreenBox | null,
+  stageRight: number,
+  moving = false
+): { deltaX: number; scale: number } | null {
+  // A straight line's box is given some depth to measure.
+  const pad = 4;
+  const hiddenBy = (cover: ScreenBox) =>
+    Math.min(shape.right + pad, cover.right) -
+      Math.max(shape.left - pad, cover.left) >=
+      pad + 12 &&
+    Math.min(shape.bottom + pad, cover.bottom) -
+      Math.max(shape.top - pad, cover.top) >=
+      pad;
+  const underCards = hiddenBy(cards);
+  // Past the rail is the docked panel beside it, at any height.
+  const underRail =
+    rail !== null && (hiddenBy(rail) || shape.right > rail.right + pad);
+  if (!underCards && !underRail && !moving) return null;
+  const freeLeft = cards.right + SKETCH_CLEAR_MARGIN_PX;
+  const freeRight = (rail ? rail.left : stageRight) - SKETCH_CLEAR_MARGIN_PX;
+  if (freeRight <= freeLeft) return null;
+  const width = shape.right - shape.left;
+  const fits = width <= freeRight - freeLeft;
+  const deltaX = !fits
+    ? (freeLeft + freeRight) / 2 - (shape.left + shape.right) / 2
+    : underCards
+      ? freeLeft - shape.left
+      : freeRight - shape.right;
+  return { deltaX, scale: fits ? 1 : (freeRight - freeLeft) / width };
+}

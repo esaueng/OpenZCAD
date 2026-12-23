@@ -5107,16 +5107,16 @@ button.model-panel-grip[aria-expanded='true'] {
   }
 }
 
-/* The editor is beside the shape it edits, not over the stage: past this
-   height it scrolls. Text being placed keeps its height, for its own
-   fields and Place. */
+/* The editor is one surface beside the shape it edits, as tall as what it
+   holds and no taller than the column's room above. Held to half the window
+   it cut the second card's Apply in a laptop's, and an opened Constraints
+   list showed half a row. Text being placed keeps its own islands. */
 @media (min-width: 641px) {
   .viewer-area
     .workspace-column-float
     .sketch-flyouts:has(> .sketch-entity-dock:only-child):not(
       :has(.sketch-text-card)
     ) {
-    max-height: min(456px, 52dvh);
     padding: 0;
     /* The surface is the scroller's: on the dock inside it, a cut left the
        card with no bottom edge. */
