@@ -140,6 +140,7 @@ import { LatestTask } from './lib/latestTask';
 import { rebuildProgressLabel } from './lib/rebuildProgressLabel';
 import {
   bodyIsolationState,
+  isolatedBodySuccessor,
   persistedHiddenBodyIds,
   releaseIsolationToParameter,
   toggleBodyIsolation,
@@ -425,6 +426,9 @@ import type {
   FeatureWarning,
   FaceGeometry,
   FaceRecognitionSummary,
+  ImportedFeatureEdit,
+  ImportedFeatureExpectation,
+  ImportedFeatureReading,
   ParamValue,
   ConfigurationSet,
   FaceTopology,
@@ -581,7 +585,7 @@ import {
   STALE_CHUNK_MESSAGE,
   type ReloadPrompt
 } from './lib/staleChunk';
-import { lockAccountsExcept } from './lib/e2ee/unlockedKeys';
+import { lockAccountsExcept, unlockedAccount } from './lib/e2ee/unlockedKeys';
 import {
   allowKeySession,
   announceKeySessionChange,
@@ -663,7 +667,6 @@ import { DeferredExactEntry } from './lib/deferredExactEntry';
 import type { SketchSolveStatus } from './components/SketchToolRail';
 import type { SharedLinkCopyDestination } from './components/SharedLinkCopyDialog';
 import {
-  accountSettingsAdopted,
   ApiError,
   api,
   assistantHeldUnsettled,
@@ -1289,6 +1292,7 @@ import {
   withFaceSweepReading,
   type FaceSweepReading
 } from './lib/refusalLanguage';
+import { importedFeatureParameterLabel } from './lib/importedFeatureLabels';
 import { withFeatureRefusalSource } from './lib/refusalSource';
 import { extrudeCapAncestor } from './lib/interaction/extrudeCapAncestry';
 import { updateProfileSelection } from './lib/profileSelection';
@@ -1357,7 +1361,8 @@ import {
 import { useLineageDemand } from './lib/lineageDemand';
 import {
   faceProducingFeature,
-  hasImportedStepFaceSource
+  hasImportedStepFaceSource,
+  isCarriedStepBlend
 } from './lib/faceProducerName';
 import { persistsKernelSession } from './lib/kernelSessionPolicy';
 import {
@@ -1675,6 +1680,8 @@ const reportProjectListingFailure = (error: unknown) =>
 const accountProjectRestoreRun = () => import('./lib/accountProjectRestoreRun');
 /** Settings → Sign out, after its guard (see the module). */
 const signOutRun = () => import('./lib/signOutRun');
+/** The settings refresh after the Worker refused a proposal's route. */
+const settingsRouteMismatchRun = () => import('./lib/settingsRouteMismatchRun');
 /** Library → Redraw project cards, with its regeneration modules. */
 const projectCardRedrawRun = () => import('./lib/thumbnailRegenerationRun');
 
@@ -2813,12 +2820,7 @@ import {
   adoptAccountCopyLocally,
   stampLegacyViewUnits
 } from './lib/adoptAccountCopy';
-import {
-  defaultAppSettings,
-  saveLocalAppSettings,
-  shouldAdoptAccountSettings
-} from './lib/appSettings';
-import { refreshSettingsAfterRouteMismatch } from './lib/cloudSettingsAutosave';
+import { defaultAppSettings } from './lib/appSettings';
 import { useCommandFold } from './hooks/useCommandFold';
 import { sketchEnterAction } from './lib/interaction/sketchEnter';
 import type * as SketchStart from './lib/sketchStart';
@@ -3931,16 +3933,16 @@ export function App() {
   // The callbacks read refs and setters declared further down; they only run
   // from effects and handlers, long after this render has declared them.
   const {
-    bootSettingsRef,
     appSettings,
     setAppSettings,
     appSettingsRef,
-    syncedRevisionRef,
     cloudSettingsAutosaveRef,
     preferencesSave,
     handleAppSettingsChange,
+    handleShownSettingsChange,
     commitPanelWidth,
     endCloudSettingsAutosave,
+    takeAccountSettings,
     syncCloudSettingsSession
   } = useAppSettingsSync({
     api,
@@ -11065,7 +11067,6 @@ export function App() {
     void (async () => {
       try {
         const keySessionRevision = getKeySessionRevision();
-        const startupSettings = appSettingsRef.current;
         const ownsCloudMode = cloudConfigurationReads.current.captureMode();
         const ownsHealthRead = cloudConfigurationReads.current.begin('health');
         const ownsAuthRead = cloudConfigurationReads.current.begin('auth');
@@ -11246,12 +11247,14 @@ export function App() {
             lastSyncedVersionPromise
           ]);
         if (!isCurrent()) return;
-        const merged = (listed?.projects ?? []).map((project) =>
-          withVerifiedShelfMetadata(
-            project,
-            verifiedMetadata.get(project.projectId)
-          )
-        );
+        const withVerified = (projects: ProjectSummary[]) =>
+          projects.map((project) =>
+            withVerifiedShelfMetadata(
+              project,
+              verifiedMetadata.get(project.projectId)
+            )
+          );
+        const merged = withVerified(listed?.projects ?? []);
         const rememberedRemote = rememberedRemoteResult.document;
         const accountOwnsStartupProject = Boolean(
           startupProjectId && listed?.cloudProjectIds.has(startupProjectId)
@@ -11369,7 +11372,16 @@ export function App() {
             activeSession?.userId ?? null
           );
           if (!kept) return;
-          setProjects(kept.projects(merged));
+          // Names verified while the thumbnails were prepared were applied to
+          // the shelf this replaces, so they are applied again here, unless
+          // the account has locked since.
+          setProjects(
+            kept.projects(
+              activeSession && unlockedAccount(activeSession.userId)
+                ? withVerified(merged)
+                : merged
+            )
+          );
           setCloudProjectIds(kept.cloudProjectIds());
           setAccountProjectListReached(listed.remoteReached);
           setCloudAvailable(canUseCloud);
@@ -11390,44 +11402,17 @@ export function App() {
         void remoteSettingsPromise.then((remoteSettings) => {
           if (
             !remoteSettings ||
+            !activeSession ||
             !isCurrent() ||
-            sessionRef.current?.userId !== activeSession?.userId
+            sessionRef.current?.userId !== activeSession.userId
           )
             return;
           accountSettingsRef.current = remoteSettings;
           setAccountSettings(remoteSettings);
-          // Adopting the account copy over an unsaved local change would revert
-          // it silently — for the assistant switch, that reads as the switch
-          // not working at all.
-          if (
-            remoteSettings.synced &&
-            appSettingsRef.current === startupSettings &&
-            shouldAdoptAccountSettings(bootSettingsRef.current)
-          ) {
-            appSettingsRef.current = remoteSettings.settings;
-            setAppSettings(remoteSettings.settings);
-            // Whether or not the autosave has connected yet: the page now
-            // shows an account copy (ADR-024 amendment 2026-11-14).
-            if (activeSession)
-              accountSettingsAdopted(activeSession.userId, remoteSettings);
-            const controller = cloudSettingsAutosaveRef.current;
-            if (controller) {
-              controller.adoptSyncedSettings(
-                remoteSettings.settings,
-                remoteSettings
-              );
-            } else {
-              syncedRevisionRef.current = remoteSettings.revision;
-              saveLocalAppSettings(
-                remoteSettings.settings,
-                remoteSettings.revision
-              );
-            }
-          } else {
+          if (takeAccountSettings(activeSession.userId, remoteSettings)) {
             setSettingsMessage(
               'This device has settings that are not saved to your account yet · saving to cloud profile…'
             );
-            cloudSettingsAutosaveRef.current?.schedule(appSettingsRef.current);
           }
         });
         setSaveState(
@@ -12291,6 +12276,9 @@ export function App() {
       ),
     [partBodies, viewerHiddenBodyIds, localHiddenBodyIds, componentRows]
   );
+  // #2268: the committed document whose bodies partBodies draws, so a body
+  // a Fillet (or another one-to-one feature) replaced keeps its isolation.
+  const isolationSuccessorDocument = viewerRowDocument ?? doc;
   const isolationState = useMemo(
     () =>
       bodyIsolationState(
@@ -12298,18 +12286,24 @@ export function App() {
         hiddenBodyIds,
         localHiddenBodyIds,
         currentBodyIsolation,
-        previewDoc !== null
+        previewDoc !== null,
+        isolationSuccessorDocument
+          ? isolatedBodySuccessor(isolationSuccessorDocument)
+          : undefined
       ),
     [
       partBodies,
       hiddenBodyIds,
       localHiddenBodyIds,
       currentBodyIsolation,
-      previewDoc
+      previewDoc,
+      isolationSuccessorDocument
     ]
   );
   const isolatedBodyId =
-    isolationState.kind === 'active' ? isolationState.bodyId : null;
+    isolationState.kind === 'active' || isolationState.kind === 'moved'
+      ? isolationState.bodyId
+      : null;
   // A hidden set the user replaced, or another project, ends the session
   // permanently: merely hiding the indicator would let an old snapshot revive
   // if the same set returns later.
@@ -12318,6 +12312,20 @@ export function App() {
     (isolationState.kind === 'replaced' || isolationState.kind === 'none')
   )
     setBodyIsolation(null);
+  // The isolated body was replaced one-to-one (#2268): isolation follows it,
+  // keeping the hidden sets it recorded and taking the successor's name.
+  if (currentBodyIsolation && isolationState.kind === 'moved') {
+    const successor = partBodies.find(
+      (body) => body.bodyId === isolationState.bodyId
+    );
+    setBodyIsolation({
+      ...currentBodyIsolation,
+      bodyId: isolationState.bodyId,
+      followed: isolationState.followed,
+      visited: isolationState.visited,
+      bodyName: successor?.name ?? currentBodyIsolation.bodyName
+    });
+  }
   // The committed model took the isolated body away (deleted, consumed,
   // undone, or switched off by a parameter). Before QA 2026-11-14 #17 the
   // session ended silently and left every other body hidden, through a
@@ -12734,10 +12742,25 @@ export function App() {
   const importedFaceRecognitionCache = useRef(
     new Map<string, FaceRecognitionSummary>()
   ).current;
+  // The feature panel's `featureAt` readings, cached like recognition.
+  const importedFeatureReadingCache = useRef(
+    new Map<string, ImportedFeatureReading>()
+  ).current;
+  const carriedStepBlend = useMemo(
+    () =>
+      !!(
+        doc &&
+        !previewDoc &&
+        selectedBody &&
+        renderedSelectedTopology &&
+        isCarriedStepBlend(doc, selectedBody, renderedSelectedTopology)
+      ),
+    [doc, previewDoc, selectedBody, renderedSelectedTopology]
+  );
   const importedFaceRecognitionQuery =
     renderedSelectedTopology?.kind === 'face' &&
     renderedSelectedTopology.hash !== undefined &&
-    selectedBody?.source === 'imported-step' &&
+    (selectedBody?.source === 'imported-step' || carriedStepBlend) &&
     !previewDoc
       ? {
           bodyId: renderedSelectedTopology.bodyId,
@@ -13311,6 +13334,8 @@ export function App() {
     measurements,
     setMeasurements,
     applyStoredMeasurements,
+    measurementRecord,
+    savedMeasurementsRef,
     activeMeasurementId,
     setActiveMeasurementId,
     setMeasurementUnit,
@@ -13785,7 +13810,8 @@ export function App() {
       return null;
     }
     const body = renderedRepresentations[renderedSelectedTopology.bodyId];
-    if (body?.source !== 'imported-step') return null;
+    if (!body || (body.source !== 'imported-step' && !carriedStepBlend))
+      return null;
     if (commandSessionFor(interaction) !== null) return null;
     const featureType = body.topology?.faces.find(
       (face) => face.hash === renderedSelectedTopology.hash
@@ -18958,6 +18984,11 @@ export function App() {
     const activeSession =
       sessionRead.state === 'signed-in' ? sessionRead.session : null;
     organizationBackground.begin(activeSession?.userId ?? null);
+    if (sessionRef.current?.userId !== activeSession?.userId) {
+      // Until the new account's are read, below.
+      accountSettingsRef.current = null;
+      setAccountSettings(null);
+    }
     sessionRef.current = activeSession;
     setSession(activeSession);
     if (!activeSession) {
@@ -18985,6 +19016,9 @@ export function App() {
       }
       accountSettingsRef.current = remoteSettings;
       setAccountSettings(remoteSettings);
+      takeAccountSettings(activeSession.userId, remoteSettings, {
+        refresh: true
+      });
       accountKnown();
       setCollaborationRollout(collaborationCapabilities);
       if (activeSession.userId !== listedAccount) {
@@ -19179,15 +19213,16 @@ export function App() {
    * settings and the opt-in record again and shows what the account holds:
    * the account's copy is taken over this device's only when nothing here
    * is queued, in flight or failed, after a save in flight settles
-   * ({@link refreshSettingsAfterRouteMismatch}). Nothing is resent. A
-   * failed read is dropped: the refusal already says what happened, and
-   * the next send asks again.
+   * (`refreshSettingsAfterRouteMismatch`). Nothing is resent. A failed read,
+   * or a chunk that cannot load, is dropped: the refusal already says what
+   * happened, and the next send asks again.
    */
   async function handleAssistantRouteMismatch() {
     const account = sessionRef.current?.userId ?? null;
     if (!account) return;
     refreshBuiltInAssistantConsent(account, { fresh: true });
-    await refreshSettingsAfterRouteMismatch({
+    const run = await settingsRouteMismatchRun().catch(() => null);
+    await run?.refreshSettingsAfterRouteMismatch({
       controller: cloudSettingsAutosaveRef.current,
       getSettings: () => api.getSettings(),
       isCurrent: () => sessionRef.current?.userId === account,
@@ -19236,23 +19271,7 @@ export function App() {
     accountSettingsRef.current = remoteSettings;
     setAccountSettings(remoteSettings);
     setCollaborationRollout(collaborationCapabilities);
-    if (
-      remoteSettings.synced &&
-      shouldAdoptAccountSettings({
-        settings: appSettingsRef.current,
-        syncedRevision: syncedRevisionRef.current
-      })
-    ) {
-      appSettingsRef.current = remoteSettings.settings;
-      setAppSettings(remoteSettings.settings);
-      accountSettingsAdopted(activeSession.userId, remoteSettings);
-      cloudSettingsAutosaveRef.current?.adoptSyncedSettings(
-        remoteSettings.settings,
-        remoteSettings
-      );
-    } else {
-      cloudSettingsAutosaveRef.current?.schedule(appSettingsRef.current, 0);
-    }
+    takeAccountSettings(activeSession.userId, remoteSettings);
     const kept = keepingLandedCopies(
       listed,
       sessionRef.current?.userId ?? null
@@ -38385,6 +38404,40 @@ export function App() {
     );
   }
 
+  function handleEditImportedFeature(
+    selection: TopologySelection,
+    expect: ImportedFeatureExpectation,
+    edit: ImportedFeatureEdit,
+    featureLabel: string
+  ) {
+    if (!requireExactGeometryReady()) {
+      return;
+    }
+    const subject = featureLabel.toLowerCase();
+    void executeValidatedDirectEdit(
+      commandFactories.directEditBody({
+        name:
+          edit.kind === 'delete'
+            ? `Delete ${subject}`
+            : `Edit ${subject} ${importedFeatureParameterLabel(edit.parameter, edit.stage).toLowerCase()}`,
+        targetBodyId: selection.bodyId,
+        operation: {
+          kind: 'edit-feature',
+          faceHash: selection.hash ?? -1,
+          ...(selection.reference?.kind === 'face'
+            ? { faceReference: selection.reference }
+            : {}),
+          expect,
+          edit
+        }
+      }),
+      selection.bodyId,
+      edit.kind === 'delete'
+        ? `Deleted the ${subject}.`
+        : `Changed the ${subject}'s ${importedFeatureParameterLabel(edit.parameter, edit.stage).toLowerCase()}.`
+    );
+  }
+
   function handleRemoveFaceFeature(
     selection: TopologySelection,
     geometry: FaceGeometry
@@ -42717,7 +42770,7 @@ export function App() {
           encryptedProjectOpen={encryptedProjectOpen || assistantHeldEncrypted}
           documentUnits={doc?.units}
           onDesktopAuthorizationCodeChange={setDesktopAuthorizationCode}
-          onChange={handleAppSettingsChange}
+          onChange={handleShownSettingsChange}
           onCloudFunctionsEnabledChange={handleCloudFunctionsEnabledChange}
           onSaveCredential={(token) =>
             void handleSaveAssistantCredential(token)
@@ -46086,13 +46139,9 @@ export function App() {
               doc.projectId,
               deploymentHealth?.projectMeasurementSyncEnabled,
               cloudProjectIds,
-              measurementHydratedProjectId,
-              measurements,
-              measurementDisplay,
+              measurementRecord,
+              savedMeasurementsRef,
               applyStoredMeasurements,
-              setMeasurementUnit,
-              setMeasurementPrecision,
-              setRadialDisplay,
               loadProjectMeasurements,
               saveProjectMeasurements
             ]}
@@ -47662,6 +47711,7 @@ export function App() {
                 recognitionDocument={previewDoc ?? doc}
                 recognitionQuery={importedFaceRecognitionQuery}
                 recognitionCache={importedFaceRecognitionCache}
+                featureReadingCache={importedFeatureReadingCache}
                 recognitionWorker={geometry}
                 massPropertiesDocument={previewDoc ?? doc}
                 massPropertiesWorker={geometry}
@@ -47859,6 +47909,7 @@ export function App() {
                 }}
                 onResizeThroughHole={handleResizeThroughHole}
                 onRemoveFaceFeature={handleRemoveFaceFeature}
+                onEditImportedFeature={handleEditImportedFeature}
                 onPinFeature={(feature) =>
                   handleSelectFeatureFromTree(feature.id, false)
                 }
@@ -48294,6 +48345,9 @@ export function App() {
                   icon={inPlace.tool ? TOOL_META[inPlace.tool].icon : null}
                   hint={inPlace.hint}
                   refusal={inPlace.refusal}
+                  entryRefusals={inPlace.entryRefusals}
+                  sessionId={inPlace.sessionId}
+                  slots={inPlace.slots}
                   refusalClassification={inPlace.refusalClassification}
                   refusalFeatureName={inPlace.refusalFeatureName}
                   // U11: a kernel refusal says the input it is about; the

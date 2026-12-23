@@ -112,10 +112,14 @@ import { acceptedRecords, recordDigest } from './e2ee/acceptedRecords';
 import type { EncryptedProjectStore } from './e2ee/encryptedProjectStore';
 import { getKeySessionRevision, isCurrentKeySession } from './e2ee/keySession';
 import { prioritizeShelfEntries } from './projectShelf';
-import { loadLocalAppSettings, normalizeAppSettings } from './appSettings';
+import {
+  loadLocalAppSettings,
+  loadLocalAppSettingsFor,
+  normalizeAppSettings,
+  SETTINGS_MERGE_STATE_PREFIX
+} from './appSettings';
 import { mergeSettingsOntoAccount, sameSettings } from './settingsMerge';
 import { accountSettingsMerged } from './accountSettingsEvents';
-import { realmStorageName } from './deploymentRealm';
 
 /** Optional presentation updates; document opens still perform full verification. */
 export interface ProjectListingProgress {
@@ -1619,6 +1623,15 @@ async function acceptedSettingsRecord(userId: string) {
   return accepted;
 }
 
+/** A save not merged onto what the account holds: read it and try again. */
+function settingsRefreshRequired(): ApiError {
+  return new ApiError(
+    409,
+    'Settings changed elsewhere. Reload and try again.',
+    'SETTINGS_REFRESH_REQUIRED'
+  );
+}
+
 /** A sealed save whose key was replaced or locked while it was sealed. */
 function settingsKeyChanged(): ApiError {
   return new ApiError(
@@ -1626,18 +1639,6 @@ function settingsKeyChanged(): ApiError {
     'Your encryption keys changed while settings were saving. Reload and try again.',
     'SETTINGS_REFRESH_REQUIRED'
   );
-}
-
-/** Per visit: whether an account's library is encrypted, for reads only. */
-const libraryEncryptedForReads = new Map<string, Promise<boolean>>();
-
-function libraryEncryptedForRead(userId: string): Promise<boolean> {
-  let known = libraryEncryptedForReads.get(userId);
-  if (!known) {
-    known = encryptsAccountLibrary().catch(() => false);
-    libraryEncryptedForReads.set(userId, known);
-  }
-  return known;
 }
 
 /**
@@ -1677,7 +1678,6 @@ interface SettingsMergeState {
   readable?: AppSettings | null;
 }
 
-const MERGE_STATE_PREFIX = realmStorageName('openzcad.settings.merge.v1');
 /** This visit's copy, for a browser that refuses device storage. */
 const mergeStates = new Map<string, SettingsMergeState | null>();
 
@@ -1685,7 +1685,7 @@ function loadMergeState(userId: string): SettingsMergeState | null {
   if (mergeStates.has(userId)) return mergeStates.get(userId) ?? null;
   try {
     const raw = globalThis.localStorage?.getItem(
-      `${MERGE_STATE_PREFIX}:${userId}`
+      `${SETTINGS_MERGE_STATE_PREFIX}:${userId}`
     );
     const parsed = raw ? (JSON.parse(raw) as SettingsMergeState) : null;
     const state =
@@ -1716,7 +1716,7 @@ function saveMergeState(userId: string, state: SettingsMergeState | null) {
       : null;
   mergeStates.set(userId, kept);
   try {
-    const key = `${MERGE_STATE_PREFIX}:${userId}`;
+    const key = `${SETTINGS_MERGE_STATE_PREFIX}:${userId}`;
     if (kept) globalThis.localStorage?.setItem(key, JSON.stringify(kept));
     else globalThis.localStorage?.removeItem(key);
   } catch {
@@ -1736,7 +1736,7 @@ function dropOtherMergeStates(userId: string): void {
   try {
     const storage = globalThis.localStorage;
     if (!storage) return;
-    const prefix = `${MERGE_STATE_PREFIX}:`;
+    const prefix = `${SETTINGS_MERGE_STATE_PREFIX}:`;
     const stale: string[] = [];
     for (let index = 0; index < storage.length; index += 1) {
       const key = storage.key(index);
@@ -1808,15 +1808,27 @@ export const SETTINGS_SEAL_DEFERRED_CODE = 'SETTINGS_SEAL_DEFERRED';
  * until it can open the account's sealed record. Reported as a failure so
  * the page keeps the edit pending and says it is not in the account yet.
  */
-function sealDeferred(reason: 'locked' | 'unopened' | 'unsigned'): ApiError {
-  return new ApiError(
-    423,
+export class SettingsSealDeferredError extends ApiError {
+  constructor(
+    message: string,
+    /** The revision the readable part saved at; null when nothing did. */
+    readonly savedRevision: number | null
+  ) {
+    super(423, message, SETTINGS_SEAL_DEFERRED_CODE);
+  }
+}
+
+function sealDeferred(
+  reason: 'locked' | 'unopened' | 'unsigned',
+  savedRevision: number | null
+): SettingsSealDeferredError {
+  return new SettingsSealDeferredError(
     reason === 'locked'
       ? 'Saved on this device · unlock encryption to save your private settings to your account.'
       : reason === 'unsigned'
         ? 'Saved on this device · only a device in your device list can save your private settings to your account.'
         : 'Saved on this device · your account’s encrypted settings could not be opened here, so your private settings stay on this device.',
-    SETTINGS_SEAL_DEFERRED_CODE
+    savedRevision
   );
 }
 
@@ -1835,13 +1847,27 @@ async function signSettingsWrite(
   return signing.signSealedSettingsWrite(userId, record, expectedRevision);
 }
 
+/** The account's settings as one read found them. */
+export interface AccountSettingsRead extends AppSettingsResponse {
+  /**
+   * What the account holds, without this device's own values, or null while
+   * this device cannot open the sealed part. Absent when `settings` is
+   * already that.
+   */
+  held?: AppSettings | null;
+  /** Whose settings these are, when the session could be read. */
+  userId?: string;
+}
+
 /**
  * The account's settings. Where the library is encrypted the Worker holds
  * only what it acts on readable (`accountServerSettings`) and the rest in a
  * record sealed under the account key: this device opens it, records what
  * it saw, and keeps its own values for those fields while it cannot open
  * it. Readable settings left from before the account encrypted are sealed
- * on the first read that can, once per visit.
+ * on the first read that can. A read writes to the account
+ * only a record it sealed (`sealedOnly`): on a device that cannot, the
+ * account and its revision stay as they were read.
  */
 async function readAccountSettings(
   options: {
@@ -1853,13 +1879,24 @@ async function readAccountSettings(
      */
     strict?: boolean;
   } = {}
-): Promise<AppSettingsResponse> {
-  const response = await requestJson<AppSettingsResponse>('/api/settings');
+): Promise<AccountSettingsRead> {
+  const answer = await requestJson<AppSettingsResponse>('/api/settings');
   const userId = await sessionUserId();
+  const response: AccountSettingsRead = userId ? { ...answer, userId } : answer;
   if (userId) dropOtherMergeStates(userId);
   if (response.sealedSettings) {
-    const local = loadLocalAppSettings();
-    if (!userId) return { ...response, settings: local };
+    // The readable part is the account's even when the session read failed:
+    // with this device's own, a later save turned sharing back on.
+    if (!userId)
+      return {
+        ...response,
+        settings: withAccountServerSettings(
+          loadLocalAppSettings(),
+          response.settings
+        ),
+        held: null
+      };
+    const local = loadLocalAppSettingsFor(userId);
     // Before this read records anything over the merge state.
     await acceptedSettingsRecord(userId);
     const sealed = await sealedSettingsKeys(userId, options);
@@ -1886,9 +1923,7 @@ async function readAccountSettings(
     const earlier = loadMergeState(userId);
     // Whatever this device shows in place of a record it cannot open is its
     // own, and stays the merge base until the page adopts an account copy it
-    // opened (`accountSettingsAdopted`) or a save catches up. Two devices
-    // that could both open the record follow last-writer-wins on the whole
-    // settings, as accounts that store them readable always have.
+    // opened (`accountSettingsAdopted`) or a save catches up.
     // A locked read still shows the readable part (the sharing switch and
     // the assistant's route) as the Worker holds it, so that is the base
     // for it, not the device's own copy: with the device's, choosing the
@@ -1905,8 +1940,9 @@ async function readAccountSettings(
       revision: response.revision,
       readable: response.settings
     });
-    const shown: AppSettingsResponse = {
+    const shown: AccountSettingsRead = {
       ...response,
+      held: opened && withAccountServerSettings(opened, response.settings),
       settings: withAccountServerSettings(
         opened
           ? base
@@ -1923,10 +1959,12 @@ async function readAccountSettings(
     // write keeps what was read, and the next read (or carry-over) tries
     // again.
     try {
-      return await writeAccountSettings(
+      const resealed = await writeAccountSettings(
         { settings: shown.settings, expectedRevision: response.revision },
-        true
+        true,
+        { sealedOnly: true }
       );
+      return { ...resealed, held: resealed.settings, userId };
     } catch (error) {
       if (options.strict) throw error;
       return shown;
@@ -1943,24 +1981,29 @@ async function readAccountSettings(
   });
   if (!response.synced || response.revision === 0) return response;
   const readable = !holdsOnlyAccountServerSettings(response.settings);
-  if (!(await libraryEncryptedForRead(userId))) return response;
+  // Asked on every read: this tab or another may have turned encryption on
+  // or off since the last one.
+  if (!(await encryptsAccountLibrary().catch(() => false))) return response;
   if (!readable) {
     // Encrypted, but no sealed record yet (only a device with locked keys
     // has written): the rest is this device's own.
     return {
       ...response,
       settings: withAccountServerSettings(
-        loadLocalAppSettings(),
+        loadLocalAppSettingsFor(userId),
         response.settings
-      )
+      ),
+      held: null
     };
   }
   if (!(await sealedSettingsKeys(userId))) return response;
   try {
-    return await writeAccountSettings(
+    const sealed = await writeAccountSettings(
       { settings: response.settings, expectedRevision: response.revision },
-      true
+      true,
+      { sealedOnly: true }
     );
+    return { ...sealed, held: sealed.settings, userId };
   } catch {
     return response;
   }
@@ -1985,6 +2028,25 @@ export async function carryOverAccountSettings(
   await readAccountSettings({ previousKey, strict: true });
 }
 
+/** A settings save as the page asks for it; `base` never leaves the device. */
+export interface AccountSettingsSave extends UpdateAppSettingsRequest {
+  /**
+   * What the account held at `expectedRevision` as far as this device could
+   * open it, where it held a sealed record. A sealed save sends the fields
+   * that differ from it over the account's record.
+   */
+  base?: AppSettings;
+}
+
+interface AccountSettingsWriteOptions {
+  /**
+   * Send the sealed record or nothing: for a read's reseal, which changes
+   * no setting. Falling back to the readable part would raise the revision
+   * past the one the read returns, and every save from it would conflict.
+   */
+  sealedOnly?: boolean;
+}
+
 /**
  * Saves the account's settings. Where its library is encrypted only
  * `accountServerSettings` is sent readable, with the whole settings sealed
@@ -1992,17 +2054,26 @@ export async function carryOverAccountSettings(
  * seen, merged onto the account's record as `SettingsMergeState` says. A
  * device that cannot open the record the account holds (keys locked, or a
  * record it cannot reach) never seals over it: it saves the readable part
- * and reports the rest as kept on this device (SETTINGS_SEAL_DEFERRED). An
- * account whose library rule cannot be read refuses
+ * and reports the rest as kept on this device (SETTINGS_SEAL_DEFERRED). A
+ * record the account still holds once its library is no longer encrypted is
+ * kept the same way, until a device that opens it moves the settings back
+ * to readable storage. An account whose library rule cannot be read refuses
  * (`E2EE_PREFERENCE_UNVERIFIED`) rather than sending everything readable
  * on a guess.
  */
 async function writeAccountSettings(
-  payload: UpdateAppSettingsRequest,
-  knownLibrary?: boolean
+  request: AccountSettingsSave,
+  knownLibrary?: boolean,
+  options: AccountSettingsWriteOptions = {}
 ): Promise<AppSettingsResponse> {
-  const library = knownLibrary ?? (await encryptsAccountLibrary());
-  if (!library) {
+  // The Worker reads a sharing switch that is missing as on.
+  const enabled = request.settings.collaboration?.enabled === true;
+  const payload: AccountSettingsSave = {
+    ...request,
+    settings: { ...request.settings, collaboration: { enabled } }
+  };
+  let library = knownLibrary ?? (await encryptsAccountLibrary());
+  if (!library && !payload.base) {
     try {
       return await requestJson<AppSettingsResponse>('/api/settings', {
         method: 'PATCH',
@@ -2012,30 +2083,40 @@ async function writeAccountSettings(
         })
       });
     } catch (error) {
-      // The account started encrypting since it was asked.
       if (
-        error instanceof ApiError &&
-        error.code === SETTINGS_ENCRYPTION_REQUIRED_CODE
+        !(error instanceof ApiError) ||
+        error.code !== SETTINGS_ENCRYPTION_REQUIRED_CODE
       ) {
-        return writeAccountSettings(payload, true);
+        throw error;
       }
-      throw error;
+      // The account started encrypting since it was asked, or holds a
+      // sealed record this page has not seen. Ask which: only an encrypted
+      // library replaces a record this device never opened.
+      library = await encryptsAccountLibrary();
     }
   }
   const userId = await sessionUserId();
   if (userId) dropOtherMergeStates(userId);
   const sealed = await sealedSettingsKeys(userId);
   try {
-    return await writeSealedAccountSettings(payload, userId, sealed);
+    return await writeSealedAccountSettings(
+      payload,
+      userId,
+      sealed,
+      library,
+      options
+    );
   } finally {
     sealed?.wipe();
   }
 }
 
 async function writeSealedAccountSettings(
-  payload: UpdateAppSettingsRequest,
+  payload: AccountSettingsSave,
   userId: string | null,
-  sealed: Awaited<ReturnType<typeof sealedSettingsKeys>>
+  sealed: Awaited<ReturnType<typeof sealedSettingsKeys>>,
+  library: boolean,
+  options: AccountSettingsWriteOptions
 ): Promise<AppSettingsResponse> {
   let state = userId ? loadMergeState(userId) : null;
   // A record kept without the Worker's readable copy beside it (a state
@@ -2056,11 +2137,7 @@ async function writeSealedAccountSettings(
       // Not refreshed to the revision this save names (the account moved
       // on, or the refresh could not tell whose it was): never seal over a
       // record this device has not opened. A conflict reads and retries.
-      throw new ApiError(
-        409,
-        'Settings changed elsewhere. Reload and try again.',
-        'SETTINGS_REFRESH_REQUIRED'
-      );
+      throw settingsRefreshRequired();
     }
   }
   let theirs: AppSettings | null = null;
@@ -2096,9 +2173,12 @@ async function writeSealedAccountSettings(
     if (theirs && state.readable)
       theirs = withAccountServerSettings(theirs, state.readable);
   }
-  // The account holds a record this device has not opened: keep it.
+  // The account holds a record this device has not opened: keep it. A
+  // superseded one gives way only while the library is encrypted; after
+  // that it may be the only copy of the account's settings, and only a
+  // device that opened it replaces it.
   const keepRecord =
-    !sealed || (Boolean(state?.record) && !theirs && !superseded);
+    !sealed || (Boolean(state?.record) && !theirs && !(superseded && library));
   const readablePatch = (
     settings: AppSettings,
     sealedSettings?: string,
@@ -2109,7 +2189,12 @@ async function writeSealedAccountSettings(
       body: JSON.stringify({
         settings: accountServerSettings(settings),
         expectedRevision: payload.expectedRevision,
-        ...(sealedSettings ? { sealedSettings, recordSignature } : {})
+        ...(sealedSettings ? { sealedSettings, recordSignature } : {}),
+        // Replaces a record this device never opened: only while the
+        // Worker still finds the library encrypted.
+        ...(sealedSettings && superseded
+          ? { replacesSealedSettings: false }
+          : {})
       })
     });
   // Saves the readable part alone and reports the rest kept on this
@@ -2120,8 +2205,10 @@ async function writeSealedAccountSettings(
   const keepOnDevice = async (
     reason: 'locked' | 'unopened' | 'unsigned'
   ): Promise<never> => {
+    if (options.sealedOnly) throw sealDeferred(reason, null);
+    let savedRevision: number | null = null;
     try {
-      await readablePatch(payload.settings);
+      savedRevision = (await readablePatch(payload.settings)).revision;
     } catch (error) {
       if (!(
         error instanceof ApiError && error.code === SETTINGS_SEAL_REQUIRED_CODE
@@ -2129,26 +2216,56 @@ async function writeSealedAccountSettings(
         throw error;
       }
     }
-    throw sealDeferred(reason);
+    throw sealDeferred(reason, savedRevision);
   };
   if (keepRecord) {
     return keepOnDevice(sealed ? 'unopened' : 'locked');
   }
+  const base = payload.base ?? state?.base;
   const settings =
-    theirs && state?.base
-      ? mergeSettingsOntoAccount(state.base, payload.settings, theirs)
+    theirs && base
+      ? mergeSettingsOntoAccount(base, payload.settings, theirs)
       : payload.settings;
   if (!sealed.current()) throw settingsKeyChanged();
+  if (!library && state?.record) {
+    // Readable saves are not merged after this one, so it must already carry
+    // the account's settings: a page that read them locked reads them again.
+    if (!sameSettings(settings, normalizeAppSettings(payload.settings)))
+      throw settingsRefreshRequired();
+    const response = await requestJson<AppSettingsResponse>('/api/settings', {
+      method: 'PATCH',
+      body: JSON.stringify({
+        settings,
+        expectedRevision: payload.expectedRevision,
+        replacesSealedSettings: true
+      } satisfies UpdateAppSettingsRequest)
+    });
+    saveMergeState(sealed.keys.userId, {
+      base: null,
+      theirs: null,
+      record: null,
+      revision: response.revision,
+      readable: response.settings
+    });
+    return response;
+  }
   // Past every record this page saw the account hold, so the Worker takes
   // it. Replacing a superseded record, only past that one, and only when
   // no device could have counted that high: the Worker starts the sequence
   // again for the first record under a new key, which is how a forged
   // top-of-range record under the old one is left behind.
+  // With no record held, the account may have sealed before and gone back to
+  // readable settings: other devices pinned sequences this one never saw,
+  // and would refuse a lower one as a rollback. Each sealed write moves both
+  // by one, so the revision is at or past any an honest device wrote.
   const floor = superseded
     ? supersededSequence <= sealed.sealing.SEALED_SEQUENCE_RESET_CEILING
       ? supersededSequence
       : 0
-    : (accountRecordSequences.get(sealed.keys.userId) ?? 0);
+    : Math.max(
+        accountRecordSequences.get(sealed.keys.userId) ?? 0,
+        state?.record ? 0 : payload.expectedRevision
+      );
   const sealing = await sealed.sealing.sealSettings(
     sealed.keys,
     settings,
@@ -2170,11 +2287,17 @@ async function writeSealedAccountSettings(
   // and seals the pending edit under the key it then holds. The Worker
   // refuses a record not sealed under the current key too.
   if (!sealed.current()) throw settingsKeyChanged();
-  const response = await readablePatch(
-    settings,
-    sealing.record,
-    recordSignature
-  );
+  let response: AppSettingsResponse;
+  try {
+    response = await readablePatch(settings, sealing.record, recordSignature);
+  } catch (error) {
+    // The library may have stopped being encrypted since it was asked, and
+    // the record stays then. The readable part tells: at another revision it
+    // conflicts too, and the save is tried again as usual.
+    if (superseded && error instanceof ApiError && error.status === 409)
+      return keepOnDevice('unopened');
+    throw error;
+  }
   sealing.commit();
   const owner = sealed.keys.userId;
   noteAccountRecord(
@@ -2330,7 +2453,7 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(payload)
     }),
-  updateSettings: (payload: UpdateAppSettingsRequest) =>
+  updateSettings: (payload: AccountSettingsSave) =>
     writeAccountSettings(payload),
   /**
    * The account's answer to the built-in assistant's opt-in: its own

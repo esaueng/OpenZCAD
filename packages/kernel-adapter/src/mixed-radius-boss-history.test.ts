@@ -534,7 +534,9 @@ it(
   async () => {
     expect(failures(savedState)).toEqual([]);
     expect(savedState.exportableBodyIds).toContain(bodyId);
-    const originalVolume = 237402.35617125576;
+    // 237402.35617 through Remus 2026.3.22; 2026.3.25's volume quadrature
+    // reads it 0.0025 m³ (1e-8 relative) larger.
+    const originalVolume = 237402.35872227562;
     expect(committed(savedState).volume).toBeCloseTo(originalVolume, 4);
     const exported = await adapter.exportStepBodies(saved);
     expect(exported.skipped).toEqual([]);

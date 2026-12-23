@@ -1,3 +1,4 @@
+import type { AgentRelayEnv } from './agentRelay';
 import { isProjectCommentStorageReady } from './projectComments';
 import { e2eeErasureTables } from './e2ee';
 import { contactErasureStatements } from './e2eeContacts';
@@ -30,6 +31,7 @@ import {
   isPendingObjectStorageReady,
   isProjectInstanceReady,
   isProjectStorageFormatReady,
+  projectSharingPreferenceEnabledSql,
   type CloudflareEnv,
   type ProjectCollaborationRoom
 } from '@openzcad/cloudflare-adapters';
@@ -63,9 +65,10 @@ export class AccountDeletionError extends Error {
   }
 }
 
-type AccountDeletionEnv = CloudflareEnv & {
-  PROJECT_ROOM?: DurableObjectNamespace<ProjectCollaborationRoom>;
-};
+type AccountDeletionEnv = CloudflareEnv &
+  Pick<AgentRelayEnv, 'AGENT_RELAY_ACCOUNTS'> & {
+    PROJECT_ROOM?: DurableObjectNamespace<ProjectCollaborationRoom>;
+  };
 
 const DEVELOPMENT_CONFIRMATIONS: Record<AccountDeletionScope, string> = {
   profile: 'DELETE CLOUD PROFILE',
@@ -558,7 +561,8 @@ function profileCleanupStatements(
     // every member, invitation and link live again because active accounts
     // deliberately default a missing settings row to sharing enabled. Retire
     // those capabilities in this same fenced transaction instead. Encrypted
-    // projects have their own signed membership and link revocation model.
+    // projects have their own signed membership and link revocation model:
+    // their members stay, and so does the opt-out (`keptSharingOptOut`).
     const ownedPlaintextProjects = `SELECT id FROM projects
       WHERE user_id = ?${projectStorageFormatReady ? ' AND storage_format = 1' : ''}`;
     statements.push(
@@ -600,8 +604,22 @@ function profileCleanupStatements(
         .bind(userId)
     );
   }
+  const keepsSharingOptOut = scope === 'profile' && projectStorageFormatReady;
   statements.push(
-    db.prepare(`DELETE FROM user_settings WHERE user_id = ?`).bind(userId),
+    db
+      .prepare(
+        `DELETE FROM user_settings WHERE user_id = ?${
+          keepsSharingOptOut
+            ? ` AND NOT EXISTS (
+                 SELECT 1 FROM projects p
+                 WHERE p.user_id = user_settings.user_id
+                   AND p.storage_format = 2
+                   AND NOT (${projectSharingPreferenceEnabledSql('p')})
+               )`
+            : ''
+        }`
+      )
+      .bind(userId),
     db
       .prepare(`DELETE FROM user_ai_credentials WHERE user_id = ?`)
       .bind(userId),
@@ -693,7 +711,31 @@ function profileCleanupStatements(
       )
       .bind(userId, request.value)
   );
+  if (keepsSharingOptOut) statements.push(keptSharingOptOut(db, userId));
   return statements;
+}
+
+/**
+ * Reduces the settings row a profile deletion left, if any, to "sharing is
+ * off". An owner who had turned sharing off keeps that one choice while
+ * encrypted projects remain: their members do, and a missing row counts as
+ * sharing on. Runs after the request is removed, since its triggers refuse
+ * every settings write. REPLACE resets the columns not named; the higher
+ * revision makes devices that synced the old row take this one.
+ */
+function keptSharingOptOut(
+  db: D1Database,
+  userId: UserId
+): D1PreparedStatement {
+  return db
+    .prepare(
+      `INSERT OR REPLACE INTO user_settings
+         (user_id, settings_json, revision, updated_at)
+       SELECT user_id, '{"collaboration":{"enabled":false}}', revision + 1,
+              updated_at
+       FROM user_settings WHERE user_id = ?`
+    )
+    .bind(userId);
 }
 
 /**
@@ -702,8 +744,8 @@ function profileCleanupStatements(
  * it is not, the INSERT runs and is refused, by the primary key when a
  * later request now holds the row, or by the scope check when none does,
  * so none of the batch's destructive statements runs against what a newer
- * state of the account stores. The request stays open until the batch's
- * own last statement removes it, so every statement in between is fenced.
+ * state of the account stores. The request stays open until the batch
+ * removes it after every deletion, so every statement in between is fenced.
  */
 function requestStillOpenGuard(
   db: D1Database,
@@ -795,6 +837,12 @@ export async function deleteAccountData(
       .bind(session.userId, request.value)
       .run();
   } else {
+    // The live agent relay counts the account's bytes outside D1. The open
+    // request already refuses it new sessions, and a failure here leaves the
+    // request open for a retry.
+    await env.AGENT_RELAY_ACCOUNTS?.getByName(session.userId).erase(
+      session.userId
+    );
     const email = session.email?.trim().toLowerCase();
     const authRateBucket =
       email && env.AUTH_OTP_PEPPER
@@ -885,7 +933,8 @@ export async function deleteAccountData(
           : []),
         // L08 comments this account wrote in other people's projects
         // (migration 0058), when the table exists; its own projects'
-        // comments go with them.
+        // comments go with them. Its name on other people's threads it
+        // resolved goes with its users row (a trigger, migration 0087).
         ...(input.scope === 'all' && (await isProjectCommentStorageReady(db))
           ? [
               db

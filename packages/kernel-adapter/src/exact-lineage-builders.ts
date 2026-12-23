@@ -25,6 +25,7 @@ import type {
   BodyId,
   EdgeWitnessV1,
   FaceWitnessV1,
+  FeatureId,
   FeatureNode,
   ProjectDocument,
   QuantizedTopologyPoint,
@@ -40,7 +41,10 @@ import {
   type RemusSemanticAssignment,
   type RemusTopologyCandidate
 } from './remus-lineage';
-import { topologyWitnessesEqual } from './topology-lineage';
+import {
+  topologyHashOfWitness,
+  topologyWitnessesEqual
+} from './topology-lineage';
 import { canonicalDirection, quantizeCoordinate } from './topology-fingerprint';
 import {
   edgeWitnessOf,
@@ -536,6 +540,8 @@ export function journalFaceImages(
       readonly images: ReadonlyMap<number, readonly number[]>;
       /** Results the journal merged from several of the sources. */
       readonly mergeConflicts: number;
+      /** Only a complete record can distinguish generated from unresolved faces. */
+      readonly fullyResolved: boolean;
     }
   | { readonly status: 'inferred' } {
   const faces = [...new Set([...sourceFaces, ...resultFaces])];
@@ -551,10 +557,8 @@ export function journalFaceImages(
     if (!report || typeof report !== 'object') {
       throw new Error('Journal attribute propagation returned no report.');
     }
-    const { refusedInferred, mergeConflicts } = report as Record<
-      string,
-      unknown
-    >;
+    const { refusedInferred, mergeConflicts, unresolvedOutputs } =
+      report as Record<string, unknown>;
     if (refusedInferred === true) {
       return { status: 'inferred' };
     }
@@ -577,10 +581,94 @@ export function journalFaceImages(
       }
       images.set(source, [...(images.get(source) ?? []), result]);
     }
-    return { status: 'construction', images, mergeConflicts };
+    return {
+      status: 'construction',
+      images,
+      mergeConflicts,
+      fullyResolved: unresolvedOutputs === 0
+    };
   } finally {
     faces.forEach((face, index) => kernel.setFaceName(face, previous[index]));
   }
+}
+
+/**
+ * A fitted resize deletes the old band and generates fresh patches. Name the
+ * new faces by their own measured witnesses, scoped to this edit. Never pair
+ * patches across the resize. The complement is the new band only when every
+ * other input has one image and the journal accounts for the whole result.
+ */
+export function resizedFilletLineage(
+  kernel: RemusKernel,
+  source: number,
+  result: number,
+  band: { op: number; sources: readonly number[] },
+  producer: FeatureId,
+  carried: RemusLineageState
+): RemusLineageState {
+  const before = Array.from(kernel.getSolidFaces(source));
+  const after = Array.from(kernel.getSolidFaces(result));
+  const inputs = new Set(before);
+  const removed = new Set(band.sources);
+  if (
+    !removed.size ||
+    inputs.size !== before.length ||
+    new Set(after).size !== after.length ||
+    removed.size !== band.sources.length ||
+    band.sources.some(
+      (face) => !inputs.has(face) || kernel.getSurfaceType(face) !== 'bspline'
+    )
+  )
+    return carried;
+  let journal;
+  try {
+    journal = journalFaceImages(kernel, band.op, before, after);
+  } catch {
+    // A missing history cannot name the new patches. Keep the validated solid.
+    return carried;
+  }
+  if (
+    journal.status !== 'construction' ||
+    !journal.fullyResolved ||
+    journal.mergeConflicts !== 0
+  )
+    return carried;
+  const survivors = new Set<number>();
+  for (const face of before) {
+    const images = journal.images.get(face) ?? [];
+    if (removed.has(face)) {
+      if (images.length) return carried;
+    } else {
+      if (images.length !== 1 || survivors.has(images[0]!)) return carried;
+      survivors.add(images[0]!);
+    }
+  }
+  const patches = after.filter((face) => !survivors.has(face));
+  if (
+    patches.length !== removed.size ||
+    patches.some(
+      (face) =>
+        carried.faceReferences.has(face) ||
+        kernel.getSurfaceType(face) !== 'bspline'
+    )
+  )
+    return carried;
+  const named = createRemusSemanticLineage(
+    producer,
+    'direct-edit',
+    patches.map((handle) => {
+      const witness = faceWitnessOf(kernel, handle);
+      return {
+        kind: 'face',
+        handle,
+        witness,
+        lineageName: `direct-edit.fillet.patch.${topologyHashOfWitness('face', witness)}`
+      };
+    })
+  );
+  return named.faceReferences.size === patches.length
+    ? mergeRemusLineageStates([carried, named])
+    : carried;
 }
 
 /**

@@ -719,8 +719,8 @@ describe('K10 workflow coupon: Split on the A0 blank (S1–S6)', () => {
   // a sphere or torus face the plane crosses between its edges, so the
   // horizontal planes below build two exact pieces: unequal ones at z = 1
   // and z = −1 (176π/3 and 108π each time), true halves only along the
-  // equator. Not every plane through the sphere builds: a tilted plane clear
-  // of the equator is still refused (the last case here). A tangent or missing
+  // equator. From Remus 2026.3.25 a tilted plane clear of the equator builds
+  // too (the last case here). A tangent or missing
   // plane is still refused, and the adapter, which cannot prove a miss on a
   // curved body, still claims no cause.
   describe('S7: a Split through a sphere', () => {
@@ -794,27 +794,33 @@ describe('K10 workflow coupon: Split on the A0 blank (S1–S6)', () => {
       );
     });
 
-    // Capability boundary, still refused on Remus 2026.1.173: a tilted
-    // plane that crosses one hemisphere's face clear of the equator. The
-    // section is a closed curve inside that face, bounded by none of its
-    // edges, which remus#2023 does not implement; the half-space boolean
-    // fallback then fails its volume-conservation check. Both decline it as
-    // `modeling/unsupported/split_refused`, so a kernel fix that builds it
-    // fails `expectTyped` here and has to flip this case to two halves.
-    it('a tilted plane clear of the equator stays a typed refusal', async () => {
+    // Refused through Remus 2026.3.22 (`modeling/unsupported/split_refused`):
+    // a tilted plane that crosses one hemisphere's face clear of the
+    // equator, a closed section inside that face bounded by none of its
+    // edges. Remus 2026.3.25 builds it. The plane lies d = 4/√1.09 from the
+    // centre, so the piece on its normal's side is the cap of height R − d.
+    it('a tilted plane clear of the equator: two exact pieces', async () => {
       const { document, ball } = sphere();
       const split = addSplitFeature(document, {
         name: 'Split',
         targetBodyId: ball,
         plane: { origin: { x: 0, y: 0, z: 4 }, normal: { x: 0.3, y: 0, z: 1 } }
       });
-      const refused = expectTyped(
+      const derived = expectBuilt(
         await outcome(split.document, 'Split'),
-        'unsupported',
         'tilted'
       );
-      expect(refused.reason).toBeUndefined();
-      expect(refused.bar).not.toBe(GENERIC_REFUSAL);
+      const above = cap(R - 4 / Math.sqrt(1.09));
+      expectVolume(
+        solid(derived, split.bodyId, 'tilted above').volume,
+        above,
+        'tilted above'
+      );
+      expectVolume(
+        solid(derived, split.secondBodyId, 'tilted below').volume,
+        whole - above,
+        'tilted below'
+      );
     });
   });
 

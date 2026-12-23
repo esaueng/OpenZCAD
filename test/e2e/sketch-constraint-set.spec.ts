@@ -171,6 +171,8 @@ test('a relation applies on add and holds its first pick', async ({ page }) => {
     await page.mouse.click(b.x, b.y);
     await page.keyboard.press('Escape');
   }
+  // A drawn line commits after its last click, so wait until both are stored.
+  await expect.poll(async () => (await liveLines(page)).length).toBe(2);
   const [longLine, shortLine] = await liveLines(page);
   const longLength = lineLength(longLine!);
   const shortLength = lineLength(shortLine!);
@@ -197,6 +199,9 @@ test('a relation applies on add and holds its first pick', async ({ page }) => {
   // One undo removes the relation and its applied geometry together.
   await page.keyboard.press('ControlOrMeta+z');
   await expect.poll(async () => liveLines(page)).toEqual([longLine, shortLine]);
+  // The first outcome must leave the status line, or the wait below could
+  // match it before the second relation has applied.
+  await expect(status).not.toContainText('Equal constraint added and applied');
 
   await equal.click();
   await page.mouse.click(mid(short).x, mid(short).y);

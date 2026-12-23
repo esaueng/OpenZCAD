@@ -143,7 +143,8 @@ export const REFUSAL_DIRECT_EDIT_OPERATIONS = [
   'set-face-distance',
   'resize-cylindrical-face',
   'resize-blend',
-  'remove-blends'
+  'remove-blends',
+  'edit-feature'
 ] as const;
 export const REFUSAL_OPERATIONS = [
   'primitive',

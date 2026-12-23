@@ -121,17 +121,19 @@ export function evaluateRawBudget(
 }
 
 /**
- * Kernel byte thresholds. Ceiling step 2 (2026-11) raised them from
- * 11 / 12 / 4.5 / 3 MiB, and step 1 (2026-10) from 9 / 10 / 3.5 / 2.5 MiB;
+ * Kernel byte thresholds. Ceiling step 3 (2026-12) raised them from
+ * 15 / 16 / 6 / 4 MiB, step 2 (2026-11) from 11 / 12 / 4.5 / 3 MiB, and
+ * step 1 (2026-10) from 9 / 10 / 3.5 / 2.5 MiB;
  * the evidence records are in
  * `docs/kernel-wasm-size-policy.md`. Remus mirrors these values in its
  * `scripts/wasm-size-policy.mjs`; change both together.
  */
 export const KERNEL_WASM_POLICY = Object.freeze({
-  rawReviewBytes: 15 * MIB,
-  rawHardBytes: 16 * MIB,
-  gzipHardBytes: 6 * MIB,
-  brotliReviewBytes: 4 * MIB,
+  rawReviewBytes: 23 * MIB,
+  rawHardBytes: 24 * MIB,
+  gzipHardBytes: 10 * MIB,
+  // Two thirds of the gzip hard limit, rounded down to whole bytes.
+  brotliReviewBytes: Math.floor((20 * MIB) / 3),
   brotliQuality: 11,
   pinRawGrowthReviewBytes: 256 * 1024,
   pinRawGrowthReviewRatio: 0.03

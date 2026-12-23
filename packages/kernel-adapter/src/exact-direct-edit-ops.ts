@@ -8,6 +8,7 @@ import {
   moveFacesJournalFaceMap,
   planeCarrier,
   retiredPositionalFaceMap,
+  resizedFilletLineage,
   sameAnalyticCarrier
 } from './exact-lineage-builders';
 import type { RemusKernel } from './remus-runtime';
@@ -170,6 +171,7 @@ import {
   sameBlendCarrier
 } from './exact-direct-edit-reblend';
 import { withResizeBlendRefusal } from './exact-resize-blend-refusal';
+import { editImportedFeature } from './exact-imported-feature';
 
 // The restored drag source is immutable. Exact face digests keep its costly
 // area/domain measurement reusable without trusting recycled handle numbers.
@@ -2507,14 +2509,33 @@ function removeFaces(
   try {
     output = kernel.defeature(solid, Uint32Array.from(handles));
   } catch (error) {
-    const detail =
-      error instanceof Error
-        ? error.message
-        : 'the kernel rejected the defeature';
-    throw new Error(
-      `Removing the ${handles.length} selected faces failed: ${detail}. To close an opening, select every face around it.`,
-      { cause: error }
-    );
+    // `defeature` extends only planar neighbours. Remus's general face-set
+    // delete also closes gaps between curved faces (a pipe tee's seam
+    // fillet back to its two walls). It runs only where `defeature`
+    // refused, so an edit that built before builds the same body now.
+    const closed = deleteFacesFallback(kernel, solid, handles);
+    if (closed !== undefined) {
+      // The face-set delete already merges the faces of one carrier across
+      // the gap. Unifying again is not only redundant: on a pipe tee whose
+      // walls are split into patches, the kernel's face unification merges
+      // them into a body with open edges and half the volume that still
+      // validates strictly (Remus 2026.3.31). Validate only.
+      requireValidSolid(
+        kernel,
+        closed,
+        'Removing the selected faces did not produce a valid solid.'
+      );
+      return closed;
+    } else {
+      const detail =
+        error instanceof Error
+          ? error.message
+          : 'the kernel rejected the defeature';
+      throw new Error(
+        `Removing the ${handles.length} selected faces failed: ${detail}. To close an opening, select every face around it.`,
+        { cause: error }
+      );
+    }
   }
   unifyAndRequireValidSolid(
     kernel,
@@ -2522,6 +2543,37 @@ function removeFaces(
     'Removing the selected faces did not produce a valid solid.'
   );
   return output;
+}
+
+/**
+ * Remus's general face-set delete (`deleteFaces`, Remus 2026.3.31), or
+ * `undefined` when the kernel has no such binding or refuses too. The kernel
+ * checks its own result (both validators, a closed mesh, the volume change
+ * the wound edges call for) and rolls back on a refusal.
+ */
+function deleteFacesFallback(
+  kernel: RemusKernel,
+  solid: number,
+  handles: readonly number[]
+): number | undefined {
+  const deleteFaces = (
+    kernel as unknown as {
+      deleteFaces?: (
+        solid: number,
+        faces: Uint32Array,
+        options?: string | null
+      ) => string;
+    }
+  ).deleteFaces;
+  if (typeof deleteFaces !== 'function') return undefined;
+  try {
+    const result = JSON.parse(
+      deleteFaces.call(kernel, solid, Uint32Array.from(handles), null)
+    ) as { solid?: unknown };
+    return typeof result.solid === 'number' ? result.solid : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Cosine within which two face normals count as the same direction. */
@@ -3474,6 +3526,46 @@ export function applyDirectEdit(
   }
   if (operation.kind === 'set-face-distance') {
     return setFaceDistance(kernel, target, solid, face, operation, scope);
+  }
+  if (operation.kind === 'edit-feature') {
+    // The kernel reads the feature again, checks the recorded expectation
+    // and its own result. Faces it leaves on their carriers keep their
+    // names; the resized or new ones are named by the edit.
+    const sourceCandidates = target.lineage
+      ? topologyCandidatesForSolid(kernel, solid)
+      : [];
+    const { solid: output, fittedBand } = editImportedFeature(
+      kernel,
+      solid,
+      face,
+      operation,
+      scope
+    );
+    if (output === solid) return target;
+    const edited = predictedCarrierEdit(
+      kernel,
+      target,
+      sourceCandidates,
+      output,
+      new Map(),
+      producingFeatureId
+    );
+    if (
+      fittedBand &&
+      producingFeatureId &&
+      edited.lineage &&
+      !deferOutputLineage
+    ) {
+      edited.lineage = resizedFilletLineage(
+        kernel,
+        solid,
+        output,
+        fittedBand,
+        producingFeatureId,
+        edited.lineage
+      );
+    }
+    return edited;
   }
 
   const geometry =

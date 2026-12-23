@@ -1050,7 +1050,7 @@ const flangePlane = {
   origin: { x: 20, y: 0, z: 0 },
   normal: { x: 1, y: 0, z: 0 }
 };
-/** Along the bracket, through its bend: the kernel refuses this Split. */
+/** Along the bracket, halfway across its width, through its bend. */
 const throughBendPlane = {
   origin: { x: 0, y: WIDTH / 2, z: 0 },
   normal: { x: 0, y: 1, z: 0 }
@@ -1245,12 +1245,34 @@ describe(
       ).toEqual([2]);
     });
 
+    it('splits through the bend into equal halves and detects a scale on only one', async () => {
+      const bracket = lBracket();
+      const whole = await volumeOf(bracket.document, bracket.bodyId);
+      const split = addSplitFeature(bracket.document, {
+        name: 'Split 1',
+        targetBodyId: bracket.bodyId,
+        plane: throughBendPlane
+      });
+      for (const half of [split.bodyId, split.secondBodyId]) {
+        expect(await volumeOf(split.document, half)).toBeCloseTo(whole / 2, 3);
+      }
+      const scaled = scaleOf(split.document, split.secondBodyId, 2);
+      expect(await volumeOf(scaled, split.secondBodyId)).toBeCloseTo(
+        whole * 4,
+        3
+      );
+      await expect(
+        adapter.sheetMetalFlatPattern(scaled, bracket.featureId)
+      ).rejects.toThrow('"Scale 1" scales only part of what "Bracket" became');
+    });
+
     it('leaves the sheet whole under its own id when the build refuses a Split', async () => {
       const bracket = lBracket();
       const split = addSplitFeature(bracket.document, {
         name: 'Split 1',
         targetBodyId: bracket.bodyId,
-        plane: throughBendPlane
+        // Place the plane clear of the sheet so there is no second piece.
+        plane: { ...throughBendPlane, origin: { x: 0, y: WIDTH + 1, z: 0 } }
       });
       const document = scaleOf(split.document, bracket.bodyId, 2);
       const derived = await adapter.syncDocument(document);

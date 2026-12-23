@@ -10,7 +10,8 @@ import {
   transformBody
 } from '@openzcad/document-core';
 import {
-  requireExactBody, toUserId,
+  requireExactBody,
+  toUserId,
   type BodyId,
   type DerivedState,
   type FeatureWarning,
@@ -23,7 +24,6 @@ import {
 } from '@openzcad/kernel-adapter/exact';
 import {
   BOOLEAN_COINCIDENT_FACES,
-  BOOLEAN_CREATES_SEALED_CAVITY,
   BOOLEAN_FREEFORM_FACE_CROSSED,
   plainRefusalSentence
 } from '../apps/web/src/lib/refusalLanguage';
@@ -333,7 +333,10 @@ describe('#2333: Subtract of a tool wholly inside its target', () => {
     expect(again.body.volume).toBeCloseTo(TORUS(3) - TORUS(1.8), 3);
   }, 300_000);
 
-  it('refuses a sphere inside a sphere by naming the sealed cavity it would leave, and keeps both', async () => {
+  it('builds the spherical cavity: one solid with one void, through STEP', async () => {
+    // Refused as `creates_sealed_cavity` through Remus 2026.3.8; Remus
+    // 2026.3.25 keeps the whole inner sphere as a void.
+    const SHELL = (4 / 3) * Math.PI * (10 ** 3 - 5 ** 3);
     const outer = placed(createProjectDocument('Spheres', user), 'Outer', {
       primitiveKind: 'sphere',
       dimensions: { radius: 10 }
@@ -347,23 +350,36 @@ describe('#2333: Subtract of a tool wholly inside its target', () => {
       operation: 'subtract',
       targetBodyIds: [outer.bodyId, inner.bodyId]
     });
-    const { derived, message } = await refused(
-      subtract.document,
-      'Hollow',
-      EXACT_ONLY('creates_sealed_cavity'),
-      BOOLEAN_CREATES_SEALED_CAVITY
-    );
-    expect(message).toContain(
-      'because the tool lies entirely inside the body, so the cut would leave a sealed internal cavity'
-    );
-    expect(message).not.toMatch(/reposition/i);
-    // The refused operation leaves its operands as they were.
+    const body = await built(subtract.document, subtract.bodyId);
+    expect(body.volume).toBeCloseTo(SHELL, 3);
+    expectBounds(body, { x: -10, y: -10, z: -10 }, { x: 10, y: 10, z: 10 });
+    // Void inside r5, material between r5 and r10: a cavity shifted or
+    // resized keeps the volume but moves these points.
     expect(
-      requireExactBody(derived.bodyRepresentations[outer.bodyId]!).volume
-    ).toBeCloseTo((4 / 3) * Math.PI * 10 ** 3, 3);
-    expect(
-      requireExactBody(derived.bodyRepresentations[inner.bodyId]!).volume
-    ).toBeCloseTo((4 / 3) * Math.PI * 5 ** 3, 3);
+      await sidesOf(subtract.document, subtract.bodyId, [
+        [0, 0, 0],
+        [4, 0, 0],
+        [0, 0, -4],
+        [7.5, 0, 0],
+        [0, -7.5, 0],
+        [0, 0, 7.5],
+        [10.5, 0, 0]
+      ])
+    ).toEqual([
+      'outside',
+      'outside',
+      'outside',
+      'inside',
+      'inside',
+      'inside',
+      'outside'
+    ]);
+    const again = await roundTrip(subtract.document, subtract.bodyId);
+    expect({ plain: again.plain, withVoids: again.withVoids }).toEqual({
+      plain: 0,
+      withVoids: 1
+    });
+    expect(again.body.volume).toBeCloseTo(SHELL, 3);
   }, 300_000);
 
   it('builds the same toroidal cavity in a box: one solid with one void, through STEP', async () => {
@@ -443,10 +459,9 @@ describe('#2161: a bore cut on the semicircular cap of a capsule', () => {
     expect(message).toContain(
       'a cylindrical face of one lies exactly on a cylindrical face of the other'
     );
-    expect(requireExactBody(derived.bodyRepresentations[padId]!).volume).toBeCloseTo(
-      (60 * 8 + Math.PI * 16) * 8,
-      3
-    );
+    expect(
+      requireExactBody(derived.bodyRepresentations[padId]!).volume
+    ).toBeCloseTo((60 * 8 + Math.PI * 16) * 8, 3);
   }, 300_000);
 
   it('builds the breakout 1 µm inside coincidence, which the overlap measure used to refuse', async () => {
@@ -664,10 +679,9 @@ describe('#2175: two bores cut in a plate with a spline wall', () => {
     // What the issue was told: a measurement failure that named no boolean.
     expect(message).not.toMatch(/measure extrusion overlap/i);
     // The edit is refused whole: the plate is as it was before the cut.
-    expect(requireExactBody(derived.bodyRepresentations[padId]!).volume).toBeCloseTo(
-      plateArea(24) * 8,
-      2
-    );
+    expect(
+      requireExactBody(derived.bodyRepresentations[padId]!).volume
+    ).toBeCloseTo(plateArea(24) * 8, 2);
   }, 300_000);
 });
 
@@ -1012,10 +1026,9 @@ describe('#2075: a side-opening groove across a blind bore', () => {
     expect(warnings[0]!.message).toContain(
       'lies inside the result and outside the target'
     );
-    expect(requireExactBody(derived.bodyRepresentations[pocketed.bodyId]!).volume).toBeCloseTo(
-      20 ** 3 - 2,
-      3
-    );
+    expect(
+      requireExactBody(derived.bodyRepresentations[pocketed.bodyId]!).volume
+    ).toBeCloseTo(20 ** 3 - 2, 3);
     // The same cut, left alone, builds.
     const body = await built(cut.document, cut.bodyId);
     expect(body.volume).toBeCloseTo(20 ** 3 - 2 - (2 / 3) * Math.PI * 125, 3);
@@ -1058,10 +1071,9 @@ describe('#2075: a side-opening groove across a blind bore', () => {
     expect(warnings[0]!.message).toMatch(
       /0\.03\d* outside the target's bounding box/
     );
-    expect(requireExactBody(derived.bodyRepresentations[stock.bodyId]!).volume).toBeCloseTo(
-      Math.PI * 100 * 20,
-      3
-    );
+    expect(
+      requireExactBody(derived.bodyRepresentations[stock.bodyId]!).volume
+    ).toBeCloseTo(Math.PI * 100 * 20, 3);
     const body = await built(cut.document, cut.bodyId);
     expect(body.volume).toBeCloseTo(Math.PI * 100 * 20 - 64, 3);
   }, 300_000);
@@ -1150,10 +1162,9 @@ describe('#2075: a side-opening groove across a blind bore', () => {
     expect(warnings[0]!.message).toContain(
       'lies inside the result and outside the target'
     );
-    expect(requireExactBody(derived.bodyRepresentations[notched.bodyId]!).volume).toBeCloseTo(
-      20 * 20 * 8 - 6,
-      3
-    );
+    expect(
+      requireExactBody(derived.bodyRepresentations[notched.bodyId]!).volume
+    ).toBeCloseTo(20 * 20 * 8 - 6, 3);
     const body = await built(pocketed.document, pocketed.bodyId);
     expect(body.volume).toBeCloseTo(20 * 20 * 8 - 6 - 106, 3);
   }, 300_000);

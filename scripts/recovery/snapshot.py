@@ -115,6 +115,7 @@ REVIEWED_AFTER_0050 = frozenset({
     84,  # Two inline credential-binding columns. No object references.
     85,  # Encrypted blob uploader, live blob IDs and sweep cursors. No new R2 keys.
     86,  # Live agent consents: MAC'd records inline as text. No object references.
+    87,  # Comment resolver account id, its index and triggers. No object references.
 })
 
 

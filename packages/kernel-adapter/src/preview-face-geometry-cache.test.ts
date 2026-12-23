@@ -285,6 +285,37 @@ describe('preview face geometry cache', () => {
   });
 });
 
+describe('a face the kernel refuses to measure', () => {
+  const kernel = kernelWith({
+    1: { normal: [0, 0, 1], curve: ellipse(10, 10) }
+  }) as RemusKernel;
+  const refusal =
+    'check: integration did not converge: unresolved torus band: a hole winds a period';
+
+  it('is shown without geometry, and never remembered as measured', () => {
+    let failure: Error | null = new Error(refusal);
+    const cache = new PreviewFaceGeometryCache(16, () => {
+      if (failure) throw failure;
+      return { surfaceType: 'torus', area: 7, center: { x: 0, y: 0, z: 0 } };
+    });
+    const describeFace = () => cache.describe(kernel, 1, 'a', () => witness);
+    expect(describeFace()).toEqual({ witness, geometry: undefined });
+    expect(describeFace()).toEqual({ witness, geometry: undefined });
+    expect(cache.digestHits).toBe(0);
+    failure = null;
+    expect(describeFace().geometry?.area).toBe(7);
+  });
+
+  it('still fails the frame on anything else', () => {
+    const cache = new PreviewFaceGeometryCache(16, () => {
+      throw new WebAssembly.RuntimeError('unreachable');
+    });
+    expect(() => cache.describe(kernel, 1, 'a', () => witness)).toThrow(
+      'unreachable'
+    );
+  });
+});
+
 describe('faceContentDigestsOf', () => {
   const faces = Uint32Array.from([4, 5]);
   it('is null on kernels without the binding, or when it refuses', () => {

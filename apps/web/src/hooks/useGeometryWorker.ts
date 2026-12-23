@@ -52,6 +52,7 @@ import { prefersSavingData } from '../lib/saveData';
 import type {
   BodyId,
   FaceRecognitionSummary,
+  ImportedFeatureReading,
   FeatureId,
   ProjectDocument,
   SketchId,
@@ -689,6 +690,17 @@ export interface GeometryWorkerApi {
     topologyId?: string;
   }): Promise<FaceRecognitionSummary>;
   /**
+   * The feature Remus's feature model reads at one face of an imported body
+   * (`featureAt`): kind, dimensions, quality and deletability, or why it
+   * could not read one. Display-only, never a document edit.
+   */
+  readImportedFeature(input: {
+    document: ProjectDocument;
+    bodyId: BodyId;
+    faceHash: number;
+    topologyId?: string;
+  }): Promise<ImportedFeatureReading>;
+  /**
    * M16: a sheet-metal feature's flat pattern, rebuilt from `document` —
    * display and export only, never a document edit.
    */
@@ -799,6 +811,9 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
   );
   const recognizeImportedFaceRequests = useRef(
     new Map<string, PendingRequest<FaceRecognitionSummary>>()
+  );
+  const readImportedFeatureRequests = useRef(
+    new Map<string, PendingRequest<ImportedFeatureReading>>()
   );
   const flatPatternRequests = useRef(
     new Map<string, PendingRequest<SheetMetalFlatPattern>>()
@@ -962,6 +977,7 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
       sectionRequests.current,
       sketchPlanarRequests.current,
       recognizeImportedFaceRequests.current,
+      readImportedFeatureRequests.current,
       flatPatternRequests.current,
       syncRequests.current,
       geometryPreviewRequests.current
@@ -1116,8 +1132,7 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
           : `${message} The geometry worker could not be restarted; reload the page to recover.`;
         // #3000: no worker is left to build any document, whatever an
         // edit's `invalidate` says of the phase.
-        if (!disposed)
-          setStall({ reason, liveSequence: liveSequence.current });
+        if (!disposed) setStall({ reason, liveSequence: liveSequence.current });
         hostRef.current.onError(reason);
       }
     };
@@ -1752,6 +1767,21 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
           recognizeImportedFaceRequests.current.delete(message.requestId);
           if (message.ok) {
             pending.resolve(message.summary);
+          } else {
+            pending.reject(new Error(message.error));
+          }
+          return;
+        }
+        if (message.type === 'read-imported-feature') {
+          const pending = readImportedFeatureRequests.current.get(
+            message.requestId
+          );
+          if (!pending) {
+            return;
+          }
+          readImportedFeatureRequests.current.delete(message.requestId);
+          if (message.ok) {
+            pending.resolve(message.reading);
           } else {
             pending.reject(new Error(message.error));
           }
@@ -2553,6 +2583,20 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
     recognizeImportedFace(input) {
       const posted = postRequest(recognizeImportedFaceRequests.current, {
         type: 'recognize-imported-face',
+        document: documentForWorker(input.document),
+        bodyId: input.bodyId,
+        faceHash: input.faceHash,
+        ...(input.topologyId !== undefined
+          ? { topologyId: input.topologyId }
+          : {})
+      });
+      return posted.ok
+        ? posted.promise
+        : Promise.reject(new Error('Geometry worker is unavailable.'));
+    },
+    readImportedFeature(input) {
+      const posted = postRequest(readImportedFeatureRequests.current, {
+        type: 'read-imported-feature',
         document: documentForWorker(input.document),
         bodyId: input.bodyId,
         faceHash: input.faceHash,

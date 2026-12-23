@@ -12,6 +12,7 @@ import {
   E2E_USER_ID,
   installE2eeServer,
   openEncryptionSettings,
+  seedAnotherE2eeDevice,
   seedE2eeDevice,
   type E2eeServer
 } from './e2ee-fixtures';
@@ -482,6 +483,140 @@ test('refuses a withdrawn verification record until the owner restores it', asyn
     { timeout: SYNC_BUDGET_MS }
   );
   expect(errors).toEqual([]);
+});
+
+/**
+ * A second browser of the account names the project after a reload, in both
+ * orders that left its tile an "Encrypted project" until the shelf's next
+ * minute-long poll. The name is awaited for less than that poll, so only the
+ * reload's own listing can supply it.
+ */
+test('names an encrypted project on another browser whatever order its reload settles in', async ({
+  page,
+  context,
+  browser
+}) => {
+  test.setTimeout(180_000);
+  await stubApi(page);
+  const server = createE2eeServer({ projectsEnabled: true });
+  await installE2eeServer(context, server);
+  await gatePlaintextRoutes(page, server);
+  await page.goto('/');
+  const seeded = await seedE2eeDevice(page, server);
+  const settings = await openEncryptionSettings(page);
+  const toggle = settings.getByRole('checkbox', {
+    name: 'Encrypt new projects'
+  });
+  await expect(toggle).toBeEnabled();
+  await toggle.click();
+  await expect(toggle).toBeChecked();
+  await page.keyboard.press('Escape');
+  await page.getByLabel('Project name').fill('Secret bracket');
+  await page.getByRole('button', { name: 'New project' }).click();
+  await expect(
+    page.getByRole('status', { name: 'Saved', exact: true })
+  ).toBeVisible({ timeout: SYNC_BUDGET_MS });
+
+  const otherContext = await browser.newContext({ colorScheme: 'dark' });
+  try {
+    const other = await otherContext.newPage();
+    // Without the title an earlier load verified, a tile shows only what
+    // this load verifies.
+    await other.addInitScript(() => {
+      for (const key of Object.keys(localStorage))
+        if (key.includes('shelf-names')) localStorage.removeItem(key);
+    });
+    await stubApi(other);
+    await installE2eeServer(otherContext, server);
+    await gatePlaintextRoutes(other, server);
+    await other.goto('/');
+    await seedAnotherE2eeDevice(other, server, seeded);
+    const tile = other.locator('.start-tile-project', {
+      hasText: 'Secret bracket'
+    });
+
+    await test.step('Settings loads the account before the shelf does', async () => {
+      const covered = await openEncryptionSettings(other);
+      await expect(
+        covered.getByText('Unlocked', { exact: true })
+      ).toBeVisible();
+      let reads = 0;
+      let answered!: () => void;
+      const settingsRead = new Promise<void>((resolve) => {
+        answered = resolve;
+      });
+      await other.route('**/api/e2ee/account', async (route) => {
+        const read = ++reads;
+        // The shelf asks first; Settings, restored by the reload, second.
+        if (read === 1) await settingsRead;
+        await route.fallback();
+      });
+      await other.reload();
+      const restored = await openEncryptionSettings(other);
+      await expect.poll(() => reads).toBeGreaterThan(1);
+      await expect(restored.getByText('Unlocked', { exact: true })).toBeVisible(
+        { timeout: SYNC_BUDGET_MS }
+      );
+      answered();
+      await other.keyboard.press('Escape');
+      await expect(restored).toHaveCount(0);
+      await expect(tile).toBeVisible({ timeout: SYNC_BUDGET_MS });
+      await other.unroute('**/api/e2ee/account');
+    });
+
+    await test.step('the name verifies while the shelf prepares its cards', async () => {
+      // Another tab writing cards holds their store, on a machine too busy
+      // to run the shelf's give-up timer on time.
+      await other.addInitScript(() => {
+        const HELD_MS = 3_000;
+        const transaction = IDBDatabase.prototype.transaction;
+        const later = window.setTimeout;
+        window.setTimeout = ((
+          run: TimerHandler,
+          ms?: number,
+          ...rest: unknown[]
+        ) =>
+          later(
+            run,
+            ms === 120 ? HELD_MS : ms,
+            ...rest
+          )) as typeof window.setTimeout;
+        let held = false;
+        IDBDatabase.prototype.transaction = function (names, mode, options) {
+          const stores = typeof names === 'string' ? [names] : [...names];
+          const cards = stores.find((name) => /thumbnail/i.test(name));
+          if (cards && mode !== 'readwrite' && !held) {
+            held = true;
+            const store = transaction
+              .call(this, cards, 'readwrite')
+              .objectStore(cards);
+            const until = performance.now() + HELD_MS;
+            const hold = () => {
+              store.count().onsuccess = () => {
+                if (performance.now() < until) hold();
+              };
+            };
+            hold();
+            console.log('cards held');
+          }
+          return transaction.call(this, names, mode, options);
+        };
+      });
+      const held = other.waitForEvent('console', {
+        predicate: (message) => message.text() === 'cards held'
+      });
+      // The name cannot verify until the shelf is preparing its cards.
+      await other.route('**/api/e2ee/projects/**', async (route) => {
+        await held;
+        await route.fallback();
+      });
+      await other.reload();
+      await held;
+      await expect(tile).toBeVisible({ timeout: SYNC_BUDGET_MS });
+    });
+  } finally {
+    await otherContext.close();
+  }
 });
 
 /** A plaintext project's top bar is unchanged: no encryption indicator. */
