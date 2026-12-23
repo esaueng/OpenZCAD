@@ -3939,6 +3939,7 @@ export function App() {
     cloudSettingsAutosaveRef,
     preferencesSave,
     handleAppSettingsChange,
+    handleShownSettingsChange,
     commitPanelWidth,
     endCloudSettingsAutosave,
     takeAccountSettings,
@@ -42769,7 +42770,7 @@ export function App() {
           encryptedProjectOpen={encryptedProjectOpen || assistantHeldEncrypted}
           documentUnits={doc?.units}
           onDesktopAuthorizationCodeChange={setDesktopAuthorizationCode}
-          onChange={handleAppSettingsChange}
+          onChange={handleShownSettingsChange}
           onCloudFunctionsEnabledChange={handleCloudFunctionsEnabledChange}
           onSaveCredential={(token) =>
             void handleSaveAssistantCredential(token)

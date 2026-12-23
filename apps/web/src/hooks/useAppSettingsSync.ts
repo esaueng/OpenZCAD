@@ -369,6 +369,21 @@ export function useAppSettingsSync({
   }
 
   /**
+   * An edit made on a page that shows `appSettings`, and so built from them.
+   * Settings taken from the account since, and not painted yet, stay: only
+   * what the edit changed is an edit, or the old value of the Project
+   * sharing switch would pass for a click on it.
+   */
+  function handleShownSettingsChange(next: AppSettings) {
+    const current = appSettingsRef.current;
+    handleAppSettingsChange(
+      current === appSettings
+        ? next
+        : mergeSettingsOntoAccount(appSettings, next, current)
+    );
+  }
+
+  /**
    * Keeps a resized panel. It goes down the same road as every other
    * preference: the device copy is written immediately, and a signed-in session
    * syncs it to the account profile, so the width follows the person rather
@@ -397,6 +412,7 @@ export function useAppSettingsSync({
     cloudSettingsAutosaveRef,
     preferencesSave,
     handleAppSettingsChange,
+    handleShownSettingsChange,
     commitPanelWidth,
     endCloudSettingsAutosave,
     takeAccountSettings,

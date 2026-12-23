@@ -188,6 +188,50 @@ test(
   }
 );
 
+test(
+  'an edit made before the page shows Project sharing off never turns it on again',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    const server = settingsServer(withChanges());
+    await openSignedIn(page, server);
+    await expect.poll(() => storedRevision(page)).toBe(5);
+
+    let answer: () => void = () => undefined;
+    const reading = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    await page.route('**/api/settings', async (route) => {
+      await reading;
+      return route.fallback();
+    });
+    await openSettings(page, 'General');
+    await page
+      .getByRole('checkbox', { name: 'Reopen the last project' })
+      .evaluate((checkbox, key) => {
+        // The device copy is written as soon as the account's settings are
+        // taken, before React renders them: the page still shows sharing on.
+        const write = Storage.prototype.setItem;
+        Storage.prototype.setItem = function (name, value) {
+          write.call(this, name, value);
+          if (name !== key || !value.includes('"syncedRevision":6')) return;
+          Storage.prototype.setItem = write;
+          (checkbox as HTMLInputElement).click();
+        };
+      }, STORAGE_KEY);
+    server.change(sharing(false));
+    answer();
+
+    await expect.poll(() => server.uploads.length).toBe(1);
+    expect(server.settings).toEqual(
+      withChanges(sharing(false), (settings) => {
+        settings.general.reopenLastProject = false;
+      })
+    );
+    await openSettings(page, 'Account');
+    await expect(sharingSwitch(page)).not.toBeChecked();
+  }
+);
+
 for (const stored of ['now', 'before this change'] as const) {
   test(
     `a locked device with unsaved settings keeps Project sharing off when it reopens (stored ${stored})`,
