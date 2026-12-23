@@ -5268,7 +5268,7 @@ button.model-panel-grip[aria-expanded='true'] {
   overflow-wrap: anywhere;
 }
 
-.sketch-flyouts .sketch-palette-number > span:last-child {
+.sketch-flyouts .sketch-palette-number > span + span {
   min-width: 0;
   max-width: 100%;
   flex-wrap: wrap;

@@ -151,7 +151,8 @@ input[role='spinbutton'][aria-invalid='true'],
   white-space: normal;
 }
 
-/* Fields at the end of their row, and their reason with them. */
+/* Fields at the end of their row, and their reason with them. A row that
+   names its field keeps the name where it stood. */
 :is(
   .assembly-number,
   .motion-number,
@@ -160,6 +161,9 @@ input[role='spinbutton'][aria-invalid='true'],
   .transform-stamps
 ):has(> .typed-refusal) {
   flex-wrap: wrap;
+}
+
+:is(.assembly-number, .motion-number):has(> .typed-refusal) {
   justify-content: flex-end;
 }
 
@@ -168,7 +172,6 @@ input[role='spinbutton'][aria-invalid='true'],
     .motion-number,
     .analysis-field,
     .sketch-palette-number,
-    .transform-stamps,
     .rail-section-panel
   )
   > .typed-refusal {
