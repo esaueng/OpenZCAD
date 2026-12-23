@@ -162,8 +162,15 @@ const APPROVED_LAZY_ASSETS = [
     // 2026-12-21: raised by 8 KiB at the maintainer's direction. Reading
     // imported features and replaying their edits (#3330) takes the largest
     // copy to 1,177,474 bytes. Other chunk limits stay unchanged.
+    //
+    // 2026-12-22: raised by 16 KiB at the maintainer's direction. The
+    // largest copy stood at 1,179,046 bytes on main, 602 under the edge.
+    // Three reviewed fixes each pass it on their own: the pointed Loft end
+    // (#3036) measured 1,180,737, the enlarged unit export (#3040) 1,179,926
+    // and the oblique sphere contact (#3043) 1,179,763; together they add
+    // about 3.3 KB. Other chunk limits stay unchanged.
     pattern: /^assets\/exact-[A-Za-z0-9_-]{8}\.js$/,
-    maxBytes: (1024 + 128) * 1024,
+    maxBytes: (1024 + 144) * 1024,
     reason: 'Exact geometry adapter, loaded behind its lazy boundary'
   },
   {
