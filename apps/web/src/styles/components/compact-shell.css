@@ -1618,6 +1618,14 @@
   font-size: var(--fs-sm);
 }
 
+.app-shell[data-shell='compact']
+  .in-place-command.is-tray
+  > .in-place-command-shows {
+  flex: none;
+  padding: 0 var(--sp-2);
+  font-size: var(--fs-sm);
+}
+
 /* Alone on its line under the reason, bare words read as more of it. */
 .app-shell[data-shell='compact']
   .in-place-command.is-tray

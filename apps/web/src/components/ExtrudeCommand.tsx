@@ -122,6 +122,8 @@ interface ExtrudeCommandProps {
    * to change back or again. The last preview that built stays on screen.
    */
   valueRefusal?: string | null;
+  /** What the preview kept under {@link valueRefusal} shows. */
+  valueRefusalShows?: string | null;
   /** The current draft is replacing the preview still on screen. */
   previewPending?: boolean;
   /** The current draft's accepted exact operation, while Auto is selected. */
@@ -238,6 +240,7 @@ export function ExtrudeCommand({
   editing = false,
   note = null,
   valueRefusal = null,
+  valueRefusalShows = null,
   previewPending = false,
   resolvedChoice = null,
   onShowFullModel,
@@ -840,6 +843,7 @@ export function ExtrudeCommand({
       }
       refusal={toFacePicking?.armed || startPicking?.armed ? null : refusal}
       refusalInput={ownRefusal === null ? refusedInput : null}
+      refusalShows={ownRefusal === null ? valueRefusalShows : null}
       canFinish={canFinish}
       previewPending={checking}
       recovery={recovery}

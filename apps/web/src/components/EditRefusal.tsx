@@ -54,7 +54,8 @@ export interface EditRefusalProps {
  * A refused edit, on the control that made it.
  *
  * One line says what happened (the status in words, a short headline, and
- * that the solid is unchanged) with the remedies that are proved: a size the
+ * that the solid is unchanged, or which size the preview left on the stage
+ * is) with the remedies that are proved: a size the
  * adapter built, the last value that built. "Why?" opens the cause in place
  * with the rest of the ways out. Only the line is a live region, so opening
  * and closing the explanation announces nothing but itself.
@@ -199,7 +200,9 @@ export function EditRefusal({
             {summary.headline}
           </span>
           {!compact && (
-            <span className="edit-refusal-unchanged">Solid unchanged</span>
+            <span className="edit-refusal-unchanged">
+              {operation.shownSizeLabel ?? 'Solid unchanged'}
+            </span>
           )}
         </span>
         {!compact && trySize !== undefined && (
@@ -238,6 +241,12 @@ export function EditRefusal({
           Why?
         </button>
       </div>
+      {/* The row keeps its one line: what the stage shows goes under it. */}
+      {compact && operation.shownSizeLabel && (
+        <p className="edit-refusal-shown" aria-live="polite">
+          {operation.shownSizeLabel}
+        </p>
+      )}
       {open && (
         <div
           ref={cardRef}

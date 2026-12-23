@@ -214,6 +214,35 @@ describe('EditRefusal in the display unit', () => {
   });
 });
 
+// A refused drag left the last preview that built on the stage beside the
+// refused value, and nothing said which size the shape was.
+describe('EditRefusal over a preview kept on the stage', () => {
+  it.each(['bar', 'control'] as const)('names its size (%s)', (variant) => {
+    render(
+      <EditRefusal
+        operation={refused({
+          shownSizeLabel: 'Showing 4 mm, the last size that builds'
+        })}
+        variant={variant}
+        unitLabel="mm"
+      />
+    );
+    // Seen without opening Why?.
+    expect(
+      screen.getByText('Showing 4 mm, the last size that builds')
+    ).toBeVisible();
+    expect(screen.queryByText('Solid unchanged')).toBeNull();
+  });
+
+  it('says the solid is unchanged where no preview is kept', () => {
+    render(
+      <EditRefusal operation={refused()} variant="control" unitLabel="mm" />
+    );
+    expect(screen.getByRole('alert')).toHaveTextContent('Solid unchanged');
+    expect(screen.queryByText(/^Showing/)).toBeNull();
+  });
+});
+
 // Issue #3309: in the compact sheet a refused drag's line stood at peek with
 // its Why? cut off under it, and the explanation it opened stood below the
 // fold. The refusal now asks the sheet for room, as a command's does.

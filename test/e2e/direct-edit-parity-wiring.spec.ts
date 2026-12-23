@@ -14,6 +14,9 @@ import type {
 import { Round4Oracle, pointerProbe } from './video-parity-round4-helpers';
 import type { DirectEditFixtureObservation } from '../../apps/web/src/lib/directEditFixture';
 import type { FaceDragTraceEvent } from '../../apps/web/src/lib/faceDragTrace';
+/** What a refused size's line says: which shape the viewport is showing. */
+const REFUSED = /Solid unchanged|last \w+ that builds|not applied/;
+
 interface ParityWorkerWindow extends Window {
   __parityCommittedDocument?: ProjectDocument;
   __parityWorkerEvents?: {
@@ -821,7 +824,7 @@ for (const mode of ['history', 'step'] as const) {
           .poll(
             async () =>
               targetChanged(await rendered(page)) ||
-              (await dialog.innerText()).includes('Solid unchanged') ||
+              REFUSED.test(await dialog.innerText()) ||
               (await page.evaluate(
                 (n) =>
                   (window as ParityWorkerWindow).__parityWorkerEvents
@@ -849,7 +852,7 @@ for (const mode of ['history', 'step'] as const) {
           ? 'rendered-target'
           : 'worker-settled/no-target-change';
         const text = await dialog.innerText();
-        if (!targetChanged(preview) && text.includes('Solid unchanged')) {
+        if (!targetChanged(preview) && REFUSED.test(text)) {
           const workerErrors = await page.evaluate(
             (n) =>
               (window as ParityWorkerWindow).__parityWorkerEvents
@@ -928,7 +931,7 @@ for (const mode of ['history', 'step'] as const) {
                 await page
                   .locator('.edit-refusal-line:visible')
                   .allTextContents()
-              ).some((t) => t.includes('Solid unchanged')),
+              ).some((t) => REFUSED.test(t)),
             { timeout: 60_000 }
           )
           .toBe(true);

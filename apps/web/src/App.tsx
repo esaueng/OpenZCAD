@@ -1316,6 +1316,7 @@ import {
   withFaceSweepReading,
   type FaceSweepReading
 } from './lib/refusalLanguage';
+import { shownSizeLabel } from './lib/refusalSummary';
 import { importedFeatureParameterLabel } from './lib/importedFeatureLabels';
 import { withFeatureRefusalSource } from './lib/refusalSource';
 import { extrudeCapAncestor } from './lib/interaction/extrudeCapAncestry';
@@ -5419,6 +5420,10 @@ export function App() {
     radius?: number;
     /** Signed offset of this published face-offset frame (either lane). */
     offset?: number;
+    /** Size of this published blend frame. */
+    size?: number;
+    /** A drag's opening frame, at the size the model already has. */
+    startFrame?: boolean;
     /** A leading-plane frame's moved faces; absent when every face moved. */
     movedTopologyIds?: string[];
   } | null>(null);
@@ -34260,6 +34265,20 @@ export function App() {
     ]
   );
   /**
+   * What the frame kept under a refusal shows, read as its value's own chip
+   * reads it; a refused choice, or several values, has no one size to name.
+   */
+  const inPlaceKeptSizes = inPlaceHandles.flatMap((handle) =>
+    'drawnValue' in handle && handle.drawnValue !== undefined
+      ? [handle.format(handle.drawnValue)]
+      : []
+  );
+  const inPlaceRefusalShows = inPlace.keptValues
+    ? shownSizeLabel(
+        inPlaceKeptSizes.length === 1 ? inPlaceKeptSizes[0]! : null
+      )
+    : null;
+  /**
    * U09: the in-place Extrude's back arrow and draft rig, beside the
    * region's own arrow, on the region the arrow stands on.
    */
@@ -36630,7 +36649,8 @@ export function App() {
           baseProjectId: preview.document.baseProjectId,
           baseVersion: preview.document.baseVersion,
           selectionKey: preview.document.selectionKey,
-          geometry: preview.derived.geometry
+          geometry: preview.derived.geometry,
+          size: preview.document.size
         });
         const current = interactionRef.current;
         const base = managerRef.current?.document;
@@ -38936,6 +38956,40 @@ export function App() {
       : null;
 
   /**
+   * The size the preview still on the stage was built from while a refusal
+   * stands. The refused value keeps its place in the control, so without
+   * this the shape read as that value, or as the model. A leading-plane
+   * frame or a drag's opening one is not a size that was checked.
+   */
+  const refusedFrameSize =
+    isOperationState(interaction) &&
+    interaction.phase === 'failed' &&
+    currentFaceGeometryPreview &&
+    !currentFaceGeometryPreview.startFrame &&
+    !currentFaceGeometryPreview.movedTopologyIds
+      ? (currentFaceGeometryPreview.offset ??
+        currentFaceGeometryPreview.radius ??
+        currentFaceGeometryPreview.size ??
+        null)
+      : null;
+  /** What that frame shows, in words; `total` writes an offset as a Total. */
+  function refusedFrameLabel(total?: (offset: number) => string) {
+    if (refusedFrameSize === null || !isOperationState(interaction))
+      return undefined;
+    const diameter =
+      interaction.mode === 'face' &&
+      interaction.op === 'resize-cylinder-radius' &&
+      cylinderDimensionMode === 'diameter';
+    return shownSizeLabel(
+      total
+        ? `Total ${total(refusedFrameSize)}`
+        : formatDocumentLength(doc, refusedFrameSize * (diameter ? 2 : 1)),
+      interaction.lastValue === null ||
+        Math.abs(interaction.lastValue - refusedFrameSize) > 1e-9
+    );
+  }
+
+  /**
    * A refused face offset's limit sentence in the document's display unit
    * ("past -6.4 mm"), signed like the Use beside it: the adapter states the
    * limit without a unit, since it does not know the unit the document is
@@ -38976,21 +39030,27 @@ export function App() {
     ) {
       return operation;
     }
+    const baseline = request.totalBaseline;
+    const sense = request.totalSense ?? 1;
+    const formatLength = (length: number) =>
+      formatDocumentHundredths(managerRef.current?.document ?? doc, length);
     const read = offsetRefusalInTotal(
       operation.error,
       operation.keepLastValidLabel ? keepValue : null,
       {
-        baseline: request.totalBaseline,
-        sense: request.totalSense ?? 1,
+        baseline,
+        sense,
         unit: managerRef.current?.document ?? doc,
-        formatLength: (length) =>
-          formatDocumentHundredths(managerRef.current?.document ?? doc, length)
+        formatLength
       }
     );
     return {
       ...operation,
       error: read.error,
-      keepLastValidLabel: read.keepLabel ?? undefined
+      keepLastValidLabel: read.keepLabel ?? undefined,
+      shownSizeLabel: refusedFrameLabel((offset) =>
+        formatLength(baseline + sense * offset)
+      )
     };
   }
 
@@ -39075,6 +39135,7 @@ export function App() {
         calloutOperationModel.badge ?? null,
         calloutOperationModel.error ?? null,
         keepLastValid?.label ?? null,
+        calloutOperationModel.error ? (refusedFrameLabel() ?? null) : null,
         interaction.mode === 'edges' &&
         interaction.edges.length < calloutEdgeCount
           ? calloutEdgeCount
@@ -39086,16 +39147,25 @@ export function App() {
     if (!selectionCallout || !calloutOperationKey) {
       return selectionCallout;
     }
-    const [title, phase, badge, error, keepLabel, edgeCount, saveReady] =
-      JSON.parse(calloutOperationKey) as [
-        string,
-        SelectionCalloutOperation['phase'] | null,
-        SelectionCalloutOperation['badge'] | null,
-        SelectionCalloutOperation['error'] | null,
-        string | null,
-        number | null,
-        boolean
-      ];
+    const [
+      title,
+      phase,
+      badge,
+      error,
+      keepLabel,
+      shownLabel,
+      edgeCount,
+      saveReady
+    ] = JSON.parse(calloutOperationKey) as [
+      string,
+      SelectionCalloutOperation['phase'] | null,
+      SelectionCalloutOperation['badge'] | null,
+      SelectionCalloutOperation['error'] | null,
+      string | null,
+      string | null,
+      number | null,
+      boolean
+    ];
     const handlers = () => calloutOperationHandlers.current;
     return {
       ...selectionCallout,
@@ -39105,6 +39175,7 @@ export function App() {
         badge: badge ?? undefined,
         error: error ?? undefined,
         keepLastValidLabel: keepLabel ?? undefined,
+        shownSizeLabel: shownLabel ?? undefined,
         selectAllEdgesCount: edgeCount ?? undefined,
         onEditCulprit: (featureId) => handlers().onEditCulprit(featureId),
         onViewDetails: () => handlers().onViewDetails(),
@@ -48859,6 +48930,7 @@ export function App() {
                   // U11: a kernel refusal says the input it is about; the
                   // last request that built stays on screen meanwhile.
                   refusalInput={inPlace.refusalInput}
+                  refusalShows={inPlaceRefusalShows}
                   refusalPick={inPlace.refusalPick}
                   notice={
                     inPlaceHiddenBySection && !savePreviewActive ? (
@@ -49082,7 +49154,16 @@ export function App() {
                   {...(interaction.error && !regionExtrudeChecking
                     ? isStaleSelectionError(interaction.error)
                       ? { note: interaction.error.message }
-                      : { valueRefusal: interaction.error.message }
+                      : {
+                          valueRefusal: interaction.error.message,
+                          valueRefusalShows: previewDoc
+                            ? shownSizeLabel(
+                                lastValidPreview === null
+                                  ? null
+                                  : formatDocumentLength(doc, lastValidPreview)
+                              )
+                            : null
+                        }
                     : {})}
                   onRefusedValue={setExtrudeRefusedValue}
                   onShowFullModel={

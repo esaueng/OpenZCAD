@@ -5697,6 +5697,15 @@ button.model-panel-grip[aria-expanded='true'] {
   overflow-y: auto;
 }
 
+/* Which size the preview kept under the refusal is: a line of its own under
+   the reason, as an edit's refusal says it. */
+.in-place-command-shows {
+  order: 2;
+  flex: 1 0 100%;
+  color: var(--color-text-muted);
+  line-height: 1.35;
+}
+
 /* The ways out of what the line says, beside it: a size that builds, Why?,
    the rest of a long reason. Drawn as a refused edit draws them elsewhere
    (edit-control.css): the size outlined, Why? underlined. */

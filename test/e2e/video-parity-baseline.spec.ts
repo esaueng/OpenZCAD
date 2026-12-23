@@ -413,7 +413,9 @@ for (const mode of ['history', 'step'] as const)
               async () => {
                 const d = page.getByRole('dialog');
                 return (
-                  (await d.innerText()).includes('Solid unchanged') ||
+                  /Solid unchanged|last \w+ that builds|not applied/.test(
+                    await d.innerText()
+                  ) ||
                   !(await d
                     .getByRole('button', { name: /^Apply / })
                     .isDisabled())
