@@ -2418,11 +2418,13 @@
 
   .compact-sheet:not(.is-bare):has(> .compact-sheet-foot > .numeric-keypad)
     > .compact-sheet-head
-    > :is(
-      .compact-icon-button:not(.compact-sheet-close),
-      .compact-sheet-grabber,
-      .compact-sheet-head-actions
-    ) {
+    > .compact-icon-button:not(.compact-sheet-close),
+  .compact-sheet:not(.is-bare):has(> .compact-sheet-foot > .numeric-keypad)
+    > .compact-sheet-head
+    > .compact-sheet-grabber,
+  .compact-sheet:not(.is-bare):has(> .compact-sheet-foot > .numeric-keypad)
+    > .compact-sheet-head
+    > .compact-sheet-head-actions {
     display: none;
   }
 
