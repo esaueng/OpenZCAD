@@ -28,7 +28,11 @@ import {
   type RefusalClassification
 } from '../lib/refusalLanguage';
 import type { InPlacePanelSectionView } from '../lib/inPlace/panel';
-import { booleanOperandRole, type BodyPick } from '../lib/inPlace/tools';
+import {
+  booleanOperandRole,
+  type BodyPick,
+  type InPlaceSlots
+} from '../lib/inPlace/tools';
 import { spokenValueName } from '../lib/inPlace/chipNames';
 import { ENTRY_PENDING_ATTRIBUTE } from '../lib/inPlace/optionsFold';
 import {
@@ -41,6 +45,7 @@ import {
   type SmallerSize
 } from '../lib/inPlace/sizeRefusal';
 import { previewExpression } from '../lib/model';
+import type { EntryRefusal } from '../hooks/useInPlaceCommand';
 import { trayState, trayStep } from '../lib/compactTray';
 import { tapWording } from '../lib/touchWording';
 import {
@@ -123,6 +128,16 @@ const MENU_CHOICES = 6;
 /** Pixels of scrub per step. */
 const SCRUB_PX = 4;
 const EMPTY_SCOPE: Record<string, number> = {};
+const NO_ENTRY_REFUSALS: readonly EntryRefusal[] = [];
+/**
+ * The entry a typed value's refusal opens with, ahead of its sentence:
+ * "16.51; ", or for an expression "reach is 16.51; " (the expression holds
+ * no semicolon; the value may be written 1e+21, or be Infinity). Read only
+ * from a field's own entry refusal, never from the bar's: a name in an
+ * adapter's refusal can read like one (#2211).
+ */
+const ENTRY_LEAD =
+  /^(?:[^;\n]* is )?-?(?:Infinity|(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?);\s*/;
 
 interface ProfileOperationOptions {
   document: ProjectDocument;
@@ -209,6 +224,17 @@ export interface InPlaceCommandBarProps {
   locked?: boolean;
   /** Shown instead of the hint while a refusal stands, in the warning tone. */
   refusal?: string | null;
+  /**
+   * Each value's refused entry and why, for the field it was typed in: the
+   * bar's {@link refusal} may be another value's, or a warning over them.
+   */
+  entryRefusals?: readonly EntryRefusal[];
+  /**
+   * The running command and its picks: a field's note about a refused entry
+   * goes once either is another ({@link noteTarget}).
+   */
+  sessionId?: number | null;
+  slots?: Pick<InPlaceSlots, 'faces' | 'edges' | 'bodies'>;
   /**
    * The kernel's typed record of {@link refusal}, when it has one: the
    * sentence is chosen by its category, code and cause before its prose.
@@ -352,6 +378,9 @@ export function InPlaceCommandBar({
   previewPending = false,
   locked = false,
   refusal = null,
+  entryRefusals = NO_ENTRY_REFUSALS,
+  sessionId,
+  slots,
   refusalClassification = null,
   refusalInput = null,
   refusalPick = null,
@@ -1013,6 +1042,8 @@ export function InPlaceCommandBar({
                       onPreview={onValuePreview}
                       scope={scope}
                       pendingEntries={pendingEntries}
+                      entryRefusals={entryRefusals}
+                      target={noteTarget(sessionId, slots)}
                     />
                   );
                 })}
@@ -1234,6 +1265,24 @@ function KeypadValueRow({
   );
 }
 
+/**
+ * The command and the face or body it is on, as the user knows them. A face
+ * is told by its lineage where it has one: a rebuild gives the same face
+ * another hash.
+ */
+function noteTarget(
+  sessionId: number | null | undefined,
+  slots: InPlaceCommandBarProps['slots']
+): string {
+  const face = slots?.faces[0];
+  const lineage = face?.reference ?? face?.savedReference?.reference;
+  return JSON.stringify([
+    sessionId,
+    (face ?? slots?.edges[0] ?? slots?.bodies[0])?.bodyId,
+    lineage ? [lineage.producingFeatureId, lineage.lineageName] : face?.hash
+  ]);
+}
+
 /** A value within its limits, whole where it must be. */
 function bounded(field: InPlaceOptionValue, value: number): number {
   let next = field.integer ? Math.round(value) : value;
@@ -1257,7 +1306,9 @@ function ValueRow({
   onRestore,
   onPreview,
   scope,
-  pendingEntries
+  pendingEntries,
+  entryRefusals,
+  target
 }: {
   label: string;
   axes: readonly string[] | null;
@@ -1268,6 +1319,8 @@ function ValueRow({
   onPreview: ((valueId: string, value: number) => void) | undefined;
   scope: Record<string, number>;
   pendingEntries?: PendingEntries;
+  entryRefusals: readonly EntryRefusal[];
+  target: string;
 }) {
   const firstId = useId();
   const invalidId = useId();
@@ -1358,6 +1411,11 @@ function ValueRow({
             scope={scope}
             pendingEntries={pendingEntries}
             invalidId={invalidId}
+            refusal={
+              entryRefusals.find((entry) => entry.valueId === field.id)
+                ?.message ?? null
+            }
+            target={target}
           />
         ))}
       </div>
@@ -1380,7 +1438,9 @@ function ValueField({
   onRestore,
   scope,
   pendingEntries,
-  invalidId
+  invalidId,
+  refusal,
+  target
 }: {
   id: string | undefined;
   field: InPlaceOptionValue;
@@ -1393,6 +1453,14 @@ function ValueField({
   pendingEntries?: PendingEntries;
   /** The row's line saying why {@link InPlaceOptionValue.invalid}. */
   invalidId?: string;
+  /**
+   * Why this field's entry was refused, while it stands. The field's own
+   * range does not know every limit (a thread's length, at most what its
+   * face leaves past the offset).
+   */
+  refusal: string | null;
+  /** What the command is on ({@link noteTarget}). */
+  target: string;
 }) {
   // The text being typed, while the field has focus; else what is held.
   const [draft, setDraft] = useState<string | null>(null);
@@ -1420,8 +1488,76 @@ function ValueField({
   const holdsAlready = (text: string) =>
     text.trim() === field.text.trim() && !(field.rounded && typed.current);
   const shown = draft ?? field.text;
-  const number = Number(shown);
   const suffix = field.suffix ? ` ${field.suffix}` : '';
+  /** The field's own limit a typed number breaks, said; else null. */
+  const rangeRule = (text: string): string | null => {
+    const typed = Number(text);
+    if (!Number.isFinite(typed)) return null;
+    const { min, max } = field;
+    const below = min !== undefined && typed < min;
+    const above = max !== undefined && typed > max;
+    // #2211: a count says it takes whole numbers, and from what to what.
+    if (field.integer && (below || above || !Number.isInteger(typed))) {
+      const range =
+        min !== undefined && max !== undefined
+          ? ` from ${min} to ${max}`
+          : min !== undefined
+            ? ` of at least ${min}`
+            : max !== undefined
+              ? ` of at most ${max}`
+              : '';
+      return `${label} must be a whole number${range}.`;
+    }
+    if (below) return `${label} must be at least ${min}${suffix}.`;
+    if (above) return `${label} must be at most ${max}${suffix}.`;
+    return null;
+  };
+  /** An entry no limit of the field's own refuses: what does not read. */
+  const unreadRule = (text: string): string => {
+    const unread = Number.isFinite(Number(text))
+      ? null
+      : previewExpression(text, scope);
+    return unread && !unread.ok
+      ? `${label} was not applied: ${unread.text.replace(/\.$/, '')}.`
+      : `${label} was not applied.`;
+  };
+  // #2211: a refused entry given up on leaving the field (Tab, a click
+  // elsewhere) is said, with why and what the field holds again; it was
+  // put back without a word. Leaving refuses it once more, so its reason is
+  // read a layout pass later, from the refusal that gave this field.
+  const [leftRefused, setLeftRefused] = useState<string | null>(null);
+  // The note stands while what it speaks of does: the value held, its unit
+  // and the command's target. Once any is another it is dropped, not
+  // hidden, so an undo back to them does not announce it again.
+  const about = `${field.text}${suffix} ${target}`;
+  const [restored, setRestored] = useState<{
+    message: string;
+    about: string;
+  } | null>(null);
+  if (restored !== null && restored.about !== about) setRestored(null);
+  useLayoutEffect(() => {
+    if (leftRefused === null) return;
+    const left = leftRefused;
+    const reason =
+      rangeRule(left) ?? refusal?.replace(ENTRY_LEAD, '') ?? unreadRule(left);
+    const entry = Number.isFinite(Number(left))
+      ? `${left.trim()}${suffix}`
+      : left.trim();
+    restoreLeft.current = null;
+    setLeftRefused(null);
+    setRestored({
+      message: `${reason} ${entry} was not applied; ${label} is ${field.text}${suffix} again.`,
+      about
+    });
+    onRestore?.(field.id);
+    // Only on an entry left refused; the field and reason as they stand.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [leftRefused]);
+  // Gone before the note could be read, the entry is still given up: its
+  // refusal must not hold Done for a field no longer there.
+  const restoreLeft = useRef<(() => void) | null>(null);
+  useEffect(() => () => restoreLeft.current?.(), []);
+  const restoredNote = restored?.message;
   // A refused name no parameter defines yet is offered for definition in
   // place, as an expression field offers it; anything else that does not
   // evaluate says why, rather than only that it was not applied.
@@ -1433,18 +1569,6 @@ function ValueField({
     definition !== null,
     undefinedName !== null
   );
-  const unreadable =
-    refused && !Number.isFinite(number)
-      ? previewExpression(shown, scope)
-      : null;
-  const rule =
-    Number.isFinite(number) && field.min !== undefined && number < field.min
-      ? `${label} must be at least ${field.min}${suffix}.`
-      : Number.isFinite(number) && field.max !== undefined && number > field.max
-        ? `${label} must be at most ${field.max}${suffix}.`
-        : unreadable && !unreadable.ok
-          ? `${label} was not applied: ${unreadable.text.replace(/\.$/, '')}.`
-          : `${label} was not applied.`;
   const commit = (text: string): boolean => {
     if (holdsAlready(text)) {
       // The held value entered again stands: a refusal left by an entry
@@ -1507,7 +1631,11 @@ function ValueField({
     <span
       ref={wrapperRef}
       className={`in-place-param-field${
-        refused || field.invalid ? ' is-refused' : ''
+        refused || field.invalid
+          ? ' is-refused'
+          : restoredNote
+            ? ' is-noted'
+            : ''
       }`}
       title={
         refused ? `${label} cannot take ${shown}` : (field.invalid ?? undefined)
@@ -1559,7 +1687,9 @@ function ValueField({
               : errorId
             : field.invalid
               ? invalidId
-              : undefined
+              : restoredNote
+                ? errorId
+                : undefined
         }
         value={shown}
         disabled={locked}
@@ -1572,6 +1702,7 @@ function ValueField({
           }
           markTyped(false);
           setDraft(field.text);
+          setRestored(null);
           event.currentTarget.select();
         }}
         onInput={(event) => {
@@ -1596,9 +1727,12 @@ function ValueField({
             return;
           }
           // A refused entry is dropped on leaving, not kept half-applied:
-          // the field shows the held value again, and its refusal goes.
+          // the field shows the held value again, and its refusal goes,
+          // once it has been read for the note saying so (#2211).
           if (draft !== null && !dropOnBlur.current && !commit(draft)) {
-            onRestore?.(field.id);
+            const id = field.id;
+            restoreLeft.current = () => onRestore?.(id);
+            setLeftRefused(draft);
           }
           dropOnBlur.current = false;
           markTyped(false);
@@ -1670,8 +1804,13 @@ function ValueField({
         </span>
       ) : refused ? (
         <span id={errorId} className="in-place-param-error" role="alert">
-          {rule} Correct it or press Esc to restore {field.text}
+          {rangeRule(shown) ?? unreadRule(shown)} Correct it or press Esc to
+          restore {field.text}
           {suffix}.
+        </span>
+      ) : restoredNote ? (
+        <span id={errorId} className="in-place-param-error" role="alert">
+          {restoredNote}
         </span>
       ) : null}
     </span>

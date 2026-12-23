@@ -52,6 +52,7 @@ import {
   Move3d,
   PenLine,
   Radius,
+  ScanSearch,
   Search,
   SquaresIntersect,
   SquaresSubtract,
@@ -181,7 +182,8 @@ const DIRECT_EDIT_ICONS: Record<string, ReactNode> = {
   'resize-imported-countersink': RESIZE_DIAMETER_ICON,
   'resize-blend': FILLET_ICON,
   'remove-face-feature': <Eraser size={14} aria-hidden="true" />,
-  'remove-blends': <BrushCleaning size={14} aria-hidden="true" />
+  'remove-blends': <BrushCleaning size={14} aria-hidden="true" />,
+  'edit-feature': <ScanSearch size={14} aria-hidden="true" />
 };
 const OTHER_FEATURE_ICON = <FileBox size={14} aria-hidden="true" />;
 const GRIP_ICON = <GripVertical size={12} aria-hidden="true" />;

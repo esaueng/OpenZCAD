@@ -9,15 +9,17 @@ kB.
 
 | Control            |                         Threshold | CI behavior                           |
 | ------------------ | --------------------------------: | ------------------------------------- |
-| Raw review         |         15 MiB (15,728,640 bytes) | Warning; mandatory kernel-size review |
-| Raw hard limit     |         16 MiB (16,777,216 bytes) | Failure above the limit               |
-| Gzip hard limit    |           6 MiB (6,291,456 bytes) | Failure above the limit               |
-| Brotli review      |           4 MiB (4,194,304 bytes) | Warning; mandatory kernel-size review |
+| Raw review         |         23 MiB (24,117,248 bytes) | Warning; mandatory kernel-size review |
+| Raw hard limit     |         24 MiB (25,165,824 bytes) | Failure above the limit               |
+| Gzip hard limit    |         10 MiB (10,485,760 bytes) | Failure above the limit               |
+| Brotli review      |     ⅔ of 10 MiB (6,990,506 bytes) | Warning; mandatory kernel-size review |
 | Per-pin raw growth | More than 256 KiB or more than 3% | Mandatory kernel-size review          |
 
-These are the step 2 values of November 2026. Step 1 (October 2026) was
-11 MiB raw review, 12 MiB raw hard, 4.5 MiB gzip hard and 3 MiB Brotli
-review; before it, 9, 10, 3.5 and 2.5 MiB. The evidence is recorded under
+These are the step 3 values of December 2026. Step 2 (November 2026) was
+15 MiB raw review, 16 MiB raw hard, 6 MiB gzip hard and 4 MiB Brotli review;
+step 1 (October 2026) was 11, 12, 4.5 and 3 MiB; before it, 9, 10, 3.5 and
+2.5 MiB. The records are under
+[Ceiling change 2026-12 (step 3)](#ceiling-change-2026-12-step-3),
 [Ceiling change 2026-11 (step 2)](#ceiling-change-2026-11-step-2) and
 [Ceiling change 2026-10 (step 1)](#ceiling-change-2026-10-step-1). Remus
 mirrors the same values in its `scripts/wasm-size-policy.mjs`, which
@@ -564,3 +566,40 @@ Brotli per week):
 The gzip hard limit binds first, at about five and a half weeks. Unless
 growth slows or capabilities move to lazy modules, the next ceiling review
 comes in early to mid December 2026.
+
+## Ceiling change 2026-12 (step 3)
+
+Approved by the owner on 2026-12-21. It is paired with the identical change
+in Remus `scripts/wasm-size-policy.mjs` (step 3 of Remus
+`docs/design/kernel-wasm-size-architecture.md`). Like the earlier steps it is
+a separate change, not part of a pin update, and it leaves the per-pin growth
+review (256 KiB or 3%) and the load-time budgets unchanged.
+
+| Control         | Before                    | After                         |
+| --------------- | ------------------------- | ----------------------------- |
+| Raw review      | 15 MiB (15,728,640 bytes) | 23 MiB (24,117,248 bytes)     |
+| Raw hard limit  | 16 MiB (16,777,216 bytes) | 24 MiB (25,165,824 bytes)     |
+| Gzip hard limit | 6 MiB (6,291,456 bytes)   | 10 MiB (10,485,760 bytes)     |
+| Brotli review   | 4 MiB (4,194,304 bytes)   | ⅔ of 10 MiB (6,990,506 bytes) |
+| Per-pin growth  | 256 KiB or 3%             | 256 KiB or 3% (unchanged)     |
+
+**Why.** Remus's imported feature editing bindings (`featureAt`,
+`deleteFaces`, `editFeature`) edit live session bodies and write their
+history journal, so the tier rule keeps them in the core kernel. They bring
+the face-delete closure, its independent witness and the feature model into
+the browser kernel for the first time, about +165 KB gzip, which put the
+kernel 129,203 bytes over the 6 MiB gzip limit after Remus had already
+recovered about 63 KB gzip (Remus #2805, #2812). The owner named the 10 MiB
+gzip hard limit. The raw limits move with it, since at the kernel's
+raw-to-gzip ratio (about 2.5) a 16 MiB raw hard limit would bind long before
+10 MiB gzip; raw hard stops at 24 MiB, below the 25 MiB per-file limit of
+Cloudflare static assets. Brotli review keeps the two-thirds rule.
+
+**Evidence.** This is an owner decision, not a raise justified by the seven
+points under [Raising the hard ceiling](#raising-the-hard-ceiling); they were
+not re-gathered. In particular load time was not re-measured. Extrapolating
+the step 2 measurement (about 89 ms per 100 KB gzip, mobile-class cold p95
+4.91 s at 4.53 MB gzip), the kernel at 6.27 MB gzip (Remus v2026.3.29) is
+already about 1.5 s slower on the mobile-class cold profile, and filling the
+10 MiB ceiling would add about 3.7 s more. These are estimates, not readings;
+`pnpm perf:remus-wasm` stays the measure of record.

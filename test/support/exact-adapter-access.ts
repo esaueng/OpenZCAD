@@ -56,3 +56,18 @@ export function liveBodySolid(
   const solid = adapter['currentMassSnapshot']?.bodies.get(bodyId)?.solid;
   return solid === undefined ? null : { kernel, solid };
 }
+
+/**
+ * The adapter's history kernel, which also runs the feature build in
+ * progress: the kernel that owns the face and edge handles a build's
+ * reference lookups return (`reference-recapture-slot.ts`). Null before the
+ * first build. Read from it only; never free or mutate anything it holds.
+ */
+export function historyKernelOf(
+  adapter: ExactKernelAdapter
+): RemusKernel | null {
+  if (!(adapter instanceof RemusKernelAdapter)) {
+    throw new Error('historyKernelOf needs the exact Remus kernel adapter.');
+  }
+  return adapter['historyKernel'];
+}

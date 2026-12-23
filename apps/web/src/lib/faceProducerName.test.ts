@@ -24,6 +24,7 @@ import {
   faceNamerFor,
   faceProducingFeature,
   hasImportedStepFaceSource,
+  isCarriedStepBlend,
   producedFaceName,
   producedFaceNames
 } from './faceProducerName';
@@ -215,6 +216,76 @@ describe('faces named by the feature that made them', () => {
         (name) => name?.name
       )
     ).toEqual(['Box 1 · Top face', 'Boss · Top face', 'Boss · Front face']);
+  });
+
+  it('distinguishes a carried STEP band from a new round on the same body', () => {
+    const imported = importStepBody(createProjectDocument('Pipe', user), {
+      name: 'Import',
+      artifactId: 'pipe',
+      sourceName: 'pipe.step',
+      stepText: 'STEP'
+    });
+    const { document, bodyId } = filletEdges(imported.document, {
+      name: 'Fillet',
+      targetBodyId: imported.bodyId,
+      edgeHashes: [9],
+      size: 3
+    });
+    const band = (hash: number, producer: FeatureId): FaceTopology => {
+      const patch = face(hash, producer, 'face.blend');
+      return {
+        ...patch,
+        geometry: {
+          ...patch.geometry!,
+          surfaceType: 'bspline',
+          featureType: 'blend'
+        }
+      };
+    };
+    const source = featureOfBody(document, imported.bodyId);
+    const carried = band(1, source.featureId);
+    const native = band(2, featureOfBody(document, bodyId).featureId);
+    const body: BodyRepresentation = {
+      ...bodyWith([carried, native]),
+      bodyId,
+      source: 'fillet'
+    };
+    const pick = {
+      kind: 'face' as const,
+      bodyId,
+      hash: 1,
+      topologyId: 'face:1'
+    };
+    expect(isCarriedStepBlend(document, body, pick)).toBe(true);
+    expect(
+      isCarriedStepBlend(document, { ...body, source: 'chamfer' }, pick)
+    ).toBe(true);
+    expect(
+      isCarriedStepBlend(document, body, {
+        ...pick,
+        hash: 2,
+        topologyId: 'face:2'
+      })
+    ).toBe(false);
+    expect(
+      isCarriedStepBlend(document, body, { ...pick, topologyId: 'face:2' })
+    ).toBe(false);
+    expect(
+      isCarriedStepBlend(document, body, { ...pick, bodyId: imported.bodyId })
+    ).toBe(false);
+    for (const faces of [
+      [carried, { ...carried, topologyId: 'face:other' }],
+      [{ ...carried, reference: { ...carried.reference!, currentHash: 7 } }],
+      [face(1, source.featureId, 'step.face.plane')]
+    ]) {
+      expect(
+        isCarriedStepBlend(
+          document,
+          { ...body, topology: { faces, edges: [] } },
+          pick
+        )
+      ).toBe(false);
+    }
   });
 
   it('follows a fillet copy of a box face back to the box', () => {

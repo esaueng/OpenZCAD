@@ -31,6 +31,10 @@ import {
 } from '@openzcad/shared';
 import type {
   FaceRecognitionSummary,
+  ImportedFeatureDimension,
+  ImportedFeatureEdit,
+  ImportedFeatureExpectation,
+  ImportedFeatureReading,
   ProjectDocument,
   UnitSystem,
   BodyId,
@@ -96,6 +100,11 @@ import {
   type ImportedFaceRecognitionQuery,
   type RecognizeImportedFaceInput
 } from '../hooks/useImportedFaceRecognition';
+import { useImportedFeatureReading } from '../hooks/useImportedFeatureReading';
+import {
+  importedFeatureKindLabel,
+  importedFeatureParameterLabel
+} from '../lib/importedFeatureLabels';
 import { MoreText } from './MoreText';
 
 function isValidTextSketchObject(
@@ -154,6 +163,17 @@ export interface InspectorCallbacks {
     selection: TopologySelection,
     geometry: FaceGeometry
   ): void;
+  /**
+   * Commits an edit of the feature Remus's feature model read at the
+   * selected imported face: a delete or one dimension changed. `expect` is
+   * the reading the panel showed, which every rebuild checks again.
+   */
+  onEditImportedFeature?(
+    selection: TopologySelection,
+    expect: ImportedFeatureExpectation,
+    edit: ImportedFeatureEdit,
+    featureLabel: string
+  ): void;
   /** Pins an inferred feature so its editable form becomes the panel subject. */
   onPinFeature(feature: FeatureNode): void;
   onDeleteFeature(feature: FeatureNode): void;
@@ -170,11 +190,15 @@ export interface InspectorCallbacks {
   recognitionDocument?: ProjectDocument | null;
   recognitionQuery?: ImportedFaceRecognitionQuery | null;
   recognitionCache?: Map<string, FaceRecognitionSummary>;
-  recognitionWorker?: {
-    recognizeImportedFace: (
-      input: RecognizeImportedFaceInput
-    ) => Promise<FaceRecognitionSummary>;
-  };
+  recognitionWorker?: RecognitionWorker;
+  /**
+   * The caller-owned cache of feature model readings, keyed like
+   * `recognitionCache`; the reading itself is queried through
+   * `recognitionWorker` when it can read features.
+   */
+  featureReadingCache?: Map<string, ImportedFeatureReading>;
+  /** Test override: the reading shown instead of querying the worker. */
+  featureReading?: ImportedFeatureReading | null;
   /** The live document and worker used only when mass details are opened. */
   massPropertiesDocument?: ProjectDocument | null;
   massPropertiesWorker?: {
@@ -1016,6 +1040,240 @@ function ImportedFaceRecognition({
   );
 }
 
+/** The worker calls the selected-face panel queries; reading features is optional. */
+interface RecognitionWorker {
+  recognizeImportedFace: (
+    input: RecognizeImportedFaceInput
+  ) => Promise<FaceRecognitionSummary>;
+  readImportedFeature?: (input: {
+    document: ProjectDocument;
+    bodyId: BodyId;
+    faceHash: number;
+    topologyId?: string;
+  }) => Promise<ImportedFeatureReading>;
+}
+
+function dimensionKey(dimension: { name: string; stage?: number }): string {
+  return dimension.stage === undefined
+    ? dimension.name
+    : `${dimension.name}:${dimension.stage}`;
+}
+
+/**
+ * The feature Remus's feature model reads at the selected imported face
+ * (imported feature editing): its kind, its dimensions, whether the reading
+ * is exact, and the edits the kernel can make. One dimension changes per
+ * apply; every edit carries the reading shown, which the kernel checks again
+ * before it changes anything.
+ */
+function ImportedFeaturePanel({
+  reading,
+  pending,
+  error,
+  scope,
+  units,
+  onEdit
+}: {
+  reading: ImportedFeatureReading | null;
+  pending: boolean;
+  error: string | null;
+  scope: Record<string, number>;
+  units: UnitSystem;
+  onEdit(
+    expect: ImportedFeatureExpectation,
+    edit: ImportedFeatureEdit,
+    featureLabel: string
+  ): void;
+}) {
+  const [entries, setEntries] = useState<Record<string, string>>({});
+  if (pending && !reading) {
+    return <p className="muted direct-edit-note">Reading the feature…</p>;
+  }
+  if (error && !reading) {
+    return (
+      <p className="muted direct-edit-note">
+        The feature could not be read: {error}
+      </p>
+    );
+  }
+  if (!reading) {
+    return null;
+  }
+  if (reading.kind === 'unavailable') {
+    return (
+      <p className="muted direct-edit-note">
+        No feature reading: {reading.message}
+      </p>
+    );
+  }
+  if (reading.featureKind === 'faces') {
+    return (
+      <div className="imported-feature-panel" aria-label="Feature reading">
+        <p className="muted direct-edit-note">No named feature at this face.</p>
+        {reading.declines && reading.declines.length > 0 ? (
+          <MoreText summary="Why">
+            <ul className="imported-feature-declines">
+              {reading.declines.map((decline) => (
+                <li key={decline.recognizer}>
+                  <b>{decline.recognizer}</b>: {decline.reason}
+                </li>
+              ))}
+            </ul>
+          </MoreText>
+        ) : null}
+      </div>
+    );
+  }
+  const label = importedFeatureKindLabel(reading.featureKind);
+  const lengthUnit = unitLabel('length', units);
+  const entryOf = (dimension: ImportedFeatureDimension) =>
+    entries[dimensionKey(dimension)] ?? formatNumber(dimension.value);
+  const changed = reading.parameters.filter((dimension) => {
+    if (!dimension.editable) return false;
+    // The initial text can be rounded. Only user input is an edit.
+    const entry = entries[dimensionKey(dimension)];
+    if (entry === undefined || entry === formatNumber(dimension.value)) {
+      return false;
+    }
+    const value = evalParamValue(coerceParamValue(entry), scope);
+    return (
+      value === null ||
+      Math.abs(value - dimension.value) >
+        Math.max(1e-9, Math.abs(dimension.value) * 1e-9)
+    );
+  });
+  const target = changed.length === 1 ? changed[0] : undefined;
+  const targetEntry = target ? entryOf(target) : '';
+  const targetValue = target
+    ? evalParamValue(coerceParamValue(targetEntry), scope)
+    : null;
+  const canApply =
+    target !== undefined &&
+    previewExpression(targetEntry, scope).ok &&
+    targetValue !== null &&
+    Number.isFinite(targetValue) &&
+    targetValue >= 0;
+  const quality =
+    reading.quality.kind === 'exact'
+      ? 'Exact'
+      : `Approximate, within ${formatNumber(reading.quality.maxDeviation)} ${lengthUnit}${reading.quality.tier === 'recognized' ? ' (recognized)' : ''}`;
+  const readOnly = reading.parameters.filter(
+    (dimension) => !dimension.editable
+  );
+
+  return (
+    <div className="imported-feature-panel" aria-label="Feature reading">
+      <div className="selection-summary direct-face-summary">
+        <strong>{label}</strong>
+        <span className="muted">
+          {reading.faceCount === 1 ? '1 face' : `${reading.faceCount} faces`}
+          {' · '}
+          {quality}
+        </span>
+      </div>
+      {reading.parameters.length > 0 ? (
+        <form
+          className="feature-form imported-feature-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (!canApply || !target) return;
+            onEdit(
+              reading.expect,
+              {
+                kind: 'set-parameter',
+                parameter: target.name,
+                ...(target.stage !== undefined ? { stage: target.stage } : {}),
+                value: coerceParamValue(targetEntry)
+              },
+              label
+            );
+          }}
+        >
+          {reading.parameters.map((dimension) =>
+            dimension.editable ? (
+              <ExprInput
+                key={dimensionKey(dimension)}
+                label={`${importedFeatureParameterLabel(dimension.name, dimension.stage)} (${lengthUnit})`}
+                value={entryOf(dimension)}
+                scope={scope}
+                onChange={(next) =>
+                  setEntries((current) => ({
+                    ...current,
+                    [dimensionKey(dimension)]: next
+                  }))
+                }
+              />
+            ) : null
+          )}
+          {readOnly.length > 0 ? (
+            <div className="kv-grid">
+              {readOnly.map((dimension) => (
+                <Fragment key={dimensionKey(dimension)}>
+                  <b>
+                    {importedFeatureParameterLabel(
+                      dimension.name,
+                      dimension.stage
+                    ).toLowerCase()}
+                  </b>
+                  <span title={dimension.reason}>
+                    {formatNumber(dimension.value)} {lengthUnit}
+                  </span>
+                </Fragment>
+              ))}
+            </div>
+          ) : null}
+          {changed.length > 1 ? (
+            <p className="muted direct-edit-note">
+              Change one dimension at a time.
+            </p>
+          ) : null}
+          {reading.parameters.some((dimension) => dimension.editable) ? (
+            <div className="form-actions">
+              <button type="submit" className="primary" disabled={!canApply}>
+                Apply
+              </button>
+            </div>
+          ) : null}
+        </form>
+      ) : null}
+      {readOnly.some((dimension) => dimension.reason) ? (
+        <MoreText summary="Read-only dimensions">
+          <ul className="imported-feature-declines">
+            {readOnly.map((dimension) =>
+              dimension.reason ? (
+                <li key={dimensionKey(dimension)}>
+                  <b>
+                    {importedFeatureParameterLabel(
+                      dimension.name,
+                      dimension.stage
+                    )}
+                  </b>
+                  : {dimension.reason}
+                </li>
+              ) : null
+            )}
+          </ul>
+        </MoreText>
+      ) : null}
+      {reading.deletable ? (
+        <button
+          type="button"
+          className="secondary remove-face-feature"
+          onClick={() => onEdit(reading.expect, { kind: 'delete' }, label)}
+        >
+          <Trash2 size={13} aria-hidden="true" />
+          Delete {label.toLowerCase()}
+        </button>
+      ) : (
+        <p className="muted direct-edit-note">
+          Can’t delete this {label.toLowerCase()}
+          {reading.notDeletableReason ? `: ${reading.notDeletableReason}` : '.'}
+        </p>
+      )}
+    </div>
+  );
+}
+
 function FaceDirectEdit({
   body,
   selection,
@@ -1029,7 +1287,10 @@ function FaceDirectEdit({
   recognitionDocument,
   recognitionQuery,
   recognitionCache,
-  recognitionWorker
+  recognitionWorker,
+  onEditImportedFeature,
+  featureReading,
+  featureReadingCache
 }: {
   body: DerivedBodyRepresentation;
   selection: TopologySelection;
@@ -1043,11 +1304,10 @@ function FaceDirectEdit({
   recognitionDocument?: ProjectDocument | null;
   recognitionQuery?: ImportedFaceRecognitionQuery | null;
   recognitionCache?: Map<string, FaceRecognitionSummary>;
-  recognitionWorker?: {
-    recognizeImportedFace: (
-      input: RecognizeImportedFaceInput
-    ) => Promise<FaceRecognitionSummary>;
-  };
+  recognitionWorker?: RecognitionWorker;
+  onEditImportedFeature?: InspectorCallbacks['onEditImportedFeature'];
+  featureReading?: ImportedFeatureReading | null;
+  featureReadingCache?: Map<string, ImportedFeatureReading>;
 }) {
   // On-demand per-face recognition (Phase D): the query effect lives here in
   // the lazy Inspector chunk, firing only while this panel shows a selected
@@ -1069,6 +1329,28 @@ function FaceDirectEdit({
   const shownError = hasRecognitionOverride
     ? (recognitionError ?? null)
     : liveRecognition.error;
+  const hasFeatureOverride = featureReading !== undefined;
+  const featureWorker =
+    !hasFeatureOverride && recognitionWorker?.readImportedFeature
+      ? { readImportedFeature: recognitionWorker.readImportedFeature }
+      : null;
+  const liveFeature = useImportedFeatureReading(
+    featureWorker,
+    featureWorker ? (recognitionDocument ?? null) : null,
+    featureWorker ? (recognitionQuery ?? null) : null,
+    featureWorker ? featureReadingCache : null
+  );
+  const shownFeature = hasFeatureOverride
+    ? featureReading
+    : liveFeature.reading;
+  // A named feature replaces the legacy face actions, so the panel never
+  // offers two ways to remove the same feature.
+  const namedFeature =
+    onEditImportedFeature &&
+    shownFeature?.kind === 'read' &&
+    shownFeature.featureKind !== 'faces'
+      ? shownFeature
+      : null;
   const face = body.topology?.faces.find(
     (candidate) => candidate.hash === selection.hash
   );
@@ -1149,7 +1431,21 @@ function FaceDirectEdit({
           )}
       </div>
 
-      {geometry.featureType === 'through-hole' &&
+      {onEditImportedFeature ? (
+        <ImportedFeaturePanel
+          reading={shownFeature}
+          pending={hasFeatureOverride ? false : liveFeature.pending}
+          error={hasFeatureOverride ? null : liveFeature.error}
+          scope={scope}
+          units={units}
+          onEdit={(expect, edit, label) =>
+            onEditImportedFeature(selection, expect, edit, label)
+          }
+        />
+      ) : null}
+
+      {!namedFeature &&
+        geometry.featureType === 'through-hole' &&
         geometry.diameter !== undefined && (
           <form
             className="feature-form direct-diameter-form"
@@ -1174,7 +1470,7 @@ function FaceDirectEdit({
           </form>
         )}
 
-      {canRemove && (
+      {canRemove && !namedFeature && (
         <button
           type="button"
           className="secondary remove-face-feature"
@@ -1184,12 +1480,14 @@ function FaceDirectEdit({
           Remove selected feature
         </button>
       )}
-      <ImportedFaceRecognition
-        recognition={shownRecognition}
-        pending={shownPending}
-        error={shownError}
-        units={units}
-      />
+      {namedFeature ? null : (
+        <ImportedFaceRecognition
+          recognition={shownRecognition}
+          pending={shownPending}
+          error={shownError}
+          units={units}
+        />
+      )}
       <p className="muted direct-edit-note">
         {editNotice ??
           'Imported STEP has faces, not history. Only edits the kernel validates apply.'}
@@ -1290,6 +1588,37 @@ export function Inspector(props: InspectorProps) {
   // geometry is from: a saved version previewed in place of the project
   // keeps its own, also while a feature of the project is selected.
   const geometryUnits = props.massPropertiesDocument?.units ?? units;
+  // A later edge modifier can carry the imported band through untouched.
+  // App only sends a recognition query for the verified STEP pick.
+  const importedFace =
+    selectedTopology?.kind === 'face' &&
+    selectedBody &&
+    (selectedBody.source === 'imported-step' ||
+      (props.recognitionQuery?.bodyId === selectedBody.bodyId &&
+        props.recognitionQuery.bodyId === selectedTopology.bodyId &&
+        props.recognitionQuery.faceHash === selectedTopology.hash &&
+        props.recognitionQuery.topologyId === selectedTopology.topologyId));
+  const importedFaceEditor = importedFace ? (
+    <FaceDirectEdit
+      key={`${selectedBody.bodyId}:${selectedTopology.hash ?? selectedTopology.topologyId}`}
+      body={selectedBody}
+      selection={selectedTopology}
+      scope={scope}
+      units={geometryUnits}
+      onResizeThroughHole={props.onResizeThroughHole}
+      onRemoveFaceFeature={props.onRemoveFaceFeature}
+      recognition={props.recognition}
+      recognitionPending={props.recognitionPending}
+      recognitionError={props.recognitionError}
+      recognitionDocument={props.recognitionDocument}
+      recognitionQuery={props.recognitionQuery}
+      recognitionCache={props.recognitionCache}
+      recognitionWorker={props.recognitionWorker}
+      onEditImportedFeature={props.onEditImportedFeature}
+      featureReading={props.featureReading}
+      featureReadingCache={props.featureReadingCache}
+    />
+  ) : null;
   const editPanelKey =
     tool === null
       ? (selectedFeature?.featureId ??
@@ -1532,7 +1861,11 @@ export function Inspector(props: InspectorProps) {
                             ? 'offset face'
                             : data.operation.kind === 'offset-faces'
                               ? 'offset faces'
-                              : 'remove face feature'}
+                              : data.operation.kind === 'edit-feature'
+                                ? data.operation.edit.kind === 'delete'
+                                  ? 'delete imported feature'
+                                  : 'edit imported feature'
+                                : 'remove face feature'}
           </span>
           {data.operation.kind !== 'offset-faces' && (
             <>
@@ -1847,25 +2180,7 @@ export function Inspector(props: InspectorProps) {
           </button>
         )}
         {form}
-        {selectedTopology?.kind === 'face' &&
-          selectedBody?.source === 'imported-step' && (
-            <FaceDirectEdit
-              key={`${selectedBody.bodyId}:${selectedTopology.hash ?? selectedTopology.topologyId}`}
-              body={selectedBody}
-              selection={selectedTopology}
-              scope={scope}
-              units={geometryUnits}
-              onResizeThroughHole={props.onResizeThroughHole}
-              onRemoveFaceFeature={props.onRemoveFaceFeature}
-              recognition={props.recognition}
-              recognitionPending={props.recognitionPending}
-              recognitionError={props.recognitionError}
-              recognitionDocument={props.recognitionDocument}
-              recognitionQuery={props.recognitionQuery}
-              recognitionCache={props.recognitionCache}
-              recognitionWorker={props.recognitionWorker}
-            />
-          )}
+        {importedFaceEditor}
         {statsBody && (
           <>
             {splitHalf && <h3 className="section-title">{statsBody.name}</h3>}
@@ -1929,27 +2244,7 @@ export function Inspector(props: InspectorProps) {
         ) : null}
         {/* Opened by the rail's Edit face: the imported face's own
             edits are what was asked for, not just its provenance. */}
-        {props.directPickDetails &&
-          !commandSession &&
-          selectedTopology?.kind === 'face' &&
-          selectedBody?.source === 'imported-step' && (
-            <FaceDirectEdit
-              key={`${selectedBody.bodyId}:${selectedTopology.hash ?? selectedTopology.topologyId}`}
-              body={selectedBody}
-              selection={selectedTopology}
-              scope={scope}
-              units={geometryUnits}
-              onResizeThroughHole={props.onResizeThroughHole}
-              onRemoveFaceFeature={props.onRemoveFaceFeature}
-              recognition={props.recognition}
-              recognitionPending={props.recognitionPending}
-              recognitionError={props.recognitionError}
-              recognitionDocument={props.recognitionDocument}
-              recognitionQuery={props.recognitionQuery}
-              recognitionCache={props.recognitionCache}
-              recognitionWorker={props.recognitionWorker}
-            />
-          )}
+        {props.directPickDetails && !commandSession && importedFaceEditor}
         {statsBody && (
           <BodyStats
             body={statsBody}
@@ -2025,25 +2320,7 @@ export function Inspector(props: InspectorProps) {
             ? 'Drag a face handle, or edit its feature in History.'
             : `To change this ${selectionNoun}, edit its feature in History.`}
         </p>
-        {!commandSession &&
-          selectedTopology.kind === 'face' &&
-          selectedBody.source === 'imported-step' && (
-            <FaceDirectEdit
-              body={selectedBody}
-              selection={selectedTopology}
-              scope={scope}
-              units={geometryUnits}
-              onResizeThroughHole={props.onResizeThroughHole}
-              onRemoveFaceFeature={props.onRemoveFaceFeature}
-              recognition={props.recognition}
-              recognitionPending={props.recognitionPending}
-              recognitionError={props.recognitionError}
-              recognitionDocument={props.recognitionDocument}
-              recognitionQuery={props.recognitionQuery}
-              recognitionCache={props.recognitionCache}
-              recognitionWorker={props.recognitionWorker}
-            />
-          )}
+        {!commandSession && importedFaceEditor}
         <BodyStats
           body={selectedBody}
           units={geometryUnits}

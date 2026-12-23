@@ -555,6 +555,8 @@ export function AssistantPanel({
     text: ''
   });
   const [atBottom, setAtBottom] = useState(true);
+  const atBottomRef = useRef(atBottom);
+  atBottomRef.current = atBottom;
   const [unread, setUnread] = useState(0);
   // Scrollback: the stream takes the stage's height and stops fading.
   const [scrollback, setScrollback] = useState(false);
@@ -992,17 +994,17 @@ export function AssistantPanel({
   }, [collapsed, entries, projectId, threadProjectId]);
 
   /**
-   * `'instant'`, not `'auto'`, for the pinning path.
+   * Always `'instant'`, for the jump button as well as the pinning.
    *
-   * The thread sets `scroll-behavior: smooth` for the jump button, and `'auto'`
-   * defers to exactly that — so pinning animated, and the scroll events its own
-   * intermediate frames fired read as "the user scrolled away", which switched
-   * pinning off and stranded the thread mid-conversation.
+   * The thread sets `scroll-behavior: smooth`, and `'auto'` defers to exactly
+   * that. An animated scroll fires scroll events from its intermediate frames,
+   * which read as "the user scrolled away": that switches pinning off and
+   * strands the thread mid-conversation when a reply lands meanwhile.
    */
-  const scrollToLatest = useCallback((behavior: ScrollBehavior = 'smooth') => {
+  const scrollToLatest = useCallback(() => {
     const thread = threadRef.current;
     if (thread) {
-      thread.scrollTo({ top: latestScrollTop(thread), behavior });
+      thread.scrollTo({ top: latestScrollTop(thread), behavior: 'instant' });
     }
   }, []);
 
@@ -1017,7 +1019,7 @@ export function AssistantPanel({
     }
     shownAskIdRef.current = latestAskId;
     if (!collapsed && !hidden && latestAskId !== null) {
-      scrollToLatest('instant');
+      scrollToLatest();
       setAtBottom(true);
     }
   }, [latestAskId, collapsed, hidden, scrollToLatest]);
@@ -1025,15 +1027,18 @@ export function AssistantPanel({
   // Keep the newest turn in view — but only when the user is already reading the
   // end of the thread. Yanking someone out of scrollback to show a reply is how
   // a long conversation becomes unusable, so a jump button is offered instead.
+  // New content moves the thread, never the user's own arrival at the foot:
+  // `atBottom` is read through its ref because following a tall reply stops at
+  // its ask (latestScrollTop), so re-running on arrival threw the thread back
+  // up and took Apply out from under the pointer mid-click.
   useLayoutEffect(() => {
     if (collapsed || hidden) {
       return;
     }
-    if (atBottom) {
-      scrollToLatest('instant');
+    if (atBottomRef.current) {
+      scrollToLatest();
     }
   }, [
-    atBottom,
     collapsed,
     hidden,
     entries,
@@ -1094,7 +1099,7 @@ export function AssistantPanel({
   // Reopening the stream lands at the newest turn, which stands on the prompt.
   useLayoutEffect(() => {
     if (!collapsed && !hidden) {
-      scrollToLatest('instant');
+      scrollToLatest();
       setAtBottom(true);
     }
   }, [collapsed, hidden, scrollToLatest]);

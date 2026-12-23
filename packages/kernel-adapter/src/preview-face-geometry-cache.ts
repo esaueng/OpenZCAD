@@ -1,6 +1,6 @@
 import type { RemusKernel } from './remus-runtime';
 import type { FaceGeometry, FaceWitnessV1 } from '@openzcad/shared';
-import { measureFaceGeometry } from './exact-measure';
+import { isFaceMeasurementRefusal, measureFaceGeometry } from './exact-measure';
 import { syncReadMemoFor } from './exact-sync-memo';
 import { quantizeCoordinate } from './topology-fingerprint';
 
@@ -149,10 +149,17 @@ export class PreviewFaceGeometryCache {
     // Only the edited dimension needs a measurement; never cache an omitted
     // measurement as if it were a completed result for a later caller.
     if (!measureGeometry) return { witness, geometry: undefined };
-    const geometry =
-      witness.surfaceType === 'bspline'
-        ? undefined
-        : this.measure(kernel, face, witness);
+    let geometry: FaceGeometry | undefined;
+    if (witness.surfaceType !== 'bspline') {
+      try {
+        geometry = this.measure(kernel, face, witness);
+      } catch (error) {
+        if (!isFaceMeasurementRefusal(error)) throw error;
+        // The kernel would not measure this face: the frame shows it without
+        // geometry, and nothing is remembered for it.
+        return { witness, geometry: undefined };
+      }
+    }
     if (digest !== undefined) {
       if (this.byDigest.size >= this.capacity) this.byDigest.clear();
       this.byDigest.set(digest, {

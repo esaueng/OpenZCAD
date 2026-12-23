@@ -32,7 +32,8 @@ import {
  * of valid geometry that the kernel refused as filed (Remus 2026.1.173).
  * From Remus 2b99337 the kernel builds the #2075 side-opening groove, and
  * from Remus c1aa1cd (esaueng/remus#2319) the #2333 torus inside a torus;
- * both are held here to their closed forms.
+ * from Remus 2026.3.25 the #2333 sphere inside a sphere; all are held here
+ * to their closed forms.
  *
  * The rule under test: such a boolean builds the correct body, or refuses
  * for a cause it can stand behind. It never refuses with advice about an
@@ -134,7 +135,7 @@ function integrate(
   return (sum * h) / 3;
 }
 
-describe('exact Subtracts of valid geometry the pinned kernel refuses', () => {
+describe('exact Subtracts of valid geometry the kernel refused as filed', () => {
   let kernel: RemusKernel;
   const box = (dx: number, dy: number, dz: number, x = 0, y = 0, z = 0) =>
     kernel.copyAndTransformSolid(
@@ -201,31 +202,22 @@ describe('exact Subtracts of valid geometry the pinned kernel refuses', () => {
       expect(outcome.status).toBe('ok');
     }, 60_000);
 
-    it('says so in the sentence for a sphere inside a sphere, and offers no move', () => {
+    it('builds a sphere inside a sphere as a typed success, with no refusal sentence', () => {
+      // Refused with the sealed-cavity sentence through Remus 2026.3.8; the
+      // kernel builds the cavity from 2026.3.25.
       const outer = () => kernel.makeSphere(10, 32);
       const inner = () => kernel.makeSphere(5, 32);
       const outcome = exactBooleanOutcome(kernel, 'cut', outer(), inner(), [
         'Outer',
         'Inner'
       ]);
-      // The typed outcome is the kernel's own answer, with no diagnosis.
-      expect(outcome.status).toBe('refused');
-      if (outcome.status === 'refused') {
-        expect(outcome.refusal.kernelReason).toBeUndefined();
-      }
-      let message = '';
-      try {
-        exactCut(kernel, outer(), inner(), ['Outer', 'Inner']);
-      } catch (error) {
-        message = (error as Error).message;
-      }
-      expect(message.split('\n')[0]).toBe(
-        'Subtract refused: "Outer" and "Inner" could not be cut exactly because the tool lies entirely inside the body, so the cut would leave a sealed internal cavity. The exact modeling engine cannot build this enclosed void yet.'
-      );
-      expect(message).not.toMatch(/reposition/i);
+      expect(outcome.status).toBe('ok');
+      expect(() =>
+        exactCut(kernel, outer(), inner(), ['Outer', 'Inner'])
+      ).not.toThrow();
     }, 60_000);
 
-    it('refuses a sphere inside a sphere by naming the cavity it would leave', () => {
+    it('builds a sphere inside a sphere as one solid with a spherical inner shell', () => {
       expect(
         settle(
           kernel,
@@ -238,11 +230,23 @@ describe('exact Subtracts of valid geometry the pinned kernel refuses', () => {
           {
             volume: (4 / 3) * Math.PI * (10 ** 3 - 5 ** 3),
             shells: [2, 2],
-            bounds: [-10, -10, -10, 10, 10, 10]
+            bounds: [-10, -10, -10, 10, 10, 10],
+            // Material between the r5 and r10 balls, void inside the r5 one.
+            inside: [
+              [7.5, 0, 0],
+              [0, -7.5, 0],
+              [0, 0, 7.5]
+            ],
+            outside: [
+              [0, 0, 0],
+              [4, 0, 0],
+              [0, 0, -4],
+              [10.5, 0, 0]
+            ]
           },
           CREATES_SEALED_CAVITY_REASON
         )
-      ).toBe('refuses');
+      ).toBe('builds');
     }, 60_000);
 
     it('builds the same torus cavity in a box, as one solid with an inner shell', () => {

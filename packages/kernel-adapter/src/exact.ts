@@ -307,6 +307,7 @@ import {
   type FaceDistanceMoveMode,
   type FaceGeometry,
   type FaceRecognitionSummary,
+  type ImportedFeatureReading,
   type FaceTopology,
   type FaceTopologyReferenceV5,
   type ImportedSourceReference,
@@ -344,6 +345,7 @@ import {
   blendRegionKeyOfHashes,
   boreAxisMeasurement,
   measureOwnedFaceGeometry,
+  publishableFaceGeometry,
   withFaceGeometryMemo
 } from './exact-measure';
 import { referenceRecaptureHooks } from './reference-recapture-slot';
@@ -414,6 +416,10 @@ import {
   countFaceHandles,
   resolveDirectEditFace
 } from './exact-direct-edit-ops';
+import {
+  unavailableFeatureReading,
+  readImportedFeature
+} from './exact-imported-feature';
 import {
   MEASUREMENT_DEFLECTION,
   edgeWitnessOf,
@@ -1643,6 +1649,18 @@ export interface ExactKernelAdapter {
     faceHash: number;
     faceReference?: FaceTopologyReferenceV5;
   }): Promise<FaceRecognitionSummary>;
+  /**
+   * The feature Remus's feature model reads at one face of an imported
+   * body: kind, dimensions in document units with their editability,
+   * deletability and quality. Read-only; a stale pick or a refused reading
+   * answers `unavailable` with its reason.
+   */
+  readImportedFeature(input: {
+    document: ProjectDocument;
+    bodyId: BodyId;
+    faceHash: number;
+    faceReference?: FaceTopologyReferenceV5;
+  }): Promise<ImportedFeatureReading>;
   dispose(): void;
   /** End disposable drag work on the serialized worker owner. */
   releaseEditPreview?(): void;
@@ -7296,20 +7314,23 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
             reference: verifiedReference,
             triangleStart: (indexOffset + start) / 3,
             triangleCount: (end - start) / 3,
-            geometry: measureOwnedFaceGeometry(
-              kernel,
-              solid,
-              handle,
-              (region) => blendRegionMembersByHandle.set(handle, region.faces),
-              digest === undefined
-                ? undefined
-                : (geometry) =>
-                    this.previewFaceGeometry.rememberSource(
-                      digest,
-                      witness,
-                      geometry
-                    ),
-              publicationAxisTest
+            geometry: publishableFaceGeometry(() =>
+              measureOwnedFaceGeometry(
+                kernel,
+                solid,
+                handle,
+                (region) =>
+                  blendRegionMembersByHandle.set(handle, region.faces),
+                digest === undefined
+                  ? undefined
+                  : (geometry) =>
+                      this.previewFaceGeometry.rememberSource(
+                        digest,
+                        witness,
+                        geometry
+                      ),
+                publicationAxisTest
+              )
             )
           };
           faceTopologyByHandle.set(handle, publishedFace);
@@ -7320,10 +7341,9 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           solid,
           bounds,
           { positions, indices: meshIndices, faceOffsets },
-          faceHandles.map(
-            (handle) =>
-              faceTopologyByHandle.get(handle)?.geometry?.surfaceType ?? ''
-          ),
+          // Read from the kernel, not the published geometry, which a face
+          // the kernel would not measure does not have.
+          faceHandles.map((handle) => surfaceTypeOf(kernel, handle)),
           meshTessellation,
           !draftDisplay,
           millimetre
@@ -7332,10 +7352,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         // solid-volume.ts); this solid's own display mesh screens for it.
         if (
           faceHandles.some(
-            (handle) =>
-              faceTopologyByHandle
-                .get(handle)
-                ?.geometry?.surfaceType.toLowerCase() === 'torus'
+            (handle) => surfaceTypeOf(kernel, handle).toLowerCase() === 'torus'
           )
         ) {
           displayMeshVolume = meshSignedVolume(positions, meshIndices);
@@ -12905,6 +12922,89 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       refusalReason: 'seed-face-missing',
       message
     });
+    return this.queryImportedFaceInHistory(
+      input,
+      missing,
+      (kernel, solid, face): FaceRecognitionSummary => {
+        const outcome = recognizeImportedFeatureOnSolid(kernel, solid, face);
+        if (outcome.status !== 'recognized') {
+          return {
+            kind: 'unsupported',
+            refusalReason: outcome.reason,
+            message: recognitionRefusalMessage(outcome.reason)
+          };
+        }
+        // Already document units: the import adopted the solid at
+        // 1/UNIT_TO_MM, so scaling again shrank an inch document's 5 mm bore
+        // to 0.0078 in, disagreeing with the measure pass by 25.4×.
+        const dimensions = importedProofDisplayDimensions(outcome.proof);
+        const proofKind = outcome.proof.kind;
+        const kindLabel =
+          proofKind === 'blind-cylindrical-hole'
+            ? 'Blind hole'
+            : proofKind === 'counterbore'
+              ? 'Counterbore'
+              : proofKind === 'countersink'
+                ? 'Countersink'
+                : proofKind === 'cylindrical-boss'
+                  ? 'Boss'
+                  : proofKind === 'prismatic-pocket'
+                    ? 'Pocket'
+                    : 'Taper';
+        return {
+          kind: 'recognized',
+          featureKind: proofKind,
+          message: `${kindLabel} recognized from the imported STEP body.`,
+          dimensions
+        };
+      }
+    );
+  }
+
+  /**
+   * The feature Remus's feature model reads at one face of an imported
+   * body (`featureAt`), for the face panel. Read-only, like
+   * {@link recognizeImportedFace}: a stale pick or a kernel refusal answers
+   * `unavailable` with its reason rather than throwing.
+   */
+  async readImportedFeature(
+    input: Parameters<ExactKernelAdapter['readImportedFeature']>[0]
+  ): Promise<ImportedFeatureReading> {
+    return this.runHistoryJob(() =>
+      this.queryImportedFaceInHistory(
+        input,
+        (message): ImportedFeatureReading => ({
+          kind: 'unavailable',
+          message
+        }),
+        (kernel, solid, face): ImportedFeatureReading => {
+          try {
+            return readImportedFeature(kernel, solid, face);
+          } catch (error) {
+            return unavailableFeatureReading(error);
+          }
+        }
+      )
+    );
+  }
+
+  /**
+   * Rebuild the document on the long-lived history kernel (a prefix
+   * restore, not a throwaway rebuild), resolve one face of one body, run a
+   * read-only `query` on it and restore the last history checkpoint. Any
+   * resolution miss answers `missing(message)`: a stale pick is a display
+   * state, not a build failure.
+   */
+  private async queryImportedFaceInHistory<T>(
+    input: {
+      document: ProjectDocument;
+      bodyId: BodyId;
+      faceHash: number;
+      faceReference?: FaceTopologyReferenceV5;
+    },
+    missing: (message: string) => T,
+    query: (kernel: RemusKernel, solid: number, face: number) => T
+  ): Promise<T> {
     const { sources, pinned } = await this.prefetchImportSources(
       input.document
     );
@@ -12923,7 +13023,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       return missing(
         error instanceof Error
           ? error.message
-          : 'The imported body could not be rebuilt for recognition.'
+          : 'The imported body could not be rebuilt.'
       );
     }
     try {
@@ -12941,37 +13041,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       } catch {
         return missing('The selected face is no longer on the rebuilt body.');
       }
-      const outcome = recognizeImportedFeatureOnSolid(kernel, solid, face);
-      if (outcome.status !== 'recognized') {
-        return {
-          kind: 'unsupported',
-          refusalReason: outcome.reason,
-          message: recognitionRefusalMessage(outcome.reason)
-        };
-      }
-      // Already document units: the import adopted the solid at
-      // 1/UNIT_TO_MM, so scaling again shrank an inch document's 5 mm bore
-      // to 0.0078 in, disagreeing with the measure pass by 25.4×.
-      const dimensions = importedProofDisplayDimensions(outcome.proof);
-      const proofKind = outcome.proof.kind;
-      const kindLabel =
-        proofKind === 'blind-cylindrical-hole'
-          ? 'Blind hole'
-          : proofKind === 'counterbore'
-            ? 'Counterbore'
-            : proofKind === 'countersink'
-              ? 'Countersink'
-              : proofKind === 'cylindrical-boss'
-                ? 'Boss'
-                : proofKind === 'prismatic-pocket'
-                  ? 'Pocket'
-                  : 'Taper';
-      return {
-        kind: 'recognized',
-        featureKind: proofKind,
-        message: `${kindLabel} recognized from the imported STEP body.`,
-        dimensions
-      };
+      return query(kernel, solid, face);
     } finally {
       const last = this.historyCheckpoints.length - 1;
       if (last >= 0) {
