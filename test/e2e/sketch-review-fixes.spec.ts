@@ -187,7 +187,7 @@ test('a value prompt in a sketch says Esc cancels it, and its Escape stays in th
   await keypad.getByRole('textbox').press('Escape');
   await expect(keypad).toBeHidden();
   await expect(finish).toBeVisible();
-  await expect(status).not.toContainText('Press Esc again');
+  await expect(status).not.toContainText('Esc again');
 
   // Finish leaves in one click.
   await finish.click();

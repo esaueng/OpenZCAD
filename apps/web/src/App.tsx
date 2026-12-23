@@ -1245,6 +1245,7 @@ import {
 } from './lib/inPlace/panel';
 import {
   IDLE,
+  choosesSketchTool,
   composingTextDraft,
   escapeTarget,
   sketchPickArmed,
@@ -5954,6 +5955,15 @@ export function App() {
         sketchHistoryBoundaryRef.current = sketchHistoryBoundary(
           managerRef.current
         );
+      }
+      // The value a modify tool was still asking for goes with that tool:
+      // its keypad stood on under Line, both lit, and Enter still applied it.
+      if (
+        keypadRef.current?.kind === 'sketch-edit' &&
+        choosesSketchTool(event)
+      ) {
+        setSketchEditDraft(null);
+        setKeypad(null);
       }
       dispatchInteractionEvent(event);
     },
@@ -42433,13 +42443,9 @@ export function App() {
               : sketchCommand === 'sketch-extend'
                 ? 'extend'
                 : 'offset';
-          dispatchInteraction({
-            type: 'sketch-edit-tool',
-            kind:
-              interaction.session.pendingEdit?.kind === editKind
-                ? null
-                : editKind
-          });
+          const armed =
+            interaction.session.pendingEdit?.kind ?? sketchEditValueOpen?.kind;
+          armSketchEditTool(armed === editKind ? null : editKind);
           return;
         }
         if (sketchCommand === 'sketch-finish') {
@@ -42664,9 +42670,15 @@ export function App() {
               sketchExitArmedAtRef.current = null;
               return;
             }
+            event.preventDefault();
+            // The same prompt with the focus off its field: the press the
+            // status line offers ("Esc cancel") still goes to the value.
+            if (cancelOpenKeypad()) {
+              sketchExitArmedAtRef.current = null;
+              return;
+            }
             // Inside a sketch Escape still climbs its ladder one rung per
             // press: chain, pick sequence, tool, selection, then the sketch.
-            event.preventDefault();
             if (
               !interaction.session.drawing &&
               interaction.session.tool === 'select' &&
@@ -44967,9 +44979,9 @@ export function App() {
     hint?: string
   ) => {
     if (kind === 'fillet' || sketchFilletPending) sketchFillet.reset();
-    // A second press puts the tool down, and another tool takes its place:
-    // either way the value it was still asking for goes with it.
-    if (sketchEditValueOpen) cancelOpenKeypad();
+    // A second press puts the tool down, and the value it was still asking
+    // for with it; another tool taking its place does the same as it arms.
+    if (!kind && sketchEditValueOpen) cancelOpenKeypad();
     dispatchInteraction({ type: 'sketch-edit-tool', kind });
     if (kind === 'fillet') {
       setStatus('Pick the corners to round.');

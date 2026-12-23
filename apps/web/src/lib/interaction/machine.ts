@@ -686,6 +686,29 @@ export type InteractionEvent =
   | { type: 'clear' }
   | { type: 'commit-complete' };
 
+/**
+ * Whether the event puts a sketch tool in hand, Select or the one already
+ * armed included, and so ends a modify tool still asking for its value.
+ * `sketch-edit-tool` without a kind only puts a tool down: a modify tool's
+ * own picks end that way as its value opens.
+ */
+export function choosesSketchTool(event: InteractionEvent): boolean {
+  switch (event.type) {
+    case 'sketch-tool':
+    case 'sketch-circle-mode':
+    case 'sketch-rectangle-mode':
+    case 'sketch-polygon-sides':
+    case 'sketch-curve-mode':
+    case 'sketch-project-mode':
+      return true;
+    case 'sketch-edit-tool':
+    case 'sketch-constraint-tool':
+      return event.kind !== null;
+    default:
+      return false;
+  }
+}
+
 export const IDLE: InteractionState = { mode: 'idle' };
 
 const ARMED: OperationLifecycle = {
