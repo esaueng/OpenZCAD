@@ -965,9 +965,8 @@ test.describe('the compact workspace panels', () => {
         .getByRole('tabpanel', { name: panel })
         .getByText(name, { exact: true })
         .tap();
-      // A picture's card opens under the list it was picked from.
+      // A picture's card takes the place of the list it was picked from.
       const picked = panel === 'Objects';
-      if (picked) await closeSheet(page);
       const heading = sheet(page).getByRole('heading', { name, exact: true });
       await expect(heading).toBeVisible();
       await settledSheet(page);
