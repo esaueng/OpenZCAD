@@ -621,6 +621,7 @@ type SketchMoveEvent = Extract<
 >;
 import type { PlaneBasis } from '@openzcad/geometry';
 import type {
+  BodyId,
   PlaneId,
   SketchConstraintData,
   SketchObjectData,
@@ -660,10 +661,12 @@ import {
 } from './viewer/touchNavigation';
 import {
   assemblyRenderBodies,
+  copiesAfterPick,
+  copiesStillPicked,
   pickedAssemblyBody,
-  type PickedAssemblyCopy,
+  type PickedAssemblyCopies,
   posedPositions,
-  selectionOnCopy,
+  selectionOnCopies,
   type AssemblyViewModel
 } from '../lib/assembly/assemblyView';
 import { useAssemblyRuntime } from '../lib/assembly/assemblyRuntime';
@@ -3394,6 +3397,21 @@ function keepStageView(
   };
 }
 
+/** Glides back to the view held from before a sheet, where there is one. */
+function giveStageViewBack(
+  context: HeldContext & Parameters<typeof glideToView>[0],
+  stage: StageCameraRef
+) {
+  const back = viewBeforeSheet(
+    stage.current.held,
+    context.renderer.domElement.getBoundingClientRect(),
+    cameraUse(context)
+  );
+  if (!back) return;
+  stage.current = { ...CLEAR_STAGE_CAMERA, fit: back.fit };
+  glideToView(context, back.view, back.projection);
+}
+
 /**
  * Keeps the compact stage's view before the app moves the camera for the
  * sheet standing over it, to give back once that has gone. With no sheet up
@@ -3752,7 +3770,7 @@ export function ModelViewer({
     selectedBodyIds: modelBodyIds,
     selectedTopology: modelTopology,
     previewFaceHighlights,
-    focusFaces,
+    focusFaces: modelFocusFaces,
     selectionCallout,
     pickLabel,
     focusGhostBodies,
@@ -3813,36 +3831,63 @@ export function ModelViewer({
   const topologyPickListRef = useRef<TopologyPickList | null>(null);
   // At rest a part's further occurrences are drawn here alone: a pick on
   // one is on the body they share, and shows on the one that was picked.
-  const [pickedCopy, setPickedCopy] = useState<PickedAssemblyCopy | null>(null);
+  const [pickedCopies, setPickedCopies] = useState<PickedAssemblyCopies>(
+    () => new Map()
+  );
+  const notePick = (drawn: BodyId | undefined, additive: boolean) =>
+    setPickedCopies((picked) =>
+      copiesAfterPick(assemblyView, picked, drawn, additive)
+    );
   const onModel = (selection: TopologySelection): TopologySelection => {
     const bodyId = pickedAssemblyBody(assemblyView, selection.bodyId);
-    const own = bodyId === selection.bodyId;
-    setPickedCopy(own ? null : { source: bodyId, copy: selection.bodyId });
-    return own ? selection : { ...selection, bodyId };
+    return bodyId === selection.bodyId ? selection : { ...selection, bodyId };
   };
-  // None while the parts stand as modelled: no copies are drawn then.
-  const shownCopy =
-    pickedCopy &&
-    assemblyCopies?.get(pickedCopy.source)?.includes(pickedCopy.copy)
-      ? pickedCopy
-      : null;
-  const { selectedBodyIds, selectedTopology, selectedEdges } = useMemo(
-    () =>
-      selectionOnCopy(
-        {
-          selectedBodyIds: modelBodyIds,
-          selectedTopology: modelTopology,
-          selectedEdges: modelEdges
-        },
-        shownCopy
-      ),
-    [modelBodyIds, modelTopology, modelEdges, shownCopy]
-  );
+  const {
+    selectedBodyIds,
+    selectedTopology,
+    selectedEdges,
+    focusFaces,
+    shownCopies
+  } = useMemo(() => {
+    const model = {
+      selectedBodyIds: modelBodyIds,
+      selectedTopology: modelTopology,
+      selectedEdges: modelEdges,
+      focusFaces: modelFocusFaces
+    };
+    // None while the parts stand as modelled: no copies are drawn then.
+    const shownCopies = new Map(
+      [...copiesStillPicked(pickedCopies, model)].filter(([source, copy]) =>
+        assemblyCopies?.get(source as BodyId)?.includes(copy as BodyId)
+      )
+    );
+    return { ...selectionOnCopies(model, shownCopies), shownCopies };
+  }, [
+    modelBodyIds,
+    modelTopology,
+    modelEdges,
+    modelFocusFaces,
+    pickedCopies,
+    assemblyCopies
+  ]);
+  // Only as the selection moves on: a pick can be noted before it lands.
+  useEffect(() => {
+    setPickedCopies((picked) =>
+      copiesStillPicked(picked, {
+        selectedBodyIds: modelBodyIds,
+        selectedTopology: modelTopology,
+        selectedEdges: modelEdges
+      })
+    );
+  }, [modelBodyIds, modelTopology, modelEdges]);
   const selectTopology: typeof onSelectTopology = (
     selection,
     additive,
     detail
-  ) => onSelectTopology(selection && onModel(selection), additive, detail);
+  ) => {
+    notePick(selection?.bodyId, additive);
+    onSelectTopology(selection && onModel(selection), additive, detail);
+  };
   const onSelectTopologyRef = useRef(selectTopology);
   onSelectTopologyRef.current = selectTopology;
   const facePickOnlyRef = useRef(facePickOnly);
@@ -3859,8 +3904,10 @@ export function ModelViewer({
   facePickOverEdgesRef.current = facePickOverEdges;
   const topologyPicksHeldRef = useRef(topologyPicksHeld);
   topologyPicksHeldRef.current = topologyPicksHeld;
-  const selectEdgeChain: typeof onSelectEdgeChain = (selections) =>
+  const selectEdgeChain: typeof onSelectEdgeChain = (selections) => {
+    notePick(selections[0]?.bodyId, false);
     onSelectEdgeChain(selections.map(onModel));
+  };
   const onSelectEdgeChainRef = useRef(selectEdgeChain);
   onSelectEdgeChainRef.current = selectEdgeChain;
   // Read per pick rather than rebuilding the scene: changing the filter must
@@ -18629,8 +18676,11 @@ export function ModelViewer({
         context.renderer.domElement.dataset.e2eFocusFaces = String(
           focusFaces.length
         );
+        context.renderer.domElement.dataset.e2eFocusBody =
+          focusFaces[0]!.bodyId;
       } else {
         delete context.renderer.domElement.dataset.e2eFocusFaces;
+        delete context.renderer.domElement.dataset.e2eFocusBody;
       }
       // Whether the rest of the scene is receding behind a selection, which
       // a pixel probe would otherwise have to infer.
@@ -20568,8 +20618,12 @@ export function ModelViewer({
     };
   }, [footClearanceKey]);
 
-  /** Brings the armed planes into what a phone's sheet leaves of the stage. */
-  const framePlanesRef = useRef<(() => void) | null>(null);
+  /**
+   * Brings the armed planes into what a phone's sheet leaves of the stage.
+   * `fitOwed`: the camera has just been fitted beside that sheet, which is
+   * owed another fit as it goes, and not this view.
+   */
+  const framePlanesRef = useRef<((fitOwed?: boolean) => void) | null>(null);
   // Ghost planes while the Sketch tool waits for one. Installed and torn
   // down with the armed state; the render loop keeps their screen size.
   useEffect(() => {
@@ -20615,7 +20669,7 @@ export function ModelViewer({
         { ease: viewJumpEase }
       );
     };
-    const lookPast = (stage: NdcFrame) => {
+    const lookPast = (stage: NdcFrame, fitOwed: boolean) => {
       const { camera } = context;
       const model = visibleBox(context.bodyGroup.children);
       const alone = model.isEmpty();
@@ -20633,7 +20687,7 @@ export function ModelViewer({
       rig.setSize(size);
       context.requestRender();
       if (!direction) return;
-      keepStageView(context, stageCameraRef, alone);
+      if (!fitOwed) keepStageView(context, stageCameraRef, alone);
       const { position } = camera;
       glide(
         position.clone(),
@@ -20645,13 +20699,13 @@ export function ModelViewer({
           )
       );
     };
-    const place = () => {
+    const place = (fitOwed = false) => {
       const stage = compact
         ? measureClearStageRequestFrame(canvas)
         : measureFitFrame(canvas);
       if (!stage || context.cameraGestureHeld()) return;
       if (compact && context.projection === 'perspective') {
-        lookPast(stage);
+        lookPast(stage, fitOwed);
         return;
       }
       const camera = context.activeCamera;
@@ -20662,7 +20716,7 @@ export function ModelViewer({
         : slideIntoStage(corners, stage);
       if (!slide) return;
       // Given back as it was, whatever the window does meanwhile.
-      keepStageView(context, stageCameraRef, true);
+      if (!fitOwed) keepStageView(context, stageCameraRef, true);
       const travel = screenSlide(
         camera,
         new THREE.Vector3(),
@@ -20702,14 +20756,7 @@ export function ModelViewer({
             !visibleBox(context.bodyGroup.children).isEmpty()
           )
             return;
-          const back = viewBeforeSheet(
-            stageCameraRef.current.held,
-            canvas.getBoundingClientRect(),
-            cameraUse(context)
-          );
-          if (!back) return;
-          stageCameraRef.current = { ...CLEAR_STAGE_CAMERA, fit: back.fit };
-          glideToView(context, back.view, back.projection);
+          giveStageViewBack(context, stageCameraRef);
         });
       }
       context.scene.remove(rig.group);
@@ -22641,14 +22688,22 @@ export function ModelViewer({
       ].filter((child) => child.visible);
       // Whether they are a body still being made, in its value chips.
       let making = false;
+      // Whether this fit is one the sheet standing is owed again.
+      let fitOwed = false;
       const reached = visibleBox(targets);
       // Nothing to frame yet: still owed, looked at again as bodies arrive.
       // But a sketch's planes, the only thing there to tap, are.
-      const planes = pending.giveBack ? null : framePlanesRef.current;
+      const planes = framePlanesRef.current;
+      if (planes && pending.giveBack) {
+        // Drawn smaller for the sheet now pulled down off them.
+        planePickerRigRef.current?.setSize(1);
+        context.requestRender();
+      }
       if (reached.isEmpty()) {
         if (planes) {
           handledClearStageRef.current = latest;
-          if (verdict !== 'drop') planes();
+          if (pending.giveBack) giveStageViewBack(context, stageCameraRef);
+          else if (verdict !== 'drop') planes();
         }
         return;
       }
@@ -22760,6 +22815,7 @@ export function ModelViewer({
               use
             )
           };
+          fitOwed = stageCameraRef.current.held?.view === null;
         } else {
           holdStageView(context, stageCameraRef);
         }
@@ -22782,7 +22838,8 @@ export function ModelViewer({
           if (context.projection === 'orthographic') {
             context.syncOrthographic(true);
           }
-          planes?.();
+          // Unless the prompt went as this ran, its planes with it.
+          if (planes && !pending.giveBack) framePlanesRef.current?.(fitOwed);
         },
         { ease: viewJumpEase }
       );
@@ -22887,7 +22944,7 @@ export function ModelViewer({
       geometry.normal.z
     );
     const drawnAt = assemblyViewportRef.current?.poseOf(
-      shownCopy?.source === body.bodyId ? shownCopy.copy : body.bodyId
+      shownCopies.get(body.bodyId) ?? body.bodyId
     );
     if (drawnAt) {
       const placed = new THREE.Matrix4().fromArray(drawnAt);
@@ -22916,7 +22973,7 @@ export function ModelViewer({
       },
       { ease: viewJumpEase }
     );
-  }, [bodies, normalToFaceRequest, shownCopy]);
+  }, [bodies, normalToFaceRequest, shownCopies]);
 
   return (
     <div className="viewer-host" ref={hostRef}>

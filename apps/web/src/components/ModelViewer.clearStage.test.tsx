@@ -5,6 +5,7 @@ import type * as Three from 'three';
 import type { AutoFrameRequest } from '../lib/autoFrame';
 import type * as FitFrame from '../lib/fitFrame';
 import type { ModelViewerProps, SketchModeState } from './ModelViewer';
+import type * as PlanePickerRig from './viewer/planePickerRig';
 import type { RequestClearStage } from '../lib/autoCamera';
 
 /**
@@ -78,8 +79,14 @@ vi.mock('three', async (importOriginal) => {
   };
 });
 
-/** Whether the stage reads as clear, the model covered by nothing. */
-const layout = vi.hoisted(() => ({ clear: false }));
+/**
+ * Whether the stage reads as clear, the model covered by nothing, and what a
+ * sheet leaves of it.
+ */
+const layout = vi.hoisted(() => {
+  const stage = { minX: -1, maxX: 0.2, minY: -1, maxY: 1 };
+  return { clear: false, stage, BESIDE_SHEET: stage };
+});
 
 // happy-dom lays nothing out: stand in a clear stage left of a sheet, with
 // the model reading as covered, so a request the guard lets through glides.
@@ -87,13 +94,38 @@ vi.mock('../lib/fitFrame', async (importOriginal) => {
   const actual = await importOriginal<typeof FitFrame>();
   return {
     ...actual,
-    measureClearStageRequestFrame: () => ({
-      minX: -1,
-      maxX: 0.2,
-      minY: -1,
-      maxY: 1
-    }),
+    measureClearStageRequestFrame: () => layout.stage,
     cornersClearOfStage: () => layout.clear
+  };
+});
+
+/** The sketch planes' rigs, as the viewer builds them. */
+const planes = vi.hoisted(() => ({
+  rigs: [] as { size: number; disposed: boolean }[]
+}));
+
+vi.mock('./viewer/planePickerRig', async (importOriginal) => {
+  const actual = await importOriginal<typeof PlanePickerRig>();
+  return {
+    ...actual,
+    buildPlanePickerRig: (
+      ...args: Parameters<typeof actual.buildPlanePickerRig>
+    ) => {
+      const rig = actual.buildPlanePickerRig(...args);
+      const drawn = { size: 1, disposed: false };
+      planes.rigs.push(drawn);
+      const { setSize, dispose } = rig;
+      return Object.assign(rig, {
+        setSize: (size: number) => {
+          drawn.size = size;
+          setSize(size);
+        },
+        dispose: () => {
+          drawn.disposed = true;
+          dispose();
+        }
+      });
+    }
   };
 });
 
@@ -293,6 +325,7 @@ beforeEach(() => {
 
 afterEach(() => {
   layout.clear = false;
+  layout.stage = layout.BESIDE_SHEET;
   vi.restoreAllMocks();
 });
 
@@ -850,6 +883,9 @@ describe('ModelViewer compact stage', () => {
     closeSheet(stage, since);
   }
 
+  /** A stage narrower than a sketch's planes are drawn. */
+  const NARROW = { minX: -1, maxX: -0.4, minY: -1, maxY: 1 };
+
   const UPRIGHT = { width: 393, height: 852 };
   const SIDEWAYS = { width: 852, height: 393 };
 
@@ -1301,6 +1337,105 @@ describe('ModelViewer compact stage', () => {
         stage.view.unmount();
       }
     });
+
+    // Pulled down to look round, the sheet left them small and off to one
+    // side of a stage with nothing on it.
+    it('are full size again, and the view given back, as the sheet is pulled down', () => {
+      layout.stage = { ...NARROW, maxX: -0.6 };
+      const { stage, since } = opening();
+      try {
+        const beside = from(stage.glides);
+        expect(planes.rigs.at(-1)!.size).toBeLessThan(1);
+        closeSheet(stage, since);
+        expect(planes.rigs.at(-1)).toEqual({ size: 1, disposed: false });
+        expect(stage.glides).toHaveBeenCalledTimes(2);
+        near(from(stage.glides).at, beside.at);
+        expect(from(stage.glides).to[0]).not.toBeCloseTo(beside.to[0], 1);
+        // Pulled up again they are brought beside it as before.
+        openSheet(stage);
+        expect(planes.rigs.at(-1)!.size).toBeLessThan(1);
+        near(from(stage.glides).to, beside.to);
+      } finally {
+        stage.view.unmount();
+      }
+    });
+  });
+
+  describe('the planes of a sketch beside a part', () => {
+    const armed = () => ({ ...viewerProps(), planePickerArmed: true });
+    beforeEach(() => {
+      layout.stage = NARROW;
+    });
+    const distances = (glides: ReturnType<typeof mount>['glides']) =>
+      glides.mock.calls.map(([pose]) => pose.position.distanceTo(pose.target));
+
+    it('are full size again as the sheet is pulled down', () => {
+      const stage = mount(armed(), true);
+      try {
+        const since = openSheet(stage);
+        expect(planes.rigs.at(-1)!.size).toBeLessThan(1);
+        closeSheet(stage, since);
+        expect(planes.rigs.at(-1)).toEqual({ size: 1, disposed: false });
+        near(settled(stage.glides).at(-1)!, [140, -160, 120, 0, 0, 0]);
+      } finally {
+        stage.view.unmount();
+      }
+    });
+
+    // Cancel tapped as the part glided clear of the sheet: a second turn
+    // then brought planes no longer shown into view.
+    it('are not looked for once the prompt has gone', () => {
+      const run = (cancel: boolean) => {
+        const stage = mount(armed(), true);
+        try {
+          const since = clock;
+          setSheet(stage, 'half');
+          act(() => {
+            stage.ask.current!({ since });
+          });
+          while (stage.glides.mock.calls.length === 0) step();
+          if (cancel) stage.rerender(viewerProps());
+          settle();
+          return stage.glides.mock.calls.length;
+        } finally {
+          stage.view.unmount();
+        }
+      };
+      expect(run(false)).toBe(2);
+      expect(run(true)).toBe(1);
+    });
+
+    // Turned with the prompt up, the part is fitted beside it. That view was
+    // kept as the one from before it, and Cancel left the part small and to
+    // one side of an empty stage.
+    it.each(['perspective', 'orthographic'] as const)(
+      'leave the part fitted to the freed stage after a turn and Cancel (%s)',
+      (projection) => {
+        const turn = measuredCanvas();
+        const stage = mount({ ...armed(), projection }, true);
+        try {
+          // Both in plain view as the sheet rises: nothing is held.
+          layout.clear = true;
+          const since = openSheet(stage, false);
+          stage.rerender({ ...armed(), projection, fitSignal: 1 });
+          settle();
+          layout.clear = false;
+          stage.glides.mockClear();
+          turn(stage, SIDEWAYS);
+          // The part's fit, then the look past the planes.
+          expect(stage.glides).toHaveBeenCalledTimes(2);
+          const [beside] = distances(stage.glides);
+          stage.glides.mockClear();
+          layout.stage = layout.BESIDE_SHEET;
+          stage.rerender({ ...viewerProps(), projection, fitSignal: 1 });
+          closeSheet(stage, since);
+          expect(stage.glides).toHaveBeenCalledTimes(1);
+          expect(distances(stage.glides)[0]).toBeLessThan(beside! * 0.8);
+        } finally {
+          stage.view.unmount();
+        }
+      }
+    );
   });
 
   // The sketch gives back the view from before it, and what that view was:
