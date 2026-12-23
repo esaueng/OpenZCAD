@@ -3247,9 +3247,12 @@
     }
 
     /* The padding was the last of the chip's 44px. Draw's five tools and
-       Comments still fit so, their gaps closed. */
+       Comments still fit so, their gaps closed. A size smaller, the least
+       iOS sets a tab's word at: at 11px they fitted by less than a pixel,
+       and a wider rendering of the font cut Export off. */
     .compact-tray-caption {
       min-width: var(--compact-target);
+      font-size: 10px;
     }
 
     .compact-tray-tools:has(.compact-tray-caption) {

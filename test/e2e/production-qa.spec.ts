@@ -4,7 +4,6 @@ import {
   test,
   expect,
   stubApi,
-  enterCommandValue,
   revealModelPanel
 } from './openzcad-fixtures';
 
@@ -30,8 +29,12 @@ test('invalid primitive dimensions never enter saved history', async ({
   await expect(
     page.getByText('No features yet. Pick a tool on the left to start.')
   ).toBeVisible();
-  // Done waits until the refused size is given again.
-  await enterCommandValue(page, 'width', '30');
+  // Done waits until the refused size is given again, in the entry that
+  // stayed open on it: the chip it stands over is not there to press.
+  await expect(entry).toHaveValue('-5');
+  await entry.fill('30');
+  await entry.press('Enter');
+  await expect(page.locator('.numeric-keypad')).toHaveCount(0);
   await finishInPlaceCommand(page, 'Box');
   await expect(page.getByRole('button', { name: /^Fillet/ })).toBeEnabled();
   await expect(
