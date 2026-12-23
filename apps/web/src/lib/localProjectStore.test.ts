@@ -5,6 +5,7 @@ import {
   appendRevision,
   createCheckpoint,
   createProjectDocument,
+  createSavedRevision,
   importStepBody,
   withoutDerivedProjection
 } from '@openzcad/document-core';
@@ -960,7 +961,7 @@ describe('deleteLocalProject', () => {
     await saveLocalProject(project);
     await saveLastSyncedVersion('proj-a', project.version);
 
-    expect(await deleteLocalProject('proj-a', project.version)).toBe(true);
+    expect(await deleteLocalProject('proj-a', project)).toBe(true);
 
     expect(await loadLocalProject('proj-a')).toBeNull();
     expect(await loadLastSyncedVersion('proj-a')).toBeNull();
@@ -992,7 +993,7 @@ describe('deleteLocalProject', () => {
       });
     let deleted: boolean;
     try {
-      deleted = await deleteLocalProject('proj-a', project.version);
+      deleted = await deleteLocalProject('proj-a', project);
     } finally {
       spy.mockRestore();
     }
@@ -1004,6 +1005,20 @@ describe('deleteLocalProject', () => {
     expect((await loadLocalProject('proj-a'))?.name).toBe('Edited');
     expect(await loadLastSyncedVersion('proj-a')).toBe(project.version);
     expect(await listLocalProjects()).toHaveLength(1);
+  });
+
+  it('keeps a project another tab named a save of, which keeps its version (#3159)', async () => {
+    const project = projectDocument('Bracket', 'proj-a');
+    const named = createSavedRevision(project, 'Keep this');
+    expect(named.version).toBe(project.version);
+    await saveLocalProject(named);
+
+    expect(await deleteLocalProject('proj-a', project)).toBe(false);
+
+    expect((await loadLocalProject('proj-a'))?.checkpoints).toHaveLength(
+      named.checkpoints.length
+    );
+    expect(await deleteLocalProject('proj-a', named)).toBe(true);
   });
 
   it('deletes any version when none is expected', async () => {

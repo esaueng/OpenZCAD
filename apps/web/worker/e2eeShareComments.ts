@@ -26,6 +26,7 @@ import {
   toBase64Url,
   verifyShareCommentGrant
 } from '@openzcad/crypto';
+import { projectNotBeingDeletedSql } from '@openzcad/cloudflare-adapters';
 import { ANONYMOUS_SHARE_LINK_LIVE } from './e2eeShareLinkLiveness';
 import {
   MAX_E2EE_LINK_COMMENTS,
@@ -630,6 +631,7 @@ export async function handleEncryptedLinkComments(
                 FROM e2ee_share_comments WHERE project_id = ?) + ? <= ?
            -- Still live and granted as the insert lands.
            AND ${COMMENTER_LINK_FENCE}
+           AND ${projectNotBeingDeletedSql('?')}
          ON CONFLICT (project_id, comment_id) DO NOTHING`
       )
       .bind(
@@ -649,13 +651,17 @@ export async function handleEncryptedLinkComments(
         link.project_id,
         bytes,
         MAX_PROJECT_LINK_COMMENT_BYTES,
-        ...commenterLinkFenceBinds(link)
+        ...commenterLinkFenceBinds(link),
+        link.project_id
       )
       .run();
     if (!inserted.meta?.changes) {
       const live = await db
-        .prepare(`SELECT ${COMMENTER_LINK_FENCE} AS found`)
-        .bind(...commenterLinkFenceBinds(link))
+        .prepare(
+          `SELECT ${COMMENTER_LINK_FENCE}
+             AND ${projectNotBeingDeletedSql('?')} AS found`
+        )
+        .bind(...commenterLinkFenceBinds(link), link.project_id)
         .first<{ found: number }>();
       if (!live?.found) return notFound();
       const exists = await db

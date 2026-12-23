@@ -110,6 +110,7 @@ import {
   isE2eeReverseStorageReady,
   isE2eeShareLinkStorageReady,
   isProjectStorageFormatReady,
+  projectNotBeingDeletedSql,
   type CloudflareEnv
 } from '@openzcad/cloudflare-adapters';
 import {
@@ -357,6 +358,21 @@ async function requireOwnedProject(
     refuse(404, 'PROJECT_NOT_FOUND', 'Project not found.');
   }
   return row;
+}
+
+/**
+ * Refuses a cutover whose project a deletion claimed meanwhile, as a save of
+ * it is refused: flipping the format would store a new head under it.
+ */
+async function refuseBeingDeleted(
+  db: D1Database,
+  projectId: string
+): Promise<void> {
+  const row = await db
+    .prepare(`SELECT ${projectNotBeingDeletedSql('?')} AS kept`)
+    .bind(projectId)
+    .first<{ kept: number }>();
+  if (!row?.kept) refuse(404, 'PROJECT_NOT_FOUND', 'Project not found.');
 }
 
 /**
@@ -1201,6 +1217,7 @@ async function cutover(
            AND EXISTS (SELECT 1 FROM projects cp
                        WHERE cp.id = ? AND cp.user_id = ?
                          AND cp.storage_format = 1 AND cp.status <> 'deleted'
+                         AND ${projectNotBeingDeletedSql('cp.id')}
                          AND cp.document_version = e2ee_project_migrations.source_version
                          AND cp.document_version < e2ee_project_migrations.staged_version)
            AND COALESCE((SELECT revision FROM project_measurements
@@ -1303,6 +1320,7 @@ async function cutover(
     (results[1]?.meta?.changes ?? 0) !== 1
   ) {
     // Something moved between the checks and the batch: say what.
+    await refuseBeingDeleted(ctx.db, projectId);
     const current = await migrationRow(ctx.db, projectId);
     if (current?.state !== 'staging') {
       refuse(
@@ -2735,6 +2753,7 @@ async function cutoverDecrypt(
            AND EXISTS (SELECT 1 FROM projects cp
                        WHERE cp.id = ? AND cp.user_id = ?
                          AND cp.storage_format = 2 AND cp.status <> 'deleted'
+                         AND ${projectNotBeingDeletedSql('cp.id')}
                          AND cp.document_version = e2ee_project_migrations.source_version
                          AND cp.document_version < e2ee_project_migrations.staged_version)
            AND ${ENCRYPTED_MEASUREMENTS_SQL}
@@ -2824,6 +2843,7 @@ async function cutoverDecrypt(
     (results[1]?.meta?.changes ?? 0) !== 1
   ) {
     await requirePlaintextFloorOpen(ctx);
+    await refuseBeingDeleted(ctx.db, projectId);
     const current = await migrationRow(ctx.db, projectId);
     if (current?.state !== 'staging') {
       refuse(

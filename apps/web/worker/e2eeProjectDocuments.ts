@@ -83,6 +83,7 @@ import {
   isE2eeProjectGroupStorageReady,
   isE2eeProjectVersionStorageReady,
   isProjectStorageFormatReady,
+  projectNotBeingDeletedSql,
   projectSharingPreferenceEnabledSql
 } from '@openzcad/cloudflare-adapters';
 import {
@@ -1005,7 +1006,9 @@ async function explainRefusedWrite(
   // A session can remain live while project authority changes. Re-run the
   // project gate so sharing disablement, removal or demotion keeps its normal
   // opaque/read-only response instead of masquerading as an expired session.
-  await requireEncryptedProjectAccess(ctx.db, ctx.userId, projectId, 'write');
+  await requireEncryptedProjectAccess(ctx.db, ctx.userId, projectId, 'write', {
+    refuseBeingDeleted: true
+  });
   refuse(
     401,
     'E2EE_SESSION_REQUIRED',
@@ -1164,7 +1167,8 @@ interface SavedVersion {
 
 /**
  * Writes one version on top of `expectedVersion`: the projects row moves
- * (fenced on the head, the epoch and the session), the replaced head's body
+ * (fenced on the head, the epoch, the session and no deletion having claimed
+ * the project), the replaced head's body
  * is pruned unless a revision keeps it, and the version joins the log.
  * With `revisionId`, the version is also recorded as a named save.
  */
@@ -1263,6 +1267,7 @@ async function writeVersion(
                SELECT 1 FROM project_members m
                WHERE m.project_id = projects.id AND m.user_id = ?
                  AND m.role = 'editor')))
+           AND ${projectNotBeingDeletedSql('projects.id')}
            AND ${ctx.authorization.sql}
            AND EXISTS (SELECT 1 FROM e2ee_project_versions
                        WHERE project_id = ? AND document_version = ?
@@ -2618,7 +2623,11 @@ export async function handleE2eeProjectDocumentRequest(
       userId,
       projectId,
       method === 'GET' ? 'read' : 'write',
-      { allowDeleted: method === 'GET', migrationLease }
+      {
+        allowDeleted: method === 'GET',
+        migrationLease,
+        refuseBeingDeleted: method !== 'GET'
+      }
     );
     ctx.ownerUserId = access.ownerUserId;
     ctx.access = access;

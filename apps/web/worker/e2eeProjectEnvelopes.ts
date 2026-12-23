@@ -835,7 +835,11 @@ export async function handleE2eeProjectEnvelopeRequest(
       userId,
       projectId,
       method === 'PUT' && route === 'measurements' ? 'write' : 'read',
-      { allowDeleted: method === 'GET', migrationLease }
+      {
+        allowDeleted: method === 'GET',
+        migrationLease,
+        refuseBeingDeleted: method === 'PUT' && route === 'measurements'
+      }
     );
     // L08: any member reads every comment log and keeps its own.
     if (route === 'comments') {

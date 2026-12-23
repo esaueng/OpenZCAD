@@ -1898,15 +1898,16 @@ export function clearAllLastSyncedVersions(): Promise<void> {
  * projection is the same failure in the other direction: a start-screen tile
  * for a project that cannot be opened.
  *
- * With `expectedVersion`, that same transaction first reads the stored
- * document: one at another version (saved by another tab since the caller
- * looked) stays, whole, and the answer is false.
+ * With `expected`, that same transaction first reads the stored document: one
+ * another tab saved since (at another version, or with a named save, which
+ * keeps the version and adds a revision) stays, whole, and the answer is
+ * false.
  */
 export function deleteLocalProject(
   projectId: string,
-  expectedVersion?: number
+  expected?: Pick<ProjectDocument, 'version' | 'revisions'>
 ): Promise<boolean> {
-  return deleteLocalProjectWhen(projectId, undefined, false, expectedVersion);
+  return deleteLocalProjectWhen(projectId, undefined, false, expected);
 }
 
 /**
@@ -1927,7 +1928,7 @@ function deleteLocalProjectWhen(
   projectId: string,
   eligible?: (record: ProjectMetaRecord | undefined) => boolean,
   retainPendingOrganization = false,
-  expectedVersion?: number
+  expected?: Pick<ProjectDocument, 'version' | 'revisions'>
 ): Promise<boolean> {
   localDeletions.set(projectId, localDeletionFence(projectId) + 1);
   const storeNames = [
@@ -1956,10 +1957,16 @@ function deleteLocalProjectWhen(
               ProjectMetaRecord | undefined)
           : undefined;
       if (eligible && !eligible(metadata)) return false;
-      if (expectedVersion !== undefined) {
+      if (expected) {
         const stored = (await settled(store(STORE_NAME).get(projectId))) as
           ProjectDocument | undefined;
-        if (stored && stored.version !== expectedVersion) return false;
+        if (
+          stored &&
+          (stored.version !== expected.version ||
+            stored.revisions.at(-1)?.revisionId !==
+              expected.revisions.at(-1)?.revisionId)
+        )
+          return false;
       }
       for (const name of storeNames) {
         if (

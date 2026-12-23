@@ -1,4 +1,9 @@
-import { MAX_PROJECT_NAME_LENGTH, type AuthSession } from '@openzcad/shared';
+import {
+  MAX_PROJECT_NAME_LENGTH,
+  type AuthSession,
+  type DeleteProjectRequest,
+  type ProjectDocument
+} from '@openzcad/shared';
 import type { ImportStorage } from '../components/ImportStorageDialog';
 import { api, ApiError } from './api';
 import { deleteLocalProject } from './localProjectStore';
@@ -52,6 +57,13 @@ export function projectNameForFile(fileName: string): string {
   return (stem || 'Imported part').slice(0, MAX_PROJECT_NAME_LENGTH).trim();
 }
 
+interface PendingStartImport {
+  files: File[];
+  projectId: string | null;
+  /** When the account stored the project, if it went there. */
+  storedAt?: string;
+}
+
 /** The workspace state a start-screen import reads and the actions it takes. */
 export interface StartScreenImportHost {
   /** False once the Library the files were dropped on is gone. */
@@ -69,13 +81,13 @@ export interface StartScreenImportHost {
   chooseImportStorage(projectName: string): Promise<ImportStorage | null>;
   /** The files waiting for the project made for them. */
   readonly pending: {
-    current: { files: File[]; projectId: string | null } | null;
+    current: PendingStartImport | null;
   };
   /** Makes the project; false when none was made. */
   createProject(
     name: string,
     onDevice: boolean,
-    onCreated: (projectId: string) => void
+    onCreated: (projectId: string, storedAt?: string) => void
   ): Promise<boolean>;
 }
 
@@ -116,16 +128,18 @@ export async function importStartScreenFiles(
     }
     onDevice = storage === 'device';
   }
-  const pending: { files: File[]; projectId: string | null } = {
-    files: plan.files,
-    projectId: null
-  };
+  const pending: PendingStartImport = { files: plan.files, projectId: null };
   host.pending.current = pending;
   // Bound to the project made for the files, never to whichever project
   // happens to open first while the account is still creating it.
-  const created = await host.createProject(plan.name, onDevice, (projectId) => {
-    pending.projectId = projectId;
-  });
+  const created = await host.createProject(
+    plan.name,
+    onDevice,
+    (projectId, storedAt) => {
+      pending.projectId = projectId;
+      pending.storedAt = storedAt;
+    }
+  );
   if (!created && host.pending.current === pending) {
     host.pending.current = null;
   }
@@ -150,6 +164,8 @@ export interface StartScreenImportCleanupHost {
   destroy(remove: () => Promise<void>): Promise<void>;
   /** Whether there is an account, which may hold a copy too. */
   signedIn: boolean;
+  /** When the account stored the project made for the files, if it did. */
+  storedAt?: string;
   /** The account's copy is gone while this device's stays. */
   accountCopyGone(): void;
   setStatus(text: string, options: { refusal: true }): void;
@@ -157,12 +173,15 @@ export interface StartScreenImportCleanupHost {
   warn(message: string): void;
 }
 
-/** Deletes a project's copy in each store only while at a version. */
+/** The project made for the files, as it was made. */
+type MadeProject = Pick<ProjectDocument, 'projectId' | 'version' | 'revisions'>;
+
+/** Deletes a project's copy in each store only while it is as it was made. */
 export interface CopyDeletion {
-  /** The account's; it refuses (REVISION_CONFLICT) at another version. */
-  account(projectId: string, expectedVersion: number): Promise<void>;
-  /** This device's; false when it is at another version. */
-  device(projectId: string, expectedVersion: number): Promise<boolean>;
+  /** The account's; it refuses (REVISION_CONFLICT) when saved since. */
+  account(projectId: string, expected: DeleteProjectRequest): Promise<void>;
+  /** This device's; false when it was saved since. */
+  device(projectId: string, expected: MadeProject): Promise<boolean>;
 }
 
 const STORED_COPIES: CopyDeletion = {
@@ -170,13 +189,14 @@ const STORED_COPIES: CopyDeletion = {
   device: deleteLocalProject
 };
 
-/** A copy was saved at another version since the cleanup looked: it stays. */
+/** A copy was saved since the project was made: it stays. */
 class CopyEditedError extends Error {}
 
 /**
- * Destroys both copies of `made`, found untouched, each store checking its
- * version in the step that deletes, so an edit another tab or device saves
- * meanwhile is never deleted (#3159).
+ * Destroys both copies of `made`, found untouched, each store checking in
+ * the step that deletes that nothing was saved to it, so an edit another tab
+ * or device saves meanwhile is never deleted (#3159). A named save keeps the
+ * version, so each also compares what such a save does change.
  *
  * The account goes first, because only its answer can be lost or late:
  * - refused, failed or unanswered, this device's copy has not been touched;
@@ -187,12 +207,15 @@ class CopyEditedError extends Error {}
  */
 async function destroyUntouched(
   host: StartScreenImportCleanupHost,
-  made: { projectId: string; version: number },
+  made: MadeProject,
   copies: CopyDeletion
 ): Promise<void> {
   if (host.signedIn) {
     try {
-      await copies.account(made.projectId, made.version);
+      await copies.account(made.projectId, {
+        expectedVersion: made.version,
+        expectedUpdatedAt: host.storedAt
+      });
     } catch (error) {
       if (!(error instanceof ApiError)) throw error;
       if (error.code === 'REVISION_CONFLICT') throw new CopyEditedError();
@@ -202,7 +225,7 @@ async function destroyUntouched(
   }
   let deleted = false;
   try {
-    deleted = await copies.device(made.projectId, made.version);
+    deleted = await copies.device(made.projectId, made);
   } finally {
     if (!deleted) host.accountCopyGone();
   }
@@ -222,7 +245,7 @@ async function destroyUntouched(
  */
 export async function discardEmptyStartScreenImport(
   host: StartScreenImportCleanupHost,
-  made: { projectId: string; version: number },
+  made: MadeProject,
   files: File[],
   statusAtStart: number,
   copies: CopyDeletion = STORED_COPIES

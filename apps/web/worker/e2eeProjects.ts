@@ -55,6 +55,7 @@ import {
   isE2eeProjectGroupStorageReady,
   isE2eeProjectAuthorityStorageReady,
   isProjectStorageFormatReady,
+  projectNotBeingDeletedSql,
   projectSharingPreferenceEnabledSql,
   stagedForEncryptionSql
 } from '@openzcad/cloudflare-adapters';
@@ -408,6 +409,9 @@ export interface EncryptedProjectAccess {
  * With `allowDeleted` (reads, slice 4-8) the owner, and only the owner,
  * also reaches a project in the recycle bin. A viewer's write is refused
  * with 403 `E2EE_PROJECT_READ_ONLY`; anyone without access learns nothing.
+ * With `refuseBeingDeleted` (saves of someone's work) a project whose
+ * deletion has begun is answered as one already gone (404), as the plaintext
+ * routes do; the write's own SQL still decides.
  */
 export async function requireEncryptedProjectAccess(
   db: D1Database,
@@ -423,6 +427,7 @@ export async function requireEncryptedProjectAccess(
      * access to its staged rows.
      */
     migrationLease?: string | null;
+    refuseBeingDeleted?: boolean;
   } = {}
 ): Promise<EncryptedProjectAccess> {
   const row = await db
@@ -430,7 +435,8 @@ export async function requireEncryptedProjectAccess(
       `SELECT p.user_id, p.storage_format, p.status,
          (SELECT m.role FROM project_members m
           WHERE m.project_id = p.id AND m.user_id = ?
-            AND ${projectSharingPreferenceEnabledSql('p')}) AS member_role
+            AND ${projectSharingPreferenceEnabledSql('p')}) AS member_role,
+         ${projectNotBeingDeletedSql('p.id')} AS kept
        FROM projects p WHERE p.id = ?`
     )
     .bind(userId, projectId)
@@ -439,6 +445,7 @@ export async function requireEncryptedProjectAccess(
       storage_format: number | null;
       status: string | null;
       member_role: string | null;
+      kept: number;
     }>();
   const notFound = (): never =>
     refuse(404, 'PROJECT_NOT_FOUND', 'Project not found.');
@@ -492,6 +499,7 @@ export async function requireEncryptedProjectAccess(
       'Viewers can read this encrypted project but cannot change it.'
     );
   }
+  if (options.refuseBeingDeleted && !row.kept) return notFound();
   return { role, ownerUserId: row.user_id };
 }
 
@@ -502,8 +510,7 @@ export async function requireEncryptedProjectAccess(
  */
 const fenceOf = (roles: string) => `EXISTS (SELECT 1 FROM projects fp
   WHERE fp.id = ? AND fp.storage_format = 2 AND fp.status <> 'deleted'
-    AND NOT EXISTS (SELECT 1 FROM project_copy_cleanup_claims cleanup
-      WHERE cleanup.project_id = fp.id)
+    AND ${projectNotBeingDeletedSql('fp.id')}
     AND (fp.user_id = ? OR (
       ${projectSharingPreferenceEnabledSql('fp')}
       AND EXISTS (SELECT 1 FROM project_members fm
