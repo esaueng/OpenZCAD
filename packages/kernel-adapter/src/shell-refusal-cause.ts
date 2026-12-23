@@ -2,12 +2,19 @@
  * Why the kernel refused a Shell, read from the target's exact B-rep.
  *
  * Remus refuses several different shells with one sentence ("a free loop of
- * the shelled body lies in none of the opened faces' planes"): two opened
- * faces that share an edge (#2239), a fillet that runs tangent into an
- * opened face (#1630), and a wall thick enough to close a round section of
- * the body (#2240). The first two hold at every wall thickness and the third
- * goes away below one, so a single sentence for all three has to be wrong
+ * the shelled body lies in none of the opened faces' planes"): opened faces
+ * that share an edge beside something it cannot trim (#2239), a fillet that
+ * runs tangent into an opened face (#1630), and a wall thick enough to close
+ * a round section of the body (#2240). A thinner wall never helps the second
+ * and always the third, so a single sentence for all three has to be wrong
  * about a thinner wall for at least one of them.
+ *
+ * Since 2026.3.52 the kernel builds many of the first two. Openings that
+ * share an edge come out exact. A fillet at the opening does too where the
+ * wall is at least as thick as its radius; a thinner wall it runs straight
+ * up through the fillet, which leaves less than the asked thickness there
+ * and nothing at the rim. {@link wallThinnedByRound} finds that shell before
+ * the kernel is asked, and it stays refused as it always was.
  *
  * The cause is read here instead, from the B-rep the kernel was given, and
  * only as far as it can be proved: adjacency and tangency are exact
@@ -21,12 +28,16 @@
 /** A refused shell's cause, as `KernelRefusal.kernelReason` carries it. */
 export type ShellRefusalCause =
   /**
-   * Two opened faces that are not one flat opening share an edge; no wall
-   * thickness builds it.
+   * Two opened faces that are not one flat opening share an edge, and half
+   * the wall did not build with them either.
    */
   | { readonly reason: 'adjacent_openings' }
-  /** A rounded face runs tangent into an opened face; likewise. */
-  | { readonly reason: 'rounded_face_at_opening' }
+  /**
+   * A rounded face runs tangent into an opened face. A thinner wall never
+   * helps; `builds` is the round's radius, where a wall that thick has been
+   * built with the same openings.
+   */
+  | { readonly reason: 'rounded_face_at_opening'; readonly builds?: number }
   /**
    * The wall is at least `limit`, the radius of a round section of the body,
    * so that section's inner wall closes; a wall just under `limit` builds.
@@ -34,8 +45,9 @@ export type ShellRefusalCause =
   | { readonly reason: 'wall_closes_round_section'; readonly limit: number }
   /**
    * A wall of `builds` builds with the same openings, and nothing more is
-   * known: its cavity stops short of the round section the refused wall
-   * could have closed, so that section is not shown to be the cause.
+   * known: the openings share an edge, or the trial's cavity stops short of
+   * the round section the refused wall could have closed, so that section is
+   * not shown to be the cause.
    */
   | { readonly reason: 'thinner_wall_builds'; readonly builds: number };
 
@@ -117,16 +129,26 @@ interface Cylinder {
   readonly radius: number;
 }
 
-function cylinderOf(kernel: ShellCauseKernel, face: number): Cylinder | null {
-  if (kernel.getSurfaceType(face) !== 'cylinder') return null;
-  let record: unknown;
+/** A face's analytic record, or null for one the kernel gives none for. */
+function surfaceRecord(
+  kernel: ShellCauseKernel,
+  face: number
+): Record<string, unknown> | null {
   try {
-    record = JSON.parse(kernel.getAnalyticSurfaceParams(face));
+    const record: unknown = JSON.parse(kernel.getAnalyticSurfaceParams(face));
+    return record && typeof record === 'object'
+      ? (record as Record<string, unknown>)
+      : null;
   } catch {
     return null;
   }
-  if (!record || typeof record !== 'object') return null;
-  const { origin, axis, radius } = record as Record<string, unknown>;
+}
+
+function cylinderOf(kernel: ShellCauseKernel, face: number): Cylinder | null {
+  if (kernel.getSurfaceType(face) !== 'cylinder') return null;
+  const record = surfaceRecord(kernel, face);
+  if (!record) return null;
+  const { origin, axis, radius } = record;
   const at = triple(origin);
   const along = triple(axis);
   if (!at || !along || typeof radius !== 'number') return null;
@@ -233,19 +255,89 @@ function openingsShareAnEdge(
   return false;
 }
 
+/** A kept round that runs tangent into an opened plane. */
+interface RoundAtOpening {
+  readonly radius: number;
+  /** Its centre lies under the opened plane: a fillet, not the foot of a boss. */
+  readonly outside: boolean;
+}
+
 /**
- * Whether a kept cylinder runs tangent into an opened face along an edge
- * they share: its axis lies parallel to the opened plane, one radius off it.
- * That is a fillet along a straight edge of the opened face (#1630). Only a
- * cylinder is read: the kernel refuses a torus or a spline beside an opening
- * in other words, before it reaches the rim.
+ * The round a kept face makes with the plane of an opened face it is tangent
+ * to, or null when it is not one: a cylinder whose axis lies parallel to the
+ * plane one radius off it (a fillet along a straight edge), or a torus whose
+ * centre lies one tube radius off it (a fillet along a round one).
+ *
+ * The pin reports no axis for a torus, so its tangency is read where the two
+ * faces meet: a torus point has the axis for its normal exactly when it
+ * is √(R² + r²) from the centre.
  */
-function roundedFaceAtOpening(
+function roundOnPlane(
+  kernel: ShellCauseKernel,
+  face: number,
+  opening: number,
+  plane: { readonly normal: Triple; readonly point: Triple }
+): RoundAtOpening | null {
+  let centre: Triple;
+  let radius: number;
+  const cylinder = cylinderOf(kernel, face);
+  if (cylinder) {
+    if (Math.abs(dot(plane.normal, cylinder.axis)) > ANGLE_TOLERANCE)
+      return null;
+    centre = cylinder.origin;
+    radius = cylinder.radius;
+  } else {
+    if (kernel.getSurfaceType(face) !== 'torus') return null;
+    const record = surfaceRecord(kernel, face);
+    const at = triple(record?.['center']);
+    const ring = record?.['majorRadius'];
+    const tube = record?.['minorRadius'];
+    if (!at || typeof ring !== 'number' || typeof tube !== 'number')
+      return null;
+    if (!(ring > 0) || !(tube > 0)) return null;
+    const own = new Set(kernel.getFaceVertices(face));
+    const shared = Array.from(kernel.getFaceVertices(opening)).filter(
+      (vertex) => own.has(vertex)
+    );
+    const reach = Math.hypot(ring, tube);
+    const tangent = shared.every((vertex) => {
+      const position = kernel.getVertexPosition(vertex);
+      const distance = Math.hypot(
+        position[0]! - at[0],
+        position[1]! - at[1],
+        position[2]! - at[2]
+      );
+      return Math.abs(distance - reach) <= ANGLE_TOLERANCE * Math.max(1, reach);
+    });
+    if (shared.length === 0 || !tangent) return null;
+    centre = at;
+    radius = tube;
+  }
+  const height = dot(
+    [
+      centre[0] - plane.point[0],
+      centre[1] - plane.point[1],
+      centre[2] - plane.point[2]
+    ],
+    plane.normal
+  );
+  return Math.abs(Math.abs(height) - radius) <=
+    ANGLE_TOLERANCE * Math.max(1, radius)
+    ? { radius, outside: height < 0 }
+    : null;
+}
+
+/**
+ * Every kept round that runs tangent into an opened plane along an edge they
+ * share (#1630).
+ */
+function roundsAtOpening(
   kernel: ShellCauseKernel,
   solid: number,
   openingFaces: readonly number[]
-): boolean {
+): RoundAtOpening[] {
   const opened = new Set(openingFaces);
+  const rounds: RoundAtOpening[] = [];
   for (const opening of openingFaces) {
     const plane = planeOf(kernel, opening);
     if (!plane) continue;
@@ -257,23 +349,30 @@ function roundedFaceAtOpening(
       ) {
         continue;
       }
-      const cylinder = cylinderOf(kernel, face);
-      if (!cylinder) continue;
-      const offset: Triple = [
-        cylinder.origin[0] - plane.point[0],
-        cylinder.origin[1] - plane.point[1],
-        cylinder.origin[2] - plane.point[2]
-      ];
-      if (
-        Math.abs(dot(plane.normal, cylinder.axis)) <= ANGLE_TOLERANCE &&
-        Math.abs(Math.abs(dot(offset, plane.normal)) - cylinder.radius) <=
-          ANGLE_TOLERANCE * Math.max(1, cylinder.radius)
-      ) {
-        return true;
-      }
+      const round = roundOnPlane(kernel, face, opening, plane);
+      if (round) rounds.push(round);
     }
   }
-  return false;
+  return rounds;
+}
+
+/**
+ * Whether a fillet that runs into an opened face is rounder than the wall is
+ * thick, by more than `tolerance`. The kernel then takes the wall straight
+ * up through the fillet: beside an R2 fillet a 0.5 mm wall ends 0.68 mm short
+ * of the opened face, on a knife edge, with 0.92 mm² of its section missing.
+ * From the fillet's radius up, every wall has its asked thickness.
+ */
+export function wallThinnedByRound(
+  kernel: ShellCauseKernel,
+  solid: number,
+  openingFaces: readonly number[],
+  thickness: number,
+  tolerance: number
+): boolean {
+  return roundsAtOpening(kernel, solid, openingFaces).some(
+    (round) => round.outside && round.radius > thickness + tolerance
+  );
 }
 
 /** A round section of the body, and the point of its axis level with it. */
@@ -338,11 +437,13 @@ function closedSection(
 /**
  * The cause of a refused shell, or null when none can be proved.
  *
- * `noFlatRim` says the kernel refused for want of a flat rim, the one
- * refusal adjacent openings and a tangent fillet produce; neither is read
- * into any other refusal. `trial` ({@link ShellTrial}) is asked at most
- * once, and only where a round section the wall closes could explain the
- * refusal; a null `trial` skips that cause.
+ * `rim` says what refused it: `no-flat-rim`, the kernel's one refusal for
+ * adjacent openings and a tangent fillet; `thinned-by-round`, the adapter's
+ * own for {@link wallThinnedByRound}; or null, which reads neither cause into
+ * it. `trial` ({@link ShellTrial}) is asked at most once: for half the wall
+ * where openings share an edge, for a wall as thick as the fillet where one
+ * runs into the opening, or where a round section the wall closes could
+ * explain the refusal. A null `trial` proves none of these.
  *
  * The trial wall stands just under the section's radius. Where it builds
  * and the section's axis lies in its cavity, the cavity runs through the
@@ -357,15 +458,31 @@ export function shellRefusalCause(
   openingFaces: readonly number[],
   thickness: number,
   tolerance: number,
-  noFlatRim: boolean,
+  rim: 'no-flat-rim' | 'thinned-by-round' | null,
   trial: ShellTrial | null
 ): ShellRefusalCause | null {
   try {
-    if (noFlatRim && openingsShareAnEdge(kernel, openingFaces, tolerance)) {
-      return { reason: 'adjacent_openings' };
+    if (
+      rim === 'no-flat-rim' &&
+      openingsShareAnEdge(kernel, openingFaces, tolerance)
+    ) {
+      const half = thickness / 2;
+      return half > tolerance && trial?.(half, [0, 0, 0])
+        ? { reason: 'thinner_wall_builds', builds: half }
+        : { reason: 'adjacent_openings' };
     }
-    if (noFlatRim && roundedFaceAtOpening(kernel, solid, openingFaces)) {
-      return { reason: 'rounded_face_at_opening' };
+    const rounds =
+      rim === null ? [] : roundsAtOpening(kernel, solid, openingFaces);
+    if (rounds.length > 0) {
+      const radius = Math.max(...rounds.map((round) => round.radius));
+      const builds =
+        rounds.every((round) => round.outside) &&
+        Math.abs(radius - thickness) > tolerance &&
+        trial?.(radius, [0, 0, 0]);
+      if (!builds) return { reason: 'rounded_face_at_opening' };
+      return radius > thickness
+        ? { reason: 'rounded_face_at_opening', builds: radius }
+        : { reason: 'thinner_wall_builds', builds: radius };
     }
     if (!trial) return null;
     const section = closedSection(

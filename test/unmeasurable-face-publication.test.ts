@@ -39,15 +39,16 @@ import { cancelledBuildRefusal } from '../packages/kernel-adapter/src/exact-canc
 import { RemusKernel } from '../packages/kernel-adapter/src/remus-runtime';
 
 /**
- * Remus refuses to measure a torus face whose hole winds a whole turn of the
- * tube or the ring ("unresolved torus band: a hole winds a period",
- * esaueng/remus#2854). It used to publish a wrong area there. One such face
- * made the whole document fail to open. It is now published without
- * geometry, and everything else in the document as before.
+ * Remus can refuse to measure a face ("unresolved torus band: a hole winds a
+ * period", esaueng/remus#2854). One such face made the whole document fail to
+ * open. It is now published without geometry, and everything else in the
+ * document as before.
  *
- * Areas and volumes asserted here are closed forms, not kernel readings. The
- * unmeasured torus face has the area 369.464, the sum of its two parts: a
- * kernel that measures it should be held to that here.
+ * Since 2026.3.54 Remus measures the torus face that taught us this, so the
+ * tests of a refusal stand one in for it ({@link refuseCutTorus}), and its
+ * area is held to the integral over the torus of the points inside the block
+ * and outside its hole. Areas and volumes asserted here are closed forms or
+ * such integrals, not kernel readings.
  */
 
 const fixture = (name: string) =>
@@ -59,6 +60,27 @@ const fixture = (name: string) =>
 const INTERSECTION_VOLUME = 570.78893;
 /** 4π²Rr of the whole R 7, r 3 torus. */
 const TORUS_AREA = 4 * Math.PI ** 2 * 7 * 3;
+/** Of that, the part inside the block and outside its hole. */
+const CUT_TORUS_AREA = 369.464;
+
+/** Refuses the torus face the block cut, in the kernel's own words. */
+function refuseCutTorus() {
+  const measure = RemusKernel.prototype.faceArea;
+  return vi
+    .spyOn(RemusKernel.prototype, 'faceArea')
+    .mockImplementation(function (this: RemusKernel, face, deflection) {
+      const area = measure.call(this, face, deflection);
+      if (
+        this.getSurfaceType(face) === 'torus' &&
+        Math.abs(area - TORUS_AREA) > 1e-3
+      ) {
+        throw new Error(
+          'check: integration did not converge: unresolved torus band: a hole winds a period'
+        );
+      }
+      return area;
+    });
+}
 
 let adapter: ExactKernelAdapter;
 beforeAll(() => {
@@ -184,7 +206,24 @@ function expectTorusInBlock(
   ).toBeLessThan(2e-4);
 }
 
+it('measures the torus face the block cut', async () => {
+  const model = torusInBlock();
+  const derived = await adapter.syncDocument(model.after);
+  expect(derived.warnings).toEqual([]);
+  const body = derived.bodyRepresentations[model.bodyId];
+  expect(facesOf(body)).toHaveLength(6);
+  expect(facesOf(body).every((face) => face.geometry)).toBe(true);
+  const [area, ...others] = areasOf(body, 'torus');
+  expect(others).toEqual([]);
+  expect(area).toBeCloseTo(CUT_TORUS_AREA, 3);
+}, 60_000);
+
 describe('a face the kernel refuses to measure', () => {
+  let refusal: ReturnType<typeof refuseCutTorus>;
+  beforeEach(() => {
+    refusal = refuseCutTorus();
+  });
+
   it('is published without geometry, on a fresh sync and a cold reload', async () => {
     const model = torusInBlock();
     expectTorusInBlock(await adapter.syncDocument(model.after), model);
@@ -242,21 +281,8 @@ describe('a face the kernel refuses to measure', () => {
 
   it('is measured by a later rebuild when only the refusal went away', async () => {
     const model = torusInBlock();
-    const measure = RemusKernel.prototype.faceArea;
     expectTorusInBlock(await adapter.syncDocument(model.after), model);
-    // Stands in for a kernel that learned this face: its area is the
-    // independent value, returned only where the kernel still refuses.
-    vi.spyOn(RemusKernel.prototype, 'faceArea').mockImplementation(function (
-      this: RemusKernel,
-      face,
-      deflection
-    ) {
-      try {
-        return measure.call(this, face, deflection);
-      } catch {
-        return 369.464;
-      }
-    });
+    refusal.mockRestore();
     const moved = transformBody(model.after, {
       name: 'Lift',
       targetBodyId: model.bodyId,
@@ -264,7 +290,9 @@ describe('a face the kernel refuses to measure', () => {
     });
     const derived = await adapter.syncDocument(moved.document);
     const body = derived.bodyRepresentations[moved.bodyId];
-    expect(areasOf(body, 'torus')).toEqual([369.464]);
+    const areas = areasOf(body, 'torus');
+    expect(areas).toHaveLength(1);
+    expect(areas[0]).toBeCloseTo(CUT_TORUS_AREA, 3);
     expect(facesOf(body).every((face) => face.geometry)).toBe(true);
   }, 60_000);
 

@@ -24,6 +24,7 @@
  * the pair of calls collapses into one without moving the gate. On an open
  * shell it reports `inputErrors: 2` rather than throwing.
  */
+import { mergingWouldLoseBall, type BallMergeKernel } from './ball-face-merge';
 import type { RemusKernel } from './remus-runtime';
 import {
   KernelRefusal,
@@ -51,7 +52,7 @@ export interface ValidatingKernel {
 }
 
 /** The subset of the kernel the unify-and-check helper needs. */
-export interface UnifyingKernel {
+export interface UnifyingKernel extends BallMergeKernel, ValidatingKernel {
   unifyFacesChecked(solid: number): unknown;
 }
 
@@ -203,7 +204,7 @@ export interface KernelUnifyReport {
   inputErrors: number;
   /** Strict error count of the solid the caller now holds. */
   resultErrors: number;
-  /** The merge was rolled back because the candidate failed strict checks. */
+  /** The merge was rolled back: it failed strict checks or lost ball area. */
   reverted: boolean;
 }
 
@@ -212,11 +213,24 @@ export interface KernelUnifyReport {
  *
  * One kernel call in place of `unifyFaces` followed by `validateSolid`. The
  * caller keeps its own gate — this returns the numbers, it does not decide.
+ *
+ * The one merge it withholds is one that would lose part of a ball (see
+ * `ball-face-merge.ts`). That reads as a reverted merge: the solid is
+ * untouched and both counts are its own.
  */
 export function unifyFacesReport(
   kernel: UnifyingKernel,
   solid: number
 ): KernelUnifyReport {
+  if (mergingWouldLoseBall(kernel, solid)) {
+    const { errorCount } = validationReport(kernel, solid);
+    return {
+      facesMerged: 0,
+      inputErrors: errorCount,
+      resultErrors: errorCount,
+      reverted: true
+    };
+  }
   const payload = readKernelPayload(
     kernel.unifyFacesChecked(solid),
     'face unification'
@@ -242,7 +256,7 @@ export function unifyFacesReport(
  * reverted — so the gate reads the same body it did before.
  */
 export function unifyAndRequireValidSolid(
-  kernel: UnifyingKernel & ValidatingKernel,
+  kernel: UnifyingKernel,
   solid: number,
   headline: string
 ): KernelUnifyReport {

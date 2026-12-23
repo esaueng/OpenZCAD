@@ -1291,9 +1291,10 @@ describe('exact Subtracts of valid geometry the kernel refused as filed', () => 
     it("reads the result's extent off its triangles, not off vertices no triangle uses", () => {
       // An R10 × 60 bar along x less an R6 cylinder through it at 20°: a
       // correct cut. The kernel boxes it 1.449 mm past the bar in z, over
-      // the bore's trimmed wall, so the result is meshed; and the mesh
-      // lists vertices that no triangle uses, one 1,480 mm past the bar's
-      // end. Read as a point of the result, that vertex refused the cut.
+      // the bore's trimmed wall, so the result is meshed. Until 2026.3.55
+      // that mesh listed vertices that no triangle uses, one 1,480 mm past
+      // the bar's end, and read as a point of the result it refused the cut.
+      // The kernel lists none now, so one is added here.
       const c = Math.cos((20 * Math.PI) / 180);
       const s = Math.sin((20 * Math.PI) / 180);
       const target = kernel.copyAndTransformSolid(
@@ -1314,6 +1315,18 @@ describe('exact Subtracts of valid geometry the kernel refused as filed', () => 
       expect(kernel.validateSolid(result)).toBe(0);
       expect(kernel.boundingBox(target)[5]).toBeCloseTo(10, 6);
       expect(kernel.boundingBox(result)[5]).toBeCloseTo(11.449045, 5);
+      const tessellate = kernel.tessellateSolid.bind(kernel);
+      const strayed = vi
+        .spyOn(kernel, 'tessellateSolid')
+        .mockImplementation((solid, deflection) => {
+          const real = tessellate(solid, deflection);
+          return {
+            positions: Float64Array.of(...real.positions, 1510, 0, 0),
+            normals: Float64Array.of(...real.normals, 1, 0, 0),
+            indices: real.indices,
+            free: () => real.free()
+          } as unknown as typeof real;
+        });
       const mesh = kernel.tessellateSolid(result, 0.08);
       try {
         const used = new Set(mesh.indices);
@@ -1337,6 +1350,8 @@ describe('exact Subtracts of valid geometry the kernel refused as filed', () => 
       expect(
         cutGainedMaterialRefusalFor(kernel, 'subtract', target, tool(), result)
       ).toBeNull();
+      expect(strayed.mock.calls.length).toBeGreaterThan(1);
+      strayed.mockRestore();
     }, 60_000);
 
     it('looks at the faces the tool crosses before the ones that only stand near it', () => {

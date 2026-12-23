@@ -1,6 +1,10 @@
 import { RemusKernel } from './remus-runtime';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import {
+  inspectTriangleMeshClosure,
+  isClosedConsistentlyOrientedMesh
+} from './boolean-result-validation';
 import { KernelRefusal } from './kernel-refusal';
 import { createRemusModelingOperations } from './remus-modeling-operations';
 
@@ -517,25 +521,74 @@ describe('Remus modeling operations', () => {
       };
     };
 
-    it('names openings that share an edge, in either order (#2239)', () => {
+    /** A valid shell of `solid` with a closed display mesh, read back. */
+    const built = (
+      solid: number,
+      thickness: number,
+      openingFaces: readonly number[]
+    ): SolidReading => {
+      const shelled = createRemusModelingOperations(kernel).shell({
+        targetSolid: solid,
+        thickness,
+        openingFaces
+      });
+      const mesh = kernel.tessellateSolid(shelled, 0.05);
+      try {
+        expect(
+          isClosedConsistentlyOrientedMesh(
+            inspectTriangleMeshClosure(mesh.positions, mesh.indices)
+          )
+        ).toBe(true);
+      } finally {
+        mesh.free();
+      }
+      const reading = readSolid(kernel, shelled);
+      expect(reading.validationErrors).toBe(0);
+      return reading;
+    };
+
+    it('opens faces of a box that share an edge, in either order (#2239)', () => {
       const source = kernel.makeBox(60, 44, 26);
       const before = readSolid(kernel, source);
-      const operations = createRemusModelingOperations(kernel);
       const top = planes(source, [0, 0, 1])[0]!;
       const right = planes(source, [1, 0, 0])[0]!;
       const front = planes(source, [0, -1, 0])[0]!;
+      for (const [openingFaces, t, cavity] of [
+        [[top, right], 4, 56 * 36 * 22],
+        [[right, top], 4, 56 * 36 * 22],
+        [[right, top], 0.5, 59.5 * 43 * 25.5],
+        [[top, right, front], 4, 56 * 40 * 22]
+      ] as const) {
+        const shelled = built(source, t, openingFaces);
+        expect(shelled.volume).toBeCloseTo(60 * 44 * 26 - cavity, 6);
+        expect(shelled.bounds).toEqual(before.bounds);
+      }
+      expect(readSolid(kernel, source)).toEqual(before);
+    });
+
+    /** The 60 x 44 x 26 box less `tool`, moved to x, y, z. */
+    const cutBox = (tool: number, x: number, y: number, z: number): number => {
+      kernel.transformSolid(
+        tool,
+        Float64Array.of(1, 0, 0, x, 0, 1, 0, y, 0, 0, 1, z, 0, 0, 0, 1)
+      );
+      return kernel.cut(kernel.makeBox(60, 44, 26), tool);
+    };
+
+    it('names openings that share an edge where the kernel cannot close their rim', () => {
+      const source = cutBox(kernel.makeCylinder(5, 60), 25, 20, -10);
+      const before = readSolid(kernel, source);
+      const counts = Array.from(kernel.getEntityCounts(source));
+      const operations = createRemusModelingOperations(kernel);
+      const top = planes(source, [0, 0, 1])[0]!;
+      const right = planes(source, [1, 0, 0])[0]!;
       for (const [openingFaces, thickness] of [
         [[top, right], 4],
         [[right, top], 4],
-        [[right, top], 0.5],
-        [[top, right, front], 4]
+        [[right, top], 0.5]
       ] as const) {
         const refused = refusal(() =>
-          operations.shell({
-            targetSolid: source,
-            thickness,
-            openingFaces: [...openingFaces]
-          })
+          operations.shell({ targetSolid: source, thickness, openingFaces })
         );
         expect(refused).toMatchObject({
           family: 'modeling',
@@ -544,37 +597,181 @@ describe('Remus modeling operations', () => {
           kernelReason: 'adjacent_openings'
         });
         expect(refused.limit).toBeUndefined();
+        expect(refused.builds).toBeUndefined();
         expect(refused.message).toMatch(/^Remus shell refused: shell: /);
       }
+      // The half-thick trials left nothing behind.
       expect(readSolid(kernel, source)).toEqual(before);
+      expect(Array.from(kernel.getEntityCounts(source))).toEqual(counts);
     });
 
-    it('names a fillet that runs into the opened face (#1630)', () => {
-      const plate = kernel.makeBox(65, 40, 10);
-      const edge = Array.from(kernel.getSolidEdges(plate)).filter(
-        (candidate) => {
+    it('says a thinner wall builds where one does, not that the openings share an edge', () => {
+      // A 20 x 15 pocket 16 mm deep, 12 mm from the wall beside it: two 6 mm
+      // walls fill the gap between them, two 3 mm ones do not.
+      const source = cutBox(kernel.makeBox(20, 15, 30), 20, 12, 10);
+      const openingFaces = [
+        planes(source, [0, 0, 1]).find(
+          (face) =>
+            Math.abs(
+              kernel.getVertexPosition(kernel.getFaceVertices(face)[0]!)[2]! -
+                26
+            ) < 1e-9
+        )!,
+        planes(source, [1, 0, 0]).find(
+          (face) =>
+            Math.abs(
+              kernel.getVertexPosition(kernel.getFaceVertices(face)[0]!)[0]! -
+                60
+            ) < 1e-9
+        )!
+      ];
+      const refused = refusal(() =>
+        createRemusModelingOperations(kernel).shell({
+          targetSolid: source,
+          thickness: 6,
+          openingFaces
+        })
+      );
+      expect(refused.kernelReason).toBe('thinner_wall_builds');
+      expect(refused.builds).toBe(3);
+      expect(built(source, 3, openingFaces).volume).toBeCloseTo(
+        60 * 44 * 26 - 20 * 15 * 16 - (57 * 38 * 23 - 26 * 21 * (26 - 10 + 3)),
+        6
+      );
+    });
+
+    /** The top edges of a solid whose ends all satisfy `at`. */
+    const topEdges = (
+      solid: number,
+      z: number,
+      at: (x: number, y: number) => boolean
+    ): Uint32Array =>
+      Uint32Array.from(
+        Array.from(kernel.getSolidEdges(solid)).filter((candidate) => {
           const ends = kernel.getEdgeVertices(candidate);
           return (
-            ends[0] === 0 && ends[3] === 0 && ends[2] === 10 && ends[5] === 10
+            Math.abs(ends[2]! - z) < 1e-9 &&
+            Math.abs(ends[5]! - z) < 1e-9 &&
+            at(ends[0]!, ends[1]!) &&
+            at(ends[3]!, ends[4]!)
           );
-        }
+        })
       );
-      const filleted = kernel.fillet(plate, Uint32Array.from(edge), 2);
-      const operations = createRemusModelingOperations(kernel);
-      for (const thickness of [0.5, 2, 3]) {
-        expect(
-          refusal(() =>
-            operations.shell({
-              targetSolid: filleted,
+
+    it('refuses a wall thinner than a fillet that runs into the opened face (#1630)', () => {
+      // The kernel builds these with the wall run straight up through the
+      // fillet, so that it thins to nothing short of the opened face.
+      const plate = kernel.makeBox(65, 40, 10);
+      const straight = kernel.fillet(
+        plate,
+        topEdges(plate, 10, (x) => x === 0),
+        2
+      );
+      const puck = kernel.makeCylinder(20, 15);
+      const round = kernel.fillet(
+        puck,
+        topEdges(puck, 15, () => true),
+        2
+      );
+      for (const solid of [straight, round]) {
+        const before = readSolid(kernel, solid);
+        const counts = Array.from(kernel.getEntityCounts(solid));
+        for (const thickness of [0.5, 1, 1.99]) {
+          const refused = refusal(() =>
+            createRemusModelingOperations(kernel).shell({
+              targetSolid: solid,
               thickness,
-              openingFaces: planes(filleted, [0, 0, 1])
+              openingFaces: planes(solid, [0, 0, 1])
             })
-          )
-        ).toMatchObject({
-          kernelCode: 'shell_refused',
-          kernelReason: 'rounded_face_at_opening'
-        });
+          );
+          expect(refused).toMatchObject({
+            family: 'modeling',
+            category: 'unsupported',
+            kernelCode: 'shell_refused',
+            kernelReason: 'rounded_face_at_opening'
+          });
+          expect(refused.builds).toBeCloseTo(2, 9);
+          expect(refused.limit).toBeUndefined();
+        }
+        expect(readSolid(kernel, solid)).toEqual(before);
+        expect(Array.from(kernel.getEntityCounts(solid))).toEqual(counts);
       }
+    });
+
+    it('builds a wall at least as thick as a fillet that runs into the opened face', () => {
+      const lost = 2 * 2 * (1 - Math.PI / 4);
+      for (const thickness of [2, 3, 4]) {
+        const plate = kernel.makeBox(65, 40, 10);
+        const straight = kernel.fillet(
+          plate,
+          topEdges(plate, 10, (x) => x === 0),
+          2
+        );
+        expect(
+          built(straight, thickness, planes(straight, [0, 0, 1])).volume
+        ).toBeCloseTo(
+          65 * 40 * 10 -
+            lost * 40 -
+            (65 - 2 * thickness) * (40 - 2 * thickness) * (10 - thickness),
+          6
+        );
+        const cylinder = kernel.makeCylinder(20, 15);
+        const round = kernel.fillet(
+          cylinder,
+          topEdges(cylinder, 15, () => true),
+          2
+        );
+        const whole = kernel.volume(round, 0.001);
+        // Pappus: the corner the fillet took off, at its own centroid.
+        expect(whole).toBeCloseTo(
+          Math.PI * 20 * 20 * 15 -
+            2 * Math.PI * (2 * 2 * 19 - (Math.PI * 18 + (4 * 2) / 3) * 1),
+          6
+        );
+        expect(
+          built(round, thickness, planes(round, [0, 0, 1])).volume
+        ).toBeCloseTo(
+          whole - Math.PI * (20 - thickness) ** 2 * (15 - thickness),
+          6
+        );
+      }
+    });
+
+    it('leaves the foot of a step that runs into the opened face to the kernel', () => {
+      // The fillet stands on the opened floor, not under it: the wall behind
+      // it would be thicker, not thinner, and the kernel still refuses.
+      const step = kernel.fuse(
+        kernel.makeBox(50, 50, 15),
+        kernel.makeBox(20, 50, 30)
+      );
+      const solid = kernel.fillet(
+        step,
+        topEdges(step, 15, (x) => x === 20),
+        2
+      );
+      const floor = planes(solid, [0, 0, 1]).filter(
+        (face) =>
+          Math.abs(
+            kernel.getVertexPosition(kernel.getFaceVertices(face)[0]!)[2]! - 15
+          ) < 1e-9
+      );
+      for (const thickness of [1, 3]) {
+        const refused = refusal(() =>
+          createRemusModelingOperations(kernel).shell({
+            targetSolid: solid,
+            thickness,
+            openingFaces: floor
+          })
+        );
+        expect(refused.kernelReason).toBe('rounded_face_at_opening');
+        expect(refused.builds).toBeUndefined();
+        expect(refused.message).toContain('lies in none of the opened faces');
+      }
+    });
+
+    it('does not take a fillet across the opened face for one that runs into it', () => {
+      const plate = kernel.makeBox(65, 40, 10);
+      const operations = createRemusModelingOperations(kernel);
       // A fillet that only crosses the opened face, on a vertical edge, is
       // no obstacle, and is not read as one: the shell builds.
       const corner = Array.from(kernel.getSolidEdges(plate)).filter(
@@ -693,7 +890,7 @@ describe('Remus modeling operations', () => {
       const refused = refusal(() =>
         operations.shell({ targetSolid: solid, thickness: 14, openingFaces })
       );
-      // Not `adjacent_openings`, whose sentence says no thinner wall helps.
+      // Not `adjacent_openings`: a wall just under 14 mm builds.
       expect(refused).toMatchObject({
         category: 'unsupported',
         kernelCode: 'shell_refused',
@@ -717,17 +914,17 @@ describe('Remus modeling operations', () => {
           Math.PI * 0.014 ** 2 * 37.986,
         2
       );
-      // Two openings in one plane that only share a seam still do not hide
-      // a real shared edge elsewhere in the selection.
+      // With a side opened as well the seam changes nothing either: the
+      // openings share a real edge with it, and the shell is exact.
       expect(
-        refusal(() =>
-          operations.shell({
-            targetSolid: solid,
-            thickness: 4,
-            openingFaces: [...bottom, planes(solid, [1, 0, 0])[0]!]
-          })
-        ).kernelReason
-      ).toBe('adjacent_openings');
+        built(solid, 4, [...bottom, planes(solid, [1, 0, 0])[0]!]).volume
+      ).toBeCloseTo(
+        44 * 44 * 20 +
+          Math.PI * 14 * 14 * 24 -
+          40 * 36 * 16 -
+          Math.PI * 10 * 10 * 24,
+        6
+      );
     });
 
     it('reads two roof faces a hair off one plane the same in either order', () => {

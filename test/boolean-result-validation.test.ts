@@ -380,6 +380,18 @@ describe('boolean result validation', () => {
     }
   });
 
+  /** The rest of a kernel whose solids have no ball faces to lose. */
+  const withoutBalls = {
+    copyAndTransformSolid: () => 2,
+    getSolidFaces: () => [10, 11],
+    getSurfaceType: () => 'plane',
+    faceArea: () => 1,
+    boundingBox: () => [0, 0, 0, 1, 1, 1],
+    unifyFaces: () => 0,
+    deleteSolid: () => undefined,
+    validateSolidDetailed: () => '{"errorCount":0,"warningCount":0,"issues":[]}'
+  };
+
   it('heals an identity copy and hands back the kernel report on it', () => {
     const unified: number[] = [];
     const matrices: Float64Array[] = [];
@@ -390,6 +402,7 @@ describe('boolean result validation', () => {
       reverted: false
     };
     const kernel = {
+      ...withoutBalls,
       copyAndTransformSolid: (_solid: number, matrix: Float64Array) => {
         matrices.push(matrix);
         return 2;
@@ -410,14 +423,14 @@ describe('boolean result validation', () => {
 
   it('gives no verdict when healing the copy throws or cannot be read', () => {
     const throwing = {
-      copyAndTransformSolid: () => 2,
+      ...withoutBalls,
       unifyFacesChecked: () => {
         throw new Error('topology lookup failed');
       }
     };
     expect(unifyCopyChecked(throwing, 1)).toBeNull();
     const unreadable = {
-      copyAndTransformSolid: () => 2,
+      ...withoutBalls,
       unifyFacesChecked: () => 'not json'
     };
     expect(unifyCopyChecked(unreadable, 1)).toBeNull();
