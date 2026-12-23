@@ -307,34 +307,79 @@ export function pickedAssemblyBody(
   return bodyId;
 }
 
-/** A further occurrence of a part that was picked, and the body it draws. */
-export interface PickedAssemblyCopy {
-  source: BodyId;
-  copy: BodyId;
+/**
+ * The further occurrence each repeated part was picked on, by the body its
+ * occurrences share. A part picked on its first has none.
+ */
+export type PickedAssemblyCopies = ReadonlyMap<string, string>;
+
+/**
+ * The occurrences picked once `drawn`, a body on screen, is picked too, or
+ * nothing is. A plain pick starts over; one that adds says only where its own
+ * part was picked, and leaves the others where they were.
+ */
+export function copiesAfterPick(
+  view: Parameters<typeof pickedAssemblyBody>[0],
+  picked: PickedAssemblyCopies,
+  drawn: BodyId | undefined,
+  additive: boolean
+): PickedAssemblyCopies {
+  const next = new Map(additive ? picked : []);
+  if (drawn) {
+    const source = pickedAssemblyBody(view, drawn);
+    if (source === drawn) next.delete(source);
+    else next.set(source, drawn);
+  }
+  return next.size + picked.size === 0 ? picked : next;
+}
+
+/** What the model has selected, by the bodies it knows. */
+interface NamedSelection {
+  selectedBodyIds: string[];
+  selectedTopology: TopologySelection | null;
+  selectedEdges: TopologySelection[];
 }
 
 /**
- * The model's selection as it is drawn: on the occurrence it was picked on.
+ * The picked occurrences the selection still names the part of. A part let
+ * go and chosen again by name (Objects, a History row) was picked on none.
+ */
+export function copiesStillPicked(
+  picked: PickedAssemblyCopies,
+  { selectedBodyIds, selectedTopology, selectedEdges }: NamedSelection
+): PickedAssemblyCopies {
+  const named = new Set<string | undefined>([
+    ...selectedBodyIds,
+    selectedTopology?.bodyId,
+    ...selectedEdges.map((edge) => edge.bodyId)
+  ]);
+  const kept = [...picked].filter(([source]) => named.has(source));
+  return kept.length === picked.size ? picked : new Map(kept);
+}
+
+/**
+ * The model's selection as it is drawn: on the occurrences it was picked on.
  * The model names the shared body, which alone lit the part's first
  * occurrence for a click on the second.
  */
-export function selectionOnCopy(
-  selection: {
-    selectedBodyIds: string[];
-    selectedTopology: TopologySelection | null;
-    selectedEdges: TopologySelection[];
-  },
-  picked: PickedAssemblyCopy | null
-): typeof selection {
-  if (!picked) return selection;
-  const { source, copy } = picked;
-  const onCopy = (item: TopologySelection) =>
-    item.bodyId === source ? { ...item, bodyId: copy } : item;
-  const { selectedBodyIds, selectedTopology, selectedEdges } = selection;
+export function selectionOnCopies<
+  Selection extends NamedSelection & {
+    focusFaces: readonly TopologySelection[];
+  }
+>(selection: Selection, copies: PickedAssemblyCopies): Selection {
+  if (copies.size === 0) return selection;
+  const drawn = (bodyId: string) => copies.get(bodyId) ?? bodyId;
+  const onCopy = (item: TopologySelection) => ({
+    ...item,
+    bodyId: drawn(item.bodyId) as BodyId
+  });
+  const { selectedTopology } = selection;
   return {
-    selectedBodyIds: selectedBodyIds.map((id) => (id === source ? copy : id)),
+    ...selection,
+    selectedBodyIds: selection.selectedBodyIds.map(drawn),
     selectedTopology: selectedTopology && onCopy(selectedTopology),
-    selectedEdges: selectedEdges.map(onCopy)
+    selectedEdges: selection.selectedEdges.map(onCopy),
+    focusFaces: selection.focusFaces.map(onCopy)
   };
 }
 

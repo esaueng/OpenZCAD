@@ -621,6 +621,7 @@ type SketchMoveEvent = Extract<
 >;
 import type { PlaneBasis } from '@openzcad/geometry';
 import type {
+  BodyId,
   PlaneId,
   SketchConstraintData,
   SketchObjectData,
@@ -660,10 +661,12 @@ import {
 } from './viewer/touchNavigation';
 import {
   assemblyRenderBodies,
+  copiesAfterPick,
+  copiesStillPicked,
   pickedAssemblyBody,
-  type PickedAssemblyCopy,
+  type PickedAssemblyCopies,
   posedPositions,
-  selectionOnCopy,
+  selectionOnCopies,
   type AssemblyViewModel
 } from '../lib/assembly/assemblyView';
 import { useAssemblyRuntime } from '../lib/assembly/assemblyRuntime';
@@ -3752,7 +3755,7 @@ export function ModelViewer({
     selectedBodyIds: modelBodyIds,
     selectedTopology: modelTopology,
     previewFaceHighlights,
-    focusFaces,
+    focusFaces: modelFocusFaces,
     selectionCallout,
     pickLabel,
     focusGhostBodies,
@@ -3813,36 +3816,63 @@ export function ModelViewer({
   const topologyPickListRef = useRef<TopologyPickList | null>(null);
   // At rest a part's further occurrences are drawn here alone: a pick on
   // one is on the body they share, and shows on the one that was picked.
-  const [pickedCopy, setPickedCopy] = useState<PickedAssemblyCopy | null>(null);
+  const [pickedCopies, setPickedCopies] = useState<PickedAssemblyCopies>(
+    () => new Map()
+  );
+  const notePick = (drawn: BodyId | undefined, additive: boolean) =>
+    setPickedCopies((picked) =>
+      copiesAfterPick(assemblyView, picked, drawn, additive)
+    );
   const onModel = (selection: TopologySelection): TopologySelection => {
     const bodyId = pickedAssemblyBody(assemblyView, selection.bodyId);
-    const own = bodyId === selection.bodyId;
-    setPickedCopy(own ? null : { source: bodyId, copy: selection.bodyId });
-    return own ? selection : { ...selection, bodyId };
+    return bodyId === selection.bodyId ? selection : { ...selection, bodyId };
   };
-  // None while the parts stand as modelled: no copies are drawn then.
-  const shownCopy =
-    pickedCopy &&
-    assemblyCopies?.get(pickedCopy.source)?.includes(pickedCopy.copy)
-      ? pickedCopy
-      : null;
-  const { selectedBodyIds, selectedTopology, selectedEdges } = useMemo(
-    () =>
-      selectionOnCopy(
-        {
-          selectedBodyIds: modelBodyIds,
-          selectedTopology: modelTopology,
-          selectedEdges: modelEdges
-        },
-        shownCopy
-      ),
-    [modelBodyIds, modelTopology, modelEdges, shownCopy]
-  );
+  const {
+    selectedBodyIds,
+    selectedTopology,
+    selectedEdges,
+    focusFaces,
+    shownCopies
+  } = useMemo(() => {
+    const model = {
+      selectedBodyIds: modelBodyIds,
+      selectedTopology: modelTopology,
+      selectedEdges: modelEdges,
+      focusFaces: modelFocusFaces
+    };
+    // None while the parts stand as modelled: no copies are drawn then.
+    const shownCopies = new Map(
+      [...copiesStillPicked(pickedCopies, model)].filter(([source, copy]) =>
+        assemblyCopies?.get(source as BodyId)?.includes(copy as BodyId)
+      )
+    );
+    return { ...selectionOnCopies(model, shownCopies), shownCopies };
+  }, [
+    modelBodyIds,
+    modelTopology,
+    modelEdges,
+    modelFocusFaces,
+    pickedCopies,
+    assemblyCopies
+  ]);
+  // Only as the selection moves on: a pick can be noted before it lands.
+  useEffect(() => {
+    setPickedCopies((picked) =>
+      copiesStillPicked(picked, {
+        selectedBodyIds: modelBodyIds,
+        selectedTopology: modelTopology,
+        selectedEdges: modelEdges
+      })
+    );
+  }, [modelBodyIds, modelTopology, modelEdges]);
   const selectTopology: typeof onSelectTopology = (
     selection,
     additive,
     detail
-  ) => onSelectTopology(selection && onModel(selection), additive, detail);
+  ) => {
+    notePick(selection?.bodyId, additive);
+    onSelectTopology(selection && onModel(selection), additive, detail);
+  };
   const onSelectTopologyRef = useRef(selectTopology);
   onSelectTopologyRef.current = selectTopology;
   const facePickOnlyRef = useRef(facePickOnly);
@@ -3859,8 +3889,10 @@ export function ModelViewer({
   facePickOverEdgesRef.current = facePickOverEdges;
   const topologyPicksHeldRef = useRef(topologyPicksHeld);
   topologyPicksHeldRef.current = topologyPicksHeld;
-  const selectEdgeChain: typeof onSelectEdgeChain = (selections) =>
+  const selectEdgeChain: typeof onSelectEdgeChain = (selections) => {
+    notePick(selections[0]?.bodyId, false);
     onSelectEdgeChain(selections.map(onModel));
+  };
   const onSelectEdgeChainRef = useRef(selectEdgeChain);
   onSelectEdgeChainRef.current = selectEdgeChain;
   // Read per pick rather than rebuilding the scene: changing the filter must
@@ -18629,8 +18661,11 @@ export function ModelViewer({
         context.renderer.domElement.dataset.e2eFocusFaces = String(
           focusFaces.length
         );
+        context.renderer.domElement.dataset.e2eFocusBody =
+          focusFaces[0]!.bodyId;
       } else {
         delete context.renderer.domElement.dataset.e2eFocusFaces;
+        delete context.renderer.domElement.dataset.e2eFocusBody;
       }
       // Whether the rest of the scene is receding behind a selection, which
       // a pixel probe would otherwise have to infer.
@@ -22887,7 +22922,7 @@ export function ModelViewer({
       geometry.normal.z
     );
     const drawnAt = assemblyViewportRef.current?.poseOf(
-      shownCopy?.source === body.bodyId ? shownCopy.copy : body.bodyId
+      shownCopies.get(body.bodyId) ?? body.bodyId
     );
     if (drawnAt) {
       const placed = new THREE.Matrix4().fromArray(drawnAt);
@@ -22916,7 +22951,7 @@ export function ModelViewer({
       },
       { ease: viewJumpEase }
     );
-  }, [bodies, normalToFaceRequest, shownCopy]);
+  }, [bodies, normalToFaceRequest, shownCopies]);
 
   return (
     <div className="viewer-host" ref={hostRef}>

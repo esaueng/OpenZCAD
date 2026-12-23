@@ -969,11 +969,11 @@ const ARM_POSES: Record<'arm' | 'copy', AssemblyPlacement> = {
   }
 };
 
-function posedArms(name: string): ProjectDocument {
+function posedArms(name: string, armDepth = 8): ProjectDocument {
   let document = createProjectDocument(name, toUserId('user_e2e'));
   for (const [bodyName, dimensions] of [
     ['Block', { width: 30, height: 30, depth: 10 }],
-    ['Arm', { width: 40, height: 24, depth: 8 }]
+    ['Arm', { width: 40, height: 24, depth: armDepth }]
   ] as const)
     document = addPrimitiveFeature(document, {
       name: bodyName,
@@ -1066,4 +1066,65 @@ test.describe('a face picked where the assembly stands', () => {
         .toEqual([PICKED.x, PICKED.y, PICKED.z]);
     });
   }
+
+  // Everything after the first click lit the arm's first occurrence: a second
+  // face, another part added, even a menu that selects nothing.
+  test('stays lit on the copy picked as more is picked, and no longer', async ({
+    page
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    // Deep enough for its side to be clicked clear of the edges.
+    const document = posedArms('Picked copy', 20);
+    const [block, arm] = document.bodyOrder;
+    await openDocument(page, document);
+    await page.getByRole('button', { name: 'View', exact: true }).click();
+    await page.keyboard.press('f');
+    await waitForStillViewport(page);
+    const { rotation: q, translation: t } = ARM_POSES.copy;
+    const onCopy = (point: Vector3) => transformPoint({ q, t }, point);
+    const press = async (
+      { x, y, z }: Vector3,
+      options: Parameters<Page['mouse']['click']>[2] = {}
+    ) => {
+      const [at] = await onScreen(page, [{ x, y, z }]);
+      await page.mouse.move(at!.x, at!.y);
+      await page.mouse.click(at!.x, at!.y, options);
+    };
+    const lit = async () => {
+      const data = await viewerData(page);
+      return [data.e2eSelectedBodies, data.e2eFocusBody];
+    };
+    const copy = expect.stringMatching(/^assembly-instance:copy:/);
+
+    await press(onCopy({ x: 29, y: 6, z: 20 }));
+    await expect.poll(lit).toEqual([copy, undefined]);
+
+    // The viewport's menu, opened over another part.
+    const onBlock = { x: 24, y: 6, z: 10 };
+    await press(onBlock, { button: 'right' });
+    await expect(page.getByRole('menu')).toBeVisible();
+    await page.waitForTimeout(200);
+    expect(await lit()).toEqual([copy, undefined]);
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('menu')).toHaveCount(0);
+
+    // Shift: a second face of the copy, then another part beside it.
+    await page.keyboard.down('Shift');
+    await press(onCopy({ x: 29, y: 0, z: 10 }));
+    await expect.poll(lit).toEqual([copy, copy]);
+    await press(onBlock);
+    await page.keyboard.up('Shift');
+    await expect
+      .poll(async () => (await lit())[0]?.split(',').sort())
+      .toEqual([copy, block]);
+
+    // Let go, and chosen by name: the part itself, not the copy clicked before.
+    await page.keyboard.press('Escape');
+    await expect.poll(lit).toEqual([undefined, undefined]);
+    await page
+      .getByRole('complementary', { name: 'Parts' })
+      .getByRole('button', { name: 'Arm', exact: true })
+      .click();
+    await expect.poll(lit).toEqual([arm, undefined]);
+  });
 });

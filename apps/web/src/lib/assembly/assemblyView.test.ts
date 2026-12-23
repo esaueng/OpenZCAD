@@ -17,10 +17,12 @@ import {
   jointFromTool,
   nextJointName,
   assemblyViewParts,
+  copiesAfterPick,
+  copiesStillPicked,
   pickedAssemblyBody,
   posedPositions,
   restAssemblyView,
-  selectionOnCopy
+  selectionOnCopies
 } from './assemblyView';
 import { playbackFrame } from './assemblyPlayback';
 import type { AssemblyJointToolState } from './assemblyRuntime';
@@ -402,14 +404,63 @@ describe('the assembly at rest, in View and Tweak', () => {
     const model = {
       selectedBodyIds: ['body_block', arm],
       selectedTopology: face,
-      selectedEdges: [edge]
+      selectedEdges: [edge],
+      // The rest of the hole a wall belongs to, or a second face's pick.
+      focusFaces: [face, { ...face, topologyId: 'side' }]
     };
-    expect(selectionOnCopy(model, null)).toBe(model);
-    expect(selectionOnCopy(model, { source: arm, copy })).toEqual({
+    expect(selectionOnCopies(model, new Map())).toBe(model);
+    expect(selectionOnCopies(model, new Map([[arm, copy]]))).toEqual({
       selectedBodyIds: ['body_block', copy],
       selectedTopology: { ...face, bodyId: copy },
-      selectedEdges: [edge]
+      selectedEdges: [edge],
+      focusFaces: [
+        { ...face, bodyId: copy },
+        { ...face, topologyId: 'side', bodyId: copy }
+      ]
     });
+  });
+
+  it('keeps the occurrence a part was picked on for as long as it is picked', () => {
+    const [arm, block, pin] = ['arm', 'block', 'pin'] as BodyId[];
+    const [arm2, pin2] = ['arm:2', 'pin:2'] as BodyId[];
+    const view = {
+      atRest: true as const,
+      copiesByBody: new Map([
+        [arm!, [arm2!]],
+        [pin!, [pin2!]]
+      ])
+    };
+    const none = new Map<string, string>();
+    const onArm2 = copiesAfterPick(view, none, arm2, false);
+    expect(onArm2).toEqual(new Map([[arm, arm2]]));
+    // Another part added leaves it there, itself on whichever was hit.
+    expect(copiesAfterPick(view, onArm2, block, true)).toEqual(onArm2);
+    expect(copiesAfterPick(view, onArm2, pin2, true)).toEqual(
+      new Map([
+        [arm, arm2],
+        [pin, pin2]
+      ])
+    );
+    expect(copiesAfterPick(view, onArm2, arm, true)).toEqual(none);
+    // A plain pick, or a click on nothing, starts over.
+    expect(copiesAfterPick(view, onArm2, block, false)).toEqual(none);
+    expect(copiesAfterPick(view, onArm2, undefined, false)).toEqual(none);
+    expect(copiesAfterPick(view, onArm2, undefined, true)).toEqual(onArm2);
+
+    const selection = (...selectedBodyIds: BodyId[]) => ({
+      selectedBodyIds,
+      selectedTopology: null,
+      selectedEdges: []
+    });
+    expect(copiesStillPicked(onArm2, selection(arm!, block!))).toBe(onArm2);
+    expect(
+      copiesStillPicked(onArm2, {
+        ...selection(),
+        selectedEdges: [{ bodyId: arm!, kind: 'edge' }]
+      })
+    ).toBe(onArm2);
+    // Let go, and chosen again by name, it is on the part's own body.
+    expect(copiesStillPicked(onArm2, selection(block!))).toEqual(none);
   });
 
   it('is nothing in a project without an assembly', () => {
