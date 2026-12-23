@@ -5634,7 +5634,9 @@ export function StartScreen({
             loadProperties={loadProperties}
             accountStatus={
               !signedIn
-                ? 'Sign in to check'
+                ? signInAvailable
+                  ? 'Sign in to check'
+                  : 'This device only'
                 : cloudProjectIds.has(propertiesProject.projectId)
                   ? 'Saved to my account'
                   : accountProjectListReached

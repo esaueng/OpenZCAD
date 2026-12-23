@@ -100,7 +100,10 @@ import {
   type AssistantPromptFilesDetail,
   type AssistantPromptKeyDetail
 } from '../../lib/assistant/promptKeys';
-import { unconfiguredAssistantMessage } from '../../lib/assistant/unconfigured';
+import {
+  ASSISTANT_NOT_ON_SERVER,
+  unconfiguredAssistantMessage
+} from '../../lib/assistant/unconfigured';
 import {
   failureParts,
   isPreflightFailure,
@@ -648,13 +651,16 @@ export function AssistantPanel({
     optInRequired ||
     (status ? !status.configured : statusError !== null);
   // The Worker turns a signed-out status check away, which is not the
-  // network failing: say what gets an answer, and offer it.
-  const signInRequired =
-    signInOffered &&
-    onSignIn !== null &&
+  // network failing: say what gets an answer, and offer it. Where the server
+  // has no sign-in nothing does, so it says that instead.
+  const unanswered =
     !disabledReason &&
     !optInRequired &&
     (status ? !status.configured : statusError !== null);
+  const signInRequired = unanswered && signInOffered && onSignIn !== null;
+  const notOnServer = unanswered && !signInOffered && !signedIn;
+  /** Only the openers that need no model are offered then; none is dead. */
+  const recipesOnly = signInRequired || notOnServer;
   // Worded at render: signing in changes what the user can do about it.
   const statusNotice = disabledReason
     ? disabledReason
@@ -671,7 +677,9 @@ export function AssistantPanel({
               signInOffered,
               dev: import.meta.env.DEV
             })
-          : statusError;
+          : notOnServer
+            ? ASSISTANT_NOT_ON_SERVER
+            : statusError;
   const entries = conversation.entries;
   const autoParameterizeProposal =
     autoParameterizeResult?.document === doc &&
@@ -2036,15 +2044,17 @@ export function AssistantPanel({
         }}
       >
         {entries.length === 0 &&
-          (!signInRequired || verifiedSuggestions.length > 0) && (
+          (!recipesOnly || verifiedSuggestions.length > 0) && (
             <div className="assistant-empty">
               <p className="assistant-empty-lead">
                 {signInRequired
                   ? 'Works without signing in'
-                  : 'Ask for a part, or drop in a drawing. You approve every change.'}
+                  : notOnServer
+                    ? 'Works without the assistant'
+                    : 'Ask for a part, or drop in a drawing. You approve every change.'}
               </p>
               <ul className="assistant-suggestions">
-                {(signInRequired ? verifiedSuggestions : suggestions).map(
+                {(recipesOnly ? verifiedSuggestions : suggestions).map(
                   (suggestion) => (
                     <li key={suggestion.id}>
                       <button

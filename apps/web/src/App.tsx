@@ -907,7 +907,10 @@ import {
   LIVE_SESSION_CONNECTING,
   LiveSessionNotice
 } from './components/LiveSessionNotice';
-import { ENCRYPTED_COMMENTS_UNAVAILABLE } from './lib/commentsAvailability';
+import {
+  COMMENTS_NEED_ACCOUNT,
+  ENCRYPTED_COMMENTS_UNAVAILABLE
+} from './lib/commentsAvailability';
 import type { MemberCommentContext } from './lib/memberComments';
 import {
   COMMENT_OWNER_RETRY_MS,
@@ -42002,6 +42005,8 @@ export function App() {
                   assistant: { ...current.assistant, enabled: true }
                 });
                 setAssistantCollapsed(false);
+                // Its field takes the focus, as where the key opens it.
+                setPaletteOpen(true);
               }
             });
           } else {
@@ -43052,6 +43057,11 @@ export function App() {
     authConfigStatus,
     isDesktopApp() || nativeSessionAvailable() || isIosShell()
   );
+  // Sharing and comments live in an account. Where the server has no sign-in,
+  // a Sign in to share led only to a page that said so.
+  const accountOffered = Boolean(session) || signInAvailable;
+  const sharingAvailable =
+    accountOffered && cloudFunctionsEnabled && projectSharingPreferenceEnabled;
 
   usePageTitle(
     sharePage
@@ -45699,6 +45709,7 @@ export function App() {
       !commentsOpen ||
       !commentsUnavailableReason ||
       shareSession ||
+      !accountOffered ||
       isEncryptedProject(doc.projectId)
     ) {
       return null;
@@ -45728,7 +45739,11 @@ export function App() {
             : null
         }
         error={commentsError}
-        unavailableReason={commentsUnavailableReason}
+        unavailableReason={
+          commentsUnavailableReason && !accountOffered && !shareSession
+            ? COMMENTS_NEED_ACCOUNT
+            : commentsUnavailableReason
+        }
         {...(commentsAccountAction && {
           unavailableAction: commentsAccountAction
         })}
@@ -45815,12 +45830,11 @@ export function App() {
             : () => setProjectPropertiesOpen(true),
           // The top bar's own gates: never sharing from a share link.
           share: projectSharingEntry({
-            sharingAvailable:
-              cloudFunctionsEnabled && projectSharingPreferenceEnabled,
+            sharingAvailable,
             shareSession,
             signedIn: Boolean(session),
             onOpenSharing: () => setSharingOpen(true),
-            onSignIn: () => openSettingsAt('account')
+            onSignIn: openSignIn
           }),
           onComments: projectCommentsOffered(shareSession)
             ? openComments
@@ -46425,9 +46439,7 @@ export function App() {
                 }
               : null
           }
-          projectSharingEnabled={
-            cloudFunctionsEnabled && projectSharingPreferenceEnabled
-          }
+          projectSharingEnabled={sharingAvailable}
           workspaceMode={resolvedWorkspaceMode}
           canRenameProject={canRenameProject}
           buildModeDisabledReason={buildModeDisabledReason}
@@ -48433,7 +48445,7 @@ export function App() {
               onSignIn={
                 session || accountResolving || settingsSessionUnavailable
                   ? null
-                  : () => openSettingsAt('account')
+                  : openSignIn
               }
               document={doc}
               selection={assistantSelection}
@@ -49598,7 +49610,9 @@ export function App() {
                 loadProperties={loadProperties}
                 accountStatus={
                   !session
-                    ? 'Sign in to check'
+                    ? signInAvailable
+                      ? 'Sign in to check'
+                      : 'This device only'
                     : cloudProjectIds.has(doc.projectId)
                       ? 'Saved to my account'
                       : accountProjectListReached

@@ -346,6 +346,16 @@ test('the top-bar status chips only report, and saving lives on File', async ({
   page
 }) => {
   await stubAnonymousApi(page);
+  // A server that has sign-in: where it has none, the chip is not drawn.
+  await page.route('**/api/auth/config', (route) =>
+    route.fulfill({
+      json: {
+        mode: 'email-code',
+        emailCodeEnabled: true,
+        turnstileSiteKey: '1x00000000000000000000AA'
+      }
+    })
+  );
   await page.goto('/');
   await page.getByLabel('Project name').fill('Honest Chips Part');
   await page.getByRole('button', { name: 'New project' }).click();
@@ -405,4 +415,24 @@ test('the top-bar status chips only report, and saving lives on File', async ({
   await expect(
     page.getByRole('dialog', { name: 'Name this save' })
   ).toBeVisible();
+});
+
+// The chip and Comments both offered to sign in on a server without
+// accounts, and led to a Settings page that said so.
+test('without sign-in on the server, nothing in the workspace offers it', async ({
+  page
+}) => {
+  await stubAnonymousApi(page);
+  await page.goto('/');
+  await page.getByLabel('Project name').fill('No Accounts Part');
+  await page.getByRole('button', { name: 'New project' }).click();
+  const actions = page.getByRole('group', { name: 'Workspace actions' });
+  await actions.getByLabel(/^File/).click();
+  await page.getByRole('button', { name: /^Comments/ }).click();
+  await expect(
+    page.getByText(
+      'Comments need an account, which this server does not offer.'
+    )
+  ).toBeVisible();
+  await expect(page.getByRole('button', { name: /sign in/i })).toHaveCount(0);
 });

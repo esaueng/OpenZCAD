@@ -156,6 +156,7 @@ import { ActivityLogSettings } from './ActivityLogSettings';
 import { useLayoutPreference } from '../hooks/useWorkspaceShell';
 import { TOUCH_ONLY_QUERY, useMediaQuery } from '../hooks/useMediaQuery';
 import { isRoutineSave } from '../lib/settingsSaveStatus';
+import { signInOffered } from '../lib/signInAvailability';
 import type { LayoutPreference } from '../lib/layoutPreference';
 import { useToolNamesMode } from '../hooks/useInspectPalette';
 import type { ToolNamesMode } from '../lib/inspectPalette';
@@ -2585,7 +2586,15 @@ export function SettingsPage({
                 onChange={patchAssistant}
               />
 
-              <LiveAgentSessionList />
+              <LiveAgentSessionList
+                signedIn={session !== null}
+                signInAvailable={signInOffered(
+                  authConfig,
+                  authConfigStatus,
+                  desktopApp || iosApp
+                )}
+                workspaceOpen={workspaceOpen}
+              />
 
               {assistantPersonalRowsShown(settings.assistant) ? (
                 <>
