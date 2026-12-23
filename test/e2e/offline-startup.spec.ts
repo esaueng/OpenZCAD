@@ -1,4 +1,20 @@
+import type { Page } from '@playwright/test';
 import { test, expect, stubApi } from './openzcad-fixtures';
+
+/**
+ * A new project is kept on the device. Signed in, one made offline is refused
+ * once the session has answered, since "Encrypt new projects" cannot be
+ * checked, so which came first decided these cases on a busy machine.
+ */
+async function stubSignedOut(page: Page) {
+  await stubApi(page);
+  await page.route('**/api/session', (route) =>
+    route.fulfill({
+      status: 401,
+      json: { error: 'Authentication required.', code: 'AUTH_REQUIRED' }
+    })
+  );
+}
 
 // 13 November design review I5: offline, New project reached the page's
 // "Loading interrupted · Part of OpenZCAD could not load" card, with Reload
@@ -8,7 +24,7 @@ test(
   'a project created offline waits on the startup screen and opens on reconnect',
   { tag: '@ci-smoke' },
   async ({ page, context }) => {
-    await stubApi(page);
+    await stubSignedOut(page);
     await page.goto('/');
     await expect(
       page.getByRole('button', { name: 'New project' })
@@ -39,7 +55,7 @@ test('Back to projects leaves an offline startup for the library', async ({
   page,
   context
 }) => {
-  await stubApi(page);
+  await stubSignedOut(page);
   await page.goto('/');
   await expect(page.getByRole('button', { name: 'New project' })).toBeVisible();
   await context.setOffline(true);
@@ -87,3 +103,35 @@ test('a download that fails offline never offers Reload, and leaves nothing behi
   });
   expect(await page.evaluate(() => performance.timeOrigin)).toBe(timeOrigin);
 });
+
+test(
+  'a download that fails offline but is heard after the reconnect is answered the same',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    await stubApi(page);
+    await page.goto('/');
+    await expect(
+      page.getByRole('button', { name: /^Open demo: Mounting Bracket/ })
+    ).toBeEnabled();
+    // The failure is announced offline and judged a task later: the browser
+    // is back online in between, which no real reconnect can be timed to hit.
+    await page.evaluate(() => {
+      let online = false;
+      Object.defineProperty(navigator, 'onLine', {
+        configurable: true,
+        get: () => online
+      });
+      const failure = new Event('vite:preloadError');
+      Object.assign(failure, {
+        payload: new TypeError(
+          'Failed to fetch dynamically imported module: /assets/demos-gone.js'
+        )
+      });
+      window.dispatchEvent(failure);
+      online = true;
+    });
+    await expect(page.locator('.toast')).toContainText(/You’re offline/);
+    await expect(page.locator('.start-update')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /Reload/ })).toHaveCount(0);
+  }
+);

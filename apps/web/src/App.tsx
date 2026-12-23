@@ -4979,11 +4979,15 @@ export function App() {
       watch.checkNow();
     };
     window.addEventListener('online', onOnline);
-    const stopStale = onStaleChunk(() => {
-      if (isOffline()) {
-        failedOffline = true;
+    const stopStale = onStaleChunk((downloadFailedOffline) => {
+      if (downloadFailedOffline || isOffline()) {
+        // Heard just after the reconnect, it gets the same answer, and the
+        // next offline spell starts afresh.
+        const back = !isOffline();
+        if (back) watch.checkNow();
+        else failedOffline = true;
         if (offlineAnswered) return;
-        offlineAnswered = true;
+        offlineAnswered = !back;
         if (onStartScreenRef.current) announce(OFFLINE_CHUNK_MESSAGE);
         else
           recordActivity({
