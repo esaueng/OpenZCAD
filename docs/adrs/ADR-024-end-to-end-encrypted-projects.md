@@ -6164,6 +6164,8 @@ had their access to encrypted projects back (#3343 closed two of the ways).
   refuses writes. An "off" needs none: it is an edit until a save with it is
   answered, whichever tab clicked it. An answered save settles a click, and
   the switch then follows the account in every tab.
+  An edit is what changed from the settings the page showed, so one made
+  before the page shows newer settings carries no old switch along.
 - **An "on" that may have been undone.** The click also lists the revisions
   named by unanswered saves. Once the account is past the one such a save
   would have left, sharing may have been on and been turned off since, so an

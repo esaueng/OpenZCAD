@@ -461,6 +461,39 @@ describe('settings changes', () => {
       'Saved on this device · saving to cloud profile…'
     );
   });
+
+  it('keeps what the account just changed under an edit from the page still showing the old settings', () => {
+    const { result } = render({ cloudEnabled: true, accountSession: true });
+    const shown = result.current;
+    expect(shown.appSettings.collaboration.enabled).toBe(true);
+    const remote = settings({
+      collaboration: { enabled: false },
+      viewport: { ...defaultAppSettings().viewport, showGrid: false }
+    });
+    // Both before the page renders again.
+    act(() => {
+      latestController().options.onSettings?.(remote);
+      shown.handleShownSettingsChange({
+        ...shown.appSettings,
+        appearance: { ...shown.appSettings.appearance, theme: 'dark' }
+      });
+    });
+
+    const expected = {
+      ...remote,
+      appearance: { ...remote.appearance, theme: 'dark' }
+    };
+    expect(latestController().schedule).toHaveBeenCalledWith(expected);
+    expect(result.current.appSettings).toEqual(expected);
+  });
+
+  it('passes an edit from the page showing the newest settings on as it is', () => {
+    const { result } = render({ cloudEnabled: true });
+    const next = settings({ collaboration: { enabled: false } });
+    act(() => result.current.handleShownSettingsChange(next));
+    expect(latestController().schedule.mock.calls).toEqual([[next]]);
+    expect(latestController().schedule.mock.calls[0]![0]).toBe(next);
+  });
 });
 
 describe('panel widths', () => {

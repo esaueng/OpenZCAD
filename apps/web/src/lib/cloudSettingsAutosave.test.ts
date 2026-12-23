@@ -12,17 +12,14 @@ import {
   SettingsSealDeferredError,
   type AccountSettingsRead
 } from './api';
-import {
-  assumedSettingsBase,
-  type AccountSettingsBase,
-  type SharingClick
-} from './appSettings';
+import { assumedSettingsBase, type AccountSettingsBase } from './appSettings';
 import {
   CloudSettingsAutosave,
-  refreshSettingsAfterRouteMismatch,
   type CloudSettingsAutosaveConnectivity,
   type CloudSettingsAutosaveStatus
 } from './cloudSettingsAutosave';
+import { refreshSettingsAfterRouteMismatch } from './settingsRouteMismatchRun';
+import type { SharingClick } from './sharingClicks';
 
 function settings(index: number): AppSettings {
   const value = deepClone(DEFAULT_APP_SETTINGS);

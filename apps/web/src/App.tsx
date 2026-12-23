@@ -1680,6 +1680,8 @@ const reportProjectListingFailure = (error: unknown) =>
 const accountProjectRestoreRun = () => import('./lib/accountProjectRestoreRun');
 /** Settings → Sign out, after its guard (see the module). */
 const signOutRun = () => import('./lib/signOutRun');
+/** The settings refresh after the Worker refused a proposal's route. */
+const settingsRouteMismatchRun = () => import('./lib/settingsRouteMismatchRun');
 /** Library → Redraw project cards, with its regeneration modules. */
 const projectCardRedrawRun = () => import('./lib/thumbnailRegenerationRun');
 
@@ -2819,7 +2821,6 @@ import {
   stampLegacyViewUnits
 } from './lib/adoptAccountCopy';
 import { defaultAppSettings } from './lib/appSettings';
-import { refreshSettingsAfterRouteMismatch } from './lib/cloudSettingsAutosave';
 import { useCommandFold } from './hooks/useCommandFold';
 import { sketchEnterAction } from './lib/interaction/sketchEnter';
 import type * as SketchStart from './lib/sketchStart';
@@ -3938,6 +3939,7 @@ export function App() {
     cloudSettingsAutosaveRef,
     preferencesSave,
     handleAppSettingsChange,
+    handleShownSettingsChange,
     commitPanelWidth,
     endCloudSettingsAutosave,
     takeAccountSettings,
@@ -19209,15 +19211,16 @@ export function App() {
    * settings and the opt-in record again and shows what the account holds:
    * the account's copy is taken over this device's only when nothing here
    * is queued, in flight or failed, after a save in flight settles
-   * ({@link refreshSettingsAfterRouteMismatch}). Nothing is resent. A
-   * failed read is dropped: the refusal already says what happened, and
-   * the next send asks again.
+   * (`refreshSettingsAfterRouteMismatch`). Nothing is resent. A failed read,
+   * or a chunk that cannot load, is dropped: the refusal already says what
+   * happened, and the next send asks again.
    */
   async function handleAssistantRouteMismatch() {
     const account = sessionRef.current?.userId ?? null;
     if (!account) return;
     refreshBuiltInAssistantConsent(account, { fresh: true });
-    await refreshSettingsAfterRouteMismatch({
+    const run = await settingsRouteMismatchRun().catch(() => null);
+    await run?.refreshSettingsAfterRouteMismatch({
       controller: cloudSettingsAutosaveRef.current,
       getSettings: () => api.getSettings(),
       isCurrent: () => sessionRef.current?.userId === account,
@@ -42765,7 +42768,7 @@ export function App() {
           encryptedProjectOpen={encryptedProjectOpen || assistantHeldEncrypted}
           documentUnits={doc?.units}
           onDesktopAuthorizationCodeChange={setDesktopAuthorizationCode}
-          onChange={handleAppSettingsChange}
+          onChange={handleShownSettingsChange}
           onCloudFunctionsEnabledChange={handleCloudFunctionsEnabledChange}
           onSaveCredential={(token) =>
             void handleSaveAssistantCredential(token)

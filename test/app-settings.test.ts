@@ -18,12 +18,14 @@ import {
   loadLocalAppSettings,
   loadLocalAppSettingsFor,
   loadLocalAppSettingsRecord,
-  loadSharingClick,
   normalizeAppSettings,
   saveLocalAppSettings,
-  saveSharingClick,
   SETTINGS_MERGE_STATE_PREFIX
 } from '../apps/web/src/lib/appSettings';
+import {
+  loadSharingClick,
+  saveSharingClick
+} from '../apps/web/src/lib/sharingClicks';
 import {
   decryptAssistantCredential,
   encryptAssistantCredential,
