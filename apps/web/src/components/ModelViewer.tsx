@@ -21382,8 +21382,15 @@ export function ModelViewer({
     overlay.watchObstacles(context.labelRenderer.domElement, () =>
       context.requestRender()
     );
+    // A browser hands a finger's press to a button some 10px off where it
+    // landed, unless what it landed on answers clicks itself: a tap on a line
+    // selected the relation standing beside it. So the canvas answers them.
+    const canvas = context.renderer.domElement;
+    const keepPress = () => {};
+    canvas.addEventListener('click', keepPress);
     context.requestRender();
     return () => {
+      canvas.removeEventListener('click', keepPress);
       context.scene.remove(overlay.group);
       overlay.dispose();
       if (sketchRelationsRef.current === overlay)
