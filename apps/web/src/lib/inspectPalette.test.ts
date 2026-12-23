@@ -472,6 +472,19 @@ describe('where the section bar stands', () => {
     expect(bar.left + 443).toBeLessThanOrEqual(472 - PALETTE_GAP);
   });
 
+  it('stays over a sheet that starts above the row the palette is in', () => {
+    // 568 × 320: the row starts at 224, the sheet beside it at 212.
+    const strip = { left: 8, top: 60, right: 560, bottom: 204 };
+    const bar = placeSectionBar(
+      { left: strip.left, top: 224, right: strip.right, bottom: 268 },
+      246,
+      { width: 320, height: 52 },
+      strip
+    );
+    expect(bar.side).toBe('above');
+    expect(bar.top + 52).toBe(strip.bottom);
+  });
+
   it('goes below a palette high on the stage', () => {
     const palette = { left: 200, top: 70, right: 252, bottom: 266 };
     const bar = placeSectionBar(palette, 160, { width: 360, height: 96 }, room);
