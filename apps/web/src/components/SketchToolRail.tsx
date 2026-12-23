@@ -2,12 +2,14 @@ import {
   cloneElement,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   type ComponentType,
   type KeyboardEvent,
   type ReactNode,
-  type Ref
+  type Ref,
+  type RefObject
 } from 'react';
 import {
   ArrowRightToLine,
@@ -707,6 +709,50 @@ export function radioGroupKeyStep(
   return next;
 }
 
+/**
+ * How much height the flyouts have over the model panel a phone's lane shows
+ * (quiet-stage.css, .panel-lane-float), as `--sketch-flyout-room`: it stands
+ * over their foot, and their last rows (a reference's Delete) could never be
+ * scrolled out from under it.
+ */
+function useRoomOverPanelLane(
+  ref: RefObject<HTMLDivElement | null>,
+  open: boolean
+) {
+  useLayoutEffect(() => {
+    const flyouts = ref.current;
+    const lane = flyouts
+      ?.closest('.viewer-area')
+      ?.querySelector('.stage-right');
+    if (!open || !flyouts || !lane || typeof ResizeObserver === 'undefined')
+      return;
+    const measure = () => {
+      const panel = lane
+        .querySelector(':scope > .panel-lane-float')
+        ?.getBoundingClientRect();
+      const own = flyouts.getBoundingClientRect();
+      if (
+        panel &&
+        panel.top > own.top &&
+        panel.left < own.right &&
+        panel.right > own.left
+      )
+        flyouts.style.setProperty(
+          '--sketch-flyout-room',
+          `${Math.floor(panel.top - own.top)}px`
+        );
+      else flyouts.style.removeProperty('--sketch-flyout-room');
+    };
+    measure();
+    // The lane is as tall as the panel in it, and empty without one; the
+    // rail's float is what the flyouts hang from.
+    const observer = new ResizeObserver(measure);
+    observer.observe(lane);
+    if (flyouts.parentElement) observer.observe(flyouts.parentElement);
+    return () => observer.disconnect();
+  }, [ref, open]);
+}
+
 /** The sketch rail: the sketch's tools as one icon column, plus its flyouts. */
 export function SketchToolRail({
   workflow,
@@ -766,6 +812,8 @@ export function SketchToolRail({
   const togglePalette = () =>
     onTogglePalette ? onTogglePalette() : setPaletteOpenState((open) => !open);
   const constraintGroupRef = useRef<HTMLFieldSetElement>(null);
+  const flyoutsRef = useRef<HTMLDivElement>(null);
+  useRoomOverPanelLane(flyoutsRef, paletteOpen || Boolean(entityEditor));
   // A tool's type strip is for choosing before drawing. The first press on
   // the canvas folds it away, so it never sits over the drawing and takes
   // the next click (I37); the tool's rail button or a new type brings it
@@ -1668,7 +1716,7 @@ export function SketchToolRail({
           </>
         )}
       </div>
-      <div className="sketch-flyouts" data-rail-flyouts="">
+      <div ref={flyoutsRef} className="sketch-flyouts" data-rail-flyouts="">
         {warning && (
           <section
             className="sketch-solve-feedback"

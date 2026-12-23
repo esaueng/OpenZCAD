@@ -660,6 +660,67 @@ describe('SketchToolRail', () => {
     expect(container.querySelector('.sketch-palette')).toBeNull();
   });
 
+  it('ends its flyouts above the model panel a phone’s lane shows', () => {
+    // The panel stands over their foot: a reference's Delete at the end of
+    // the palette could not be scrolled out from under it.
+    let resized = () => {};
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(callback: () => void) {
+          resized = callback;
+        }
+        observe() {}
+        disconnect() {}
+      }
+    );
+    const at = (left: number, top: number, right: number, bottom: number) =>
+      new DOMRect(left, top, right - left, bottom - top);
+    const stage = document.createElement('div');
+    stage.className = 'viewer-area';
+    stage.innerHTML =
+      '<div class="column"></div><div class="stage-right"></div>';
+    document.body.append(stage);
+    try {
+      const { container } = render(
+        <SketchToolRail
+          {...renderRail().props}
+          paletteOpen
+          onTogglePalette={vi.fn()}
+        />,
+        { container: stage.querySelector<HTMLElement>('.column')! }
+      );
+      const flyouts = container.querySelector<HTMLElement>('.sketch-flyouts')!;
+      vi.spyOn(flyouts, 'getBoundingClientRect').mockReturnValue(
+        at(60, 158, 330, 680)
+      );
+      const room = () => flyouts.style.getPropertyValue('--sketch-flyout-room');
+      expect(room()).toBe('');
+
+      const panel = document.createElement('div');
+      panel.className = 'panel-lane-float';
+      const drawn = vi
+        .spyOn(panel, 'getBoundingClientRect')
+        .mockReturnValue(at(60, 623, 330, 752));
+      stage.querySelector('.stage-right')!.append(panel);
+      resized();
+      expect(room()).toBe('465px');
+      // Beside them, as in a wider window, or gone: they keep their height.
+      drawn.mockReturnValue(at(400, 623, 700, 752));
+      resized();
+      expect(room()).toBe('');
+      drawn.mockReturnValue(at(60, 500, 330, 752));
+      resized();
+      expect(room()).toBe('342px');
+      panel.remove();
+      resized();
+      expect(room()).toBe('');
+    } finally {
+      vi.unstubAllGlobals();
+      stage.remove();
+    }
+  });
+
   it('shows the solve status as the Solve button’s tone', () => {
     renderRail({
       constraints: [
