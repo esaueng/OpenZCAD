@@ -77,8 +77,15 @@ export function highestStepEntityId(step: string): number {
   return highest;
 }
 
-/** The STEP writer's own uncertainty floor, which #2324 reads as millimetres. */
-const STEP_WRITER_UNCERTAINTY_FLOOR = 1e-7;
+/** What a STEP file's length unit and uncertainty are declared from. */
+export interface StepLengths {
+  units: UnitSystem;
+  /**
+   * #2307: the solids' tolerance stamps were restated in `units`, so the
+   * uncertainty the writer declares is a length in that unit already.
+   */
+  stampsInFileUnits?: boolean;
+}
 
 /**
  * Rewrites the STEP writer's millimetre length unit to `units`. The caller
@@ -86,15 +93,16 @@ const STEP_WRITER_UNCERTAINTY_FLOOR = 1e-7;
  * `CONVERSION_BASED_UNIT` of 25.4 mm, the form every AP203/AP214 reader
  * (the paired importer included) resolves.
  *
- * `stampsInFileUnits` (#2307): the writer declares the larger of its floor and
- * every vertex and edge tolerance stamp. When the caller restated the stamps
- * in the export unit, an uncertainty above the floor is already a length in
- * that unit and is kept; only the floor is restated from millimetres.
+ * `stampsInFileUnits` (#2307): the writer declares the largest of its floor,
+ * every vertex and edge tolerance stamp and every gap it measures, all as
+ * bare numbers of the solids it is given. For restated solids those are
+ * lengths in the file's unit, so its number is kept whole, the floor too: a
+ * floor converted from millimetres would hide a smaller stamp it covers.
  */
 export function declareStepLengthUnit(
   step: string,
   units: UnitSystem,
-  { stampsInFileUnits = false }: { stampsInFileUnits?: boolean } = {}
+  { stampsInFileUnits = false }: Omit<StepLengths, 'units'> = {}
 ): string {
   if (units === 'mm') return step;
   const refuse = (what: string) =>
@@ -124,11 +132,7 @@ export function declareStepLengthUnit(
         (_, open: string, value: string) => {
           if (!(Number(value) >= 0)) throw refuse('uncertainty');
           uncertainties++;
-          if (
-            stampsInFileUnits &&
-            Number(value) > STEP_WRITER_UNCERTAINTY_FLOOR
-          )
-            return `${open}${value}`;
+          if (stampsInFileUnits) return `${open}${value}`;
           const [mantissa, exponent = '0'] = (
             units === 'inch' ? (Number(value) / 25.4).toExponential() : value
           ).split(/e/i);

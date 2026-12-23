@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { CommandManager, commandFactories } from '@openzcad/command-system';
 import {
   addSketchFeature,
@@ -250,5 +250,173 @@ describe('sheet-metal STEP export across storage units (#2307)', () => {
     // The writer's own 1e-7 mm floor: no stamp was restated.
     expect(uncertaintyMillimetres(step)).toBeCloseTo(1e-7, 15);
     expect(step).toMatch(/LENGTH_MEASURE\(1\.E-0?7\)/);
+  }, 120_000);
+});
+
+/** The kernel's own stamps and gap on the sheet, in metres. */
+const TIGHT_STAMP = 2e-9;
+const CAP_GAP_MM = 1.2606e-6;
+
+/** Every stamped tolerance of `solid` set to `stamp`; geometry as it is. */
+function restamped(owner: RemusKernel, solid: number, stamp?: number): number {
+  const arena = JSON.parse(
+    new TextDecoder().decode(owner.serializeSolids(new Uint32Array([solid])))
+  ) as Record<'vertices' | 'edges', { tolerance: number | null }[]>;
+  if (stamp !== undefined) {
+    for (const entity of [...arena.vertices, ...arena.edges])
+      if (entity.tolerance !== null) entity.tolerance = stamp;
+  }
+  return owner.deserializeSolids(
+    new TextEncoder().encode(JSON.stringify(arena))
+  )[0]!;
+}
+
+/**
+ * `run` with the 22-face sheet built to `stamp` metres: its native solid is
+ * restamped before the export scales it, so all that follows, from the
+ * scale to the file, is the product's own. Returns the scaled copies too.
+ */
+async function withNativeStamps<T>(stamp: number, run: () => Promise<T>) {
+  const scale = RemusKernel.prototype.copyAndTransformSolid;
+  const copies: { owner: RemusKernel; solid: number }[] = [];
+  const spy = vi
+    .spyOn(RemusKernel.prototype, 'copyAndTransformSolid')
+    .mockImplementation(function (this: RemusKernel, solid, matrix) {
+      // The export's scale is a pure one. The build's own copies are rigid
+      // moves, or enlarged about a centre to measure a volume.
+      const exported = matrix[0]! > 1 && matrix[3] === 0;
+      if (!exported || this.getSolidFaces(solid).length !== 22)
+        return scale.call(this, solid, matrix);
+      let copy = scale.call(this, restamped(this, solid, stamp), matrix);
+      // One JSON pass where the gate admits it, as a restatement makes, so
+      // that equal geometry is equal bytes (JSON has no negative zero).
+      try {
+        copy = restamped(this, copy);
+      } catch {
+        // Refused: the copy a restatement starts from.
+      }
+      copies.push({ owner: this, solid: copy });
+      return copy;
+    });
+  try {
+    const result = await run().catch((error: unknown) => error as Error);
+    expect(copies).toHaveLength(1);
+    return { result, copies };
+  } finally {
+    spy.mockRestore();
+  }
+}
+
+/** The solids `step` reads back as through the paired importer. */
+function reimported(step: string) {
+  return [
+    ...kernel.deserializeSolids(io.importStep(new TextEncoder().encode(step)))
+  ].map((solid) => ({
+    valid: kernel.validateSolid(solid),
+    faces: kernel.getSolidFaces(solid).length
+  }));
+}
+
+describe('uncertainty of restated stamps (#2307)', () => {
+  const SHEET = { valid: 0, faces: 22 };
+
+  it.each(['mm', 'cm', 'inch'] as const)(
+    'covers the stamps and gap of a tightly stamped sheet in a %s file, alone and beside another body',
+    async (units) => {
+      const { document, bodyId } = tabbedSheet('m');
+      const manager = new CommandManager(document);
+      manager.execute(
+        commandFactories.addPrimitive({
+          name: 'Plate',
+          primitiveKind: 'box',
+          dimensions: { width: 0.01, height: 0.01, depth: 0.002 }
+        })
+      );
+      const mixed = manager.document;
+      for (const [bodies, solids, stamp] of [
+        [[bodyId], [SHEET], TIGHT_STAMP],
+        // The plate keeps the kernel's default stamp, 1e-7 m.
+        [mixed.bodyOrder, [SHEET, { valid: 0, faces: 6 }], 1e-7]
+      ] as const) {
+        const { result } = await withNativeStamps(TIGHT_STAMP, () =>
+          adapter.exportStep(mixed, [...bodies], { units })
+        );
+        expect(result).toBeTypeOf('string');
+        const step = result as string;
+        const uncertainty = uncertaintyMillimetres(step);
+        expect(uncertainty).toBeGreaterThan(CAP_GAP_MM);
+        expect(uncertainty).toBeGreaterThanOrEqual(stamp * 1000 * (1 - 1e-12));
+        expect(reimported(step)).toEqual(solids);
+      }
+    },
+    120_000
+  );
+
+  it('declares its own uncertainty after an export of the same arena', async () => {
+    const { document, bodyId } = tabbedSheet('m');
+    const options = { units: 'cm', timestamp: '2026-01-01T00:00:00Z' } as const;
+    const written = vi.spyOn(
+      Object.getPrototypeOf(io) as RemusIo,
+      'exportStepWithOptions'
+    );
+    try {
+      const exported = (stamp: number, from: ExactKernelAdapter) =>
+        withNativeStamps(stamp, () =>
+          from.exportStep(document, [bodyId], options)
+        ).then(({ result }) => result);
+      // Stamps the scale leaves at the number the tight ones restate to.
+      const loose = await exported(TIGHT_STAMP * 100 * (1 + 1e-8), adapter);
+      const tight = await exported(TIGHT_STAMP, adapter);
+      const [plain, restated] = written.mock.calls;
+      expect(restated![0]).toEqual(plain![0]);
+      const fresh = await createExactKernelAdapter();
+      try {
+        expect(tight).toBe(await exported(TIGHT_STAMP, fresh));
+      } finally {
+        fresh.dispose();
+      }
+      expect(tight).not.toBe(loose);
+      expect(reimported(tight as string)).toEqual([SHEET]);
+      // And back: the plain copies' file is the one main writes.
+      expect(await exported(TIGHT_STAMP * 100 * (1 + 1e-8), adapter)).toBe(
+        loose
+      );
+    } finally {
+      written.mockRestore();
+    }
+  }, 120_000);
+
+  it('keeps the original refusal, and mesh exports, where stamps cannot be restated', async () => {
+    const { document, bodyId } = tabbedSheet('m');
+    const stl = () =>
+      adapter.exportMesh(document, [bodyId], {
+        format: 'stl-binary',
+        deflection: 0.05,
+        units: 'mm',
+        angularTolerance: 0.1
+      });
+    // 2e-6 passes the gate as a plain copy, the path main always takes.
+    const plain = await withNativeStamps(2e-6, stl);
+    // 1e-6 m is below the gap in millimetres, and as 1e-3 mm past the
+    // kernel's maximum stamp.
+    const mesh = await withNativeStamps(1e-6, stl);
+    expect(mesh.result).toBeInstanceOf(Uint8Array);
+    expect(mesh.result).toEqual(plain.result);
+    const step = await withNativeStamps(1e-6, () =>
+      adapter.exportStep(document, [bodyId], { units: 'mm' })
+    );
+    expect((step.result as Error).message).toMatch(
+      /arena edge \d+: end residual 0\.00000126\d* exceeds effective tolerance 0\.000001$/
+    );
+    // Each export's scaled copy is released with it.
+    for (const { owner, solid } of [...mesh.copies, ...step.copies])
+      expect(() => owner.getSolidFaces(solid)).toThrow(/invalid solid handle/);
+  }, 120_000);
+
+  it('refuses an IGES file, whose resolution cannot cover restated stamps', async () => {
+    const { document, bodyId } = tabbedSheet('m');
+    await expect(
+      adapter.exportIges(document, [bodyId], { units: 'mm' })
+    ).rejects.toThrow(/arena edge \d+: end residual .* exceeds effective/);
   }, 120_000);
 });

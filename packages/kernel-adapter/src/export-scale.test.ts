@@ -59,6 +59,20 @@ describe('restateArenaTolerances (#2307)', () => {
     expect(MAX_ARENA_ENTITY_TOLERANCE).toBe(1000 * 1e-7);
   });
 
+  it('refuses a stamp the kernel maximum would cut below what the model was built to', () => {
+    const arena = {
+      ...ARENA,
+      vertices: [{ point: [0, 0, 0], tolerance: 1e-6 }]
+    };
+    expect(() => restateArenaTolerances(encode(arena), 1000)).toThrow(
+      /kernel maximum/
+    );
+    expectRestated(
+      decode(restateArenaTolerances(encode(arena), 10)).vertices[0]!.tolerance,
+      1e-6 * 10
+    );
+  });
+
   it('refuses a scale that is not a positive number', () => {
     for (const scale of [0, -2, Number.NaN, Number.POSITIVE_INFINITY]) {
       expect(() => restateArenaTolerances(encode(ARENA), scale)).toThrow(

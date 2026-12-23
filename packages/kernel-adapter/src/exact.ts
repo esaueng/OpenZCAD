@@ -456,7 +456,8 @@ import {
   explicitAngularTolerance,
   exportLengthScale,
   type ExportUnitOptions,
-  type MeshExportTolerances
+  type MeshExportTolerances,
+  type StepLengths
 } from './export-units';
 import { scaleExportBodies, type ExportBodySolids } from './export-scale';
 import {
@@ -4363,14 +4364,17 @@ function writeStepBodies(
   // coincident faces weld). Every root of the arena document becomes its
   // own MANIFOLD_SOLID_BREP inside one shape representation, so the
   // bodies stay distinct through a round trip.
-  const units = options.units ?? 'mm';
+  const lengths: StepLengths = {
+    units: options.units ?? 'mm',
+    stampsInFileUnits: bodies.some((body) => body.restatedAfter)
+  };
   const solids = kernel.serializeSolids(
     new Uint32Array(bodies.flatMap((body) => body.solids))
   );
   const text = repeatStepExport(
     kernel,
     document.projectId,
-    units,
+    lengths,
     solids,
     metadata,
     () =>
@@ -4379,13 +4383,8 @@ function writeStepBodies(
           decodeText(
             io.exportStepWithOptions(solids, stepWriterOptions(metadata))
           ),
-          units,
-          // #2307: an uncertainty taken from restated stamps is in file units.
-          {
-            stampsInFileUnits: bodies.some(
-              (body) => body.stampsInExportUnits === true
-            )
-          }
+          lengths.units,
+          lengths
         ),
         metadata
       )
@@ -10338,10 +10337,14 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     kernel: RemusKernel,
     io: RemusIo,
     document: ProjectDocument,
-    bodies: { bodyId: BodyId; solids: number[] }[],
+    bodies: ExportBodySolids<BodyId>[],
     units: UnitSystem,
     fileName: string | undefined
   ): IgesExportReport {
+    // #2307: the IGES writer's resolution is fixed at 1e-7 of the file's
+    // unit, which restated stamps and the gaps they cover can exceed.
+    for (const { restatedAfter } of bodies)
+      if (restatedAfter) throw restatedAfter;
     const shellWarnings = inspectExportShells(kernel, 'IGES', document, bodies);
     const unit = { mm: 'MM', cm: 'CM', m: 'M', inch: 'IN' }[units];
     const stamp = new Date()
