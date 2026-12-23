@@ -1662,7 +1662,11 @@ account whose library is encrypted (the rule above) stores them sealed.
   replaces a superseded record as on any encrypted account. A browser from
   before that field seals the settings again instead. A readable write
   carries the library rule in its own statement, so one admitted before
-  another tab turned encryption on stores nothing and answers 409. Until
+  another tab turned encryption on stores nothing and answers 409. The other
+  way round, a record sealed over a superseded one says that this device
+  never opened it (`replacesSealedSettings: false`), and lands only while the
+  library is still encrypted; refused, the browser saves the readable part
+  and keeps the rest, without a retry. Until
   this amendment such an account dropped the record on any write, so a new
   browser changing one setting replaced the account's private settings with
   its own.

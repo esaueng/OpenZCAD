@@ -1223,14 +1223,15 @@ export function settingsRequestOmitsHiddenRelationGlyphs(
 }
 
 /**
- * Whether a settings PATCH says it carries everything the stored sealed
- * record holds (`UpdateAppSettingsRequest.replacesSealedSettings`).
+ * What a settings PATCH says of the stored sealed record
+ * (`UpdateAppSettingsRequest.replacesSealedSettings`).
  */
-export function settingsRequestReplacesSealed(body: unknown): boolean {
-  return (
-    (body as { replacesSealedSettings?: unknown } | null)
-      ?.replacesSealedSettings === true
-  );
+export function settingsRequestReplacesSealed(
+  body: unknown
+): boolean | undefined {
+  const value = (body as { replacesSealedSettings?: unknown } | null)
+    ?.replacesSealedSettings;
+  return typeof value === 'boolean' ? value : undefined;
 }
 
 export async function updateAppSettings(
@@ -1250,11 +1251,12 @@ export async function updateAppSettings(
      */
     libraryEncrypted?: boolean;
     /**
-     * The rule behind `libraryEncrypted` as SQL (`encryptedLibraryCondition`),
-     * null when it does not apply: a readable write lands only while it is
-     * still false.
+     * The rule behind `libraryEncrypted` as SQL
+     * (`encryptedLibraryCondition`): a readable write lands only while it is
+     * false, a record replacing one its device never opened only while it is
+     * true.
      */
-    libraryRule?: { sql: string; binds: string[] } | null;
+    libraryRule?: { sql: string; binds: string[] };
     /** The request's `replacesSealedSettings`. */
     replacesSealedSettings?: boolean;
     /** The admitting session; see `sessionGuard`. */
@@ -1436,12 +1438,19 @@ export async function updateAppSettings(
   // The admitting session (`sessionGuard`), for a sealed record the account
   // key it was sealed under (`keyFence`), and for readable settings a
   // library still not encrypted: all hold in the write. The rule was read
-  // before it, and another tab may have turned encryption on since.
+  // before it, and another tab may have turned encryption on or off since.
+  // A record over one its device never opened needs the rule to hold: once
+  // the library is not encrypted, that one may be the only copy.
   const guard = sessionGuard(options.liveSession);
+  const rule = options.libraryRule;
   const libraryFence =
-    !sealedOnly && options.libraryRule
-      ? { ...options.libraryRule, sql: `NOT ${options.libraryRule.sql}` }
-      : { sql: '1', binds: [] };
+    rule && !sealedOnly
+      ? { sql: `NOT ${rule.sql}`, binds: rule.binds }
+      : rule &&
+          request.sealedSettings !== undefined &&
+          options.replacesSealedSettings === false
+        ? rule
+        : { sql: '1', binds: [] };
   const writeGuard = {
     sql: `(${guard.sql}) AND (${keyFence.sql}) AND (${libraryFence.sql})`,
     binds: [...guard.binds, ...keyFence.binds, ...libraryFence.binds]

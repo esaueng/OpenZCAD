@@ -8089,7 +8089,9 @@ export interface UpdateAppSettingsRequest {
    * to readable settings, and the Worker drops the record. Without it a
    * stored record is kept, and a write of more than `accountServerSettings`
    * is refused (`SETTINGS_ENCRYPTION_REQUIRED_CODE`), whatever the library.
-   * Ignored with `sealedSettings` and while the library is encrypted.
+   * `true` is ignored with `sealedSettings` and while the library is
+   * encrypted. `false` with `sealedSettings` says the device never opened the
+   * stored record: the new one is stored only while the library is encrypted.
    */
   replacesSealedSettings?: boolean;
   /**

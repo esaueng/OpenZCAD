@@ -951,6 +951,53 @@ describe('PATCH /api/settings for a readable account', () => {
     }
   );
 
+  it('replaces a record its device never opened only while the library is encrypted', async () => {
+    const d1 = await seed(true);
+    const write = async (
+      target: D1Database,
+      expectedRevision: number,
+      sequence: number,
+      extra: Record<string, unknown> = {},
+      flags: Record<string, string> = projectsOn
+    ) =>
+      (
+        await worker.fetch(
+          await patch({
+            expectedRevision,
+            settings: accountServerSettings(privateSettings()),
+            sealedSettings: sealedShape(sequence),
+            ...extra
+          }),
+          env(target, flags)
+        )
+      ).status;
+    const unopened = { replacesSealedSettings: false };
+    expect(await write(d1, 0, 1)).toBe(200);
+    expect(await write(d1, 1, 2, unopened)).toBe(200);
+    expect(storedRow().sealed_settings).toBe(sealedShape(2));
+    // Encryption ends between the check and the write.
+    const { racing, raced } = beforeSettingsWrite(d1, () =>
+      db!.prepare("DELETE FROM projects WHERE id = 'proj_sealed'").run()
+    );
+    expect(await write(racing, 2, 3, unopened)).toBe(409);
+    expect(raced()).toBe(true);
+    // Or before the request, or by the rollout flag.
+    expect(await write(d1, 2, 3, unopened)).toBe(409);
+    expect(await write(d1, 2, 3, unopened, {})).toBe(409);
+    expect(storedRow().sealed_settings).toBe(sealedShape(2));
+    // An account that encrypts by default needs no opt-in or project.
+    expect(
+      await write(d1, 2, 3, unopened, {
+        ...projectsOn,
+        E2EE_MIGRATION_ENABLED: 'true',
+        E2EE_DEFAULT_ON: 'true'
+      })
+    ).toBe(200);
+    // A device that opened it, or one from before the field, still reseals.
+    expect(await write(d1, 3, 4)).toBe(200);
+    expect(storedRow().sealed_settings).toBe(sealedShape(4));
+  });
+
   it('leaves an encrypted library alone while the rollout flag is off', async () => {
     const d1 = await seed(true);
     const response = await worker.fetch(

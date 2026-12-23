@@ -2789,13 +2789,9 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     // ADR-024 amendment 2026-11-14: an account whose library is encrypted
     // stores only what the Worker acts on readable; the rest arrives sealed
     // under its account key, or stays as last sealed.
-    const projectsEnabled = isE2eeProjectsEnabled(
-      env,
-      session.email ?? undefined
-    );
     const libraryEncrypted =
       isE2eeDefaultOn(env, session.email ?? undefined) ||
-      (projectsEnabled &&
+      (isE2eeProjectsEnabled(env, session.email ?? undefined) &&
         (await accountRequiresEncryptedLibrary(env.DB, userId)));
     const keepStoredKeymap = settingsRequestOmitsKeymap(body);
     const keepStoredRelationGlyphs = settingsRequestOmitsRelationGlyphs(body);
@@ -2819,9 +2815,14 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
           settingsRequestOmitsReferenceDisplayUnit(body),
         keepStoredViewportFields,
         libraryEncrypted,
-        libraryRule: projectsEnabled
-          ? await encryptedLibraryCondition(env.DB, userId)
-          : null,
+        // The same rule for the write itself.
+        libraryRule: isE2eeDefaultOn(env, session.email ?? undefined)
+          ? { sql: '(1)', binds: [] }
+          : (isE2eeProjectsEnabled(env, session.email ?? undefined) &&
+              (await encryptedLibraryCondition(env.DB, userId))) || {
+              sql: '(0)',
+              binds: []
+            },
         replacesSealedSettings: settingsRequestReplacesSealed(body),
         liveSession: await admittedSession(request, session, env),
         recordSignature: recordSignatureOf(body)

@@ -1563,7 +1563,9 @@ describe('an account that stopped encrypting its library with its settings still
     const account = {
       settings: accountServerSettings(privateSettings()),
       sealed: record as string | null,
-      revision: 1
+      revision: 1,
+      /** The Worker's own answer to the library rule. */
+      encrypted: false
     };
     const read = () =>
       response(account.settings, {
@@ -1578,6 +1580,12 @@ describe('an account that stopped encrypting its library with its settings still
         return route(input, init);
       const body = JSON.parse(init.body as string) as UpdateAppSettingsRequest;
       patches.push(body as unknown as Record<string, unknown>);
+      if (
+        body.sealedSettings &&
+        body.replacesSealedSettings === false &&
+        !account.encrypted
+      )
+        return json({ error: 'conflict' }, 409);
       const keeps = account.sealed !== null && !body.replacesSealedSettings;
       if (keeps && !holdsOnlyAccountServerSettings(body.settings))
         return json(
@@ -1587,7 +1595,7 @@ describe('an account that stopped encrypting its library with its settings still
       if (body.expectedRevision !== account.revision)
         return json({ error: 'conflict' }, 409);
       account.settings = body.settings;
-      account.sealed = keeps ? (body.sealedSettings ?? account.sealed) : null;
+      account.sealed = body.sealedSettings ?? (keeps ? account.sealed : null);
       account.revision += 1;
       return json(read());
     });
@@ -1768,6 +1776,7 @@ describe('an account that stopped encrypting its library with its settings still
       // Encrypting again recovers: the next save replaces the record, as on
       // any encrypted account, and takes the waiting edit with it.
       state.libraryEncrypted = true;
+      account.encrypted = true;
       edit((settings) => {
         settings.appearance.theme = 'dark';
       });
@@ -1802,6 +1811,65 @@ describe('an account that stopped encrypting its library with its settings still
       settings: accountServerSettings(privateSettings()),
       expectedRevision: 1
     });
+  });
+
+  it('keeps such a record when encryption ends while the save is on its way', async () => {
+    const { account, record, patches } = await supersededAccount();
+    // This page still reads the library as encrypted; the Worker no longer
+    // does.
+    state.libraryEncrypted = true;
+    const { autosave, edit } = await openPage();
+    try {
+      edit((settings) => {
+        settings.collaboration.enabled = false;
+        settings.general.defaultUnits = 'cm';
+      });
+      await autosave.flushPending();
+      expect(account.sealed).toBe(record);
+      // One refused record, then the readable part: no further retry, even
+      // while this page's answer stays behind.
+      expect(patches).toHaveLength(2);
+      expect(patches[0]).toMatchObject({ replacesSealedSettings: false });
+      expect(patches[1]).not.toHaveProperty('sealedSettings');
+      expect(account.settings.collaboration.enabled).toBe(false);
+      expect(autosave.hasPendingChanges).toBe(true);
+    } finally {
+      autosave.dispose();
+    }
+  });
+
+  it('seals them on the next read once encryption is on again, and not after it is off', async () => {
+    const { account, patches } = await sealedAccount();
+    state.account = { accountKey: ACCOUNT_KEY };
+    const { autosave, edit } = await openPage();
+    try {
+      edit((settings) => {
+        settings.general.defaultUnits = 'cm';
+      });
+      await autosave.flush();
+      expect(account.sealed).toBeNull();
+      // Turned on again, here or in another tab: opening Settings reads.
+      state.libraryEncrypted = true;
+      account.encrypted = true;
+      const read = await api.getSettings();
+      expect(read.settings.assistant.customInstructions).toBe(SECRET);
+      expect(account.sealed).not.toBeNull();
+      expect(JSON.stringify(account.settings)).not.toContain(SECRET);
+      // Off again: the next save moves them, and no read seals them.
+      state.libraryEncrypted = false;
+      account.encrypted = false;
+      await api.updateSettings({
+        settings: read.settings,
+        expectedRevision: read.revision
+      });
+      expect(account.sealed).toBeNull();
+      const sent = patches.length;
+      await api.getSettings();
+      expect(patches).toHaveLength(sent);
+      expect(account.sealed).toBeNull();
+    } finally {
+      autosave.dispose();
+    }
   });
 
   it('does not seal them again after moving them in a visit that began encrypted', async () => {

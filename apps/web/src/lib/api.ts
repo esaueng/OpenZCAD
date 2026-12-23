@@ -1641,18 +1641,6 @@ function settingsKeyChanged(): ApiError {
   );
 }
 
-/** Per visit: whether an account's library is encrypted, for reads only. */
-const libraryEncryptedForReads = new Map<string, Promise<boolean>>();
-
-function libraryEncryptedForRead(userId: string): Promise<boolean> {
-  let known = libraryEncryptedForReads.get(userId);
-  if (!known) {
-    known = encryptsAccountLibrary().catch(() => false);
-    libraryEncryptedForReads.set(userId, known);
-  }
-  return known;
-}
-
 /**
  * What this device knows of the account's sealed settings, kept per account
  * in device storage with the settings it qualifies.
@@ -1877,7 +1865,7 @@ export interface AccountSettingsRead extends AppSettingsResponse {
  * record sealed under the account key: this device opens it, records what
  * it saw, and keeps its own values for those fields while it cannot open
  * it. Readable settings left from before the account encrypted are sealed
- * on the first read that can, once per visit. A read writes to the account
+ * on the first read that can. A read writes to the account
  * only a record it sealed (`sealedOnly`): on a device that cannot, the
  * account and its revision stay as they were read.
  */
@@ -1993,7 +1981,9 @@ async function readAccountSettings(
   });
   if (!response.synced || response.revision === 0) return response;
   const readable = !holdsOnlyAccountServerSettings(response.settings);
-  if (!(await libraryEncryptedForRead(userId))) return response;
+  // Asked on every read: this tab or another may have turned encryption on
+  // or off since the last one.
+  if (!(await encryptsAccountLibrary().catch(() => false))) return response;
   if (!readable) {
     // Encrypted, but no sealed record yet (only a device with locked keys
     // has written): the rest is this device's own.
@@ -2193,7 +2183,12 @@ async function writeSealedAccountSettings(
       body: JSON.stringify({
         settings: accountServerSettings(settings),
         expectedRevision: payload.expectedRevision,
-        ...(sealedSettings ? { sealedSettings, recordSignature } : {})
+        ...(sealedSettings ? { sealedSettings, recordSignature } : {}),
+        // Replaces a record this device never opened: only while the
+        // Worker still finds the library encrypted.
+        ...(sealedSettings && superseded
+          ? { replacesSealedSettings: false }
+          : {})
       })
     });
   // Saves the readable part alone and reports the rest kept on this
@@ -2246,8 +2241,6 @@ async function writeSealedAccountSettings(
       revision: response.revision,
       readable: response.settings
     });
-    // This visit's reads would otherwise seal them again.
-    libraryEncryptedForReads.set(sealed.keys.userId, Promise.resolve(false));
     return response;
   }
   // Past every record this page saw the account hold, so the Worker takes
@@ -2288,11 +2281,17 @@ async function writeSealedAccountSettings(
   // and seals the pending edit under the key it then holds. The Worker
   // refuses a record not sealed under the current key too.
   if (!sealed.current()) throw settingsKeyChanged();
-  const response = await readablePatch(
-    settings,
-    sealing.record,
-    recordSignature
-  );
+  let response: AppSettingsResponse;
+  try {
+    response = await readablePatch(settings, sealing.record, recordSignature);
+  } catch (error) {
+    // The library may have stopped being encrypted since it was asked, and
+    // the record stays then. The readable part tells: at another revision it
+    // conflicts too, and the save is tried again as usual.
+    if (superseded && error instanceof ApiError && error.status === 409)
+      return keepOnDevice('unopened');
+    throw error;
+  }
   sealing.commit();
   const owner = sealed.keys.userId;
   noteAccountRecord(
