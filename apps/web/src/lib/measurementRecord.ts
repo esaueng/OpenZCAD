@@ -27,27 +27,27 @@ export interface StoredMeasurementRecord {
 /** Dates the empty list of a device that never held one: older than any. */
 export const NEVER_HELD_UPDATED_AT = new Date(0).toISOString();
 
-/**
- * How `updatedAt` ends, in place of `Z`, on an empty list whose display
- * changed since the account last took it. The same instant, so the date
- * still says when the list changed, and any reader of the format takes it.
- */
-export const DISPLAY_CHANGED = '+00:00';
+/** The latest time a `Date` can hold. */
+const MAX_DATE_MS = 8.64e15;
 
 /**
  * The `updatedAt` of a record edited from `previous`. The newer list wins
- * whole, so a display change on a list that was empty and stays empty keeps
- * its date and can never outrank a list kept elsewhere. Any other change is
- * dated now, or as the list it replaces when that one is dated later.
+ * whole, so an edit is dated later than the list it was made from, also when
+ * this clock is behind it. A display change on a list that was empty and
+ * stays empty keeps the date: it can never outrank a list kept elsewhere.
  */
 export function measurementEditedAt(
   previous: Pick<StoredMeasurementRecord, 'measurements' | 'updatedAt'>,
   measurements: readonly Measurement[]
 ): string {
-  const listChangedAt = Date.parse(previous.updatedAt);
   return previous.measurements.length || measurements.length
-    ? new Date(Math.max(Date.now(), listChangedAt)).toISOString()
-    : new Date(listChangedAt).toISOString().replace('Z', DISPLAY_CHANGED);
+    ? new Date(
+        Math.min(
+          Math.max(Date.now(), Date.parse(previous.updatedAt) + 1),
+          MAX_DATE_MS
+        )
+      ).toISOString()
+    : previous.updatedAt;
 }
 
 function stableJsonObjectOrder(_key: string, value: unknown): unknown {

@@ -35,6 +35,7 @@ import {
   loadProjectThumbnail,
   localDeletionFence,
   saveAccountThumbnail,
+  saveMeasurementDisplay,
   saveProjectMeasurements,
   saveProjectThumbnail,
   ThumbnailWriteCancelledError,
@@ -1095,20 +1096,27 @@ describe('project measurements', () => {
     ).toHaveLength(1);
   });
 
-  it('never replaces a kept list with an older empty one', async () => {
-    const kept = { ...record(1), updatedAt: '2026-08-08T00:00:00.000Z' };
-    await saveProjectMeasurements(kept);
-    await saveProjectMeasurements(record(0));
-    expect(await loadProjectMeasurements(projectId)).toEqual(kept);
-
-    // A clear is dated no earlier than the list it cleared.
-    await saveProjectMeasurements({
+  it('writes a display change only over the empty list it came from', async () => {
+    const changed = {
       ...record(0),
-      updatedAt: kept.updatedAt
-    });
-    expect(
-      (await loadProjectMeasurements(projectId))?.measurements
-    ).toHaveLength(0);
+      display: { ...record(0).display, precision: 4 }
+    };
+    expect(await saveMeasurementDisplay(changed)).toBe(true);
+    expect(await saveMeasurementDisplay(record(0))).toBe(true);
+    expect(await loadProjectMeasurements(projectId)).toEqual(record(0));
+
+    // Another list, by its date or by its rows, stays.
+    for (const held of [
+      { ...record(0), updatedAt: '2026-08-06T00:00:00.000Z' },
+      record(1)
+    ]) {
+      await saveProjectMeasurements(held);
+      expect(await saveMeasurementDisplay(changed)).toBe(false);
+      expect(await loadProjectMeasurements(projectId)).toEqual(held);
+    }
+    // A clear is not a display change: it always goes in.
+    await saveProjectMeasurements(record(0));
+    expect(await loadProjectMeasurements(projectId)).toEqual(record(0));
   });
 
   it('is deleted with its project', async () => {

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { BodyId } from '@openzcad/shared';
 import type { Measurement } from '../apps/web/src/lib/measurements';
+import { measurementEditedAt } from '../apps/web/src/lib/measurementRecord';
 import {
   buildMeasurementRecord,
   MEASUREMENT_RECORD_MAX_ITEMS,
@@ -260,5 +261,27 @@ describe('what gets read back', () => {
     const parsed = parseStoredMeasurements(stale);
     expect(parsed?.measurements).toHaveLength(1);
     expect(parsed?.measurements[0]?.status).toBe('unresolved');
+  });
+});
+
+describe('the date of an edited record', () => {
+  const row = {} as Measurement;
+  const from = (updatedAt: string, count: number) => ({
+    updatedAt,
+    measurements: Array.from({ length: count }, () => row)
+  });
+
+  it('is later than the list it was made from, within the valid range', () => {
+    const ahead = '2999-01-01T00:00:00.000Z';
+    const next = '2999-01-01T00:00:00.001Z';
+    expect(measurementEditedAt(from(ahead, 1), [])).toBe(next);
+    expect(measurementEditedAt(from(ahead, 0), [row])).toBe(next);
+    const last = '+275760-09-13T00:00:00.000Z';
+    expect(measurementEditedAt(from(last, 1), [])).toBe(last);
+  });
+
+  it('stays when only the display of an empty list changed', () => {
+    const date = '2020-01-01T00:00:00.000Z';
+    expect(measurementEditedAt(from(date, 0), [])).toBe(date);
   });
 });

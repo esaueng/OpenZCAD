@@ -30,6 +30,7 @@ import {
 
 vi.mock('../lib/localProjectStore', () => ({
   loadProjectMeasurements: vi.fn(),
+  saveMeasurementDisplay: vi.fn(),
   saveProjectMeasurements: vi.fn()
 }));
 

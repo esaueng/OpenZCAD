@@ -5,6 +5,7 @@ import { createProjectDocument } from '@openzcad/document-core';
 import { toBodyId, toUserId, type ProjectDocument } from '@openzcad/shared';
 import {
   loadProjectMeasurements,
+  saveMeasurementDisplay,
   saveProjectMeasurements
 } from '../lib/localProjectStore';
 import {
@@ -12,13 +13,17 @@ import {
   type ProjectMeasurementSnapshot
 } from '../lib/measurementCloudSync';
 import type * as LocalProjectStore from '../lib/localProjectStore';
-import type { StoredMeasurementRecord } from '../lib/measurementRecord';
+import {
+  measurementEditedAt,
+  type StoredMeasurementRecord
+} from '../lib/measurementRecord';
 import type { Measurement } from '../lib/measurements';
 import { useMeasurementWorkbench } from '../hooks/useMeasurementWorkbench';
 import { MeasurementCloudSyncAgent } from './MeasurementCloudSyncAgent';
 
 vi.mock('../lib/localProjectStore', () => ({
   loadProjectMeasurements: vi.fn(),
+  saveMeasurementDisplay: vi.fn(),
   saveProjectMeasurements: vi.fn()
 }));
 
@@ -88,6 +93,13 @@ beforeEach(() => {
   store.mockReset().mockImplementation(async (value) => {
     device = structuredClone(value);
   });
+  vi.mocked(saveMeasurementDisplay).mockImplementation(async (value) => {
+    const written =
+      !device ||
+      (!device.measurements.length && device.updatedAt === value.updatedAt);
+    if (written) await store(value);
+    return written;
+  });
   get.mockReset().mockImplementation(async () => {
     if (held) await new Promise<void>((resolve) => held!.push(resolve));
     if (!online) throw new Error('offline');
@@ -156,6 +168,11 @@ function OpenProject({
 }
 
 const kept = [measurement('kept')];
+
+function atPrecision(precision: number): StoredMeasurementRecord {
+  const empty = record([]);
+  return { ...empty, display: { ...empty.display, precision } };
+}
 
 describe('a device with no measurement record', () => {
   beforeEach(() => {
@@ -242,7 +259,6 @@ describe('a display change on an empty list', () => {
 
   it.each([
     ['before', 'none', null],
-    ['after', 'an empty list', record([])],
     ['after', 'none', null]
   ])(
     'survives a reload when made offline %s the account answered with %s',
@@ -266,6 +282,77 @@ describe('a display change on an empty list', () => {
       expect(workbench.measurementPrecision).toBe(4);
     }
   );
+
+  it('may give way to the display the account holds after a reload', async () => {
+    // The accepted gap: a later visit cannot tell whose display is newer.
+    device = record([]);
+    account = { revision: 1, record: record([]) };
+    const { unmount } = render(<OpenProject />);
+    await settle();
+    online = false;
+    act(() => workbench.setMeasurementPrecision(4));
+    await settle(DEBOUNCE_MS);
+    unmount();
+    expect(device?.display.precision).toBe(4);
+
+    online = true;
+    render(<OpenProject />);
+    await settle(DEBOUNCE_MS);
+    expect(account.revision).toBe(1);
+    expect(account.record).toEqual(record([]));
+    expect(workbench.measurementPrecision).toBe(2);
+  });
+
+  it('is retried in the same visit once the account can be reached', async () => {
+    device = record([]);
+    account = { revision: 1, record: record([]) };
+    render(<OpenProject />);
+    await settle();
+    online = false;
+    for (const precision of [3, 4]) {
+      act(() => workbench.setMeasurementPrecision(precision));
+      await settle(DEBOUNCE_MS);
+    }
+    online = true;
+    act(() => void window.dispatchEvent(new Event('online')));
+    await settle(DEBOUNCE_MS);
+    expect(account.record).toEqual(atPrecision(4));
+    expect(workbench.measurementPrecision).toBe(4);
+  });
+
+  it('is not sent again after its answer was lost', async () => {
+    device = record([]);
+    account = { revision: 1, record: record([]) };
+    const { unmount } = render(<OpenProject />);
+    await settle();
+    put.mockImplementationOnce(async (input) => {
+      account = { revision: 2, record: structuredClone(input.record) };
+      throw new Error('answer lost');
+    });
+    act(() => workbench.setMeasurementPrecision(4));
+    await settle(DEBOUNCE_MS);
+    unmount();
+    expect(account.record).toEqual(atPrecision(4));
+
+    account = { revision: 3, record: atPrecision(6) };
+    render(<OpenProject />);
+    await settle(DEBOUNCE_MS);
+    expect(account).toEqual({ revision: 3, record: atPrecision(6) });
+    expect(workbench.measurementPrecision).toBe(6);
+  });
+
+  it('yields to another display the account took meanwhile', async () => {
+    device = record([]);
+    account = { revision: 1, record: record([]) };
+    render(<OpenProject />);
+    await settle();
+    account = { revision: 2, record: atPrecision(6) };
+    act(() => workbench.setMeasurementPrecision(4));
+    await settle(DEBOUNCE_MS);
+    expect(account).toEqual({ revision: 2, record: atPrecision(6) });
+    expect(device).toEqual(atPrecision(6));
+    expect(workbench.measurementPrecision).toBe(6);
+  });
 
   it.each([
     ['no record', null],
@@ -350,16 +437,37 @@ describe('changes made before the 400 ms device write', () => {
     expect(account.record?.measurements).toEqual(kept);
   });
 
-  it('dates a clear no earlier than the list it clears', async () => {
-    // Kept on a device whose clock runs ahead; the store refuses an empty
-    // list older than the kept one it holds.
+  it('keeps a clear of a list dated ahead of the clock', async () => {
     const ahead = '2027-01-01T00:00:00.000Z';
     device = record(kept, ahead);
-    render(<OpenProject cloud={false} />);
+    account = { revision: 1, record: record(kept, ahead) };
+    online = false;
+    const { unmount } = render(<OpenProject />);
     await settle();
     act(() => workbench.setMeasurements([]));
     await settle(DEBOUNCE_MS);
-    expect(device).toEqual(record([], ahead));
+    unmount();
+    const cleared = record([], '2027-01-01T00:00:00.001Z');
+    expect(device).toEqual(cleared);
+
+    online = true;
+    render(<OpenProject />);
+    await settle(DEBOUNCE_MS);
+    expect(account.record).toEqual(cleared);
+    expect(workbench.measurements).toEqual([]);
+  });
+
+  it('writes a clear that a display change follows at once', async () => {
+    device = record(kept);
+    render(<OpenProject cloud={false} />);
+    await settle();
+    act(() => workbench.setMeasurements([]));
+    await settle(100);
+    act(() => workbench.setMeasurementPrecision(4));
+    await settle(DEBOUNCE_MS);
+    expect(device?.measurements).toEqual([]);
+    expect(device?.display.precision).toBe(4);
+    expect(workbench.measurements).toEqual([]);
   });
 
   it('does not date a list that is back as stored before sync starts', async () => {
@@ -403,7 +511,7 @@ describe('display changes on an empty list', () => {
     await settle(DEBOUNCE_MS);
     second.unmount();
     expect(device?.display.precision).toBe(5);
-    expect(Date.parse(device?.updatedAt ?? '')).toBe(Date.parse(KEPT_AT));
+    expect(device?.updatedAt).toBe(KEPT_AT);
 
     account = { revision: 2, record: record(kept, at(1)) };
     online = true;
@@ -428,25 +536,6 @@ describe('display changes on an empty list', () => {
       });
       expect(device).toEqual(account.record);
     }
-  });
-
-  it('do not undo a later one from another device', async () => {
-    device = record([]);
-    account = { revision: 1, record: record([]) };
-    const first = render(<OpenProject />);
-    await settle();
-    act(() => workbench.setMeasurementPrecision(4));
-    await settle(DEBOUNCE_MS);
-    first.unmount();
-    const elsewhere = {
-      ...record([]),
-      display: { ...record([]).display, precision: 6 }
-    };
-    account = { revision: 9, record: elsewhere };
-    render(<OpenProject />);
-    await settle(DEBOUNCE_MS);
-    expect(account.record).toEqual(elsewhere);
-    expect(workbench.measurementPrecision).toBe(6);
   });
 
   it('reach the account when made before the first device read ends', async () => {
@@ -488,32 +577,106 @@ describe('display changes on an empty list', () => {
     }
   );
 
-  it('leave a reading another tab saved on this device', async () => {
-    const actual = await vi.importActual<typeof LocalProjectStore>(
+  it.each([
+    ['at the same time', KEPT_AT],
+    ['with a clock behind the list', '2027-01-01T00:00:00.000Z']
+  ])(
+    'show and send a reading another tab kept %s',
+    async (_label, updatedAt) => {
+      const empty = record([], updatedAt);
+      device = empty;
+      account = { revision: 1, record: empty };
+      online = false;
+      render(<OpenProject />);
+      await settle();
+      const byTabA = record(kept, measurementEditedAt(empty, kept));
+      device = byTabA;
+      act(() => workbench.setMeasurementPrecision(4));
+      await settle(DEBOUNCE_MS);
+      expect(device).toEqual(byTabA);
+      expect(workbench.measurements).toEqual(kept);
+
+      online = true;
+      act(() => void window.dispatchEvent(new Event('online')));
+      await settle(DEBOUNCE_MS);
+      expect(account.record).toEqual(byTabA);
+      expect(workbench.measurements).toEqual(kept);
+    }
+  );
+
+  it('do not cost a reading another tab kept when the account moved on', async () => {
+    device = record([]);
+    account = { revision: 1, record: record([]) };
+    render(<OpenProject />);
+    await settle();
+    const byTabA = record(kept, OPENED_AT);
+    device = byTabA;
+    account = { revision: 2, record: atPrecision(6) };
+    act(() => workbench.setMeasurementPrecision(4));
+    await settle(DEBOUNCE_MS);
+    expect(device).toEqual(byTabA);
+    expect(account.record).toEqual(byTabA);
+    expect(workbench.measurements).toEqual(kept);
+  });
+});
+
+describe('two tabs on one device store', () => {
+  const later = '2027-01-01T00:00:00.000Z';
+  let actual: typeof LocalProjectStore;
+
+  beforeEach(async () => {
+    actual = await vi.importActual<typeof LocalProjectStore>(
       '../lib/localProjectStore'
     );
     vi.useRealTimers();
     vi.mocked(loadProjectMeasurements).mockImplementation(
       actual.loadProjectMeasurements
     );
+    vi.mocked(saveMeasurementDisplay).mockImplementation(
+      actual.saveMeasurementDisplay
+    );
     store.mockImplementation(actual.saveProjectMeasurements);
-    await actual.saveProjectMeasurements(record([]));
     online = false;
+  });
+  afterEach(cleanup);
+
+  async function editInTabB(
+    loaded: StoredMeasurementRecord,
+    byTabA: StoredMeasurementRecord,
+    edit: () => void
+  ) {
+    await actual.saveProjectMeasurements(loaded);
     render(<OpenProject />);
     await waitFor(() =>
       expect(workbench.measurementHydratedProjectId).toBe(doc.projectId)
     );
-    // Tab A keeps a reading; this tab still shows the empty list.
-    await actual.saveProjectMeasurements(record(kept, OPENED_AT));
-    store.mockClear();
-    act(() => workbench.setMeasurementPrecision(4));
-    await waitFor(() => expect(store).toHaveBeenCalled());
-    await act(() =>
-      workbench.flushMeasurementPersistence(doc.projectId).then(() => undefined)
+    await actual.saveProjectMeasurements(byTabA);
+    act(edit);
+    await act(async () => {
+      expect(await workbench.flushMeasurementPersistence(doc.projectId)).toBe(
+        true
+      );
+    });
+  }
+
+  it('takes over the reading the other tab kept on a display change', async () => {
+    const byTabA = record(kept, later);
+    await editInTabB(record([]), byTabA, () =>
+      workbench.setMeasurementPrecision(4)
+    );
+    expect(await actual.loadProjectMeasurements(doc.projectId)).toEqual(byTabA);
+    expect(workbench.measurements).toEqual(kept);
+  });
+
+  it('writes a clear over a list dated later', async () => {
+    await editInTabB(
+      record(kept),
+      record([...kept, measurement('second')], later),
+      () => workbench.setMeasurements([])
     );
     expect(
       (await actual.loadProjectMeasurements(doc.projectId))?.measurements
-    ).toEqual(kept);
-    cleanup();
+    ).toEqual([]);
+    expect(workbench.measurements).toEqual([]);
   });
 });

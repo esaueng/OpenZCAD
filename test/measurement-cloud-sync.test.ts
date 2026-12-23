@@ -8,6 +8,7 @@ import {
   MEASUREMENT_POLL_INTERVAL_MS,
   copyMeasurementsToAccountCopy,
   measurementRecordContentKey,
+  measurementRecordId,
   syncProjectMeasurements,
   watchProjectMeasurements,
   type ProjectMeasurementCloudApi,
@@ -301,34 +302,26 @@ describe('measurement cloud reconciliation', () => {
     expect(harness.save).not.toHaveBeenCalled();
   });
 
-  it('sends a display change on an empty list with the later list date', async () => {
-    const empty = (updatedAt: string, precision: number) => ({
-      ...record(updatedAt, ''),
+  it('sends a display change on an empty list only over a record it came from', async () => {
+    const date = '2026-08-07T12:00:00.000Z';
+    const empty = (precision: number) => ({
+      ...record(date, ''),
       measurements: [],
-      display: { ...record(updatedAt, '').display, precision }
+      display: { ...record(date, '').display, precision }
     });
-    const local = empty('2026-08-07T12:00:00.000+00:00', 4);
-    for (const [cloudAt, sentAt] of [
-      ['2026-08-07T11:00:00.000Z', '2026-08-07T12:00:00.000Z'],
-      ['2026-08-07T12:00:00.000Z', '2026-08-07T12:00:00.000Z'],
-      ['2026-08-07T13:00:00.000Z', '2026-08-07T13:00:00.000Z']
-    ] as const) {
-      const harness = api({ revision: 1, record: empty(cloudAt, 2) });
-      await expect(
-        syncProjectMeasurements(harness.api, local.projectId, local)
-      ).resolves.toEqual({
-        revision: 2,
-        record: empty(sentAt, 4),
-        source: 'local'
-      });
-    }
-    // A list kept no earlier than this one was emptied stands.
-    const kept = record('2026-08-07T12:00:00.000Z', 'Kept');
-    const harness = api({ revision: 1, record: kept });
+    const from = [measurementRecordId(empty(2)), measurementRecordId(empty(3))];
+    const base = api({ revision: 1, record: empty(3) });
     await expect(
-      syncProjectMeasurements(harness.api, local.projectId, local)
-    ).resolves.toEqual({ revision: 1, record: kept, source: 'cloud' });
-    expect(harness.save).not.toHaveBeenCalled();
+      syncProjectMeasurements(base.api, 'project_sync', empty(4), from)
+    ).resolves.toEqual({ revision: 2, record: empty(4), source: 'local' });
+
+    for (const held of [empty(6), record(date, 'Kept')]) {
+      const moved = api({ revision: 1, record: held });
+      await expect(
+        syncProjectMeasurements(moved.api, 'project_sync', empty(4), from)
+      ).resolves.toEqual({ revision: 1, record: held, source: 'cloud' });
+      expect(moved.save).not.toHaveBeenCalled();
+    }
   });
 
   it('does not push a production-canonicalized echo again', async () => {

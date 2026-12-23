@@ -42,6 +42,7 @@ import {
 } from '../lib/measureReadings';
 import {
   loadProjectMeasurements,
+  saveMeasurementDisplay,
   saveProjectMeasurements
 } from '../lib/localProjectStore';
 
@@ -123,11 +124,13 @@ export function useMeasurementWorkbench({
    */
   const shownRef = useRef<StoredMeasurementRecord | null>(null);
   const savedRef = useRef<StoredMeasurementRecord | null>(null);
+  /** The last record known to be on the device, whatever was sent since. */
+  const storedRef = useRef<StoredMeasurementRecord | null>(null);
   /** Shows a record the device holds: read from it, or saved by the sync. */
   const applyStoredMeasurements = useCallback(
     (record: StoredMeasurementRecord) => {
       const shown = shownRef.current;
-      shownRef.current = savedRef.current = record;
+      shownRef.current = savedRef.current = storedRef.current = record;
       // An accepted echo only brings its date: the shown rows stay.
       if (
         !shown ||
@@ -314,16 +317,33 @@ export function useMeasurementWorkbench({
       if (pendingMeasurementWriteRef.current?.write === write)
         pendingMeasurementWriteRef.current = null;
       savedRef.current = measurementRecord;
-      const saving = saveProjectMeasurements(measurementRecord).then(
-        () => true,
-        () => {
+      const stored = storedRef.current;
+      const saving = (
+        !measurementRecord.measurements.length &&
+        !stored?.measurements.length &&
+        stored?.updatedAt === measurementRecord.updatedAt
+          ? saveMeasurementDisplay(measurementRecord)
+          : saveProjectMeasurements(measurementRecord).then(() => true)
+      )
+        .then(async (written) => {
+          if (written) {
+            if (storedRef.current?.projectId === projectId)
+              storedRef.current = measurementRecord;
+            return true;
+          }
+          // Another tab saved a list since: this tab shows that one.
+          const held = await loadProjectMeasurements(projectId);
+          if (held && shownRef.current === measurementRecord)
+            applyStoredMeasurements(held);
+          return true;
+        })
+        .catch(() => {
           if (savedRef.current === measurementRecord) {
             savedRef.current = null;
           }
           // Same as the read: a device that cannot store them still measures.
           return false;
-        }
-      );
+        });
       const writes = measurementWritesRef.current;
       writes.set(saving, projectId);
       void saving.finally(() => writes.delete(saving));
@@ -336,7 +356,7 @@ export function useMeasurementWorkbench({
       if (pendingMeasurementWriteRef.current?.write === write)
         pendingMeasurementWriteRef.current = null;
     };
-  }, [measurementRecord]);
+  }, [applyStoredMeasurements, measurementRecord]);
 
   /**
    * The measurement library, loaded on first entry to View mode or on the
