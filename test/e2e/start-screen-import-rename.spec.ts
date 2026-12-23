@@ -495,9 +495,9 @@ for (const place of ['another device', 'another tab'] as const) {
       let deletions = 0;
       await page.route('**/api/projects/*', async (route) => {
         if (route.request().method() !== 'DELETE') return route.fallback();
-        const { expectedVersion } = route.request().postDataJSON() as {
+        const body = route.request().postDataJSON() as {
           expectedVersion: number;
-        };
+        } | null;
         if (place === 'another tab') {
           await page.evaluate(
             async (projectId) => {
@@ -515,24 +515,29 @@ for (const place of ['another device', 'another tab'] as const) {
                   );
                   const projects = tx.objectStore('projects');
                   const summaries = tx.objectStore('projectSummaries');
-                  const document = projects.get(projectId) as IDBRequest<{
-                    version: number;
-                  }>;
-                  document.onsuccess = () =>
+                  const document = projects.get(projectId) as IDBRequest<
+                    { version: number } | undefined
+                  >;
+                  document.onsuccess = () => {
+                    // Already deleted: there is nothing left to edit.
+                    if (!document.result) return;
                     projects.put({
                       ...document.result,
                       name: 'spline edited',
                       version: document.result.version + 1
                     });
-                  const summary = summaries.get(projectId) as IDBRequest<{
-                    documentVersion: number;
-                  }>;
-                  summary.onsuccess = () =>
+                  };
+                  const summary = summaries.get(projectId) as IDBRequest<
+                    { documentVersion: number } | undefined
+                  >;
+                  summary.onsuccess = () => {
+                    if (!summary.result) return;
                     summaries.put({
                       ...summary.result,
                       name: 'spline edited',
                       documentVersion: summary.result.documentVersion + 1
                     });
+                  };
                   tx.oncomplete = () => resolve();
                   tx.onerror = () =>
                     reject(tx.error ?? new Error('Store write failed'));
@@ -553,7 +558,7 @@ for (const place of ['another device', 'another tab'] as const) {
               json: {
                 error: 'The project has a newer remote revision.',
                 code: 'REVISION_CONFLICT',
-                currentVersion: expectedVersion + 1
+                currentVersion: (body?.expectedVersion ?? 0) + 1
               }
             }));
         deletions += 1;

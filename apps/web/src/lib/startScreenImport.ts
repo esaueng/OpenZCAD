@@ -1,6 +1,7 @@
 import { MAX_PROJECT_NAME_LENGTH, type AuthSession } from '@openzcad/shared';
 import type { ImportStorage } from '../components/ImportStorageDialog';
-import { ApiError } from './api';
+import { api, ApiError } from './api';
+import { deleteLocalProject } from './localProjectStore';
 import { countLabel } from './toasts';
 import { unsupportedImportMessage } from './plainFailure';
 
@@ -147,13 +148,8 @@ export interface StartScreenImportCleanupHost {
    * destroyed its copies; rejects as `remove` does, leaving it listed.
    */
   destroy(remove: () => Promise<void>): Promise<void>;
-  /**
-   * Destroys the account's copy while it is at `expectedVersion`; the
-   * account refuses otherwise. Null signed out.
-   */
-  deleteAccountCopy: ((expectedVersion: number) => Promise<void>) | null;
-  /** As above for this device's copy; false when it is at another version. */
-  deleteDeviceCopy(expectedVersion: number): Promise<boolean>;
+  /** Whether there is an account, which may hold a copy too. */
+  signedIn: boolean;
   /** The account's copy is gone while this device's stays. */
   accountCopyGone(): void;
   setStatus(text: string, options: { refusal: true }): void;
@@ -161,13 +157,26 @@ export interface StartScreenImportCleanupHost {
   warn(message: string): void;
 }
 
+/** Deletes a project's copy in each store only while at a version. */
+export interface CopyDeletion {
+  /** The account's; it refuses (REVISION_CONFLICT) at another version. */
+  account(projectId: string, expectedVersion: number): Promise<void>;
+  /** This device's; false when it is at another version. */
+  device(projectId: string, expectedVersion: number): Promise<boolean>;
+}
+
+const STORED_COPIES: CopyDeletion = {
+  account: api.deleteProject,
+  device: deleteLocalProject
+};
+
 /** A copy was saved at another version since the cleanup looked: it stays. */
 class CopyEditedError extends Error {}
 
 /**
- * Destroys both copies of a project found untouched at `version`, each store
- * checking that version in the step that deletes, so an edit another tab or
- * device saves meanwhile is never deleted (#3159).
+ * Destroys both copies of `made`, found untouched, each store checking its
+ * version in the step that deletes, so an edit another tab or device saves
+ * meanwhile is never deleted (#3159).
  *
  * The account goes first, because only its answer can be lost or late:
  * - refused, failed or unanswered, this device's copy has not been touched;
@@ -178,11 +187,12 @@ class CopyEditedError extends Error {}
  */
 async function destroyUntouched(
   host: StartScreenImportCleanupHost,
-  version: number
+  made: { projectId: string; version: number },
+  copies: CopyDeletion
 ): Promise<void> {
-  if (host.deleteAccountCopy) {
+  if (host.signedIn) {
     try {
-      await host.deleteAccountCopy(version);
+      await copies.account(made.projectId, made.version);
     } catch (error) {
       if (!(error instanceof ApiError)) throw error;
       if (error.code === 'REVISION_CONFLICT') throw new CopyEditedError();
@@ -192,7 +202,7 @@ async function destroyUntouched(
   }
   let deleted = false;
   try {
-    deleted = await host.deleteDeviceCopy(version);
+    deleted = await copies.device(made.projectId, made.version);
   } finally {
     if (!deleted) host.accountCopyGone();
   }
@@ -214,7 +224,8 @@ export async function discardEmptyStartScreenImport(
   host: StartScreenImportCleanupHost,
   made: { projectId: string; version: number },
   files: File[],
-  statusAtStart: number
+  statusAtStart: number,
+  copies: CopyDeletion = STORED_COPIES
 ): Promise<boolean> {
   // A Shapr3D pair stops at its preview card and applies later; a lone
   // .shapr or a wrong set is refused before any preview, like a bad file.
@@ -246,7 +257,7 @@ export async function discardEmptyStartScreenImport(
   if ((await host.savedVersion()) !== made.version) return false;
   let said = message;
   try {
-    await host.destroy(() => destroyUntouched(host, made.version));
+    await host.destroy(() => destroyUntouched(host, made, copies));
   } catch (error) {
     // Edited elsewhere at the last moment: kept, like the edits above.
     if (error instanceof CopyEditedError) return false;

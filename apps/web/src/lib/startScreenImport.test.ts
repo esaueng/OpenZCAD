@@ -4,6 +4,7 @@ import {
   discardEmptyStartScreenImport,
   planStartScreenImport,
   projectNameForFile,
+  type CopyDeletion,
   type StartScreenImportCleanupHost,
   type StartScreenImportHost
 } from './startScreenImport';
@@ -252,34 +253,37 @@ describe('discardEmptyStartScreenImport', () => {
         await remove();
         library.delete(made.projectId);
       }),
-      // Each store as it really answers: compared and deleted in one step.
-      deleteAccountCopy: options.signedOut
-        ? null
-        : async (expectedVersion) => {
-            deletions.push('account');
-            options.beforeAccountDelete?.(stores);
-            if (stores.account === undefined)
-              throw new ApiError(404, 'Project not found.');
-            if (stores.account !== expectedVersion)
-              throw new ApiError(409, 'Newer.', 'REVISION_CONFLICT', {
-                currentVersion: stores.account
-              });
-            stores.account = undefined;
-            if (options.answerLost) throw new TypeError('Failed to fetch');
-          },
-      deleteDeviceCopy: async (expectedVersion) => {
+      signedIn: !options.signedOut,
+      accountCopyGone: vi.fn(),
+      setStatus: (text) => statuses.push(text),
+      warn: (message) => warnings.push(message)
+    };
+    // Each store as it really answers: compared and deleted in one step.
+    const copies: CopyDeletion = {
+      account: async (projectId, expectedVersion) => {
+        expect(projectId).toBe(made.projectId);
+        deletions.push('account');
+        options.beforeAccountDelete?.(stores);
+        if (stores.account === undefined)
+          throw new ApiError(404, 'Project not found.');
+        if (stores.account !== expectedVersion)
+          throw new ApiError(409, 'Newer.', 'REVISION_CONFLICT', {
+            currentVersion: stores.account
+          });
+        stores.account = undefined;
+        if (options.answerLost) throw new TypeError('Failed to fetch');
+      },
+      device: async (projectId, expectedVersion) => {
+        expect(projectId).toBe(made.projectId);
         deletions.push('device');
         options.beforeDeviceDelete?.(stores);
         if (options.deviceFails) throw new Error('storage blocked');
         if (stores.device !== expectedVersion) return false;
         stores.device = undefined;
         return true;
-      },
-      accountCopyGone: vi.fn(),
-      setStatus: (text) => statuses.push(text),
-      warn: (message) => warnings.push(message)
+      }
     };
-    return { host, library, statuses, warnings, stores, deletions };
+    return { host, library, statuses, warnings, stores, deletions, copies };
   }
 
   it('removes the project a refused DXF made and keeps the refusal on the Library', async () => {
@@ -288,7 +292,8 @@ describe('discardEmptyStartScreenImport', () => {
       run.host,
       made,
       [file('spline.dxf')],
-      1
+      1,
+      run.copies
     );
     expect(discarded).toBe(true);
     expect(run.host.goHome).toHaveBeenCalledOnce();
@@ -301,7 +306,13 @@ describe('discardEmptyStartScreenImport', () => {
   it('keeps a project the import added to', async () => {
     const run = harness({ open: { ...made, version: 2 } });
     expect(
-      await discardEmptyStartScreenImport(run.host, made, [file('a.dxf')], 1)
+      await discardEmptyStartScreenImport(
+        run.host,
+        made,
+        [file('a.dxf')],
+        1,
+        run.copies
+      )
     ).toBe(false);
     expect(run.host.goHome).not.toHaveBeenCalled();
     expect(run.library.size).toBe(2);
@@ -310,7 +321,13 @@ describe('discardEmptyStartScreenImport', () => {
   it('keeps the project when another one is open', async () => {
     const run = harness({ open: { projectId: 'project_before', version: 1 } });
     expect(
-      await discardEmptyStartScreenImport(run.host, made, [file('a.step')], 1)
+      await discardEmptyStartScreenImport(
+        run.host,
+        made,
+        [file('a.step')],
+        1,
+        run.copies
+      )
     ).toBe(false);
     expect(run.host.destroy).not.toHaveBeenCalled();
   });
@@ -318,7 +335,13 @@ describe('discardEmptyStartScreenImport', () => {
   it('waits out an import still running', async () => {
     const run = harness({ running: true });
     expect(
-      await discardEmptyStartScreenImport(run.host, made, [file('a.stl')], 1)
+      await discardEmptyStartScreenImport(
+        run.host,
+        made,
+        [file('a.stl')],
+        1,
+        run.copies
+      )
     ).toBe(false);
     expect(run.host.destroy).not.toHaveBeenCalled();
   });
@@ -330,7 +353,8 @@ describe('discardEmptyStartScreenImport', () => {
         run.host,
         made,
         [file('Gearbox.shapr'), file('export.step')],
-        1
+        1,
+        run.copies
       )
     ).toBe(false);
     expect(run.host.goHome).not.toHaveBeenCalled();
@@ -348,7 +372,8 @@ describe('discardEmptyStartScreenImport', () => {
         run.host,
         made,
         [file('Gearbox.shapr')],
-        1
+        1,
+        run.copies
       )
     ).toBe(true);
     expect([...run.library]).toEqual(['project_before']);
@@ -357,7 +382,13 @@ describe('discardEmptyStartScreenImport', () => {
   it('keeps a project edited and saved while Home closed it', async () => {
     const run = harness({ saved: 2 });
     expect(
-      await discardEmptyStartScreenImport(run.host, made, [file('a.dxf')], 1)
+      await discardEmptyStartScreenImport(
+        run.host,
+        made,
+        [file('a.dxf')],
+        1,
+        run.copies
+      )
     ).toBe(false);
     expect(run.host.destroy).not.toHaveBeenCalled();
     expect(run.statuses).toEqual([]);
@@ -366,7 +397,13 @@ describe('discardEmptyStartScreenImport', () => {
   it('keeps the project when Home could not close it', async () => {
     const run = harness({ homeLeaves: false });
     expect(
-      await discardEmptyStartScreenImport(run.host, made, [file('a.dxf')], 1)
+      await discardEmptyStartScreenImport(
+        run.host,
+        made,
+        [file('a.dxf')],
+        1,
+        run.copies
+      )
     ).toBe(false);
     expect(run.host.destroy).not.toHaveBeenCalled();
     expect(run.statuses).toEqual([]);
@@ -374,14 +411,26 @@ describe('discardEmptyStartScreenImport', () => {
 
   it('says the file was not imported when the import said nothing', async () => {
     const run = harness({ status: { text: 'Created a.', at: 1 } });
-    await discardEmptyStartScreenImport(run.host, made, [file('a.dxf')], 1);
+    await discardEmptyStartScreenImport(
+      run.host,
+      made,
+      [file('a.dxf')],
+      1,
+      run.copies
+    );
     expect(run.statuses).toEqual(['a.dxf was not imported.']);
   });
 
   it('says so when the project could not be removed', async () => {
     const run = harness({ destroyFails: true });
     expect(
-      await discardEmptyStartScreenImport(run.host, made, [file('a.dxf')], 1)
+      await discardEmptyStartScreenImport(
+        run.host,
+        made,
+        [file('a.dxf')],
+        1,
+        run.copies
+      )
     ).toBe(true);
     const said = `${refusal} Its empty project could not be removed.`;
     expect(run.statuses).toEqual([said]);
@@ -389,7 +438,13 @@ describe('discardEmptyStartScreenImport', () => {
   });
 
   const cleanUp = (run: ReturnType<typeof harness>) =>
-    discardEmptyStartScreenImport(run.host, made, [file('a.dxf')], 1);
+    discardEmptyStartScreenImport(
+      run.host,
+      made,
+      [file('a.dxf')],
+      1,
+      run.copies
+    );
 
   it('deletes the account copy, then this device’s', async () => {
     const run = harness();
