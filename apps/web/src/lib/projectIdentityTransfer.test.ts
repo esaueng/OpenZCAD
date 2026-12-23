@@ -43,6 +43,8 @@ import {
   LOCAL_PROJECT_DATABASE_NAME,
   LOCAL_PROJECT_DATABASE_VERSION
 } from './localProjectSchema';
+import { syncProjectMeasurements } from './measurementCloudSync';
+import { measurementEditedAt } from './measurementRecord';
 import { listLocalOnlyImportSources } from './importArchival';
 import { archiveAccountImportSources } from './accountImportSources';
 
@@ -453,6 +455,90 @@ describe('account identity transfer', () => {
     expect(
       (await listLocalProjects()).map((project) => project.projectId)
     ).toEqual([account.projectId]);
+  });
+
+  it('merges readings under a date an account clear can still outrank', async () => {
+    const source = renamed().document;
+    const account = adoptProjectDocument(
+      reidentifyProjectDocument(source, toProjectId('cached-account')),
+      toUserId('account')
+    );
+    await saveLocalProject(source);
+    await saveLocalProject(account);
+    const emptiedAt = '2026-01-03T00:00:00.000Z';
+    const display = {
+      unit: 'mm' as const,
+      precision: 2,
+      radialDisplay: 'diameter' as const
+    };
+    const emptied = {
+      version: 1,
+      projectId: source.projectId,
+      updatedAt: emptiedAt,
+      display,
+      measurements: []
+    };
+    // Only the precision of the empty list was changed since.
+    await saveProjectMeasurements({
+      ...emptied,
+      updatedAt: measurementEditedAt(emptied, []),
+      display: { ...display, precision: 4 }
+    });
+    await saveProjectMeasurements({
+      version: 1,
+      projectId: account.projectId,
+      updatedAt: '2026-01-02T00:00:00.000Z',
+      display,
+      measurements: [
+        {
+          id: 'edge:0',
+          kind: 'edge-length',
+          label: 'Edge 0',
+          targets: [],
+          result: { value: 1, dimension: 'length' },
+          quality: 'exact-kernel',
+          status: 'current',
+          sourceRevision: 1,
+          sourceUnit: 'mm',
+          visible: true
+        }
+      ]
+    });
+    await rekeyLocalProject(
+      {
+        ...source,
+        ownerUserId: account.ownerUserId,
+        editHistory: {
+          ...source.editHistory!,
+          actorUserId: account.ownerUserId
+        }
+      },
+      account.projectId
+    );
+    const merged = await loadProjectMeasurements(account.projectId);
+    expect(merged?.updatedAt).toBe(emptiedAt);
+    expect(merged?.measurements).toHaveLength(1);
+
+    const cleared = {
+      ...emptied,
+      projectId: account.projectId,
+      updatedAt: '2026-01-04T00:00:00.000Z'
+    };
+    const save = vi.fn();
+    await expect(
+      syncProjectMeasurements(
+        {
+          loadProjectMeasurements: async () => ({
+            revision: 1,
+            record: cleared
+          }),
+          saveProjectMeasurements: save
+        },
+        account.projectId,
+        merged
+      )
+    ).resolves.toEqual({ revision: 1, record: cleared, source: 'cloud' });
+    expect(save).not.toHaveBeenCalled();
   });
 
   it('preserves both histories when the local account cache contains different work', async () => {
