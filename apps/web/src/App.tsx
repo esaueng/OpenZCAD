@@ -1210,7 +1210,6 @@ import {
 } from './lib/libraryStatusToast';
 import { noticeName } from './lib/noticeName';
 import { signInOffered } from './lib/signInAvailability';
-import { noteProjectUsed, runStartImport } from './lib/startImportDiscard';
 import { droppedCommandNotice } from './lib/droppedCommandNotice';
 import { handOnRelease, keepDroppedPicture } from './lib/unplacedPicture';
 import { commandBarOpenAfterToggle } from './lib/assistantToggle';
@@ -4863,6 +4862,8 @@ export function App() {
    * status is set, not when the toast is raised.
    */
   const lastStatusAtRef = useRef(statusEntry.at);
+  /** Its text, which a Library import that added nothing restates. */
+  const lastStatusTextRef = useRef(statusEntry.text);
   /** The status stamp of a commit's outcome, which offers Undo while shown. */
   const [undoableStatusAt, setUndoableStatusAt] = useState<number | null>(null);
   /**
@@ -4890,6 +4891,7 @@ export function App() {
     ) => {
       const at = Date.now();
       lastStatusAtRef.current = at;
+      lastStatusTextRef.current = text;
       const next: StatusEntry = {
         text,
         ...(options?.detail ? { detail: options.detail } : {}),
@@ -5216,6 +5218,8 @@ export function App() {
    * pending from `cancelRequested`, and the run itself learns from the signal.
    */
   const importAbortRef = useRef<AbortController | null>(null);
+  /** The project each import under way started in. */
+  const importsInFlightRef = useRef<Array<string | null>>([]);
   const cancelImportRun = useCallback(() => {
     importAbortRef.current?.abort();
     // Flipped synchronously so the card acknowledges the press while worker
@@ -9796,25 +9800,45 @@ export function App() {
     }
     if (editDisabledReason) return;
     pendingStartImportRef.current = null;
-    // When that import fails, the empty project made for it goes too, and
-    // the library it came from says why.
-    const manager = managerRef.current;
-    void runStartImport({
-      made: doc,
-      host: fileImportHost(),
-      run: (host) => handleImportFiles(pending.files, host),
-      open: () =>
-        manager === managerRef.current && !editDisabledReasonRef.current
-          ? (manager?.document ?? null)
-          : null,
-      discard: (message) => discardStartImportRef.current(doc, message)
+    const made = managerRef.current?.document ?? doc;
+    const statusAt = lastStatusAtRef.current;
+    void handleImportFiles(pending.files).then(async () => {
+      // #2246: nothing imported leaves no empty project in the Library.
+      const { trashEmptyStartScreenImport } =
+        await import('./lib/startScreenImport');
+      await trashEmptyStartScreenImport(
+        {
+          current: () => managerRef.current?.document ?? null,
+          busy: () =>
+            importAbortRef.current !== null ||
+            accountSavePendingRef.current ||
+            importsInFlightRef.current.includes(made.projectId),
+          saved: () => loadLocalProjectSummary(made.projectId),
+          lastStatus: () => ({
+            text: lastStatusTextRef.current,
+            at: lastStatusAtRef.current
+          }),
+          goHome: async () => {
+            const isCurrent = beginProjectNavigation();
+            await handleGoHome(isCurrent);
+            return isCurrent;
+          },
+          moveToTrash: (projectId) =>
+            persistOrganization(projectId, (current) =>
+              applyOrganizationUpdate(current, { status: 'deleted' })
+            ),
+          setStatus,
+          // The status line says the same.
+          warn: (message) => warnInLibrary(message, lastStatusAtRef.current)
+        },
+        made,
+        pending.files,
+        statusAt
+      );
     });
     // handleImportFiles is this render's, which holds the new document.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [doc?.projectId, editDisabledReason]);
-  // The import can outlast this render, and with it who is signed in.
-  const discardStartImportRef = useRef(discardFailedStartImport);
-  discardStartImportRef.current = discardFailedStartImport;
   const parameterEditDisabledReasonRef = useRef(parameterEditDisabledReason);
   parameterEditDisabledReasonRef.current = parameterEditDisabledReason;
   const drawingEditDisabledReasonRef = useRef(drawingEditDisabledReason);
@@ -10428,7 +10452,6 @@ export function App() {
    * the asking tab sends the user back here instead of saying to wait.
    */
   async function prepareProjectYield(): Promise<boolean | 'save-failed'> {
-    noteProjectUsed();
     if (
       projectYieldBlockedRef.current ||
       projectYieldingRef.current ||
@@ -20894,9 +20917,7 @@ export function App() {
   }
 
   async function handleGoHome(
-    isCurrent: () => boolean = beginProjectNavigation(),
-    /** Runs as the project closes, before the shelf without it is listed. */
-    onClosed?: () => Promise<void>
+    isCurrent: () => boolean = beginProjectNavigation()
   ) {
     const endDeparture = departureEnd(isCurrent);
     try {
@@ -20966,13 +20987,11 @@ export function App() {
         sessionRef.current && !accountProjectListReached
       );
       if (listingPending) setAccountListingPending(true);
-      const closed = onClosed?.();
       try {
         // The flush above just started this project's card upload. The shelf
         // already shows the card; the listing behind it is read once the upload
         // settles, so it names that card rather than the one it replaced.
         await settleThumbnailUploads();
-        await closed;
         if (!isCurrent()) return;
         const listed = await loadProjectSummaries(
           sessionRef.current?.userId ?? null
@@ -23777,7 +23796,7 @@ export function App() {
     });
   }
 
-  async function handleImportFile(file: File, host: FileImportHost) {
+  async function handleImportFile(file: File) {
     if (!managerRef.current || !doc || !ensureCanEdit('import geometry')) {
       return;
     }
@@ -23799,7 +23818,7 @@ export function App() {
     if (lowerName.endsWith('.dxf')) {
       try {
         const { importDxfFile } = await fileImportRun();
-        await importDxfFile(host, file, importManager);
+        await importDxfFile(fileImportHost(), file, importManager);
       } catch (error) {
         setStatus(errorMessage(error, `Could not import ${file.name}.`));
       }
@@ -23808,7 +23827,7 @@ export function App() {
     if (!/\.(?:stl|step|stp|igs|iges|3mf|obj|glb|ply)$/i.test(file.name)) {
       const { unsupportedImportMessage } =
         await import('./lib/importFailureText');
-      host.refuseImportOnCard(file.name, unsupportedImportMessage(file.name));
+      refuseImportOnCard(file.name, unsupportedImportMessage(file.name));
       return;
     }
 
@@ -23827,7 +23846,7 @@ export function App() {
       // availability on the lock stranded the switch the e2e
       // outlive-its-project specs perform (PR #349 R-C2).
       const abort = startImportAbort();
-      const progress = host.createImportProgressSink();
+      const progress = createImportProgressSink();
       const cleanup: { failure: unknown } = { failure: null };
       progress.start({
         fileName: file.name,
@@ -23841,7 +23860,7 @@ export function App() {
         }
         progress.update({ phase: 'reading', fraction: null });
         const { importStlFile } = await fileImportRun();
-        await importStlFile(host, {
+        await importStlFile(fileImportHost(), {
           file,
           contentType,
           importManager,
@@ -23880,12 +23899,22 @@ export function App() {
         setStatus(errorMessage(error, `${file.name} import failed.`));
         return;
       }
-      await run.importMeshFile(host, file, contentType, importManager);
+      await run.importMeshFile(
+        fileImportHost(),
+        file,
+        contentType,
+        importManager
+      );
       return;
     }
 
     const { importCadFileFromHost } = await stepImportRun();
-    await importCadFileFromHost(host, file, contentType, importManager);
+    await importCadFileFromHost(
+      fileImportHost(),
+      file,
+      contentType,
+      importManager
+    );
   }
 
   /** What a DXF, STL or mesh import (`lib/fileImportRun`) reads and does. */
@@ -24044,25 +24073,6 @@ export function App() {
     );
   }
 
-  /**
-   * See `runStartImport`: back to the library, and the project is gone. It
-   * goes as it closes, off the shelf before the shelf is drawn, so nobody
-   * can open or rename it there first. Its save failing keeps it open.
-   */
-  function discardFailedStartImport(made: ProjectDocument, message: string) {
-    void handleGoHome(undefined, async () => {
-      setProjects((current) =>
-        current.filter((project) => project.projectId !== made.projectId)
-      );
-      setImportRun(null);
-      // The import's own status, which names no file, is said by this.
-      warnInLibrary(message, lastStatusAtRef.current);
-      await settleThumbnailUploads();
-      // One that cannot be deleted is listed again, and can be from there.
-      await destroyProjects([made]).catch(() => undefined);
-    });
-  }
-
   /** Asks where a Library import's project goes; null when canceled. */
   function chooseImportStorage(
     projectName: string
@@ -24123,8 +24133,19 @@ export function App() {
     return false;
   }
 
-  /** `host` is a library import's own, which hears how it ended. */
-  async function handleImportFiles(files: File[], host = fileImportHost()) {
+  /** Imports under way, which a Library import's cleanup waits out. */
+  async function handleImportFiles(files: File[]) {
+    const inFlight = importsInFlightRef.current;
+    const projectId = managerRef.current?.document.projectId ?? null;
+    inFlight.push(projectId);
+    try {
+      await importFiles(files);
+    } finally {
+      inFlight.splice(inFlight.indexOf(projectId), 1);
+    }
+  }
+
+  async function importFiles(files: File[]) {
     // The files belong to the project on screen now. Loading the naming
     // helper can outlast a switch to another project, whose manager the
     // import below would otherwise read and write. A newer revision of the
@@ -24142,13 +24163,13 @@ export function App() {
     const shaprFiles = files.filter((file) => /\.shapr$/i.test(file.name));
     if (shaprFiles.length === 0) {
       if (files.length !== 1) {
-        host.refuseImportOnCard(
+        refuseImportOnCard(
           countLabel(files.length, 'file', 'files'),
           'Select one STEP or mesh file, or one .shapr + STEP pair.'
         );
         return;
       }
-      await handleImportFile(files[0]!, host);
+      await handleImportFile(files[0]!);
       return;
     }
     const stepFiles = files.filter((file) =>
@@ -24172,7 +24193,7 @@ export function App() {
     ) {
       return;
     }
-    await run.previewShaprPair(host, shaprFiles[0]!, stepFiles[0]!);
+    await run.previewShaprPair(fileImportHost(), shaprFiles[0]!, stepFiles[0]!);
   }
 
   async function applyShaprImport() {
@@ -25712,7 +25733,6 @@ export function App() {
   }
 
   desktopMenuHandlerRef.current = (command) => {
-    noteProjectUsed();
     switch (command) {
       case 'open-model':
         // #2233: refused before the native picker, as the File menu is.
