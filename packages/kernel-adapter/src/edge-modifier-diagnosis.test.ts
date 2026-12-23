@@ -200,16 +200,17 @@ describe('edge modifier failure diagnosis', { timeout: 60_000 }, () => {
     expect(limit).toBe(18);
     expect(kernel.edgeLength(edge)).toBe(30);
 
-    // The ceiling is a bound, not a radius to repeat back: the kernel refuses
-    // 18 itself — the 18-wide support face would round away entirely — so the
-    // message may quote it as a limit but must quote a probed size as the
-    // thing that works. Just under it the round is real: r17.999 is a valid
+    // The ceiling is not a radius to repeat back: it is measured on one face,
+    // so the message must quote a probed size as the thing that works. Here it
+    // is the real limit. Just past it the kernel refuses, and at 18 itself the
+    // 18-wide support face rounds away entirely: refused up to Remus 2026.3.41,
+    // built since remus#2932. At it and just under it the round is a valid
     // closed solid inside the input's box that removes exactly
-    // (1 - pi/4) r^2 x 30. Before Remus #926 the bounds guard refused it,
+    // (1 - pi/4) r^2 x 30. Before Remus #926 the bounds guard refused r17.999,
     // because the round's cylinder face reported a full-circle box reaching
     // 36 across an 18 x 24 section; that refusal was false.
     expect(() =>
-      kernel.fillet(box, Uint32Array.from([edge]), limit!)
+      kernel.fillet(box, Uint32Array.from([edge]), limit! + 1e-3)
     ).toThrow();
     const nearCeiling = limit! - 1e-3;
     const rounded = applyEdgeModifier(
@@ -228,7 +229,7 @@ describe('edge modifier failure diagnosis', { timeout: 60_000 }, () => {
       kernel.volume(box, MEASUREMENT_DEFLECTION) -
         kernel.volume(rounded!, MEASUREMENT_DEFLECTION)
     ).toBeCloseTo((1 - Math.PI / 4) * nearCeiling ** 2 * 30, 6);
-    for (const radius of [nearCeiling, 15]) {
+    for (const radius of [limit!, nearCeiling, 15]) {
       const accepted = applyEdgeModifier(kernel, box, [edge], 'fillet', radius);
       expect(accepted).not.toBeNull();
       expect(kernel.validateSolid(accepted!)).toBe(0);
@@ -258,15 +259,11 @@ describe('edge modifier failure diagnosis', { timeout: 60_000 }, () => {
     );
     // The ladder's rung (9) is raised toward the request over round sizes:
     // 15 builds and 20 refuses; a finer pass in the same six-call budget
-    // then finds 17.5 and 17.75 build while 18 (the face width) refuses.
-    // A single pass used to stop at 15 with calls to spare (QA 2026-11-14).
-    expect(message).toContain(
-      'Try a smaller radius: radius 17.75 builds here.'
-    );
-    // The ceiling aimed the ladder but must not be quoted: it is not a size
-    // that works, and on other bodies it is not even a bound — see the plate
-    // test below.
-    expect(message).not.toContain('18');
+    // then finds that 17.5 and 18, the whole face, build. A single pass used
+    // to stop at 15 with calls to spare (QA 2026-11-14). 18 is quoted because
+    // it was built, not because the kernel named it: on other bodies its
+    // ceiling is not even a bound — see the plate test below.
+    expect(message).toContain('Try a smaller radius: radius 18 builds here.');
     // The structural claims must not be reached: this edge rounds fine.
     expect(message).not.toMatch(/Closed rim edges|partial revolve/);
   });
@@ -276,8 +273,8 @@ describe('edge modifier failure diagnosis', { timeout: 60_000 }, () => {
    * face its cascade stopped on FIRST, so it moves with the requested size
    * and is not an upper bound on what works. A 50x50x2 plate is the case
    * that proves it: r60 is refused with `available radius 50` and r30 on the
-   * same edge with `available radius 2`, while r2 itself still refuses. So
-   * the message may quote only a size the ladder actually built.
+   * same edge with `available radius 2`. So the message may quote only a size
+   * the ladder actually built.
    */
   it('never quotes a ceiling the kernel has not proved', () => {
     const kernel = new RemusKernel();
@@ -295,11 +292,23 @@ describe('edge modifier failure diagnosis', { timeout: 60_000 }, () => {
     const atSixty = refusalAt(60);
     expect(blendCliffLimit(atSixty)).toBe(50);
     // Not monotone, and not a bound: the same edge reports a 25x smaller
-    // ceiling one size down, and even that ceiling refuses.
+    // ceiling one size down. That one is the plate's thickness and builds
+    // since remus#2932, taking the whole side face; anything past it refuses.
     expect(blendCliffLimit(refusalAt(30))).toBe(2);
     expect(applyEdgeModifier(kernel, plate, [edge], 'fillet', 40)).toBeNull();
     expect(applyEdgeModifier(kernel, plate, [edge], 'fillet', 5)).toBeNull();
-    expect(applyEdgeModifier(kernel, plate, [edge], 'fillet', 2)).toBeNull();
+    expect(
+      applyEdgeModifier(kernel, plate, [edge], 'fillet', 2.001)
+    ).toBeNull();
+    const whole = applyEdgeModifier(kernel, plate, [edge], 'fillet', 2);
+    expect(whole).not.toBeNull();
+    expect(kernel.validateSolid(whole!)).toBe(0);
+    expect(
+      Math.abs(
+        kernel.volume(whole!, MEASUREMENT_DEFLECTION) -
+          (50 * 50 * 2 - 50 * (1 - Math.PI / 4) * 2 ** 2)
+      )
+    ).toBeLessThan(1e-9);
 
     const message = edgeModifierFailureMessage(
       kernel,
@@ -781,12 +790,14 @@ describe('fillet suggestion on a thin plate', () => {
         reported = m;
       }
     );
-    // The premise: 8 is refused, and so is 6 — the round would consume the
-    // whole front face — while 5 builds, so the ladder's first rung (half the
-    // kernel's ceiling of 6) is well short of what works.
+    // The premise: 8 is refused, and so is anything past 6, where the round
+    // has consumed the whole front face, while 5 builds, so the ladder's first
+    // rung (half the kernel's ceiling of 6) is well short of what works.
     expect(refused).toBeNull();
     expect(blendCliffLimit(reported)).toBe(6);
-    expect(applyEdgeModifier(kernel, plate, [edge], 'fillet', 6)).toBeNull();
+    expect(
+      applyEdgeModifier(kernel, plate, [edge], 'fillet', 6.001)
+    ).toBeNull();
     expect(
       applyEdgeModifier(kernel, plate, [edge], 'fillet', 5)
     ).not.toBeNull();
@@ -811,8 +822,8 @@ describe('fillet suggestion on a thin plate', () => {
       reported
     );
     const quoted = Number(/radius ([\d.]+) builds here/.exec(message)?.[1]);
-    expect(quoted).toBeGreaterThan(5);
-    expect(quoted).toBeLessThan(6);
+    // Up to Remus 2026.3.41 this stopped short of 6; the whole face builds now.
+    expect(quoted).toBe(6);
     // And it is a size that was built, not an estimate.
     const rounded = applyEdgeModifier(kernel, plate, [edge], 'fillet', quoted);
     expect(rounded).not.toBeNull();

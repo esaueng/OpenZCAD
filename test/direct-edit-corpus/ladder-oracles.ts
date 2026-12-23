@@ -19,7 +19,6 @@ import {
 import { census, type Session } from '../support/combination-matrix';
 import { cornerVolumeChange, vec } from '../support/combination-oracle';
 import type { Ladder } from './distance-ladder';
-import { LADDER_SOURCE_REFUSAL_PINS } from './pins';
 import {
   BASE_CHAMFER,
   BOX,
@@ -327,7 +326,7 @@ async function assertOffset(
   // A positive overlap is enough to build the source union. Keep the boss
   // underside inside the plate even at the 0.1 mm remaining-wall step.
   const embed = ladder.part === 'C' ? Math.min(EMBED, depth / 2) : EMBED;
-  const rebuild = referencePart(session, ladder.part, {
+  const source = await referencePart(session, ladder.part, {
     depth,
     embed,
     postHeight:
@@ -340,19 +339,6 @@ async function assertOffset(
           ? -distance
           : 0)
   });
-  const refusalPin = LADDER_SOURCE_REFUSAL_PINS.find(
-    (pin) =>
-      pin.distance === distance &&
-      pin.targets.some((target) => target === `${ladder.part}/${ladder.target}`)
-  );
-  if (refusalPin) {
-    await expect(rebuild).rejects.toMatchObject({
-      message: refusalPin.message,
-      kernelRefusal: refusalPin.kernelRefusal
-    });
-    return;
-  }
-  const source = await rebuild;
   expectVolume(after.volume, source.body.volume);
   expect(faceCensus(after)).toEqual(faceCensus(source.body));
 }
