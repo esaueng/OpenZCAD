@@ -4960,6 +4960,7 @@
   border-radius: 0;
 }
 
+.compact-panel-list :is(.configuration-health, .configuration-health-slot),
 .compact-panel-list .param-create-close,
 .compact-panel-list .configuration-export,
 .compact-panel-list .param-clearance > .row-more {
@@ -5022,6 +5023,13 @@
 .compact-panel-list .revision-actions {
   gap: 0;
   opacity: 1;
+}
+
+/* Their first icon stands under the name, not a button's padding past it. */
+.compact-panel-list
+  .revision-row.is-open
+  :is(.revision-actions, .revision-detail-actions) {
+  margin-left: calc(-1 * var(--sp-2));
 }
 
 /* A closed row is its name and time: Preview, Restore and Branch on every

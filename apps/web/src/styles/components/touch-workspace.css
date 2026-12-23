@@ -333,6 +333,12 @@
   border-radius: var(--radius-lg);
 }
 
+/* Past the panel rail: from the stage's edge, the open card's Minimize lay
+   under the rail's last button, and a tap on it opened Comments. */
+.app-shell[data-tablet] .workspace-tour {
+  left: var(--tablet-rail);
+}
+
 .app-shell[data-tablet] .compact-segments > .compact-segment {
   flex: 1 1 0;
   flex-direction: column;

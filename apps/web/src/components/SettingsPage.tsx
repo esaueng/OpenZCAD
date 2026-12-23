@@ -156,6 +156,7 @@ import { ActivityLogSettings } from './ActivityLogSettings';
 import { useLayoutPreference } from '../hooks/useWorkspaceShell';
 import { TOUCH_ONLY_QUERY, useMediaQuery } from '../hooks/useMediaQuery';
 import { isRoutineSave } from '../lib/settingsSaveStatus';
+import { signInOffered } from '../lib/signInAvailability';
 import type { LayoutPreference } from '../lib/layoutPreference';
 import { useToolNamesMode } from '../hooks/useInspectPalette';
 import type { ToolNamesMode } from '../lib/inspectPalette';
@@ -1043,6 +1044,15 @@ export function SettingsPage({
   const pageRef = useRef<HTMLDivElement>(null);
   const brandRef = useRef<HTMLButtonElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
+  // A touch layout fades a routine message out. The words of the next save
+  // are often the same, and an animation that has ended does not run again
+  // for them, so only the first change was ever confirmed: each one starts
+  // the fade over.
+  const messageRef = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    for (const fade of messageRef.current?.getAnimations?.() ?? [])
+      fade.currentTime = 0;
+  }, [message, settings]);
   const searchRef = useRef<HTMLInputElement>(null);
   const scrollTopRef = useRef(
     initialSection === undefined ? initialViewState.scrollTop : 0
@@ -1836,6 +1846,7 @@ export function SettingsPage({
             {compactMode === 'section' ? activeLabel : 'Settings'}
           </h1>
           <span
+            ref={messageRef}
             className="settings-save-message"
             data-tone={isRoutineSave(message) ? 'saved' : undefined}
             // Compact shows this line too; while a field's own alert says
@@ -1870,6 +1881,10 @@ export function SettingsPage({
                 if (event.key === 'Enter') {
                   // The first result: opened on the phone, and on the
                   // desktop, where it already shows, its control takes focus.
+                  // The key is spent here: left to go on, it also pressed the
+                  // button that focus had just reached, and a search for
+                  // "sign out" signed out.
+                  event.preventDefault();
                   const first = compactResults[0];
                   if (first)
                     openCompactSection(
@@ -2571,7 +2586,15 @@ export function SettingsPage({
                 onChange={patchAssistant}
               />
 
-              <LiveAgentSessionList />
+              <LiveAgentSessionList
+                signedIn={session !== null}
+                signInAvailable={signInOffered(
+                  authConfig,
+                  authConfigStatus,
+                  desktopApp || iosApp
+                )}
+                workspaceOpen={workspaceOpen}
+              />
 
               {assistantPersonalRowsShown(settings.assistant) ? (
                 <>

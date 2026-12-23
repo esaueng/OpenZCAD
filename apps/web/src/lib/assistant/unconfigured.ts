@@ -1,3 +1,7 @@
+/** Signed out where the server has no sign-in: nothing here can ask it. */
+export const ASSISTANT_NOT_ON_SERVER =
+  'The assistant is not available on this server. Verified recipes still work.';
+
 /**
  * What the assistant says when no model provider is configured.
  *
@@ -25,6 +29,6 @@ export function unconfiguredAssistantMessage({
   return signedIn
     ? 'The assistant is not configured for this deployment. Add a token in Settings → AI Assistant.'
     : !signInOffered
-      ? 'The assistant is not available on this server. Verified recipes still work.'
+      ? ASSISTANT_NOT_ON_SERVER
       : 'Sign in and add a personal token in Settings → AI Assistant to use the assistant.';
 }

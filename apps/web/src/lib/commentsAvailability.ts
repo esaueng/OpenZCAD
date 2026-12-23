@@ -5,3 +5,7 @@
  */
 export const ENCRYPTED_COMMENTS_UNAVAILABLE =
   'Comments are not available on encrypted projects yet.';
+
+/** Where the server has no sign-in, there is no account to save to. */
+export const COMMENTS_NEED_ACCOUNT =
+  'Comments need an account, which this server does not offer.';

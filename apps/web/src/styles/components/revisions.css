@@ -153,7 +153,7 @@
   justify-items: start;
   gap: 4px;
   grid-column: 1 / -1;
-  grid-row: 3;
+  grid-row: 4;
   margin: 0;
   color: var(--color-text-muted);
   font-size: var(--fs-mini);
@@ -258,12 +258,12 @@
   bottom: 0;
 }
 
-/* An opened row says more under its name; its actions take a line of their
-   own there. */
+/* An opened row's actions take a line of their own, straight under its name
+   and before its details: past those, a phone's sheet ended above them. */
 .revision-row.is-open > .revision-actions {
   position: static;
   grid-column: 1 / -1;
-  grid-row: 4;
+  grid-row: 3;
 }
 
 /* In a narrow panel the words stand alone. */

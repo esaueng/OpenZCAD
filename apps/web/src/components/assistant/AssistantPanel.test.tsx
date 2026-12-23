@@ -1704,6 +1704,37 @@ describe('the stream as a record', () => {
     expect(screen.queryByText(/offline/)).toBeNull();
   });
 
+  it('does not blame the network where the server has no sign-in', async () => {
+    window.localStorage.clear();
+    // Signed out, the Worker answers the status check with a 401.
+    render(
+      <AssistantPanel
+        document={doc}
+        selection={{ bodyIds: [], featureIds: [], topologies: [] }}
+        onApply={vi.fn().mockResolvedValue(true)}
+        onPreview={vi.fn().mockResolvedValue({ ok: true })}
+        collapsed={false}
+        onCollapsedChange={vi.fn()}
+        confirmDestructive
+        signInOffered={false}
+        onSignIn={vi.fn()}
+      />
+    );
+    expect(
+      await screen.findByText(
+        'The assistant is not available on this server. Verified recipes still work.'
+      )
+    ).toBeVisible();
+    expect(screen.queryByText(/can't be reached|sign in/i)).toBeNull();
+    // What is offered works: nothing under it is dimmed.
+    expect(screen.getByText('Works without the assistant')).toBeVisible();
+    const openers = window.document.querySelectorAll<HTMLButtonElement>(
+      '.assistant-suggestion'
+    );
+    expect(openers.length).toBeGreaterThan(0);
+    expect([...openers].every((opener) => !opener.disabled)).toBe(true);
+  });
+
   it('offers signing in, and only what works without it, to a signed-out ask', async () => {
     window.localStorage.clear();
     const onSignIn = vi.fn();

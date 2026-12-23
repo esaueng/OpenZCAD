@@ -3731,6 +3731,27 @@ describe('StartScreen rename and import (design review I13, I14)', () => {
     expect(screen.getByText(localProject.name)).toBeInTheDocument();
   });
 
+  it('returns to the tile on Enter, but leaves a click elsewhere its focus', () => {
+    const onRename = vi.fn().mockResolvedValue(true);
+    renderStartScreen({ onRename });
+    const open = () => document.querySelector<HTMLElement>('.start-tile-open')!;
+    const field = startRename(localProject.name);
+    fireEvent.change(field, { target: { value: 'Bracket v2' } });
+    fireEvent.keyDown(field, { key: 'Enter' });
+    expect(open()).toHaveFocus();
+
+    // A press on Search saved the name and put the focus on the tile, so
+    // what was typed next went nowhere.
+    const again = startRename(localProject.name);
+    fireEvent.change(again, { target: { value: 'Bracket v3' } });
+    const focus = vi.spyOn(open(), 'focus');
+    const search = screen.getByLabelText('Search projects');
+    search.focus();
+    expect(onRename).toHaveBeenLastCalledWith(localProject, 'Bracket v3');
+    expect(focus).not.toHaveBeenCalled();
+    expect(search).toHaveFocus();
+  });
+
   it('says when another project already has the typed name', () => {
     renderStartScreen({
       projects: [localProject, lid],

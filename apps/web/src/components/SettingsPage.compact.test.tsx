@@ -15,6 +15,7 @@ import { defaultAppSettings } from '../lib/appSettings';
 import { COMPACT_ENTRIES } from '../lib/actions/registry';
 import { loadAssistantStatus } from '../lib/assistantStream';
 import {
+  PROFILE_CONNECTED,
   SAVED_ON_DEVICE,
   SAVED_TO_PROFILE,
   SAVING_TO_PROFILE
@@ -160,7 +161,8 @@ describe('what Settings’ head says of a save', () => {
     for (const message of [
       SAVED_ON_DEVICE,
       SAVING_TO_PROFILE,
-      SAVED_TO_PROFILE
+      SAVED_TO_PROFILE,
+      PROFILE_CONNECTED
     ]) {
       const { unmount } = renderCompact({ message });
       expect(said()).toHaveTextContent(message);
@@ -169,6 +171,26 @@ describe('what Settings’ head says of a save', () => {
     }
     renderCompact({ message: 'That code has expired. Send a new one.' });
     expect(said()).not.toHaveAttribute('data-tone');
+  });
+
+  it('says each save again, not only the first', () => {
+    // Its text and tone are the same from one save to the next, so the
+    // finished fade held the line at nothing.
+    const { rerender, props } = renderCompact({ message: SAVED_ON_DEVICE });
+    const fade = { currentTime: 2_600 };
+    said().getAnimations = () => [fade as unknown as Animation];
+    rerender(<SettingsPage {...props} />);
+    expect(fade.currentTime).toBe(2_600);
+    rerender(
+      <SettingsPage
+        {...props}
+        settings={{
+          ...props.settings,
+          general: { ...props.settings.general, reopenLastProject: false }
+        }}
+      />
+    );
+    expect(fade.currentTime).toBe(0);
   });
 });
 

@@ -2,9 +2,10 @@ import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { RotateCcw, Search, X } from 'lucide-react';
 import { KEYMAP_LIMITS, type KeymapOverrides } from '@openzcad/shared';
 import {
-  bindingConflict,
+  bindingHolders,
   bindingRefusal,
   chordFromEvent,
+  chordTaken,
   KEYMAP_COMMANDS,
   KEYMAP_GROUPS,
   referenceKeyLabel,
@@ -30,33 +31,34 @@ function shownChord(chord: string): string {
   return referenceKeyShown(referenceKeyLabel(chord));
 }
 
-/** The overrides with `chord` taken from every command `id` clashes with. */
-function chordFreed(
+/** The overrides with `chords` taken from every command `id` clashes with. */
+function chordsFreed(
   overrides: KeymapOverrides,
   id: string,
-  chord: string
+  chords: readonly string[]
 ): KeymapOverrides {
-  let next = overrides;
-  for (;;) {
-    const keymap = resolveKeymap(next);
-    const holder = bindingConflict(keymap, id, chord);
-    if (!holder) return next;
-    next = withBindings(
-      next,
-      holder.id,
-      keymap.bindings(holder.id).filter((bound) => bound !== chord)
+  const keymap = resolveKeymap(overrides);
+  return chords
+    .flatMap((chord) => bindingHolders(keymap, id, chord))
+    .reduce(
+      (next, holder) =>
+        withBindings(
+          next,
+          holder.id,
+          keymap.bindings(holder.id).filter((bound) => !chords.includes(bound))
+        ),
+      overrides
     );
-  }
 }
 
 /**
  * Settings' remapping table: every command in the keymap registry, with its
  * live keys, a way to add or remove one, and a reset per command and for all
- * of them. A key that is already taken is refused with the command that holds
- * it named, rather than silently moved: Replace beside the refusal moves it,
- * in the one change that makes the binding. Reset follows the same rule: a
- * default another command now holds is refused by name, and the command keeps
- * its current keys rather than falling silently to Unassigned.
+ * of them. A key that is already taken is refused with every command that
+ * holds it named, rather than silently moved: Replace beside the refusal
+ * moves it, in the one change that makes the binding. Reset follows the same
+ * rule: a default another command now holds is refused by name, and the
+ * command keeps its current keys rather than falling silently to Unassigned.
  */
 export function KeymapEditor({
   overrides,
@@ -125,11 +127,11 @@ export function KeymapEditor({
       setRefusal({
         id: command.id,
         message: refused,
-        ...(bindingConflict(keymap, command.id, chord) &&
+        ...(bindingHolders(keymap, command.id, chord).length > 0 &&
         bindings.length < KEYMAP_LIMITS.chordsPerCommand
           ? {
               replaced: withBindings(
-                chordFreed(overrides, command.id, chord),
+                chordsFreed(overrides, command.id, [chord]),
                 command.id,
                 [...bindings, chord]
               )
@@ -247,7 +249,17 @@ export function KeymapEditor({
                                 // Kept from the capture's blur, which would
                                 // take the prompt away under the press.
                                 onMouseDown={(event) => event.preventDefault()}
-                                onClick={() => {
+                                onClick={(event) => {
+                                  // This button goes with the refusal it
+                                  // answers; the row's Add key has the focus
+                                  // after any other key is made, so it does
+                                  // here (it fell to <body>).
+                                  event.currentTarget
+                                    .closest('.settings-control-row')
+                                    ?.querySelector<HTMLElement>(
+                                      '.keymap-actions button'
+                                    )
+                                    ?.focus({ preventScroll: true });
                                   setCapturing(null);
                                   setRefusal(null);
                                   if (refused.replaced)
@@ -326,18 +338,24 @@ export function KeymapEditor({
                               className="secondary"
                               aria-label={`Reset ${command.label}`}
                               onClick={() => {
-                                const taken = command.defaults.find((chord) =>
-                                  bindingConflict(keymap, command.id, chord)
+                                // Every default another command holds, and
+                                // each of its holders: Replace takes them all.
+                                const taken = command.defaults.flatMap(
+                                  (chord) =>
+                                    chordTaken(
+                                      chord,
+                                      bindingHolders(keymap, command.id, chord)
+                                    ) ?? []
                                 );
-                                if (taken) {
+                                if (taken.length > 0) {
                                   setRefusal({
                                     id: command.id,
-                                    message: `${shownChord(taken)} is used by ${bindingConflict(keymap, command.id, taken)?.label}.`,
+                                    message: taken.join(' '),
                                     replaced: withoutOverride(
-                                      command.defaults.reduce(
-                                        (next, chord) =>
-                                          chordFreed(next, command.id, chord),
-                                        overrides
+                                      chordsFreed(
+                                        overrides,
+                                        command.id,
+                                        command.defaults
                                       ),
                                       command.id
                                     )

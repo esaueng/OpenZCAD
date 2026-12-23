@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   Ellipsis,
   Eye,
@@ -293,6 +293,11 @@ export function RevisionsPanel({
   // The row a press opened: its details and labelled actions show without
   // hover (design review I82, I87).
   const [openId, setOpenId] = useState<string | null>(null);
+  const openRowRef = useRef<HTMLDivElement>(null);
+  // Opened near the foot of the list, a row grew past it.
+  useEffect(() => {
+    if (openId) openRowRef.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [openId]);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const rowMenu = useRowMenu();
   // Under a finger in the regular layout a row has one More button; the
@@ -408,6 +413,7 @@ export function RevisionsPanel({
         return (
           <div
             key={checkpoint.checkpointId}
+            ref={open ? openRowRef : null}
             onContextMenu={(event) => rowMenu.openAt(event, menu)}
             className={`revision-row${index === 0 ? ' latest' : ''}${open ? ' is-open' : ''}${previewing ? ' is-previewing' : ''}`}
             onClick={(event) => {

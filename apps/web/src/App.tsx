@@ -908,7 +908,10 @@ import {
   LIVE_SESSION_CONNECTING,
   LiveSessionNotice
 } from './components/LiveSessionNotice';
-import { ENCRYPTED_COMMENTS_UNAVAILABLE } from './lib/commentsAvailability';
+import {
+  COMMENTS_NEED_ACCOUNT,
+  ENCRYPTED_COMMENTS_UNAVAILABLE
+} from './lib/commentsAvailability';
 import type { MemberCommentContext } from './lib/memberComments';
 import {
   COMMENT_OWNER_RETRY_MS,
@@ -2687,6 +2690,7 @@ import type { SyncEntry } from './lib/syncRun';
 import { useGeometryWorker } from './hooks/useGeometryWorker';
 import { useProjectView } from './hooks/useProjectView';
 import { useAppSettingsSync } from './hooks/useAppSettingsSync';
+import { PROFILE_CONNECTED } from './lib/settingsSaveStatus';
 import { pageTitle, usePageTitle } from './hooks/usePageTitle';
 import {
   useDirectEditCommit,
@@ -19254,7 +19258,7 @@ export function App() {
         setCloudProjectIds(kept.cloudProjectIds());
         setAccountProjectListReached(listed.remoteReached);
       }
-      setSettingsMessage('Cloud profile connected.');
+      setSettingsMessage(PROFILE_CONNECTED);
       setStatus(LIBRARY_MODE_STATUS.cloudReady);
     } catch {
       accountKnown();
@@ -42219,6 +42223,8 @@ export function App() {
                   assistant: { ...current.assistant, enabled: true }
                 });
                 setAssistantCollapsed(false);
+                // Its field takes the focus, as where the key opens it.
+                setPaletteOpen(true);
               }
             });
           } else {
@@ -43271,6 +43277,11 @@ export function App() {
     authConfigStatus,
     isDesktopApp() || nativeSessionAvailable() || isIosShell()
   );
+  // Sharing and comments live in an account. Where the server has no sign-in,
+  // a Sign in to share led only to a page that said so.
+  const accountOffered = Boolean(session) || signInAvailable;
+  const sharingAvailable =
+    accountOffered && cloudFunctionsEnabled && projectSharingPreferenceEnabled;
 
   usePageTitle(
     sharePage
@@ -43960,7 +43971,7 @@ export function App() {
       : exactExportStartReason;
   // The top bar's own gates: never sharing from a share link.
   const projectShare = projectSharingEntry({
-    sharingAvailable: cloudFunctionsEnabled && projectSharingPreferenceEnabled,
+    sharingAvailable,
     shareSession,
     signedIn: Boolean(session),
     onOpenSharing: () => setSharingOpen(true),
@@ -45957,6 +45968,7 @@ export function App() {
       !commentsOpen ||
       !commentsUnavailableReason ||
       shareSession ||
+      !accountOffered ||
       isEncryptedProject(doc.projectId)
     ) {
       return null;
@@ -45986,7 +45998,11 @@ export function App() {
             : null
         }
         error={commentsError}
-        unavailableReason={commentsUnavailableReason}
+        unavailableReason={
+          commentsUnavailableReason && !accountOffered && !shareSession
+            ? COMMENTS_NEED_ACCOUNT
+            : commentsUnavailableReason
+        }
         {...(commentsAccountAction && {
           unavailableAction: commentsAccountAction
         })}
@@ -46680,9 +46696,7 @@ export function App() {
                 }
               : null
           }
-          projectSharingEnabled={
-            cloudFunctionsEnabled && projectSharingPreferenceEnabled
-          }
+          projectSharingEnabled={sharingAvailable}
           workspaceMode={resolvedWorkspaceMode}
           canRenameProject={canRenameProject}
           buildModeDisabledReason={buildModeDisabledReason}
@@ -48229,7 +48243,9 @@ export function App() {
                 // nobody dares to fold away.
                 if (end === 'closed') {
                   setStatus(
-                    'Modeling guide closed. Help & keyboard shortcuts opens it again.'
+                    compactShell
+                      ? 'Guide closed. It is under More.'
+                      : 'Modeling guide closed. Help & keyboard shortcuts opens it again.'
                   );
                 }
               }}
@@ -48271,6 +48287,7 @@ export function App() {
             document={doc}
             editBlocked={editDisabledReason}
             onApply={applyPatch}
+            onAnnounce={announce}
           />
           <ToastHost toast={toast} onDismiss={dismissToast} />
         </ErrorBoundary>
@@ -48686,7 +48703,7 @@ export function App() {
               onSignIn={
                 session || accountResolving || settingsSessionUnavailable
                   ? null
-                  : () => openSettingsAt('account')
+                  : openSignIn
               }
               document={doc}
               selection={assistantSelection}

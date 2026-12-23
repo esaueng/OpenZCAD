@@ -328,26 +328,40 @@ export function resolveKeymap(overrides: KeymapOverrides): Keymap {
   };
 }
 
-/** The command already answering to a chord where `id` would be live. */
-export function bindingConflict(
+/** Every command already answering to a chord where `id` would be live. */
+export function bindingHolders(
   keymap: Keymap,
   id: string,
   chord: string
-): KeymapCommand | null {
+): readonly KeymapCommand[] {
   const target = keymapCommand(id);
-  if (!target) return null;
-  return (
-    KEYMAP_COMMANDS.find(
-      (other) =>
-        other.id !== id &&
-        contextsOverlap(target.context, other.context) &&
-        keymap.bindings(other.id).includes(chord)
-    ) ?? null
+  if (!target) return [];
+  return KEYMAP_COMMANDS.filter(
+    (other) =>
+      other.id !== id &&
+      contextsOverlap(target.context, other.context) &&
+      keymap.bindings(other.id).includes(chord)
   );
 }
 
 /**
- * Why a chord cannot be given to a command, naming the command that already
+ * "M is used by Measure and Move.", or nothing while the chord is free. Two
+ * tools can share a key where only one is ever live (View and Build), and
+ * Replace takes it from both, so both are named.
+ */
+export function chordTaken(
+  chord: string,
+  holders: readonly KeymapCommand[]
+): string | null {
+  const names = holders.map((holder) => holder.label);
+  const last = names.pop();
+  if (last === undefined) return null;
+  const listed = names.length > 0 ? `${names.join(', ')} and ${last}` : last;
+  return `${referenceKeyShown(referenceKeyLabel(chord))} is used by ${listed}.`;
+}
+
+/**
+ * Why a chord cannot be given to a command, naming every command that already
  * has it when that is the reason; null when the binding can be made.
  */
 export function bindingRefusal(
@@ -365,10 +379,8 @@ export function bindingRefusal(
   if (keymap.bindings(id).includes(chord)) {
     return `${shown} is already a shortcut for ${keymapCommand(id)?.label ?? 'this command'}.`;
   }
-  const clash = bindingConflict(keymap, id, chord);
-  if (clash) {
-    return `${shown} is used by ${clash.label}.`;
-  }
+  const taken = chordTaken(chord, bindingHolders(keymap, id, chord));
+  if (taken) return taken;
   if (keymap.bindings(id).length >= KEYMAP_LIMITS.chordsPerCommand) {
     return `A command takes at most ${KEYMAP_LIMITS.chordsPerCommand} shortcuts.`;
   }

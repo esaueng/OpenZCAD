@@ -33,6 +33,7 @@ function checkpoint(id: string, documentVersion: number): ProjectCheckpoint {
 }
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -58,6 +59,37 @@ describe('RevisionsPanel', () => {
     );
     expect(container.querySelector('.revision-row')).toBeNull();
     expect(container).toHaveTextContent('No save points yet.');
+  });
+
+  it('brings a row it opens into view', async () => {
+    const user = userEvent.setup();
+    const seen: Element[] = [];
+    vi.spyOn(HTMLElement.prototype, 'scrollIntoView').mockImplementation(
+      function (this: HTMLElement) {
+        seen.push(this);
+      }
+    );
+    const { container } = render(
+      <RevisionsPanel
+        documentVersion={2}
+        restorableCheckpointIds={new Set(['a', 'b'])}
+        onRestoreCheckpoint={vi.fn()}
+        onBranchCheckpoint={vi.fn()}
+        revisions={{
+          visible: [checkpoint('a', 1), checkpoint('b', 2)],
+          canonicalIds: new Set(['a', 'b']),
+          local: []
+        }}
+      />
+    );
+    expect(seen).toEqual([]);
+    await user.click(screen.getByText('Save a'));
+    const open = container.querySelector('.revision-row.is-open');
+    expect(open).toHaveTextContent('Save a');
+    expect(seen).toEqual([open]);
+    // Folding it moves nothing.
+    await user.click(screen.getByText('Save a'));
+    expect(seen).toHaveLength(1);
   });
 
   it('lists the newest first and offers only what is stored and not current', async () => {

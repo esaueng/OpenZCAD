@@ -526,23 +526,29 @@ export function ConfigurationTable({
                 <tr key={row.id} className={active ? 'active' : undefined}>
                   <th scope="row">
                     <span className="configuration-row-name">
-                      <input
-                        type="radio"
-                        name="active-configuration"
-                        aria-label={`Use ${row.name}`}
-                        checked={active}
-                        disabled={readOnly}
-                        onChange={() =>
-                          void run(() => actions!.activate(row.id))
-                        }
-                        // A click on the checked radio fires no change, yet
-                        // while another row is still switching it is a new
-                        // pick: it must overtake that switch, so the last
-                        // click wins. With nothing pending it does nothing.
-                        onClick={() => {
-                          if (active) void run(() => actions!.activate(row.id));
-                        }}
-                      />
+                      {/* A finger's reach on touch: beside a 44px name
+                          field, a tap meant for the 13px radio began a
+                          rename. */}
+                      <label className="configuration-pick">
+                        <input
+                          type="radio"
+                          name="active-configuration"
+                          aria-label={`Use ${row.name}`}
+                          checked={active}
+                          disabled={readOnly}
+                          onChange={() =>
+                            void run(() => actions!.activate(row.id))
+                          }
+                          // A click on the checked radio fires no change, yet
+                          // while another row is still switching it is a new
+                          // pick: it must overtake that switch, so the last
+                          // click wins. With nothing pending it does nothing.
+                          onClick={() => {
+                            if (active)
+                              void run(() => actions!.activate(row.id));
+                          }}
+                        />
+                      </label>
                       <TextCell
                         value={row.name}
                         label={`Name of ${row.name}`}

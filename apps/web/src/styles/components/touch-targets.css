@@ -399,6 +399,13 @@
     min-height: 44px;
   }
 
+  /* A search's results in Settings' column stand directly on each other. The
+     class outweighs the section rows' rule above, so it has its own. */
+  .settings-nav nav button.settings-nav-match {
+    min-height: 44px;
+    padding-block: 12px;
+  }
+
   .share-link-copy-caret {
     width: 44px;
     justify-content: center;
@@ -748,6 +755,71 @@
   .model-panel :is(.param-create-close, .configuration-export) {
     width: 44px;
     height: 44px;
+  }
+
+  /* A configuration's row runs edge to edge: the pick and Delete are as tall
+     and wide as Export between them, and the name gives up the room. */
+  .configuration-row-name {
+    display: flex;
+    gap: 0;
+    margin-inline: -6px;
+  }
+
+  .configuration-row-name .configuration-cell-input {
+    flex: 1 0 auto;
+    width: 13ch;
+    height: 44px;
+  }
+
+  .configuration-pick,
+  .configuration-table
+    :is(.configuration-header, .configuration-row-name)
+    > .icon-button {
+    width: 44px;
+    height: 44px;
+  }
+
+  /* The dot reaches the whole square itself: a browser aims a finger that
+     lands on the label's edge at the field beside it. */
+  .configuration-pick > input {
+    position: relative;
+    margin: 0;
+  }
+
+  .configuration-pick > input::after {
+    content: '';
+    position: absolute;
+    inset: -15.5px;
+  }
+
+  /* The active row has no Delete: its Export stays in the others' column. */
+  .configuration-row-name > .configuration-export:last-child {
+    margin-right: 44px;
+  }
+
+  /* As wide as a docked panel leaves it beside a whole name. */
+  .configuration-health,
+  .configuration-health-slot {
+    width: 32px;
+    height: 44px;
+  }
+
+  /* The heading's own line keeps its height: the button reaches over the
+     table's edge below. */
+  .configuration-header > .icon-button {
+    position: relative;
+    z-index: 1;
+    margin-block: -8px;
+  }
+
+  .configuration-column-title > .icon-button {
+    position: relative;
+  }
+
+  .configuration-column-title > .icon-button::after {
+    content: '';
+    position: absolute;
+    inset: -8px;
   }
 
   /* Alone at its row's end: at 44 px the tinted pill outweighed the card's

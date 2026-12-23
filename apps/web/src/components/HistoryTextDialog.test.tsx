@@ -14,6 +14,7 @@ import { MAX_SKETCH_SPLINE_POINTS, toUserId } from '@openzcad/shared';
 import type { ProjectDocument } from '@openzcad/shared';
 import HistoryTextDialog from './HistoryTextDialog';
 import type { PatchSource } from './modelPanels/modelPanelProps';
+import { HistoryTextHost } from './modelPanels/HistoryTextHost';
 import { useHistoryText } from './modelPanels/panelViews';
 
 function block(width: string) {
@@ -60,6 +61,30 @@ function Held({
   );
 }
 
+/** The workspace's own host, with the notice it can put up. */
+function Hosted({
+  document,
+  onAnnounce
+}: {
+  document: ProjectDocument;
+  onAnnounce(message: string, action: { label: string; run(): void }): void;
+}) {
+  const view = useHistoryText(document.projectId);
+  return (
+    <>
+      <button type="button" onClick={view.toggle}>
+        Open history text
+      </button>
+      <HistoryTextHost
+        view={view}
+        document={document}
+        onApply={vi.fn()}
+        onAnnounce={onAnnounce}
+      />
+    </>
+  );
+}
+
 /** What selecting everything and copying puts on the clipboard. */
 function copied(): string {
   let text = '';
@@ -79,6 +104,37 @@ function type(value: string) {
 }
 
 describe('HistoryTextDialog', () => {
+  it('says a closed edit is kept, and opens it again from there', async () => {
+    // Escape took the dialog and the edit off the screen without a word.
+    const user = userEvent.setup();
+    const onAnnounce =
+      vi.fn<
+        (message: string, action: { label: string; run(): void }) => void
+      >();
+    render(<Hosted document={block('40')} onAnnounce={onAnnounce} />);
+    const open = () =>
+      user.click(screen.getByRole('button', { name: 'Open history text' }));
+    await open();
+    await screen.findByRole('dialog', { name: 'History as text' });
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(onAnnounce).not.toHaveBeenCalled();
+
+    await open();
+    const edited = textArea().value.replace('height: 20', 'height: 25');
+    type(edited);
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(onAnnounce).toHaveBeenCalledExactlyOnceWith(
+      'Text edit kept, not applied.',
+      expect.objectContaining({ label: 'Reopen' })
+    );
+    act(() => {
+      onAnnounce.mock.calls[0]![1].run();
+    });
+    expect(textArea().value).toBe(edited);
+  });
+
   it('shows the history as text that reads back to the same document', () => {
     const document = block('40 mm');
     render(<HistoryTextDialog document={document} onClose={vi.fn()} />);

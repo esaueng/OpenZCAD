@@ -15,7 +15,8 @@
   display: grid;
   gap: var(--sp-3);
   min-height: 0;
-  padding: var(--sp-3) var(--sp-4) var(--sp-4);
+  /* The grid's gap before its scroll fade is the rest of the foot. */
+  padding: var(--sp-3) var(--sp-4) calc(var(--sp-4) - var(--sp-3));
   overflow-y: auto;
   overscroll-behavior: contain;
 }

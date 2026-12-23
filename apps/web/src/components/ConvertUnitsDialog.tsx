@@ -19,6 +19,7 @@ import {
   conversionPlaceLabels,
   type ConversionPlace
 } from '../lib/unitsConversionPlaces';
+import { useTouchFrame } from '../hooks/useWorkspaceShell';
 import { useModalFocus } from '../lib/useModalFocus';
 import type { UnitsConversionPreparationWithMeasurements } from '../lib/unitsConversionWorkerClient';
 
@@ -175,6 +176,7 @@ export function ConvertUnitsDialog({
   // A copy run outlives the dialog it started in (the copy opens in the
   // original's place), so its unit, not the default, is what a remounted
   // dialog shows and checks again.
+  const frame = useTouchFrame();
   const [target, setTarget] = useState<ConvertibleUnit>(
     copy && copy.to !== stored ? copy.to : defaultTarget(stored)
   );
@@ -352,7 +354,10 @@ export function ConvertUnitsDialog({
             <>The model kept its exact size; only its stored numbers changed.</>
           ) : (
             <>
-              To only see lengths in another unit, use Units in the File menu
+              To only see lengths in another unit, use{' '}
+              {frame
+                ? 'More › Project & file › Units'
+                : 'Units in the File menu'}{' '}
               instead. This rewrites every stored length from {fromName} to the
               unit you choose. The model keeps its exact size.
             </>
