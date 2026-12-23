@@ -659,7 +659,9 @@ import {
 import {
   assemblyRenderBodies,
   pickedAssemblyBody,
+  type PickedAssemblyCopy,
   posedPositions,
+  selectionOnCopy,
   type AssemblyViewModel
 } from '../lib/assembly/assemblyView';
 import { useAssemblyRuntime } from '../lib/assembly/assemblyRuntime';
@@ -3729,14 +3731,14 @@ export function ModelViewer({
   // content waited for a dense body's preparation, a commit that dropped the
   // card lit the held frame's chip (verbs, "Validating") over the model.
   const {
-    selectedBodyIds,
-    selectedTopology,
+    selectedBodyIds: modelBodyIds,
+    selectedTopology: modelTopology,
     previewFaceHighlights,
     focusFaces,
     selectionCallout,
     pickLabel,
     focusGhostBodies,
-    selectedEdges,
+    selectedEdges: modelEdges,
     offsetHandle,
     cylinderRadiusHandle,
     edgeHandle
@@ -3771,6 +3773,8 @@ export function ModelViewer({
   const assemblyDimmedKey = assemblyView
     ? assemblyView.otherBodyIds.join('\n')
     : null;
+  /** The saved pose View and Tweak draw: one object for as long as it holds. */
+  const restPose = assemblyView?.atRest ? assemblyView : null;
   /** Every selected assembly part is highlighted, including an additive pair. */
   const assemblySelectedComponentIds = useAssemblyRuntime(
     (s) => s.selectedComponentIds
@@ -3790,11 +3794,32 @@ export function ModelViewer({
   );
   const topologyPickListRef = useRef<TopologyPickList | null>(null);
   // At rest a part's further occurrences are drawn here alone: a pick on
-  // one is on the body they share.
+  // one is on the body they share, and shows on the one that was picked.
+  const [pickedCopy, setPickedCopy] = useState<PickedAssemblyCopy | null>(null);
   const onModel = (selection: TopologySelection): TopologySelection => {
     const bodyId = pickedAssemblyBody(assemblyView, selection.bodyId);
-    return bodyId === selection.bodyId ? selection : { ...selection, bodyId };
+    const own = bodyId === selection.bodyId;
+    setPickedCopy(own ? null : { source: bodyId, copy: selection.bodyId });
+    return own ? selection : { ...selection, bodyId };
   };
+  // None while the parts stand as modelled: no copies are drawn then.
+  const shownCopy =
+    pickedCopy &&
+    assemblyCopies?.get(pickedCopy.source)?.includes(pickedCopy.copy)
+      ? pickedCopy
+      : null;
+  const { selectedBodyIds, selectedTopology, selectedEdges } = useMemo(
+    () =>
+      selectionOnCopy(
+        {
+          selectedBodyIds: modelBodyIds,
+          selectedTopology: modelTopology,
+          selectedEdges: modelEdges
+        },
+        shownCopy
+      ),
+    [modelBodyIds, modelTopology, modelEdges, shownCopy]
+  );
   const selectTopology: typeof onSelectTopology = (
     selection,
     additive,
@@ -3900,7 +3925,8 @@ export function ModelViewer({
   const cylinderDimensionModeRef = useRef(cylinderDimensionMode);
   cylinderDimensionModeRef.current = cylinderDimensionMode;
   const onContextMenuRef = useRef(onContextMenu);
-  onContextMenuRef.current = onContextMenu;
+  onContextMenuRef.current = (x, y, selection, options) =>
+    onContextMenu(x, y, selection && onModel(selection), options);
   const onTouchHistoryRef = useRef(onTouchHistory);
   onTouchHistoryRef.current = onTouchHistory;
   const touchModifiersRef = useRef(touchModifiers);
@@ -9539,22 +9565,11 @@ export function ModelViewer({
     function placeComment(stack: ReturnType<typeof picker.pickAll>) {
       const surface = commentPlacementTarget(stack);
       if (!surface) return;
-      onSelectTopologyRef.current(surface.selection, false, {
-        point: {
-          x: surface.hit.point.x,
-          y: surface.hit.point.y,
-          z: surface.hit.point.z
-        },
-        ...(surface.faceNormal
-          ? {
-              normal: {
-                x: surface.faceNormal.x,
-                y: surface.faceNormal.y,
-                z: surface.faceNormal.z
-              }
-            }
-          : {})
-      });
+      onSelectTopologyRef.current(
+        surface.selection,
+        false,
+        pickDetail(surface)
+      );
     }
     placeCommentRef.current = (event) => placeComment(picker.pickAll(event));
 
@@ -9738,22 +9753,12 @@ export function ModelViewer({
           : null;
       const detail: PickDetail | undefined = result
         ? {
-            point: snapped?.point ?? {
-              x: result.hit.point.x,
-              y: result.hit.point.y,
-              z: result.hit.point.z
-            },
-            normal: result.faceNormal
-              ? {
-                  x: result.faceNormal.x,
-                  y: result.faceNormal.y,
-                  z: result.faceNormal.z
-                }
-              : undefined,
+            ...pickDetail(result),
             // The point the glyph named, by identity, so the measure pick
             // records that point rather than one derived from the selection.
             ...(snapped
               ? {
+                  point: snapped.point,
                   snap: {
                     kind: snapped.kind,
                     ...(snapped.source ? { source: snapped.source } : {})
@@ -9775,7 +9780,7 @@ export function ModelViewer({
         detail
       ) {
         lastEdgePickRef.current = {
-          bodyId: result.selection.bodyId,
+          bodyId: assemblyViewport.modelBodyOf(result.selection.bodyId),
           topologyId: result.selection.topologyId,
           point: detail.point
         };
@@ -10097,20 +10102,27 @@ export function ModelViewer({
       }
     }
 
-    function pickDetail(candidate: PickCandidate): PickDetail {
+    /**
+     * Where a pick landed, as the model has it. View and Tweak draw an
+     * assembly's parts posed; Build, and every command and leader that
+     * starts at this point, has the part where it was modelled.
+     */
+    function pickDetail({
+      hit,
+      selection,
+      faceNormal
+    }: Pick<PickCandidate, 'hit' | 'selection' | 'faceNormal'>): PickDetail {
+      const point = hit.point.clone();
+      const normal = faceNormal?.clone();
+      const pose = selection && assemblyViewport.poseOf(selection.bodyId);
+      if (pose) {
+        const toModel = new THREE.Matrix4().fromArray(pose).invert();
+        point.applyMatrix4(toModel);
+        normal?.transformDirection(toModel);
+      }
       return {
-        point: {
-          x: candidate.hit.point.x,
-          y: candidate.hit.point.y,
-          z: candidate.hit.point.z
-        },
-        normal: candidate.faceNormal
-          ? {
-              x: candidate.faceNormal.x,
-              y: candidate.faceNormal.y,
-              z: candidate.faceNormal.z
-            }
-          : undefined
+        point: { x: point.x, y: point.y, z: point.z },
+        normal: normal && { x: normal.x, y: normal.y, z: normal.z }
       };
     }
 
@@ -10155,17 +10167,8 @@ export function ModelViewer({
           : 0;
       const point = { clientX: event.clientX, clientY: event.clientY, count };
       const candidate = pick(event);
-      const hit = candidate?.hit.point;
-      const normal = candidate?.faceNormal;
-      const faceHit: PickDetail | undefined =
-        candidate?.kind === 'face' && hit
-          ? {
-              point: { x: hit.x, y: hit.y, z: hit.z },
-              ...(normal
-                ? { normal: { x: normal.x, y: normal.y, z: normal.z } }
-                : {})
-            }
-          : undefined;
+      const faceHit =
+        candidate?.kind === 'face' ? pickDetail(candidate) : undefined;
       onContextMenuRef.current(
         event.clientX,
         event.clientY,
@@ -18560,6 +18563,11 @@ export function ModelViewer({
         focusBox.union(geometry.boundingBox);
       }
     }
+    // What follows is placed over the parts, so they take or leave the saved
+    // pose first. A live assembly has no callouts; it is posed below, where
+    // a playback frame lands alone.
+    if (restPose || assemblyDimmedKey === null)
+      assemblyViewportRef.current?.setView(restPose);
     if (callout?.anchor === 'focus') {
       for (const object of context.objectsByBodyId.values()) {
         // The focused faces' fill; a live blend preview never shares a
@@ -18924,6 +18932,7 @@ export function ModelViewer({
     viewerShownUnits,
     xrayFactor,
     pickLabel,
+    restPose,
     assemblyDimmedKey,
     assemblySelectedBodyIds
   ]);
@@ -18972,7 +18981,7 @@ export function ModelViewer({
     const controller = (parameterPreviewController.current ??=
       new ParameterPreviewController());
     context.scene.add(controller.group);
-    controller.update(parameterVisualPreview);
+    controller.update(parameterVisualPreview, assemblyView);
     if (parameterVisualPreview) {
       measure('parameter.preview.install', 'parameter.preview.input');
       performance.clearMarks?.('oz:parameter.preview.input');
@@ -18994,13 +19003,21 @@ export function ModelViewer({
       parameterPreviewFramed.current = true;
     }
     const hidden = new Set(
-      parameterVisualPreview?.flatMap((body) => body.replaces)
+      parameterVisualPreview?.flatMap(({ replaces }) =>
+        replaces.flatMap((id) => [id, ...(assemblyCopies?.get(id) ?? [])])
+      )
     );
     for (const [id, object] of context.objectsByBodyId) {
       object.visible = !hidden.has(id as GeometryBodyRepresentation['bodyId']);
     }
     context.requestRender();
-  }, [parameterVisualPreview, bodies, initialView]);
+  }, [
+    parameterVisualPreview,
+    bodies,
+    initialView,
+    assemblyView,
+    assemblyCopies
+  ]);
   useEffect(() => () => parameterPreviewController.current?.dispose(), []);
 
   // M13: a hovered measurement lights the edges and faces it measured, in
@@ -22694,7 +22711,8 @@ export function ModelViewer({
   // and the selected face's display triangles for the target and framing.
   // The surface's own centre is only a fallback: it is the parametric
   // reference point, which on a cylinder-top disc sits on the rim. Body
-  // vertices are already world-space projections.
+  // vertices are already world-space projections, but for an assembly's
+  // pose: the face is looked at where it is drawn, on the part picked.
   useEffect(() => {
     const context = contextRef.current;
     if (!context || !normalToFaceRequest) {
@@ -22756,11 +22774,24 @@ export function ModelViewer({
         geometry.center.y,
         geometry.center.z
       );
+    const normal = new THREE.Vector3(
+      geometry.normal.x,
+      geometry.normal.y,
+      geometry.normal.z
+    );
+    const drawnAt = assemblyViewportRef.current?.poseOf(
+      shownCopy?.source === body.bodyId ? shownCopy.copy : body.bodyId
+    );
+    if (drawnAt) {
+      const placed = new THREE.Matrix4().fromArray(drawnAt);
+      for (const point of [...points, center]) point.applyMatrix4(placed);
+      normal.transformDirection(placed);
+    }
     const pose = computeNormalToFacePose(
       context.camera,
       points,
       center,
-      new THREE.Vector3(geometry.normal.x, geometry.normal.y, geometry.normal.z)
+      normal
     );
     if (!pose) {
       return;
@@ -22778,7 +22809,7 @@ export function ModelViewer({
       },
       { ease: viewJumpEase }
     );
-  }, [bodies, normalToFaceRequest]);
+  }, [bodies, normalToFaceRequest, shownCopy]);
 
   return (
     <div className="viewer-host" ref={hostRef}>

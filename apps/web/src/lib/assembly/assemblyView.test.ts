@@ -19,7 +19,8 @@ import {
   assemblyViewParts,
   pickedAssemblyBody,
   posedPositions,
-  restAssemblyView
+  restAssemblyView,
+  selectionOnCopy
 } from './assemblyView';
 import { playbackFrame } from './assemblyPlayback';
 import type { AssemblyJointToolState } from './assemblyRuntime';
@@ -391,6 +392,24 @@ describe('the assembly at rest, in View and Tweak', () => {
     ]).toEqual([41, 2, 3, 40, 0, 0]);
     const own = [1, 2, 3];
     expect(posedPositions(own, undefined)).toBe(own);
+  });
+
+  it('shows a pick on the occurrence it was made on', () => {
+    const arm = 'body_arm' as BodyId;
+    const copy = 'assembly-instance:arm_2:0' as BodyId;
+    const face = { bodyId: arm, kind: 'face', topologyId: 'top' } as const;
+    const edge = { bodyId: 'body_block' as BodyId, kind: 'edge' } as const;
+    const model = {
+      selectedBodyIds: ['body_block', arm],
+      selectedTopology: face,
+      selectedEdges: [edge]
+    };
+    expect(selectionOnCopy(model, null)).toBe(model);
+    expect(selectionOnCopy(model, { source: arm, copy })).toEqual({
+      selectedBodyIds: ['body_block', copy],
+      selectedTopology: { ...face, bodyId: copy },
+      selectedEdges: [edge]
+    });
   });
 
   it('is nothing in a project without an assembly', () => {

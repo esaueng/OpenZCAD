@@ -1,9 +1,11 @@
 import * as THREE from 'three';
+import type { AssemblyViewModel } from '../../lib/assembly/assemblyView';
 import type { ParameterVisualPreview } from '../../lib/parameterVisualPreview';
 
 /** Retains mesh buffers through a gesture; subsequent values update matrices only. */
 export class ParameterPreviewController {
   readonly group = new THREE.Group();
+  private readonly pose = new THREE.Matrix4();
   private geometries = new Map<
     Float32Array,
     { indices: Uint32Array; geometry: THREE.BufferGeometry; references: number }
@@ -22,11 +24,26 @@ export class ParameterPreviewController {
     }
   >();
 
-  update(preview: ParameterVisualPreview | null): void {
+  /**
+   * `assembly` is the pose the parts are drawn at, where one is: a body used
+   * twice in it has a stand-in at each of its places.
+   */
+  update(
+    preview: ParameterVisualPreview | null,
+    assembly: Pick<
+      AssemblyViewModel,
+      'copiesByBody' | 'matrices'
+    > | null = null
+  ): void {
     const keep = new Set<string>();
-    for (const body of preview ?? [])
+    const shown = (preview ?? []).flatMap((body) =>
+      [body.bodyId, ...(assembly?.copiesByBody.get(body.bodyId) ?? [])].map(
+        (drawnId) => ({ body, drawnId, pose: assembly?.matrices.get(drawnId) })
+      )
+    );
+    for (const { body, drawnId, pose } of shown)
       for (const part of body.parts) {
-        const key = `${body.bodyId}:${part.key}`;
+        const key = `${drawnId}:${part.key}`;
         keep.add(key);
         let entry = this.objects.get(key);
         if (
@@ -74,6 +91,7 @@ export class ParameterPreviewController {
         entry.mesh.material.opacity = body.opacity ?? 1;
         entry.mesh.material.transparent = entry.mesh.material.opacity < 1;
         entry.mesh.matrix.fromArray(part.matrix);
+        if (pose) entry.mesh.matrix.premultiply(this.pose.fromArray(pose));
         entry.mesh.matrixWorldNeedsUpdate = true;
       }
     for (const key of this.objects.keys()) if (!keep.has(key)) this.remove(key);

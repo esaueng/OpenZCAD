@@ -26,6 +26,7 @@ import {
   type AssemblyUnsolvedReason,
   type BodyId,
   type ProjectDocument,
+  type TopologySelection,
   type UnitSystem,
   type Vector3
 } from '@openzcad/shared';
@@ -304,6 +305,37 @@ export function pickedAssemblyBody(
     for (const [source, copies] of view.copiesByBody)
       if (copies.includes(bodyId)) return source;
   return bodyId;
+}
+
+/** A further occurrence of a part that was picked, and the body it draws. */
+export interface PickedAssemblyCopy {
+  source: BodyId;
+  copy: BodyId;
+}
+
+/**
+ * The model's selection as it is drawn: on the occurrence it was picked on.
+ * The model names the shared body, which alone lit the part's first
+ * occurrence for a click on the second.
+ */
+export function selectionOnCopy(
+  selection: {
+    selectedBodyIds: string[];
+    selectedTopology: TopologySelection | null;
+    selectedEdges: TopologySelection[];
+  },
+  picked: PickedAssemblyCopy | null
+): typeof selection {
+  if (!picked) return selection;
+  const { source, copy } = picked;
+  const onCopy = (item: TopologySelection) =>
+    item.bodyId === source ? { ...item, bodyId: copy } : item;
+  const { selectedBodyIds, selectedTopology, selectedEdges } = selection;
+  return {
+    selectedBodyIds: selectedBodyIds.map((id) => (id === source ? copy : id)),
+    selectedTopology: selectedTopology && onCopy(selectedTopology),
+    selectedEdges: selectedEdges.map(onCopy)
+  };
 }
 
 /** A mesh's xyz run at a column-major pose; the same run without one. */

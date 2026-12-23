@@ -274,9 +274,14 @@ export class AssemblyViewport {
     return this.pose?.matrices.get(bodyId as BodyId);
   }
 
+  /** The model's body a drawn one shows: its own, or a copy's source. */
+  modelBodyOf(bodyId: string): BodyId {
+    return pickedAssemblyBody(this.pose, bodyId as BodyId);
+  }
+
   /** Whether a body at rest is a further occurrence, unknown to the model. */
   drawsCopy(bodyId: string): boolean {
-    return pickedAssemblyBody(this.pose, bodyId as BodyId) !== bodyId;
+    return this.modelBodyOf(bodyId) !== bodyId;
   }
 
   /** Per drawn frame, before rendering: keeps the glyphs screen-sized. */

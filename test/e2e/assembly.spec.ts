@@ -8,13 +8,18 @@ import {
 } from '@openzcad/document-core';
 import {
   DEFAULT_APP_SETTINGS,
+  axisAngleQuaternion,
   toUserId,
+  transformPoint,
   type AssemblyFrame,
+  type AssemblyPlacement,
   type BodyId,
-  type ProjectDocument
+  type ProjectDocument,
+  type Vector3
 } from '@openzcad/shared';
 import { APP_SETTINGS_STORAGE_KEY } from '../../apps/web/src/lib/appSettings';
 import {
+  clickWorldPoint,
   createProject,
   expect,
   expectBodyCount,
@@ -946,4 +951,119 @@ test('View and Tweak show the pose Assemble shows', async ({ page }) => {
   // Build edits each part where it is modelled.
   await mode('Build');
   expect(furthest(await parts(), modelled)).toBeLessThan(1);
+});
+
+/**
+ * A block, and one arm used twice, each turned and moved well away from where
+ * it was modelled. The poses tilt the arm's top face, so a point and a normal
+ * read in the wrong space cannot pass for the right ones.
+ */
+const ARM_POSES: Record<'arm' | 'copy', AssemblyPlacement> = {
+  arm: {
+    translation: { x: 45, y: 25, z: 30 },
+    rotation: axisAngleQuaternion({ x: 1, y: 0, z: 0 }, (35 * Math.PI) / 180)
+  },
+  copy: {
+    translation: { x: -45, y: -30, z: 40 },
+    rotation: axisAngleQuaternion({ x: 0, y: 1, z: 0 }, (30 * Math.PI) / 180)
+  }
+};
+
+function posedArms(name: string): ProjectDocument {
+  let document = createProjectDocument(name, toUserId('user_e2e'));
+  for (const [bodyName, dimensions] of [
+    ['Block', { width: 30, height: 30, depth: 10 }],
+    ['Arm', { width: 40, height: 24, depth: 8 }]
+  ] as const)
+    document = addPrimitiveFeature(document, {
+      name: bodyName,
+      bodyName,
+      primitiveKind: 'box',
+      dimensions
+    });
+  const [block, arm] = document.bodyOrder as [BodyId, BodyId];
+  return addAssemblyComponents(document, {
+    components: [
+      { componentId: 'block', name: 'Block', bodyId: block, grounded: true },
+      ...(['arm', 'copy'] as const).map((componentId) => ({
+        componentId,
+        name: componentId === 'arm' ? 'Arm 1' : 'Arm 2',
+        bodyId: arm,
+        grounded: true,
+        placement: ARM_POSES[componentId]
+      }))
+    ]
+  });
+}
+
+// Picks and Normal to face read View's posed parts; Build edits them as
+// modelled. A point taken off the posed part stood the arrow, a new hole and
+// a PMI leader off it, and Space looked at where the part was modelled.
+test.describe('a face picked where the assembly stands', () => {
+  // Off the middle of the arm's top face, as the arm was modelled.
+  const PICKED = { x: 29, y: 6, z: 8 };
+  const viewerData = (page: Page) =>
+    page
+      .locator('.viewer-host canvas')
+      .evaluate((element) => ({ ...(element as HTMLElement).dataset }));
+  const onScreen = (page: Page, points: readonly Vector3[]) =>
+    page.locator('.viewer-host canvas').evaluate(
+      (element, at) =>
+        new Promise<{ x: number; y: number }[]>((resolve) => {
+          element.dispatchEvent(
+            new CustomEvent('openzcad:e2e-project-points', {
+              detail: {
+                points: at,
+                resolve: (state: { points: { x: number; y: number }[] }) =>
+                  resolve(state.points)
+              }
+            })
+          );
+        }),
+      points.map(({ x, y, z }) => [x, y, z])
+    );
+
+  for (const part of ['arm', 'copy'] as const) {
+    test(`is looked at there, and armed on the ${part === 'arm' ? 'part' : "part's second copy"} as modelled in Build`, async ({
+      page
+    }) => {
+      const { rotation: q, translation: t } = ARM_POSES[part];
+      const placed = (point: Vector3) => transformPoint({ q, t }, point);
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await openDocument(page, posedArms('Posed pick'));
+      await page.getByRole('button', { name: 'View', exact: true }).click();
+      await page.keyboard.press('f');
+      await waitForStillViewport(page);
+      const at = placed(PICKED);
+      await clickWorldPoint(page, [at.x, at.y, at.z]);
+      // The occurrence under the pointer is the one that lights up.
+      const shown = expect.poll(
+        async () => (await viewerData(page)).e2eSelectedBodies ?? ''
+      );
+      if (part === 'arm') await shown.toMatch(/^body_/);
+      else await shown.toMatch(/^assembly-instance:copy:/);
+
+      await page.keyboard.press('Space');
+      await waitForStillViewport(page);
+      // Head-on: the face's own normal runs straight at the eye.
+      const [middle, above] = await onScreen(page, [
+        placed({ x: 20, y: 12, z: 8 }),
+        placed({ x: 20, y: 12, z: 18 })
+      ]);
+      expect(
+        Math.hypot(above!.x - middle!.x, above!.y - middle!.y)
+      ).toBeLessThan(3);
+
+      await page.getByRole('button', { name: 'Build', exact: true }).click();
+      await expect
+        .poll(async () => {
+          const data = await viewerData(page);
+          return ['X', 'Y', 'Z'].map(
+            (axis) =>
+              Math.round(Number(data[`e2eChipAnchorWorld${axis}`]) * 100) / 100
+          );
+        })
+        .toEqual([PICKED.x, PICKED.y, PICKED.z]);
+    });
+  }
 });
