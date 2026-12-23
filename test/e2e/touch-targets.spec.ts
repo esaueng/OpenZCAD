@@ -492,9 +492,9 @@ test.describe('an iPad in the regular workspace', () => {
    * A parameter's type is a transparent select over the chip that shows it:
    * found by sight, so only its size counts.
    */
-  async function expectTabletSized(page: Page, where: string) {
+  async function expectTabletSized(page: Page, where: string, within?: string) {
     await settled(page);
-    const small = (await smallTouchTargets(page)).filter(
+    const small = (await smallTouchTargets(page, { within })).filter(
       ({ className, hit }) =>
         !(
           className.includes('param-quantity') &&
@@ -550,6 +550,47 @@ test.describe('an iPad in the regular workspace', () => {
         ).toBeVisible();
       await expectTabletSized(page, mode);
     }
+  });
+
+  test('the Assemble panel, its open rows and the joint tool are 44 px targets', async ({
+    page
+  }) => {
+    test.slow();
+    await stubApi(page);
+    // Tall enough to hold the whole panel: a control cut by the panel's
+    // scrolling edge measures short.
+    await page.setViewportSize({ width: 834, height: 1900 });
+    await page.goto('/');
+    await page.getByRole('button', { name: /^Open demo: Scissors/ }).tap();
+    await expect(page.locator('.viewer-host canvas')).toBeVisible({
+      timeout: 120_000
+    });
+    const panel = page.locator('.assembly-panel');
+    await expect(panel).toBeVisible({ timeout: 60_000 });
+    const joint = panel
+      .getByRole('region', { name: 'Joints' })
+      .getByRole('button', { name: /^Pivot/ })
+      .first();
+    if ((await joint.getAttribute('aria-expanded')) !== 'true')
+      await joint.tap();
+    await expect(
+      panel.getByRole('button', { name: 'Delete joint' })
+    ).toBeVisible();
+    await expectTabletSized(page, 'a joint open', '.assembly-panel');
+
+    await panel
+      .getByRole('region', { name: 'Parts' })
+      .getByRole('button', { name: /^Upper blade/ })
+      .first()
+      .tap();
+    await expect(
+      panel.getByRole('button', { name: 'Remove from assembly' })
+    ).toBeVisible();
+    await expectTabletSized(page, 'a part open', '.assembly-panel');
+
+    await panel.getByRole('button', { name: 'Joint', exact: true }).tap();
+    await panel.getByText('Limits (optional)').tap();
+    await expectTabletSized(page, 'Add joint', '.assembly-panel');
   });
 
   test('a tap leaves no hover standing on what it switched off', async ({

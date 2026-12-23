@@ -650,7 +650,7 @@ describe('AssemblyPanel (one left sidebar)', () => {
     expect(getAssemblyRuntime().selectedJointId).toBe('joint_pin');
     rerender();
     const details = screen.getByLabelText('Pivot details');
-    expect(details).toHaveTextContent('Revolute · turns about an axis');
+    expect(details).toHaveTextContent('Revolute · turns on an axis');
     const slider = within(details).getByRole('slider', {
       name: 'Angle slider'
     });

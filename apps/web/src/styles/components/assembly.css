@@ -1089,7 +1089,9 @@
   align-items: center;
   gap: var(--sp-2);
   min-height: 40px;
-  padding: 0 var(--sp-2);
+  /* A hint on two lines makes the tile three tall: it keeps clear of the
+     edge. */
+  padding: 6px var(--sp-2);
   color: var(--color-text-muted);
   background: var(--color-bg);
   border: var(--border-thin);
@@ -1132,7 +1134,7 @@
   color: var(--color-text-subtle);
   font-size: var(--fs-mini);
   line-height: 1.25;
-  /* "Turns about / an axis", never a lone "axis" on its own line. */
+  /* Where a hint wraps, never a lone "axis" on its own line. */
   text-wrap: balance;
 }
 
@@ -1166,6 +1168,8 @@
 }
 
 .assembly-tool-limits > summary {
+  /* Centred in the taller line a finger gets (touch-targets.css). */
+  align-content: center;
   cursor: pointer;
   font-size: var(--fs-xs);
 }
