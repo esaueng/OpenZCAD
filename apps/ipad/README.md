@@ -64,9 +64,9 @@ node scripts/run-ipad-simulator.mjs --test
 The shared scheme includes native resource-boundary, app-icon, private-origin,
 storage-copy and phone/tablet idiom tests plus Xcode UI smoke tests against the
 actual WKWebView. Run it on an iPad and with `--iphone`. On the phone the
-smoke reaches header actions (Back to projects, Export STEP) through the
-command bar, because the full layout's header sits under the status bar until
-the compact header honours the safe area (U12 slice 2). The touch
+smoke runs Export STEP from the command bar, because the compact header has no
+File menu, and takes the name the new project was given, because the phone's
+library has no name field. The touch
 sketch-and-extrude smoke is skipped on the phone until the compact sketch
 layout (slice 6) gives it a phone flow.
 The smoke uses a separate persistent WebKit data store and uniquely named
