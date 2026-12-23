@@ -1,5 +1,5 @@
 import { PROJECT_DOCUMENT_SCHEMA_VERSION } from '@openzcad/shared';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   addPrimitiveFeature,
   addSketchFeature,
@@ -36,6 +36,7 @@ import {
 import { extrudeShownValues } from '../apps/web/src/lib/extrudeShownValues';
 import { featureValueSummary } from '../apps/web/src/lib/featureSummary';
 import { regionExtrudeOutcome } from '../apps/web/src/lib/extrudeInference';
+import { RemusKernel } from '../packages/kernel-adapter/src/remus-runtime';
 
 /**
  * F01 (schema v130): extrude up to the next face.
@@ -407,6 +408,38 @@ describe('F01 up to next', { timeout: 90_000 }, () => {
         expect(
           derived.bodyRepresentations[result.bodyId]?.volume ?? 8000
         ).toBeCloseTo(cavity ? 8000 - 48 : 8000, 5);
+      });
+
+      it("keeps the split's own refusal when the start cannot be read", async () => {
+        // Where the profile starts is only read to name the refusal better.
+        const split = vi
+          .spyOn(RemusKernel.prototype, 'booleanRegions')
+          .mockImplementation(() => {
+            throw new Error('split refused by this test');
+          });
+        const read = vi
+          .spyOn(RemusKernel.prototype, 'classifyPoint')
+          .mockImplementation(() => {
+            throw new Error('point refused by this test');
+          });
+        try {
+          const result = toNext(
+            'cut',
+            20,
+            -1,
+            { profile: square(10, 10) },
+            cube(false)
+          );
+          const { warnings } = await derive(result.document);
+          expect(warnings.join('\n')).toMatch(
+            /could not be split against .*split refused by this test/
+          );
+          expect(split).toHaveBeenCalled();
+          expect(read).toHaveBeenCalled();
+        } finally {
+          split.mockRestore();
+          read.mockRestore();
+        }
       });
 
       /** `base` less a box `size` at `at` (a vent, a recess, a ledge cut). */

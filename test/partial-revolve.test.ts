@@ -663,7 +663,69 @@ function wedgeFillet(
     : undefined;
 }
 
-function expectStrictSolid(document: ProjectDocument, bodyId: BodyId): void {
+/**
+ * A point just inside the wedge at the middle of each edge: 0.01 in from both
+ * faces that meet there, so a 0.1 fillet of that edge removes it and a fillet
+ * of any other edge does not. Equal edges remove equal volumes, so only the
+ * place tells which one was rounded.
+ */
+function edgeProbes(
+  edges: readonly EdgeTopology[]
+): Map<EdgeTopology, [number, number, number]> {
+  const middle = (edge: EdgeTopology): [number, number, number] => {
+    const { points } = edge;
+    if (points.length === 6) {
+      return [0, 1, 2].map(
+        (axis) => (points[axis]! + points[axis + 3]!) / 2
+      ) as [number, number, number];
+    }
+    const start = 3 * Math.floor(points.length / 6);
+    return [points[start]!, points[start + 1]!, points[start + 2]!];
+  };
+  const middles = edges.map(middle);
+  const heights = middles.map((point) => point[2]);
+  const top = Math.max(...heights);
+  const bottom = Math.min(...heights);
+  // The straight edges lie in the two end caps, alike about the middle. A
+  // sampled arc need not have a sample at its own middle.
+  const straight = middles.filter(
+    (_, index) => edges[index]!.curve?.type === 'LINE'
+  );
+  const centre = Math.atan2(
+    straight.reduce((sum, point) => sum + point[1], 0),
+    straight.reduce((sum, point) => sum + point[0], 0)
+  );
+  const inset = 0.01;
+  return new Map(
+    edges.map((edge, index) => {
+      const [x, y, z] = middles[index]!;
+      let radius = Math.hypot(x, y);
+      let angle = Math.atan2(y, x);
+      if (Math.abs(radius - PROFILE_INNER_RADIUS) < 1e-3) radius += inset;
+      else if (Math.abs(radius - PROFILE_OUTER_RADIUS) < 1e-3) radius -= inset;
+      if (Math.abs(Math.abs(angle - centre) - Math.PI / 4) < 1e-6)
+        angle += (Math.sign(centre - angle) * inset) / radius;
+      const height =
+        Math.abs(z - top) < 1e-9
+          ? z - inset
+          : Math.abs(z - bottom) < 1e-9
+            ? z + inset
+            : z;
+      return [
+        edge,
+        [radius * Math.cos(angle), radius * Math.sin(angle), height]
+      ];
+    })
+  );
+}
+
+/** One valid shell; `rounded` alone, of all `edges`, has lost its corner. */
+function expectStrictSolid(
+  document: ProjectDocument,
+  bodyId: BodyId,
+  edges: readonly EdgeTopology[],
+  rounded: EdgeTopology
+): void {
   const native = new RemusKernel();
   try {
     const solids = buildDocumentHistory(native, document).shapes.get(
@@ -672,6 +734,14 @@ function expectStrictSolid(document: ProjectDocument, bodyId: BodyId): void {
     expect(solids).toHaveLength(1);
     expect(native.validateSolid(solids![0]!)).toBe(0);
     expect(native.getSolidShells(solids![0]!)).toHaveLength(1);
+    const probes = edgeProbes(edges);
+    expect(
+      edges.filter(
+        (edge) =>
+          native.classifyPoint(solids![0]!, ...probes.get(edge)!, 1e-7) !==
+          'inside'
+      )
+    ).toEqual([rounded]);
   } finally {
     native.free();
   }
@@ -714,7 +784,7 @@ describe('partial revolve and edge modifiers', () => {
         expect(derived.bodyRepresentations[bodyId]!.consumed).toBe(true);
         expectSoundSolid(rounded, 2);
         expect(meshSignedVolume(rounded.mesh)).toBeGreaterThan(0);
-        expectStrictSolid(candidate.document, candidate.bodyId);
+        expectStrictSolid(candidate.document, candidate.bodyId, edges, edge);
         expect(
           Math.abs(
             rounded.volume - (partialRevolveVolume(90, 1) - fillet.removed)
@@ -780,7 +850,7 @@ describe('partial revolve and edge modifiers', () => {
         expect(filleted.volume).toBeCloseTo(WEDGE - fillet!.removed, 9);
         expectSoundSolid(filleted, 2);
         expect(meshSignedVolume(filleted.mesh)).toBeGreaterThan(0);
-        expectStrictSolid(candidate, resultId);
+        expectStrictSolid(candidate, resultId, edges, edge);
       }
     }
     expect(refused).toBe(7);

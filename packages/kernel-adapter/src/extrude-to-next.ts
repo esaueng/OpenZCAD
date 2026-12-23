@@ -264,18 +264,23 @@ export function trimToNext(
   } catch (error) {
     // A profile a few nanometres off the face is a gap the kernel will not
     // cut through. Name that rather than the boolean's own reason.
+    let startsOffTheFace = false;
     if (operation === 'cut') {
-      const corners = startCornersOutside(
-        kernel,
-        tool,
-        body,
-        reach,
-        startTolerance
-      );
-      if (corners.total > 0 && corners.outside === corners.total) {
-        throw new Error(offTheFace, { cause: error });
+      try {
+        const corners = startCornersOutside(
+          kernel,
+          tool,
+          body,
+          reach,
+          startTolerance
+        );
+        startsOffTheFace =
+          corners.total > 0 && corners.outside === corners.total;
+      } catch {
+        // The split's own refusal stands; it is reported below.
       }
     }
+    if (startsOffTheFace) throw new Error(offTheFace, { cause: error });
     throw new Error(
       `${label} could not be split against ${targetName} exactly: ${error instanceof Error ? error.message : String(error)}`,
       { cause: error }
