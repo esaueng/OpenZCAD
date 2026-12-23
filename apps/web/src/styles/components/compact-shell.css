@@ -3261,7 +3261,7 @@
    desktop dock's 13px and its 10px letters read small on an iPad held at
    arm's length (the iPad review). */
 .compact-tray-page > .measurement-dock .measurement-live {
-  padding: 0 var(--sp-2) var(--sp-3);
+  padding: 0 var(--compact-text-inset) var(--sp-3);
   border-bottom: 0;
 }
 
@@ -3342,7 +3342,7 @@
 }
 
 .compact-tray-page > .measurement-dock .measurement-dock-empty {
-  padding: var(--sp-3) var(--sp-2) 0;
+  padding: var(--sp-3) var(--compact-text-inset) 0;
 }
 
 /* The unit stands in the sheet's head beside Close. */
@@ -3415,6 +3415,18 @@
    track, Delete past the sheet's edge and the page scrolling sideways. */
 .compact-tray-page .measurement-row-main {
   grid-template-columns: minmax(0, 1fr);
+  padding-inline: var(--compact-text-inset);
+}
+
+.compact-tray-page .measurement-kept-head {
+  padding-inline: var(--compact-text-inset);
+}
+
+/* A row in the sheet rather than a band across the dock: the chosen one's
+   fill is rounded as the picks above it are. */
+.compact-tray-page .measurement-row.active {
+  border-bottom-color: transparent;
+  border-radius: var(--radius-md);
 }
 
 .compact-tray-page .measurement-row-actions {
@@ -3433,6 +3445,18 @@
   pointer-events: auto;
 }
 
+/* Without its card the strip stands on a chosen row's accent. */
+.compact-tray-page .measurement-row.active .measurement-row-actions {
+  color: var(--color-on-accent);
+}
+
+.compact-tray-page
+  .measurement-row.active
+  .measurement-row-actions
+  button:focus-visible {
+  outline-color: currentcolor;
+}
+
 /* An analysis's Details, a finger's size like the rest of the page. */
 .compact-tray-page .analysis-about > summary {
   min-width: var(--compact-target);
@@ -3446,7 +3470,9 @@
   opacity: 1;
 }
 
-.compact-tray-page .view-mode-rail-action > svg {
+.compact-tray-page
+  :is(.view-mode-rail-action, .measurement-row-actions button)
+  > svg {
   width: 18px;
   height: 18px;
 }
