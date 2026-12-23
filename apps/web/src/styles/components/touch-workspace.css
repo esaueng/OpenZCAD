@@ -1018,6 +1018,12 @@
   flex: 0 1 auto;
 }
 
+/* Draw's one action before its first sheet stands in a row as tall as the
+   icons', so the pill keeps its buttons on its middle in every mode. */
+.app-shell[data-tablet] .compact-tray.is-mode {
+  min-height: 48px;
+}
+
 .compact-tray.is-icon-only .compact-tray-button {
   flex: none;
   width: 48px;

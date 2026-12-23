@@ -720,7 +720,12 @@ function AssemblyLists({
                             </span>
                           )
                         ) : role === 'driven' && via ? (
-                          <span className="assembly-row-value">{via}</span>
+                          <span
+                            className="assembly-row-value is-joint"
+                            title={via}
+                          >
+                            {via}
+                          </span>
                         ) : role === 'free' ? (
                           <span className="assembly-row-value">Not joined</span>
                         ) : null}

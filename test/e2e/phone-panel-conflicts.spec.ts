@@ -831,10 +831,11 @@ test('the player and the timeline stand clear of the tool rail on a short phone'
   expect(cube.y + cube.height).toBeLessThanOrEqual(bar.y);
 
   await page.getByRole('button', { name: 'Assemble', exact: true }).tap();
-  await page
-    .getByRole('complementary', { name: 'Assembly' })
-    .getByRole('button', { name: 'Add animation' })
-    .tap();
+  const sidebar = page.getByRole('complementary', { name: 'Assembly' });
+  await expect(sidebar).toBeVisible();
+  // The sidebar's foot stood across the scale bar.
+  await expect(page.getByTestId('viewport-scale-indicator')).toBeHidden();
+  await sidebar.getByRole('button', { name: 'Add animation' }).tap();
   const timeline = page.locator('.motion-timeline-floating');
   await expect(timeline).toBeVisible();
   await expect

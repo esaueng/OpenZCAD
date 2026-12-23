@@ -772,6 +772,7 @@ test(
   { tag: '@ci-smoke' },
   async ({ page }) => {
     test.setTimeout(120_000);
+    const moving = 'Upper blade and thumb loop';
     let loose = createProjectDocument(
       'Inch motion setup',
       toUserId('user_e2e'),
@@ -790,7 +791,7 @@ test(
       addAssemblyComponents(loose, {
         components: [
           { componentId: 'comp_a', name: 'Base', bodyId: a, grounded: true },
-          { componentId: 'comp_b', name: 'Slider', bodyId: b, grounded: false }
+          { componentId: 'comp_b', name: moving, bodyId: b, grounded: false }
         ]
       })
     );
@@ -809,8 +810,16 @@ test(
     await setup.getByRole('button', { name: 'Create and play' }).click();
     await expect(setup).toHaveCount(0);
     await joints
-      .getByRole('button', { name: 'Pause Slider slide', exact: true })
+      .getByRole('button', { name: `Pause ${moving} slide`, exact: true })
       .click();
+    // The joint is named after the part: in the part's own row it gives way,
+    // where it left the part as "Upper bla…".
+    const named = panel(page)
+      .getByRole('region', { name: 'Parts' })
+      .locator('.assembly-row-name', { hasText: moving });
+    expect(
+      await named.evaluate((name) => name.scrollWidth <= name.clientWidth)
+    ).toBe(true);
     await expect(joints).toContainText(/\d\.\d\d in/);
     await expect(joints).not.toContainText(' mm');
 
