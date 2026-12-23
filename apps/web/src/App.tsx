@@ -2824,7 +2824,6 @@ import { defaultAppSettings } from './lib/appSettings';
 import { useCommandFold } from './hooks/useCommandFold';
 import { sketchEnterAction } from './lib/interaction/sketchEnter';
 import type * as SketchStart from './lib/sketchStart';
-import type { PendingStartImport } from './lib/startScreenImport';
 import { sketchExitEscape } from './lib/interaction/sketchExitConfirm';
 import {
   sketchObjectLabels,
@@ -4946,7 +4945,10 @@ export function App() {
    * CAD files dropped on the start screen, waiting for the project made for
    * them; `projectId` is that project's once it is on screen.
    */
-  const pendingStartImportRef = useRef<PendingStartImport | null>(null);
+  const pendingStartImportRef = useRef<{
+    files: File[];
+    projectId: string | null;
+  } | null>(null);
   useEffect(() => {
     let stopped = false;
     const watch = watchBuildVersion({
@@ -9684,11 +9686,11 @@ export function App() {
       await trashEmptyStartScreenImport(
         {
           current: () => managerRef.current?.document ?? null,
-          importRunning: () =>
+          busy: () =>
             importAbortRef.current !== null ||
+            accountSavePendingRef.current ||
             importsInFlightRef.current.includes(made.projectId),
-          savedVersion: async () =>
-            (await loadLocalProjectSummary(made.projectId))?.documentVersion,
+          saved: () => loadLocalProjectSummary(made.projectId),
           lastStatus: () => ({
             text: lastStatusTextRef.current,
             at: lastStatusAtRef.current
@@ -9702,7 +9704,7 @@ export function App() {
           warn: (message) => announce(message, undefined, { tone: 'warning' })
         },
         made,
-        pending,
+        pending.files,
         statusAt
       );
     });
@@ -19589,15 +19591,11 @@ export function App() {
     }: {
       /** Signed in, but the user chose to keep this project here (#2099). */
       onDevice?: boolean;
-      /**
-       * Names the new project just before it opens, and the id the account
-       * was sent it under when the account did not answer.
-       */
-      onCreated?(projectId: string, unansweredId?: string): void;
+      /** Names the new project just before it opens. */
+      onCreated?(projectId: string): void;
     } = {}
   ): Promise<boolean> {
     let opened = false;
-    let unansweredId: string | undefined;
     const isCurrent = beginProjectNavigation();
     try {
       const activeProjectSince = snapshotActiveProject();
@@ -19612,7 +19610,7 @@ export function App() {
         const localDocument = createProjectDocument(name, userId, units);
         await saveLocalProject(localDocument);
         if (!isCurrent()) return;
-        onCreated?.(localDocument.projectId, unansweredId);
+        onCreated?.(localDocument.projectId);
         hydrateDocument(localDocument, { activeProjectSince });
         opened = true;
         setProjects((current) => [
@@ -19650,14 +19648,12 @@ export function App() {
         }
         // The browser builds the new document and the account stores it as
         // sent (ADR-024 Phase 1). The route trims the name it compares with.
-        const initialDocument = withoutDerivedProjection(
-          createProjectDocument(name.trim(), session.userId, units)
-        );
-        unansweredId = initialDocument.projectId;
         const response = await api.createProject({
           name: name.trim(),
           units,
-          initialDocument
+          initialDocument: withoutDerivedProjection(
+            createProjectDocument(name.trim(), session.userId, units)
+          )
         });
         await saveLocalProject(response.document);
         remoteVersionsRef.current.set(
@@ -19713,8 +19709,6 @@ export function App() {
         const sessionExpired =
           error instanceof ApiError && error.status === 401;
         if (sessionExpired) {
-          // An answer: the account stored nothing.
-          unansweredId = undefined;
           remoteVersionsRef.current.clear();
           endCloudSettingsSession();
         }
@@ -23702,8 +23696,8 @@ export function App() {
         createProject: (name, onDevice, onCreated) =>
           handleCreateProject(name, units, false, {
             onDevice,
-            onCreated: (projectId, unansweredId) => {
-              onCreated(projectId, unansweredId);
+            onCreated: (projectId) => {
+              onCreated(projectId);
               // #2266: the workspace is a device preference, so the new
               // project would open in whichever one was left — Assemble,
               // Draw, View or Tweak, none of which imports — and the file

@@ -50,18 +50,6 @@ export function projectNameForFile(fileName: string): string {
   return (stem || 'Imported part').slice(0, MAX_PROJECT_NAME_LENGTH).trim();
 }
 
-/** Files waiting for the project made for them. */
-export interface PendingStartImport {
-  files: File[];
-  projectId: string | null;
-  /**
-   * The id the account was sent the project under when its answer never came
-   * and the project was made on this device, under another id, instead. The
-   * account may have stored it all the same.
-   */
-  unansweredId?: string;
-}
-
 /** The workspace state a start-screen import reads and the actions it takes. */
 export interface StartScreenImportHost {
   /** False once the Library the files were dropped on is gone. */
@@ -79,13 +67,13 @@ export interface StartScreenImportHost {
   chooseImportStorage(projectName: string): Promise<ImportStorage | null>;
   /** The files waiting for the project made for them. */
   readonly pending: {
-    current: PendingStartImport | null;
+    current: { files: File[]; projectId: string | null } | null;
   };
   /** Makes the project; false when none was made. */
   createProject(
     name: string,
     onDevice: boolean,
-    onCreated: (projectId: string, unansweredId?: string) => void
+    onCreated: (projectId: string) => void
   ): Promise<boolean>;
 }
 
@@ -126,31 +114,39 @@ export async function importStartScreenFiles(
     }
     onDevice = storage === 'device';
   }
-  const pending: PendingStartImport = { files: plan.files, projectId: null };
+  const pending: { files: File[]; projectId: string | null } = {
+    files: plan.files,
+    projectId: null
+  };
   host.pending.current = pending;
   // Bound to the project made for the files, never to whichever project
   // happens to open first while the account is still creating it.
-  const created = await host.createProject(
-    plan.name,
-    onDevice,
-    (projectId, unansweredId) => {
-      pending.projectId = projectId;
-      if (unansweredId) pending.unansweredId = unansweredId;
-    }
-  );
+  const created = await host.createProject(plan.name, onDevice, (projectId) => {
+    pending.projectId = projectId;
+  });
   if (!created && host.pending.current === pending) {
     host.pending.current = null;
   }
 }
 
+/** What tells an untouched project from one that holds anything. */
+interface ImportedProject {
+  projectId: string;
+  version: number;
+  /** Its save points: making one leaves the version as it was. */
+  checkpoints: readonly unknown[];
+}
+
 /** What a finished Library import is checked against (#2246). */
 export interface StartScreenImportCleanupHost {
   /** The document open now; null on the Library. */
-  current(): { projectId: string; version: number } | null;
-  /** True while another import run holds the workspace. */
-  importRunning(): boolean;
-  /** The version of the project's saved device copy, once Home closed it. */
-  savedVersion(): Promise<number | undefined>;
+  current(): ImportedProject | null;
+  /** True while another import, or a save point being made, holds it. */
+  busy(): boolean;
+  /** The project's saved device copy, once Home closed it. */
+  saved(): Promise<
+    { documentVersion?: number; revisionCount: number } | undefined
+  >;
   /** The last status line written, and when. */
   lastStatus(): { text: string; at: number };
   /** Closes the project for the Library, as Home does. */
@@ -169,7 +165,7 @@ export interface StartScreenImportCleanupHost {
  * empty shell made to receive them. It is closed and moved to the trash, and
  * the Library restates why, rather than listing a "No geometry" project named
  * after a file that never imported (#2246). Anything committed to it, by the
- * import or the user, keeps it. Only the project made for the files is ever
+ * import or the user, keeps it, and so does a save point made in it. Only the project made for the files is ever
  * a candidate, never one that existed before the import.
  *
  * It is not deleted: another tab or device can save into it at any moment,
@@ -177,8 +173,8 @@ export interface StartScreenImportCleanupHost {
  */
 export async function trashEmptyStartScreenImport(
   host: StartScreenImportCleanupHost,
-  made: { projectId: string; version: number },
-  { files, unansweredId }: PendingStartImport,
+  made: ImportedProject,
+  files: File[],
   statusAtStart: number
 ): Promise<boolean> {
   // A Shapr3D pair stops at its preview card and applies later; a lone
@@ -193,7 +189,8 @@ export async function trashEmptyStartScreenImport(
   if (
     open?.projectId !== made.projectId ||
     open.version !== made.version ||
-    host.importRunning()
+    open.checkpoints.length !== made.checkpoints.length ||
+    host.busy()
   )
     return false;
   const status = host.lastStatus();
@@ -207,13 +204,18 @@ export async function trashEmptyStartScreenImport(
   // Home stops when the save failed or another navigation took over: the
   // project is then still open, or another one is, and either way kept.
   if (host.current() !== null) return false;
-  // Home saved whatever was edited while it closed the project: kept then.
-  if ((await host.savedVersion()) !== made.version) return false;
+  // Home saved whatever was edited or marked while it closed the project:
+  // kept then, as is one opened again meanwhile.
+  const saved = await host.saved();
+  if (
+    saved?.documentVersion !== made.version ||
+    saved.revisionCount !== made.checkpoints.length ||
+    host.current() !== null
+  )
+    return false;
   let said: string;
   try {
-    // The account may hold the project it never answered for under the id it
-    // was sent with. First, so a failure leaves the listed one where it is.
-    if (unansweredId) await host.moveToTrash(unansweredId);
+    // Nothing is waited for between the checks above and this.
     await host.moveToTrash(made.projectId);
     said = `${reason} Its empty project is in the trash.`;
   } catch {

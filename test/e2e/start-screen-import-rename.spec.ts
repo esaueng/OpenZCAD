@@ -411,15 +411,11 @@ async function stubAccountLibrary(page: Page) {
     rows,
     patched,
     /** Runs while the account is taking a move to the trash. */
-    onPatch: null as ((projectId: string) => Promise<void>) | null,
-    /** The account stores what it is sent, and the answer never arrives. */
-    unreachable: false
+    onPatch: null as ((projectId: string) => Promise<void>) | null
   };
   await page.route('**/api/projects', async (route) => {
     if (route.request().method() !== 'POST')
-      return state.unreachable
-        ? route.abort()
-        : route.fulfill({ json: { projects: [...rows.values()] } });
+      return route.fulfill({ json: { projects: [...rows.values()] } });
     const { initialDocument: document } = route.request().postDataJSON() as {
       initialDocument: ProjectDocument;
     };
@@ -432,11 +428,10 @@ async function stubAccountLibrary(page: Page) {
       organization: { status: 'active', pinned: false, sortOrder: 0 }
     };
     rows.set(document.projectId, project);
-    return state.unreachable ? route.abort() : route.fallback();
+    return route.fallback();
   });
   await page.route('**/api/projects/*', async (route) => {
     if (route.request().method() !== 'PATCH') return route.fallback();
-    if (state.unreachable) return route.abort();
     const projectId = decodeURIComponent(
       new URL(route.request().url()).pathname.split('/').at(-1)!
     );
@@ -652,42 +647,55 @@ for (const place of ['another device', 'another tab'] as const) {
   );
 }
 
-// The account stored the project and its answer was lost, so the files went
-// into a second one made on this device. Neither may surface later: not the
-// one in the account, and not the one whose move the account never heard of.
-test(
-  'a refused import whose account never answered leaves nothing in either Library',
-  { tag: '@ci-smoke' },
-  async ({ page }) => {
-    test.setTimeout(90_000);
-    await stubApi(page);
-    const library = await stubAccountLibrary(page);
-    const deleted = projectDeletions(page);
-    await page.goto('/');
-    await makeExistingPart(page);
-    library.unreachable = true;
-    await dropRefusedSpline(page, true);
-    await expectRefusedIntoTrash(page);
-    await expect(tileNames(page)).toHaveText(['Existing part']);
-    const sent = [...library.rows.values()].find(
-      ({ name }) => name === 'spline'
-    )!;
-    expect(sent.organization?.status).toBe('active');
+// A save point leaves the document's version as it was, so the version alone
+// would call this project untouched.
+for (const account of [false, true]) {
+  test(
+    `a save point named while a refused import reads keeps its project${account ? ', in the account too' : ''}`,
+    { tag: '@ci-smoke' },
+    async ({ page }) => {
+      test.setTimeout(90_000);
+      if (account) await stubApi(page);
+      else await stubAnonymousApi(page);
+      if (account) await stubAccountLibrary(page);
+      // The file is read only once the save point is made.
+      await page.addInitScript(() => {
+        const read = File.prototype.text;
+        const released = new Promise<void>((resolve) =>
+          window.addEventListener('test:read-file', () => resolve())
+        );
+        File.prototype.text = async function (this: File) {
+          await released;
+          return read.call(this);
+        };
+      });
+      await page.goto('/');
+      await libraryShown(page);
+      await dropRefusedSpline(page, account);
+      const rename = page.getByRole('button', {
+        name: 'Rename project spline'
+      });
+      await expect(rename).toBeVisible();
+      await page.keyboard.press('ControlOrMeta+Shift+s');
+      const dialog = page.getByRole('dialog', { name: 'Name this save' });
+      await dialog.getByLabel('Save name').fill('Before the outline');
+      await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+      await expect(
+        page.getByText(/^Made (a )?save point/).first()
+      ).toBeVisible();
 
-    // The account answers again: it learns of the move, and the Library
-    // never lists what it still held as active.
-    library.unreachable = false;
-    await page.reload();
-    await libraryShown(page);
-    await expect
-      .poll(() => library.rows.get(sent.projectId)?.organization?.status)
-      .toBe('deleted');
-    await expect(tileNames(page)).toHaveText(['Existing part']);
-    await openShelf(page, 'Trash');
-    await expect(tileNames(page)).toHaveText(['spline', 'spline']);
-    expect(deleted).toEqual([]);
-  }
-);
+      await page.evaluate(() =>
+        window.dispatchEvent(new Event('test:read-file'))
+      );
+      await expect(page.getByText(/SPLINE \(degree 4\)/).first()).toBeVisible({
+        timeout: 30_000
+      });
+      await page.getByTitle('Back to projects').click();
+      await libraryShown(page);
+      await expect(tileNames(page)).toHaveText(['spline']);
+    }
+  );
+}
 
 // I14: renaming meant opening the project; copies of a sample kept "Demo ·".
 test(

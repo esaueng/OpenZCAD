@@ -3,7 +3,6 @@ import {
   planStartScreenImport,
   projectNameForFile,
   trashEmptyStartScreenImport,
-  type PendingStartImport,
   type StartScreenImportCleanupHost,
   type StartScreenImportHost
 } from './startScreenImport';
@@ -150,22 +149,6 @@ describe('importStartScreenFiles', () => {
     });
   });
 
-  it('keeps the id the account was sent but never answered for', async () => {
-    const { importStartScreenFiles } = await load();
-    const run = harness({ session: { userId: 'u1' } });
-    run.host.createProject = async (_name, _onDevice, onCreated) => {
-      onCreated('project_made', 'project_sent');
-      return true;
-    };
-    const step = file('bracket.step');
-    await importStartScreenFiles(run.host, [step]);
-    expect(run.pending.current).toEqual({
-      files: [step],
-      projectId: 'project_made',
-      unansweredId: 'project_sent'
-    });
-  });
-
   it('signed in, asks where the project goes', async () => {
     const { importStartScreenFiles } = await load();
     const run = harness({ session: { userId: 'u1' }, storage: 'device' });
@@ -216,37 +199,36 @@ describe('importStartScreenFiles', () => {
 // sketch importer refuses) left a saved "No geometry" project named after
 // the file, and the Library count went up by one.
 describe('trashEmptyStartScreenImport', () => {
-  const made = { projectId: 'project_made', version: 1 };
+  // Made with one save point, its initial document.
+  const made = { projectId: 'project_made', version: 1, checkpoints: [{}] };
   const refusal =
     'spline.dxf has no importable sketch geometry: SPLINE (degree 4).';
 
-  const pendingOf = (files: File[]): PendingStartImport => ({
-    files,
-    projectId: made.projectId
-  });
-
   function harness(
     options: {
-      open?: { projectId: string; version: number } | null;
-      running?: boolean;
+      open?: typeof made | null;
+      busy?: boolean;
       status?: { text: string; at: number };
       homeLeaves?: boolean;
       moveFails?: boolean;
-      saved?: number | undefined;
+      saved?: { documentVersion: number; revisionCount: number };
+      reopened?: boolean;
     } = {}
   ) {
     // The Library's projects: the one made for the file and one before it.
     const library = new Set(['project_before', made.projectId]);
     const trash: string[] = [];
-    let open: { projectId: string; version: number } | null =
+    let open: typeof made | null =
       options.open === undefined ? made : options.open;
     const statuses: string[] = [];
     const warnings: string[] = [];
     const host: StartScreenImportCleanupHost = {
       current: () => open,
-      importRunning: () => options.running ?? false,
-      savedVersion: async () =>
-        'saved' in options ? options.saved : made.version,
+      busy: () => options.busy ?? false,
+      saved: async () => {
+        if (options.reopened) open = made;
+        return options.saved ?? { documentVersion: 1, revisionCount: 1 };
+      },
       lastStatus: () => options.status ?? { text: refusal, at: 2 },
       goHome: vi.fn(async () => {
         if (options.homeLeaves ?? true) open = null;
@@ -267,7 +249,7 @@ describe('trashEmptyStartScreenImport', () => {
     const moved = await trashEmptyStartScreenImport(
       run.host,
       made,
-      pendingOf([file('spline.dxf')]),
+      [file('spline.dxf')],
       1
     );
     expect(moved).toBe(true);
@@ -283,39 +265,24 @@ describe('trashEmptyStartScreenImport', () => {
   it('keeps a project the import added to', async () => {
     const run = harness({ open: { ...made, version: 2 } });
     expect(
-      await trashEmptyStartScreenImport(
-        run.host,
-        made,
-        pendingOf([file('a.dxf')]),
-        1
-      )
+      await trashEmptyStartScreenImport(run.host, made, [file('a.dxf')], 1)
     ).toBe(false);
     expect(run.host.goHome).not.toHaveBeenCalled();
     expect(run.library.size).toBe(2);
   });
 
   it('keeps the project when another one is open', async () => {
-    const run = harness({ open: { projectId: 'project_before', version: 1 } });
+    const run = harness({ open: { ...made, projectId: 'project_before' } });
     expect(
-      await trashEmptyStartScreenImport(
-        run.host,
-        made,
-        pendingOf([file('a.step')]),
-        1
-      )
+      await trashEmptyStartScreenImport(run.host, made, [file('a.step')], 1)
     ).toBe(false);
     expect(run.host.moveToTrash).not.toHaveBeenCalled();
   });
 
-  it('waits out an import still running', async () => {
-    const run = harness({ running: true });
+  it('waits out an import or a save point under way', async () => {
+    const run = harness({ busy: true });
     expect(
-      await trashEmptyStartScreenImport(
-        run.host,
-        made,
-        pendingOf([file('a.stl')]),
-        1
-      )
+      await trashEmptyStartScreenImport(run.host, made, [file('a.stl')], 1)
     ).toBe(false);
     expect(run.host.moveToTrash).not.toHaveBeenCalled();
   });
@@ -326,7 +293,7 @@ describe('trashEmptyStartScreenImport', () => {
       await trashEmptyStartScreenImport(
         run.host,
         made,
-        pendingOf([file('Gearbox.shapr'), file('export.step')]),
+        [file('Gearbox.shapr'), file('export.step')],
         1
       )
     ).toBe(false);
@@ -344,22 +311,33 @@ describe('trashEmptyStartScreenImport', () => {
       await trashEmptyStartScreenImport(
         run.host,
         made,
-        pendingOf([file('Gearbox.shapr')]),
+        [file('Gearbox.shapr')],
         1
       )
     ).toBe(true);
     expect([...run.library]).toEqual(['project_before']);
   });
 
-  it('keeps a project edited and saved while Home closed it', async () => {
-    const run = harness({ saved: 2 });
+  it('keeps a project with a save point made during the import', async () => {
+    const run = harness({ open: { ...made, checkpoints: [{}, {}] } });
     expect(
-      await trashEmptyStartScreenImport(
-        run.host,
-        made,
-        pendingOf([file('a.dxf')]),
-        1
-      )
+      await trashEmptyStartScreenImport(run.host, made, [file('a.dxf')], 1)
+    ).toBe(false);
+    expect(run.host.goHome).not.toHaveBeenCalled();
+    expect(run.library.size).toBe(2);
+  });
+
+  it.each([
+    ['edited', { saved: { documentVersion: 2, revisionCount: 1 } }],
+    [
+      'marked with a save point',
+      { saved: { documentVersion: 1, revisionCount: 2 } }
+    ],
+    ['opened again', { reopened: true }]
+  ])('keeps a project %s while Home closed it', async (_what, options) => {
+    const run = harness(options);
+    expect(
+      await trashEmptyStartScreenImport(run.host, made, [file('a.dxf')], 1)
     ).toBe(false);
     expect(run.host.moveToTrash).not.toHaveBeenCalled();
     expect(run.statuses).toEqual([]);
@@ -368,12 +346,7 @@ describe('trashEmptyStartScreenImport', () => {
   it('keeps the project when Home could not close it', async () => {
     const run = harness({ homeLeaves: false });
     expect(
-      await trashEmptyStartScreenImport(
-        run.host,
-        made,
-        pendingOf([file('a.dxf')]),
-        1
-      )
+      await trashEmptyStartScreenImport(run.host, made, [file('a.dxf')], 1)
     ).toBe(false);
     expect(run.host.moveToTrash).not.toHaveBeenCalled();
     expect(run.statuses).toEqual([]);
@@ -381,12 +354,7 @@ describe('trashEmptyStartScreenImport', () => {
 
   it('says the file was not imported when the import said nothing', async () => {
     const run = harness({ status: { text: 'Created a.', at: 1 } });
-    await trashEmptyStartScreenImport(
-      run.host,
-      made,
-      pendingOf([file('a.dxf')]),
-      1
-    );
+    await trashEmptyStartScreenImport(run.host, made, [file('a.dxf')], 1);
     expect(run.statuses).toEqual([
       'a.dxf was not imported. Its empty project is in the trash.'
     ]);
@@ -397,7 +365,7 @@ describe('trashEmptyStartScreenImport', () => {
     await trashEmptyStartScreenImport(
       run.host,
       made,
-      pendingOf([file('a.stl'), file('b.stl')]),
+      [file('a.stl'), file('b.stl')],
       1
     );
     expect(run.statuses).toEqual([
@@ -405,26 +373,10 @@ describe('trashEmptyStartScreenImport', () => {
     ]);
   });
 
-  it('trashes the project the account never answered for first', async () => {
-    const run = harness();
-    await trashEmptyStartScreenImport(
-      run.host,
-      made,
-      { ...pendingOf([file('a.dxf')]), unansweredId: 'project_sent' },
-      1
-    );
-    expect(run.trash).toEqual(['project_sent', made.projectId]);
-  });
-
   it('says so when the project could not be moved, which stays listed', async () => {
     const run = harness({ moveFails: true });
     expect(
-      await trashEmptyStartScreenImport(
-        run.host,
-        made,
-        pendingOf([file('a.dxf')]),
-        1
-      )
+      await trashEmptyStartScreenImport(run.host, made, [file('a.dxf')], 1)
     ).toBe(true);
     const said = `${refusal} Its empty project could not be moved to the trash.`;
     expect(run.library.size).toBe(2);
