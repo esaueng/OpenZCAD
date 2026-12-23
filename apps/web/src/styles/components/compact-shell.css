@@ -2400,13 +2400,43 @@
   }
 }
 
-/* Shorter than an installed app's screen, the page's title and Close give
-   their 56px to the pad, which then fits whole: they are back once the value
-   is in. A bare sheet's head is its grip alone, which takes no room. */
+/* Shorter than an installed app's screen, the page's head gives its 56px to
+   the pad, which then fits whole: its title is back once the value is in.
+   Close stands at the end of the value's row meanwhile, as nothing else
+   there puts the old value back. A bare sheet's head is its grip alone,
+   which takes no room. */
 @media (orientation: landscape) and (max-height: 370px) {
   .compact-sheet:not(.is-bare):has(> .compact-sheet-foot > .numeric-keypad)
     > .compact-sheet-head {
+    position: absolute;
+    top: var(--sp-2);
+    right: calc(env(safe-area-inset-right) + var(--sp-2));
+    z-index: 3;
+    display: block;
+    padding: 0;
+  }
+
+  .compact-sheet:not(.is-bare):has(> .compact-sheet-foot > .numeric-keypad)
+    > .compact-sheet-head
+    > :not(.compact-sheet-close) {
     display: none;
+  }
+
+  /* Pinned where it rests, so it stays level with Close as the keys scroll
+     under it. */
+  .compact-sheet:not(.is-bare):has(> .compact-sheet-foot > .numeric-keypad)
+    .keypad-value-row {
+    top: var(--sp-2);
+    padding-right: var(--compact-target);
+    box-shadow: 0 calc(-1 * var(--sp-2)) 0 var(--color-surface-2);
+  }
+
+  /* A long name gives way, not the row's controls under Close. */
+  .compact-sheet:not(.is-bare):has(> .compact-sheet-foot > .numeric-keypad)
+    .keypad-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 }
 

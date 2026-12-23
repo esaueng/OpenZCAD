@@ -961,7 +961,9 @@ test.describe('View and Tweak in the compact sheet', () => {
       await openSharedBracket(page);
       await tapMode(page, 'Tweak');
       await trayButton(page, 'Tweak tools', 'Parameters').tap();
-      await sheet(page).getByRole('button', { name: 'Edit Width' }).tap();
+      const width = sheet(page).getByRole('button', { name: 'Edit Width' });
+      const before = (await width.textContent())!;
+      await width.tap();
       const pad = sheet(page).locator('.numeric-keypad');
       await expect(pad).toBeVisible();
       await waitForSheetToSettle(page);
@@ -985,6 +987,16 @@ test.describe('View and Tweak in the compact sheet', () => {
         });
       await expectReachable(key('0'));
       await expectReachable(pad.locator('.keypad-value'));
+      // Close stays, clear of the row's own controls, and puts the old value
+      // back: the head it stands in gave the pad its room and left no way
+      // out but a valid value.
+      const close = sheet(page).getByRole('button', { name: 'Close sheet' });
+      await expectReachable(close);
+      await expectReachable(pad.getByRole('button', { name: 'Keypad' }));
+      await close.tap();
+      await expect(pad).toHaveCount(0);
+      await trayButton(page, 'Tweak tools', 'Parameters').tap();
+      await expect(width).toHaveText(before);
     });
   }
 });
