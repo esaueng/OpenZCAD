@@ -42,7 +42,10 @@ Lint is the longest single step (222 s hosted). It runs as two partitions,
 `apps` and `packages test types`, through `pnpm lint:paths`; each took 77 to
 78 s locally against 158 s for the whole tree. ESLint's `--concurrency` was
 rejected: one type-aware process peaks at 5.8 GB and every thread builds its
-own program. `test/ci-checks.test.ts` holds the partitions to the paths of
+own program. By 2026-12-23 `packages test types` ran out of its 6 GB heap, so
+lint may use 8 GB of the runner's 16. More partitions would free little: each
+loads the whole project, and `test types` alone needs more than 4.6 GB.
+`test/ci-checks.test.ts` holds the partitions to the paths of
 `pnpm lint`.
 
 ## Hosted runners only
