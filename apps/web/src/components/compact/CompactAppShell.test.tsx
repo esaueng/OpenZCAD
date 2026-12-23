@@ -20,10 +20,11 @@ import { TrayRow } from './CompactTray';
 import { TRAY_REASON_MS } from './ContextTray';
 import {
   CompactCommandTrayContext,
+  shutCompactPanel,
   useCompactCommandRowHost,
   type CompactChromeProps
 } from './compactSlots';
-import { COMPACT_PANEL_ORDER } from './panelSheet';
+import { COMPACT_PANEL_ORDER, type CompactPanelId } from './panelSheet';
 
 function chrome(
   overrides: Partial<
@@ -95,6 +96,29 @@ function shell(
       compactTray={slots.tray ?? null}
     />
   );
+}
+
+/** Build with a body in the project and nothing picked or running. */
+function restingBuild() {
+  return {
+    context: commandContextFor({
+      edgeCount: 0,
+      faceSelected: false,
+      bodyCount: 0,
+      regionCount: 0
+    }),
+    pick: null,
+    availability: {
+      sketchCount: 0,
+      liveBodyCount: 1,
+      exactGeometryReady: true,
+      hasEdgeSelected: false
+    },
+    activeTool: null,
+    recentTools: [],
+    pinnedTools: [],
+    onLaunchTool: vi.fn()
+  };
 }
 
 /** The header's mode pill: `Workspace mode: <current>`. */
@@ -1036,25 +1060,7 @@ describe('AppShell in the compact workspace', () => {
 
   it('comes back to the panel, where it was scrolled, after a step edited on the model', async () => {
     const onOpen = vi.fn();
-    const build = {
-      context: commandContextFor({
-        edgeCount: 0,
-        faceSelected: false,
-        bodyCount: 0,
-        regionCount: 0
-      }),
-      pick: null,
-      availability: {
-        sketchCount: 0,
-        liveBodyCount: 1,
-        exactGeometryReady: true,
-        hasEdgeSelected: false
-      },
-      activeTool: null,
-      recentTools: [],
-      pinnedTools: [],
-      onLaunchTool: vi.fn()
-    };
+    const build = restingBuild();
     // The workspace's own state: a panel opened is drawn at once.
     let change = (_next: { open: 'history' | null; step?: 'coming' | 'up' }) =>
       undefined as void;
@@ -1108,6 +1114,65 @@ describe('AppShell in the compact workspace', () => {
     expect(onOpen).toHaveBeenCalledWith('history');
     await waitFor(() => expect(page().scrollTop).toBe(254));
   });
+
+  it.each([
+    [
+      'its own tab',
+      (bar: HTMLElement) =>
+        fireEvent.click(within(bar).getByRole('button', { name: 'History' }))
+    ],
+    ['the key that hides the panels', () => act(() => shutCompactPanel())]
+  ])(
+    'leaves a panel shut with %s over a running edit shut when the edit ends',
+    async (_with, shut) => {
+      const onOpen = vi.fn();
+      let change = (_next: { open?: CompactPanelId | null; card?: boolean }) =>
+        undefined as void;
+      function Workspace() {
+        const [state, setState] = useState<{
+          open: CompactPanelId | null;
+          card: boolean;
+        }>({ open: null, card: true });
+        change = (next) => setState((current) => ({ ...current, ...next }));
+        return shell(
+          chrome({
+            build: restingBuild(),
+            sheetKey: state.card ? 'box' : '',
+            panels: {
+              ...chrome().panels,
+              open: state.open,
+              content: state.open ? <p>Base plate</p> : null,
+              onOpen: (panel) => {
+                onOpen(panel);
+                change({ open: panel });
+              }
+            }
+          }),
+          { inspector: state.card ? <p>Box form</p> : null }
+        );
+      }
+      render(<Workspace />);
+      const bar = await screen.findByRole('group', { name: 'Panels' });
+      const tab = within(bar).getByRole('button', { name: 'History' });
+      fireEvent.click(tab);
+      await screen.findByRole('tabpanel', { name: 'History' });
+      expect(tab).toHaveAttribute('aria-pressed', 'true');
+
+      shut(bar);
+      await waitFor(() =>
+        expect(screen.queryByRole('tabpanel', { name: 'History' })).toBeNull()
+      );
+      expect(onOpen).toHaveBeenLastCalledWith(null);
+      expect(tab).toHaveAttribute('aria-pressed', 'false');
+      expect(screen.getByText('Box form')).toBeVisible();
+
+      act(() => change({ card: false }));
+      await waitFor(() => expect(screen.queryByText('Box form')).toBeNull());
+      expect(onOpen).toHaveBeenLastCalledWith(null);
+      expect(screen.queryByRole('tabpanel', { name: 'History' })).toBeNull();
+      expect(tab).toHaveAttribute('aria-pressed', 'false');
+    }
+  );
 
   it('opens and shuts a panel from the bottom panel bar', async () => {
     const onOpen = vi.fn();
