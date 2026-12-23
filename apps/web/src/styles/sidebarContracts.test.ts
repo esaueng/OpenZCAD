@@ -100,9 +100,16 @@ describe('revision list', () => {
   it('gives a finger a More button of its own, where nothing hovers', () => {
     // Restore and Branch showed on hover alone; RevisionsPanel draws one
     // button for them all under a coarse pointer, beside both lines.
-    expect(rule(sheet('revisions.css'), '\n.revision-row > .row-more')).toMatch(
+    const css = sheet('revisions.css');
+    expect(rule(css, '\n.revision-row > .row-more')).toMatch(
       /grid-row:\s*1 \/ 3/
     );
+    // Across the button's column, the name fell to a third line, under its
+    // own time.
+    expect(rule(css, '\n.revision-reason')).toMatch(/grid-row:\s*1;/);
+    expect(
+      rule(css, '\n.revision-row:has(> .row-more) > .revision-reason')
+    ).toMatch(/grid-column:\s*1 \/ 3/);
   });
 });
 

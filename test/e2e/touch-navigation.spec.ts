@@ -691,7 +691,7 @@ test.describe('touch sketching', () => {
     await page.getByRole('button', { name: 'All tools', exact: true }).tap();
     const sheet = page.locator('.compact-sheet');
     await sheet
-      .getByRole('region', { name: 'Create' })
+      .getByRole('region', { name: 'Pinned' })
       .getByRole('button', { name: 'Sketch', exact: true })
       .tap();
     await sheet.getByRole('button', { name: 'Top (XY)' }).tap();
@@ -852,7 +852,7 @@ test.describe('touch sketching', () => {
       await page.getByRole('button', { name: 'All tools', exact: true }).tap();
       await page
         .locator('.compact-sheet')
-        .getByRole('region', { name: 'Create' })
+        .getByRole('region', { name: 'Pinned' })
         .getByRole('button', { name: 'Box', exact: true })
         .tap();
       const step = page.locator('.compact-step-chip');

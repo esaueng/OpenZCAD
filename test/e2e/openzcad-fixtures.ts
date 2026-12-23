@@ -1646,7 +1646,7 @@ export async function createHoleInPlace(
 ) {
   await page.getByRole('button', { name: /^Hole/ }).click();
   const bar = page.getByRole('group', { name: 'Hole command' });
-  await expect(bar).toContainText('Click a flat face');
+  await expect(bar).toContainText(/(Click|Tap) a flat face/);
   await expect
     .poll(() => pickPlanarFace(page, options.normal ?? { x: 0, y: 0, z: 1 }), {
       timeout: 60_000

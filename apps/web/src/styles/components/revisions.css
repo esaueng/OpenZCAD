@@ -85,6 +85,7 @@
 
 .revision-reason {
   grid-column: 1 / -1;
+  grid-row: 1;
   min-width: 0;
   overflow: hidden;
   white-space: normal;
@@ -296,6 +297,16 @@
 .revision-row > .row-more {
   grid-column: 3;
   grid-row: 1 / 3;
+}
+
+/* The name stops short of it: across its column too, the name found no room
+   until a third line, under its own time. */
+.revision-row:has(> .row-more) {
+  --revision-mark: 13px;
+}
+
+.revision-row:has(> .row-more) > .revision-reason {
+  grid-column: 1 / 3;
 }
 
 .revision-action {
