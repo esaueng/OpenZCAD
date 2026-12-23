@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   compactSheetCovers,
   compactSheetStands,
+  compactFootSheetRect,
   compactSideSheetRect,
   cornersClearOfStage,
   cornersOffCanvas,
@@ -1243,12 +1244,28 @@ describe('the compact stage', () => {
       'data-detent': 'peek'
     });
     expect(compactSideSheetRect(canvas)).toBeNull();
+    expect(compactFootSheetRect(canvas)?.top).toBe(738);
     measured(sheet, 798, 76, 1182, 802);
     expect(compactSideSheetRect(canvas)?.left).toBe(798);
+    expect(compactFootSheetRect(canvas)).toBeNull();
     // Half of a phone's width held landscape, starting at its very middle.
     const phone = compact([736, 414], 349);
     phone.add('compact-sheet', [368, 52, 736, 349], { 'data-detent': 'half' });
     expect(compactSideSheetRect(phone.canvas)?.left).toBe(368);
+  });
+
+  // The keypad on a short phone reaches the header: a new box's values went
+  // up and stood over the project's name.
+  it('finds no sheet to come out from under where no stage is left', () => {
+    const { canvas, add } = compact([360, 640], 548);
+    add('compact-header', [0, 0, 360, 72]);
+    const sheet = add('compact-sheet', [0, 484, 360, 548], {
+      'data-detent': 'peek'
+    });
+    expect(compactFootSheetRect(canvas)?.top).toBe(484);
+    sheet.dataset.detent = 'half';
+    measured(sheet, 0, 161, 360, 548);
+    expect(compactFootSheetRect(canvas)).toBeNull();
   });
 
   it('tells a sheet standing over the stage from one at rest or shut', () => {

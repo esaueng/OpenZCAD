@@ -289,14 +289,15 @@ export const PALETTE_GAP = 8;
 
 /**
  * The compact workspace's controls floating over the stage: the palette,
- * its section bar, and the row of Undo, Fit and the chips. They stand over
- * the canvas but outside the viewer, so the viewer's value chips (a new
- * Box's Width, a face's offset) come out from under them as they do from
- * a panel: under the palette, the Width could be neither read nor tapped
- * (the iPhone audit, 18 Dec 2026).
+ * its section bar, the row of Undo, Fit and the chips, and the header's.
+ * They stand over the canvas but outside the viewer, so the viewer's value
+ * chips (a new Box's Width, a face's offset) come out from under them as
+ * they do from a panel: under the palette, the Width could be neither read
+ * nor tapped (the iPhone audit, 18 Dec 2026). The sheet is measured with
+ * the stage (`compactFootSheetRect`).
  */
 export const COMPACT_STAGE_OBSTACLES =
-  '.inspect-palette:not([hidden]), .inspect-section-bar:not([hidden]), .compact-stage-controls > *';
+  '.inspect-palette:not([hidden]), .inspect-section-bar:not([hidden]), .compact-stage-controls > *, .compact-header > *';
 
 /**
  * Sent (bubbling) from the palette each time it is placed somewhere new: a

@@ -500,6 +500,7 @@ describe('the compact stage’s obstacles for value chips', () => {
       <div class="app-shell" data-shell="compact">
         <div class="viewer-host"><canvas></canvas></div>
         <div class="compact-chrome">
+          <div class="compact-header"><div class="project"></div></div>
           <div class="compact-stage-layer">
             <div class="compact-stage-controls">
               <div class="compact-history"></div>
@@ -514,13 +515,16 @@ describe('the compact stage’s obstacles for value chips', () => {
     boxed(document.querySelector('.inspect-palette')!, 380, 600);
     boxed(document.querySelector('.compact-history')!, 8, 760);
     boxed(document.querySelector('.inspect-section-bar')!, 100, 100);
+    boxed(document.querySelector('.project')!, 59, 4);
     const rects = compactStageObstacleRects(canvas);
     expect(rects.map((rect) => [rect.left, rect.top])).toEqual([
+      [59, 4],
       [8, 760],
       [380, 600]
     ]);
 
     // Under a full sheet the stage is inert: nothing on it to dodge.
+    document.querySelector('.compact-header')!.setAttribute('inert', '');
     document.querySelector('.compact-stage-layer')!.setAttribute('inert', '');
     expect(compactStageObstacleRects(canvas)).toEqual([]);
   });

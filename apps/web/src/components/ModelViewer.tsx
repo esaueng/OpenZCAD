@@ -436,6 +436,7 @@ import {
 } from '../lib/heldView';
 import {
   compactSheetCovers,
+  compactFootSheetRect,
   compactSheetStands,
   compactSideSheetRect,
   cornersClearOfStage,
@@ -7080,6 +7081,16 @@ export function ModelViewer({
       // under the bar and could not be tapped.
       const footTop = rigs.size > 0 ? bottomLaneTop() : null;
       const stageRect = renderer.domElement.getBoundingClientRect();
+      // On a phone Done stands in the sheet's row, across the foot or, held
+      // landscape, in one half of it: the foot of the chips over it alone.
+      const inCanvas = ({ left, right, top, bottom }: DOMRect) => ({
+        left: left - stageRect.left,
+        right: right - stageRect.left,
+        top: top - stageRect.top,
+        bottom: bottom - stageRect.top
+      });
+      const rowRect = compactFootSheetRect(renderer.domElement);
+      const row = rowRect && inCanvas(rowRect);
       const offsetRect = offsetChip.hidden
         ? null
         : offsetChip.getBoundingClientRect();
@@ -7107,6 +7118,7 @@ export function ModelViewer({
         .filter((rect) => rect.width > 0 && rect.height > 0)
         .concat(
           compactStageObstacleRects(renderer.domElement),
+          rowRect ?? [],
           openCommandOptionsRects(renderer.domElement)
         );
       const topbarBottom =
@@ -7209,6 +7221,12 @@ export function ModelViewer({
         );
         const halfHeight = (chipHeights.get(valueId) ?? 0) / 2;
         const top = COMMAND_CHIP_MARGIN_PX * 2;
+        const foot =
+          row &&
+          x + halfWidth > row.left - COMMAND_CHIP_MARGIN_PX &&
+          x - halfWidth < row.right + COMMAND_CHIP_MARGIN_PX
+            ? Math.min(row.top, footTop ?? Infinity)
+            : footTop;
         // Never over a coil's end or a length arrow's head: a coil's anchor
         // is set off outward from the coil, which seen along that line
         // projects back onto the ball, and an arrow pointing down the screen
@@ -7246,11 +7264,11 @@ export function ModelViewer({
             const fitsAbove =
               above - chipHeight * (COMMAND_CHIP_LIFT + 0.5) >= top;
             const lowest =
-              footTop === null
+              foot === null
                 ? canvasCssHeight - COMMAND_CHIP_MARGIN_PX * 2
                 : Math.min(
                     canvasCssHeight - COMMAND_CHIP_MARGIN_PX * 2,
-                    footTop - COMMAND_CHIP_MARGIN_PX - halfHeight
+                    foot - COMMAND_CHIP_MARGIN_PX - halfHeight
                   );
             pointY =
               entry.rig.kind === LINEAR_RIG_KIND
@@ -7266,11 +7284,11 @@ export function ModelViewer({
           Math.max(pointY, top),
           Math.max(
             top,
-            footTop === null
+            foot === null
               ? canvasCssHeight - COMMAND_CHIP_MARGIN_PX * 2
               : Math.min(
                   canvasCssHeight - COMMAND_CHIP_MARGIN_PX * 2,
-                  footTop - COMMAND_CHIP_MARGIN_PX - halfHeight
+                  foot - COMMAND_CHIP_MARGIN_PX - halfHeight
                 )
           )
         );
@@ -7399,16 +7417,8 @@ export function ModelViewer({
         ],
         [
           // The arrow's own value first, then the arrow, and any axis name.
-          ...(offsetRect
-            ? [
-                {
-                  left: offsetRect.left - stageRect.left,
-                  right: offsetRect.right - stageRect.left,
-                  top: offsetRect.top - stageRect.top,
-                  bottom: offsetRect.bottom - stageRect.top
-                }
-              ]
-            : []),
+          ...(offsetRect ? [inCanvas(offsetRect)] : []),
+          ...(row ? [row] : []),
           ...offsetArrowBoxes(),
           ...axisLabelsRef.current.flatMap(({ element, box }) =>
             box && !element.hidden ? [box] : []
@@ -10826,6 +10836,7 @@ export function ModelViewer({
         .filter((rect) => rect.width > 0 && rect.height > 0)
         .concat(
           compactStageObstacleRects(renderer.domElement),
+          compactFootSheetRect(renderer.domElement) ?? [],
           openCommandOptionsRects(renderer.domElement)
         );
       // The open Tools drawer hangs outside its column's box. Beside it the
@@ -20449,6 +20460,8 @@ export function ModelViewer({
       baselineOnly = false;
       tookCamera = false;
       watching = false;
+      // Drawn again now it stands: the value chips come out from under it.
+      context?.requestRender();
       if (!context || !risen || !handsOff) return;
       if (sheet!.hidden || sheet!.dataset.detent === 'full') return;
       // Held landscape the sheet stands beside the stage instead.
