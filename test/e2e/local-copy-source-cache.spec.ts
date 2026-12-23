@@ -165,10 +165,11 @@ for (const [copyStatus, sourceResult] of [
       ).toBeVisible();
     } else {
       await expect(
-        page.getByText(
-          'Import source for "remote.stl" is not in local storage and could not be fetched.',
-          { exact: true }
-        )
+        // Shown; the live region beside it reads the same words out.
+        page.locator('.toast-message').filter({
+          hasText:
+            'Import source for "remote.stl" is not in local storage and could not be fetched.'
+        })
       ).toBeVisible();
       await expect(
         page.locator('.start-tile-open', {
