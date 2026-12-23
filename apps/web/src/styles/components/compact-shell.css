@@ -3188,6 +3188,16 @@
     .compact-tray .compact-tray-button:has(> .compact-tray-caption) {
       padding-inline: 0;
     }
+
+    /* The padding was the last of the chip's 44px. Draw's five tools and
+       Comments still fit so, their gaps closed. */
+    .compact-tray-caption {
+      min-width: var(--compact-target);
+    }
+
+    .compact-tray-tools:has(.compact-tray-caption) {
+      gap: 1px;
+    }
   }
 }
 

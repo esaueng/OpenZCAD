@@ -366,6 +366,69 @@ for (const size of SIZES) {
   );
 }
 
+test('keeps every chip a fingertip wide on a 320pt phone', async ({ page }) => {
+  // The narrowest screen, or a larger one at its largest display zoom: the
+  // chips lost their padding there and stood 38px wide.
+  await stubApi(page);
+  await preferCompact(page);
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.goto('/');
+  await page.getByRole('button', { name: /^Open demo: Scissors/ }).tap();
+  await expect(page.locator('.app-shell[data-shell="compact"]')).toBeVisible({
+    timeout: 60_000
+  });
+  const narrow = (report: CaptionReport) =>
+    report.buttons.filter(({ width, height }) => Math.min(width, height) < 44);
+  for (const { mode, tray: name } of MODES) {
+    await chooseCompactMode(page, mode, { tap: true });
+    const root = tray(page, name);
+    await expect(root).toBeVisible({ timeout: 60_000 });
+    if (mode === 'Draw') {
+      const newSheet = root.getByRole('button', { name: 'New sheet' });
+      if (await newSheet.isVisible()) await newSheet.tap();
+      await expect(
+        root.getByRole('button', { name: 'Annotate', exact: true })
+      ).toBeVisible();
+    }
+    await waitForSheetToSettle(page);
+    const report = await captions(root);
+    expect(narrow(report), mode).toEqual([]);
+    expect(report.clipped, `${mode}: words cut off`).toEqual([]);
+    expect(report.rowOverflow, `${mode}: the verbs overflow`).toBe(0);
+  }
+  // A face's verbs, more than fit, scroll at that width.
+  await chooseCompactMode(page, 'Build', { tap: true });
+  const canvas = page.locator('.viewer-host canvas');
+  await expect
+    .poll(
+      () =>
+        canvas.evaluate(
+          (element) =>
+            new Promise<boolean>((resolve) => {
+              element.dispatchEvent(
+                new CustomEvent('openzcad:e2e-select-planar-face', {
+                  detail: {
+                    normal: { x: 0, y: 0, z: 1 },
+                    select: true,
+                    resolve: (face: unknown) => resolve(face !== null)
+                  }
+                })
+              );
+            })
+        ),
+      { timeout: 60_000 }
+    )
+    .toBe(true);
+  const verbs = tray(page, null);
+  await expect(
+    verbs.getByRole('button', { name: 'Selection: Shell', exact: true })
+  ).toBeAttached();
+  await waitForSheetToSettle(page);
+  const report = await captions(verbs);
+  expect(report.buttons.length).toBeGreaterThan(6);
+  expect(narrow(report)).toEqual([]);
+});
+
 test('spends no row on Comments alone in a phone held landscape', async ({
   page
 }) => {
