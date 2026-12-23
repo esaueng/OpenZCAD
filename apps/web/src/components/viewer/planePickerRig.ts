@@ -126,8 +126,13 @@ export interface PlanePickerRig {
    * sketch it starts will actually land rather than always at the origin.
    */
   setOffset(offset: number): void;
-  /** The panels' outer corners in the world, as they stand now. */
-  corners(): THREE.Vector3[];
+  /**
+   * Draws the panels at `size` of their own, for a stage shorter than they
+   * are. Their names give way half as much, to stay readable.
+   */
+  setSize(size: number): void;
+  /** The panels' outer corners in the world, drawn at `size` of their own. */
+  corners(size?: number): THREE.Vector3[];
   /**
    * World points on a panel that a ray from `camera` picks over any other
    * panel (see preferredGhostHit), from the outer corner inward. For tests that click a ghost
@@ -298,6 +303,8 @@ export function buildPlanePickerRig(
     border: Line2;
     hidden: Line2;
     labelMaterial: THREE.SpriteMaterial | null;
+    /** Sizes the name, against the panel's own size, in its corner. */
+    placeLabel?: (size: number) => void;
   }
   const panels = new Map<PlaneId, Panel>();
 
@@ -363,6 +370,7 @@ export function buildPlanePickerRig(
     holder.add(fill, hidden, border);
 
     let labelMaterial: THREE.SpriteMaterial | null = null;
+    let placeLabel: Panel['placeLabel'];
     const label = labelTexture(plane);
     if (label) {
       labelMaterial = new THREE.SpriteMaterial({
@@ -384,12 +392,15 @@ export function buildPlanePickerRig(
       // edge-on. Held to the corner, it still says which panel it names.
       const sprite = new THREE.Sprite(labelMaterial);
       sprite.name = `plane-picker-label-${plane}`;
-      sprite.position.set(
-        EXTENT_PX - LABEL_INSET_PX - inkHalfWidth,
-        EXTENT_PX - LABEL_INSET_PX - LABEL_INK_PX / 2,
-        0
-      );
-      sprite.scale.set(height * label.aspect, height, 1);
+      placeLabel = (size) => {
+        sprite.position.set(
+          EXTENT_PX - LABEL_INSET_PX - inkHalfWidth * size,
+          EXTENT_PX - LABEL_INSET_PX - (LABEL_INK_PX / 2) * size,
+          0
+        );
+        sprite.scale.set(height * label.aspect * size, height * size, 1);
+      };
+      placeLabel(1);
       sprite.renderOrder = VIEWPORT_RENDER_ORDER.SKETCH_CURVE;
       sprite.raycast = () => undefined;
       holder.add(sprite);
@@ -402,12 +413,24 @@ export function buildPlanePickerRig(
       fillMaterial,
       border,
       hidden,
-      labelMaterial
+      labelMaterial,
+      placeLabel
     });
   }
 
   let hovered: PlaneId | null = null;
   let offsetDistance = 0;
+  let worldPerPx = 1;
+  let drawnSize = 1;
+
+  /** Where the sketch a panel starts will lie, from the origin. */
+  const offsetOf = (plane: PlaneId) => {
+    const { x, y, z } = canonicalPlaneBasis(
+      plane,
+      CURRENT_CANONICAL_BASIS_REVISION
+    ).normal;
+    return new THREE.Vector3(x, y, z).multiplyScalar(offsetDistance);
+  };
 
   /**
    * Places each panel at the current offset. The group carries the
@@ -420,13 +443,7 @@ export function buildPlanePickerRig(
     for (const [plane, panel] of panels) {
       // The basis a sketch started here is written with, so the offset
       // ghost lands where that sketch will.
-      const normal = canonicalPlaneBasis(
-        plane,
-        CURRENT_CANONICAL_BASIS_REVISION
-      ).normal;
-      panel.holder.position
-        .set(normal.x, normal.y, normal.z)
-        .multiplyScalar(offsetDistance / scale);
+      panel.holder.position.copy(offsetOf(plane)).divideScalar(scale);
     }
   };
 
@@ -479,15 +496,26 @@ export function buildPlanePickerRig(
       applyOffset();
     },
     setScale(worldPerPixel) {
-      group.scale.setScalar(Math.max(worldPerPixel, MIN_WORLD_PER_PIXEL));
+      worldPerPx = Math.max(worldPerPixel, MIN_WORLD_PER_PIXEL);
+      group.scale.setScalar(worldPerPx * drawnSize);
       applyOffset();
     },
-    corners() {
-      group.updateMatrixWorld(true);
-      return [...panels.values()].flatMap(({ holder }) =>
+    setSize(size) {
+      if (size === drawnSize) return;
+      drawnSize = size;
+      group.scale.setScalar(worldPerPx * size);
+      applyOffset();
+      for (const { placeLabel } of panels.values())
+        placeLabel?.(1 / Math.sqrt(size));
+    },
+    corners(size = 1) {
+      return [...panels].flatMap(([plane, { holder }]) =>
         [0, EXTENT_PX].flatMap((x) =>
           [0, EXTENT_PX].map((y) =>
-            new THREE.Vector3(x, y, 0).applyMatrix4(holder.matrixWorld)
+            new THREE.Vector3(x, y, 0)
+              .multiplyScalar(worldPerPx * size)
+              .applyQuaternion(holder.quaternion)
+              .add(offsetOf(plane))
           )
         )
       );

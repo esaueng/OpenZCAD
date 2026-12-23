@@ -1237,6 +1237,72 @@ describe('ModelViewer compact stage', () => {
     }
   });
 
+  // A phone's sheet stood over the origin's planes in an empty project, all
+  // but a sliver of them, while it said to tap one.
+  describe('the planes of a sketch with nothing made yet', () => {
+    const empty = () => ({ ...viewerProps(), bodies: [], initialView: null });
+    const armed = () => ({ ...empty(), planePickerArmed: true });
+    const from = (glides: ReturnType<typeof mount>['glides']) => {
+      const [[pose]] = glides.mock.calls.slice(-1) as [
+        [(typeof glides.mock.calls)[0][0]]
+      ];
+      return { at: pose.position.toArray(), to: pose.target.toArray() };
+    };
+    /** Sketch tapped: its planes armed, and its sheet up. */
+    const opening = () => {
+      const stage = mount(empty(), true);
+      stage.rerender(armed());
+      const since = openSheet(stage);
+      return { stage, since };
+    };
+
+    it('are brought beside the sheet, and the view given back', () => {
+      const { stage, since } = opening();
+      try {
+        expect(stage.glides).toHaveBeenCalledTimes(1);
+        const beside = from(stage.glides);
+        stage.rerender(empty());
+        closeSheet(stage, since);
+        expect(stage.glides).toHaveBeenCalledTimes(2);
+        const back = from(stage.glides);
+        // From the same place: the look past them is all that moved.
+        near(back.at, beside.at);
+        expect(back.to[0]).not.toBeCloseTo(beside.to[0]!, 1);
+      } finally {
+        stage.view.unmount();
+      }
+    });
+
+    it('are brought into a turned screen, the first view still given back', () => {
+      const turn = measuredCanvas();
+      const { stage, since } = opening();
+      try {
+        const beside = from(stage.glides);
+        turn(stage, SIDEWAYS);
+        stage.rerender(empty());
+        closeSheet(stage, since);
+        near(from(stage.glides).at, beside.at);
+        expect(from(stage.glides).to[0]).not.toBeCloseTo(beside.to[0]!, 1);
+      } finally {
+        stage.view.unmount();
+      }
+    });
+
+    it('stay where a hand puts them', () => {
+      const { stage, since } = opening();
+      try {
+        clock += 5;
+        swipe(stage.view);
+        stage.glides.mockClear();
+        stage.rerender(empty());
+        closeSheet(stage, since);
+        expect(stage.glides).not.toHaveBeenCalled();
+      } finally {
+        stage.view.unmount();
+      }
+    });
+  });
+
   // The sketch gives back the view from before it, and what that view was:
   // Fit pressed in the sketch had the next turn refit one the user placed.
   it.each([
