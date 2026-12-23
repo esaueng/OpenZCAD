@@ -441,3 +441,55 @@ describe('the first press of a drawing tool under a landing commit', () => {
     expect(drawn(true)).toEqual(expected);
   });
 });
+
+/** One pointer event at a screen point, its time given for a touch stroke. */
+function pointer(
+  type: string,
+  x: number,
+  y: number,
+  init: PointerEventInit = {},
+  timeStamp?: number
+) {
+  const event = new PointerEvent(type, {
+    bubbles: true,
+    cancelable: true,
+    pointerId: 1,
+    pointerType: 'mouse',
+    isPrimary: true,
+    clientX: x,
+    clientY: y,
+    ...init
+  });
+  if (timeStamp !== undefined)
+    Object.defineProperty(event, 'timeStamp', { value: timeStamp });
+  act(() => {
+    document.querySelector('canvas')!.dispatchEvent(event);
+  });
+}
+
+describe('an armed modify tool as the pointer leaves', () => {
+  it('draws a frame without what was lit under the pointer', () => {
+    const drawn = vi.spyOn(gl.StubRenderer.prototype, 'render');
+    const lit = { sources: ['landed'], added: [], removed: null };
+    const hover = vi.fn((objectId: string | null) => (objectId ? lit : null));
+    const view = render(
+      createElement(ModelViewer, {
+        ...props,
+        sketchMode: sketchMode('select', false, LANDED, {}),
+        sketchEdit: { preview: null, hover }
+      } as unknown as ModelViewerProps)
+    );
+    settle();
+    pointer('pointermove', 400, 300);
+    settle();
+    expect(hover).toHaveBeenCalled();
+    drawn.mockClear();
+    settle();
+    expect(drawn).not.toHaveBeenCalled();
+    pointer('pointerleave', 900, 300);
+    settle();
+    expect(hover).toHaveBeenLastCalledWith(null, null);
+    expect(drawn).toHaveBeenCalled();
+    view.unmount();
+  });
+});

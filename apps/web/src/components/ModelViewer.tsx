@@ -16052,6 +16052,9 @@ export function ModelViewer({
       updateSketchEditHover(null);
       hud.hide(measurePreviewChip);
       hud.hide(snapGlyph);
+      // What a sketch tool drew under the pointer goes with it. A move over
+      // the canvas asks for its own frame; nothing after this one would.
+      if (sketchRigRef.current) requestRender();
     };
     const handleDocumentPointerDown = (event: PointerEvent) => {
       if (
