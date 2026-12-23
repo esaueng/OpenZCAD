@@ -407,11 +407,14 @@ for (const account of [false, true]) {
       if (account) await stubApi(page);
       else await stubAnonymousApi(page);
       // The account's copy is destroyed too, not just this device's.
-      const destroyed: string[] = [];
+      const destroyed: [string, unknown][] = [];
       page.on('request', (request) => {
         const { pathname } = new URL(request.url());
-        if (request.method() === 'DELETE' && pathname.startsWith('/api/projects/'))
-          destroyed.push(pathname);
+        if (
+          request.method() === 'DELETE' &&
+          pathname.startsWith('/api/projects/')
+        )
+          destroyed.push([pathname, request.postDataJSON()]);
       });
       await page.goto('/');
       await page.getByLabel('Project name').fill('Existing part');
@@ -429,7 +432,7 @@ for (const account of [false, true]) {
       expect(
         await dropOnStartScreen(page, 'spline.dxf', DEGREE_FOUR_SPLINE_DXF)
       ).toBe(false);
-      let splineProjectId: string | null = null;
+      let spline: { projectId: string; version: number } | null = null;
       if (account) {
         const created = page.waitForResponse(
           (response) =>
@@ -441,10 +444,10 @@ for (const account of [false, true]) {
           .getByRole('button', { name: 'Save to my account' })
           .click();
         const body = (await (await created).json()) as {
-          project: { projectId: string; name: string };
+          document: { projectId: string; name: string; version: number };
         };
-        expect(body.project.name).toBe('spline');
-        splineProjectId = body.project.projectId;
+        expect(body.document.name).toBe('spline');
+        spline = body.document;
       }
       // Back on the Library with the importer's own reason.
       await expect(page.locator('.toast.warning')).toContainText(
@@ -457,10 +460,16 @@ for (const account of [false, true]) {
       await expect(
         page.locator('.start-tile-name', { hasText: 'spline' })
       ).toHaveCount(0);
-      // Exactly the project made for the file, never the one before it.
+      // Exactly the project made for the file, never the one before it, and
+      // only while the account holds it as it was made (#3159).
       expect(destroyed).toEqual(
-        splineProjectId
-          ? [`/api/projects/${encodeURIComponent(splineProjectId)}`]
+        spline
+          ? [
+              [
+                `/api/projects/${encodeURIComponent(spline.projectId)}`,
+                { expectedVersion: spline.version }
+              ]
+            ]
           : []
       );
 
@@ -469,6 +478,110 @@ for (const account of [false, true]) {
       await expect(page.locator('.start-screen')).toBeVisible();
       await expect(tiles).toHaveCount(1);
       await expect(tiles).toContainText(['Existing part']);
+    }
+  );
+}
+
+// #3159: the cleanup above read the saved version, then deleted both copies
+// whatever they had become. Here the edit is saved while the account DELETE
+// is under way, after everything the page itself could have checked.
+for (const place of ['another device', 'another tab'] as const) {
+  test(
+    `a refused Library import keeps its project once ${place} edits it`,
+    { tag: '@ci-smoke' },
+    async ({ page }) => {
+      test.setTimeout(90_000);
+      await stubApi(page);
+      let deletions = 0;
+      await page.route('**/api/projects/*', async (route) => {
+        if (route.request().method() !== 'DELETE') return route.fallback();
+        const { expectedVersion } = route.request().postDataJSON() as {
+          expectedVersion: number;
+        };
+        if (place === 'another tab') {
+          await page.evaluate(
+            async (projectId) => {
+              const db = await new Promise<IDBDatabase>((resolve, reject) => {
+                const request = indexedDB.open('openzcad-v2');
+                request.onsuccess = () => resolve(request.result);
+                request.onerror = () =>
+                  reject(request.error ?? new Error('Store open failed'));
+              });
+              try {
+                await new Promise<void>((resolve, reject) => {
+                  const tx = db.transaction(
+                    ['projects', 'projectSummaries'],
+                    'readwrite'
+                  );
+                  const projects = tx.objectStore('projects');
+                  const summaries = tx.objectStore('projectSummaries');
+                  const document = projects.get(projectId) as IDBRequest<{
+                    version: number;
+                  }>;
+                  document.onsuccess = () =>
+                    projects.put({
+                      ...document.result,
+                      name: 'spline edited',
+                      version: document.result.version + 1
+                    });
+                  const summary = summaries.get(projectId) as IDBRequest<{
+                    documentVersion: number;
+                  }>;
+                  summary.onsuccess = () =>
+                    summaries.put({
+                      ...summary.result,
+                      name: 'spline edited',
+                      documentVersion: summary.result.documentVersion + 1
+                    });
+                  tx.oncomplete = () => resolve();
+                  tx.onerror = () =>
+                    reject(tx.error ?? new Error('Store write failed'));
+                });
+              } finally {
+                db.close();
+              }
+            },
+            decodeURIComponent(
+              new URL(route.request().url()).pathname.split('/').at(-1)!
+            )
+          );
+        }
+        await (place === 'another tab'
+          ? route.fulfill({ status: 204 })
+          : route.fulfill({
+              status: 409,
+              json: {
+                error: 'The project has a newer remote revision.',
+                code: 'REVISION_CONFLICT',
+                currentVersion: expectedVersion + 1
+              }
+            }));
+        deletions += 1;
+      });
+      await page.goto('/');
+      await expect(
+        page.locator('.start-screen > .file-drop-target')
+      ).toHaveCount(1);
+      expect(
+        await dropOnStartScreen(page, 'spline.dxf', DEGREE_FOUR_SPLINE_DXF)
+      ).toBe(false);
+      await page
+        .getByRole('dialog', { name: 'Where should spline be kept?' })
+        .getByRole('button', { name: 'Save to my account' })
+        .click();
+      await expect.poll(() => deletions, { timeout: 30_000 }).toBe(1);
+      await expect(page.locator('.start-screen')).toBeVisible();
+      await expect(
+        page.getByText('Its empty project could not be removed')
+      ).toHaveCount(0);
+
+      // Still on this device, as last saved: a reload lists it.
+      await page.reload();
+      await expect(page.locator('.start-screen')).toBeVisible();
+      await expect(page.locator('.start-tile-project')).toHaveCount(1);
+      await expect(page.locator('.start-tile-name')).toHaveText(
+        place === 'another tab' ? 'spline edited' : 'spline'
+      );
     }
   );
 }

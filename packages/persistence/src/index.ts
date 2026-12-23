@@ -811,9 +811,17 @@ export interface PersistenceService {
   ): Promise<ListProjectsResponse>;
   /**
    * Destroys a project and everything hanging off it, with no recycle bin.
+   * With `expectedVersion`, only while its stored document is at that
+   * version, decided in the same step that starts the deletion; a refusal
+   * leaves everything as it was.
    * @throws ProjectNotFoundError when the project does not exist.
+   * @throws RevisionConflictError when it holds another version than expected.
    */
-  deleteProject(userId: UserId, projectId: string): Promise<void>;
+  deleteProject(
+    userId: UserId,
+    projectId: string,
+    expectedVersion?: number
+  ): Promise<void>;
   /**
    * Destroys every project owned by this account, preserving shared
    * projects. With `instances`, only those projects, each only while it is
@@ -2008,10 +2016,17 @@ export class InMemoryPersistenceService implements PersistenceService {
     return this.listProjects(userId);
   }
 
-  async deleteProject(userId: UserId, projectId: string): Promise<void> {
+  async deleteProject(
+    userId: UserId,
+    projectId: string,
+    expectedVersion?: number
+  ): Promise<void> {
     const document = this.projects.get(projectId);
     if (!document || document.ownerUserId !== userId) {
       throw new ProjectNotFoundError(projectId);
+    }
+    if (expectedVersion !== undefined && document.version !== expectedVersion) {
+      throw new RevisionConflictError(projectId, document.version);
     }
     this.destroyProject(projectId);
   }

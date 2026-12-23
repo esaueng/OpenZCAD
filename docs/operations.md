@@ -157,5 +157,12 @@ GET  /api/artifacts/:id/download
 
 Cloud settings, personal credentials, projects, artifacts, and collaboration require an email-code session; the assistant also serves local-only users, and share-link reads under `/api/share` need no session at all; they carry the link's token in the `x-openzcad-share-token` header rather than the URL. Token-in-path compatibility routes are retired and answer the same opaque 404 as an unknown link. The native app exchanges its fixed-origin bearer request for a short-lived, one-use collaboration ticket before opening a WebSocket, so bearer credentials never enter browser code. Every ticket and collaboration socket is bound to the session or desktop token that opened it (by its hash): the room refuses a ticket, and closes an open socket within about 20 seconds of its next use (close code 4401), once that session is signed out, expires, is revoked, no longer meets the iOS App Attest policy, or its account begins erasure. On 4401 the client renews once (the native app fetches a fresh ticket, refreshing its 15-minute access token; a browser checks its session cookie) and asks the person to sign in only when that renewal is refused for authentication. Artifacts require an uploaded R2 object before finalization; large uploads go through the multipart routes.
 
+`DELETE /api/projects/:id` destroys a project outright. It takes an optional
+JSON body, `{"expectedVersion": <document version>}`: the project is then
+destroyed only while its stored document is still at that version, and is
+otherwise refused with the 409 a save gets (`code: "REVISION_CONFLICT"`,
+`currentVersion`), with nothing removed. A malformed version is a 400. Without
+a body the deletion is unconditional.
+
 When R2 or Durable Object bindings are absent, the affected routes return a
 clean `FEATURE_DISABLED` 501 before touching persistence.

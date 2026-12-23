@@ -2976,19 +2976,29 @@ export const api = {
       ...(signal ? { signal } : {}),
       body: JSON.stringify(payload)
     }),
-  /** Irreversible. Use `updateProject` with status 'deleted' for the bin. */
-  deleteProject: async (projectId: string) => {
+  /**
+   * Irreversible. Use `updateProject` with status 'deleted' for the bin. With
+   * `expectedVersion` the account refuses (409 REVISION_CONFLICT) once its
+   * copy holds another version.
+   */
+  deleteProject: async (projectId: string, expectedVersion?: number) => {
     const response = await desktopFetch(
       `/api/projects/${encodeURIComponent(projectId)}`,
       {
         method: 'DELETE',
-        credentials: 'same-origin'
+        credentials: 'same-origin',
+        ...(expectedVersion === undefined
+          ? {}
+          : {
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ expectedVersion })
+            })
       }
     );
     if (!response.ok) {
-      throw new ApiError(
-        response.status,
-        (await response.text()) || `Delete failed (${response.status}).`
+      throw await apiErrorFromResponse(
+        response,
+        `Delete failed (${response.status}).`
       );
     }
   },

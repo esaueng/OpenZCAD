@@ -9681,9 +9681,8 @@ export function App() {
     const statusAt = lastStatusAtRef.current;
     void handleImportFiles(pending.files).then(async () => {
       // #2246: nothing imported leaves no empty project behind.
-      const { discardEmptyStartScreenImport } = await import(
-        './lib/startScreenImport'
-      );
+      const { discardEmptyStartScreenImport } =
+        await import('./lib/startScreenImport');
       await discardEmptyStartScreenImport(
         {
           current: () => managerRef.current?.document ?? null,
@@ -9697,7 +9696,15 @@ export function App() {
             at: lastStatusAtRef.current
           }),
           goHome: () => handleGoHome(),
-          destroy: () => destroyProjects([summarizeLocalDocument(made)]),
+          destroy: (remove) =>
+            destroyProjects([summarizeLocalDocument(made)], remove),
+          deleteAccountCopy: session
+            ? (version) => api.deleteProject(made.projectId, version)
+            : null,
+          deleteDeviceCopy: (version) =>
+            deleteLocalProject(made.projectId, version),
+          accountCopyGone: () =>
+            forgetAccountCopies(new Set([made.projectId]), false),
           setStatus,
           warn: (message) => announce(message, undefined, { tone: 'warning' })
         },
@@ -21936,17 +21943,46 @@ export function App() {
     );
   }
 
-  /** Destroys projects in both stores. There is no undo past this point. */
-  async function destroyProjects(targets: ProjectSummary[]): Promise<void> {
+  /** Forgets the account standing of projects just deleted from it. */
+  function forgetAccountCopies(gone: ReadonlySet<string>, fromDevice: boolean) {
+    // A listing already under way must not bring back a project destroyed
+    // here, nor its account standing.
+    projectCopyLandings.remove(gone, fromDevice);
+    // A destroyed project is in no account any more. A sample keeps its fixed
+    // id, so a reset one rebuilt later must not inherit the old copy's cloud
+    // standing (listed as saved, or written at the deleted version).
+    for (const projectId of gone) {
+      remoteVersionsRef.current.delete(projectId);
+    }
+    if (gone.size > 0) {
+      setCloudProjectIds((current) => {
+        if (![...gone].some((projectId) => current.has(projectId))) {
+          return current;
+        }
+        const next = new Set(current);
+        gone.forEach((projectId) => next.delete(projectId));
+        return next;
+      });
+    }
+  }
+
+  /**
+   * Destroys projects in both stores. There is no undo past this point.
+   * `remove` replaces the unconditional deletion of each one's two copies.
+   */
+  async function destroyProjects(
+    targets: ProjectSummary[],
+    remove?: () => Promise<void>
+  ): Promise<void> {
     const outcomes = await Promise.all(
       targets.map(async (project) => {
         let failure: unknown;
         try {
-          await deleteLocalProject(project.projectId);
+          await (remove ? remove() : deleteLocalProject(project.projectId));
         } catch (error) {
           failure = error;
         }
-        if (session) {
+        if (session && !remove) {
           try {
             await api.deleteProject(project.projectId);
           } catch (error) {
@@ -21969,25 +22005,7 @@ export function App() {
     setProjects((current) =>
       current.filter((project) => !destroyed.has(project.projectId))
     );
-    // A listing already under way must not bring back a project destroyed
-    // here, nor its account standing.
-    projectCopyLandings.remove(destroyed, true);
-    // A destroyed project is in no account any more. A sample keeps its fixed
-    // id, so a reset one rebuilt later must not inherit the old copy's cloud
-    // standing (listed as saved, or written at the deleted version).
-    for (const projectId of destroyed) {
-      remoteVersionsRef.current.delete(projectId);
-    }
-    if (destroyed.size > 0) {
-      setCloudProjectIds((current) => {
-        if (![...destroyed].some((projectId) => current.has(projectId))) {
-          return current;
-        }
-        const next = new Set(current);
-        destroyed.forEach((projectId) => next.delete(projectId));
-        return next;
-      });
-    }
+    forgetAccountCopies(destroyed, true);
     if (destroyed.size > 0) {
       if (session) forgetShelfProjectNames(session.userId, destroyed);
       void import('./lib/savedViews').then(({ forgetSavedViews }) =>
