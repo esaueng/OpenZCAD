@@ -662,8 +662,9 @@ test.describe('Build in the compact workspace', () => {
           '0',
           { timeout: 30_000 }
         );
+        // The log is a section of Settings; no dialog is named after it.
         await expect(
-          page.getByRole('dialog', { name: /activity/i })
+          page.getByRole('dialog', { name: 'Settings' })
         ).toHaveCount(0);
       }
     );

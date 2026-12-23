@@ -541,15 +541,18 @@ test(
       await settled(page);
       const sheet = await box(page.locator('.compact-sheet'));
       const stage = await box(canvas);
-      expect(stage.right - stage.left).toBeGreaterThanOrEqual(
-        Math.max(360, size.width * 0.4)
-      );
       expect(stage.left).toBe(0);
       expect(stage.top).toBe(0);
       // The scene runs on under the sheet, to the screen's edge; the model
-      // is kept to the part of it in view (below).
+      // is kept to the part of it in view (below), which the sheet beside or
+      // under it leaves wide and high enough to work in.
       expect(stage.right).toBe(size.width);
       const inView = size.width > size.height ? sheet.left : size.width;
+      expect(inView - stage.left).toBeGreaterThanOrEqual(
+        Math.max(360, size.width * 0.4)
+      );
+      if (size.width < size.height)
+        expect(sheet.top - stage.top).toBeGreaterThanOrEqual(size.height * 0.4);
       if (size.width > size.height) {
         await expect(
           panelBar(page).getByRole('button', { name: 'History', exact: true })
