@@ -141,7 +141,7 @@ describe('required validation gate', () => {
       }
     ).scripts;
     const eslint =
-      'node --max-old-space-size=6144 node_modules/eslint/bin/eslint.js';
+      'node --max-old-space-size=8192 node_modules/eslint/bin/eslint.js';
     const whole = new RegExp(`^${eslint} (.+) --ext \\.ts,\\.tsx$`).exec(
       scripts.lint!
     )![1]!;

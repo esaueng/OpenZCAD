@@ -44,9 +44,11 @@ jobs:
       fail-fast: false
       # Type-aware ESLint is one process that peaks near 6 GB, and each extra
       # thread builds its own program, so it is split across runners rather
-      # than threads. The two partitions lint in about the same time and
+      # than threads. Every partition loads the whole project (more than
+      # 4.6 GB for `test types` alone), so more partitions free little of it
+      # and the heap may grow to 8 GB of the runner's 16. The two partitions
       # together cover exactly the paths of `pnpm lint`
-      # (`test/ci-runtime-optimization.test.ts`).
+      # (`test/ci-checks.test.ts`).
       matrix:
         paths: ['apps', 'packages test types']
     steps:
