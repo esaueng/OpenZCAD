@@ -31,6 +31,10 @@ describe('command chip names', () => {
     expect(text('X', '4', 'length', 'Point')).toBe('X 4 mm');
     expect(text('×', '1.5', 'count')).toBe('Scale 1.5');
     expect(text('Angle', '45', 'angle')).toBe('45°');
+    // The keypad's word for the value, in every tool alike.
+    expect(text('R', '2', 'length')).toBe('Radius 2 mm');
+    expect(text('⌀', '6', 'length')).toBe('⌀ 6 mm');
+    expect(text('Draft', '3', 'angle')).toBe('Draft 3°');
   });
 
   it('names the value and its unit', () => {

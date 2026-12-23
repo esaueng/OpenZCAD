@@ -112,7 +112,7 @@ test(
     const keypad = page.getByRole('dialog', { name: 'Distance value' });
     await keypad.getByRole('textbox').fill('2.1');
     await expect(page.getByTestId('direct-manipulation-value')).toHaveText(
-      'C 2.1 mm'
+      'Distance 2.1 mm'
     );
     await expect(status).not.toContainText('could not be created');
     await keypad.getByRole('button', { name: 'Apply distance' }).click();

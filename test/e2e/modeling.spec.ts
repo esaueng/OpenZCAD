@@ -1945,7 +1945,7 @@ for (const modifier of [
 
 /**
  * A radius typed into the Fillet card that the kernel refuses used to leave
- * the handle on the edge reading a plain "R 80 mm", as if the preview were
+ * the handle on the edge reading a plain "Radius 80 mm", as if the preview were
  * good, while the refusal went only to the lane. The handle turns to its
  * warning state and the card says why; a size that builds clears both.
  */

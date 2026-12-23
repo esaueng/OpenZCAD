@@ -34,7 +34,7 @@ export function setElementText(element: Element, text: string): void {
  * their text, for the same reason as `setElementText`.
  */
 export function renderChipText(chip: HTMLElement, text: string): void {
-  const match = /^(.*?)(-?\d[\d.,]*)(\s\S+)?$/.exec(text);
+  const match = /^(.*?)(-?\d[\d.,]*°?)(\s\S+)?$/.exec(text);
   if (!match) {
     setElementText(chip, text);
     return;

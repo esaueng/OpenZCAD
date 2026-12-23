@@ -9886,9 +9886,9 @@ export function ModelViewer({
         value === undefined
           ? ''
           : focus.kind === 'ring'
-            ? ` · ${Math.round(value * 10) / 10}°`
-            : ` · ${Math.round(value * 100) / 100} ${unitLabelRef.current}`;
-      setElementText(moveGizmoHud, `${baseLabel}${suffix}`);
+            ? ` ${Math.round(value * 10) / 10}°`
+            : ` ${Math.round(value * 100) / 100} ${unitLabelRef.current}`;
+      renderChipText(moveGizmoHud, `${baseLabel}${suffix}`);
       moveGizmoHud.dataset.kind = focus.kind;
       moveGizmoHud.dataset.axis = focus.kind === 'center' ? 'free' : focus.axis;
       moveGizmoHud.style.setProperty(
@@ -10580,9 +10580,9 @@ export function ModelViewer({
           const displayValue = mode === 'diameter' ? rawValue * 2 : rawValue;
           text = `${mode === 'diameter' ? 'Ø' : 'R'} ${formatNumber(displayValue * shownScaleRef.current)} ${shownLabelRef.current}`;
         } else if (rig.kind === 'edge-radius') {
-          // The value alone: the arrow, its leader and the prompt already say
-          // what is being set, and a titled box covered the blend it named.
-          const prefix = edgeHandleOpRef.current === 'fillet' ? 'R' : 'C';
+          // Named as the keypad it opens names it.
+          const prefix =
+            edgeHandleOpRef.current === 'fillet' ? 'Radius' : 'Distance';
           const shownValue =
             shownScaleRef.current === 1
               ? value

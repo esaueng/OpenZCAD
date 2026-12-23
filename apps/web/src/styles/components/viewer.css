@@ -1654,24 +1654,21 @@
   background: var(--color-surface-hover);
 }
 
+/* What a Move handle does, and the amount it has moved, beside the pointer:
+   the stage's one value chip (direct-manipulation.css sets its type and
+   size), dark until the hand is on it, white while it is. The dot is the
+   axis's colour, or Assemble's warning. */
 .move-gizmo-hud {
   --gizmo-axis-color: #e8efff;
 
   position: absolute;
   z-index: calc(var(--z-viewer-overlay) + 2);
-  padding: 7px 10px;
-  color: #f8fbff;
-  background: rgba(11, 13, 16, 0.96);
-  border: 2px solid var(--gizmo-axis-color);
-  border-radius: var(--radius-sm);
-  box-shadow:
-    0 0 0 1px rgba(255, 255, 255, 0.34),
-    0 8px 24px rgba(0, 0, 0, 0.45);
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  font-weight: var(--fw-semibold);
-  letter-spacing: 0.02em;
-  white-space: nowrap;
+  color: var(--hud-ink);
+  background: color-mix(in srgb, var(--hud-bg) 80%, transparent);
+  border: 1px solid
+    color-mix(in srgb, var(--hud-accent-border) 70%, transparent);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.3);
+  backdrop-filter: blur(6px);
   pointer-events: none;
   transform: translateY(-100%);
 }
@@ -1681,20 +1678,17 @@
   display: inline-block;
   width: 8px;
   height: 8px;
-  margin-right: 7px;
+  margin-right: 6px;
   background: var(--gizmo-axis-color);
-  border: 1px solid rgba(255, 255, 255, 0.9);
   border-radius: 999px;
-  box-shadow: 0 0 8px var(--gizmo-axis-color);
   vertical-align: 1px;
 }
 
 .move-gizmo-hud.is-active {
-  background: rgba(8, 10, 12, 0.98);
-  box-shadow:
-    0 0 0 2px rgba(255, 255, 255, 0.72),
-    0 0 18px color-mix(in srgb, var(--gizmo-axis-color) 65%, transparent),
-    0 10px 28px rgba(0, 0, 0, 0.5);
+  color: var(--hud-chip-ink);
+  background: color-mix(in srgb, var(--hud-chip-bg) 96%, transparent);
+  border-color: color-mix(in srgb, var(--color-select) 75%, transparent);
+  backdrop-filter: none;
 }
 
 /* M09: the Display menu's Analysis group is headed like a menu section. */

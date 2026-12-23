@@ -443,16 +443,20 @@ async function expectAnchorMatchesProjection(
   expect(
     Math.hypot(anchor!.screen.x - pin.x, anchor!.screen.y - pin.y)
   ).toBeCloseTo(PIN_CHIP_GAP_PX, 1);
-  // ...and never over the arrow it names.
-  const placed = await chip.evaluate((element: HTMLElement) => ({
-    left: Number.parseFloat(element.style.left),
-    top: Number.parseFloat(element.style.top),
-    width: element.offsetWidth,
-    height: element.offsetHeight
-  }));
+  // ...and never over the arrow it names: neither the value nor its tag, as
+  // drawn (the pair carries the position, not the value inside it).
+  const placed = await chip.evaluate((element: HTMLElement) => {
+    const { left, top, right, bottom } = (
+      element.closest('.handle-chip-pair') ?? element
+    ).getBoundingClientRect();
+    return { left, top, right, bottom };
+  });
+  const foot = { x: bounds.x + pin.x, y: bounds.y + pin.y };
   expect(
-    Math.abs(placed.left - pin.x) > placed.width / 2 ||
-      Math.abs(placed.top - pin.y) > placed.height / 2
+    foot.x < placed.left ||
+      foot.x > placed.right ||
+      foot.y < placed.top ||
+      foot.y > placed.bottom
   ).toBe(true);
   return { ...anchor!, screen: pin };
 }
@@ -825,7 +829,7 @@ test('accepts exact visual selection and direct editing on the seeded boss', asy
   ).toBeVisible();
 
   // 8. Fillet creation publishes a new exact blend and cyan preview film.
-  await expect(chip).toHaveText('R 0 mm');
+  await expect(chip).toHaveText('Radius 0 mm');
   await chip.click();
   const filletKeypad = page.getByRole('dialog', { name: 'Radius value' });
   await filletKeypad.getByRole('textbox').fill('1.5');
@@ -884,7 +888,7 @@ test('accepts exact visual selection and direct editing on the seeded boss', asy
     trackingEdge!.topologyId
   );
   await expect(chip).toBeVisible();
-  await expect(chip).toHaveText('R 0 mm');
+  await expect(chip).toHaveText('Radius 0 mm');
   let polledAnchor: ChipAnchor | null = null;
   await expect
     .poll(async () => {
@@ -940,7 +944,7 @@ test('accepts exact visual selection and direct editing on the seeded boss', asy
     trackingEdge!.topologyId
   );
   await expect(chip).toBeVisible();
-  await expect(chip).toHaveText('R 0 mm');
+  await expect(chip).toHaveText('Radius 0 mm');
   const afterOrbit = await expectAnchorMatchesProjection(
     canvas,
     chip,

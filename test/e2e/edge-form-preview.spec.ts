@@ -17,7 +17,7 @@ import {
  */
 
 for (const [tool, valueId, chip] of [
-  ['Fillet', 'radius', 'R'],
+  ['Fillet', 'radius', 'Radius'],
   ['Chamfer', 'distance', 'Distance']
 ] as const) {
   test(`${tool} creation keeps its entered size after an exact preview`, async ({

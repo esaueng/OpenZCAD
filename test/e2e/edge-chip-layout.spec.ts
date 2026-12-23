@@ -2,7 +2,8 @@ import {
   createPrimitiveInPlace,
   expect,
   test,
-  stubApi
+  stubApi,
+  waitForStillViewport
 } from './openzcad-fixtures';
 
 for (const tool of ['Fillet', 'Chamfer'] as const) {
@@ -30,6 +31,10 @@ for (const tool of ['Fillet', 'Chamfer'] as const) {
 
     for (const width of [1440, 900]) {
       await page.setViewportSize({ width, height: 1000 });
+      // Framed for this width: a rim left where the last one put it can
+      // stand under the view cube, which then takes the press.
+      await page.getByRole('button', { name: 'Fit view (F)' }).click();
+      await waitForStillViewport(page);
       await expect
         .poll(
           () =>
@@ -49,12 +54,14 @@ for (const tool of ['Fillet', 'Chamfer'] as const) {
           { timeout: 30_000 }
         )
         .toBe(true);
-      await expect(chip).toHaveText('R 0 mm');
+      await expect(chip).toHaveText('Radius 0 mm');
       if (tool === 'Chamfer') {
         await tag.click();
       }
       await expect(tag).toHaveText(`${tool} ▾`);
-      await expect(chip).toHaveText(`${tool === 'Fillet' ? 'R' : 'C'} 0 mm`);
+      await expect(chip).toHaveText(
+        `${tool === 'Fillet' ? 'Radius' : 'Distance'} 0 mm`
+      );
       await expect(canvas).toHaveAttribute('data-e2e-handle-x', /.+/);
       const handle = await canvas.evaluate((element) => ({
         x: Number(element.dataset.e2eHandleX),
@@ -78,7 +85,9 @@ for (const tool of ['Fillet', 'Chamfer'] as const) {
           );
           await expect(chip).not.toHaveText(previous!);
           await expect(chip).toHaveText(
-            new RegExp(`^${tool === 'Fillet' ? 'R' : 'C'} [\\d.]+ mm$`)
+            new RegExp(
+              `^${tool === 'Fillet' ? 'Radius' : 'Distance'} [\\d.]+ mm$`
+            )
           );
           // While the hand is on the arrow the operation tag steps aside
           // and the value rides the leader, tilted to read along it, out

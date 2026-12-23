@@ -108,7 +108,7 @@ test('explains a failed downstream edit and opens the exact feature for repair',
   await page
     .locator('.feature-row-main', { hasText: 'Base corner fillets' })
     .click();
-  await expect(chip).toHaveText(`R ${originalRadius} mm`);
+  await expect(chip).toHaveText(`Radius ${originalRadius} mm`);
   expect(errors).toEqual([]);
 });
 

@@ -288,7 +288,8 @@
    darken in the light theme and went dark-on-dark here. Each value is the
    dark theme's accent it replaces. */
 .handle-value-chip,
-.handle-label-chip {
+.handle-label-chip,
+.move-gizmo-hud {
   --hud-accent-border: color-mix(in srgb, var(--color-select) 45%, transparent);
 }
 
@@ -320,7 +321,8 @@
    Only the surface differs, and it says one thing: the value the hand is on
    is white (below), the others are dark and let the geometry show through. */
 .handle-value-chip,
-.handle-label-chip {
+.handle-label-chip,
+.move-gizmo-hud {
   box-sizing: border-box;
   height: 28px;
   padding: 0 8px;
