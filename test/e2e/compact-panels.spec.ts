@@ -1129,7 +1129,6 @@ test.describe('the compact workspace panels', () => {
 
     // A hold on the model: the selection's menu.
     const held = await holdFace(page, center);
-    center = held.point;
     let actions = held.actions;
     await actions.getByRole('menuitem', { name: 'Look at face' }).tap();
     await expect(actions).toHaveCount(0);
