@@ -411,11 +411,15 @@ async function stubAccountLibrary(page: Page) {
     rows,
     patched,
     /** Runs while the account is taking a move to the trash. */
-    onPatch: null as ((projectId: string) => Promise<void>) | null
+    onPatch: null as ((projectId: string) => Promise<void>) | null,
+    /** Runs before the account lists its projects. */
+    onList: null as (() => Promise<void>) | null
   };
   await page.route('**/api/projects', async (route) => {
-    if (route.request().method() !== 'POST')
+    if (route.request().method() !== 'POST') {
+      await state.onList?.();
       return route.fulfill({ json: { projects: [...rows.values()] } });
+    }
     const { initialDocument: document } = route.request().postDataJSON() as {
       initialDocument: ProjectDocument;
     };
@@ -696,6 +700,51 @@ for (const account of [false, true]) {
     }
   );
 }
+
+// Home shows the project's tile while it waits for the account's listing.
+test(
+  'a refused import keeps its project when it is opened again before the Library is listed',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    test.setTimeout(90_000);
+    await stubApi(page);
+    const library = await stubAccountLibrary(page);
+    await page.goto('/');
+    await libraryShown(page);
+    let answerListing = () => {};
+    const listing = new Promise<void>((resolve) => (answerListing = resolve));
+    let answerOpening = () => {};
+    const opening = new Promise<void>((resolve) => (answerOpening = resolve));
+    let opened = false;
+    library.onList = () => listing;
+    await page.route('**/api/projects/*', async (route) => {
+      if (route.request().method() !== 'GET') return route.fallback();
+      opened = true;
+      await opening;
+      return route.fallback();
+    });
+    await dropRefusedSpline(page, true);
+    await expect(tileNames(page)).toHaveText(['spline'], { timeout: 30_000 });
+    await page.locator('.start-tile-project').first().click();
+    await expect.poll(() => opened).toBe(true);
+
+    // The listing answers while the project is still loading.
+    const listed = page.waitForResponse(
+      (response) => new URL(response.url()).pathname === '/api/projects'
+    );
+    answerListing();
+    await listed;
+    await page.waitForTimeout(500);
+    answerOpening();
+    await expect(
+      page.getByRole('button', { name: 'Rename project spline' })
+    ).toBeVisible();
+    expect(library.patched).toEqual([]);
+    await page.getByTitle('Back to projects').click();
+    await libraryShown(page);
+    await expect(tileNames(page)).toHaveText(['spline']);
+  }
+);
 
 // I14: renaming meant opening the project; copies of a sample kept "Demo ·".
 test(

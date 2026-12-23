@@ -149,8 +149,11 @@ export interface StartScreenImportCleanupHost {
   >;
   /** The last status line written, and when. */
   lastStatus(): { text: string; at: number };
-  /** Closes the project for the Library, as Home does. */
-  goHome(): Promise<void>;
+  /**
+   * Closes the project for the Library, as Home does. Resolves to whether
+   * nothing has been opened or made since, not even one still loading.
+   */
+  goHome(): Promise<() => boolean>;
   /** Moves a project to the trash, as its tile's "Move to trash" does. */
   moveToTrash(projectId: string): Promise<unknown>;
   setStatus(text: string, options: { refusal: true }): void;
@@ -165,8 +168,9 @@ export interface StartScreenImportCleanupHost {
  * empty shell made to receive them. It is closed and moved to the trash, and
  * the Library restates why, rather than listing a "No geometry" project named
  * after a file that never imported (#2246). Anything committed to it, by the
- * import or the user, keeps it, and so does a save point made in it. Only the project made for the files is ever
- * a candidate, never one that existed before the import.
+ * import or the user, keeps it, and so does a save point made in it. Only the
+ * project made for the files is ever a candidate, never one that existed
+ * before the import.
  *
  * It is not deleted: another tab or device can save into it at any moment,
  * and what it saved then comes back with the project from the trash.
@@ -200,17 +204,18 @@ export async function trashEmptyStartScreenImport(
       : files.length === 1
         ? `${files[0]!.name} was not imported.`
         : `${countLabel(files.length, 'file', 'files')} were not imported.`;
-  await host.goHome();
+  const stillHome = await host.goHome();
   // Home stops when the save failed or another navigation took over: the
   // project is then still open, or another one is, and either way kept.
   if (host.current() !== null) return false;
   // Home saved whatever was edited or marked while it closed the project:
-  // kept then, as is one opened again meanwhile.
+  // kept then, as is one being opened again: Home waits for the account's
+  // listing with the project's tile already on the shelf.
   const saved = await host.saved();
   if (
     saved?.documentVersion !== made.version ||
     saved.revisionCount !== made.checkpoints.length ||
-    host.current() !== null
+    !stillHome()
   )
     return false;
   let said: string;

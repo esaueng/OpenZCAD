@@ -9695,7 +9695,11 @@ export function App() {
             text: lastStatusTextRef.current,
             at: lastStatusAtRef.current
           }),
-          goHome: () => handleGoHome(),
+          goHome: async () => {
+            const isCurrent = beginProjectNavigation();
+            await handleGoHome(isCurrent);
+            return isCurrent;
+          },
           moveToTrash: (projectId) =>
             persistOrganization(projectId, (current) =>
               applyOrganizationUpdate(current, { status: 'deleted' })

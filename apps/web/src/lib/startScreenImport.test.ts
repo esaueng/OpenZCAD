@@ -226,12 +226,12 @@ describe('trashEmptyStartScreenImport', () => {
       current: () => open,
       busy: () => options.busy ?? false,
       saved: async () => {
-        if (options.reopened) open = made;
         return options.saved ?? { documentVersion: 1, revisionCount: 1 };
       },
       lastStatus: () => options.status ?? { text: refusal, at: 2 },
       goHome: vi.fn(async () => {
         if (options.homeLeaves ?? true) open = null;
+        return () => !options.reopened;
       }),
       moveToTrash: vi.fn(async (projectId: string) => {
         if (options.moveFails) throw new Error('storage blocked');
@@ -333,7 +333,7 @@ describe('trashEmptyStartScreenImport', () => {
       'marked with a save point',
       { saved: { documentVersion: 1, revisionCount: 2 } }
     ],
-    ['opened again', { reopened: true }]
+    ['being opened again', { reopened: true }]
   ])('keeps a project %s while Home closed it', async (_what, options) => {
     const run = harness(options);
     expect(
