@@ -287,6 +287,14 @@ export function ConfigurationTable({
   // button React drew in its place.
   const tableRef = useRef<HTMLDivElement | null>(null);
   const focusRowRef = useRef<number | null>(null);
+  function runAdd(index: number, add: Parameters<typeof run>[0]) {
+    focusRowRef.current = index;
+    void run(add).then((added) => {
+      // Refused, no row comes for it: left standing, the next one to arrive
+      // (a redo, someone else's) would take the focus from the person.
+      if (!added) focusRowRef.current = null;
+    });
+  }
   const rowCount = configurations?.rows.length ?? 0;
   useEffect(() => {
     const index = focusRowRef.current;
@@ -318,10 +326,7 @@ export function ConfigurationTable({
           <button
             type="button"
             className="param-add-open"
-            onClick={() => {
-              focusRowRef.current = 0;
-              void run(() => actions.create('Default'));
-            }}
+            onClick={() => runAdd(0, () => actions.create('Default'))}
           >
             <Plus size={14} aria-hidden="true" /> Add configurations
           </button>
@@ -667,10 +672,11 @@ export function ConfigurationTable({
           <button
             type="button"
             className="secondary"
-            onClick={() => {
-              focusRowRef.current = configurations.rows.length;
-              void run(() => actions.addRow(nextRowName(configurations)));
-            }}
+            onClick={() =>
+              runAdd(configurations.rows.length, () =>
+                actions.addRow(nextRowName(configurations))
+              )
+            }
           >
             <Plus size={13} aria-hidden="true" /> Add configuration
           </button>
