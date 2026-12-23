@@ -14327,6 +14327,8 @@ export function ModelViewer({
       /** The press it began with. */
       press: PointerEvent;
       moved: boolean;
+      /** The model follows it: no second finger may take it back. */
+      reported: boolean;
     } | null = null;
     let footprintOutline: THREE.LineLoop | null = null;
     const drawFootprintOutline = () => {
@@ -14463,7 +14465,8 @@ export function ModelViewer({
         start,
         end: start.clone(),
         press: event,
-        moved: false
+        moved: false,
+        reported: false
       };
       return true;
     };
@@ -14491,13 +14494,16 @@ export function ModelViewer({
       if (!drag.moved) return;
       drawFootprintOutline();
       // A finger may yet be the first of two moving the view: the outline
-      // alone follows it until then, so nothing has to be put back.
+      // alone follows it until then, so nothing has to be put back. Past
+      // that it is a footprint for good, back near its press or not.
       if (
+        !drag.reported &&
         event.pointerType === 'touch' &&
         strokeMayYield(drag.press, event, event.timeStamp)
       ) {
         return;
       }
+      drag.reported = true;
       onFootprintRef.current?.(footprintGesture(drag, 'move'));
     };
     const endFootprint = (event: PointerEvent, report: boolean) => {
@@ -16006,6 +16012,8 @@ export function ModelViewer({
       const mode = sketchModeRef.current;
       const press = gestures.active;
       if (footprintDrag?.pointerId === pointerId) {
+        // The model already follows it: only its own release ends it.
+        if (footprintDrag.reported) return false;
         retireFootprintRef.current?.();
       } else if (
         mode &&

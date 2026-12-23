@@ -493,3 +493,50 @@ describe('an armed modify tool as the pointer leaves', () => {
     view.unmount();
   });
 });
+
+describe('a second finger during a footprint', () => {
+  const touch = { pointerType: 'touch', button: 0, buttons: 1 };
+  const second = { ...touch, pointerId: 2, isPrimary: false };
+
+  /** The gestures reported for a stroke that a second finger joins. */
+  function stroke(moves: readonly (readonly [number, number, number])[]) {
+    const reported: string[] = [];
+    const view = render(
+      createElement(ModelViewer, {
+        ...props,
+        footprintPicker: { shape: 'rectangle', bodyIds: [], session: 1 },
+        onFootprint: ({ phase }: { phase: string }) => reported.push(phase)
+      } as unknown as ModelViewerProps)
+    );
+    settle();
+    pointer('pointerdown', 400, 300, touch, 1000);
+    for (const [x, y, at] of moves) pointer('pointermove', x, y, touch, at);
+    const [x, y, at] = moves.at(-1)!;
+    pointer('pointerdown', 520, 300, second, at + 10);
+    pointer('pointerup', 520, 300, { ...second, buttons: 0 }, at + 40);
+    pointer('pointerup', x, y, { ...touch, buttons: 0 }, at + 60);
+    settle();
+    view.unmount();
+    return reported;
+  }
+
+  it('takes the stroke while nothing has followed it', () => {
+    expect(
+      stroke([
+        [405, 303, 1100],
+        [410, 305, 1400]
+      ])
+    ).toEqual([]);
+  });
+
+  it('leaves a footprint the model follows to its own finger, near its press or not', () => {
+    // Back within reach of the press, the outline moved on alone and the
+    // second finger dropped the footprint with no end.
+    expect(
+      stroke([
+        [460, 340, 1400],
+        [405, 303, 1500]
+      ])
+    ).toEqual(['move', 'move', 'move', 'end']);
+  });
+});
