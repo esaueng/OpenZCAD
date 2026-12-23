@@ -10,9 +10,7 @@ import {
   assumedSettingsBase,
   defaultAppSettings,
   loadLocalAppSettingsRecord,
-  loadSharingClick,
-  saveLocalAppSettings,
-  saveSharingClick
+  saveLocalAppSettings
 } from '../lib/appSettings';
 import type { AccountSettingsRead } from '../lib/api';
 import {
@@ -25,6 +23,7 @@ import { errorMessage } from '../lib/errors';
 import { subscribeAccountSettingsMerged } from '../lib/accountSettingsEvents';
 import { mergeSettingsOntoAccount, sameSettings } from '../lib/settingsMerge';
 import { savedPanelWidths } from '../lib/panelWidths';
+import { loadSharingClick, saveSharingClick } from '../lib/sharingClicks';
 
 export interface AppSettingsSyncInput {
   api: CloudSettingsAutosaveOptions['api'];
