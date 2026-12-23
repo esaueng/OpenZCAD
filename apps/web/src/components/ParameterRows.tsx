@@ -33,7 +33,7 @@ import {
   readTypedExpression,
   typedExpressionText
 } from '../lib/typedNumber';
-import { parameterRefusalText } from '../lib/valueRefusal';
+import { parameterRefusalText, refusedForItsValue } from '../lib/valueRefusal';
 import { SETTLED_ATTRIBUTE } from '../lib/exactEntryShortcut';
 import { TOUCH_ONLY_QUERY } from '../hooks/useMediaQuery';
 import {
@@ -545,10 +545,8 @@ export function ParameterRow({
         ...(names ? { names } : {})
       })
     : '';
-  // A refusal these words account for (a 0, a name that is not there) is the
-  // value's: there is no defect in it to send anyone a file about.
   const saveReproduction =
-    error && refusalText === error.message
+    error && !refusedForItsValue(error.message)
       ? reproductionFor?.(error.message)
       : undefined;
   const describable = onDescribe && parameter.exposed === true;

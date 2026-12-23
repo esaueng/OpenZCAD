@@ -6,6 +6,7 @@ import {
 import { previewExpression } from './model';
 import {
   parameterRefusalText,
+  refusedForItsValue,
   plainExpressionReason,
   typedValueReason
 } from './valueRefusal';
@@ -140,5 +141,25 @@ describe('parameterRefusalText', () => {
         row
       )
     ).toBe('Feature "Teeth": Copy 1 misses edge 12 of the body.');
+  });
+});
+
+describe('refusedForItsValue', () => {
+  it.each([
+    'Feature "Box": Box height must be positive.',
+    'Unknown identifier "foo" in expression.',
+    'Parameter "width": Unknown identifier "foo" in expression.'
+  ])('holds for a value that is wrong on its own: %s', (message) => {
+    expect(refusedForItsValue(message)).toBe(true);
+  });
+
+  // Each of these is reworded for the row, and each is still a build's.
+  it.each([
+    'Feature "Box": The solid could not be built.\nKernel detail',
+    'Feature "Cut": Subtract refused: "A" and "B" do not overlap.',
+    'Feature "Fillet": Edge lineage no longer exists.',
+    'holder_height must be at least 56.910504 mm.'
+  ])('does not hold for a step that would not build: %s', (message) => {
+    expect(refusedForItsValue(message)).toBe(false);
   });
 });

@@ -56,6 +56,19 @@ const NO_SIZE = /must be (?:positive|greater than zero)/;
 /** A build refusal whose picked edge or face the new value took away. */
 const LOST_PICK = /\blineage (?:no longer exists|resolves to|is missing)/;
 
+/**
+ * Whether the value itself is all that was wrong: a 0, a name that is not
+ * there. The model has no defect in it to send anyone a file about. A step
+ * the kernel could not build at a sound value is not this, however its
+ * refusal is worded.
+ */
+export function refusedForItsValue(message: string): boolean {
+  const own = message.replace(/^Parameter "[^"]*": /, '');
+  return /^Feature "[^"]*": /.test(own)
+    ? NO_SIZE.test(own)
+    : plainExpressionReason(own) !== own;
+}
+
 /** A boolean the kernel refused, as the adapter words it. */
 const BOOLEAN_REFUSED = /^(Union|Subtract|Intersect) refused: /;
 const BOOLEAN_VERB: Readonly<Record<string, string>> = {
