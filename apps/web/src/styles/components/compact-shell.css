@@ -2365,6 +2365,41 @@
     padding-block: 0;
     visibility: hidden;
   }
+
+  /* A pad taller than the stage (Safari's 330pt of page, a line of refusal
+     under the value, the radius and diameter row) lost its last row, with 0
+     and the decimal point in it, under the sheet's foot: the foot gives way
+     and scrolls instead, the value staying at its top. */
+  .compact-sheet > .compact-sheet-foot:has(> .numeric-keypad) {
+    flex: 0 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .app-shell[data-shell='compact'] .compact-sheet-foot > .numeric-keypad {
+    overflow: visible;
+  }
+
+  .app-shell[data-shell='compact']
+    .compact-sheet-foot
+    > .numeric-keypad
+    .keypad-value-row {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background: var(--color-surface-2);
+  }
+}
+
+/* Shorter than an installed app's screen, the page's title and Close give
+   their 56px to the pad, which then fits whole: they are back once the value
+   is in. A bare sheet's head is its grip alone, which takes no room. */
+@media (orientation: landscape) and (max-height: 370px) {
+  .compact-sheet:not(.is-bare):has(> .compact-sheet-foot > .numeric-keypad)
+    > .compact-sheet-head {
+    display: none;
+  }
 }
 
 /* ── Feature forms and operation cards in the sheet ──

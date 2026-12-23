@@ -26,8 +26,10 @@ import {
   compactModeItem,
   compactModeMenu,
   compactModePill,
+  expectReachable,
   openCompactSearch,
-  newCompactProject
+  newCompactProject,
+  waitForSheetToSettle
 } from './compactHelpers';
 
 /**
@@ -943,6 +945,48 @@ test.describe('View and Tweak in the compact sheet', () => {
       await expect(control, id).toBeInViewport();
     }
   });
+
+  // Safari's own bars leave a phone held landscape about 330pt of page. The
+  // pad's last row, with 0 and the decimal point, stood under the sheet's
+  // foot, and nothing scrolled.
+  for (const size of [
+    { width: 667, height: 331 },
+    { width: 568, height: 320 }
+  ]) {
+    test(`keeps every key of a parameter's keypad in reach at ${size.width}×${size.height}`, async ({
+      page
+    }) => {
+      test.setTimeout(120_000);
+      await page.setViewportSize(size);
+      await openSharedBracket(page);
+      await tapMode(page, 'Tweak');
+      await trayButton(page, 'Tweak tools', 'Parameters').tap();
+      await sheet(page).getByRole('button', { name: 'Edit Width' }).tap();
+      const pad = sheet(page).locator('.numeric-keypad');
+      await expect(pad).toBeVisible();
+      await waitForSheetToSettle(page);
+      const key = (text: string) =>
+        pad.locator('.keypad-key').filter({ hasText: text }).first();
+      for (const text of ['7', '1', '0', '.']) {
+        await expectReachable(key(text));
+      }
+      // A refusal under the value makes the pad taller than the stage: the
+      // keys scroll, and the value stays at the top of them.
+      await key('+').tap();
+      await key('+').tap();
+      await expect(pad.locator('.keypad-value')).toHaveAttribute(
+        'aria-invalid',
+        'true'
+      );
+      await sheet(page)
+        .locator('.compact-sheet-foot')
+        .evaluate((foot) => {
+          foot.scrollTop = foot.scrollHeight;
+        });
+      await expectReachable(key('0'));
+      await expectReachable(pad.locator('.keypad-value'));
+    });
+  }
 });
 
 test.describe('View in the compact sheet with a mouse', () => {
