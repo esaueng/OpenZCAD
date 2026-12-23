@@ -1405,18 +1405,31 @@
   font-size: var(--fs-sm);
 }
 
+/* What the operation came to stands under the icon, as a word does in every
+   tray. Beside it the chip reached the middle of a 430pt row, where a finger
+   takes the sheet to raise it, and a button there keeps the press. */
 .compact-tray-options:has(> .compact-tray-options-word) {
-  padding-inline: var(--sp-2) var(--sp-3);
+  flex-direction: column;
+  gap: 1px;
+  padding-inline: 6px;
 }
 
-/* "New body" between a step and Cancel and Done is more than a row under
-   390pt has, or the one beside the stage: the step was cut to "Drag arr…".
-   The icon stands alone there, as it does in every other command. */
-@media (max-width: 389px), (orientation: landscape) and (max-height: 500px) {
-  .compact-tray-options:has(> .compact-tray-options-word) {
-    padding-inline: 0;
-  }
+.compact-tray-options:has(> .compact-tray-options-word) svg {
+  width: 18px;
+  height: 18px;
+}
 
+.compact-tray-options-word {
+  font-size: var(--fs-tab);
+  font-weight: var(--fw-semibold);
+  line-height: 12px;
+  white-space: nowrap;
+}
+
+/* The narrowest rows, and the side sheet of a phone that small held
+   landscape, have no room for "New body": the step was cut to "Drag arr…". */
+@media (max-width: 359px),
+  (orientation: landscape) and (max-height: 500px) and (max-width: 719px) {
   .compact-tray-options-word {
     display: none;
   }

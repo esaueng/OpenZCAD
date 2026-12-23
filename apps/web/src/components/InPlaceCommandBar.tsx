@@ -1123,7 +1123,7 @@ export function InPlaceCommandBar({
               }}
             >
               {/* One picture for Options in every command; what the
-                  operation came to stands beside it, where there is room. */}
+                  operation came to stands under it, where there is room. */}
               <SlidersHorizontal size={20} aria-hidden="true" />
               {operationLabel ? (
                 <span className="compact-tray-options-word">
