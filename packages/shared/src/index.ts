@@ -8084,6 +8084,17 @@ export interface UpdateAppSettingsRequest {
    */
   sealedSettings?: string;
   /**
+   * `settings` carries everything the stored sealed record holds: a device
+   * that opened it moves an account that no longer encrypts its library back
+   * to readable settings, and the Worker drops the record. Without it a
+   * stored record is kept, and a write of more than `accountServerSettings`
+   * is refused (`SETTINGS_ENCRYPTION_REQUIRED_CODE`), whatever the library.
+   * `true` is ignored with `sealedSettings` and while the library is
+   * encrypted. `false` with `sealedSettings` says the device never opened the
+   * stored record: the new one is stored only while the library is encrypted.
+   */
+  replacesSealedSettings?: boolean;
+  /**
    * With `sealedSettings`: an account record write ("OZU", `record`
    * settings) over that record and `expectedRevision`, signed by a device
    * the account's newest device list certifies (hybrid after its
@@ -8114,7 +8125,8 @@ export const MAX_SEALED_SETTINGS_CHARS = 64 * 1024;
 
 /**
  * A settings write that carries more than `accountServerSettings` for an
- * account whose library is encrypted (ADR-024 amendment 2026-11-14).
+ * account whose library is encrypted (ADR-024 amendment 2026-11-14), or
+ * that still holds a sealed record the write does not say it replaces.
  */
 export const SETTINGS_ENCRYPTION_REQUIRED_CODE = 'SETTINGS_ENCRYPTION_REQUIRED';
 
