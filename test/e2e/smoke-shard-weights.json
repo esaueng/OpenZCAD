@@ -145,6 +145,7 @@
   "in-place-history-edit.spec.ts": 20,
   "in-place-primitives.spec.ts": 31,
   "in-place-refused-value-chip.spec.ts": 20,
+  "in-place-revolve.spec.ts": 20,
   "in-place-thread.spec.ts": 120,
   "insert-project.spec.ts": 8,
   "kernel-session-privacy.spec.ts": 14,

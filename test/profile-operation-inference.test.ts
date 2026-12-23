@@ -27,8 +27,14 @@ import {
 } from '@openzcad/shared';
 import { inferProfileOperation } from '../apps/web/src/lib/extrudeInference';
 import { faceSketchAttachment } from '../apps/web/src/lib/faceSketchAttachment';
+import { recordedBeforeV175 } from './support/pre-v175-revolve';
 
-function fixture(tool: 'revolve' | 'loft' | 'sweep', enclosing: boolean) {
+function fixture(
+  tool: 'revolve' | 'loft' | 'sweep',
+  enclosing: boolean,
+  /** The commands of a document older than schema v175. */
+  { older = false } = {}
+) {
   const size = enclosing ? 24 : 8;
   let document = addPrimitiveFeature(
     createProjectDocument('Profile operation', toUserId('profile_operations')),
@@ -91,13 +97,15 @@ function fixture(tool: 'revolve' | 'loft' | 'sweep', enclosing: boolean) {
   ) => {
     const input = { name, ids, operation, targetBodyId: target };
     switch (tool) {
-      case 'revolve':
-        return commandFactories.revolveSketch({
+      case 'revolve': {
+        const command = commandFactories.revolveSketch({
           ...input,
           sketchId: first.sketchId,
           axis: 'horizontal',
           angleDeg: 30
         });
+        return older ? recordedBeforeV175(command) : command;
+      }
       case 'loft':
         return commandFactories.loftSections({
           ...input,
@@ -144,7 +152,13 @@ describe.each(['revolve', 'loft', 'sweep'] as const)(
     it.each(['operation', 'targetBodyId'] as const)(
       'names the %s field when a pre-v165 document or command carries it',
       (field) => {
-        const { document, targetBodyId, ids, commandFor } = fixture(tool, true);
+        const { document, targetBodyId, ids, commandFor } = fixture(
+          tool,
+          true,
+          {
+            older: true
+          }
+        );
         const older = atSchema(document, PROFILE_OPERATION_SCHEMA - 1);
         const data =
           field === 'operation'
@@ -179,7 +193,9 @@ describe.each(['revolve', 'loft', 'sweep'] as const)(
     );
 
     it('loads v165 operations and preserves standalone features from v164', () => {
-      const { document, targetBodyId, commandFor } = fixture(tool, true);
+      const { document, targetBodyId, commandFor } = fixture(tool, true, {
+        older: true
+      });
       const cut = commandFor('cut', targetBodyId).apply(document);
       const current = assertStorableDocument(
         atSchema(cut, PROFILE_OPERATION_SCHEMA)
@@ -202,7 +218,9 @@ describe.each(['revolve', 'loft', 'sweep'] as const)(
     });
 
     it('checks operations stored only in undo history', () => {
-      const { document, targetBodyId, ids, commandFor } = fixture(tool, true);
+      const { document, targetBodyId, ids, commandFor } = fixture(tool, true, {
+        older: true
+      });
       const manager = new CommandManager(commandFor(undefined).apply(document));
       manager.execute(
         commandFactories.updateFeature({
@@ -395,7 +413,13 @@ describe(
       );
 
       it(`${tool} preserves a legacy new body and can undo a persisted override`, async () => {
-        const { document, targetBodyId, ids, commandFor } = fixture(tool, true);
+        const { document, targetBodyId, ids, commandFor } = fixture(
+          tool,
+          true,
+          {
+            older: true
+          }
+        );
         const legacy = commandFor(undefined).apply(document);
         const normalized = normalizeDocument(
           JSON.parse(

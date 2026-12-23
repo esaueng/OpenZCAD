@@ -689,7 +689,13 @@ export type SketchCompositeId = Brand<string, 'SketchCompositeId'>;
 // one per face, so it would reopen the set without a renamed named face and
 // commit the edit without it. It must refuse the document. Additive:
 // earlier documents open unchanged. Builds on v173.
-export const PROJECT_DOCUMENT_SCHEMA_VERSION = 174 as const;
+// v175 records how a revolve below a full turn builds a profile corner on
+// its axis (`axisCorners: 'shared'` on a revolve): one vertex there, instead
+// of one per ring. An older client would build one per ring, which moves the
+// faces' vertex means and so the hashes later features find them by, so it
+// must refuse the document. Additive: absent is one per ring, for good, and
+// earlier documents open unchanged. Builds on v174.
+export const PROJECT_DOCUMENT_SCHEMA_VERSION = 175 as const;
 /** M04 (v133): a section vertex a loft connection starts from. */
 export type LoftConnectionVertex =
   | {
@@ -3142,6 +3148,22 @@ export interface SketchObjectNode extends BaseNode {
 export type RevolveAxis = 'horizontal' | 'vertical';
 
 /**
+ * What a revolve below a full turn builds where its profile meets the axis
+ * (schema v175). `shared` keeps each profile corner there one vertex and each
+ * profile edge along the axis one edge.
+ *
+ * Absent means the layout of every revolve saved before: one vertex per ring,
+ * and faces of no area along the axis. The two layouts give the faces at the
+ * axis different vertex means, and so different hashes, so a revolve keeps
+ * the one it was made with: it is set on creation and never edited, or later
+ * features and measurements would lose their faces. A full turn, and a
+ * profile clear of the axis, are the same solid in both; the field is stored
+ * on them too, so a later edit of the angle or the profile builds the layout
+ * the revolve was made with.
+ */
+export type RevolveAxisCorners = 'shared';
+
+/**
  * A complete turn. The kernel accepts `(0, 360]` degrees; 360 is both the
  * maximum and the value an absent `angleDeg` means, so documents written
  * before partial revolve existed keep building exactly as they did.
@@ -3551,6 +3573,8 @@ export type FeatureData =
        * rectangle drawn since S04.
        */
       profile?: SketchProfileReference;
+      /** Schema v175: see {@link RevolveAxisCorners}. */
+      axisCorners?: RevolveAxisCorners;
     } & ProfileOperationData)
   | ({
       featureKind: 'loft';

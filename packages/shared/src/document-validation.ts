@@ -17,6 +17,7 @@ import type {
   ProjectDocument,
   ProjectNode,
   RevolveAxis,
+  RevolveAxisCorners,
   SketchObjectData,
   TextFontStyle,
   ThreadAnchor,
@@ -379,7 +380,8 @@ const FEATURE_ENUM_FIELDS = {
   },
   revolve: {
     operation: PROFILE_OPERATIONS,
-    axis: valuesOf<RevolveAxis>({ horizontal: true, vertical: true })
+    axis: valuesOf<RevolveAxis>({ horizontal: true, vertical: true }),
+    axisCorners: valuesOf<RevolveAxisCorners>({ shared: true })
   },
   loft: {
     operation: PROFILE_OPERATIONS,

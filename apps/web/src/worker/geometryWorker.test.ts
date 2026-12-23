@@ -6,6 +6,7 @@ import {
   filletEdges,
   importStepBody,
   listFeaturesInOrder,
+  revolveSketch,
   updateFeature
 } from '@openzcad/document-core';
 import {
@@ -466,6 +467,80 @@ describe('geometry worker rebuild coordination', () => {
       )
     ).toHaveLength(2);
   });
+  it('gives a revolve’s axis corner layout to preview and rebuild, and never answers one layout with the other', async () => {
+    const sketched = addSketchFeature(
+      createProjectDocument('Axis corners', toUserId('user')),
+      {
+        name: 'Profile',
+        plane: 'XZ',
+        offset: 0,
+        object: {
+          objectKind: 'rectangle',
+          width: 5,
+          height: 5,
+          centerX: 2.5,
+          centerY: 2.5
+        }
+      }
+    );
+    const shared = revolveSketch(sketched.document, {
+      name: 'Turned',
+      sketchId: sketched.sketchId,
+      axis: 'vertical',
+      angleDeg: 180,
+      axisCorners: 'shared'
+    }).document;
+    const saved = structuredClone(shared);
+    const layoutOf = (document: ProjectDocument) => {
+      const data = listFeaturesInOrder(document).at(-1)!.data;
+      if (data.featureKind !== 'revolve') throw new Error('Not a revolve.');
+      return data;
+    };
+    delete layoutOf(saved).axisCorners;
+
+    const built: unknown[] = [];
+    const syncDocument = vi.fn(async (document: ProjectDocument) => {
+      built.push(layoutOf(document).axisCorners);
+      return derived('complete');
+    });
+    const previewGeometry = vi.fn(async (document: ProjectDocument) => {
+      built.push(layoutOf(document).axisCorners);
+      return {
+        bodyRepresentations: {},
+        warnings: [],
+        updatedAt: document.derived.updatedAt,
+        analysis: 'pending' as const
+      };
+    });
+    const { scope } = await installWorker(syncDocument, { previewGeometry });
+    const answered = (requestId: string) =>
+      vi.waitFor(() =>
+        expect(
+          scope.postMessage.mock.calls.some(
+            ([message]) =>
+              'requestId' in message &&
+              message.requestId === requestId &&
+              'ok' in message &&
+              message.ok
+          )
+        ).toBe(true)
+      );
+    post(scope, {
+      type: 'preview-geometry',
+      document: shared,
+      requestId: 'frame'
+    });
+    await answered('frame');
+    post(scope, { type: 'sync', document: shared, requestId: 'shared' });
+    await answered('shared');
+    post(scope, { type: 'sync', document: saved, requestId: 'saved' });
+    await answered('saved');
+    post(scope, { type: 'sync', document: shared, requestId: 'again' });
+    await answered('again');
+    // The last is the first one's kept result, not a fourth build.
+    expect(built).toEqual(['shared', 'shared', undefined]);
+  });
+
   it('uses geometry-only work for drag frames and full analysis for a later commit', async () => {
     const document = addPrimitiveFeature(
       createProjectDocument('Drag frames', toUserId('user')),

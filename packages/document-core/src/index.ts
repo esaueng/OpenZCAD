@@ -280,6 +280,7 @@ import {
   type ShaprImportId,
   type ShaprMigrationRecord,
   type RevolveAxis,
+  type RevolveAxisCorners,
   toSketchConstraintId,
   type SketchConstraint,
   type SketchConstraintData,
@@ -592,6 +593,12 @@ export interface RevolveInput extends ProfileOperationData {
   axisRef?: DatumAxisRef;
   /** U09 (schema v38): the region to turn instead of the first object. */
   profile?: SketchProfileReference;
+  /**
+   * Schema v175: see the revolve `FeatureData`; omitted is the layout of
+   * every revolve saved before. `commandFactories.revolveSketch` gives it; a
+   * replayed command without it replays as it was recorded.
+   */
+  axisCorners?: RevolveAxisCorners;
   ids?: BodyFeatureIds;
 }
 
@@ -3785,7 +3792,12 @@ export function revolveSketch(
       // revolve existed — including its ADR-013 semantic lineage.
       ...(input.angleDeg === undefined ? {} : { angleDeg: input.angleDeg }),
       ...(input.axisRef ? { axisRef: datumAxisRefOnly(input.axisRef) } : {}),
-      ...(input.profile ? { profile: deepClone(input.profile) } : {})
+      ...(input.profile ? { profile: deepClone(input.profile) } : {}),
+      // Never filled in here: a command recorded without it built the old
+      // layout, and has to again.
+      ...(input.axisCorners === undefined
+        ? {}
+        : { axisCorners: input.axisCorners })
     }
   };
 
@@ -7329,6 +7341,7 @@ const FEATURE_DATA_KEYS: Record<FeatureKind, readonly string[]> = {
     'angleDeg',
     'axisRef',
     'profile',
+    'axisCorners',
     'operation',
     'targetBodyId'
   ],
@@ -8010,6 +8023,18 @@ export function updateFeature(
       );
     }
     delete patch.featureKind;
+    // v175: the layout a revolve was made with is what its saved face hashes
+    // measure, so no edit gives it another. A patch of the whole data repeats
+    // the stored one.
+    if (
+      feature.data.featureKind === 'revolve' &&
+      patch.axisCorners !== undefined &&
+      patch.axisCorners !== feature.data.axisCorners
+    ) {
+      throw new Error(
+        `"${feature.name}" keeps the axis corner layout it was made with; make a new revolve to change it.`
+      );
+    }
 
     const allowedKeys = FEATURE_DATA_KEYS[feature.data.featureKind];
     const data = feature.data as unknown as Record<string, unknown>;
