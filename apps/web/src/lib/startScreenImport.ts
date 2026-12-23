@@ -50,6 +50,18 @@ export function projectNameForFile(fileName: string): string {
   return (stem || 'Imported part').slice(0, MAX_PROJECT_NAME_LENGTH).trim();
 }
 
+/** Files waiting for the project made for them. */
+export interface PendingStartImport {
+  files: File[];
+  projectId: string | null;
+  /**
+   * The id the account was sent the project under when its answer never came
+   * and the project was made on this device, under another id, instead. The
+   * account may have stored it all the same.
+   */
+  unansweredId?: string;
+}
+
 /** The workspace state a start-screen import reads and the actions it takes. */
 export interface StartScreenImportHost {
   /** False once the Library the files were dropped on is gone. */
@@ -67,13 +79,13 @@ export interface StartScreenImportHost {
   chooseImportStorage(projectName: string): Promise<ImportStorage | null>;
   /** The files waiting for the project made for them. */
   readonly pending: {
-    current: { files: File[]; projectId: string | null } | null;
+    current: PendingStartImport | null;
   };
   /** Makes the project; false when none was made. */
   createProject(
     name: string,
     onDevice: boolean,
-    onCreated: (projectId: string) => void
+    onCreated: (projectId: string, unansweredId?: string) => void
   ): Promise<boolean>;
 }
 
@@ -114,16 +126,18 @@ export async function importStartScreenFiles(
     }
     onDevice = storage === 'device';
   }
-  const pending: { files: File[]; projectId: string | null } = {
-    files: plan.files,
-    projectId: null
-  };
+  const pending: PendingStartImport = { files: plan.files, projectId: null };
   host.pending.current = pending;
   // Bound to the project made for the files, never to whichever project
   // happens to open first while the account is still creating it.
-  const created = await host.createProject(plan.name, onDevice, (projectId) => {
-    pending.projectId = projectId;
-  });
+  const created = await host.createProject(
+    plan.name,
+    onDevice,
+    (projectId, unansweredId) => {
+      pending.projectId = projectId;
+      if (unansweredId) pending.unansweredId = unansweredId;
+    }
+  );
   if (!created && host.pending.current === pending) {
     host.pending.current = null;
   }
@@ -141,8 +155,8 @@ export interface StartScreenImportCleanupHost {
   lastStatus(): { text: string; at: number };
   /** Closes the project for the Library, as Home does. */
   goHome(): Promise<void>;
-  /** Destroys the project made for the files, in both stores. */
-  destroy(): Promise<void>;
+  /** Moves a project to the trash, as its tile's "Move to trash" does. */
+  moveToTrash(projectId: string): Promise<unknown>;
   setStatus(text: string, options: { refusal: true }): void;
   /** A warning toast. */
   warn(message: string): void;
@@ -152,16 +166,19 @@ export interface StartScreenImportCleanupHost {
  * After the files made a project from the Library have been imported into
  * it: when nothing landed — the file had no geometry the importer takes,
  * failed to read, or the import was cancelled — the project is only the
- * empty shell made to receive them. It is closed and destroyed, and the
- * Library restates why, rather than listing a "No geometry" project named
+ * empty shell made to receive them. It is closed and moved to the trash, and
+ * the Library restates why, rather than listing a "No geometry" project named
  * after a file that never imported (#2246). Anything committed to it, by the
  * import or the user, keeps it. Only the project made for the files is ever
  * a candidate, never one that existed before the import.
+ *
+ * It is not deleted: another tab or device can save into it at any moment,
+ * and what it saved then comes back with the project from the trash.
  */
-export async function discardEmptyStartScreenImport(
+export async function trashEmptyStartScreenImport(
   host: StartScreenImportCleanupHost,
   made: { projectId: string; version: number },
-  files: File[],
+  { files, unansweredId }: PendingStartImport,
   statusAtStart: number
 ): Promise<boolean> {
   // A Shapr3D pair stops at its preview card and applies later; a lone
@@ -172,32 +189,36 @@ export async function discardEmptyStartScreenImport(
     files.some((file) => /\.(?:step|stp)$/i.test(file.name))
   )
     return false;
-  const untouched = () => {
-    const open = host.current();
-    return (
-      open?.projectId === made.projectId &&
-      open.version === made.version &&
-      !host.importRunning()
-    );
-  };
-  if (!untouched()) return false;
+  const open = host.current();
+  if (
+    open?.projectId !== made.projectId ||
+    open.version !== made.version ||
+    host.importRunning()
+  )
+    return false;
   const status = host.lastStatus();
-  const message =
+  const reason =
     status.at !== statusAtStart && status.text
       ? status.text
-      : `${files.length === 1 ? files[0]!.name : countLabel(files.length, 'file', 'files')} was not imported.`;
+      : files.length === 1
+        ? `${files[0]!.name} was not imported.`
+        : `${countLabel(files.length, 'file', 'files')} were not imported.`;
   await host.goHome();
   // Home stops when the save failed or another navigation took over: the
   // project is then still open, or another one is, and either way kept.
   if (host.current() !== null) return false;
   // Home saved whatever was edited while it closed the project: kept then.
   if ((await host.savedVersion()) !== made.version) return false;
-  let said = message;
+  let said: string;
   try {
-    await host.destroy();
+    // The account may hold the project it never answered for under the id it
+    // was sent with. First, so a failure leaves the listed one where it is.
+    if (unansweredId) await host.moveToTrash(unansweredId);
+    await host.moveToTrash(made.projectId);
+    said = `${reason} Its empty project is in the trash.`;
   } catch {
-    // Still listed: the Library shows the empty project it could not remove.
-    said = `${message} Its empty project could not be removed.`;
+    // Still listed: the Library shows the empty project it could not move.
+    said = `${reason} Its empty project could not be moved to the trash.`;
   }
   host.setStatus(said, { refusal: true });
   host.warn(said);
