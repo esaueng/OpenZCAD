@@ -1,4 +1,10 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within
+} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState, type ComponentProps } from 'react';
 import { describe, expect, it, vi } from 'vitest';
@@ -660,7 +666,7 @@ describe('SketchToolRail', () => {
     expect(container.querySelector('.sketch-palette')).toBeNull();
   });
 
-  it('ends its flyouts above the model panel a phone’s lane shows', () => {
+  it('ends its flyouts above the model panel a phone’s lane shows', async () => {
     // The panel stands over their foot: a reference's Delete at the end of
     // the palette could not be scrolled out from under it.
     let resized = () => {};
@@ -712,6 +718,10 @@ describe('SketchToolRail', () => {
       drawn.mockReturnValue(at(60, 500, 330, 752));
       resized();
       expect(room()).toBe('342px');
+      // A status's second line moves the lane up at the size it had.
+      drawn.mockReturnValue(at(60, 484, 330, 736));
+      stage.style.setProperty('--workspace-status-live-h', '44px');
+      await waitFor(() => expect(room()).toBe('326px'));
       panel.remove();
       resized();
       expect(room()).toBe('');

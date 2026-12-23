@@ -1850,7 +1850,7 @@ export default function CompactWorkspace({
           rowRaisePreview={rowRaisePreview}
           onPageLower={onPageLower}
           canRowRaise={canRowRaise}
-          holdFittingRow={trayOnly || commandRowPresent}
+          holdFittingRow={trayOnly || commandRowPresent || rowOnly}
           foot={
             <div
               ref={setKeypadFoot}

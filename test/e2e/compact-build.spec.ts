@@ -807,6 +807,12 @@ test.describe('Build in the compact workspace', () => {
     }
     await expectWholeKeypad(page, keypad);
     await expectReachable(keypad.getByRole('button', { name: 'Backspace' }));
+    // A stray tap on the row, beside its controls, leaves the pad up: it
+    // dropped the sheet to the row, and no tap brought the pad back.
+    await toolRow(page).locator('.compact-step-chip').tap({ force: true });
+    await waitForSheetToSettle(page);
+    await expect(sheet(page)).toHaveAttribute('data-detent', /half|full/);
+    await expectReachable(keypad.getByRole('button', { name: 'Backspace' }));
     await keypadEntry(page, keypad, '2');
     // Applied, the pad goes and the sheet with it, back to the row at peek:
     // not left at half, empty under the row.

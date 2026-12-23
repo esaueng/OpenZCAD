@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { useEffect, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { describe, expect, it, vi } from 'vitest';
+import { PanelOverflow } from '../PanelOverflow';
 import { BottomSheet, useSheet } from './BottomSheet';
 import {
   CLOSED_SHEET,
@@ -1019,6 +1020,9 @@ describe('BottomSheet at peek on its row', () => {
       <Harness hasRoot initial={[{ type: 'set-detent', detent: 'half' }]}>
         <div className="panel-header">
           <h2>Fillet 1</h2>
+          <PanelOverflow>
+            <button type="button">Delete feature</button>
+          </PanelOverflow>
           <button type="button">Close panel</button>
         </div>
         <label>
@@ -1035,7 +1039,14 @@ describe('BottomSheet at peek on its row', () => {
     expect(sheet().dataset.detent).toBe('peek');
     tap(heading);
     expect(sheet().dataset.detent).toBe('half');
-    // The cross is its own, and so is what is under the heading.
+    // More actions opens its menu and the cross is its own, and so is what
+    // is under the heading. Delete was out of reach while a press on More
+    // actions lowered the card to a row that has no room for the menu.
+    const more = screen.getByLabelText('More actions');
+    tap(more);
+    tap(more.querySelector('svg')!);
+    tap(document.querySelector('.panel-overflow-menu')!);
+    expect(sheet().dataset.detent).toBe('half');
     tap(screen.getByRole('button', { name: 'Close panel' }));
     tap(screen.getByText('Radius'));
     expect(sheet().dataset.detent).toBe('half');
@@ -1221,7 +1232,7 @@ describe('BottomSheet at peek on its row', () => {
           canRowRaise={() => hasOptions}
           holdFittingRow
         >
-          <p>Row surface</p>
+          <p className="compact-tray-row">Row surface</p>
         </BottomSheet>
       );
     }
@@ -1261,6 +1272,12 @@ describe('BottomSheet at peek on its row', () => {
     expect(sheet().style.height).toBe('424px');
     fireEvent.pointerUp(surface, { pointerId: 2, clientY: 340 });
     expect(onRowRaise).toHaveBeenCalledWith('half');
+    expect(sheet().dataset.detent).toBe('half');
+
+    // A stray tap on the raised row lowers nothing: what stands under it, a
+    // keypad with a value half typed, came back by no tap.
+    fireEvent.pointerDown(surface, { button: 0, pointerId: 3, clientY: 400 });
+    fireEvent.pointerUp(surface, { button: 0, pointerId: 3, clientY: 400 });
     expect(sheet().dataset.detent).toBe('half');
 
     // Over the tool's row, no second X over the tool's Cancel: the grabber

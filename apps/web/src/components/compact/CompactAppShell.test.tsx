@@ -13,6 +13,7 @@ import './CompactWorkspace';
 import { useState } from 'react';
 import { createPortal } from 'react-dom';
 import { commandContextFor } from '../../lib/commandContext';
+import { writeLayoutPreference } from '../../lib/layoutPreference';
 import { InPlaceCommandBar } from '../InPlaceCommandBar';
 import { NumericKeypad } from '../NumericKeypad';
 import { CompactPanelSheet } from './CompactPanelSheet';
@@ -28,7 +29,11 @@ import { COMPACT_PANEL_ORDER, type CompactPanelId } from './panelSheet';
 
 function chrome(
   overrides: Partial<
-    CompactChromeProps & { sheetKey: string; commandOnStage: boolean }
+    CompactChromeProps & {
+      sheetKey: string;
+      commandOnStage: boolean;
+      planePrompt: boolean;
+    }
   > = {}
 ) {
   return {
@@ -265,6 +270,33 @@ describe('AppShell in the compact workspace', () => {
     const sheet = () => container.querySelector('.compact-sheet')!;
     await waitFor(() => expect(sheet()).toHaveAttribute('data-detent', 'peek'));
     expect(sheet()).toContainElement(screen.getByText('Extrude card'));
+  });
+
+  it('keeps an iPad’s one-row plane chooser a row through a tap on it', async () => {
+    // Raised, it is the panel beside the model, which has the one height: no
+    // tap or drag brought the row back.
+    writeLayoutPreference('tablet');
+    try {
+      const { container } = render(
+        shell(chrome({ sheetKey: 'card:sketch', planePrompt: true }), {
+          command: <div className="sketch-plane-head">Pick a plane</div>
+        })
+      );
+      const sheet = () => container.querySelector('.compact-sheet')!;
+      await waitFor(() =>
+        expect(sheet()).toHaveAttribute('data-detent', 'peek')
+      );
+      for (const target of [
+        screen.getByText('Pick a plane'),
+        screen.getByRole('slider', { name: 'Sheet height' })
+      ]) {
+        fireEvent.pointerDown(target, { button: 0, pointerId: 1 });
+        fireEvent.pointerUp(target, { button: 0, pointerId: 1 });
+        expect(sheet()).toHaveAttribute('data-detent', 'peek');
+      }
+    } finally {
+      writeLayoutPreference('automatic');
+    }
   });
 
   it('opens the overflow menu as a sheet page with a Project & file drill-in', async () => {

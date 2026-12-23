@@ -965,11 +965,20 @@ test.describe('the compact workspace panels', () => {
         .getByRole('tabpanel', { name: panel })
         .getByText(name, { exact: true })
         .tap();
-      // A picture's card takes the place of the list it was picked from.
-      const picked = panel === 'Objects';
       const heading = sheet(page).getByRole('heading', { name, exact: true });
       await expect(heading).toBeVisible();
       await settledSheet(page);
+      // More actions in the heading is its own: a tap there opens its menu
+      // over a card that stays up. It lowered the card, and Delete could not
+      // be reached.
+      const more = sheet(page).getByLabel('More actions', { exact: true });
+      await more.tap();
+      await settledSheet(page);
+      await expect(sheet(page)).toHaveAttribute('data-detent', 'half');
+      await expectReachable(
+        sheet(page).getByRole('button', { name: /^Delete (feature|image)$/ })
+      );
+      await more.tap();
       // A tap on the heading lowers the card, as one on the grip does.
       await heading.tap();
       await expect(sheet(page)).toHaveAttribute('data-detent', 'peek');
@@ -989,8 +998,7 @@ test.describe('the compact workspace panels', () => {
       await settledSheet(page);
       await cancel.tap();
       await expect(heading).toHaveCount(0);
-      if (picked) continue;
-      // The edit began from History, which comes back.
+      // The panel the card was opened from comes back.
       await expect(
         sheet(page).getByRole('tabpanel', { name: panel })
       ).toBeVisible();
