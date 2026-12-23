@@ -48,6 +48,7 @@ import {
   type FaceWitnessV1,
   type FeatureNode,
   type ProjectDocument,
+  type RevolveAxisCorners,
   type SketchId,
   type ParamValue,
   type SketchNode,
@@ -1827,6 +1828,49 @@ export function buildRegionExtrude(
 }
 
 /**
+ * Turns a profile face, with the axis corner layout its feature records. An
+ * absent one takes the unchanged `revolve` call, as every revolve saved
+ * before v175 did, so its faces keep their hashes.
+ */
+function revolveFace(
+  kernel: RemusKernel,
+  face: number,
+  point: Vec3,
+  direction: Vec3,
+  angleDeg: number,
+  axisCorners: RevolveAxisCorners | undefined
+): number {
+  if (axisCorners === undefined) {
+    return kernel.revolve(
+      face,
+      point.x,
+      point.y,
+      point.z,
+      direction.x,
+      direction.y,
+      direction.z,
+      angleDeg
+    );
+  }
+  if (axisCorners !== 'shared') {
+    throw new Error(
+      `Revolve axis corner layout ${JSON.stringify(axisCorners)} is not supported.`
+    );
+  }
+  return kernel.revolveWithOptions(
+    face,
+    point.x,
+    point.y,
+    point.z,
+    direction.x,
+    direction.y,
+    direction.z,
+    angleDeg,
+    '{"axisCorners":"shared"}'
+  );
+}
+
+/**
  * U09: turns one selected sketch region about the revolve's axis. The face
  * is resolved exactly as a loft or sweep section is, so a region drawn as
  * separate edges revolves like any authored closed object.
@@ -1878,15 +1922,13 @@ function buildRegionRevolve(
     : pointOnPlane(basis, { x: 0, y: 0 }, 0);
   const angleDeg = resolveRevolveAngleDeg(data.angleDeg, scope);
   const solids = connectedRegionGroups(regions).map((group) =>
-    kernel.revolve(
+    revolveFace(
+      kernel,
       makeRegionFace(kernel, mergeAdjacentProfiles(group), basis, warn),
-      point.x,
-      point.y,
-      point.z,
-      direction.x,
-      direction.y,
-      direction.z,
-      angleDeg
+      point,
+      direction,
+      angleDeg,
+      data.axisCorners
     )
   );
   return {
@@ -4772,15 +4814,13 @@ function buildStraightSweep(
     ? revolveAxis.origin
     : pointOnPlane(basis, { x: 0, y: 0 }, 0);
   const angleDeg = resolveRevolveAngleDeg(feature.data.angleDeg, scope);
-  const solid = kernel.revolve(
+  const solid = revolveFace(
+    kernel,
     face,
-    point.x,
-    point.y,
-    point.z,
-    direction.x,
-    direction.y,
-    direction.z,
-    angleDeg
+    point,
+    direction,
+    angleDeg,
+    feature.data.axisCorners
   );
   return {
     solids: [solid],
