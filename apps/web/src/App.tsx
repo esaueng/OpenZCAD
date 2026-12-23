@@ -4980,15 +4980,14 @@ export function App() {
     };
     window.addEventListener('online', onOnline);
     const stopStale = onStaleChunk((downloadFailedOffline) => {
-      // The connection returned before this was heard: nothing to reload for.
-      if (downloadFailedOffline && !isOffline()) {
-        watch.checkNow();
-        return;
-      }
-      if (isOffline()) {
-        failedOffline = true;
+      if (downloadFailedOffline || isOffline()) {
+        // Heard just after the reconnect, it gets the same answer, and the
+        // next offline spell starts afresh.
+        const back = !isOffline();
+        if (back) watch.checkNow();
+        else failedOffline = true;
         if (offlineAnswered) return;
-        offlineAnswered = true;
+        offlineAnswered = !back;
         if (onStartScreenRef.current) announce(OFFLINE_CHUNK_MESSAGE);
         else
           recordActivity({
