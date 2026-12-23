@@ -3541,6 +3541,9 @@ function AnnotationProperties(props: {
       )}
       {isDrawingDimension(selected) && (
         <DimensionFormat
+          // An entry left in one of its fields is about this dimension: the
+          // next one selected starts with its own values.
+          key={selected.annotationId}
           selected={selected}
           editable={editable}
           units={props.numberFormat.units}

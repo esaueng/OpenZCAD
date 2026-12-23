@@ -197,6 +197,113 @@ describe('Move overlay', () => {
     expect(onConfirm).toHaveBeenCalledTimes(1);
   });
 
+  /** Move X at a refused 1,234, over a value the gizmo can stream. */
+  function refusedMove(
+    patch: Partial<ComponentProps<typeof MoveOverlay>> = {}
+  ) {
+    const liveValuesRef: LiveValues = { current: null };
+    const onConfirm = vi.fn();
+    function Held() {
+      const [values, setValues] = useState({
+        translation: zero,
+        rotationDeg: zero
+      });
+      const [stamps, setStamps] = useState(3);
+      return (
+        <>
+          <MoveOverlay
+            bodyName="Box"
+            targetBodyId="box"
+            values={values}
+            units="mm"
+            snap={null}
+            onChange={setValues}
+            onConfirm={() => {
+              onConfirm(values, stamps);
+            }}
+            onCancel={vi.fn()}
+            liveValuesRef={liveValuesRef}
+            stamps={stamps}
+            onStamps={setStamps}
+            {...patch}
+          />
+          <button
+            type="button"
+            onClick={() =>
+              setValues({
+                translation: { x: 40, y: 0, z: 0 },
+                rotationDeg: zero
+              })
+            }
+          >
+            Settle
+          </button>
+        </>
+      );
+    }
+    render(<Held />);
+    const x = screen.getByLabelText('Move X in mm');
+    const done = screen.getByRole('button', { name: /^Done/ });
+    return { liveValuesRef, onConfirm, x, done };
+  }
+
+  it('gives up a refused entry the gizmo has moved past, and keeps the drag', () => {
+    const { liveValuesRef, onConfirm, x, done } = refusedMove();
+    fireEvent.change(x, { target: { value: '1,234' } });
+    fireEvent.blur(x);
+    expect(screen.getByRole('alert')).toHaveTextContent('1.234 or 1234');
+    act(() => {
+      liveValuesRef.current?.({ x: 38, y: 0, z: 0 }, zero, {
+        move: 1,
+        rotate: 5
+      });
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Settle' }));
+    expect(x).toHaveValue('40');
+    expect(screen.queryByRole('alert')).toBeNull();
+    fireEvent.focus(x);
+    fireEvent.blur(x);
+    fireEvent.click(done);
+    expect(onConfirm).toHaveBeenCalledExactlyOnceWith(
+      { translation: { x: 40, y: 0, z: 0 }, rotationDeg: zero },
+      3
+    );
+  });
+
+  it('opens closed Options on the entry that holds Done', () => {
+    const { onConfirm, x } = refusedMove({ copy: true });
+    fireEvent.change(x, { target: { value: '5mm' } });
+    fireEvent.blur(x);
+    const options = x.closest('details')!;
+    expect(options.open).toBe(false);
+    fireEvent.submit(screen.getByRole('form', { name: 'Move controls' }));
+    expect(onConfirm).not.toHaveBeenCalled();
+    expect(options.open).toBe(true);
+    expect(x).toHaveFocus();
+  });
+
+  it('builds no other number of copies than the one it refuses', () => {
+    const { onConfirm, done } = refusedMove({ copy: true });
+    const copies = screen.getByLabelText('Copies');
+    // As typed: 6 is applied on the way to 60, which is over the limit.
+    fireEvent.change(copies, { target: { value: '6' } });
+    fireEvent.change(copies, { target: { value: '60' } });
+    // Enter in the field would submit; it is kept from it, with the reason.
+    expect(fireEvent.keyDown(copies, { key: 'Enter' })).toBe(false);
+    expect(screen.getByRole('alert')).toHaveTextContent('Enter 1 to 50.');
+    fireEvent.click(done);
+    expect(onConfirm).not.toHaveBeenCalled();
+    expect(copies).toHaveValue('60');
+    // Given up, the count is the one it began at.
+    fireEvent.keyDown(copies, { key: 'Escape' });
+    expect(copies).toHaveValue('3');
+    fireEvent.click(done);
+    expect(onConfirm).toHaveBeenCalledExactlyOnceWith(
+      { translation: zero, rotationDeg: zero },
+      3
+    );
+  });
+
   it('keeps streamed values when a parent recreates unchanged committed props', () => {
     const liveValuesRef: LiveValues = { current: null };
     const props: ComponentProps<typeof MoveOverlay> = {
@@ -303,7 +410,7 @@ describe('Move overlay', () => {
   // in the bar: a second card over the model said the first two again.
   it('says the step, then the distance, with the live snap at the line’s end', () => {
     const liveValuesRef: LiveValues = { current: null };
-    const { container } = render(
+    const { container, rerender } = render(
       <MoveOverlay
         bodyName="Box"
         values={{ translation: zero, rotationDeg: zero }}
@@ -327,14 +434,40 @@ describe('Move overlay', () => {
         { move: 5, rotate: 15 }
       );
     });
-    expect(container.querySelector('.in-place-command-hint')).toHaveTextContent(
-      'Box · X 5 mm · 30° about Z'
+    // On their way the numbers are drawn only: the line is a live region, and
+    // a screen reader queued up every one a drag passed through.
+    const hint = container.querySelector('.in-place-command-hint')!;
+    expect(hint.querySelector('[aria-hidden="true"]')).toHaveTextContent(
+      'X 5 mm · 30° about Z'
+    );
+    expect(hint.querySelector('.visually-hidden')).toHaveTextContent(
+      'drag the arrows or rings · Shift moves freely'
     );
     expect(
       container.querySelector('.in-place-command-line .in-place-command-note')
     ).toHaveTextContent('Snaps 5 mm · 15°');
     expect(screen.getByLabelText<HTMLInputElement>('Move X in mm').value).toBe(
       '5'
+    );
+    // Let go: the distance it settled at is the line's text, said once.
+    rerender(
+      <MoveOverlay
+        bodyName="Box"
+        values={{
+          translation: { x: 5, y: 0, z: 0 },
+          rotationDeg: { ...zero, z: 30 }
+        }}
+        units="mm"
+        snap={{ move: 5, rotate: 15 }}
+        onChange={() => {}}
+        onConfirm={() => {}}
+        onCancel={() => {}}
+        liveValuesRef={liveValuesRef}
+      />
+    );
+    expect(hint).toHaveTextContent(/^Box · X 5 mm · 30° about Z$/);
+    expect(hint.querySelector('[aria-hidden="true"], .visually-hidden')).toBe(
+      null
     );
   });
 

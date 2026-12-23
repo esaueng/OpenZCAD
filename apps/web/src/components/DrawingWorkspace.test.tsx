@@ -3043,6 +3043,49 @@ describe('DrawingWorkspace', () => {
       expect(annotation).not.toHaveProperty('threadClass');
     });
 
+    it('starts each dimension’s Count on its own, past an entry refused on the last', async () => {
+      const sheet = dimensioned();
+      const { viewId } = sheet.annotations![0] as DrawingLinearDimension;
+      const diameter = (id: string, count?: number): DrawingAnnotation => ({
+        annotationId: id as DrawingAnnotationId,
+        kind: 'diameter',
+        viewId,
+        edge: { bodyId, hash: 210 },
+        ...(count ? { count } : {}),
+        placementMm: { x: 0, y: -15 }
+      });
+      sheet.annotations = [
+        diameter('dann_a'),
+        diameter('dann_b', 4),
+        diameter('dann_c')
+      ];
+      const { onCommand } = setup({ sheet });
+      const options = await screen.findAllByRole('option', {
+        name: /^(4× )?Diameter dimension/
+      });
+      const count = () =>
+        screen.getByRole('spinbutton', {
+          name: 'How many like features this states'
+        });
+      await userEvent.click(options[0]!);
+      await userEvent.clear(count());
+      await userEvent.type(count(), '2.5');
+      await userEvent.click(options[1]!);
+      expect(count()).toHaveValue('4');
+      expect(count()).not.toHaveAttribute('aria-invalid');
+      onCommand.mockClear();
+      await userEvent.click(count());
+      await userEvent.tab();
+      expect(onCommand).not.toHaveBeenCalled();
+      // One with the count the first began at is another dimension too.
+      await userEvent.click(options[0]!);
+      await userEvent.clear(count());
+      await userEvent.type(count(), '2.5');
+      await userEvent.click(options[2]!);
+      expect(count()).toHaveValue('1');
+      expect(screen.queryByText('Enter a whole number.')).toBeNull();
+    });
+
     it('keeps a broken dimension in place, refuses export and offers a re-pick', async () => {
       const { onCommand } = setup({ sheet: dimensioned(999) });
       const canvas = screen.getByRole('application', {

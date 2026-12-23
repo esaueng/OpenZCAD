@@ -4190,7 +4190,11 @@ const hole: InPlaceToolSpec = {
       unit: 'length',
       initial: 6,
       min: 0,
-      exclusive: true
+      exclusive: true,
+      // Its handle stands on the picked face; typed before there is one, the
+      // first preview is already the size meant.
+      inOptions: true,
+      when: (state) => !holeStandardOn(state.options)
     },
     {
       id: 'depth',

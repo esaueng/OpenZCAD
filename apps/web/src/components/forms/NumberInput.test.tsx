@@ -131,6 +131,97 @@ describe('LiveNumberInput', () => {
       'Enter a whole number.'
     );
   });
+
+  it.each([
+    [{ min: 3, max: 64 }, '65', 'Enter 3 to 64.'],
+    [{ min: 0 }, '-1', 'Enter 0 or more.'],
+    [{ max: 5 }, '51', 'Enter 5 or less.']
+  ])('refuses an entry outside %o on leaving it', async (bounds, text, why) => {
+    const { onValue, user } = setup(bounds);
+    await user.clear(field());
+    await user.type(field(), text);
+    // On its way it may still be anything.
+    expect(screen.queryByRole('alert')).toBeNull();
+    await user.tab();
+    expect(screen.getByRole('alert')).toHaveTextContent(why);
+    expect(field()).toHaveValue(text);
+    // The digits applied on the way to it are taken back.
+    if (onValue.mock.calls.length > 0)
+      expect(onValue).toHaveBeenLastCalledWith(6);
+    // The arrow keys step back within them.
+    await user.click(field());
+    await user.keyboard('{ArrowDown}');
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('takes back to the last entry Enter applied', async () => {
+    const { onValue, user } = setup();
+    await user.clear(field());
+    await user.type(field(), '30{Enter}');
+    await user.type(field(), ',123{Enter}');
+    expect(screen.getByRole('alert')).toBeInTheDocument();
+    expect(onValue).toHaveBeenLastCalledWith(30);
+  });
+
+  /** A field over a value something else sets too, rounded as it is held. */
+  function Shared({
+    onValue,
+    holds = (next) => next
+  }: {
+    onValue(next: number): void;
+    holds?(next: number): number;
+  }) {
+    const [value, setValue] = useState(6);
+    return (
+      <>
+        <LiveNumberInput
+          aria-label="Size"
+          value={value}
+          onValue={(next) => {
+            onValue(next);
+            setValue(holds(next));
+          }}
+        />
+        <button type="button" onClick={() => setValue(40)}>
+          Elsewhere
+        </button>
+      </>
+    );
+  }
+
+  it('gives an entry up to a value set elsewhere, refused or not', async () => {
+    const user = userEvent.setup();
+    const onValue = vi.fn();
+    render(<Shared onValue={onValue} />);
+    const elsewhere = screen.getByRole('button', { name: 'Elsewhere' });
+    await user.clear(field());
+    await user.type(field(), '1,234{Enter}');
+    expect(screen.getByRole('alert')).toBeInTheDocument();
+    onValue.mockClear();
+    fireEvent.click(elsewhere);
+    expect(field()).toHaveValue('40');
+    expect(field()).not.toHaveAttribute('aria-invalid');
+    expect(screen.queryByRole('alert')).toBeNull();
+    // Leaving the field, or Enter in it, writes nothing back over it.
+    await user.keyboard('{Enter}');
+    await user.tab();
+    expect(onValue).not.toHaveBeenCalled();
+    // An entry since is taken back to the new value, not to the first one.
+    await user.clear(field());
+    await user.type(field(), '1,234');
+    await user.tab();
+    expect(onValue).toHaveBeenLastCalledWith(40);
+  });
+
+  it('keeps an entry whose value comes back rounded', async () => {
+    const user = userEvent.setup();
+    render(
+      <Shared onValue={vi.fn()} holds={(next) => Number(next.toFixed(9))} />
+    );
+    await user.clear(field());
+    await user.type(field(), '0,12345678912');
+    expect(field()).toHaveValue('0,12345678912');
+  });
 });
 
 describe('CommittedNumberInput', () => {

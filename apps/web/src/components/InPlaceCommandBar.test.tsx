@@ -14,6 +14,7 @@ import { InPlaceCommandBar } from './InPlaceCommandBar';
 import { foldCommandOptions } from '../lib/inPlace/optionsFold';
 import { SectionHidesEditNotice } from './SectionHidesEditNotice';
 import { previewExpression } from '../lib/model';
+import { typedExpressionText } from '../lib/typedNumber';
 import { SPLIT_EDGE_PLANE_SENTENCES } from '../lib/refusalLanguage';
 import {
   ParameterDefinitionProvider,
@@ -1934,7 +1935,10 @@ describe('a typed Options value that does not evaluate', () => {
           ]}
           scope={scope}
           onValueCommit={(id, typed) => {
-            const accepted = previewExpression(typed, scope).ok;
+            const accepted = previewExpression(
+              typedExpressionText(typed),
+              scope
+            ).ok;
             onValueCommit(id, typed, accepted);
             if (accepted) setText(typed);
             return accepted;
@@ -1978,6 +1982,64 @@ describe('a typed Options value that does not evaluate', () => {
     );
     expect(field).not.toHaveAttribute('aria-invalid');
     expect(field).toHaveValue('depthx * 2');
+  });
+
+  it('reads a decimal comma in a refused sum as it reads it in one it takes', async () => {
+    // The note told of brackets there are none of, and Define stayed away.
+    const onValueCommit = vi.fn();
+    render(<Harness onValueCommit={onValueCommit} />);
+    const field = screen.getByRole('textbox', { name: 'Width' });
+    act(() => field.focus());
+    fireEvent.change(field, { target: { value: '2,5*foo' } });
+    fireEvent.keyDown(field, { key: 'Enter' });
+    const value = await screen.findByRole('textbox', {
+      name: 'Value for new parameter foo'
+    });
+    expect(field).toHaveAccessibleDescription('foo is not defined yet');
+    act(() => value.focus());
+    fireEvent.blur(field, { relatedTarget: value });
+    fireEvent.change(value, { target: { value: '9' } });
+    await act(async () => {
+      fireEvent.keyDown(value, { key: 'Enter' });
+    });
+    await waitFor(() =>
+      expect(onValueCommit).toHaveBeenLastCalledWith('width', '2,5*foo', true)
+    );
+    expect(field).not.toHaveAttribute('aria-invalid');
+  });
+
+  it('names the limit a sum comes to more than, however it is written', () => {
+    render(
+      <InPlaceCommandBar
+        title="Box"
+        hint="Drag a footprint"
+        canFinish
+        values={[
+          {
+            id: 'width',
+            label: 'Width',
+            text: '30',
+            suffix: 'mm',
+            value: 30,
+            step: 1,
+            max: 500
+          }
+        ]}
+        scope={{}}
+        onValueCommit={() => false}
+        onDone={vi.fn()}
+        onCancel={vi.fn()}
+      />
+    );
+    const field = screen.getByRole('textbox', { name: 'Width' });
+    act(() => field.focus());
+    for (const text of ['2.5*400', '2,5*400', '1000,5']) {
+      fireEvent.change(field, { target: { value: text } });
+      fireEvent.keyDown(field, { key: 'Enter' });
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        /^Width must be at most 500 mm\./
+      );
+    }
   });
 
   it('says why any other entry was not applied', () => {

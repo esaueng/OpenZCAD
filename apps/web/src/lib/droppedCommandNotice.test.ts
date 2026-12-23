@@ -29,6 +29,25 @@ describe('the notice for a dropped command', () => {
     action.run();
     expect(host.resume).toHaveBeenCalledOnce();
     expect(host.refuse).not.toHaveBeenCalled();
+    expect(action.gone).toBeUndefined();
+  });
+
+  it('says when it is no longer offered, for what was kept for it', () => {
+    const gone = vi.fn();
+    const [, action] = droppedCommandNotice(
+      { title: 'Image', picks: 1 },
+      {
+        canEdit: () => true,
+        sketching: () => false,
+        resume: () => true,
+        refuse: vi.fn(),
+        gone
+      }
+    );
+    action.run();
+    expect(gone).not.toHaveBeenCalled();
+    action.gone?.();
+    expect(gone).toHaveBeenCalledOnce();
   });
 
   it('starts nothing in a workspace that cannot edit the model', () => {

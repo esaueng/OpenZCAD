@@ -144,12 +144,15 @@ input[role='spinbutton'][aria-invalid='true'],
   min-width: 100%;
   color: var(--color-warning);
   font-size: var(--fs-xs);
+  /* It may stand inside the field's own label, whose weight is the name's. */
+  font-weight: 400;
   line-height: 1.35;
   overflow-wrap: anywhere;
   white-space: normal;
 }
 
-/* Fields at the end of their row, and their reason with them. */
+/* Fields at the end of their row, and their reason with them. A row that
+   names its field keeps the name where it stood. */
 :is(
   .assembly-number,
   .motion-number,
@@ -158,6 +161,9 @@ input[role='spinbutton'][aria-invalid='true'],
   .transform-stamps
 ):has(> .typed-refusal) {
   flex-wrap: wrap;
+}
+
+:is(.assembly-number, .motion-number):has(> .typed-refusal) {
   justify-content: flex-end;
 }
 

@@ -1334,7 +1334,7 @@
   border-top: 1px solid var(--color-border);
 }
 
-.sketch-palette-number > span:last-child {
+.sketch-palette-number > span + span {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -1352,7 +1352,7 @@
   font-size: var(--fs-mini);
 }
 
-.sketch-palette-number small {
+.sketch-palette-number span > small {
   min-width: 20px;
   color: var(--color-text-subtle);
   font-size: var(--fs-mini);
