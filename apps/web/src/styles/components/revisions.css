@@ -258,6 +258,25 @@
   bottom: 0;
 }
 
+/* Where a pointer hovers for them, the second line is as tall as its buttons,
+   which else reached over the foot of the name. The room comes from the gap
+   between rows. */
+@media (hover: hover) {
+  .revision-list:not(.compact-panel-list *) {
+    gap: 2px;
+  }
+
+  .revision-row:not(.compact-panel-list *)::before {
+    bottom: -2px;
+  }
+
+  .revision-row:not(.is-open, .compact-panel-list *) {
+    grid-template-rows: max-content minmax(24px, 1fr);
+    min-height: 44px;
+    padding-bottom: 0;
+  }
+}
+
 /* An opened row's actions take a line of their own, straight under its name
    and before its details: past those, a phone's sheet ended above them. */
 .revision-row.is-open > .revision-actions {

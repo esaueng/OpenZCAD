@@ -308,6 +308,15 @@ test('rail and row icons take a 24 px pointer target without taking a neighbourâ
     }
     await page.locator('.feature-row-main', { hasText: 'Upper' }).hover();
     expect(await targetConflicts(page), step).toEqual([]);
+    // Showing a parameter's delete neither covers its name nor moves a row.
+    const parameter = page.locator('.param-row');
+    const rename = parameter.locator('.param-name-button');
+    const atRest = await rename.boundingBox();
+    await parameter.hover();
+    await expect(parameter.locator('.row-delete')).toHaveCSS('opacity', '1');
+    expect(await targetConflicts(page), `${step}, parameter`).toEqual([]);
+    expect(await rename.boundingBox()).toEqual(atRest);
+    await page.locator('.feature-row-main', { hasText: 'Upper' }).hover();
     const edges = await timelineEdges(page);
     expect(edges.handleCentreIsHandle, step).toBe(true);
     expect(edges.rows.length).toBe(2);

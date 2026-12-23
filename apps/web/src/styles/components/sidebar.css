@@ -436,27 +436,16 @@
   grid-column: 4;
 }
 
-/* Over the end of the name, on the panel's own surface so the name fades
-   out under it rather than running through the glyph. */
+/* At the end of the name, in room of its own: over the name, it deleted the
+   parameter on a press meant to rename it, and taking the room on hover
+   wrapped a name that only just fitted and moved every row below. */
 .param-row .row-delete {
   grid-column: 1;
-  z-index: 1;
   justify-self: end;
-  background: var(--color-surface);
 }
 
-.param-row .row-delete::before {
-  content: '';
-  position: absolute;
-  right: 100%;
-  width: 16px;
-  height: 100%;
-  background: linear-gradient(to right, transparent, var(--color-surface));
-  pointer-events: none;
-}
-
-.param-row .row-delete:hover {
-  background: color-mix(in srgb, var(--color-error) 10%, var(--color-surface));
+.param-row:has(> .row-delete) > .param-name-button {
+  margin-right: 26px;
 }
 
 /* An exposed parameter and the gloss beneath it read as one entry, so the
