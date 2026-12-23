@@ -46248,6 +46248,7 @@ export function App() {
             exactExport={shownExactExportControls}
             onExportStep={() => void handleExportStep()}
             onOpenMeshExport={openMeshExport}
+            onViewActivityLog={openActivityLog}
           />
         )}
       </ErrorBoundary>
