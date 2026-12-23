@@ -22,6 +22,7 @@ import {
 import { sketchReentryId } from '../lib/sketchStart';
 import type * as AnalysisOverlayTypes from '@openzcad/viewport/analysis-overlay';
 import type { ParameterVisualPreview } from '../lib/parameterVisualPreview';
+import type { PreviewTintedBody } from '../lib/previewBodyTint';
 import {
   createChipEntryButton,
   nameCommandChip,
@@ -17911,7 +17912,9 @@ export function ModelViewer({
       // A result not applied yet is one mint in every command. Receding
       // under its picked edge or face (Fillet, Shell) drew it a dull green,
       // and the selection's lift over it (Scale) a teal.
-      const previewed = body.color === PREVIEW_BODY_COLOR;
+      const { previewFaces: addedFaces } = body as PreviewTintedBody;
+      const previewed =
+        body.color === PREVIEW_BODY_COLOR || addedFaces !== undefined;
       const recedeLevel = recede.set(
         body.bodyId,
         body.color,
@@ -18305,6 +18308,32 @@ export function ModelViewer({
             }
           }
         }
+      }
+      const addedGeometry =
+        addedFaces && bodyMaterial
+          ? createFaceHighlightGeometry(object, addedFaces)
+          : null;
+      if (addedGeometry && bodyMaterial) {
+        // The body's own material in the preview hue, as a whole new body
+        // is drawn, under the edges.
+        const material = keepProgram(bodyMaterial.clone());
+        material.color.set(PREVIEW_BODY_COLOR);
+        material.emissive.setHex(0x000000);
+        material.stencilWrite = false;
+        // One step in front of the body's own face, behind its edges.
+        material.polygonOffsetUnits = 0;
+        const fill = new THREE.Mesh(addedGeometry, material);
+        fill.name = 'body-face-preview-added';
+        fill.renderOrder = VIEWPORT_RENDER_ORDER.SELECTED_FACE_FILL;
+        fill.userData.selectionOverlay = true;
+        fill.userData.ownColourFill = true;
+        fill.visible =
+          displayModeRef.current !== 'wireframe' || xrayRef.current;
+        fill.raycast = () => undefined;
+        const overlay = new THREE.Group();
+        overlay.name = 'body-preview-face-overlay';
+        overlay.add(fill);
+        object.add(overlay);
       }
       const previewFaces = previewFaceHighlights.flatMap((selection) =>
         selection.bodyId === body.bodyId
