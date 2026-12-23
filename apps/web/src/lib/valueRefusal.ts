@@ -53,6 +53,18 @@ export function typedValueReason(
 
 /** A build refusal that is about a size that is no size. */
 const NO_SIZE = /must be (?:positive|greater than zero)/;
+/**
+ * What a step's own field says of the value it reads, after the field's name:
+ * "depth: Parameter value 55 must be at least 56.9.", or the evaluator's words
+ * for an expression. None of it is the kernel's text.
+ */
+function fieldReason(line: string): string | null {
+  const own = /^[^:"]+: (.+)$/.exec(line)?.[1];
+  if (own === undefined) return null;
+  if (/^Parameter value /.test(own)) return own;
+  const plain = plainExpressionReason(own);
+  return plain === own ? null : plain;
+}
 /** A build refusal whose picked edge or face the new value took away. */
 const LOST_PICK = /\blineage (?:no longer exists|resolves to|is missing)/;
 
@@ -65,7 +77,8 @@ const LOST_PICK = /\blineage (?:no longer exists|resolves to|is missing)/;
 export function refusedForItsValue(message: string): boolean {
   const own = message.replace(/^Parameter "[^"]*": /, '');
   return /^Feature "[^"]*": /.test(own)
-    ? NO_SIZE.test(own)
+    ? NO_SIZE.test(own) ||
+        fieldReason(own.replace(/^Feature "[^"]*": /, '')) !== null
     : plainExpressionReason(own) !== own;
 }
 
@@ -100,7 +113,9 @@ function buildRefusalText(feature: string, body: string): string {
   }
   // The adapter's sentences open with a capital and are written to be read.
   return `Feature "${feature}": ${
-    /^\p{Ll}/u.test(line) ? plainRefusal(line).message : line
+    /^\p{Ll}/u.test(line)
+      ? (fieldReason(line) ?? plainRefusal(line).message)
+      : line
   }`;
 }
 

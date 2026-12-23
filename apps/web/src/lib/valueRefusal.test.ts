@@ -90,6 +90,25 @@ describe('parameterRefusalText', () => {
     );
   });
 
+  it('keeps the limit a step sets for the value it reads', () => {
+    const guarded =
+      'Feature "Holder": depth: Parameter value 55 must be at least 56.910504.';
+    expect(parameterRefusalText(guarded, row)).toBe(
+      'Feature "Holder": Parameter value 55 must be at least 56.910504.'
+    );
+    expect(refusedForItsValue(guarded)).toBe(true);
+    const divided = `Feature "Holder": depth: ${thrownBy('1 / 0')}`;
+    expect(parameterRefusalText(divided, row)).toBe(
+      'Feature "Holder": This has no result. Check for a division by zero.'
+    );
+    // The kernel's own text is still put in plain words.
+    const kernel = 'Feature "Holder": extrude: exact-only policy refused it';
+    expect(parameterRefusalText(kernel, row)).toBe(
+      'Feature "Holder": The exact kernel could not build this result.'
+    );
+    expect(refusedForItsValue(kernel)).toBe(false);
+  });
+
   it('says which feature lost what it was picked on', () => {
     expect(
       parameterRefusalText(
