@@ -6,11 +6,16 @@ import {
   waitFor,
   within
 } from '@testing-library/react';
-import { toBodyId } from '@openzcad/shared';
+import {
+  toBodyId,
+  type FaceTopologyReferenceV5,
+  type FeatureId
+} from '@openzcad/shared';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { InPlaceCommandBar } from './InPlaceCommandBar';
+import type { FacePick } from '../lib/inPlace/tools';
 import { foldCommandOptions } from '../lib/inPlace/optionsFold';
 import { SectionHidesEditNotice } from './SectionHidesEditNotice';
 import { previewExpression } from '../lib/model';
@@ -1527,12 +1532,28 @@ describe('a refused Options entry given up on leaving the field (#2211)', () => 
   // value the thread refuses is held by its value id and holds Done until it
   // is taken or given up (`entryRefusals`, `dropRefusal`); the bar shows the
   // last one, under any warning about the edit itself.
+  const lineage = (lineageName: string, currentHash: number) => ({
+    kind: 'face' as const,
+    producingFeatureId: 'feature_plate' as FeatureId,
+    lineageName,
+    currentHash,
+    witnessVersion: 1 as const,
+    witness: {} as FaceTopologyReferenceV5['witness']
+  });
+  const BORE: FacePick = {
+    bodyId: toBodyId('plate'),
+    hash: 31,
+    topologyId: 'f31',
+    reference: lineage('bore', 31)
+  };
   function ThreadEdit({
     onRefusal,
     hideRef,
     standing = null,
     warning = null,
-    target
+    face = BORE,
+    live,
+    unit = 'mm'
   }: {
     onRefusal?(refusal: string | null): void;
     hideRef?: { current: (() => void) | null };
@@ -1541,9 +1562,14 @@ describe('a refused Options entry given up on leaving the field (#2211)', () => 
     /** A warning that outranks an entry's refusal (a missing target). */
     warning?: string | null;
     /** The face the thread is on. */
-    target?: string;
+    face?: FacePick;
+    /** The length a live edit of the model holds instead. */
+    live?: number;
+    /** The display unit. */
+    unit?: string;
   } = {}) {
-    const [length, setLength] = useState(10);
+    const [ownLength, setLength] = useState(10);
+    const length = live ?? ownLength;
     const [starts, setStarts] = useState(2);
     const [entryRefusals, setEntryRefusals] = useState<readonly EntryRefusal[]>(
       standing === null ? [] : [{ valueId: 'length', message: standing }]
@@ -1567,14 +1593,15 @@ describe('a refused Options entry given up on leaving the field (#2211)', () => 
         canFinish={refusal === null}
         refusal={refusal}
         entryRefusals={entryRefusals}
-        entryTarget={target}
+        sessionId={1}
+        slots={{ faces: [face], edges: [], bodies: [] }}
         unitLabel="mm"
         values={[
           {
             id: 'length',
             label: 'Length',
             text: String(length),
-            suffix: 'mm',
+            suffix: unit,
             value: length,
             min: 0
           },
@@ -1828,14 +1855,57 @@ describe('a refused Options entry given up on leaving the field (#2211)', () => 
     expect(note).not.toHaveTextContent(/runs at most/);
   });
 
-  it('takes the note down once the thread is on another face', () => {
-    const { rerender } = render(<ThreadEdit target="bore" />);
+  /** A Length of 16.51 left refused, its note shown. */
+  function leaveRefused() {
+    const view = render(<ThreadEdit />);
     const field = screen.getByRole('textbox', { name: 'Length' });
     typeAndLeave(field, '16.51');
     expect(screen.getByRole('alert')).toHaveTextContent(/at most 16\.5/);
-    rerender(<ThreadEdit target="boss" />);
+    return { ...view, field };
+  }
+
+  it('keeps the note while the same face is rebuilt, and drops it on another', () => {
+    const { rerender, field } = leaveRefused();
+    const note = screen.getByRole('alert');
+    // Its lineage is the face's; a rebuild gives it another hash.
+    rerender(
+      <ThreadEdit
+        face={{
+          ...BORE,
+          hash: 77,
+          topologyId: 'f77',
+          reference: lineage('bore', 77)
+        }}
+      />
+    );
+    expect(screen.getByRole('alert')).toBe(note);
+    rerender(<ThreadEdit face={{ ...BORE, reference: lineage('boss', 31) }} />);
     expect(screen.queryByRole('alert')).toBeNull();
     expect(field).not.toHaveAttribute('aria-describedby');
+    // Back on the first face, it does not come again.
+    rerender(<ThreadEdit />);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('does not bring a note back when an undo restores the value (fifth re-check of #3181)', () => {
+    const { rerender, field } = leaveRefused();
+    rerender(<ThreadEdit live={9} />);
+    expect(screen.queryByRole('alert')).toBeNull();
+    rerender(<ThreadEdit live={10} />);
+    expect(field).toHaveValue('10');
+    expect(screen.queryByRole('alert')).toBeNull();
+    // A new refused entry is said as ever.
+    typeAndLeave(field, '16.51');
+    expect(screen.getByRole('alert')).toHaveTextContent(/at most 16\.5/);
+  });
+
+  it('drops the note when the display unit changes, though the text is the same (fifth re-check of #3181)', () => {
+    const { rerender, field } = leaveRefused();
+    rerender(<ThreadEdit unit="in" />);
+    expect(field).toHaveValue('10');
+    expect(screen.queryByRole('alert')).toBeNull();
+    rerender(<ThreadEdit />);
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 
   it.each(['16.49', '16.5'])(

@@ -28,7 +28,11 @@ import {
   type RefusalClassification
 } from '../lib/refusalLanguage';
 import type { InPlacePanelSectionView } from '../lib/inPlace/panel';
-import { booleanOperandRole, type BodyPick } from '../lib/inPlace/tools';
+import {
+  booleanOperandRole,
+  type BodyPick,
+  type InPlaceSlots
+} from '../lib/inPlace/tools';
 import { spokenValueName } from '../lib/inPlace/chipNames';
 import { ENTRY_PENDING_ATTRIBUTE } from '../lib/inPlace/optionsFold';
 import {
@@ -226,11 +230,11 @@ export interface InPlaceCommandBarProps {
    */
   entryRefusals?: readonly EntryRefusal[];
   /**
-   * Names what entries are refused against (the command, and the face or
-   * body it is on): a field's note about a refused entry goes when it
-   * changes.
+   * The running command and its picks: a field's note about a refused entry
+   * goes once either is another ({@link noteTarget}).
    */
-  entryTarget?: string;
+  sessionId?: number | null;
+  slots?: Pick<InPlaceSlots, 'faces' | 'edges' | 'bodies'>;
   /**
    * The kernel's typed record of {@link refusal}, when it has one: the
    * sentence is chosen by its category, code and cause before its prose.
@@ -375,7 +379,8 @@ export function InPlaceCommandBar({
   locked = false,
   refusal = null,
   entryRefusals = NO_ENTRY_REFUSALS,
-  entryTarget,
+  sessionId,
+  slots,
   refusalClassification = null,
   refusalInput = null,
   refusalPick = null,
@@ -1038,7 +1043,7 @@ export function InPlaceCommandBar({
                       scope={scope}
                       pendingEntries={pendingEntries}
                       entryRefusals={entryRefusals}
-                      entryTarget={entryTarget}
+                      target={noteTarget(sessionId, slots)}
                     />
                   );
                 })}
@@ -1260,6 +1265,24 @@ function KeypadValueRow({
   );
 }
 
+/**
+ * The command and the face or body it is on, as the user knows them. A face
+ * is told by its lineage where it has one: a rebuild gives the same face
+ * another hash.
+ */
+function noteTarget(
+  sessionId: number | null | undefined,
+  slots: InPlaceCommandBarProps['slots']
+): string {
+  const face = slots?.faces[0];
+  const lineage = face?.reference ?? face?.savedReference?.reference;
+  return JSON.stringify([
+    sessionId,
+    (face ?? slots?.edges[0] ?? slots?.bodies[0])?.bodyId,
+    lineage ? [lineage.producingFeatureId, lineage.lineageName] : face?.hash
+  ]);
+}
+
 /** A value within its limits, whole where it must be. */
 function bounded(field: InPlaceOptionValue, value: number): number {
   let next = field.integer ? Math.round(value) : value;
@@ -1285,7 +1308,7 @@ function ValueRow({
   scope,
   pendingEntries,
   entryRefusals,
-  entryTarget
+  target
 }: {
   label: string;
   axes: readonly string[] | null;
@@ -1297,7 +1320,7 @@ function ValueRow({
   scope: Record<string, number>;
   pendingEntries?: PendingEntries;
   entryRefusals: readonly EntryRefusal[];
-  entryTarget: string | undefined;
+  target: string;
 }) {
   const firstId = useId();
   const invalidId = useId();
@@ -1392,7 +1415,7 @@ function ValueRow({
               entryRefusals.find((entry) => entry.valueId === field.id)
                 ?.message ?? null
             }
-            entryTarget={entryTarget}
+            target={target}
           />
         ))}
       </div>
@@ -1417,7 +1440,7 @@ function ValueField({
   pendingEntries,
   invalidId,
   refusal,
-  entryTarget
+  target
 }: {
   id: string | undefined;
   field: InPlaceOptionValue;
@@ -1436,8 +1459,8 @@ function ValueField({
    * face leaves past the offset).
    */
   refusal: string | null;
-  /** See {@link InPlaceCommandBarProps.entryTarget}. */
-  entryTarget: string | undefined;
+  /** What the command is on ({@link noteTarget}). */
+  target: string;
 }) {
   // The text being typed, while the field has focus; else what is held.
   const [draft, setDraft] = useState<string | null>(null);
@@ -1502,18 +1525,19 @@ function ValueField({
   // elsewhere) is said, with why and what the field holds again; it was
   // put back without a word. Leaving refuses it once more, so its reason is
   // read a layout pass later, from the refusal that gave this field.
-  const [leftRefused, setLeftRefused] = useState<{
-    entry: string;
-    target: string | undefined;
-  } | null>(null);
+  const [leftRefused, setLeftRefused] = useState<string | null>(null);
+  // The note stands while what it speaks of does: the value held, its unit
+  // and the command's target. Once any is another it is dropped, not
+  // hidden, so an undo back to them does not announce it again.
+  const about = `${field.text}${suffix} ${target}`;
   const [restored, setRestored] = useState<{
     message: string;
-    text: string;
-    target: string | undefined;
+    about: string;
   } | null>(null);
+  if (restored !== null && restored.about !== about) setRestored(null);
   useLayoutEffect(() => {
     if (leftRefused === null) return;
-    const left = leftRefused.entry;
+    const left = leftRefused;
     const reason =
       rangeRule(left) ?? refusal?.replace(ENTRY_LEAD, '') ?? unreadRule(left);
     const entry = Number.isFinite(Number(left))
@@ -1523,8 +1547,7 @@ function ValueField({
     setLeftRefused(null);
     setRestored({
       message: `${reason} ${entry} was not applied; ${label} is ${field.text}${suffix} again.`,
-      text: field.text,
-      target: leftRefused.target
+      about
     });
     onRestore?.(field.id);
     // Only on an entry left refused; the field and reason as they stand.
@@ -1534,12 +1557,7 @@ function ValueField({
   // refusal must not hold Done for a field no longer there.
   const restoreLeft = useRef<(() => void) | null>(null);
   useEffect(() => () => restoreLeft.current?.(), []);
-  const restoredNote =
-    restored !== null &&
-    restored.text === field.text &&
-    restored.target === entryTarget
-      ? restored.message
-      : null;
+  const restoredNote = restored?.message;
   // A refused name no parameter defines yet is offered for definition in
   // place, as an expression field offers it; anything else that does not
   // evaluate says why, rather than only that it was not applied.
@@ -1714,7 +1732,7 @@ function ValueField({
           if (draft !== null && !dropOnBlur.current && !commit(draft)) {
             const id = field.id;
             restoreLeft.current = () => onRestore?.(id);
-            setLeftRefused({ entry: draft, target: entryTarget });
+            setLeftRefused(draft);
           }
           dropOnBlur.current = false;
           markTyped(false);

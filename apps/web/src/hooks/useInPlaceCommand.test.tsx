@@ -14,6 +14,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { PathCurve2, PlaneBasis } from '@openzcad/geometry';
 import type {
   BodyId,
+  FaceTopologyReferenceV5,
   FeatureId,
   FeatureWarning,
   ProjectDocument,
@@ -1132,7 +1133,8 @@ describe('useInPlaceCommand: thread', () => {
           hint={command.hint}
           refusal={command.refusal}
           entryRefusals={command.entryRefusals}
-          entryTarget={command.entryTarget}
+          sessionId={command.sessionId}
+          slots={command.slots}
           canFinish={command.canFinish}
           values={[
             {
@@ -1257,36 +1259,39 @@ describe('useInPlaceCommand: thread', () => {
     await waitFor(() => expect(done).toBeEnabled());
   });
 
+  /** An edit of a thread held 10 long on the 12 long boss. */
+  const THREAD_EDIT: InPlaceEditSeed = {
+    featureId: 'feat_t' as FeatureId,
+    nodeId: 'node_t',
+    name: 'Thread 1',
+    data: {
+      featureKind: 'thread',
+      targetBodyId: BOSS.bodyId
+    } as InPlaceEditSeed['data'],
+    resultBodyId: BODY,
+    ownBodyIds: [BODY],
+    slots: {
+      profiles: [],
+      axisId: null,
+      path: [],
+      guide: [],
+      faces: [BOSS],
+      bodies: [],
+      plane: null,
+      edges: []
+    },
+    values: { length: 10, offset: 0 },
+    raws: {},
+    touched: ['length'],
+    options: {},
+    axes: [],
+    choices: {},
+    lockedOptions: [],
+    notice: null
+  };
+
   it("says a length's own reason once its body is gone (fourth re-check of #3181)", () => {
-    const seed: InPlaceEditSeed = {
-      featureId: 'feat_t' as FeatureId,
-      nodeId: 'node_t',
-      name: 'Thread 1',
-      data: {
-        featureKind: 'thread',
-        targetBodyId: BOSS.bodyId
-      } as InPlaceEditSeed['data'],
-      resultBodyId: BODY,
-      ownBodyIds: [BODY],
-      slots: {
-        profiles: [],
-        axisId: null,
-        path: [],
-        guide: [],
-        faces: [BOSS],
-        bodies: [],
-        plane: null,
-        edges: []
-      },
-      values: { length: 10, offset: 0 },
-      raws: {},
-      touched: ['length'],
-      options: {},
-      axes: [],
-      choices: {},
-      lockedOptions: [],
-      notice: null
-    };
+    const seed = THREAD_EDIT;
     let live = seed;
     const options: UseInPlaceCommandOptions = {
       ...setupOptions([], vi.fn()),
@@ -1316,45 +1321,114 @@ describe('useInPlaceCommand: thread', () => {
     expect(note).not.toHaveTextContent(missing);
   });
 
-  it('lets a refused length go once it changes otherwise, or its face does (#2211)', async () => {
-    const { hook } = setup();
-    const refuse = () => {
-      act(() => {
-        hook.result.current.setValue('length', 13);
-      });
-      expect(hook.result.current.entryRefusals).toEqual([
-        {
-          valueId: 'length',
-          message: "13; A thread here runs at most 12, to the face's far end."
-        }
-      ]);
+  it('holds Done on a refused chip while its face is rebuilt (fifth re-check of #3181)', async () => {
+    const faceAt = (hash: number): FacePick => ({
+      ...BOSS,
+      hash,
+      topologyId: `f${hash}`,
+      reference: {
+        kind: 'face',
+        producingFeatureId: 'feat_boss' as FeatureId,
+        lineageName: 'boss.side',
+        currentHash: hash,
+        witnessVersion: 1,
+        witness: {} as FaceTopologyReferenceV5['witness']
+      }
+    });
+    const on = (face: FacePick): InPlaceEditSeed => ({
+      ...THREAD_EDIT,
+      slots: { ...THREAD_EDIT.slots, faces: [face] }
+    });
+    let live = on(faceAt(31));
+    const options: UseInPlaceCommandOptions = {
+      ...setupOptions([], vi.fn()),
+      baseVersion: 1,
+      geometrySettled: true,
+      reseed: () => ({ tool: 'thread', seed: live })
     };
+    const hook = renderHook(
+      (props: UseInPlaceCommandOptions) => useInPlaceCommand(props),
+      { initialProps: options }
+    );
+    act(() => hook.result.current.edit('thread', live));
+    await waitFor(() => expect(hook.result.current.canFinish).toBe(true));
+    act(() => {
+      hook.result.current.setValue('length', 13);
+    });
+    expect(hook.result.current.canFinish).toBe(false);
+    live = on(faceAt(77));
+    hook.rerender({ ...options, baseVersion: 2 });
+    expect(hook.result.current.slots.faces[0]?.hash).toBe(77);
+    // Time for the preview of the rebuilt face to land.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 300)));
+    expect(hook.result.current.refusal).toMatch(/^13; A thread here runs/);
+    expect(hook.result.current.canFinish).toBe(false);
+    expect(hook.result.current.done()).toBe(false);
+  });
+
+  it('holds Done on a refused draft while a collaborator changes the value held (fifth re-check of #3181)', async () => {
+    let live = THREAD_EDIT;
+    const options: UseInPlaceCommandOptions = {
+      ...setupOptions([], vi.fn()),
+      baseVersion: 1,
+      geometrySettled: true,
+      reseed: () => ({ tool: 'thread', seed: live })
+    };
+    const { rerender } = render(
+      <ThreadWithOptions options={options} edit={THREAD_EDIT} />
+    );
+    const done = screen.getByRole('button', { name: /Done/ });
+    await waitFor(() => expect(done).toBeEnabled());
+    const field = screen.getByRole('textbox', { name: 'Length' });
+    fireEvent.focus(field);
+    fireEvent.change(field, { target: { value: '13' } });
+    fireEvent.keyDown(field, { key: 'Enter' });
+    expect(done).toBeDisabled();
+    live = { ...THREAD_EDIT, values: { length: 9, offset: 0 } };
+    rerender(
+      <ThreadWithOptions
+        options={{ ...options, baseVersion: 2 }}
+        edit={THREAD_EDIT}
+      />
+    );
+    await act(() => new Promise((resolve) => setTimeout(resolve, 300)));
+    expect(field).toHaveValue('13');
+    expect(field).toHaveAttribute('aria-invalid', 'true');
+    expect(done).toBeDisabled();
+    // Given up on leaving, it says what the field holds now, and lets go.
+    fireEvent.blur(field);
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      "A thread here runs at most 12, to the face's far end. 13 was not applied; Length is 9 again."
+    );
+    await waitFor(() => expect(done).toBeEnabled());
+  });
+
+  it('holds Done on a refused length until it is resolved (#2211)', async () => {
+    const { hook } = setup();
     act(() => hook.result.current.start('thread', [], [BOSS]));
     await waitFor(() => expect(hook.result.current.values.length).toBe(12));
-    refuse();
-    // The length follows the offset to 9: "at most 12" is no longer so.
+    act(() => {
+      hook.result.current.setValue('length', 13);
+    });
+    const refused = [
+      {
+        valueId: 'length',
+        message: "13; A thread here runs at most 12, to the face's far end."
+      }
+    ];
+    // Neither the length following its offset nor another face resolves it.
     act(() => {
       hook.result.current.setValue('offset', 3);
     });
     expect(hook.result.current.values.length).toBe(9);
-    expect(hook.result.current.entryRefusals).toEqual([]);
-    expect(hook.result.current.refusal).toBeNull();
-    act(() => {
-      hook.result.current.setValue('offset', 0);
-    });
-    // Another face leaves another length.
-    refuse();
-    const target = hook.result.current.entryTarget;
+    expect(hook.result.current.entryRefusals).toEqual(refused);
     act(() => {
       hook.result.current.pickFace({ ...BOSS, hash: BOSS.hash + 1 });
     });
-    expect(hook.result.current.entryRefusals).toEqual([]);
-    expect(hook.result.current.entryTarget).not.toBe(target);
-    // The tool closed, and opened again, starts without it.
-    refuse();
+    expect(hook.result.current.entryRefusals).toEqual(refused);
+    expect(hook.result.current.canFinish).toBe(false);
+    // Closing the tool does.
     act(() => void hook.result.current.cancel());
-    expect(hook.result.current.entryRefusals).toEqual([]);
-    act(() => hook.result.current.start('thread', [], [BOSS]));
     expect(hook.result.current.entryRefusals).toEqual([]);
   });
 

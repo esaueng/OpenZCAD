@@ -48347,7 +48347,8 @@ export function App() {
                   hint={inPlace.hint}
                   refusal={inPlace.refusal}
                   entryRefusals={inPlace.entryRefusals}
-                  entryTarget={inPlace.entryTarget}
+                  sessionId={inPlace.sessionId}
+                  slots={inPlace.slots}
                   refusalClassification={inPlace.refusalClassification}
                   refusalFeatureName={inPlace.refusalFeatureName}
                   // U11: a kernel refusal says the input it is about; the

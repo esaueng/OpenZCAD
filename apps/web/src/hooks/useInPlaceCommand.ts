@@ -512,11 +512,6 @@ export interface InPlaceCommand {
    */
   entryRefusals: readonly EntryRefusal[];
   /**
-   * Names what entries are refused against, so it changes with it: the
-   * command or edit, its face or body, and whether its target is missing.
-   */
-  entryTarget: string;
-  /**
    * #2393: values each accepted alone that together make nothing (a typed
    * plane's normal of 0, 0, 0): {@link refusal} says why and Done waits,
    * and the bar marks these fields until one changes. Null otherwise.
@@ -809,11 +804,9 @@ export function useInPlaceCommand(
   }, []);
   /** Lets go of the refusals of these values, and no other. */
   const clearEntryRefusals = useCallback(
-    (cleared: (valueId: string, refused: EntryRefusal) => boolean) => {
+    (cleared: (valueId: string) => boolean) => {
       setEntryRefusals((current) => {
-        const kept = current.filter(
-          (refused) => !cleared(refused.valueId, refused)
-        );
+        const kept = current.filter((refused) => !cleared(refused.valueId));
         return kept.length === current.length ? current : kept;
       });
     },
@@ -1594,16 +1587,11 @@ export function useInPlaceCommand(
   ).current;
 
   const editIdentity = session?.edit ?? null;
-  // A refused entry belongs to the command or edit it was typed in: one
-  // started, or re-armed from a changed feature (a Linear pattern made
-  // Grid), starts without it. So it does to the face or body it was refused
-  // on: another one, or that one gone missing, leaves other limits (a
-  // thread's length, #2211).
-  const { faces, edges, bodies } = slots;
-  const entryTarget = `${session?.id} ${!targetMissing} ${faces[0]?.hash} ${(faces[0] ?? edges[0] ?? bodies[0])?.bodyId}`;
-  useLayoutEffect(() => {
+  // A refused entry belongs to the edit it was typed in: one re-armed from
+  // a changed feature (a Linear pattern made Grid) starts without it.
+  useEffect(() => {
     setEntryRefusals([]);
-  }, [entryTarget]);
+  }, [editIdentity]);
   const instant = spec?.instant === true;
   // A frame that says nothing about the new request (a Split's other body,
   // a Fillet's edges or a Hole's face on another) comes down with the
@@ -2035,6 +2023,7 @@ export function useInPlaceCommand(
     setRefusal(null);
     setRefusalInputs([]);
     setKeptValues(null);
+    setEntryRefusals([]);
     setPreviewValid(false);
     draw(null);
   }, [preview, setCommitting]);
@@ -2068,6 +2057,7 @@ export function useInPlaceCommand(
       preview.clear();
       draw(null);
       setRefusal(null);
+      setEntryRefusals([]);
       setCommitting(false);
       setPreviewValid(false);
       sessionCount.current += 1;
@@ -2144,6 +2134,7 @@ export function useInPlaceCommand(
       preview.clear();
       draw(null);
       setRefusal(null);
+      setEntryRefusals([]);
       setCommitting(false);
       setPreviewValid(false);
       sessionCount.current += 1;
@@ -3190,14 +3181,8 @@ export function useInPlaceCommand(
   );
   // A refused entry holds Done until its value is taken, or until the value
   // no longer applies: a choice (a hole's style) that hides its chip, or its
-  // Options row (a value typed only there, a thread's offset); or until the
-  // value it was refused beside changes some other way (a length that
-  // follows its offset), which its reason no longer speaks of. A refused
-  // chip put back to its baseline is put back in the same update.
-  const refusedBeside = useRef([entryRefusals, values] as const);
+  // Options row (a value typed only there, a thread's offset).
   useEffect(() => {
-    const [heldBefore, valuesBefore] = refusedBeside.current;
-    refusedBeside.current = [entryRefusals, values];
     if (entryRefusals.length === 0) return;
     const state = spec ? inPlacePanelState(spec, chosen, heldValues) : null;
     const applies = (valueId: string) => {
@@ -3212,15 +3197,9 @@ export function useInPlaceCommand(
         (valueSpec.when?.(state) ?? true)
       );
     };
-    clearEntryRefusals(
-      (valueId, refused) =>
-        !applies(valueId) ||
-        (valuesBefore[valueId] !== values[valueId] &&
-          heldBefore.includes(refused))
-    );
+    clearEntryRefusals((valueId) => !applies(valueId));
   }, [
     entryRefusals,
-    values,
     handles,
     spec,
     slots,
@@ -3349,7 +3328,6 @@ export function useInPlaceCommand(
     keptValues:
       refusal === null || refusalInputs.length === 0 ? null : keptValues,
     entryRefusals,
-    entryTarget,
     standingRefusal,
     canFinish,
     inferredProfileOperation: previewIsCurrent
