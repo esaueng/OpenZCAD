@@ -201,6 +201,30 @@ describe('MeasurementDock', () => {
     expect(onClearPicks).toHaveBeenCalledTimes(1);
   });
 
+  it('says a reading’s name once over the figure, and its detail when it adds to it', () => {
+    const plain = reading('parallel', 'Parallel distance', 5);
+    const radial = reading('parallel', 'Parallel distance', 5);
+    const detail = () =>
+      document.querySelector('.measurement-live-detail')?.textContent ?? null;
+    const shown = (primary: typeof plain, text: string) =>
+      renderDock({
+        session: session({
+          first: { label: 'Top face' },
+          second: { label: 'Bottom face' },
+          readings: [primary],
+          primary: {
+            ...primary,
+            formatted: { ...primary.formatted, detail: text }
+          }
+        })
+      });
+    const first = shown(plain, 'Parallel distance');
+    expect(detail()).toBeNull();
+    first.unmount();
+    shown(radial, 'Parallel distance, radial difference');
+    expect(detail()).toBe('Parallel distance, radial difference');
+  });
+
   it('says why two picks read nothing', () => {
     renderDock({
       session: session({
