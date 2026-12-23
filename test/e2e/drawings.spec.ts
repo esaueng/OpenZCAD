@@ -416,6 +416,69 @@ test('refuses a drawing-only undo in the View workspace', async ({ page }) => {
   ).toBeVisible();
 });
 
+test('a notice that lasts stands above the paper, and holds still under a drag', async ({
+  page
+}) => {
+  test.setTimeout(90_000);
+  await stubApi(page);
+  await page.goto('/');
+  await page.getByLabel('Project name').fill('Notice');
+  await page.getByRole('button', { name: 'New project' }).click();
+  await createPrimitiveInPlace(page, 'box', {
+    sizes: { width: '60', depth: '60', height: '60' }
+  });
+  await mode(page, 'Draw').click();
+  const drawings = page.getByRole('region', { name: 'Drawings' });
+  await drawings.getByRole('button', { name: 'New drawing sheet' }).click();
+  const canvas = drawings.getByRole('application', { name: /^Sheet / });
+  await expect(
+    canvas.locator('.drawing-view:not(.is-placeholder)')
+  ).toHaveCount(4, { timeout: 30_000 });
+
+  // Fits the paper at this scale, but not where it is.
+  const iso = canvas.getByRole('button', { name: 'Isometric view' });
+  await iso.click();
+  const ratio = drawings.getByLabel('Custom ratio');
+  await ratio.fill('14:5');
+  await ratio.press('Tab');
+  const banner = drawings.locator('.drawing-banner.is-blocked');
+  await expect(banner).toContainText('runs off the paper');
+
+  // At 100% the sheet cannot be moved, so what stood over its top edge until
+  // the view was fixed could not be read.
+  const paper = canvas.locator('.drawing-paper');
+  const box = async (of: Locator) => (await of.boundingBox())!;
+  const blocked = await box(paper);
+  const notice = await box(banner);
+  expect(notice.y + notice.height).toBeLessThanOrEqual(blocked.y);
+
+  // A step hint hangs under the notice, over the paper, and moves neither.
+  await drawings
+    .getByRole('toolbar', { name: 'Annotation tools' })
+    .getByRole('button', { name: 'Note' })
+    .click();
+  const hint = drawings.locator('.drawing-tool-hint');
+  await expect(hint).toBeVisible();
+  expect((await box(hint)).y).toBeGreaterThanOrEqual(blocked.y);
+  expect(await box(paper)).toEqual(blocked);
+  expect(await box(banner)).toEqual(notice);
+  await page.keyboard.press('Escape');
+  await expect(hint).toHaveCount(0);
+
+  // The drag that answers it does not resize the paper under the pointer.
+  const held = await box(iso);
+  const x = held.x + held.width / 2;
+  const y = held.y + held.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x - 30, y - 60, { steps: 6 });
+  await expect.poll(async () => (await box(iso)).y).toBeLessThan(held.y);
+  expect(await box(paper)).toEqual(blocked);
+  await page.mouse.up();
+  await expect(banner).toHaveCount(0);
+  expect((await box(paper)).height).toBeGreaterThan(blocked.height);
+});
+
 test('starts a sheet from the bodies on screen, not the export scope', async ({
   page
 }) => {

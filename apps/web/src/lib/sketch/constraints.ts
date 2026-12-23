@@ -1478,13 +1478,69 @@ export function constraintToolsForObject(
   return kinds.map(constraintToolSpec);
 }
 
+/** Stands for the sketch's own axes, which horizontal and vertical turn a line to. */
+const SKETCH_AXES = 'axes';
+
+/** The two things a relation holds at one angle to each other, if it does. */
+function directionTie(data: SketchConstraintData): [string, string] | null {
+  switch (data.constraintKind) {
+    case 'horizontal':
+    case 'vertical':
+    case 'lock-entity':
+      return [String(data.objectId), SKETCH_AXES];
+    case 'parallel':
+    case 'perpendicular':
+    case 'angle':
+      return [String(data.a), String(data.b)];
+    default:
+      return null;
+  }
+}
+
 /**
- * Human-readable names of the constraints with the worst solve residuals —
- * the ones most likely fighting the edit that just failed. Pure lookup over
- * the given sketch's stored constraints; unknown ids are skipped, so a stale
- * residual can never surface a phantom culprit. `exclude` leaves out the
- * constraint that was being added: it is the refused value, not a culprit.
- * `resolve` evaluates a pattern's stored spacing or step for its label.
+ * The shortest chain of stored relations that already sets the direction a
+ * refused one asks to change: Horizontal for a Vertical on the same line,
+ * Horizontal and Parallel for a Vertical on the line beside it. Empty when
+ * that direction was free, or the refused relation sets none.
+ *
+ * The residuals cannot say this. The solver meets both directions by
+ * shrinking the line to a point, so the relation in the way reads as
+ * satisfied and the line's length, which is in nobody's way, takes it all.
+ */
+function directionRivals(
+  stored: readonly SketchConstraintData[],
+  refused: SketchConstraintData
+): SketchConstraintData[] {
+  const [from, to] = directionTie(refused) ?? [];
+  if (!from || !to) return [];
+  const reached = new Map<
+    string,
+    { by: SketchConstraintData; from: string } | null
+  >([[from, null]]);
+  // A Map visits what is added to it on the way, so this walks outwards.
+  for (const at of reached.keys()) {
+    for (const by of stored) {
+      const tie = directionTie(by);
+      if (!tie?.includes(at)) continue;
+      const next = tie[0] === at ? tie[1] : tie[0];
+      if (!reached.has(next)) reached.set(next, { by, from: at });
+    }
+  }
+  const chain: SketchConstraintData[] = [];
+  for (let step = reached.get(to); step; step = reached.get(step.from)) {
+    chain.unshift(step.by);
+  }
+  return chain;
+}
+
+/**
+ * Human-readable names of the constraints a refused edit fights: the
+ * relations that already set the direction it asks for, or else the ones
+ * with the worst solve residuals. Pure lookup over the given sketch's stored
+ * constraints; unknown ids are skipped, so a stale residual can never surface
+ * a phantom culprit. `exclude` leaves out the constraint that was being
+ * added: it is the refused value, not a culprit. `resolve` evaluates a
+ * pattern's stored spacing or step for its label.
  */
 export function topResidualConstraints(
   document: ProjectDocument,
@@ -1505,26 +1561,58 @@ export function topResidualConstraints(
       constraint.data
     ])
   );
-  const broken = residuals.filter(
-    ({ constraintId, maxResidual }) =>
-      !exclude.has(String(constraintId)) &&
-      Number.isFinite(maxResidual) &&
-      maxResidual > 1e-10
+  const describe = (data: SketchConstraintData) =>
+    describeConstraint(data, nameOf, pointName, resolve);
+  const stored = [...byId].flatMap(([id, data]) =>
+    exclude.has(id) ? [] : [data]
   );
-  // Least squares spreads one conflict over every relation it runs through,
-  // and a corner joint can take the most of it. The number someone typed is
-  // what they can change, so the dimensions are named when there are any.
-  const dimensions = broken.filter(({ constraintId }) => {
-    const data = byId.get(String(constraintId));
-    return data !== undefined && constraintDrivingValues(data).length > 0;
-  });
-  return [...(dimensions.length > 0 ? dimensions : broken)]
+  const refused = [...exclude].flatMap((id) => byId.get(id) ?? []);
+  const rivals = refused.flatMap((data) => directionRivals(stored, data));
+  if (rivals.length > 0) return rivals.slice(0, limit).map(describe);
+  const finite = residuals.filter(({ maxResidual }) =>
+    Number.isFinite(maxResidual)
+  );
+  // A solve that failed stops short of its tolerance everywhere, so what is
+  // a thousandth of the real miss is a leftover, not a part of the conflict.
+  const leftover = Math.max(
+    1e-10,
+    ...finite.map(({ maxResidual }) => maxResidual * 1e-3)
+  );
+  const broken = finite
+    .filter(({ maxResidual }) => maxResidual > leftover)
     .sort((a, b) => b.maxResidual - a.maxResidual)
     .flatMap(({ constraintId }) => {
       const data = byId.get(String(constraintId));
-      return data ? [describeConstraint(data, nameOf, pointName, resolve)] : [];
-    })
-    .slice(0, Math.max(0, limit));
+      return data && !exclude.has(String(constraintId)) ? [data] : [];
+    });
+  // Least squares spreads one conflict over every relation it runs through,
+  // and a corner joint can take the most of it. The number someone typed is
+  // what they can change, so the dimensions are named when there are any.
+  // Beside the worst of them stands any relation on just what a refused
+  // relation is on (Concentric, when Tangent was refused): its opposite.
+  const isDimension = (data: SketchConstraintData) =>
+    constraintDrivingValues(data).length > 0;
+  const on = (data: SketchConstraintData) =>
+    sketch.objectIds
+      .filter((objectId) => constraintReferencesObject(data, String(objectId)))
+      .join();
+  const refusedOn = new Set(
+    refused.filter((data) => !isDimension(data)).map(on)
+  );
+  const [worst, ...dimensions] = broken.filter(isDimension);
+  const culprits = worst
+    ? [
+        worst,
+        ...broken.filter(
+          (data) =>
+            !isDimension(data) &&
+            data.constraintKind !== 'coincident' &&
+            refusedOn.has(on(data))
+        ),
+        ...dimensions
+      ]
+    : broken;
+  return culprits.slice(0, Math.max(0, limit)).map(describe);
 }
 
 /**
@@ -1541,6 +1629,17 @@ export function constraintRefusalMessage(
       ? `it conflicts with ${culprits.join('; ')}`
       : 'it conflicts with the existing constraints';
   return `${refused} was not added: ${against}. The sketch is unchanged; edit or remove a conflicting constraint to make room for it.`;
+}
+
+/**
+ * True for the solver's own refusal of a result that shrank an entity to
+ * nothing. It comes as an error, without the residuals a refusal has.
+ */
+export function isSketchCollapse(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    error.message.startsWith('Sketch solve would collapse')
+  );
 }
 
 /** True when the constraint mentions the object, as a whole or by a point. */

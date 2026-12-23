@@ -209,6 +209,49 @@ describe('ConfigurationTable', () => {
     );
   });
 
+  it.each([
+    ['Add configuration', set],
+    ['Add configurations', undefined]
+  ])(
+    'leaves the focus alone when a row arrives after a refused “%s”',
+    async (name, before) => {
+      const run = actions();
+      const refusal = vi.fn().mockReturnValue('The model is still updating.');
+      run.addRow = refusal;
+      run.create = refusal;
+      const page = (configurations: ConfigurationSet | undefined) => (
+        <>
+          <input aria-label="Elsewhere" />
+          <ConfigurationTable
+            configurations={configurations}
+            parameters={[width]}
+            features={[lug]}
+            bodies={[lugBody]}
+            actions={run}
+          />
+        </>
+      );
+      const { rerender } = render(page(before));
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name }));
+      });
+      expect(refusal).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole('alert')).toHaveTextContent('still updating');
+
+      const elsewhere = screen.getByLabelText('Elsewhere');
+      elsewhere.focus();
+      // A redo, or someone else's row.
+      rerender(
+        page({
+          ...set,
+          rows: [...set.rows, { ...set.rows[0]!, id: 'third', name: 'Third' }]
+        })
+      );
+      expect(screen.getByLabelText('Name of Third')).toBeInTheDocument();
+      expect(elsewhere).toHaveFocus();
+    }
+  );
+
   it('reverts a refused cell and says why', async () => {
     const run = actions();
     run.setCell = vi.fn().mockReturnValue('Configuration "Large": bad value');

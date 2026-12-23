@@ -166,10 +166,16 @@ describe('constraint refusal copy (I35)', () => {
         { constraintId: 'scon_size', maxResidual: 3 }
       ])
     ).toEqual(['Distance 50 · start of Line 1 ↔ end of Line 1']);
-    // With no dimension in it, the relation is still named.
-    expect(topResidualConstraints(document, stored, [joint])).toEqual([
-      expect.stringMatching(/^Coincident/)
-    ]);
+    // With no dimension in it, the relation is still named: none at all, or
+    // one the failed solve only left short of its own tolerance.
+    for (const residuals of [
+      [joint],
+      [joint, { constraintId: 'scon_size', maxResidual: 1e-7 }]
+    ]) {
+      expect(topResidualConstraints(document, stored, residuals)).toEqual([
+        expect.stringMatching(/^Coincident/)
+      ]);
+    }
   });
 
   it('never names the refused constraint as its own culprit', () => {
