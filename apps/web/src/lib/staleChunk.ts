@@ -71,18 +71,25 @@ const retryingFailures = new WeakSet<object>();
  * app shell — and the state stayed after the connection returned. A browser
  * that re-fetches a failed dynamic import (Chromium does) recovers here; one
  * that does not fails again once online, and only then reports.
+ *
+ * A download begun offline can report its failure just after the connection
+ * returned, so where it began counts as well as where it failed.
  */
 export async function loadRetryingOnReconnect<T>(
   load: () => Promise<T>
 ): Promise<T> {
   for (;;) {
+    const begunOffline = isOffline();
     try {
       return await load();
     } catch (error) {
-      if (!isChunkLoadError(error) || !isOffline()) throw error;
-      if (typeof error === 'object' && error !== null) {
-        retryingFailures.add(error);
+      const failure = error as object;
+      if (!isChunkLoadError(error) || !(begunOffline || isOffline())) {
+        // Given up, so the preload watch is to report it.
+        retryingFailures.delete(failure);
+        throw error;
       }
+      if (typeof error === 'object') retryingFailures.add(failure);
       await waitForOnline();
     }
   }
@@ -104,7 +111,8 @@ export async function loadWhenOnline<T>(load: () => Promise<T>): Promise<T> {
   return load();
 }
 
-type StaleChunkListener = () => void;
+/** `failedOffline`: the download failed while this browser was offline. */
+type StaleChunkListener = (failedOffline: boolean) => void;
 const listeners = new Set<StaleChunkListener>();
 
 /** Reports a chunk-load symptom, not proof of a newer deployment. */
@@ -115,9 +123,12 @@ export function onStaleChunk(listener: StaleChunkListener): () => void {
   };
 }
 
-export function reportStaleChunk(error?: unknown): void {
+export function reportStaleChunk(
+  error?: unknown,
+  failedOffline = isOffline()
+): void {
   if (error !== undefined) refreshFailedChunk(error);
-  for (const listener of listeners) listener();
+  for (const listener of listeners) listener(failedOffline);
 }
 
 /**
@@ -249,10 +260,12 @@ export function watchPreloadErrors(target: Window = window): () => void {
     // Vite announces the failure before the import rejects with this same
     // error; decide once the rejection has reached its importer, so a
     // warm-up's failure can be told apart from one the user is waiting on.
+    // The connection may return before then, so its state is read now.
+    const failedOffline = isOffline();
     const timer = window.setTimeout(() => {
       timers.delete(timer);
       if (!isSpeculativeFailure(error) && !isRetrying(error)) {
-        reportStaleChunk(error);
+        reportStaleChunk(error, failedOffline);
       }
     }, 0);
     timers.add(timer);
@@ -270,6 +283,13 @@ export function watchPreloadErrors(target: Window = window): () => void {
  * own load reports when the user actually opens it.
  */
 const speculativeFailures = new WeakSet<object>();
+
+/** Marks the failure of a warm-up, so the preload watch leaves it be. */
+export function markSpeculativeFailure(error: unknown): void {
+  if (typeof error === 'object' && error !== null) {
+    speculativeFailures.add(error);
+  }
+}
 
 function isRetrying(error: unknown): boolean {
   return (
@@ -337,9 +357,7 @@ export function preloadableLazy<T extends ComponentType<any>>(
     load().then(
       () => undefined,
       (error: unknown) => {
-        if (typeof error === 'object' && error !== null) {
-          speculativeFailures.add(error);
-        }
+        markSpeculativeFailure(error);
         throw error;
       }
     );

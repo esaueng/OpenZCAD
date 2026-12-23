@@ -287,6 +287,13 @@ describe('loadRetryingOnReconnect', () => {
       'Failed to fetch dynamically imported module: https://zcad.app/assets/ViewerShell-x.js'
     );
 
+  /** What the preload helper does before the import rejects. */
+  const announce = (failure: Error) => {
+    const event = new Event('vite:preloadError');
+    Object.assign(event, { payload: failure });
+    window.dispatchEvent(event);
+  };
+
   it('waits for the connection after an offline chunk failure, then loads in place', async () => {
     // 13 November review I5: the surface used to reach the page's
     // "Loading interrupted" card, with Reload as the only way out.
@@ -312,6 +319,71 @@ describe('loadRetryingOnReconnect', () => {
     window.dispatchEvent(new Event('online'));
     await expect(result).resolves.toBe('chunk');
     expect(load).toHaveBeenCalledTimes(2);
+    stopWatching();
+    stopListening();
+  });
+
+  it('tries again when a download begun offline fails just after the reconnect', async () => {
+    // Browsers can deliver that failure once `onLine` is true again; the
+    // workspace then kept a Reload chip for a chunk that had loaded.
+    const onLine = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+    const listener = vi.fn();
+    const stopListening = onStaleChunk(listener);
+    const stopWatching = watchPreloadErrors(window);
+    let fail!: (error: Error) => void;
+    const load = vi
+      .fn<() => Promise<string>>()
+      .mockReturnValueOnce(new Promise((_, reject) => (fail = reject)))
+      .mockResolvedValue('chunk');
+    const result = loadRetryingOnReconnect(load);
+    onLine.mockReturnValue(true);
+    const failure = chunkError();
+    announce(failure);
+    fail(failure);
+    await expect(result).resolves.toBe('chunk');
+    await nextTask();
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(listener).not.toHaveBeenCalled();
+    stopWatching();
+    stopListening();
+  });
+
+  it('leaves a failure it gave up on to the preload watch', async () => {
+    // The section follower reports through the watch alone, and a browser
+    // may reject every try with the one error it kept.
+    const onLine = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+    const listener = vi.fn();
+    const stopListening = onStaleChunk(listener);
+    const stopWatching = watchPreloadErrors(window);
+    const failure = chunkError();
+    const load = vi.fn(() => {
+      onLine.mockReturnValue(true);
+      announce(failure);
+      return Promise.reject(failure);
+    });
+    await expect(loadRetryingOnReconnect(load)).rejects.toBe(failure);
+    await nextTask();
+    // Both announcements are of the one error, given up by now.
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(listener).toHaveBeenCalledWith(false);
+    stopWatching();
+    stopListening();
+  });
+
+  it('reports a plain import by the connection it failed on', async () => {
+    const onLine = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+    const listener = vi.fn();
+    const stopListening = onStaleChunk(listener);
+    const stopWatching = watchPreloadErrors(window);
+    // Failed offline, heard once the connection is back.
+    announce(chunkError());
+    onLine.mockReturnValue(true);
+    await nextTask();
+    // Failed online just after: nobody tries it again, so a missing chunk
+    // must still offer its Reload.
+    announce(chunkError());
+    await nextTask();
+    expect(listener.mock.calls).toEqual([[true], [false]]);
     stopWatching();
     stopListening();
   });

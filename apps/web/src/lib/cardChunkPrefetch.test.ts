@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { COMMAND_CARD_CHUNKS, prefetchWhenIdle } from './cardChunkPrefetch';
+import { onStaleChunk, watchPreloadErrors } from './staleChunk';
 
 /** A host whose idle slots run only when the test says so. */
 function idleHost() {
@@ -55,6 +56,28 @@ describe('command card prefetch (G16)', () => {
     await settle();
     host.runIdle();
     expect(loads[1]).toHaveBeenCalledOnce();
+  });
+
+  it('offers no Reload for a chunk nobody asked for', async () => {
+    const listener = vi.fn();
+    const stopListening = onStaleChunk(listener);
+    const stopWatching = watchPreloadErrors(window);
+    const host = idleHost();
+    const failing = () => {
+      const failure = new TypeError(
+        'Failed to fetch dynamically imported module: https://zcad.app/assets/Inspector-x.js'
+      );
+      const event = new Event('vite:preloadError');
+      Object.assign(event, { payload: failure });
+      window.dispatchEvent(event);
+      return Promise.reject(failure);
+    };
+    prefetchWhenIdle([failing], host);
+    host.runIdle();
+    await settle();
+    expect(listener).not.toHaveBeenCalled();
+    stopWatching();
+    stopListening();
   });
 
   it('stops when the workspace closes first', async () => {
