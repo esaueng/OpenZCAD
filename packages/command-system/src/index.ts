@@ -3158,7 +3158,12 @@ export const commandFactories = {
     // replays through `revolveSketch` with the layout it has, or none.
     const withIds = deepClone({
       ...payload,
-      axisCorners: payload.axisCorners ?? ('shared' as const),
+      // Only an absent layout is filled in; any other value, `null` included,
+      // is the validator's to refuse.
+      axisCorners:
+        payload.axisCorners === undefined
+          ? ('shared' as const)
+          : payload.axisCorners,
       ids: payload.ids ?? createBodyFeatureIds()
     });
     const command = makeCommand(

@@ -375,11 +375,16 @@ describe('the schema gate of axis corner layouts', () => {
         /axisCorners|axis corner/
       );
       const { document: sketched, input } = drawn(SQUARE, 180);
+      const unknown = {
+        ...input,
+        axisCorners: value as unknown as RevolveAxisCorners
+      };
+      expect(() => revolveSketch(sketched, unknown)).toThrow(
+        'must be "shared" or absent'
+      );
+      // The factory fills in an absent layout only, never replaces a bad one.
       expect(() =>
-        revolveSketch(sketched, {
-          ...input,
-          axisCorners: value as unknown as RevolveAxisCorners
-        })
+        commandFactories.revolveSketch(unknown).apply(sketched)
       ).toThrow('must be "shared" or absent');
     }
   });
