@@ -640,7 +640,10 @@ export function placeSectionBar(
       return beside;
     }
   }
-  const above = palette.top - PALETTE_GAP - bar.height;
+  // A palette in the floating row stands under the room, and held sideways
+  // a peeking sheet beside the row starts above it: over the row alone, the
+  // bar ran into the sheet (568 × 320).
+  const above = Math.min(palette.top - PALETTE_GAP, room.bottom) - bar.height;
   const roomAbove = above >= room.top;
   const top = roomAbove ? above : clampTop(palette.bottom + PALETTE_GAP);
   let left = clampLeft(paletteMiddle - bar.width / 2);

@@ -872,6 +872,56 @@ test.describe('the compact sketch', () => {
       expect(glyph.tall, String(glyph.name)).toBeGreaterThanOrEqual(42);
       expect(glyph.near, String(glyph.name)).toBeLessThanOrEqual(15);
     }
+    // And no further: a browser hands a finger's press to a button up to
+    // 10px off, so a tap on a line past that reach took its relation.
+    await page.evaluate(() => {
+      const presses: string[] = [];
+      Object.assign(window, { presses });
+      window.addEventListener(
+        'pointerdown',
+        (event) => presses.push((event.target as Element).tagName),
+        true
+      );
+    });
+    let tapped = 0;
+    for (let index = 0; index < 8; index += 1) {
+      // Found afresh for each: the pick a tap makes can move the glyphs.
+      const spot = await glyphs.nth(index).evaluate((glyph) => {
+        const box = glyph.getBoundingClientRect();
+        for (const [dx, dy] of [
+          [-1, 0],
+          [1, 0],
+          [0, -1],
+          [0, 1]
+        ] as const) {
+          const point = (step: number) => ({
+            x: box.x + box.width / 2 + dx * step,
+            y: box.y + box.height / 2 + dy * step
+          });
+          const at = (step: number) => {
+            const { x, y } = point(step);
+            return document.elementFromPoint(x, y);
+          };
+          let edge = 0;
+          while (edge < 40 && at(edge) === glyph) edge += 0.5;
+          if (
+            at(edge) instanceof HTMLCanvasElement &&
+            at(edge + 5) === at(edge)
+          )
+            return point(edge + 5);
+        }
+        return null;
+      });
+      if (!spot) continue;
+      await page.touchscreen.tap(spot.x, spot.y);
+      tapped += 1;
+    }
+    expect(tapped).toBeGreaterThanOrEqual(4);
+    expect(
+      await page.evaluate(
+        () => (window as unknown as { presses: string[] }).presses
+      )
+    ).toEqual(Array.from({ length: tapped }, () => 'CANVAS'));
   });
 
   test('keeps Undo and Redo inside the sketch, even an empty one (audit #6)', async ({

@@ -447,9 +447,12 @@ for (const { width, above, minLane, phoneBar } of [
 // its ⌘K badge under 360px) rather than run under the cube and the ruler
 // standing on it, and only from 1011px down, where the cube steps up above
 // the search row, does the bar have the lane again (to the dock's edge).
-for (const { width, bar, height, type, key } of [
+// In use, a bar that gave way takes the lane back, up to its usual 520px
+// (492px of it at 1024px), over the cube until it closes: its list is as
+// wide as the bar, and stood on a 292px one as a second, wider box.
+for (const { width, bar, open = bar, height, type, key } of [
   { width: 900, bar: 474, height: 34, type: '14px', key: true },
-  { width: 1024, bar: 292, height: 34, type: '14px', key: false },
+  { width: 1024, bar: 292, open: 492, height: 34, type: '14px', key: false },
   { width: 1280, bar: 520, height: 34, type: '14px', key: true },
   { width: 1920, bar: 730, height: 38, type: '15px', key: true },
   { width: 2560, bar: 760, height: 38, type: '15px', key: true }
@@ -530,7 +533,7 @@ for (const { width, bar, height, type, key } of [
     await page.locator('.command-bar-input').focus();
     await expect
       .poll(async () => Math.round((await searchBar.boundingBox())!.width))
-      .toBe(bar);
+      .toBe(open);
     const openBox = (await searchBar.boundingBox())!;
     expect(
       Math.abs(
@@ -544,6 +547,13 @@ for (const { width, bar, height, type, key } of [
         openRuler.y < openBox.y + openBox.height &&
         openBox.y < openRuler.y + openRuler.height
     ).toBe(false);
+
+    // Left, it rests where it did: what it stood over is clear again.
+    await page.keyboard.press('Escape');
+    await page.locator('.command-bar-input').blur();
+    await expect
+      .poll(async () => Math.round((await searchBar.boundingBox())!.width))
+      .toBe(Math.min(bar, 360));
   });
 }
 
