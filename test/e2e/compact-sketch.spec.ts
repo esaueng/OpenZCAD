@@ -809,9 +809,17 @@ test.describe('the compact sketch', () => {
       .getByRole('group', { name: 'Sketch tools page' })
       .getByRole('button', { name: 'Settings' })
       .tap();
-    await sheet(page)
-      .getByRole('combobox', { name: 'Relation glyphs', exact: true })
-      .selectOption('always');
+    const shown = sheet(page).getByRole('combobox', {
+      name: 'Relation glyphs',
+      exact: true
+    });
+    await shown.selectOption('always');
+    // The keys under it, one per kind of relation, stood against the menu.
+    const menu = (await shown.boundingBox())!;
+    const keys = (await sheet(page)
+      .locator('.relation-glyph-filter')
+      .boundingBox())!;
+    expect(keys.y - (menu.y + menu.height)).toBeGreaterThanOrEqual(4);
     await sheet(page)
       .getByRole('button', { name: 'Close sheet', exact: true })
       .tap();
