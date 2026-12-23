@@ -979,7 +979,8 @@
 /* View's bar stands over Tweak's sheet on a phone: seven 30 px tools ended
    above the sheet, but at 44 px the bar is 339 px tall and ran 95 px down
    into it at 390 × 844. With the sheet up it takes two columns, as the
-   touch instrument rail does (target-size.css), and ends above it. */
+   touch instrument rail does (target-size.css), and ends above it, its
+   groups closed up: their two rules put it 12 px into the sheet there. */
 @media (pointer: coarse) and (max-width: 520px) {
   .workspace.column-layout:has(.tweak-flyouts.is-open) .view-mode-bar {
     display: grid;
@@ -988,8 +989,9 @@
     width: calc(var(--rail-w) * 2 - 8px);
   }
 
-  .workspace.column-layout:has(.tweak-flyouts.is-open) .view-mode-divider {
-    grid-column: 1 / -1;
-    justify-self: center;
+  .workspace.column-layout:has(.tweak-flyouts.is-open)
+    .view-mode-bar
+    :is(.view-mode-divider, .view-mode-group-break) {
+    display: none;
   }
 }

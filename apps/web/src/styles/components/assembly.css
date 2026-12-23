@@ -154,6 +154,15 @@
   overflow-y: auto;
 }
 
+/* A phone's rows are a finger tall: closer together they leave the stage as
+   much as before (0.6 of a 390 × 844 screen). */
+@media (pointer: coarse) and (max-width: 520px) {
+  .assembly-first-run {
+    gap: var(--sp-2);
+    padding-bottom: var(--sp-3);
+  }
+}
+
 .assembly-first-run-title {
   margin: 0;
   font-size: var(--fs-md);

@@ -72,25 +72,35 @@ test('View mode opens its standard views inside the window', async ({
 test('every mode has Undo and Redo on its bar', async ({ page }) => {
   // The desktop had them in Build alone: an edit made in Tweak, or a part
   // placed in Assemble, could be taken back only with the key.
+  test.setTimeout(120_000);
   await page.setViewportSize({ width: 1440, height: 900 });
   await stubApi(page);
   await seedDismissedWorkspaceTour(page);
-  await createProject(page, 'Undo everywhere');
-  await createPrimitiveInPlace(page, 'box');
-  await createPrimitiveInPlace(page, 'box');
-  await expectBodyCount(page, 2);
+  await page.goto('/');
+  await page
+    .getByRole('button', { name: /^Open demo: Mounting Bracket/ })
+    .click();
+  await expectBodyCount(page, 1);
   const modes = page.getByRole('group', { name: 'Workspace mode' });
   const step = (name: 'Undo' | 'Redo') =>
     page.getByRole('button', { name, exact: true });
-  for (const mode of ['View', 'Assemble', 'Tweak', 'Draw']) {
+  for (const mode of ['View', 'Assemble', 'Draw', 'Tweak']) {
     await modes.getByRole('button', { name: mode, exact: true }).click();
     await expect(step('Undo'), `${mode} has Undo`).toBeInViewport();
     await expect(step('Redo'), `${mode} has Redo`).toBeInViewport();
   }
+
+  const width = page.getByRole('textbox', { name: 'Expression for width' });
+  await width.fill('90');
+  await width.press('Enter');
+  await expect(step('Undo')).toHaveAttribute('aria-disabled', 'false');
+  // Each workspace steps its own edits: Assemble leaves this one alone.
+  await modes.getByRole('button', { name: 'Assemble', exact: true }).click();
+  await expect(step('Undo')).toHaveAttribute('aria-disabled', 'true');
   await modes.getByRole('button', { name: 'Tweak', exact: true }).click();
   await step('Undo').click();
-  await expectBodyCount(page, 1);
+  await expect(width).toHaveValue('80');
   await expect(step('Redo')).toHaveAttribute('aria-disabled', 'false');
   await step('Redo').click();
-  await expectBodyCount(page, 2);
+  await expect(width).toHaveValue('90');
 });

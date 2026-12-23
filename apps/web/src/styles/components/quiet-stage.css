@@ -3468,7 +3468,7 @@ button.command-rail.is-suggested {
 
   /* Undo and redo need a tall phone over that sheet: the touch bar's two
      columns take them as a row of their own (touch-targets.css). */
-  @media (pointer: fine), (max-height: 759px) {
+  @media (pointer: fine), (max-height: 829px) {
     .workspace.column-layout:has(.tweak-flyouts.is-open)
       .view-mode-bar
       > :is(.view-mode-group[aria-label='Edit'], .view-mode-group-break) {

@@ -257,6 +257,10 @@ test('STEP and every mesh format export only visible result bodies through hide,
 
   // Parameter-off bodies use the same scope count and recovery as local eyes.
   await expect(fileMenu).not.toHaveAttribute('open');
+  // The form folds away once there is a parameter.
+  await page
+    .getByRole('button', { name: 'Add parameter', exact: true })
+    .click();
   await page.getByRole('radio', { name: 'On/off' }).click();
   await page.getByLabel('New parameter name').fill('show_parts');
   for (const name of ['Plate', 'Upper']) {
