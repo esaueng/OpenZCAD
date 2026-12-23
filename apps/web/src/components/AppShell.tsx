@@ -80,7 +80,12 @@ function ExitingFloat({
     }
   }, [closing]);
   return (
-    <div ref={ref} className={className} inert={closing}>
+    <div
+      ref={ref}
+      className={className}
+      inert={closing}
+      aria-hidden={closing || undefined}
+    >
       {children}
     </div>
   );

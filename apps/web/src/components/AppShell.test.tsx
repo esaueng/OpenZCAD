@@ -251,6 +251,7 @@ describe('AppShell', () => {
       rerender(shell(null, null));
       expect(column()?.classList.contains('closing')).toBe(true);
       expect(column()?.inert).toBe(true);
+      expect(column()).toHaveAttribute('aria-hidden', 'true');
       act(() => {
         vi.advanceTimersByTime(100);
       });
