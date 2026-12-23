@@ -42,7 +42,7 @@ import {
 } from '../lib/measureReadings';
 import {
   loadProjectMeasurements,
-  saveMeasurementDisplay,
+  replaceProjectMeasurements,
   saveProjectMeasurements
 } from '../lib/localProjectStore';
 
@@ -307,7 +307,11 @@ export function useMeasurementWorkbench({
    * Coalesced rather than written per pick because a Shift+Click run rewrites
    * the list on every click, and an IndexedDB put per click would serialise
    * the whole list each time for a result that is superseded a moment later.
+   *
+   * A display change on an empty list does not put off the write of the edit
+   * that emptied it: another tab may store a later list meanwhile.
    */
+  const writeDueRef = useRef<{ updatedAt: string; at: number } | null>(null);
   useEffect(() => {
     if (!measurementRecord || measurementRecord === savedRef.current) {
       return;
@@ -316,13 +320,16 @@ export function useMeasurementWorkbench({
     const write = (): Promise<boolean> => {
       if (pendingMeasurementWriteRef.current?.write === write)
         pendingMeasurementWriteRef.current = null;
+      writeDueRef.current = null;
+      // An answer of the account replaced it, but is not rendered yet.
+      if (shownRef.current !== measurementRecord) return Promise.resolve(true);
       savedRef.current = measurementRecord;
       const stored = storedRef.current;
       const saving = (
         !measurementRecord.measurements.length &&
         !stored?.measurements.length &&
         stored?.updatedAt === measurementRecord.updatedAt
-          ? saveMeasurementDisplay(measurementRecord)
+          ? replaceProjectMeasurements(measurementRecord)
           : saveProjectMeasurements(measurementRecord).then(() => true)
       )
         .then(async (written) => {
@@ -349,7 +356,13 @@ export function useMeasurementWorkbench({
       void saving.finally(() => writes.delete(saving));
       return saving;
     };
-    const timeout = window.setTimeout(() => void write(), 400);
+    const { updatedAt } = measurementRecord;
+    if (writeDueRef.current?.updatedAt !== updatedAt)
+      writeDueRef.current = { updatedAt, at: performance.now() + 400 };
+    const timeout = window.setTimeout(
+      () => void write(),
+      writeDueRef.current.at - performance.now()
+    );
     pendingMeasurementWriteRef.current = { projectId, timeout, write };
     return () => {
       window.clearTimeout(timeout);

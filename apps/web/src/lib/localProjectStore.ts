@@ -1740,6 +1740,9 @@ export function loadProjectThumbnail(
  * The whole record at once rather than row-by-row: the list is small, it is
  * always read whole, and a partial write is a state the reader would have to
  * be taught to distinguish from a genuinely short list.
+ *
+ * Unconditional, so only for a list edited in this tab. Everything else goes
+ * through `replaceProjectMeasurements`.
  */
 export function saveProjectMeasurements(
   record: StoredMeasurementRecord
@@ -1753,12 +1756,15 @@ export function saveProjectMeasurements(
 }
 
 /**
- * Writes an empty list of which only the display changed, unless the device
- * holds another list by now: another tab saved it, and it stays. Resolves
- * whether the record was written.
+ * Writes a record that is not a list edit made in this tab: a display change
+ * on an empty list, or what the account answered. It goes in only over an
+ * older list or the one this tab knows (by default the record's own), so a
+ * list another tab saved since stays. Resolves whether it was written; if
+ * not, the caller takes over the stored list.
  */
-export function saveMeasurementDisplay(
-  record: StoredMeasurementRecord
+export function replaceProjectMeasurements(
+  record: StoredMeasurementRecord,
+  known = record
 ): Promise<boolean> {
   let written = true;
   return projectTransaction<IDBValidKey>(
@@ -1769,9 +1775,11 @@ export function saveMeasurementDisplay(
       const held = await settled(
         store.get(projectId) as IDBRequest<StoredMeasurementRecord | undefined>
       );
+      const heldAt = held ? Date.parse(held.updatedAt) : -Infinity;
       written =
-        !held ||
-        (!held.measurements.length && held.updatedAt === record.updatedAt);
+        heldAt < Date.parse(record.updatedAt) ||
+        (heldAt === Date.parse(known.updatedAt) &&
+          (!held?.measurements.length || known.measurements.length > 0));
       return written
         ? store.put(record)
         : (store.count() as IDBRequest<IDBValidKey>);

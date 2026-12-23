@@ -35,12 +35,12 @@ import {
   loadProjectThumbnail,
   localDeletionFence,
   saveAccountThumbnail,
-  saveMeasurementDisplay,
   saveProjectMeasurements,
   saveProjectThumbnail,
   ThumbnailWriteCancelledError,
   loadLocalProject,
   putSourceBlobIfAbsent,
+  replaceProjectMeasurements,
   releaseSourceBlobClaim,
   LocalProjectSaveSupersededError,
   LocalProjectWriteFencedError,
@@ -1096,27 +1096,41 @@ describe('project measurements', () => {
     ).toHaveLength(1);
   });
 
-  it('writes a display change only over the empty list it came from', async () => {
-    const changed = {
-      ...record(0),
-      display: { ...record(0).display, precision: 4 }
+  it('replaces a record only over an older list or the known one', async () => {
+    const at = (day: number, count: number) => ({
+      ...record(count),
+      updatedAt: `2026-08-0${day}T00:00:00.000Z`
+    });
+    const display = (value: ReturnType<typeof at>) => ({
+      ...value,
+      display: { ...value.display, precision: 4 }
+    });
+    const attempt = async (
+      held: ReturnType<typeof at> | null,
+      value: ReturnType<typeof at>,
+      known?: ReturnType<typeof at>
+    ) => {
+      if (held) await saveProjectMeasurements(held);
+      const written = await replaceProjectMeasurements(value, known);
+      expect(await loadProjectMeasurements(projectId)).toEqual(
+        written ? value : held
+      );
+      return written;
     };
-    expect(await saveMeasurementDisplay(changed)).toBe(true);
-    expect(await saveMeasurementDisplay(record(0))).toBe(true);
-    expect(await loadProjectMeasurements(projectId)).toEqual(record(0));
-
-    // Another list, by its date or by its rows, stays.
-    for (const held of [
-      { ...record(0), updatedAt: '2026-08-06T00:00:00.000Z' },
-      record(1)
-    ]) {
-      await saveProjectMeasurements(held);
-      expect(await saveMeasurementDisplay(changed)).toBe(false);
-      expect(await loadProjectMeasurements(projectId)).toEqual(held);
-    }
-    // A clear is not a display change: it always goes in.
-    await saveProjectMeasurements(record(0));
-    expect(await loadProjectMeasurements(projectId)).toEqual(record(0));
+    expect(await attempt(null, at(5, 0))).toBe(true);
+    // A display change over its own list, an older one, and other ones.
+    expect(await attempt(at(5, 0), display(at(5, 0)))).toBe(true);
+    expect(await attempt(at(4, 1), display(at(5, 0)))).toBe(true);
+    expect(await attempt(at(5, 1), display(at(5, 0)))).toBe(false);
+    expect(await attempt(at(6, 1), display(at(5, 0)))).toBe(false);
+    expect(await attempt(at(6, 0), display(at(5, 0)))).toBe(false);
+    // An answer of the account, over the list it was compared with or not.
+    expect(await attempt(at(5, 1), at(5, 0), at(5, 1))).toBe(true);
+    expect(await attempt(at(6, 1), at(5, 2), at(6, 1))).toBe(true);
+    expect(await attempt(at(6, 1), at(5, 2), at(4, 0))).toBe(false);
+    // A list edited in this tab is always written.
+    await saveProjectMeasurements(at(3, 0));
+    expect(await loadProjectMeasurements(projectId)).toEqual(at(3, 0));
   });
 
   it('is deleted with its project', async () => {

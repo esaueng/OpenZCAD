@@ -16,7 +16,11 @@ export interface MeasurementCloudSyncAgentProps {
   /** Shows a record that the device already holds. */
   applyRecord(record: StoredMeasurementRecord): void;
   loadLocal(projectId: string): Promise<StoredMeasurementRecord | null>;
-  saveLocal(record: StoredMeasurementRecord): Promise<void>;
+  /** The conditional write, `replaceProjectMeasurements`. */
+  saveLocal(
+    record: StoredMeasurementRecord,
+    known?: StoredMeasurementRecord
+  ): Promise<unknown>;
 }
 
 /** Cloud-only sidecar; rendering and local IndexedDB remain usable without it. */
@@ -30,13 +34,8 @@ export function MeasurementCloudSyncAgent({
 }: MeasurementCloudSyncAgentProps) {
   const recordRef = useRef(record);
   recordRef.current = record;
-  /** The last record the effect below has seen. */
+  /** The last record pushed or applied here. */
   const seenRef = useRef(savedRef.current ?? record);
-  /**
-   * What the shown display change on an empty list came from: the records the
-   * account may hold while nobody else has written there.
-   */
-  const fromRef = useRef<string[]>([]);
   const watcherRef = useRef<ProjectMeasurementWatcher | null>(null);
 
   useEffect(() => {
@@ -46,14 +45,19 @@ export function MeasurementCloudSyncAgent({
       loadLocal: () => loadLocal(projectId),
       saveLocal,
       onResult: (result) => {
+        const shown = recordRef.current;
         // An edit rendered but not pushed yet: its push reconciles it.
-        if (!result.record || seenRef.current !== recordRef.current) return;
-        fromRef.current = [];
-        if (
-          measurementRecordId(result.record) !==
-          measurementRecordId(recordRef.current)
-        )
-          applyRecord(result.record);
+        if (seenRef.current !== shown) return false;
+        const { record: answer } = result;
+        if (!answer) return true;
+        // Nor is a later edit undone while the device does not hold it yet.
+        if (Date.parse(answer.updatedAt) < Date.parse(shown.updatedAt))
+          return false;
+        if (measurementRecordId(answer) !== measurementRecordId(shown)) {
+          seenRef.current = answer;
+          applyRecord(answer);
+        }
+        return true;
       }
     });
     watcherRef.current = watcher;
@@ -67,21 +71,20 @@ export function MeasurementCloudSyncAgent({
     const previous = seenRef.current;
     seenRef.current = record;
     if (record === savedRef.current) {
-      fromRef.current = [];
-      watcherRef.current?.drop();
+      // Not an answer of the watcher's: the workbench took over a list
+      // another tab saved on this device.
+      if (record !== previous) watcherRef.current?.reload();
       return;
     }
-    // Any edit of the list has a new date (`measurementEditedAt`).
-    fromRef.current =
-      !record.measurements.length &&
-      !previous.measurements.length &&
-      record.updatedAt === previous.updatedAt
-        ? [...fromRef.current, measurementRecordId(previous)]
-        : [];
     // The account may take this edit before the device does. Whatever comes
     // next is then a change, even back to what the device holds now.
     savedRef.current = null;
-    watcherRef.current?.push(record, fromRef.current);
+    // Any edit of the list has a new date (`measurementEditedAt`).
+    const displayOnly =
+      !record.measurements.length &&
+      !previous.measurements.length &&
+      record.updatedAt === previous.updatedAt;
+    watcherRef.current?.push(record, displayOnly ? previous : undefined);
   }, [record, savedRef]);
   return null;
 }

@@ -8,9 +8,9 @@ import {
   MEASUREMENT_POLL_INTERVAL_MS,
   copyMeasurementsToAccountCopy,
   measurementRecordContentKey,
-  measurementRecordId,
   syncProjectMeasurements,
   watchProjectMeasurements,
+  type MeasurementDisplaySource,
   type ProjectMeasurementCloudApi,
   type ProjectMeasurementSnapshot
 } from '../apps/web/src/lib/measurementCloudSync';
@@ -183,7 +183,9 @@ describe('measurement cloud reconciliation', () => {
       saveLocal,
       onResult
     });
-    await vi.waitFor(() => expect(saveLocal).toHaveBeenCalledWith(remote));
+    await vi.waitFor(() =>
+      expect(saveLocal).toHaveBeenCalledWith(remote, initial)
+    );
     device = newer;
     watcher.push(newer);
     release();
@@ -237,7 +239,7 @@ describe('measurement cloud reconciliation', () => {
 
     expect(results).toEqual(['cloud', 'cloud']);
     expect(saveLocal).toHaveBeenCalledTimes(2);
-    expect(saveLocal).toHaveBeenCalledWith(remote);
+    expect(saveLocal).toHaveBeenCalledWith(remote, local);
     expect(harness.save).not.toHaveBeenCalled();
   });
 
@@ -309,19 +311,67 @@ describe('measurement cloud reconciliation', () => {
       measurements: [],
       display: { ...record(date, '').display, precision }
     });
-    const from = [measurementRecordId(empty(2)), measurementRecordId(empty(3))];
-    const base = api({ revision: 1, record: empty(3) });
-    await expect(
-      syncProjectMeasurements(base.api, 'project_sync', empty(4), from)
-    ).resolves.toEqual({ revision: 2, record: empty(4), source: 'local' });
+    const sync = (
+      held: StoredMeasurementRecord,
+      source: MeasurementDisplaySource
+    ) => {
+      const harness = api({ revision: 5, record: held });
+      return syncProjectMeasurements(
+        harness.api,
+        'project_sync',
+        empty(4),
+        source
+      );
+    };
+    const sent = { revision: 6, record: empty(4), source: 'local' };
+    const from = empty(2);
+    await expect(sync(from, { record: from })).resolves.toEqual(sent);
+    await expect(sync(from, { record: from, revision: 5 })).resolves.toEqual(
+      sent
+    );
+    for (const [held, revision] of [
+      [empty(6), undefined],
+      [from, 3],
+      [record(date, 'Kept'), 5]
+    ] as const)
+      await expect(sync(held, { record: from, revision })).resolves.toEqual({
+        revision: 5,
+        record: held,
+        source: 'cloud'
+      });
+  });
 
-    for (const held of [empty(6), record(date, 'Kept')]) {
-      const moved = api({ revision: 1, record: held });
+  it('keeps the later date of two records with the same content', async () => {
+    const earlier = record('2026-08-07T12:00:00.000Z', 'Same');
+    const later = record('2026-08-07T13:00:00.000Z', 'Same');
+    for (const [local, held] of [
+      [later, earlier],
+      [earlier, later]
+    ] as const) {
+      const harness = api({ revision: 1, record: held });
       await expect(
-        syncProjectMeasurements(moved.api, 'project_sync', empty(4), from)
-      ).resolves.toEqual({ revision: 1, record: held, source: 'cloud' });
-      expect(moved.save).not.toHaveBeenCalled();
+        syncProjectMeasurements(harness.api, local.projectId, local)
+      ).resolves.toEqual({ revision: 1, record: later, source: 'cloud' });
+      expect(harness.save).not.toHaveBeenCalled();
     }
+  });
+
+  it('writes nothing on the device while it holds what the account does', async () => {
+    const local = record('2026-08-07T13:00:00.000Z', 'Same');
+    const harness = api({ revision: 2, record: structuredClone(local) });
+    const saveLocal = vi.fn(async () => true);
+    const onResult = vi.fn();
+    const watcher = watchProjectMeasurements({
+      api: harness.api,
+      projectId: local.projectId,
+      loadLocal: async () => local,
+      saveLocal,
+      onResult
+    });
+    await vi.waitFor(() => expect(onResult).toHaveBeenCalledOnce());
+    watcher.stop();
+    expect(saveLocal).not.toHaveBeenCalled();
+    expect(harness.save).not.toHaveBeenCalled();
   });
 
   it('does not push a production-canonicalized echo again', async () => {
@@ -628,9 +678,20 @@ describe('an account copy of a measured project (#2433)', () => {
       loadLocal: vi.fn(async (id: string) =>
         structuredClone(store.get(id) ?? null)
       ),
-      saveLocal: vi.fn(async (value: StoredMeasurementRecord) => {
-        store.set(value.projectId, structuredClone(value));
-      })
+      // The date rule of `replaceProjectMeasurements`.
+      saveLocal: vi.fn(
+        async (
+          value: StoredMeasurementRecord,
+          known: StoredMeasurementRecord = value
+        ) => {
+          const at = (item: StoredMeasurementRecord | undefined) =>
+            item ? Date.parse(item.updatedAt) : -Infinity;
+          const heldAt = at(store.get(value.projectId));
+          if (heldAt >= at(value) && heldAt !== at(known)) return false;
+          store.set(value.projectId, structuredClone(value));
+          return true;
+        }
+      )
     };
   }
 

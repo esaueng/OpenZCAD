@@ -2450,7 +2450,7 @@ import {
   saveLastSyncedVersion,
   saveLocalProjectOrganization,
   saveLocalProjectOrganizationIfCurrent,
-  saveProjectMeasurements,
+  replaceProjectMeasurements,
   localDeletionFence,
   saveAccountThumbnail,
   saveProjectThumbnail,
@@ -21191,7 +21191,7 @@ export function App() {
         copyProjectId,
         copyLocal: copyProjectMeasurements,
         loadLocal: loadProjectMeasurements,
-        saveLocal: saveProjectMeasurements
+        saveLocal: replaceProjectMeasurements
       });
       return (
         [
@@ -46142,7 +46142,7 @@ export function App() {
               savedMeasurementsRef,
               applyStoredMeasurements,
               loadProjectMeasurements,
-              saveProjectMeasurements
+              replaceProjectMeasurements
             ]}
             projectThumbnailSync={
               exactGeometryReady
