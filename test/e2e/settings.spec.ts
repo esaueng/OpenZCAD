@@ -426,9 +426,10 @@ test('collapses the top-bar actions at 959px without overflow or lost labels', a
   // Exercise both sides of the exact collapse point, then narrower layouts.
   // Signed in the row carries three controls, so every direct child must own
   // exactly its content width without overlapping a neighbour or escaping the
-  // bar. At 959px and below, all three become 28px icon squares at once,
-  // with the mode switch's labels.
-  for (const width of [960, 959, 820, 600]) {
+  // bar. At 959px and below, all three become 28px icon squares at once.
+  // The mode names stay while they fit beside the project name, down to
+  // 721px (view-mode.css), and never touch the groups on either side.
+  for (const width of [960, 959, 820, 721, 720, 600]) {
     await page.setViewportSize({ width, height: 800 });
     await expect
       .poll(
@@ -467,8 +468,23 @@ test('collapses the top-bar actions at 959px without overflow or lost labels', a
         compact: width <= 959
       });
     await expect(topbar.locator('.mode-switch-label').first()).toBeVisible({
-      visible: width > 959
+      visible: width > 720
     });
+    // Icons alone still name each mode.
+    await expect(
+      topbar.getByRole('button', { name: /^Build\b/ })
+    ).toBeVisible();
+    const modes = topbar.locator('.mode-switch-option');
+    await expect(modes).toHaveCount(5);
+    const firstMode = (await modes.first().boundingBox())!;
+    const lastMode = (await modes.last().boundingBox())!;
+    const actionsBox = (await actions.boundingBox())!;
+    const nameBox = (await topbar
+      .getByText('Narrow Bar Part', { exact: true })
+      .first()
+      .boundingBox())!;
+    expect(firstMode.x).toBeGreaterThanOrEqual(nameBox.x + nameBox.width);
+    expect(lastMode.x + lastMode.width).toBeLessThanOrEqual(actionsBox.x);
   }
 });
 
