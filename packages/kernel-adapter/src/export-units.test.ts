@@ -84,6 +84,29 @@ describe('declareStepLengthUnit', () => {
     );
   });
 
+  // #2307: restated tolerance stamps make the writer's uncertainty a length
+  // in the export unit, its floor included: the floor may hide a smaller
+  // stamp, which a floor converted from millimetres would undercut.
+  it('keeps the uncertainty of restated solids in file units', () => {
+    const stamped = STEP.replace('1.E-07', '1.00000001E-5');
+    const options = { stampsInFileUnits: true };
+    expect(declareStepLengthUnit(stamped, 'cm', options)).toContain(
+      'LENGTH_MEASURE(1.00000001E-5), #1,'
+    );
+    expect(declareStepLengthUnit(stamped, 'inch', options)).toContain(
+      'LENGTH_MEASURE(1.00000001E-5), #1,'
+    );
+    for (const units of ['cm', 'inch'] as const) {
+      expect(declareStepLengthUnit(STEP, units, options)).toContain(
+        'LENGTH_MEASURE(1.E-07), #1,'
+      );
+    }
+    // Without restated stamps every value stays a millimetre length.
+    expect(declareStepLengthUnit(stamped, 'cm')).toContain(
+      'LENGTH_MEASURE(1.00000001E-6), #1,'
+    );
+  });
+
   // #2085: the ids were once spread into `Math.max`, and a dense B-Rep
   // declares more entities than one call takes as arguments.
   it('numbers the inch entities after the highest id of a 300,000-entity file', () => {

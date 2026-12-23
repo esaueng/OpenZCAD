@@ -464,6 +464,7 @@ import {
   type ExportUnitOptions,
   type MeshExportTolerances
 } from './export-units';
+import { writeRestatingStamps } from './export-scale';
 import {
   finishStepExport,
   stepPmiPartsOf,
@@ -4387,18 +4388,25 @@ function writeStepBodies(
   const text = repeatStepExport(
     kernel,
     document.projectId,
-    units,
+    // #2307: the scale decides how a refused arena is restated.
+    `${document.units}>${units}`,
     solids,
     metadata,
     () =>
-      finishStepExport(
-        declareStepLengthUnit(
-          decodeText(
-            io.exportStepWithOptions(solids, stepWriterOptions(metadata))
-          ),
-          units
-        ),
-        metadata
+      writeRestatingStamps(
+        solids,
+        exportLengthScale(document.units, units),
+        (arena, stampsInFileUnits) =>
+          finishStepExport(
+            declareStepLengthUnit(
+              decodeText(
+                io.exportStepWithOptions(arena, stepWriterOptions(metadata))
+              ),
+              units,
+              { stampsInFileUnits }
+            ),
+            metadata
+          )
       )
   );
   const distinct = [...new Set(bodies.map((body) => body.bodyId))].map(
