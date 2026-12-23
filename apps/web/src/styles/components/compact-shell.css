@@ -2418,7 +2418,11 @@
 
   .compact-sheet:not(.is-bare):has(> .compact-sheet-foot > .numeric-keypad)
     > .compact-sheet-head
-    > :not(.compact-sheet-close) {
+    > :is(
+      .compact-icon-button:not(.compact-sheet-close),
+      .compact-sheet-grabber,
+      .compact-sheet-head-actions
+    ) {
     display: none;
   }
 
