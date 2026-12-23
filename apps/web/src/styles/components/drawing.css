@@ -160,24 +160,39 @@
   fill: transparent;
 }
 
-/* What stands over the sheet: a refusal's banner, then the step in hand.
-   Over it, not above it: in flow, each one pushed the sheet and its rail
-   down as it came and back up as it went. Clicks fall through to the sheet
-   (a pick near the paper's top edge must land on the paper); their buttons
-   take theirs. */
+/* What stops the sheet, then the step in hand. The first stands above the
+   paper for as long as it lasts: at 100% the paper cannot be moved out from
+   under it. Only where that would leave the paper too small to make out (its
+   floor, below) does this give way, and the banner overhangs. Clicks fall
+   through to the sheet (a pick near the paper's top edge must land on the
+   paper); the buttons take theirs. */
 .drawing-stage-notes {
-  position: absolute;
+  position: relative;
   z-index: 1;
-  inset: 8px 0 auto var(--draw-rail-w);
+  min-height: 0;
+  margin-left: var(--draw-rail-w);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  pointer-events: none;
+}
+
+/* The step hangs over the paper's top edge and takes no height: in flow, each
+   one pushed the paper down as it came and back up as it went. */
+.drawing-stage-step {
+  position: relative;
+  top: 8px;
+  flex: none;
+  width: 100%;
+  height: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 8px;
-  pointer-events: none;
 }
 
-.drawing-stage-notes:empty {
-  display: none;
+.drawing-stage-step > * {
+  flex: none;
 }
 
 .drawing-stage-notes button {
@@ -186,7 +201,9 @@
 
 .drawing-banner {
   box-sizing: border-box;
+  flex: none;
   max-width: min(720px, calc(100% - 24px));
+  margin-bottom: 8px;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -1036,6 +1053,7 @@
   flex: 1 1 auto;
   min-height: 0;
   display: flex;
+  flex-direction: column;
 }
 
 /* The rail's column: the fitted paper never sits under it. */
@@ -1044,7 +1062,10 @@
 }
 
 .drawing-canvas {
-  min-width: 0;
+  flex-basis: 0;
+  /* Less the tool row's 62px, where that is in the column too. */
+  min-height: min(120px, 100% - 62px);
+  width: calc(100% - var(--draw-rail-w));
   margin-left: var(--draw-rail-w);
 }
 
@@ -1130,11 +1151,6 @@
    independently scrollable. Below about 860 px the vertical rail cannot
    show every tool at once. */
 @media (max-width: 1100px), (max-height: 860px) {
-  .drawing-canvas-area {
-    flex-direction: column;
-    gap: 8px;
-  }
-
   .drawing-canvas-area > * {
     --draw-rail-w: 0px;
   }
@@ -1143,6 +1159,7 @@
     position: static;
     transform: none;
     flex: 0 0 auto;
+    margin-top: 8px;
     flex-direction: row;
     flex-wrap: wrap;
     max-width: 100%;
@@ -1157,6 +1174,15 @@
 }
 
 @media (max-width: 520px) {
+  /* The whole width, and its button beside the text: four rows, not five. */
+  .drawing-banner {
+    max-width: 100%;
+  }
+
+  .drawing-banner span {
+    flex-basis: 150px;
+  }
+
   .drawing-stage {
     padding-bottom: calc(var(--command-bar-h) + var(--island-gap) * 3 + 64px);
   }

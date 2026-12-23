@@ -5760,18 +5760,12 @@
 }
 
 .app-shell[data-shell='compact'] .drawing-canvas-area {
-  flex-direction: column;
   padding: calc(var(--compact-target) + var(--sp-2)) 0 0;
 }
 
-/* What stops the sheet stands under its chip and zoom, not over them. */
-.app-shell[data-shell='compact'] .drawing-stage-notes {
-  position: static;
-  flex: 0 0 auto;
-  align-items: stretch;
-}
-
-.app-shell[data-shell='compact'] .drawing-stage-notes > .drawing-banner {
+/* What stops the sheet stands across it, under its chip and zoom. */
+.app-shell[data-shell='compact'] .drawing-banner {
+  align-self: stretch;
   max-width: none;
 }
 

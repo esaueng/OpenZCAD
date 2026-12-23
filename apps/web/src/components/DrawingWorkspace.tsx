@@ -8741,27 +8741,29 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     }
     return extents;
   }, [shownSheet, projections, bodies]);
+  // Where the views were last put down: a notice that came or went under a
+  // drag would resize the paper beneath the pointer.
   const placements = useMemo(() => {
     const issues = new Map<DrawingViewId, ViewPlacementIssue>();
-    if (!shownSheet) return issues;
-    for (const view of shownSheet.views) {
+    if (!sheet) return issues;
+    for (const view of sheet.views) {
       const extent = viewExtents.get(view.viewId);
       const issue = extent
         ? viewPlacementIssue(
-            viewPageBox(view, extent, shownSheet, document.units),
-            shownSheet
+            viewPageBox(view, extent, sheet, document.units),
+            sheet
           )
         : // Nothing to measure: only a centre off the paper says anything.
           viewPlacementIssue(
               { x: view.centerMm.x, y: view.centerMm.y, width: 0, height: 0 },
-              shownSheet
+              sheet
             ) === 'off-page'
           ? 'off-page'
           : null;
       if (issue) issues.set(view.viewId, issue);
     }
     return issues;
-  }, [shownSheet, viewExtents, document.units]);
+  }, [sheet, viewExtents, document.units]);
   // #2105: views printed over each other, such as an enlarged detail across
   // a neighbour that "Fit views to sheet" moved with it. Said, not blocking.
   const overlaps = useMemo(
@@ -12126,20 +12128,24 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
           />
         )}
         <div className="drawing-canvas-area">
-          {/* What stands over the sheet: a refusal, then the step in hand.
-              In one column, so neither covers the other. */}
+          {/* What stops the sheet, above the paper; then the step in hand,
+              over its top edge. In one column, so neither covers the other. */}
           <div className="drawing-stage-notes">
             {banner}
-            {!compact && stepHint !== null && (
-              <ToolHint onCancel={() => chooseTool(null)}>{stepHint}</ToolHint>
-            )}
-            {!compact && shownAutoPlan && (
-              <AutoDimensionHint
-                plan={shownAutoPlan}
-                onApply={applyAutoDimension}
-                onCancel={() => endAutoDimension()}
-              />
-            )}
+            <div className="drawing-stage-step">
+              {!compact && stepHint !== null && (
+                <ToolHint onCancel={() => chooseTool(null)}>
+                  {stepHint}
+                </ToolHint>
+              )}
+              {!compact && shownAutoPlan && (
+                <AutoDimensionHint
+                  plan={shownAutoPlan}
+                  onApply={applyAutoDimension}
+                  onCancel={() => endAutoDimension()}
+                />
+              )}
+            </div>
           </div>
           <svg
             ref={attachCanvas}
