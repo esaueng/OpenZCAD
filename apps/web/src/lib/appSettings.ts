@@ -458,6 +458,34 @@ export interface LocalAppSettingsRecord {
   base?: AccountSettingsBase;
 }
 
+/** Model, sidebar width and grid snap in earlier `DEFAULT_APP_SETTINGS`. */
+const FORMER_DEFAULTS = [
+  ['openai/gpt-5.6-terra', 252, true],
+  ['openai/gpt-5.6-sol', 252, true],
+  ['openai/gpt-5.6-sol', 252, false],
+  ['openai/gpt-5.6-sol', 232, true]
+] as const;
+
+/**
+ * The defaults of the earlier release that stored `settings`, when all of
+ * them match that one; today's otherwise. Grid snap stays today's: a copy
+ * with it off may be one with it on by default where it was turned off.
+ */
+function defaultsBehind(settings: AppSettings): AppSettings {
+  const today = copyDefaults();
+  for (const [model, sidebarWidth, snapEnabled] of FORMER_DEFAULTS) {
+    const former = copyDefaults();
+    former.assistant.model = model;
+    former.layout.sidebarWidth = sidebarWidth;
+    former.sketching.snapEnabled = snapEnabled;
+    if (
+      JSON.stringify(normalizeAppSettings(former)) === JSON.stringify(settings)
+    )
+      return { ...former, sketching: today.sketching };
+  }
+  return today;
+}
+
 /** The base of a copy no account's settings were ever taken into. */
 export function assumedSettingsBase(
   userId: string | null = null,
@@ -505,7 +533,9 @@ function baseOfOlderCopy(
   if (syncedRevision !== null) {
     return { userId, revision: syncedRevision, settings };
   }
-  if (key === null) return assumedSettingsBase();
+  if (key === null) {
+    return assumedSettingsBase(null, defaultsBehind(settings));
+  }
   let state: Record<string, unknown> = {};
   try {
     state = record(JSON.parse(storage.getItem(key) ?? ''));

@@ -74,10 +74,8 @@ async function startTool(page: Page, tool: RegExp, title: string) {
   ).toBeVisible();
 }
 
-test('Thread options: custom numbers show where they apply, More folds shut', async ({
-  page
-}) => {
-  test.setTimeout(120_000);
+/** Thread on the wall of an R8 x 30 mm cylinder, its Options open. */
+async function openThreadOptions(page: Page) {
   await stubApi(page, { panelLayout: MODEL_ONLY });
   const canvas = await openPart(page, 'Thread options', 'cylinder', {
     radius: 8,
@@ -103,6 +101,14 @@ test('Thread options: custom numbers show where they apply, More folds shut', as
   await expect(bar).toContainText('Drag the arrow to stop the thread short');
   await bar.getByLabel('Thread options').click();
   const panel = page.locator('.in-place-params');
+  return { bar, panel };
+}
+
+test('Thread options: custom numbers show where they apply, More folds shut', async ({
+  page
+}) => {
+  test.setTimeout(120_000);
+  const { panel } = await openThreadOptions(page);
   await expect(panel.getByRole('radio', { name: 'Printable' })).toBeVisible();
   // Folded: More's rows stay out of sight until it is opened.
   const hand = panel.getByRole('radiogroup', { name: 'Hand' });
@@ -118,4 +124,26 @@ test('Thread options: custom numbers show where they apply, More folds shut', as
     .getByRole('radio', { name: 'Custom' })
     .click();
   await expect(panel.getByText('Gap', { exact: true })).toBeVisible();
+});
+
+test('Thread options: a refused Length says the face limit however it was typed', async ({
+  page
+}) => {
+  test.setTimeout(120_000);
+  const { bar, panel } = await openThreadOptions(page);
+  const length = panel.getByRole('textbox', { name: 'Length' });
+  await expect(length).toHaveValue('30');
+  await length.click();
+  // Both refusals read the same (#2211, re-check of #3181).
+  for (const text of ['30.01', '30.010']) {
+    await length.fill(text);
+    await length.press('Enter');
+    await expect(length).toHaveAttribute('aria-invalid', 'true');
+  }
+  await length.press('Tab');
+  await expect(length).toHaveValue('30');
+  await expect(panel.getByRole('alert')).toHaveText(
+    "A thread here runs at most 30, to the face's far end. 30.010 mm was not applied; Length is 30 mm again."
+  );
+  await expect(bar.getByRole('button', { name: /Done/ })).toBeEnabled();
 });

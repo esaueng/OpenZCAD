@@ -746,7 +746,7 @@ describe('signed sealed settings writes (#2667 question 4)', () => {
 });
 
 describe('PATCH /api/settings for a readable account', () => {
-  it('stores everything as before and drops any sealed record', async () => {
+  it('stores everything as before, over a sealed record a device says it opened', async () => {
     const d1 = await seed(false);
     const full = privateSettings();
     db!
@@ -756,7 +756,11 @@ describe('PATCH /api/settings for a readable account', () => {
       )
       .run(USER, JSON.stringify(DEFAULT_APP_SETTINGS), NOW, SEALED());
     const response = await worker.fetch(
-      await patch({ expectedRevision: 1, settings: full }),
+      await patch({
+        expectedRevision: 1,
+        settings: full,
+        replacesSealedSettings: true
+      }),
       env(d1, projectsOn)
     );
     expect(response.status).toBe(200);
@@ -768,6 +772,230 @@ describe('PATCH /api/settings for a readable account', () => {
     ).json()) as AppSettingsResponse;
     expect(read).not.toHaveProperty('sealedSettings');
     expect(read.settings.appearance.theme).toBe('light');
+  });
+
+  /** Settings sealed while the account had an encrypted project, now gone. */
+  async function leftEncryption() {
+    const d1 = await seed(true);
+    const sealed = await worker.fetch(
+      await patch({
+        expectedRevision: 0,
+        settings: accountServerSettings(privateSettings()),
+        sealedSettings: SEALED()
+      }),
+      env(d1, projectsOn)
+    );
+    expect(sealed.status).toBe(200);
+    db!.prepare("DELETE FROM projects WHERE id = 'proj_sealed'").run();
+    return d1;
+  }
+
+  it('keeps the sealed record when the write does not say it replaces it', async () => {
+    const d1 = await leftEncryption();
+    const before = storedRow();
+    // A browser with locked keys, or a tab from before
+    // `replacesSealedSettings`, has only its own private settings.
+    const own = structuredClone(DEFAULT_APP_SETTINGS);
+    own.general.defaultUnits = 'cm';
+    const refused = await worker.fetch(
+      await patch({ expectedRevision: 1, settings: own }),
+      env(d1, projectsOn)
+    );
+    expect(refused.status).toBe(409);
+    // The code every client since the 2026-11-14 amendment answers with the
+    // readable part alone, or a new record.
+    expect(await refused.json()).toMatchObject({
+      code: SETTINGS_ENCRYPTION_REQUIRED_CODE
+    });
+    expect(storedRow()).toEqual(before);
+
+    const server = accountServerSettings(privateSettings());
+    server.collaboration.enabled = true;
+    const locked = await worker.fetch(
+      await patch({ expectedRevision: 1, settings: server }),
+      env(d1, projectsOn)
+    );
+    expect(locked.status).toBe(200);
+    expect(await locked.json()).toMatchObject({
+      revision: 2,
+      sealedSettings: SEALED(),
+      settings: { collaboration: { enabled: true } }
+    });
+    expect(storedRow().sealed_settings).toBe(SEALED());
+  });
+
+  it('stores a record sealed again after the account stopped encrypting', async () => {
+    // As a device does to carry its settings over a key rotation.
+    const d1 = await leftEncryption();
+    const resealed = await worker.fetch(
+      await patch({
+        expectedRevision: 1,
+        settings: accountServerSettings(privateSettings()),
+        sealedSettings: sealedShape(2)
+      }),
+      env(d1, projectsOn)
+    );
+    expect(resealed.status).toBe(200);
+    expect(storedRow().sealed_settings).toBe(sealedShape(2));
+  });
+
+  it('never drops the record of an encrypted library, whatever the write says', async () => {
+    const d1 = await seed(true);
+    await worker.fetch(
+      await patch({
+        expectedRevision: 0,
+        settings: accountServerSettings(privateSettings()),
+        sealedSettings: SEALED()
+      }),
+      env(d1, projectsOn)
+    );
+    const readable = await worker.fetch(
+      await patch({
+        expectedRevision: 1,
+        settings: privateSettings(),
+        replacesSealedSettings: true
+      }),
+      env(d1, projectsOn)
+    );
+    expect(readable.status).toBe(409);
+    const server = await worker.fetch(
+      await patch({
+        expectedRevision: 1,
+        settings: accountServerSettings(privateSettings()),
+        replacesSealedSettings: true
+      }),
+      env(d1, projectsOn)
+    );
+    expect(server.status).toBe(200);
+    expect(storedRow().sealed_settings).toBe(SEALED());
+    expect(storedRow().settings_json).not.toContain('sliding clearances');
+  });
+
+  /** Runs `change` right before the settings write reaches the database. */
+  function beforeSettingsWrite(d1: D1Database, change: () => void) {
+    let raced = false;
+    const racing = new Proxy(d1, {
+      get(target, property) {
+        if (property === 'prepare') {
+          return (sql: string) => {
+            if (!raced && /(UPDATE|INTO) user_settings/.test(sql)) {
+              raced = true;
+              change();
+            }
+            return target.prepare(sql);
+          };
+        }
+        const value = Reflect.get(target, property) as unknown;
+        return typeof value === 'function'
+          ? (value as (...args: unknown[]) => unknown).bind(target)
+          : value;
+      }
+    });
+    return { racing, raced: () => raced };
+  }
+
+  it.each([
+    ['the first save', 0, false],
+    ['a later save', 1, false],
+    ['a save that replaces the sealed record', 1, true]
+  ] as const)(
+    'stores nothing readable when encryption is turned on before the write: %s',
+    async (_, expectedRevision, replacesSealedSettings) => {
+      const optIn = () =>
+        db!
+          .prepare(
+            `INSERT INTO e2ee_project_preferences
+               (user_id, encrypt_new_projects, record, record_mac, sequence, updated_at)
+             VALUES (?, 1, 'record', ?, 1, ?)`
+          )
+          .run(USER, 'm'.repeat(43), NOW);
+      const encryptProject = () =>
+        db!
+          .prepare(
+            `INSERT INTO projects (id, user_id, name, document_json, updated_at, storage_format)
+             VALUES ('proj_new', ?, '', 'e2ee-v1:x', ?, 2)`
+          )
+          .run(USER, NOW);
+      for (const encrypt of [optIn, encryptProject]) {
+        const d1 = await seed(false);
+        if (expectedRevision === 1) {
+          db!
+            .prepare(
+              `INSERT INTO user_settings
+                 (user_id, settings_json, revision, updated_at, sealed_settings)
+               VALUES (?, ?, 1, ?, ?)`
+            )
+            .run(
+              USER,
+              JSON.stringify(accountServerSettings(privateSettings())),
+              NOW,
+              replacesSealedSettings ? SEALED() : null
+            );
+        }
+        const before = storedRow();
+        const { racing, raced } = beforeSettingsWrite(d1, encrypt);
+        const response = await worker.fetch(
+          await patch({
+            expectedRevision,
+            settings: privateSettings(),
+            replacesSealedSettings
+          }),
+          env(racing, projectsOn)
+        );
+        expect(raced()).toBe(true);
+        expect(response.status).toBe(409);
+        expect(storedRow()).toEqual(before);
+        db!.close();
+      }
+      db = undefined;
+    }
+  );
+
+  it('replaces a record its device never opened only while the library is encrypted', async () => {
+    const d1 = await seed(true);
+    const write = async (
+      target: D1Database,
+      expectedRevision: number,
+      sequence: number,
+      extra: Record<string, unknown> = {},
+      flags: Record<string, string> = projectsOn
+    ) =>
+      (
+        await worker.fetch(
+          await patch({
+            expectedRevision,
+            settings: accountServerSettings(privateSettings()),
+            sealedSettings: sealedShape(sequence),
+            ...extra
+          }),
+          env(target, flags)
+        )
+      ).status;
+    const unopened = { replacesSealedSettings: false };
+    expect(await write(d1, 0, 1)).toBe(200);
+    expect(await write(d1, 1, 2, unopened)).toBe(200);
+    expect(storedRow().sealed_settings).toBe(sealedShape(2));
+    // Encryption ends between the check and the write.
+    const { racing, raced } = beforeSettingsWrite(d1, () =>
+      db!.prepare("DELETE FROM projects WHERE id = 'proj_sealed'").run()
+    );
+    expect(await write(racing, 2, 3, unopened)).toBe(409);
+    expect(raced()).toBe(true);
+    // Or before the request, or by the rollout flag.
+    expect(await write(d1, 2, 3, unopened)).toBe(409);
+    expect(await write(d1, 2, 3, unopened, {})).toBe(409);
+    expect(storedRow().sealed_settings).toBe(sealedShape(2));
+    // An account that encrypts by default needs no opt-in or project.
+    expect(
+      await write(d1, 2, 3, unopened, {
+        ...projectsOn,
+        E2EE_MIGRATION_ENABLED: 'true',
+        E2EE_DEFAULT_ON: 'true'
+      })
+    ).toBe(200);
+    // A device that opened it, or one from before the field, still reseals.
+    expect(await write(d1, 3, 4)).toBe(200);
+    expect(storedRow().sealed_settings).toBe(sealedShape(4));
   });
 
   it('leaves an encrypted library alone while the rollout flag is off', async () => {

@@ -1140,7 +1140,10 @@ export function keepStoredEndKinds(
  * An extent along a picked cylindrical face from one of its ends, `lengthId`
  * long after an `offset`: a thread's, or gear teeth's over part of a face
  * (schema v55). Until its end is dragged or typed short it runs the rest of
- * the face. `runs` begins the refusal for a length past the far end.
+ * the face. `runs` begins the refusal for a length past the far end. Each
+ * refusal is a sentence of its own, capitalized: the bar reads one led by a
+ * lowercase word as kernel text, which said "The exact kernel could not
+ * build this result." for a length past the face (#2211).
  */
 export function faceSpan(lengthId: SpanLengthId, runs: string) {
   const explicit = (
@@ -1175,7 +1178,7 @@ export function faceSpan(lengthId: SpanLengthId, runs: string) {
       }
       if (valueId === 'offset') {
         if (value >= geometry.length - slack) {
-          return `the face is only ${round(geometry.length)} long.`;
+          return `The face is only ${round(geometry.length)} long.`;
         }
         // A length held as given (set short, stored by an edit, or an
         // expression) is never quietly shortened by a larger offset.
@@ -1188,8 +1191,8 @@ export function faceSpan(lengthId: SpanLengthId, runs: string) {
           const most = round(Math.max(geometry.length - length, 0));
           const raw = context?.raws?.[lengthId];
           return raw !== undefined
-            ? `the length is ${raw} (${round(length)}), so the offset can be at most ${most}; change the length too.`
-            : `with the length at ${round(length)}, the offset can be at most ${most}.`;
+            ? `The length is ${raw} (${round(length)}), so the offset can be at most ${most}; change the length too.`
+            : `With the length at ${round(length)}, the offset can be at most ${most}.`;
         }
       }
       return null;
@@ -1326,7 +1329,7 @@ export function faceSpan(lengthId: SpanLengthId, runs: string) {
   };
 }
 
-const threadSpan = faceSpan('length', 'a thread here runs');
+const threadSpan = faceSpan('length', 'A thread here runs');
 
 /**
  * Schema v57: the length a pipe thread takes at `offset` until it is

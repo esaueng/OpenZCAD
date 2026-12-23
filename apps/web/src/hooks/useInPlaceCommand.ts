@@ -324,7 +324,7 @@ function sessionFromSeed(
 }
 
 /** A typed entry refused, and why, held against its value. */
-interface EntryRefusal {
+export interface EntryRefusal {
   valueId: string;
   message: string;
 }
@@ -518,6 +518,12 @@ export interface InPlaceCommand {
    * model, while its chip reads the refused one. Null otherwise.
    */
   keptValues: Readonly<Record<string, number>> | null;
+  /**
+   * Every refused entry that stands, by value id, each with its own reason:
+   * `refusal` says one thing, which may be another value's or a warning
+   * over them all.
+   */
+  entryRefusals: readonly EntryRefusal[];
   /**
    * #2393: values each accepted alone that together make nothing (a typed
    * plane's normal of 0, 0, 0): {@link refusal} says why and Done waits,
@@ -3397,6 +3403,7 @@ export function useInPlaceCommand(
     // the refused request and its kept frame as they were: the arrow stays.
     keptValues:
       refusal === null || refusalInputs.length === 0 ? null : keptValues,
+    entryRefusals,
     standingRefusal,
     canFinish,
     inferredProfileOperation: previewIsCurrent

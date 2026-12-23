@@ -18,6 +18,7 @@ import {
   type AccountSettingsBase
 } from './appSettings';
 import { mergeSettingsOntoAccount, sameSettings } from './settingsMerge';
+import { SharingClicks, type SharingClickStore } from './sharingClicks';
 
 export const SETTINGS_AUTOSAVE_DELAY_MS = 450;
 export const SETTINGS_AUTOSAVE_RETRY_DELAY_MS = 2_000;
@@ -38,6 +39,8 @@ export interface CloudSettingsAutosaveOptions {
   initialSyncedRevision: number | null;
   /** What `initialSettings` were last taken from; see `AccountSettingsBase`. */
   initialBase?: AccountSettingsBase;
+  /** Where the tabs of this browser keep each account's newest sharing click. */
+  sharingClicks?: SharingClickStore;
   api: {
     getSettings(): Promise<AccountSettingsRead>;
     updateSettings(request: AccountSettingsSave): Promise<AppSettingsResponse>;
@@ -79,11 +82,6 @@ interface ActiveSession {
 export interface TakeAccountSettingsOptions {
   /** What the page shows, when it may be ahead of the autosave. */
   settings?: AppSettings;
-  /**
-   * Someone signed in. Settings no account has acknowledged yet are saved
-   * even when they add nothing, so the page can say that they are.
-   */
-  signIn?: boolean;
   /**
    * A later read for an account already taken here. One no newer than the
    * autosave's own last answer changes nothing.
@@ -153,6 +151,9 @@ function heldSettings(
  * device's edits, before anything is sent. No path sends a value nobody
  * chose here over one another device saved.
  *
+ * Project sharing also needs proof of a click (`SharingClicks`): any other
+ * "on" is dropped. An unsaved "off" is always an edit.
+ *
  * `connectSession` deliberately creates a fresh epoch on every call. Call it
  * only at an authentication boundary.
  */
@@ -173,6 +174,7 @@ export class CloudSettingsAutosave {
   #base: AccountSettingsBase;
   /** The settings this visit began with. */
   readonly #initialSettings: AppSettings;
+  readonly #clicks: SharingClicks;
   #pending: PendingSave | null = null;
   /** Saves taken off `#pending` and not yet answered. */
   readonly #queued = new Set<PendingSave>();
@@ -188,6 +190,7 @@ export class CloudSettingsAutosave {
 
   constructor(options: CloudSettingsAutosaveOptions) {
     this.#options = options;
+    this.#clicks = new SharingClicks(options.sharingClicks);
     this.#connectivity = options.connectivity ?? browserConnectivity();
     this.#autosaveDelayMs =
       options.autosaveDelayMs ?? SETTINGS_AUTOSAVE_DELAY_MS;
@@ -301,31 +304,81 @@ export class CloudSettingsAutosave {
         // The same settings, unless this device can open more of them now.
         (account.revision === revision && !account.held));
     if (nothingNewer && this.#pending) return true;
-    this.#take(
-      userId,
-      nothingNewer ? null : account,
-      options.signIn === true && this.#syncedRevision === null
-    );
+    this.#take(userId, nothingNewer ? null : account);
     this.#sendPending();
     return this.hasPendingChanges;
   }
 
+  /** Notes the page's settings, and a sharing click among their changes. */
+  noteEdit(settings: AppSettings): void {
+    const { enabled } = settings.collaboration;
+    if (enabled !== this.#currentSettings.collaboration.enabled)
+      this.#clicks.note(
+        this.#base.userId,
+        enabled === true,
+        this.#base.revision ?? 0
+      );
+    this.#currentSettings = settings;
+  }
+
+  /**
+   * `settings` with the sharing switch as the newest click leaves it. `held`
+   * is what the account has at `revision`; null when it has nothing.
+   */
+  #followSharingClick(
+    settings: AppSettings,
+    userId: string | null,
+    held: AppSettings | null,
+    revision: number
+  ): AppSettings {
+    const { enabled } = settings.collaboration;
+    const on = this.#clicks.follow(
+      userId,
+      enabled === true,
+      held && held.collaboration.enabled === true,
+      revision
+    );
+    return on === enabled
+      ? settings
+      : {
+          ...settings,
+          collaboration: { ...settings.collaboration, enabled: on }
+        };
+  }
+
+  /** The same for every edit here not saved yet, over the present base. */
+  #followSharingClicks(): void {
+    const { userId, revision, settings: held } = this.#base;
+    const shown = this.#currentSettings;
+    this.rebaseUnsent((settings) =>
+      this.#followSharingClick(
+        settings,
+        userId,
+        revision ? held : null,
+        revision ?? 0
+      )
+    );
+    if (this.#currentSettings !== shown)
+      this.#options.onSettings?.(this.#currentSettings);
+  }
+
   /**
    * Makes `account` the base (null: it stays), and queues this device's
-   * settings when they differ from it, when the account may hold none, or
-   * when asked to (`save`).
+   * settings when they differ from it or when the account may hold none.
    */
-  #take(
-    userId: string,
-    account: AccountSettingsRead | null,
-    save = false
-  ): void {
+  #take(userId: string, account: AccountSettingsRead | null): void {
     this.#clearTimer();
     const foreign = account !== null && this.#rebaseOnto(userId, account);
+    if (!account) this.#followSharingClicks();
     const settled =
       foreign ||
-      (!save &&
-        account?.synced !== false &&
+      (account?.synced !== false &&
+        // No settings yet: the first copy is saved, changed or not.
+        account?.revision !== 0 &&
+        // What an unanswered save sent may be what the account holds.
+        !this.#base.sent &&
+        // Nor may it have an "off" chosen here, or be as old as this.
+        !this.#clicks.holdsBack(userId, this.#base.revision ?? 0) &&
         sameSettings(this.#currentSettings, this.#base.settings));
     if (settled) {
       const waited = this.#pending !== null;
@@ -367,13 +420,19 @@ export class CloudSettingsAutosave {
       foreign ? defaultAppSettings() : base.settings
     );
     const holdsNone = !account.synced || account.revision === 0;
+    if (base.userId === null) this.#clicks.claim(userId);
+    if (!foreign && !holdsNone)
+      this.#clicks.settle(userId, held.collaboration.enabled, account.revision);
     const rebase = (settings: AppSettings): AppSettings => {
       if (foreign) return held;
-      if (holdsNone) return settings;
+      if (holdsNone) return this.#followSharingClick(settings, userId, null, 0);
       const merged = mergeSettingsOntoAccount(base.settings, settings, held);
-      const next = since
-        ? mergeSettingsOntoAccount(since, settings, merged)
-        : merged;
+      const next = this.#followSharingClick(
+        since ? mergeSettingsOntoAccount(since, settings, merged) : merged,
+        userId,
+        held,
+        account.revision
+      );
       return sameSettings(next, settings) ? settings : next;
     };
     const shown = this.#currentSettings;
@@ -382,7 +441,12 @@ export class CloudSettingsAutosave {
       userId,
       revision: account.revision,
       settings: held,
-      ...(account.sealedSettings ? { sealed: true } : {})
+      ...(account.sealedSettings ? { sealed: true } : {}),
+      // Read before that save landed, if it did. What it left as it was
+      // follows the account, so it never reads as an edit.
+      ...(!foreign && base.sent && account.revision === base.revision
+        ? { sent: mergeSettingsOntoAccount(base.settings, base.sent, held) }
+        : {})
     };
     accountSettingsAdopted(userId, account);
     if (this.#currentSettings !== shown)
@@ -454,7 +518,7 @@ export class CloudSettingsAutosave {
 
   schedule(settings: AppSettings, delay = this.#autosaveDelayMs): void {
     this.#assertUsable();
-    this.#currentSettings = settings;
+    this.noteEdit(settings);
     this.#editEpoch += 1;
     this.#syncedRevision = null;
     this.#automaticRetries = 0;
@@ -580,8 +644,16 @@ export class CloudSettingsAutosave {
     this.#session = null;
   }
 
-  /** Sends `next` over the account as the base has it. */
-  #send(next: PendingSave): Promise<AppSettingsResponse> {
+  /**
+   * Sends `next` over the account as the base has it, and notes how the
+   * newest sharing click fared.
+   */
+  async #send(next: PendingSave): Promise<AppSettingsResponse> {
+    const expectedRevision = this.#base.revision ?? 0;
+    const answered = this.#clicks.sending(next.userId, expectedRevision);
+    // After that write, which shows whether storage can be relied on.
+    this.#followSharingClicks();
+    const sending = next.settings;
     const { settings, sent = settings } = this.#base;
     // Kept before the answer: a reload may come first.
     this.#base = {
@@ -589,11 +661,20 @@ export class CloudSettingsAutosave {
       sent: mergeSettingsOntoAccount(settings, next.settings, sent)
     };
     this.#keepLocal(this.#currentSettings);
-    return this.#options.api.updateSettings({
-      settings: next.settings,
-      expectedRevision: this.#base.revision ?? 0,
-      ...(this.#base.sealed ? { base: this.#base.settings } : {})
-    });
+    try {
+      const response = await this.#options.api.updateSettings({
+        settings: sending,
+        expectedRevision,
+        ...(this.#base.sealed ? { base: this.#base.settings } : {})
+      });
+      answered(response.revision, sending.collaboration.enabled);
+      return response;
+    } catch (error) {
+      if (error instanceof SettingsSealDeferredError)
+        answered(error.savedRevision, sending.collaboration.enabled);
+      else if (this.#isConflict(error)) answered(null);
+      throw error;
+    }
   }
 
   async #persist(next: PendingSave, sessionEpoch: number): Promise<SaveResult> {
@@ -641,6 +722,11 @@ export class CloudSettingsAutosave {
         ...(response.sealedSettings ? { sealed: true } : {})
       };
       this.#options.onAccountSettings?.(response);
+      const shown = this.#currentSettings;
+      this.#followSharingClicks();
+      // Another tab turned sharing off while this save was on its way.
+      if (this.#currentSettings !== shown)
+        this.schedule(this.#currentSettings, 0);
       return { state: 'saved', response };
     } catch (error) {
       if (!this.#isActiveSession(sessionEpoch, next.userId)) {
@@ -752,47 +838,5 @@ export class CloudSettingsAutosave {
     if (this.#disposed) {
       throw new Error('Cloud settings autosave has been disposed.');
     }
-  }
-}
-
-export interface RouteMismatchRefreshOptions {
-  controller: CloudSettingsAutosave | null;
-  getSettings(): Promise<AppSettingsResponse>;
-  /** False once the session the refusal came from has ended or switched. */
-  isCurrent(): boolean;
-  /** Shows the account's copy (its route, credential and revision). */
-  showAccount(account: AppSettingsResponse): void;
-  /** Takes the account's copy as this device's settings. */
-  adoptSettings(settings: AppSettings): void;
-}
-
-/**
- * The refresh after the Worker refused a proposal's route
- * (`ASSISTANT_ROUTE_MISMATCH`): once a save in flight has settled, reads
- * the account's settings again and takes them as this device's copy only
- * when the autosave holds nothing unsaved and the copy is not older than
- * its last save ({@link CloudSettingsAutosave.canAdoptServerCopy}). An
- * edit queued, in flight or failed is never overwritten, and its save
- * keeps its own completion: its error, retry and conflict merge (review
- * round 7).
- */
-export async function refreshSettingsAfterRouteMismatch(
-  options: RouteMismatchRefreshOptions
-): Promise<void> {
-  const { controller } = options;
-  await controller?.whenIdle();
-  let remote: AppSettingsResponse;
-  try {
-    remote = await options.getSettings();
-  } catch {
-    return;
-  }
-  if (!options.isCurrent()) return;
-  // A save that landed during the read already showed a newer copy.
-  const saved = controller?.syncedRevision ?? null;
-  if (saved === null || remote.revision >= saved) options.showAccount(remote);
-  if (remote.synced && controller?.canAdoptServerCopy(remote)) {
-    options.adoptSettings(remote.settings);
-    controller.adoptSyncedSettings(remote.settings, remote);
   }
 }

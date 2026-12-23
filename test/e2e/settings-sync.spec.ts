@@ -30,6 +30,8 @@ interface SettingsServer {
   settings: AppSettings;
   revision: number;
   uploads: AppSettings[];
+  /** Saves are handled as usual, but their answers never arrive. */
+  losesAnswers: boolean;
   /** Another device saves. */
   change(change: Change): void;
   /** Serves the account to `page`, over the fixture's own settings route. */
@@ -45,6 +47,7 @@ function settingsServer(
     settings,
     revision: 5,
     uploads: [],
+    losesAnswers: false,
     change(change) {
       server.settings = structuredClone(server.settings);
       change(server.settings);
@@ -75,6 +78,7 @@ function settingsServer(
           server.uploads.push(upload.settings);
           server.settings = upload.settings;
           server.revision += 1;
+          if (server.losesAnswers) return route.abort();
         }
         return route.fulfill({
           json: {
@@ -184,6 +188,50 @@ test(
   }
 );
 
+test(
+  'an edit made before the page shows Project sharing off never turns it on again',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    const server = settingsServer(withChanges());
+    await openSignedIn(page, server);
+    await expect.poll(() => storedRevision(page)).toBe(5);
+
+    let answer: () => void = () => undefined;
+    const reading = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    await page.route('**/api/settings', async (route) => {
+      await reading;
+      return route.fallback();
+    });
+    await openSettings(page, 'General');
+    await page
+      .getByRole('checkbox', { name: 'Reopen the last project' })
+      .evaluate((checkbox, key) => {
+        // The device copy is written as soon as the account's settings are
+        // taken, before React renders them: the page still shows sharing on.
+        const write = Storage.prototype.setItem;
+        Storage.prototype.setItem = function (name, value) {
+          write.call(this, name, value);
+          if (name !== key || !value.includes('"syncedRevision":6')) return;
+          Storage.prototype.setItem = write;
+          (checkbox as HTMLInputElement).click();
+        };
+      }, STORAGE_KEY);
+    server.change(sharing(false));
+    answer();
+
+    await expect.poll(() => server.uploads.length).toBe(1);
+    expect(server.settings).toEqual(
+      withChanges(sharing(false), (settings) => {
+        settings.general.reopenLastProject = false;
+      })
+    );
+    await openSettings(page, 'Account');
+    await expect(sharingSwitch(page)).not.toBeChecked();
+  }
+);
+
 for (const stored of ['now', 'before this change'] as const) {
   test(
     `a locked device with unsaved settings keeps Project sharing off when it reopens (stored ${stored})`,
@@ -268,6 +316,63 @@ test(
   }
 );
 
+for (const profile of [
+  'an empty profile',
+  'opened before this change',
+  'opened under an earlier release’s defaults'
+] as const) {
+  test(
+    `a browser with untouched settings takes the account’s and saves nothing (${profile})`,
+    { tag: '@ci-smoke' },
+    async ({ page }) => {
+      const server = settingsServer(
+        withChanges(sharing(false), inches, lightTheme, (settings) => {
+          settings.assistant.model = 'openai/gpt-chosen-elsewhere';
+        })
+      );
+      const held = server.settings;
+      await stubEmailLoginApi(page);
+      await server.serve(page);
+      if (profile !== 'an empty profile')
+        await page.addInitScript(
+          ([key, settings]) => {
+            if (localStorage.getItem(key)) return;
+            // Older versions stored their defaults as an unsaved change.
+            localStorage.setItem(
+              key,
+              JSON.stringify({ settings, syncedRevision: null })
+            );
+          },
+          [
+            STORAGE_KEY,
+            withChanges((settings) => {
+              if (profile !== 'opened under an earlier release’s defaults')
+                return;
+              settings.assistant.model = 'openai/gpt-5.6-sol';
+              settings.layout.sidebarWidth = 252;
+            })
+          ] as const
+        );
+      await page.goto('/');
+      await signIn(page);
+      await expect.poll(() => storedRevision(page)).toBe(5);
+      await expect(sharingSwitch(page)).not.toBeChecked();
+      await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+
+      // Reading the account again finds nothing to save either.
+      await page.reload();
+      await openSettings(page, 'General');
+      await expect(
+        page
+          .getByRole('radiogroup', { name: 'Default units', exact: true })
+          .getByRole('radio', { name: 'Inches', exact: true })
+      ).toBeChecked();
+      expect(server.uploads).toEqual([]);
+      expect(server.settings).toEqual(held);
+    }
+  );
+}
+
 test(
   'a browser that never signed in keeps the account’s settings and adds its own',
   { tag: '@ci-smoke' },
@@ -347,5 +452,176 @@ test(
     await expect.poll(() => server.settings.collaboration.enabled).toBe(true);
     expect(server.settings).toEqual(withChanges(inches));
     await expect(sharingSwitch(page)).toBeChecked();
+  }
+);
+
+test(
+  'a save whose answer was lost never turns Project sharing on again',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    const server = settingsServer(withChanges(sharing(false)));
+    await openSignedIn(page, server);
+    await expect.poll(() => storedRevision(page)).toBe(5);
+    await openSettings(page, 'Account');
+    server.losesAnswers = true;
+    await sharingSwitch(page).check();
+    await expect.poll(() => server.settings.collaboration.enabled).toBe(true);
+    await page.goto('about:blank');
+
+    server.losesAnswers = false;
+    server.change(sharing(false));
+    await page.goto('/');
+    await expect.poll(() => storedRevision(page)).toBe(7);
+    await openSettings(page, 'Account');
+    await expect(sharingSwitch(page)).not.toBeChecked();
+    expect(server.settings.collaboration.enabled).toBe(false);
+    expect(server.uploads).toHaveLength(1);
+  }
+);
+
+test(
+  'a second tab never repeats a Project sharing change the first has undone',
+  { tag: '@ci-smoke' },
+  async ({ page, context }) => {
+    const server = settingsServer(withChanges(sharing(false)));
+    await openSignedIn(page, server);
+    await expect.poll(() => storedRevision(page)).toBe(5);
+    await openSettings(page, 'Account');
+    const setOnline = (online: boolean) =>
+      page.evaluate((value) => {
+        Object.defineProperty(navigator, 'onLine', {
+          configurable: true,
+          value
+        });
+        dispatchEvent(new Event(value ? 'online' : 'offline'));
+      }, online);
+    await setOnline(false);
+    await sharingSwitch(page).check();
+    await expect.poll(() => storedRevision(page)).toBeNull();
+
+    // Opened with the unsaved change, and slow to reach the account.
+    const second = await context.newPage();
+    let answer: () => void = () => undefined;
+    const reading = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    await stubApi(second);
+    await server.serve(second);
+    await second.route('**/api/settings', async (route) => {
+      await reading;
+      return route.fallback();
+    });
+    await second.goto('/');
+    await openSettings(second, 'Account');
+    await expect(sharingSwitch(second)).toBeChecked();
+
+    await setOnline(true);
+    await expect.poll(() => server.settings.collaboration.enabled).toBe(true);
+    await sharingSwitch(page).uncheck();
+    await expect.poll(() => server.settings.collaboration.enabled).toBe(false);
+
+    answer();
+    await changeAnotherSetting(second);
+    await expect.poll(() => server.uploads.length).toBe(3);
+    expect(server.settings).toEqual(
+      withChanges(sharing(false), (settings) => {
+        settings.general.reopenLastProject = false;
+      })
+    );
+    await openSettings(second, 'Account');
+    await expect(sharingSwitch(second)).not.toBeChecked();
+  }
+);
+
+test(
+  'a second tab whose save was held up never turns Project sharing on again',
+  { tag: '@ci-smoke' },
+  async ({ page, context }) => {
+    const server = settingsServer(withChanges(sharing(false)));
+    await openSignedIn(page, server);
+    await expect.poll(() => storedRevision(page)).toBe(5);
+    await openSettings(page, 'Account');
+    // Saved by the first tab only once the second has opened with it.
+    let save: () => void = () => undefined;
+    const saving = new Promise<void>((resolve) => {
+      save = resolve;
+    });
+    await page.route('**/api/settings', async (route) => {
+      await saving;
+      return route.fallback();
+    });
+    await sharingSwitch(page).check();
+    await expect.poll(() => storedRevision(page)).toBeNull();
+
+    const second = await context.newPage();
+    let send: () => void = () => undefined;
+    const sending = new Promise<void>((resolve) => {
+      send = resolve;
+    });
+    let held = 0;
+    await stubApi(second);
+    await server.serve(second);
+    await second.route('**/api/settings', async (route) => {
+      if (route.request().method() === 'PATCH') {
+        held += 1;
+        await sending;
+      }
+      return route.fallback();
+    });
+    await second.goto('/');
+    await expect.poll(() => held).toBe(1);
+
+    save();
+    await expect.poll(() => server.settings.collaboration.enabled).toBe(true);
+    await sharingSwitch(page).uncheck();
+    await expect.poll(() => server.settings.collaboration.enabled).toBe(false);
+    const saved = server.uploads.length;
+
+    send();
+    await changeAnotherSetting(second);
+    await expect
+      .poll(() => server.settings.general.reopenLastProject)
+      .toBe(false);
+    expect(
+      server.uploads
+        .slice(saved)
+        .map(({ collaboration }) => collaboration.enabled)
+    ).not.toContain(true);
+    await openSettings(second, 'Account');
+    await expect(sharingSwitch(second)).not.toBeChecked();
+  }
+);
+
+test(
+  'a second tab keeps Project sharing turned on in it before it reached the account',
+  { tag: '@ci-smoke' },
+  async ({ page, context }) => {
+    const server = settingsServer(withChanges(sharing(false)));
+    await openSignedIn(page, server);
+    await expect.poll(() => storedRevision(page)).toBe(5);
+
+    const second = await context.newPage();
+    let answer: () => void = () => undefined;
+    const reading = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    await stubApi(second);
+    await server.serve(second);
+    await second.route('**/api/settings', async (route) => {
+      await reading;
+      return route.fallback();
+    });
+    await second.goto('/');
+    await openSettings(second, 'Account');
+    await sharingSwitch(second).check();
+
+    await changeAnotherSetting(page);
+    await expect.poll(() => server.uploads.length).toBe(1);
+    expect(server.settings.collaboration.enabled).toBe(false);
+
+    answer();
+    await expect.poll(() => server.settings.collaboration.enabled).toBe(true);
+    await expect(sharingSwitch(second)).toBeChecked();
+    expect(server.settings.general.reopenLastProject).toBe(false);
   }
 );

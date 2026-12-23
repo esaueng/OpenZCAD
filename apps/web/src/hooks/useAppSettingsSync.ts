@@ -29,6 +29,7 @@ import {
   SAVED_TO_PROFILE,
   SAVING_TO_PROFILE
 } from '../lib/settingsSaveStatus';
+import { loadSharingClick, saveSharingClick } from '../lib/sharingClicks';
 
 export interface AppSettingsSyncInput {
   api: CloudSettingsAutosaveOptions['api'];
@@ -210,6 +211,7 @@ export function useAppSettingsSync({
       initialSettings: appSettingsRef.current,
       initialSyncedRevision: syncedRevisionRef.current,
       initialBase: settingsBaseRef.current,
+      sharingClicks: { load: loadSharingClick, save: saveSharingClick },
       api,
       onAccountSettings(response) {
         callbacksRef.current.onAccountSettings(response);
@@ -361,6 +363,7 @@ export function useAppSettingsSync({
     if (isCloudEnabled() && controller) {
       controller.schedule(next);
     } else {
+      controller?.noteEdit(next);
       syncedRevisionRef.current = null;
       saveLocalAppSettings(next, null, settingsBaseRef.current);
     }
@@ -369,6 +372,21 @@ export function useAppSettingsSync({
     } else {
       setSettingsMessage(SAVED_ON_DEVICE);
     }
+  }
+
+  /**
+   * An edit made on a page that shows `appSettings`, and so built from them.
+   * Settings taken from the account since, and not painted yet, stay: only
+   * what the edit changed is an edit, or the old value of the Project
+   * sharing switch would pass for a click on it.
+   */
+  function handleShownSettingsChange(next: AppSettings) {
+    const current = appSettingsRef.current;
+    handleAppSettingsChange(
+      current === appSettings
+        ? next
+        : mergeSettingsOntoAccount(appSettings, next, current)
+    );
   }
 
   /**
@@ -400,6 +418,7 @@ export function useAppSettingsSync({
     cloudSettingsAutosaveRef,
     preferencesSave,
     handleAppSettingsChange,
+    handleShownSettingsChange,
     commitPanelWidth,
     endCloudSettingsAutosave,
     takeAccountSettings,

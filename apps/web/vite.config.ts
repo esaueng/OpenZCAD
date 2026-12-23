@@ -780,6 +780,10 @@ export default defineConfig(async ({ command, isPreview, mode }) => {
               id.includes(
                 '/apps/web/src/lib/workspaceSaveStatePresentation.ts'
               ) ||
+              // The Project sharing rule reads and writes device storage
+              // before every settings save. Keep it resident beside the
+              // device copy of those settings.
+              id.includes('/apps/web/src/lib/sharingClicks.ts') ||
               // Chunk recovery is shared by the launcher, worker and lazy
               // panels. Keep it resident beside device durability in the
               // existing preloaded chunk, including while offline.
