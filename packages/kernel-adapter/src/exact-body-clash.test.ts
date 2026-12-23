@@ -217,7 +217,9 @@ describe('exact body clash (M09, shared by AS04)', () => {
         expect(verdict).toMatchObject({ kind: 'clear', touching: false });
         if (verdict.kind !== 'clear') return;
         expect(verdict.distance).toBeCloseTo(0.002, 9);
-        expect(verdict.atLeast).toBeCloseTo(0.002, 9);
+        // Remus 2026.3.41 settles the oblique pairs itself, and that path
+        // gives the exact distance without a separate lower bound.
+        expect(verdict.atLeast ?? verdict.distance).toBeCloseTo(0.002, 9);
         const [p, q] = verdict.closest!;
         expect(Math.hypot(q.x - p.x, q.y - p.y, q.z - p.z)).toBeCloseTo(
           0.002,
