@@ -451,6 +451,16 @@ test.describe('Assemble in the compact sheet', () => {
         await expect(
           timeline.getByRole('button', { name: 'Play', exact: true })
         ).toBeInViewport({ ratio: 1 });
+        // Close beside Key, never on a row of its own: held sideways the
+        // page has no width to spare for it.
+        const rowOf = async (name: string) =>
+          (await timeline
+            .getByRole('button', { name, exact: true })
+            .boundingBox())!.y;
+        expect(await rowOf('Close animation')).toBeCloseTo(
+          await rowOf('Key at playhead'),
+          0
+        );
         const playhead = timeline.getByLabel('Playhead', { exact: true });
         const end = (await playhead.textContent())!.trim();
         expect(Number(end)).toBeGreaterThan(0);

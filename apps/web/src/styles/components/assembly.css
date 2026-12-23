@@ -611,6 +611,16 @@
   font-size: var(--fs-mini);
 }
 
+/* The joint a part moves on is named beside it, and gives way first: a
+   joint named after its part left the part itself as "Upper bla…". */
+.assembly-row-value.is-joint {
+  flex: 0 9999 auto;
+  min-width: 5ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .assembly-row-flag {
   flex: 0 0 auto;
   display: inline-flex;

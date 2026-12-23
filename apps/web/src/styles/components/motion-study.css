@@ -774,8 +774,13 @@
     right: calc(var(--rail-w) + var(--island-gap) * 2);
   }
 
-  /* The scale bar has no corner left under either bar. */
-  .viewer-area:has(.assembly-player, .motion-timeline-floating)
+  /* The scale bar has no corner left under either bar, nor under the
+     sidebar, whose foot cut it in half. */
+  .viewer-area:has(
+      > .assembly-panel-float,
+      .assembly-player,
+      .motion-timeline-floating
+    )
     .viewport-scale-indicator {
     visibility: hidden;
   }

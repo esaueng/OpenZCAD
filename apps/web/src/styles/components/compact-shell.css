@@ -5383,6 +5383,34 @@
   margin-left: var(--sp-1);
 }
 
+/* A phone on its side is a button too narrow for that: Close had a row to
+   itself. There the line shares its row with Key and Close, which keep their
+   place as it comes and goes. */
+@media (max-width: 374px), (orientation: landscape) and (max-height: 500px) {
+  .compact-assemble-page .motion-timeline-transport::after {
+    content: '';
+    order: 1;
+    flex: 0 0 100%;
+    margin-top: calc(var(--sp-1) * -1);
+  }
+
+  .compact-assemble-page
+    :is(
+      .motion-timeline-recording,
+      .motion-timeline-hint,
+      .motion-timeline-note
+    ) {
+    order: 2;
+    flex: 1 1 0;
+    min-width: 0;
+  }
+
+  .compact-assemble-page
+    :is(.motion-timeline-end, .motion-timeline-end ~ .motion-icon-button) {
+    order: 3;
+  }
+}
+
 .compact-assemble-page .motion-key-editor {
   flex-wrap: wrap;
   gap: var(--sp-1);
