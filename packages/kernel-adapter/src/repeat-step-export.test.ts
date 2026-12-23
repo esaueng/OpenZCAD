@@ -4,7 +4,6 @@ import type { StepPmiEntry } from './step-pmi';
 import type { StepExportMetadata } from './step-export-metadata';
 
 const date = '2026-01-01T00:00:00Z';
-const MM = { units: 'mm' } as const;
 const nextDate = '2026-01-02T00:00:00Z';
 const metadata: StepExportMetadata = {
   fileName: `Owner's ${date}.step`,
@@ -25,20 +24,20 @@ describe('repeat STEP exports', () => {
     const kernel = {};
     const solids = Uint8Array.of(1, 2);
     const write = vi.fn(() => step(date));
-    repeatStepExport(kernel, 'p', MM, solids, metadata, write);
+    repeatStepExport(kernel, 'p', 'mm', solids, metadata, write);
     solids[0] = 99;
     expect(
       repeatStepExport(
         kernel,
         'p',
-        MM,
+        'mm',
         Uint8Array.of(1, 2),
         { ...metadata, timestamp: nextDate },
         write
       )
     ).toBe(step(nextDate));
     expect(write).toHaveBeenCalledTimes(1);
-    repeatStepExport(kernel, 'p', MM, solids, metadata, write);
+    repeatStepExport(kernel, 'p', 'mm', solids, metadata, write);
     expect(write).toHaveBeenCalledTimes(2);
   });
 
@@ -63,40 +62,23 @@ describe('repeat STEP exports', () => {
       }
     ];
     for (const change of changes) {
-      repeatStepExport(kernel, 'p', MM, solids, metadata, write);
+      repeatStepExport(kernel, 'p', 'mm', solids, metadata, write);
       write.mockClear();
       repeatStepExport(
         kernel,
         'p',
-        MM,
+        'mm',
         solids,
         { ...metadata, ...change },
         write
       );
       expect(write).toHaveBeenCalledOnce();
     }
-    repeatStepExport(kernel, 'p', MM, solids, metadata, write);
+    repeatStepExport(kernel, 'p', 'mm', solids, metadata, write);
     write.mockClear();
-    repeatStepExport(kernel, 'p', { units: 'inch' }, solids, metadata, write);
-    repeatStepExport(kernel, 'q', { units: 'inch' }, solids, metadata, write);
+    repeatStepExport(kernel, 'p', 'inch', solids, metadata, write);
+    repeatStepExport(kernel, 'q', 'inch', solids, metadata, write);
     expect(write).toHaveBeenCalledTimes(2);
-  });
-
-  // #2307: a plain scaled copy and a restated one can be the same arena.
-  it('never answers for restated stamps with a file of plain ones', () => {
-    const kernel = {};
-    const solids = Uint8Array.of(1);
-    const write = vi.fn(() => step(date));
-    for (const stampsInFileUnits of [false, true, false])
-      repeatStepExport(
-        kernel,
-        'p',
-        { units: 'cm', stampsInFileUnits },
-        solids,
-        metadata,
-        write
-      );
-    expect(write).toHaveBeenCalledTimes(3);
   });
 
   it('invalidates on label order, added labels, assembly counts and PMI amounts', () => {
@@ -133,7 +115,7 @@ describe('repeat STEP exports', () => {
         repeatStepExport(
           kernel,
           'p',
-          MM,
+          'mm',
           solids,
           { ...metadata, ...fields },
           write
@@ -151,7 +133,7 @@ describe('repeat STEP exports', () => {
     const write = vi.fn(() => output);
     for (let i = 0; i < 2; i++)
       expect(
-        repeatStepExport(kernel, 'p', MM, Uint8Array.of(1), metadata, write)
+        repeatStepExport(kernel, 'p', 'mm', Uint8Array.of(1), metadata, write)
       ).toBe(output);
     expect(write).toHaveBeenCalledTimes(2);
   });

@@ -1,10 +1,12 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { CommandManager, commandFactories } from '@openzcad/command-system';
 import {
+  addAssemblyComponents,
   addSketchFeature,
   createProjectDocument,
   findSketch,
-  sheetMetalBody
+  sheetMetalBody,
+  updateAssemblyComponent
 } from '@openzcad/document-core';
 import {
   createExactKernelAdapter,
@@ -367,8 +369,12 @@ describe('uncertainty of restated stamps (#2307)', () => {
       // Stamps the scale leaves at the number the tight ones restate to.
       const loose = await exported(TIGHT_STAMP * 100 * (1 + 1e-8), adapter);
       const tight = await exported(TIGHT_STAMP, adapter);
-      const [plain, restated] = written.mock.calls;
-      expect(restated![0]).toEqual(plain![0]);
+      // Written, refused as the plain copy, and written restated.
+      const arenas = written.mock.calls.map(([arena]): unknown =>
+        JSON.parse(new TextDecoder().decode(arena))
+      );
+      expect(arenas).toHaveLength(3);
+      expect(arenas[2]).toEqual(arenas[0]);
       const fresh = await createExactKernelAdapter();
       try {
         expect(tight).toBe(await exported(TIGHT_STAMP, fresh));
@@ -413,10 +419,65 @@ describe('uncertainty of restated stamps (#2307)', () => {
       expect(() => owner.getSolidFaces(solid)).toThrow(/invalid solid handle/);
   }, 120_000);
 
-  it('refuses an IGES file, whose resolution cannot cover restated stamps', async () => {
-    const { document, bodyId } = tabbedSheet('m');
-    await expect(
-      adapter.exportIges(document, [bodyId], { units: 'mm' })
-    ).rejects.toThrow(/arena edge \d+: end residual .* exceeds effective/);
-  }, 120_000);
+  // Only the uncertainty of a STEP file covers restated stamps. Every other
+  // writer decides for itself, on the plain copies where they are placed: a
+  // placement's own rounding can carry the gap to either side of its stamp.
+  it.each([
+    [1342177.28, null],
+    [0, /arena edge 35: end residual 0\.000000126\d* exceeds/]
+  ])(
+    'leaves an IGES or STL export placed at x = %d m to its writer',
+    async (x, refusal) => {
+      const { document, bodyId } = tabbedSheet('m');
+      const placed = updateAssemblyComponent(
+        addAssemblyComponents(document, {
+          components: [
+            { componentId: 'c_sheet', name: 'Sheet', bodyId, grounded: true }
+          ]
+        }),
+        {
+          componentId: 'c_sheet',
+          placement: {
+            translation: { x, y: 0, z: 0 },
+            rotation: { x: 0, y: 0, z: 0, w: 1 }
+          }
+        }
+      );
+      const writers = Object.getPrototypeOf(io) as RemusIo;
+      const iges = vi.spyOn(writers, 'exportIgesBrep');
+      const stl = vi.spyOn(writers, 'exportStl');
+      try {
+        for (const [writer, write] of [
+          [iges, () => adapter.exportIges(placed, [bodyId], { units: 'cm' })],
+          [
+            stl,
+            () =>
+              adapter.exportMesh(placed, [bodyId], {
+                format: 'stl-binary',
+                deflection: 0.05,
+                units: 'cm'
+              })
+          ]
+        ] as const) {
+          if (refusal) await expect(write()).rejects.toThrow(refusal);
+          else expect((await write()).length).toBeGreaterThan(10_000);
+          expect(writer).toHaveBeenCalledOnce();
+          const arena = JSON.parse(
+            new TextDecoder().decode(writer.mock.calls[0]![0])
+          ) as Record<
+            'vertices' | 'edges',
+            { point?: number[]; tolerance: number | null }[]
+          >;
+          // The placement is in, and the stamps are the model's own numbers.
+          expect(arena.vertices[0]!.point![0]! / 100).toBeGreaterThanOrEqual(x);
+          for (const { tolerance } of [...arena.vertices, ...arena.edges])
+            expect(tolerance ?? 0).toBeLessThan(1.0001e-7);
+        }
+      } finally {
+        iges.mockRestore();
+        stl.mockRestore();
+      }
+    },
+    120_000
+  );
 });

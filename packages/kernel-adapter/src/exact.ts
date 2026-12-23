@@ -456,10 +456,9 @@ import {
   explicitAngularTolerance,
   exportLengthScale,
   type ExportUnitOptions,
-  type MeshExportTolerances,
-  type StepLengths
+  type MeshExportTolerances
 } from './export-units';
-import { scaleExportBodies, type ExportBodySolids } from './export-scale';
+import { writeRestatingStamps } from './export-scale';
 import {
   finishStepExport,
   stepPmiPartsOf,
@@ -534,7 +533,7 @@ export {
   type MeshExportFormat,
   type MeshQualityReport
 };
-import { dot, length, subtract } from './exact-math';
+import { dot, length, subtract, uniformScaleMatrix } from './exact-math';
 import { previewDisplayTessellation } from './display-tessellation';
 import {
   publishedSolidBounds,
@@ -4296,7 +4295,7 @@ function writeStepBodies(
   kernel: RemusKernel,
   io: RemusIo,
   document: ProjectDocument,
-  bodies: readonly ExportBodySolids<BodyId>[],
+  bodies: readonly { bodyId: BodyId; solids: number[] }[],
   options: StepExportOptions,
   /** The build the bodies came from, where the model's PMI faces resolve. */
   build?: ExactBuildResult,
@@ -4364,29 +4363,32 @@ function writeStepBodies(
   // coincident faces weld). Every root of the arena document becomes its
   // own MANIFOLD_SOLID_BREP inside one shape representation, so the
   // bodies stay distinct through a round trip.
-  const lengths: StepLengths = {
-    units: options.units ?? 'mm',
-    stampsInFileUnits: bodies.some((body) => body.restatedAfter)
-  };
+  const units = options.units ?? 'mm';
   const solids = kernel.serializeSolids(
     new Uint32Array(bodies.flatMap((body) => body.solids))
   );
   const text = repeatStepExport(
     kernel,
     document.projectId,
-    lengths,
+    // #2307: the scale decides how a refused arena is restated.
+    `${document.units}>${units}`,
     solids,
     metadata,
     () =>
-      finishStepExport(
-        declareStepLengthUnit(
-          decodeText(
-            io.exportStepWithOptions(solids, stepWriterOptions(metadata))
-          ),
-          lengths.units,
-          lengths
-        ),
-        metadata
+      writeRestatingStamps(
+        solids,
+        exportLengthScale(document.units, units),
+        (arena, stampsInFileUnits) =>
+          finishStepExport(
+            declareStepLengthUnit(
+              decodeText(
+                io.exportStepWithOptions(arena, stepWriterOptions(metadata))
+              ),
+              units,
+              { stampsInFileUnits }
+            ),
+            metadata
+          )
       )
   );
   const distinct = [...new Set(bodies.map((body) => body.bodyId))].map(
@@ -10187,7 +10189,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
      * is restored.
      */
     rowSolids: ReadonlyMap<BodyId, RowWrittenBody> = NO_ROW_SOLIDS
-  ): ExportBodySolids<BodyId>[] {
+  ): { bodyId: BodyId; solids: number[] }[] {
     const hidden = getParameterHiddenBodyIds(document);
     // Consumed operands keep their retained shapes in the build, but they are
     // superseded bodies — exporting one would ship a dead body as if it were
@@ -10225,8 +10227,12 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     const scaled =
       scale === 1
         ? bodies
-        : // #2307: restating tolerance stamps where the scale needs it.
-          scaleExportBodies(kernel, bodies, scale);
+        : bodies.map(({ bodyId, solids }) => ({
+            bodyId,
+            solids: solids.map((solid) =>
+              kernel.copyAndTransformSolid(solid, uniformScaleMatrix(scale))
+            )
+          }));
     if (!posed) return scaled;
     const placements = bakedExportPlacements(
       document,
@@ -10238,13 +10244,13 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     if (placements.size === 0) return scaled;
     // Like the unit-scaled copies, these are retired when the export build
     // is restored.
-    return scaled.map((body) => {
-      const placement = placements.get(body.bodyId);
-      if (!placement) return body;
+    return scaled.map(({ bodyId, solids }) => {
+      const placement = placements.get(bodyId);
+      if (!placement) return { bodyId, solids };
       const matrix = rowMajorMatrix(placement);
       return {
-        ...body,
-        solids: body.solids.map((solid) =>
+        bodyId,
+        solids: solids.map((solid) =>
           kernel.copyAndTransformSolid(solid, matrix)
         )
       };
@@ -10337,14 +10343,10 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     kernel: RemusKernel,
     io: RemusIo,
     document: ProjectDocument,
-    bodies: ExportBodySolids<BodyId>[],
+    bodies: { bodyId: BodyId; solids: number[] }[],
     units: UnitSystem,
     fileName: string | undefined
   ): IgesExportReport {
-    // #2307: the IGES writer's resolution is fixed at 1e-7 of the file's
-    // unit, which restated stamps and the gaps they cover can exceed.
-    for (const { restatedAfter } of bodies)
-      if (restatedAfter) throw restatedAfter;
     const shellWarnings = inspectExportShells(kernel, 'IGES', document, bodies);
     const unit = { mm: 'MM', cm: 'CM', m: 'M', inch: 'IN' }[units];
     const stamp = new Date()

@@ -77,16 +77,6 @@ export function highestStepEntityId(step: string): number {
   return highest;
 }
 
-/** What a STEP file's length unit and uncertainty are declared from. */
-export interface StepLengths {
-  units: UnitSystem;
-  /**
-   * #2307: the solids' tolerance stamps were restated in `units`, so the
-   * uncertainty the writer declares is a length in that unit already.
-   */
-  stampsInFileUnits?: boolean;
-}
-
 /**
  * Rewrites the STEP writer's millimetre length unit to `units`. The caller
  * has already scaled the geometry; this makes the header agree. Inches are a
@@ -102,7 +92,7 @@ export interface StepLengths {
 export function declareStepLengthUnit(
   step: string,
   units: UnitSystem,
-  { stampsInFileUnits = false }: Omit<StepLengths, 'units'> = {}
+  { stampsInFileUnits = false }: { stampsInFileUnits?: boolean } = {}
 ): string {
   if (units === 'mm') return step;
   const refuse = (what: string) =>

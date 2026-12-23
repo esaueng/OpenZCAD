@@ -1,7 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   MAX_ARENA_ENTITY_TOLERANCE,
-  restateArenaTolerances
+  restateArenaTolerances,
+  writeRestatingStamps
 } from './export-scale';
 
 const encode = (value: unknown) =>
@@ -78,6 +79,45 @@ describe('restateArenaTolerances (#2307)', () => {
       expect(() => restateArenaTolerances(encode(ARENA), scale)).toThrow(
         /positive/
       );
+    }
+  });
+});
+
+describe('writeRestatingStamps (#2307)', () => {
+  const arena = encode(ARENA);
+  const refusal = new Error('refused');
+
+  it('restates only what the writer refuses', () => {
+    const accepts = vi.fn(() => 'file');
+    expect(writeRestatingStamps(arena, 10, accepts)).toBe('file');
+    expect(accepts.mock.calls).toEqual([[arena, false]]);
+    const refusesPlain = vi.fn((_arena: Uint8Array, restated: boolean) => {
+      if (!restated) throw refusal;
+      return 'file';
+    });
+    expect(writeRestatingStamps(arena, 10, refusesPlain)).toBe('file');
+    expect(refusesPlain.mock.calls).toEqual([
+      [arena, false],
+      [restateArenaTolerances(arena, 10), true]
+    ]);
+  });
+
+  it('keeps the first refusal where restating cannot help', () => {
+    const refuses = vi.fn((_arena: Uint8Array, restated: boolean): string => {
+      throw restated ? new Error('restated') : refusal;
+    });
+    // Refused again; past the kernel maximum; not enlarged.
+    for (const [scale, writes] of [
+      [10, 2],
+      [1e6, 1],
+      [1, 1],
+      [0.1, 1]
+    ] as const) {
+      refuses.mockClear();
+      expect(() => writeRestatingStamps(arena, scale, refuses)).toThrow(
+        refusal
+      );
+      expect(refuses).toHaveBeenCalledTimes(writes);
     }
   });
 });

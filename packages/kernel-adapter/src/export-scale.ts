@@ -1,8 +1,5 @@
-import type { RemusKernel } from './remus-runtime';
-import { uniformScaleMatrix } from './exact-math';
-
 /**
- * Unit-scaled export copies (#2307).
+ * Tolerance stamps of a unit-scaled STEP export (#2307).
  *
  * An export to another unit scales the solids before a writer sees them
  * (`export-units.ts`). Remus scales every point, curve and surface, but each
@@ -11,19 +8,12 @@ import { uniformScaleMatrix } from './exact-math';
  * scale. A tolerance is a length, so after a ×1000 metre-to-millimetre scale
  * an edge whose end the kernel placed 1.26e-9 m off its vertex — well inside
  * its 1e-7 m stamp — reads as 1.26e-6 mm against a stamp still saying 1e-7,
- * and every writer's arena gate refuses the body the kernel built.
+ * and the writer refuses the body the kernel built.
  *
- * {@link restateArenaTolerances} restates those stamps in the export unit,
- * exactly as `declareStepLengthUnit` restates the file's uncertainty. Only an
- * enlarging scale needs it: a shrinking one shrinks every residual with the
- * geometry, so the old stamps still hold. Geometry is never touched.
- *
- * The STEP writer declares the largest of its floor, every stamp and every
- * gap it measures as the file's uncertainty, so a restated stamp changes that
- * number. {@link scaleExportBodies} therefore restates only when the plain
- * scaled copies would be refused: every export that wrote before writes the
- * same file, and one that was refused declares the uncertainty its model was
- * actually built to. Where no file could say so, the refusal stands.
+ * {@link writeRestatingStamps} writes such a file with the stamps restated in
+ * the export unit. Only STEP does so: the uncertainty it declares covers
+ * them. IGES states a fixed resolution and the mesh formats none, so they
+ * take the plain copies, and any refusal, as they are.
  */
 
 /** Remus's default linear tolerance, in model units. */
@@ -88,70 +78,29 @@ export function restateArenaTolerances(
   return new TextEncoder().encode(JSON.stringify(document));
 }
 
-/** The export solids of one body. */
-export interface ExportBodySolids<Id> {
-  bodyId: Id;
-  solids: number[];
-  /**
-   * #2307: set when the solids' tolerance stamps were restated in the export
-   * unit, to the refusal the plain scaled copies met. The uncertainty the
-   * STEP writer takes from restated solids is in file units; a writer that
-   * cannot declare one reports this refusal instead.
-   */
-  restatedAfter?: Error;
-}
-
 /**
- * Copies of each body's solids scaled uniformly by `scale`, in order. When an
- * enlarging scale leaves a copy the arena gate refuses, every copy is
- * re-made with its tolerance stamps restated in the scaled unit and marked
- * so. If they cannot be restated, or are refused too, the plain copies are
- * returned and the writers treat them exactly as before. The copies are new
- * kernel solids; the caller retires them like any other.
+ * `write` of the arena document of solids scaled by `scale`. Only when it is
+ * refused, and the scale enlarged the solids, is it written again with its
+ * tolerance stamps restated in the scaled unit, which `write` is told: the
+ * STEP writer declares the largest of its floor, every stamp and every gap
+ * it measures, and those are then lengths in the file's unit. So every file
+ * that wrote before is written the same, and where restating does not help
+ * the original refusal stands.
  */
-export function scaleExportBodies<Id>(
-  kernel: RemusKernel,
-  bodies: readonly { bodyId: Id; solids: readonly number[] }[],
-  scale: number
-): ExportBodySolids<Id>[] {
-  const copies = bodies.map(({ bodyId, solids }) => ({
-    bodyId,
-    solids: solids.map((solid) =>
-      kernel.copyAndTransformSolid(solid, uniformScaleMatrix(scale))
-    )
-  }));
-  const all = copies.flatMap(({ solids }) => solids);
-  if (scale <= 1 || all.length === 0) return copies;
-  const arena = kernel.serializeSolids(new Uint32Array(all));
-  const refusal = arenaRefusal(kernel, arena);
-  if (!refusal) return copies;
-  let restated: number[];
+export function writeRestatingStamps<T>(
+  arena: Uint8Array,
+  scale: number,
+  write: (arena: Uint8Array, restated: boolean) => T
+): T {
   try {
-    restated = [
-      ...kernel.deserializeSolids(restateArenaTolerances(arena, scale))
-    ];
-  } catch {
-    return copies;
-  }
-  if (restated.length !== all.length) return copies;
-  let next = 0;
-  return copies.map(({ bodyId, solids }) => ({
-    bodyId,
-    solids: solids.map(() => restated[next++]!),
-    restatedAfter: refusal
-  }));
-}
-
-/**
- * Why `arena` does not load, or null when it does: the same parse every
- * writer runs first. The probe's solids are scratch the caller's checkpoint
- * restore retires.
- */
-function arenaRefusal(kernel: RemusKernel, arena: Uint8Array): Error | null {
-  try {
-    kernel.deserializeSolids(arena);
-    return null;
-  } catch (error) {
-    return error as Error;
+    return write(arena, false);
+  } catch (refusal) {
+    // A shrinking scale shrinks every gap too, so the old stamps still hold.
+    if (scale <= 1) throw refusal;
+    try {
+      return write(restateArenaTolerances(arena, scale), true);
+    } catch {
+      throw refusal;
+    }
   }
 }

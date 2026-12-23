@@ -1,4 +1,3 @@
-import type { StepLengths } from './export-units';
 import type { StepExportMetadata } from './step-export-metadata';
 
 interface PreviousExport {
@@ -24,13 +23,11 @@ function sameSolids(a: Uint8Array, b: Uint8Array): boolean {
 }
 
 /** Reuse one completed export per kernel, after resolving the actual solids,
- * labels, assembly and PMI again. Only the FILE_NAME timestamp is volatile.
- * `lengths` is all the file's unit and uncertainty are declared from besides
- * the solids: equal arenas may still declare different ones (#2307). */
+ * labels, assembly and PMI again. Only the FILE_NAME timestamp is volatile. */
 export function repeatStepExport(
   kernel: object,
   projectId: string,
-  lengths: StepLengths,
+  units: string,
   solids: Uint8Array,
   metadata: StepExportMetadata,
   write: () => string
@@ -39,7 +36,7 @@ export function repeatStepExport(
   if (solids.length > MAX_BYTES || !ISO_SECONDS.test(timestamp)) return write();
   let cacheable = true;
   const key = JSON.stringify(
-    [projectId, lengths, labels],
+    [projectId, units, labels],
     (_key, value: unknown) => {
       if (
         typeof value === 'number' &&
