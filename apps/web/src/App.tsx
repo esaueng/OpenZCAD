@@ -1421,6 +1421,7 @@ import {
 } from './components/compact/panelSheet';
 import {
   SHEET_INERT_ATTRIBUTE,
+  shutCompactPanel,
   yieldCompactSheet,
   type CompactInspectProps,
   type CompactProjectSheet,
@@ -42279,9 +42280,12 @@ export function App() {
         // the panel last shown, or shuts it.
         if (compactShell) {
           if (!modelingLocked) {
-            openCompactPanel(
-              togglePanelSheet(compactPanel, lastCompactPanelRef.current)
+            const panel = togglePanelSheet(
+              compactPanel,
+              lastCompactPanelRef.current
             );
+            if (panel) openCompactPanel(panel);
+            else shutCompactPanel();
           }
           return;
         }
@@ -46348,6 +46352,7 @@ export function App() {
             exactExport={shownExactExportControls}
             onExportStep={() => void handleExportStep()}
             onOpenMeshExport={openMeshExport}
+            onViewActivityLog={openActivityLog}
           />
         )}
       </ErrorBoundary>

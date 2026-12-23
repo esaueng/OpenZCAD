@@ -1012,6 +1012,39 @@ describe('BottomSheet at peek on its row', () => {
     expect(sheet().dataset.detent).toBe('half');
   });
 
+  it('lowers a raised card by a tap on its heading, and brings it back', () => {
+    // A finger that taps but cannot drag (Switch Control, a tremor) had the
+    // 12px grip alone: the heading's cross ends the edit.
+    render(
+      <Harness hasRoot initial={[{ type: 'set-detent', detent: 'half' }]}>
+        <div className="panel-header">
+          <h2>Fillet 1</h2>
+          <button type="button">Close panel</button>
+        </div>
+        <label>
+          Radius <input />
+        </label>
+      </Harness>
+    );
+    const tap = (target: Element) => {
+      fireEvent.pointerDown(target, { button: 0, pointerId: 1, clientY: 400 });
+      fireEvent.pointerUp(target, { button: 0, pointerId: 1, clientY: 400 });
+    };
+    const heading = screen.getByRole('heading', { name: 'Fillet 1' });
+    tap(heading);
+    expect(sheet().dataset.detent).toBe('peek');
+    tap(heading);
+    expect(sheet().dataset.detent).toBe('half');
+    // The cross is its own, and so is what is under the heading.
+    tap(screen.getByRole('button', { name: 'Close panel' }));
+    tap(screen.getByText('Radius'));
+    expect(sheet().dataset.detent).toBe('half');
+    // With the keyboard up a tap off the field only puts that away.
+    act(() => screen.getByRole('textbox').focus());
+    tap(heading);
+    expect(sheet().dataset.detent).toBe('half');
+  });
+
   it('draws the page a pulled-up row opens as it comes up, and a pull down goes back to the row', () => {
     // The owner: pulled up, Build's row should show All tools coming in
     // under the finger, and pulled back down, its quick row again.

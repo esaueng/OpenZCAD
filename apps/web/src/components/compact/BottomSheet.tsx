@@ -251,9 +251,8 @@ export function BottomSheet({
     touchStart: number | null;
     moved: boolean;
     /**
-     * A tap (no drag) is nothing: started on the row's surface, or on the
-     * grabber at peek, where a tap would raise a sheet that holds only its
-     * row into blank space.
+     * A tap (no drag) is nothing: on a sheet that holds only its row, where
+     * it would open that row's page, or raise it into blank space.
      */
     tapIsNothing?: boolean;
     /**
@@ -613,6 +612,13 @@ export function BottomSheet({
     );
     return Boolean(body && body.scrollHeight <= body.clientHeight + 2);
   };
+  /**
+   * A tap on the grip, or on the heading under it, does nothing: at peek
+   * over a row that is all the sheet has. A card lowered to its heading
+   * still comes back up by a tap, as a tap put it down.
+   */
+  const tapIsNothing = () =>
+    asRow && (onRowRaise !== undefined || holdFittingRow);
   /** A drag's morph from where it starts: up from the row, down from a page. */
   const morphFrom = (): 'raise' | 'lower' | null =>
     asRow && onRowRaise && rowRaisePreview
@@ -637,7 +643,7 @@ export function BottomSheet({
       touchStart: event.pointerType === 'touch' ? event.timeStamp : null,
       startHeight: sheetRef.current.getBoundingClientRect().height,
       moved: false,
-      tapIsNothing: asRow,
+      tapIsNothing: tapIsNothing(),
       morph: morphFrom(),
       hold: rowHolds()
     };
@@ -709,13 +715,16 @@ export function BottomSheet({
   // At peek the sheet is its one row (`asRow`): its grabber is a thin grip,
   // so the row's own surface drags it too, between and around its controls.
   // Raised, the row or heading at its top still does; the rest scrolls.
-  // A tap there is nothing; only a drag moves the sheet.
+  // A tap on a heading toggles the height as one on the grip does: the grip
+  // alone is 12px of it, and the heading's cross ends the edit, so without
+  // it a card could not be lowered by tapping (Switch Control, a tremor).
   const onSurfacePointerDown = (event: PointerEvent) => {
     const sheet = sheetRef.current;
     if (!bare || event.button !== 0 || dragRef.current || !sheet) return;
     const target = event.target as Element | null;
     if (target?.closest(SURFACE_DRAG_EXCLUDED)) return;
-    if (!asRow && !target?.closest(ROOT_HEADS)) return;
+    const onHead = Boolean(target?.closest(ROOT_HEADS));
+    if (!asRow && !onHead) return;
     if (isFixed()) return;
     dragRef.current = {
       pointerId: event.pointerId,
@@ -723,7 +732,8 @@ export function BottomSheet({
       touchStart: event.pointerType === 'touch' ? event.timeStamp : null,
       startHeight: sheet.getBoundingClientRect().height,
       moved: false,
-      tapIsNothing: true,
+      // While typing, a tap off the field puts the keyboard away.
+      tapIsNothing: !onHead || tapIsNothing() || typingInActive(),
       morph: morphFrom(),
       hold: rowHolds()
     };

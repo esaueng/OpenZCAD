@@ -1,9 +1,17 @@
 import {
+  addDatumAxis,
+  addDatumPlane,
   addPrimitiveFeature,
+  addReferenceImage,
   addSketchFeature,
   createProjectDocument
 } from '@openzcad/document-core';
-import { toUserId, type ProjectDocument } from '@openzcad/shared';
+import {
+  toUserId,
+  type ArtifactId,
+  type ProjectDocument,
+  type ReferenceImageId
+} from '@openzcad/shared';
 import type { Locator, Page } from '@playwright/test';
 import {
   chooseCompactMode,
@@ -889,6 +897,106 @@ test.describe('the compact workspace panels', () => {
     await remove.tap();
     await expect(actions).toHaveCount(0);
     await expect(sheet(page).locator('.compact-row')).toHaveCount(0);
+  });
+
+  test('keeps a card’s ways out on the row it is lowered to', async ({
+    page
+  }) => {
+    test.setTimeout(180_000);
+    await page.setViewportSize({ width: 320, height: 568 });
+    let document = createProjectDocument('Lowered', toUserId('user_e2e'));
+    document = addPrimitiveFeature(document, {
+      name: 'Cube',
+      primitiveKind: 'box',
+      dimensions: { width: 40, height: 40, depth: 40 }
+    });
+    document = addDatumPlane(document, {
+      name: 'Mid plane',
+      definition: {
+        kind: 'offset',
+        source: { type: 'canonical', plane: 'XY', offset: 0 },
+        offset: 20
+      }
+    }).document;
+    document = addDatumAxis(document, {
+      name: 'Cube axis',
+      definition: {
+        kind: 'two-point',
+        points: [
+          { type: 'point', point: { x: 0, y: 0, z: 0 } },
+          { type: 'point', point: { x: 0, y: 0, z: 40 } }
+        ]
+      }
+    }).document;
+    document = addReferenceImage(document, {
+      image: {
+        imageId: 'rimg_plan' as ReferenceImageId,
+        name: 'Site plan',
+        contentType: 'image/png',
+        source: {
+          marker: 'openzcad-source-ref',
+          version: 1,
+          hashAlgorithm: 'sha256',
+          checksumSha256: 'c'.repeat(64),
+          logicalBytes: 10
+        },
+        artifactId: 'artifact_plan' as ArtifactId,
+        pixelWidth: 200,
+        pixelHeight: 100,
+        plane: { type: 'canonical', plane: 'XY', offset: 0 },
+        center: { u: 0, v: 0 },
+        rotationDeg: 0,
+        width: 40,
+        opacity: 0.8
+      }
+    });
+    await openCompactProject(page, document);
+    // A plane's, an axis's and a picture's actions stand in a footer with
+    // the message that answers them, a box's in the form alone: the first
+    // three were a bare title on the row.
+    for (const [panel, name, primary] of [
+      ['History', 'Mid plane', 'Apply'],
+      ['History', 'Cube axis', 'Apply'],
+      ['Objects', 'Site plan', 'Done'],
+      ['History', 'Cube', 'Apply']
+    ] as const) {
+      await panelButton(page, panel).tap();
+      await sheet(page)
+        .getByRole('tabpanel', { name: panel })
+        .getByText(name, { exact: true })
+        .tap();
+      // A picture's card opens under the list it was picked from.
+      const picked = panel === 'Objects';
+      if (picked) await closeSheet(page);
+      const heading = sheet(page).getByRole('heading', { name, exact: true });
+      await expect(heading).toBeVisible();
+      await settledSheet(page);
+      // A tap on the heading lowers the card, as one on the grip does.
+      await heading.tap();
+      await expect(sheet(page)).toHaveAttribute('data-detent', 'peek');
+      await settledSheet(page);
+      const cancel = sheet(page).getByRole('button', {
+        name: 'Cancel',
+        exact: true
+      });
+      await expectReachable(cancel);
+      await expectReachable(
+        sheet(page).getByRole('button', { name: primary, exact: true })
+      );
+      // And another brings it back.
+      await heading.tap();
+      await expect(sheet(page)).toHaveAttribute('data-detent', 'half');
+      await heading.tap();
+      await settledSheet(page);
+      await cancel.tap();
+      await expect(heading).toHaveCount(0);
+      if (picked) continue;
+      // The edit began from History, which comes back.
+      await expect(
+        sheet(page).getByRole('tabpanel', { name: panel })
+      ).toBeVisible();
+      await closeSheet(page);
+    }
   });
 
   test('cuts the section on a sketch’s plane from its row’s long press', async ({

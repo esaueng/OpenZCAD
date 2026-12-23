@@ -3,6 +3,7 @@ import {
   Download,
   FileAxis3d,
   FileBox,
+  History,
   Minus,
   Plus,
   SlidersHorizontal,
@@ -17,6 +18,7 @@ import { parameterUnit } from '../../lib/parameterUnit';
 import { parameterRefusalText } from '../../lib/valueRefusal';
 import { NumericKeypad, type KeypadRequest } from '../NumericKeypad';
 import { EDITED_ROW_ATTRIBUTE, useCompactTray } from './compactSlots';
+import { MenuList } from './CompactMenuList';
 import { ExportRow } from './ExportRow';
 import {
   TrayPage,
@@ -66,6 +68,8 @@ export interface CompactTweakTrayProps {
   exactExport?: ExactExportControls | null;
   onExportStep(): void;
   onOpenMeshExport(): void;
+  /** Opens Settings › Activity log. */
+  onViewActivityLog(): void;
 }
 
 type TweakPage = 'parameters' | 'configuration' | 'export';
@@ -466,6 +470,21 @@ function ExportPage(props: CompactTweakTrayProps) {
         />
       </ul>
       {reason ? <p className="compact-page-note">{reason}</p> : null}
+      {/* What a refused value or a failed export said, once its notice has
+          gone: the plan keeps it on Tweak's sheet. It is a page in
+          Settings, so it is a way there rather than one of the exports. */}
+      <MenuList
+        label="Activity"
+        rows={[
+          {
+            id: 'activity-log',
+            label: 'Activity log',
+            icon: <History size={18} />,
+            drillIn: true,
+            run: props.onViewActivityLog
+          }
+        ]}
+      />
     </>
   );
 }

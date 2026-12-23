@@ -201,6 +201,20 @@ export function yieldCompactSheet(from: Element | null): void {
 }
 
 /**
+ * Asks the compact shell to put its open panel away as the panel's own
+ * button does, for the key that hides the panels. Shut through the
+ * workspace's state alone, it reads as handed over to the edit running
+ * under it, and comes back when that edit ends.
+ */
+export const COMPACT_PANEL_SHUT_EVENT = 'openzcad:compact-panel-shut';
+
+export function shutCompactPanel(): void {
+  document
+    .querySelector('.app-shell[data-shell="compact"]')
+    ?.dispatchEvent(new CustomEvent(COMPACT_PANEL_SHUT_EVENT));
+}
+
+/**
  * The compact frame is up but its chrome (loaded lazily) has not yet given
  * the host: what goes there waits rather than drawing on the stage first.
  */

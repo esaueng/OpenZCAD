@@ -1715,6 +1715,10 @@
   position: fixed;
   inset: auto 0 var(--keyboard-inset, 0px);
   z-index: calc(var(--z-panel-float) + 4);
+  /* An iPad's search alone is a centred 640px: under the conversation the
+     line keeps the conversation's width as it takes the focus. */
+  width: auto;
+  margin: 0;
   padding: var(--sp-2) max(var(--sp-2), env(safe-area-inset-right))
     calc(var(--sp-2) + var(--shell-safe-bottom))
     max(var(--sp-2), env(safe-area-inset-left));

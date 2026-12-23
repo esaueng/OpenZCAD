@@ -511,9 +511,11 @@
   margin-bottom: 14px;
 }
 
-/* An iPad held upright has a chip's width on neither side of the tray: the
-   chips stand over Fit, and the row stays where it is. */
-@media (max-width: 899px) {
+/* An iPad held upright has a chip's width on neither side of the tray, the
+   13-inch one included: a face's eleven verbs and All tools are 640px, and
+   covered the Off of an analysis beside Undo and the end of a pick's name
+   beside Fit. The chips stand over Fit, and the row stays where it is. */
+@media (max-width: 1139px) {
   .app-shell[data-tablet]
     .compact-stage-controls
     > :is(.compact-selection-chip, .compact-analysis-chip) {

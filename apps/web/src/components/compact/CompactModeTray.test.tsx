@@ -179,6 +179,7 @@ function tweakProps(
     exportScope: null,
     onExportStep: vi.fn(),
     onOpenMeshExport: vi.fn(),
+    onViewActivityLog: vi.fn(),
     ...overrides
   };
 }
@@ -979,8 +980,12 @@ describe('the compact Tweak tray', () => {
     expect(
       screen.getByRole('button', { name: /^Export mesh…/ })
     ).toHaveAccessibleDescription('STL or 3MF, for printing');
-    // The activity log is no export: it is a page in Settings.
-    expect(screen.queryByRole('button', { name: 'Activity log' })).toBeNull();
+    // What a refusal said is one tap away, apart from the exports: the log
+    // itself is a page in Settings.
+    const log = screen.getByRole('button', { name: 'Activity log' });
+    expect(log.closest('ul')).toHaveAccessibleName('Activity');
+    fireEvent.click(log);
+    expect(props.onViewActivityLog).toHaveBeenCalledTimes(1);
     // Make a copy is the header's More page's, for every mode (CompactAppShell).
     expect(screen.queryByRole('button', { name: 'Make a copy' })).toBeNull();
   });

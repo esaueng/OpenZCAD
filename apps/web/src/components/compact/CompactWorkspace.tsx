@@ -48,6 +48,7 @@ import { MenuList } from './CompactMenuList';
 import { CompactPanelSheet, PANEL_ICONS } from './CompactPanelSheet';
 import { CompactSelectionPage } from './CompactSelectionPage';
 import {
+  COMPACT_PANEL_SHUT_EVENT,
   COMPACT_SHEET_LOWER_EVENT,
   COMPACT_SHEET_RAISE_EVENT,
   COMPACT_SHEET_YIELD_EVENT,
@@ -73,6 +74,7 @@ import {
 } from './panelSheet';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
 import { TrayCaption } from './CompactTray';
+import { useEscapeReturn } from './useEscapeReturn';
 import { useStageRoom } from './useStageRoom';
 import { SheetHeadAction } from './sheetHeadAction';
 import { ContextTray } from './ContextTray';
@@ -308,6 +310,7 @@ export default function CompactWorkspace({
     observer.observe(chrome, { childList: true, subtree: true });
     return () => observer.disconnect();
   }, []);
+  useEscapeReturn(chromeRef, cardShown || commandRowPresent || sketch !== null);
   // A tray is the sheet's own root too: the sheet rests at peek on it.
   const hasRoot = hasSheetContent || trayShown || keypadUp;
   const { state, dispatch } = useSheet(hasRoot);
@@ -988,14 +991,37 @@ export default function CompactWorkspace({
       dispatch({ type: 'push', page: { key: PANEL_SHEET_PAGE } });
     } else if (panelOpen === null && panelsInStack) {
       // Shut from outside the sheet: an edit, a tool or an inspector started
-      // from a panel (a History tap), or Ctrl+\. Every page goes with it, so
-      // More, under Panels, never covers the edit form that took its place.
+      // from a panel (a History tap). Every page goes with it, so More, under
+      // Panels, never covers the edit form that took its place. A panel put
+      // away on purpose (`shutPanel`) has left the stack already, so the end
+      // of an edit it was opened over does not bring it back.
       dispatch({ type: 'leave' });
       if (stepEditing && build !== null) setEditedFrom(lastPanel.current);
     }
     // What the sheet holds is read as the panel shuts.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dispatch, onPanelOpen, panelOpen, panelsInStack]);
+
+  /**
+   * The panel put away by its own button, or by the key that hides the
+   * panels: the page leaves the sheet first, as Close's does, and the
+   * workspace hears of it from that.
+   */
+  const shutPanel = useCallback(() => {
+    const { stack } = stateRef.current;
+    // Shut over Measure's page, the panel goes back to it, as its Back
+    // does: shut with every page, it would switch Measure off.
+    const overMeasure =
+      stack.at(-1)?.key === PANEL_SHEET_PAGE &&
+      stack.some((page) => page.key === MEASURE_PAGE);
+    dispatch(overMeasure ? { type: 'pop' } : { type: 'leave', toRoot: true });
+  }, [dispatch]);
+  useEffect(() => {
+    const shell = chromeRef.current?.closest('.app-shell');
+    if (!shell) return;
+    shell.addEventListener(COMPACT_PANEL_SHUT_EVENT, shutPanel);
+    return () => shell.removeEventListener(COMPACT_PANEL_SHUT_EVENT, shutPanel);
+  }, [shutPanel]);
 
   /**
    * A panel's button: opens its panel, or shuts the one on top. Read
@@ -1012,11 +1038,7 @@ export default function CompactWorkspace({
       const active = current.open === id;
       const onTop = stack.at(-1)?.key === PANEL_SHEET_PAGE;
       if (active && onTop) {
-        // Shut over Measure's page, the panel goes back to it, as its Back
-        // does: shut with every page, it would switch Measure off.
-        if (stack.some((page) => page.key === MEASURE_PAGE)) {
-          dispatch({ type: 'pop' });
-        } else current.onOpen(null);
+        shutPanel();
         return;
       }
       if (!onTop && stack.some((page) => page.key === PANEL_SHEET_PAGE)) {
@@ -1024,7 +1046,7 @@ export default function CompactWorkspace({
       }
       if (!active) current.onOpen(id);
     },
-    [dispatch]
+    [dispatch, shutPanel]
   );
 
   // Outside Build the panel bar held Comments alone: a whole bar under the
