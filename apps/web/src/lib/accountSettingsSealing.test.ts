@@ -13,7 +13,10 @@ import {
   readSealedRecordHeader
 } from '@openzcad/crypto';
 import { accountSettingsAdopted, api, carryOverAccountSettings } from './api';
-import { CloudSettingsAutosave } from './cloudSettingsAutosave';
+import {
+  CloudSettingsAutosave,
+  type CloudSettingsAutosaveStatus
+} from './cloudSettingsAutosave';
 import { recordDigest } from './e2ee/acceptedRecords';
 import { subscribeAccountSettingsMerged } from './accountSettingsEvents';
 import { openSettings, sealSettings } from './e2ee/sealedSettings';
@@ -1752,6 +1755,132 @@ describe('an account that stopped encrypting its library with its settings still
     } finally {
       autosave.dispose();
     }
+  });
+});
+
+describe('reads on a device that may not sign for the account', () => {
+  /** The Worker with one account's settings: a save at another revision is refused. */
+  function account(initial: AppSettingsResponse) {
+    const stored = { current: initial };
+    worker(() => stored.current);
+    const patches: Record<string, unknown>[] = [];
+    const route = vi.mocked(desktopFetch).getMockImplementation()!;
+    vi.mocked(desktopFetch).mockImplementation(async (input, init) => {
+      if (input !== '/api/settings' || init?.method !== 'PATCH')
+        return route(input, init);
+      const body = JSON.parse(init.body as string) as {
+        settings: AppSettings;
+        expectedRevision: number;
+        sealedSettings?: string;
+      };
+      patches.push(body);
+      const { current } = stored;
+      if (body.expectedRevision !== current.revision)
+        return json({ error: 'Settings changed elsewhere.' }, 409);
+      stored.current = {
+        ...current,
+        settings: body.settings,
+        revision: current.revision + 1,
+        sealedSettings: body.sealedSettings ?? current.sealedSettings
+      };
+      return json(stored.current);
+    });
+    return { stored, patches };
+  }
+
+  /** The account key was rotated; the record is still under the older one. */
+  async function rotatedAccount() {
+    const { accountKeyCommitment } = await import('@openzcad/crypto');
+    const formerKey = Uint8Array.from({ length: 32 }, (_, index) => 50 + index);
+    history.older = [
+      { commitment: await accountKeyCommitment(formerKey), key: formerKey }
+    ];
+    const full = privateSettings();
+    full.collaboration.enabled = true;
+    const { record } = await sealSettings(
+      {
+        accountKey: formerKey,
+        userId: state.userId,
+        pins: { read: () => 0, write: () => undefined }
+      },
+      full
+    );
+    state.libraryEncrypted = true;
+    signing.unavailable = true;
+    const { stored, patches } = account(
+      response(accountServerSettings(full), { sealedSettings: record })
+    );
+    // This device accepted the record while the former key was current.
+    state.account = { accountKey: formerKey.slice(), commitment: 'k1' };
+    await api.getSettings();
+    state.account = { accountKey: ACCOUNT_KEY, commitment: 'k2' };
+    return { stored, patches, record };
+  }
+
+  it('turns sharing off on the first try after a rotation', async () => {
+    const { stored, patches, record } = await rotatedAccount();
+    const read = await api.getSettings();
+    const statuses: CloudSettingsAutosaveStatus[] = [];
+    const autosave = new CloudSettingsAutosave({
+      initialSettings: read.settings,
+      initialSyncedRevision: read.revision,
+      api,
+      connectivity: { isOnline: () => true, subscribe: () => () => {} },
+      autosaveDelayMs: 60_000,
+      retryDelayMs: 60_000,
+      onStatus: (status) => statuses.push(status)
+    });
+    try {
+      autosave.connectSession(state.userId, read);
+      const off = structuredClone(read.settings);
+      off.collaboration.enabled = false;
+      autosave.schedule(off, 60_000);
+      await autosave.flushPending();
+
+      expect(patches).toHaveLength(1);
+      expect(patches[0]).toMatchObject({
+        settings: accountServerSettings(off),
+        expectedRevision: 1
+      });
+      expect(stored.current).toMatchObject({
+        settings: { collaboration: { enabled: false } },
+        revision: 2,
+        sealedSettings: record
+      });
+      // The readable part is in the account; the sealed rest is not.
+      expect(statuses.at(-1)).toMatchObject({
+        state: 'error',
+        error: { code: 'SETTINGS_SEAL_DEFERRED', savedRevision: 2 }
+      });
+    } finally {
+      autosave.dispose();
+    }
+  });
+
+  it('leaves the account’s revision alone however often it reads after a rotation', async () => {
+    const { stored, patches } = await rotatedAccount();
+    for (let reads = 0; reads < 3; reads += 1) {
+      const read = await api.getSettings();
+      expect(read.revision).toBe(1);
+      expect(read.settings.assistant.customInstructions).toBe(SECRET);
+    }
+    // Still to be carried over by a device that can sign.
+    await expect(carryOverAccountSettings(state.userId)).rejects.toMatchObject({
+      code: 'SETTINGS_SEAL_DEFERRED'
+    });
+    expect(patches).toEqual([]);
+    expect(stored.current.revision).toBe(1);
+  });
+
+  it('sends nothing for settings still readable from before encryption', async () => {
+    state.libraryEncrypted = true;
+    state.account = { accountKey: ACCOUNT_KEY };
+    signing.unavailable = true;
+    const { patches } = account(response(privateSettings()));
+    const read = await api.getSettings();
+    expect(read.revision).toBe(1);
+    expect(read.settings.assistant.customInstructions).toBe(SECRET);
+    expect(patches).toEqual([]);
   });
 });
 
