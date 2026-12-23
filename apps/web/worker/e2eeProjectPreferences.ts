@@ -89,21 +89,35 @@ export async function accountRequiresEncryptedLibrary(
   db: D1Database | undefined,
   userId: string
 ): Promise<boolean> {
-  if (!db || !(await isE2eeProjectPreferenceStorageReady(db))) return false;
+  const rule = await encryptedLibraryCondition(db, userId);
+  if (!db || !rule) return false;
   const row = await db
-    .prepare(
-      `SELECT
-         EXISTS (SELECT 1 FROM e2ee_project_preferences
-           WHERE user_id = ?1 AND encrypt_new_projects = 1)
-         OR EXISTS (SELECT 1 FROM projects
-           WHERE user_id = ?1 AND storage_format = 2)
-         OR EXISTS (SELECT 1 FROM project_members m
-           JOIN projects p ON p.id = m.project_id
-           WHERE m.user_id = ?1 AND p.storage_format = 2) AS required`
-    )
-    .bind(userId)
+    .prepare(`SELECT ${rule.sql} AS required`)
+    .bind(...rule.binds)
     .first<{ required: number }>();
   return row?.required === 1;
+}
+
+/**
+ * `accountRequiresEncryptedLibrary` as SQL, for a write that must hold the
+ * rule in its own statement: the account may start encrypting between the
+ * check and the write. Null when migration 0031 is absent.
+ */
+export async function encryptedLibraryCondition(
+  db: D1Database | undefined,
+  userId: string
+): Promise<{ sql: string; binds: string[] } | null> {
+  if (!db || !(await isE2eeProjectPreferenceStorageReady(db))) return null;
+  return {
+    sql: `(EXISTS (SELECT 1 FROM e2ee_project_preferences
+             WHERE user_id = ? AND encrypt_new_projects = 1)
+           OR EXISTS (SELECT 1 FROM projects
+             WHERE user_id = ? AND storage_format = 2)
+           OR EXISTS (SELECT 1 FROM project_members m
+             JOIN projects p ON p.id = m.project_id
+             WHERE m.user_id = ? AND p.storage_format = 2))`,
+    binds: [userId, userId, userId]
+  };
 }
 
 /** Profile erasure removes the opt-in with the key tables. */

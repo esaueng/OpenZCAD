@@ -11,6 +11,7 @@ import {
   STEP_PROTOCOLS,
   holdsOnlyAccountServerSettings,
   MAX_SEALED_SETTINGS_CHARS,
+  SETTINGS_ENCRYPTION_REQUIRED_CODE,
   SETTINGS_SEAL_REQUIRED_CODE,
   normalizeHiddenRelationGlyphs,
   normalizeKeymapOverrides,
@@ -1221,6 +1222,18 @@ export function settingsRequestOmitsHiddenRelationGlyphs(
   return settingsRequestOmitsSketching(body, 'hiddenRelationGlyphs');
 }
 
+/**
+ * What a settings PATCH says of the stored sealed record
+ * (`UpdateAppSettingsRequest.replacesSealedSettings`).
+ */
+export function settingsRequestReplacesSealed(
+  body: unknown
+): boolean | undefined {
+  const value = (body as { replacesSealedSettings?: unknown } | null)
+    ?.replacesSealedSettings;
+  return typeof value === 'boolean' ? value : undefined;
+}
+
 export async function updateAppSettings(
   userId: UserId,
   request: UpdateAppSettingsRequest,
@@ -1234,11 +1247,18 @@ export async function updateAppSettings(
     keepStoredViewportFields?: readonly CarriedViewportField[];
     /**
      * The account's library is encrypted (ADR-024 amendment 2026-11-14):
-     * the caller has checked that `request.settings` holds only
-     * `accountServerSettings`, and the stored sealed record is replaced
-     * only by a new one.
+     * the stored sealed record is replaced only by a new one.
      */
     libraryEncrypted?: boolean;
+    /**
+     * The rule behind `libraryEncrypted` as SQL
+     * (`encryptedLibraryCondition`): a readable write lands only while it is
+     * false, a record replacing one its device never opened only while it is
+     * true.
+     */
+    libraryRule?: { sql: string; binds: string[] };
+    /** The request's `replacesSealedSettings`. */
+    replacesSealedSettings?: boolean;
     /** The admitting session; see `sessionGuard`. */
     liveSession?: SessionLiveCondition | null;
     /**
@@ -1260,6 +1280,29 @@ export async function updateAppSettings(
     );
   }
   const current = await readSettings(userId, env);
+  // The library rule is read live, so it can turn false while the account's
+  // private settings are still only in its sealed record. That record binds
+  // the write as the rule does until a device that opened it moves them out:
+  // a browser with locked keys has only its own values for them, and storing
+  // those would lose the account's.
+  const sealedOnly =
+    options.libraryEncrypted === true ||
+    request.sealedSettings !== undefined ||
+    (current.sealed !== null && options.replacesSealedSettings !== true);
+  if (
+    sealedOnly &&
+    (!holdsOnlyAccountServerSettings(request.settings) ||
+      options.keepStoredKeymap ||
+      options.keepStoredRelationGlyphs ||
+      options.keepStoredHiddenRelationGlyphs ||
+      options.keepStoredViewportFields?.length)
+  ) {
+    throw new SharingRequestError(
+      409,
+      SETTINGS_ENCRYPTION_REQUIRED_CODE,
+      'This account encrypts its settings. Update OpenZCAD to save them.'
+    );
+  }
   if (
     options.libraryEncrypted &&
     request.sealedSettings === undefined &&
@@ -1355,7 +1398,10 @@ export async function updateAppSettings(
       }
     };
   }
-  if (options.keepStoredReferenceDisplayUnit) {
+  // A display preference: an older client keeps the stored unit. It is not
+  // worth refusing a sealed write for, and the readable copy beside a record
+  // holds only the server part, so the stored unit is never carried there.
+  if (options.keepStoredReferenceDisplayUnit && !sealedOnly) {
     settings = {
       ...settings,
       sketching: {
@@ -1385,19 +1431,29 @@ export async function updateAppSettings(
   }
   const serialized = JSON.stringify(settings);
   const timestamp = nowIso();
-  // An encrypted library keeps its sealed record until a new one arrives (a
-  // device with locked keys still saves the sharing switch and the
-  // assistant's route); a readable account's whole settings are in
-  // `settings_json`, so any older sealed record is dropped.
-  const sealed = options.libraryEncrypted
-    ? (request.sealedSettings ?? current.sealed)
-    : null;
-  // The admitting session (`sessionGuard`) and, for a sealed record, the
-  // account key it was sealed under (`keyFence`): both hold in the write.
+  // A sealed record stays until a new one arrives (a device with locked keys
+  // still saves the sharing switch and the assistant's route) or a device
+  // that opened it stores the whole settings readable.
+  const sealed = sealedOnly ? (request.sealedSettings ?? current.sealed) : null;
+  // The admitting session (`sessionGuard`), for a sealed record the account
+  // key it was sealed under (`keyFence`), and for readable settings a
+  // library still not encrypted: all hold in the write. The rule was read
+  // before it, and another tab may have turned encryption on or off since.
+  // A record over one its device never opened needs the rule to hold: once
+  // the library is not encrypted, that one may be the only copy.
   const guard = sessionGuard(options.liveSession);
+  const rule = options.libraryRule;
+  const libraryFence =
+    rule && !sealedOnly
+      ? { sql: `NOT ${rule.sql}`, binds: rule.binds }
+      : rule &&
+          request.sealedSettings !== undefined &&
+          options.replacesSealedSettings === false
+        ? rule
+        : { sql: '1', binds: [] };
   const writeGuard = {
-    sql: `(${guard.sql}) AND (${keyFence.sql})`,
-    binds: [...guard.binds, ...keyFence.binds]
+    sql: `(${guard.sql}) AND (${keyFence.sql}) AND (${libraryFence.sql})`,
+    binds: [...guard.binds, ...keyFence.binds, ...libraryFence.binds]
   };
   const write = !sealedReady
     ? current.revision === 0
