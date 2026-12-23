@@ -458,21 +458,29 @@ export interface LocalAppSettingsRecord {
   base?: AccountSettingsBase;
 }
 
-/** Models `DEFAULT_APP_SETTINGS` named in earlier releases. */
+/** What `DEFAULT_APP_SETTINGS` named in earlier releases. */
 const FORMER_DEFAULT_MODELS = ['openai/gpt-5.6-terra', 'openai/gpt-5.6-sol'];
+const FORMER_DEFAULT_SIDEBAR_WIDTH = 252;
 
 /**
  * The defaults of the earlier release that stored `settings`, when nothing
- * was changed from them; today's otherwise.
+ * was changed from them; today's otherwise. Grid snap may differ: some of
+ * those releases had it off, but a copy does not say which one stored it, so
+ * "off" counts as chosen.
  */
 function defaultsBehind(settings: AppSettings): AppSettings {
   const former = copyDefaults();
   const { model } = settings.assistant;
   if (!FORMER_DEFAULT_MODELS.includes(model)) return former;
   former.assistant.model = model;
-  // Grid snap was off by default in some of the releases that named them.
-  former.sketching.snapEnabled = settings.sketching.snapEnabled;
-  return JSON.stringify(normalizeAppSettings(former)) ===
+  if (settings.layout.sidebarWidth === FORMER_DEFAULT_SIDEBAR_WIDTH)
+    former.layout.sidebarWidth = FORMER_DEFAULT_SIDEBAR_WIDTH;
+  const { snapEnabled } = settings.sketching;
+  const untouched = {
+    ...former,
+    sketching: { ...former.sketching, snapEnabled }
+  };
+  return JSON.stringify(normalizeAppSettings(untouched)) ===
     JSON.stringify(settings)
     ? former
     : copyDefaults();
@@ -611,6 +619,55 @@ export function saveLocalAppSettings(
     return true;
   } catch {
     return false;
+  }
+}
+
+const SHARING_CLICK_STORAGE_KEY = 'openzcad-sharing-click:v1';
+
+/**
+ * The newest click on Project sharing in this browser. Its tabs share it, as
+ * their copies of the settings cannot say which of two values is newer, nor
+ * whether an "on" was chosen in a tab or found there (ADR-024 amendment
+ * 2026-12-22).
+ */
+export interface SharingClick {
+  /** Rises with every click. */
+  n: number;
+  on: boolean;
+  /** Whose account it is for; null while this device knows of none. */
+  userId: string | null;
+  /**
+   * The account took it, or may have and had it undone since. From then on
+   * the switch follows the account.
+   */
+  settled: boolean;
+  /** The revisions named by saves of this browser still unanswered. */
+  sent: number[];
+  /** Nothing read from the account before this revision settles it. */
+  asOf: number;
+}
+
+export function loadSharingClick(): SharingClick | null {
+  try {
+    const click = record(
+      JSON.parse(window.localStorage.getItem(SHARING_CLICK_STORAGE_KEY) ?? '')
+    );
+    return typeof click.n === 'number' && Array.isArray(click.sent)
+      ? (click as unknown as SharingClick)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveSharingClick(click: SharingClick): void {
+  try {
+    window.localStorage.setItem(
+      SHARING_CLICK_STORAGE_KEY,
+      JSON.stringify(click)
+    );
+  } catch {
+    // The tab still knows it.
   }
 }
 

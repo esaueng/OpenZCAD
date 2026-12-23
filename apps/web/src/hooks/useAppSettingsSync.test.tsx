@@ -29,6 +29,7 @@ interface ControllerStub {
   takeAccountSettings: ReturnType<typeof vi.fn>;
   endSession: ReturnType<typeof vi.fn>;
   schedule: ReturnType<typeof vi.fn>;
+  noteEdit: ReturnType<typeof vi.fn>;
   rebaseUnsent: ReturnType<typeof vi.fn>;
   dispose: ReturnType<typeof vi.fn>;
   syncedRevision: number | null;
@@ -56,6 +57,7 @@ vi.mock('../lib/cloudSettingsAutosave', () => {
     readonly takeAccountSettings = vi.fn(() => true);
     readonly endSession = vi.fn();
     readonly schedule = vi.fn();
+    readonly noteEdit = vi.fn();
     readonly rebaseUnsent = vi.fn();
     readonly dispose = vi.fn();
 
@@ -438,6 +440,7 @@ describe('settings changes', () => {
     expect(result.current.syncedRevisionRef.current).toBeNull();
     expect(saveSettings).toHaveBeenCalledWith(next, null, expect.anything());
     expect(latestController().schedule).not.toHaveBeenCalled();
+    expect(latestController().noteEdit).toHaveBeenCalledWith(next);
     expect(setSettingsMessage).toHaveBeenCalledWith('Saved on this device.');
   });
 
@@ -520,6 +523,23 @@ describe('cloud session lifecycle', () => {
     act(() => result.current.syncCloudSettingsSession('u1', account));
     act(() => result.current.syncCloudSettingsSession('u2', null));
     expect(controller.endSession).toHaveBeenCalledTimes(2);
+  });
+
+  it('shares the newest sharing click with the other tabs', () => {
+    render();
+    const clicks = latestController().options.sharingClicks!;
+    const click = {
+      n: 1,
+      on: false,
+      userId: 'u1',
+      settled: false,
+      sent: [],
+      asOf: 0
+    };
+    clicks.save(click);
+    render();
+    expect(latestController().options.sharingClicks!.load()).toEqual(click);
+    window.localStorage.clear();
   });
 
   it('hands an account read to the autosave with what the page shows', () => {

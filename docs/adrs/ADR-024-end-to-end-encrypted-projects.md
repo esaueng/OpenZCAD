@@ -6149,20 +6149,35 @@ had their access to encrypted projects back (#3343 closed two of the ways).
 - **The same field on two devices.** The later save wins. Turning sharing on
   again on purpose therefore works from any device.
 - **An unanswered save.** It may have landed, so what it sent is kept beside
-  the base until an answer comes: a field set back to its old value
-  meanwhile is still an edit.
+  the base until the device takes the account at a later revision: a field
+  set back to its old value meanwhile is still an edit, and nothing is
+  called saved.
+- **Project sharing follows the newest click.** Tabs of one browser share the
+  stored copy, so a value found there does not say who chose it, or when.
+  The browser therefore keeps its newest click on the switch beside the copy
+  (`openzcad-sharing-click:v1`), and every tab asks it before it merges and
+  before it sends. An "on" is sent only while it is the newest click and no
+  save has settled it; an "off" is an edit until a save with it is answered,
+  whichever tab clicked it. An answered save settles a click: the switch
+  then follows the account in every tab.
+- **An "on" that may have been undone.** The click also lists the revisions
+  named by unanswered saves. Once the account is past the one such a save
+  would have left, sharing may have been on and been turned off since, so an
+  account that has it off settles the click as undone. The switch then shows
+  off, and turning it on again works. A refused save is taken off the list.
 - **Another account.** Settings left on a device by one account, saved or
   not, never go to the next one that signs in there. That account's own
   settings replace them.
 - **A device that took no account's settings yet** compares its copy with the
   defaults. Signing in with nothing changed there saves nothing. An account
-  that holds no settings receives the device's.
+  that holds no settings, at revision 0, receives the device's, changed or
+  not.
 - **Copies stored before this change** have no base. One in step with the
   account is its own base. An unsaved one is compared with what its account
   last held, as far as the device kept that, or else with the defaults (an
-  earlier release's when it matches those exactly); its sharing switch
-  always with the default, on. So a stored "on" never outranks the
-  account's "off", and a stored "off" is kept.
+  earlier release's model and sidebar width when it matches those); its
+  sharing switch always with the default, on. So a stored "on" never
+  outranks the account's "off", and a stored "off" is kept.
 - **Sealed settings.** While a device cannot open the record, its base holds
   the readable part as the Worker has it and the device's own values for the
   rest. A locked save moves the readable part of the base, the sharing
@@ -6173,4 +6188,19 @@ had their access to encrypted projects back (#3343 closed two of the ways).
 
 - A browser tab still running an earlier version uploads its whole copy
   until it reloads.
+- A tab that opened with another tab's unsaved edit sends it too, even after
+  that tab has undone it, for anything but the sharing switch.
+- An "on" that never reached the account is still sent after another device
+  turned sharing on and off, as the later save. So is one set back after an
+  "off" whose answer was lost, when the account moved by one revision: that
+  "off" may be either device's.
+- An "on" that only restores what the tab last read from the account is no
+  edit there, so an "off" saved meanwhile wins over it, by another tab too.
+- An earlier version still open in another tab keeps no clicks: an "on" from
+  it can be dropped as undone, and an "off" it left unsaved as outdated.
+- Some earlier releases had grid snap off by default. A copy does not say
+  which release stored it, so snap off counts as chosen, and an untouched
+  copy from one of those turns snap off in the account.
+- A tab that stores its copy replaces an edit another tab left unsaved, other
+  than a sharing "off". The edit is lost if that tab was closed.
 - A list, such as the hidden relation glyphs, is one field.

@@ -10,7 +10,9 @@ import {
   assumedSettingsBase,
   defaultAppSettings,
   loadLocalAppSettingsRecord,
-  saveLocalAppSettings
+  loadSharingClick,
+  saveLocalAppSettings,
+  saveSharingClick
 } from '../lib/appSettings';
 import type { AccountSettingsRead } from '../lib/api';
 import {
@@ -202,6 +204,7 @@ export function useAppSettingsSync({
       initialSettings: appSettingsRef.current,
       initialSyncedRevision: syncedRevisionRef.current,
       initialBase: settingsBaseRef.current,
+      sharingClicks: { load: loadSharingClick, save: saveSharingClick },
       api,
       onAccountSettings(response) {
         callbacksRef.current.onAccountSettings(response);
@@ -355,6 +358,7 @@ export function useAppSettingsSync({
     if (isCloudEnabled() && controller) {
       controller.schedule(next);
     } else {
+      controller?.noteEdit(next);
       syncedRevisionRef.current = null;
       saveLocalAppSettings(next, null, settingsBaseRef.current);
     }

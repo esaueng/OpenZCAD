@@ -18,8 +18,10 @@ import {
   loadLocalAppSettings,
   loadLocalAppSettingsFor,
   loadLocalAppSettingsRecord,
+  loadSharingClick,
   normalizeAppSettings,
   saveLocalAppSettings,
+  saveSharingClick,
   SETTINGS_MERGE_STATE_PREFIX
 } from '../apps/web/src/lib/appSettings';
 import {
@@ -508,6 +510,25 @@ describe('application settings', () => {
     expect(clean?.syncedRevision).toBe(7);
   });
 
+  it('keeps the newest sharing click through a save of the settings', () => {
+    expect(loadSharingClick()).toBeNull();
+    const click = {
+      n: 2,
+      on: false,
+      userId: 'user_a',
+      settled: false,
+      sent: [5],
+      asOf: 4
+    };
+    saveSharingClick(click);
+    saveLocalAppSettings(DEFAULT_APP_SETTINGS, 5);
+    expect(loadSharingClick()).toEqual(click);
+    for (const junk of ['{', 'null', '{"n":2}']) {
+      window.localStorage.setItem('openzcad-sharing-click:v1', junk);
+      expect(loadSharingClick()).toBeNull();
+    }
+  });
+
   it('round-trips what the account held, and whose account it was', () => {
     const base = {
       userId: 'user_a',
@@ -568,18 +589,23 @@ describe('application settings', () => {
     });
 
     it.each([
-      ['openai/gpt-5.6-terra', true],
-      ['openai/gpt-5.6-sol', false],
-      ['openai/gpt-5.6-sol', true]
+      ['openai/gpt-5.6-terra', 252],
+      ['openai/gpt-5.6-sol', 252],
+      ['openai/gpt-5.6-sol', 232]
     ])(
-      'reads the defaults of an earlier release (%s, grid snap %s) as untouched',
-      (model, snap) => {
+      'reads the defaults of an earlier release as untouched (%s, sidebar %s)',
+      (model, sidebarWidth) => {
         const former = defaultAppSettings();
         former.assistant.model = model;
-        former.sketching.snapEnabled = snap;
+        former.layout.sidebarWidth = sidebarWidth;
         expect(stored(former, null).settings).toEqual(former);
 
-        // Beside a change, the model may have been chosen as well.
+        // Off by default in some of those, but it may have been chosen.
+        const unsnapped = deepClone(former);
+        unsnapped.sketching.snapEnabled = false;
+        expect(stored(unsnapped, null).settings).toEqual(former);
+
+        // Beside another change, the rest may have been chosen as well.
         former.general.defaultUnits = 'inch';
         expect(stored(former, null).settings).toEqual(defaultAppSettings());
       }
