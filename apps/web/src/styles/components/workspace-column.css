@@ -452,12 +452,13 @@
 
 /* Past 960px the lane ends at the cube, 312px wide at 1280px between two
    docks: a line longer than that wraps rather than lose its last words
-   ("Parameter Depth was…", "Click the piece to remove, up to i…"). It
-   still reads on one line wherever the lane holds it, and the rows above
-   lift by its real height (WorkspaceReadout). */
+   ("Click the piece to remove, up to i…"). It still reads on one line
+   wherever the lane holds it, and the rows above lift by its real height
+   (WorkspaceReadout). A refusal keeps its one line: its Why? opens the
+   whole of it (U13 owner decision 8). */
 @media (min-width: 961px) {
   .app-shell:not([data-shell='compact'])
-    .workspace-toast
+    .workspace-toast:not(.is-refusal)
     .workspace-toast-pill
     .workspace-toast-body
     > span:not(.workspace-toast-more) {
