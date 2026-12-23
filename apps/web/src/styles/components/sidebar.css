@@ -444,7 +444,7 @@
   justify-self: end;
 }
 
-.param-row:has(> .row-delete) > .param-name-button {
+.param-row:has(> .row-delete) > :is(.param-name-button, .param-name-editor) {
   margin-right: 26px;
 }
 
