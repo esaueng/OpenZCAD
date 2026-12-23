@@ -184,10 +184,10 @@
    The chip lets clicks through between glyphs; each glyph is a button that
    selects its relation. Box sizes match RELATION_GLYPH_PX and
    RELATION_GLYPH_GAP_PX there, which the layout reserves without measuring.
-   They stay 16 px: the constraint list offers every glyph's action at full
-   target size. A finger gets the clear space the layout keeps round a chip
-   as well (its standoff), and no more: the line or point the relation holds
-   starts right past it. */
+   They stay 16 px and take a finger from 44: towards the line or point the
+   relation holds only the clear space the layout keeps round a chip (its
+   standoff), so a tap on that line still picks it, and the rest on the side
+   the chip stands away to (`data-away`, components/viewer/sketchRelations.ts). */
 .sketch-relation-chip {
   display: inline-flex;
   gap: 2px;
@@ -223,15 +223,39 @@
   .sketch-relation-glyph::after {
     content: '';
     position: absolute;
-    inset: -7px -2px;
+    inset: -14px -2px;
   }
 
   .sketch-relation-glyph:first-child::after {
-    left: -7px;
+    left: -14px;
   }
 
   .sketch-relation-glyph:last-child::after {
+    right: -14px;
+  }
+
+  [data-away~='up'] > .sketch-relation-glyph::after {
+    inset-block: -21px -7px;
+  }
+
+  [data-away~='down'] > .sketch-relation-glyph::after {
+    inset-block: -7px -21px;
+  }
+
+  [data-away~='left'] > .sketch-relation-glyph:first-child::after {
+    left: -21px;
+  }
+
+  [data-away~='left'] > .sketch-relation-glyph:last-child::after {
     right: -7px;
+  }
+
+  [data-away~='right'] > .sketch-relation-glyph:first-child::after {
+    left: -7px;
+  }
+
+  [data-away~='right'] > .sketch-relation-glyph:last-child::after {
+    right: -21px;
   }
 }
 

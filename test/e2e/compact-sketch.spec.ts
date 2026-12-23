@@ -1,6 +1,7 @@
 import type { Locator, Page } from '@playwright/test';
 import { COMPACT_ENTRIES } from '../../apps/web/src/lib/actions/registry';
 import {
+  allToolsTile,
   compactModePill,
   expectCompactWorkspace,
   expectReachable,
@@ -59,10 +60,7 @@ async function sketchOnTop(page: Page) {
     .getByRole('group', { name: 'Build tray' })
     .getByRole('button', { name: 'All tools' })
     .tap();
-  await sheet(page)
-    .getByRole('region', { name: 'Create' })
-    .getByRole('button', { name: 'Sketch', exact: true })
-    .tap();
+  await allToolsTile(page, 'Create', 'Sketch').tap();
   await sheet(page).getByRole('button', { name: 'Top (XY)' }).tap();
   await expect(sketchTools(page)).toBeVisible({ timeout: 30_000 });
 }
@@ -733,6 +731,140 @@ test.describe('the compact sketch', () => {
       await expect(finishSpline).toHaveCount(0);
     });
   }
+
+  test('marks its types beside the icon, shows that its row goes on, and covers what scrolls under its page tabs', async ({
+    page
+  }) => {
+    await openCompact(page, SIZES[0]);
+    await sketchOnTop(page);
+    // The corner mark of a tool with types stood on the last letter of
+    // "Circle" and "Curve" once the tray had words (v-iphone-7).
+    const marks = await sketchTools(page).evaluate((row) =>
+      [...row.querySelectorAll<HTMLElement>('.has-types')].map((tool) => {
+        const at = tool.getBoundingClientRect();
+        const mark = getComputedStyle(tool, '::before');
+        const text = document.createRange();
+        text.selectNodeContents(tool.querySelector('.compact-tray-caption')!);
+        return {
+          word: tool.textContent,
+          clear:
+            text.getBoundingClientRect().top -
+            (at.top + parseFloat(mark.top) + parseFloat(mark.height))
+        };
+      })
+    );
+    expect(marks.length).toBeGreaterThanOrEqual(3);
+    for (const { word, clear } of marks)
+      expect(clear, String(word)).toBeGreaterThanOrEqual(0);
+    // Part of a chip shows at the row's end where more follow (iphone-23).
+    const cut = await page.locator('.compact-sketch-tools').evaluate((row) => {
+      const end = row.getBoundingClientRect().right;
+      return [...row.children]
+        .map((chip) => chip.getBoundingClientRect())
+        .filter((chip) => chip.left < end && chip.right > end + 1)
+        .map((chip) => (end - chip.left) / chip.width);
+    });
+    expect(cut).toHaveLength(1);
+    expect(cut[0]).toBeGreaterThan(0.3);
+    expect(cut[0]).toBeLessThan(0.7);
+
+    await openAllSketchTools(page);
+    await sheet(page)
+      .getByRole('group', { name: 'Sketch tools page' })
+      .getByRole('button', { name: 'Constraints' })
+      .tap();
+    await waitForSheetToSettle(page);
+    // Rows scrolled past the tabs showed in a strip above them (v-iphone-8).
+    const over = await page.locator('.compact-sketch-parts').evaluate((bar) => {
+      let body = bar.parentElement!;
+      while (body.scrollHeight <= body.clientHeight || body.scrollTop !== 0)
+        body = body.parentElement!;
+      body.scrollTop = 40;
+      const top = body.getBoundingClientRect().top;
+      const tabs = bar.firstElementChild!.getBoundingClientRect();
+      const seen = [];
+      for (let y = Math.ceil(top) + 0.5; y < tabs.top; y += 1)
+        for (const x of [tabs.left + 2, tabs.left + tabs.width / 2])
+          seen.push(bar.contains(document.elementFromPoint(x, y)));
+      return { scrolled: body.scrollTop, seen };
+    });
+    expect(over.scrolled).toBe(40);
+    expect(over.seen.length).toBeGreaterThan(0);
+    expect(over.seen).not.toContain(false);
+  });
+
+  test('gives a relation glyph a finger’s target away from the line it holds', async ({
+    page
+  }) => {
+    await openCompact(page, SIZES[0]);
+    await sketchOnTop(page);
+    await tapTool(page, 'Rectangle');
+    await tapPlane(page, [
+      [-10, -6],
+      [10, 6]
+    ]);
+    await expectMoreThan(page, 0);
+    await openAllSketchTools(page);
+    await sheet(page)
+      .getByRole('group', { name: 'Sketch tools page' })
+      .getByRole('button', { name: 'Settings' })
+      .tap();
+    await sheet(page)
+      .getByRole('combobox', { name: 'Relation glyphs', exact: true })
+      .selectOption('always');
+    await sheet(page)
+      .getByRole('button', { name: 'Close sheet', exact: true })
+      .tap();
+    await waitForSheetToSettle(page);
+    const glyphs = page.locator(
+      '.sketch-relation-chip:not([style*="hidden"]) .sketch-relation-glyph'
+    );
+    await expect(glyphs).toHaveCount(8);
+    const reach = await glyphs.evaluateAll((elements) =>
+      elements.map((glyph) => {
+        const box = glyph.getBoundingClientRect();
+        const centre = [box.x + box.width / 2, box.y + box.height / 2] as const;
+        const far = (dx: number, dy: number) => {
+          let last = 0;
+          for (let step = 0.5; step < 40; step += 0.5) {
+            const at = document.elementFromPoint(
+              centre[0] + dx * step,
+              centre[1] + dy * step
+            );
+            if (at !== glyph) break;
+            last = step;
+          }
+          return last;
+        };
+        const away = glyph.parentElement!.dataset.away ?? '';
+        const [up, down, left, right] = [
+          far(0, -1),
+          far(0, 1),
+          far(-1, 0),
+          far(1, 0)
+        ];
+        return {
+          name: glyph.getAttribute('aria-label'),
+          away,
+          wide: left + right,
+          tall: up + down,
+          // Towards the geometry: no more than the chip's standoff.
+          near: Math.max(
+            away.includes('up') ? down : 0,
+            away.includes('down') ? up : 0,
+            away.includes('left') ? right : 0,
+            away.includes('right') ? left : 0
+          )
+        };
+      })
+    );
+    for (const glyph of reach) {
+      expect(glyph.away, String(glyph.name)).not.toBe('');
+      expect(glyph.wide, String(glyph.name)).toBeGreaterThanOrEqual(42);
+      expect(glyph.tall, String(glyph.name)).toBeGreaterThanOrEqual(42);
+      expect(glyph.near, String(glyph.name)).toBeLessThanOrEqual(15);
+    }
+  });
 
   test('keeps Undo and Redo inside the sketch, even an empty one (audit #6)', async ({
     page

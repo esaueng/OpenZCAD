@@ -971,22 +971,24 @@ function SketchToolsPage(props: CompactSketchTrayProps & { onDone(): void }) {
   };
   return (
     <>
-      <div
-        className="compact-sketch-parts oz-segmented"
-        role="group"
-        aria-label="Sketch tools page"
-      >
-        {TOOLS_PARTS.map((entry) => (
-          <button
-            key={entry.part}
-            type="button"
-            className={`oz-segment${part === entry.part ? ' is-active' : ''}`}
-            aria-pressed={part === entry.part}
-            onClick={() => setPart(entry.part)}
-          >
-            {entry.label}
-          </button>
-        ))}
+      <div className="compact-sketch-parts">
+        <div
+          className="oz-segmented"
+          role="group"
+          aria-label="Sketch tools page"
+        >
+          {TOOLS_PARTS.map((entry) => (
+            <button
+              key={entry.part}
+              type="button"
+              className={`oz-segment${part === entry.part ? ' is-active' : ''}`}
+              aria-pressed={part === entry.part}
+              onClick={() => setPart(entry.part)}
+            >
+              {entry.label}
+            </button>
+          ))}
+        </div>
       </div>
       {part === 'modify' ? (
         <>

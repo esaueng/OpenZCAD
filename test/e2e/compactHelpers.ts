@@ -469,3 +469,14 @@ export async function dropTapAfterFling(page: Page) {
     }
   });
 }
+
+/**
+ * A tool's tile in the open All tools sheet. It stands once: in its group,
+ * or in the leading Pinned or Recent row, which takes it out of its group.
+ */
+export function allToolsTile(page: Page, group: string, label: string) {
+  return page
+    .locator('.compact-sheet')
+    .getByRole('region', { name: new RegExp(`^(?:Pinned|Recent|${group})$`) })
+    .getByRole('button', { name: label, exact: true });
+}

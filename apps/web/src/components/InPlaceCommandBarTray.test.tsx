@@ -113,9 +113,15 @@ describe('an in-place command drawn as the compact tray (U12 slice 4)', () => {
     );
     const row = container.querySelector<HTMLElement>('.compact-tray-row')!;
     expect(visibleWords(row)).toEqual(['Drag', 'arrows', 'Auto', 'Done']);
+    const options = within(row).getByRole('button', {
+      name: 'Extrude options, Auto'
+    });
+    // The picture every other command's Options has: "Auto" alone did not
+    // say it opens anything (iphone-7).
+    expect(options.querySelector('.lucide-sliders-horizontal')).not.toBeNull();
     expect(
-      within(row).getByRole('button', { name: 'Extrude options, Auto' })
-    ).toBeInTheDocument();
+      options.querySelector('.compact-tray-options-word')
+    ).toHaveTextContent(/^Auto$/);
   });
 
   it('opens its Options in the flow under the row and asks the sheet for room', () => {

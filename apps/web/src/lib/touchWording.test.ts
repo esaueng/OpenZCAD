@@ -1,4 +1,7 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { shownProjectName } from './demoDefinitions';
 import { statusLead, tapWording, touchWording } from './touchWording';
 
 describe('tapWording (U12)', () => {
@@ -106,5 +109,16 @@ describe('statusLead', () => {
         'Fixture plate · rev 2'
       )
     ).toEqual({ lead: text.slice(0, -1), rest: ' · Saved to Files' });
+  });
+
+  it('names the sample that opened, whose stored name has a separator in it', () => {
+    // "Demo · Scissors ready — explore its parts…" was cut inside the name:
+    // the notice said only "Demo" (v-iphone-6).
+    const status = `${shownProjectName('Demo · Scissors')} ready · Explore its parts and pivot in Assemble`;
+    expect(statusLead(status).lead).toBe('Scissors ready');
+    const app = readFileSync(resolve(__dirname, '../App.tsx'), 'utf8');
+    expect(app).toContain(
+      '`${shownProjectName(definition.name)} ready · Explore its parts and pivot in Assemble`'
+    );
   });
 });

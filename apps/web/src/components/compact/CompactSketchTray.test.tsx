@@ -419,6 +419,9 @@ describe('the compact sketch', () => {
     expect(
       within(palette).getByRole('checkbox', { name: 'Show adaptive grid' })
     ).toBeChecked();
+    // Settings go on and off by the app's switch, as on Display.
+    for (const box of within(palette).getAllByRole('checkbox'))
+      expect(box).toHaveClass('oz-switch');
     // The keyboard's snapping keys are not offered to a finger.
     expect(within(palette).queryByText(/Tab cycles overlaps/)).toBeNull();
   });

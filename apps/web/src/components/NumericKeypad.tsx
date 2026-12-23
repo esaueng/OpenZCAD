@@ -1484,6 +1484,39 @@ function NumericKeypadControl({
       .filter(Boolean)
       .join(' ') || undefined;
   const applyName = `Apply ${label.toLowerCase()}`;
+  // In a running tool's tray its Done stands just over the keypad, and
+  // finishes the tool. This one takes the value and puts the keypad away, so
+  // there it wears that picture rather than a second tick.
+  const underDone = overlayHost?.closest('.in-place-command') != null;
+  // On a phone it is the pad's own last key, where a thumb ends. With the
+  // keys folded, or the system's keyboard up over them, it stands by the
+  // value as it does on the stage.
+  const commitInPad = overlayHost !== null && gridOpen && !systemKeyboard;
+  // Named, not just ticked: a bare checkmark makes the user guess what it
+  // applies, and the name is the same one assistive tech reads.
+  const commitButton = (
+    <button
+      type="button"
+      className="keypad-commit"
+      aria-label={applyName}
+      disabled={state !== 'ready'}
+      title={
+        state === 'ready'
+          ? `${applyName} (Enter)`
+          : state === 'checking'
+            ? 'Checking the value…'
+            : applyName
+      }
+      aria-describedby={describedBy}
+      onClick={commit}
+    >
+      {underDone ? (
+        <ChevronDown size={20} aria-hidden="true" />
+      ) : (
+        <Check size={commitInPad ? 20 : 16} aria-hidden="true" />
+      )}
+    </button>
+  );
   const helpText =
     request.unitKind === 'length'
       ? 'Type units or expressions: 2cm, 1in'
@@ -1495,8 +1528,7 @@ function NumericKeypadControl({
       className="numeric-keypad"
       data-state={choosingRim ? 'choice-required' : state}
       data-grid={gridOpen ? 'open' : 'closed'}
-      // One of a command's values: its Done stands over the keypad.
-      data-command-value={overlayHost && onStep ? '' : undefined}
+      data-under-done={underDone ? '' : undefined}
       // The tag at the pick steps aside while the control carries it.
       data-operation={operationShown === null ? undefined : ''}
       role="dialog"
@@ -1698,25 +1730,7 @@ function NumericKeypadControl({
         >
           <Ellipsis size={15} aria-hidden="true" />
         </button>
-        {/* Named, not just ticked: a bare checkmark makes the user guess what
-            it applies, and the name is the same one assistive tech reads. */}
-        <button
-          type="button"
-          className="keypad-commit"
-          aria-label={applyName}
-          disabled={state !== 'ready'}
-          title={
-            state === 'ready'
-              ? `${applyName} (Enter)`
-              : state === 'checking'
-                ? 'Checking the value…'
-                : applyName
-          }
-          aria-describedby={describedBy}
-          onClick={commit}
-        >
-          <Check size={16} aria-hidden="true" />
-        </button>
+        {commitInPad ? null : commitButton}
       </div>
       {placement === 'sheet' && state === 'ready' && onShowFullModel && (
         <div className="keypad-section-recovery">
@@ -1933,6 +1947,7 @@ function NumericKeypadControl({
                 Next
               </button>
             ) : null}
+            {commitInPad ? commitButton : null}
           </div>
         </div>
       )}

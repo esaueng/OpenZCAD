@@ -1,12 +1,25 @@
 import { LayoutGrid } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { compactToolLabel, trayTools } from '../../lib/compactTray';
+import type { SelectionCalloutVerb } from '../../lib/selectionCallout';
 import { TOOL_META, toolDisabledReason, toolTitle } from '../../lib/tools';
 import { verbIcon } from '../SelectionRail';
 import type { CompactBuildProps } from './compactSlots';
 import { TrayCaption, TrayTrailing } from './CompactTray';
 import { trayVerbLabel } from './shortLabels';
 import { TOOL_NAME_ATTRIBUTE, TOOL_NAMES_SIDE_ATTRIBUTE } from './ToolNames';
+
+/**
+ * A verb as the tray draws it. A face's Fillet and Chamfer wear the same
+ * icons as those tools do at rest and in All tools: the outline glyphs say
+ * "this face's edges" beside the rail's full names, but over the one word
+ * they read as two other tools, and nothing else here shares the picture.
+ */
+function trayIcon(verb: SelectionCalloutVerb): ReactNode {
+  if (verb.id === 'action:fillet-face-edges') return TOOL_META.fillet.icon;
+  if (verb.id === 'action:chamfer-face-edges') return TOOL_META.chamfer.icon;
+  return verbIcon(verb);
+}
 
 /** How long a disabled verb's reason stays after the tap that asked. */
 export const TRAY_REASON_MS = 4000;
@@ -118,7 +131,7 @@ export function ContextTray({
                       } else showReason(verb.title || `${verb.label} is off`);
                     }}
                   >
-                    {verbIcon(verb)}
+                    {trayIcon(verb)}
                     {iconOnly ? null : (
                       <TrayCaption label={trayVerbLabel(verb)} />
                     )}

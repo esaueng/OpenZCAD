@@ -1797,6 +1797,9 @@ export function SketchPaletteContent({
   const snapRefusal = useTypedRefusal();
   const patchSettings = (patch: Partial<AppSettings['sketching']>) =>
     onSettings({ ...settings, ...patch });
+  // The compact sheet's page (the only one that asks for a part) switches its
+  // settings as every other page there does; the desktop palette ticks boxes.
+  const toggle = part ? 'oz-switch' : undefined;
   return (
     <div className="sketch-palette-content">
       {part === 'constraints' ? null : (
@@ -1806,6 +1809,7 @@ export function SketchPaletteContent({
             <label>
               <input
                 type="checkbox"
+                className={toggle}
                 checked={settings.gridVisible}
                 onChange={(event) =>
                   patchSettings({
@@ -1844,6 +1848,7 @@ export function SketchPaletteContent({
             <label>
               <input
                 type="checkbox"
+                className={toggle}
                 checked={settings.geometrySnapEnabled}
                 onChange={(event) =>
                   patchSettings({
@@ -1856,6 +1861,7 @@ export function SketchPaletteContent({
             <label>
               <input
                 type="checkbox"
+                className={toggle}
                 checked={settings.inferenceEnabled}
                 onChange={(event) =>
                   patchSettings({
@@ -1868,6 +1874,7 @@ export function SketchPaletteContent({
             <label>
               <input
                 type="checkbox"
+                className={toggle}
                 checked={settings.autoConstrain}
                 onChange={(event) =>
                   patchSettings({
@@ -1880,6 +1887,7 @@ export function SketchPaletteContent({
             <label>
               <input
                 type="checkbox"
+                className={toggle}
                 checked={settings.snapHints}
                 onChange={(event) =>
                   patchSettings({
@@ -1892,6 +1900,7 @@ export function SketchPaletteContent({
             <label>
               <input
                 type="checkbox"
+                className={toggle}
                 checked={settings.snapEnabled}
                 onChange={(event) =>
                   patchSettings({

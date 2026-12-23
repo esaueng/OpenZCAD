@@ -6,6 +6,7 @@ import {
 import { toUserId, type ProjectDocument } from '@openzcad/shared';
 import type { Locator, Page } from '@playwright/test';
 import {
+  allToolsTile,
   expectCompactWorkspace,
   newCompactProject,
   preferCompact,
@@ -96,10 +97,7 @@ async function circleSketch(page: Page) {
     .getByRole('group', { name: 'Build tray' })
     .getByRole('button', { name: 'All tools' })
     .tap();
-  await sheet(page)
-    .getByRole('region', { name: 'Create' })
-    .getByRole('button', { name: 'Sketch', exact: true })
-    .tap();
+  await allToolsTile(page, 'Create', 'Sketch').tap();
   await sheet(page).getByRole('button', { name: 'Top (XY)' }).tap();
   await expect(sketchTools(page)).toBeVisible({ timeout: 30_000 });
   await sketchTools(page)

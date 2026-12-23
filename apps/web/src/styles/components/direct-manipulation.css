@@ -1321,7 +1321,7 @@
   font-size: var(--fs-sm);
 }
 
-.sketch-palette input[type='checkbox'] {
+.sketch-palette input[type='checkbox']:not(.oz-switch) {
   width: 15px;
   height: 15px;
   margin: 0;

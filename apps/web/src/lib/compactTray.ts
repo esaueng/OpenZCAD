@@ -91,20 +91,22 @@ export interface AllToolsSection {
 
 /**
  * The All tools sheet's sections: the pinned or recent row first, then the
- * five groups in palette order. A search keeps the tools whose name, short
- * name, group or hint matches, and drops the leading row (its tools are in
- * their groups too) and every group left empty.
+ * five groups in palette order with the rest. A tool stands once: Sketch, Box
+ * and Cylinder pinned, and again in Create one row below, read as six tools.
+ * A search keeps the tools whose name, short name, group or hint matches, all
+ * in their groups, and drops the leading row and every group left empty.
  */
 export function allToolsSections(
   query: string,
   lead: { label: string; tools: readonly ToolId[] } | null
 ): AllToolsSection[] {
   const needle = query.trim().toLowerCase();
+  const led = new Set(needle ? [] : lead?.tools);
   const groups = TOOL_GROUPS.map((group) => ({
     id: group.id,
     label: group.label,
     tools: group.tools.filter((tool) => {
-      if (!needle) return true;
+      if (!needle) return !led.has(tool);
       const meta = TOOL_META[tool];
       return [
         meta.label,

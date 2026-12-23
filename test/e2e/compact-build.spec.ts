@@ -7,6 +7,7 @@ import {
 import { toUserId, type ProjectDocument } from '@openzcad/shared';
 import type { Locator, Page } from '@playwright/test';
 import {
+  allToolsTile,
   expectCompactWorkspace,
   expectReachable,
   expectStatusClearOfSheet,
@@ -127,18 +128,15 @@ async function openAllTools(page: Page) {
   ).toBeVisible();
 }
 
-/** Launches `label` from its group in the All tools sheet. */
+/** Launches `label` from the All tools sheet. */
 async function launchFromAllTools(page: Page, group: string, label: string) {
   await openAllTools(page);
-  await sheet(page)
-    .getByRole('region', { name: group })
-    .getByRole('button', { name: label, exact: true })
-    .tap();
+  await allToolsTile(page, group, label).tap();
   await expect(toolRow(page)).toBeVisible();
 }
 
 /**
- * Launches `label` from its group in the All tools sheet, for a tool whose
+ * Launches `label` from the All tools sheet, for a tool whose
  * flow does not run in the tray row (Sketch picks its plane in the sheet).
  */
 async function launchFromAllToolsDirect(
@@ -147,10 +145,7 @@ async function launchFromAllToolsDirect(
   label: string
 ) {
   await openAllTools(page);
-  await sheet(page)
-    .getByRole('region', { name: group })
-    .getByRole('button', { name: label, exact: true })
-    .tap();
+  await allToolsTile(page, group, label).tap();
 }
 
 /** Every target in the compact flow at least 44 px either way. */

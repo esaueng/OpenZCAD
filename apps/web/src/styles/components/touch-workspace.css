@@ -869,9 +869,6 @@
   flex: 1 1 112px;
   min-width: 96px;
   max-width: 220px;
-  height: var(--compact-target);
-  margin: 0;
-  accent-color: var(--color-accent);
   touch-action: none;
 }
 
@@ -1037,7 +1034,10 @@
 }
 
 /* Share the slider's column with its readout on a phone. The range still
-   receives touches over the full height, including through the readout. */
+   receives touches over the full height, including through the readout. Its
+   track and thumb are drawn here (viewer.css), not by the browser: Chrome
+   paints its own track in the middle of the box whatever the padding, so
+   the thumb stood above it. */
 .inspect-section-bar.is-compact:has(.inspect-section-slider):not(
     :has(.is-warning)
   ) {

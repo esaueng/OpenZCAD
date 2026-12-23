@@ -1421,6 +1421,37 @@
 /* A running tool's Options, in a row of filled Cancel and Done. */
 .compact-tray-button.compact-tray-options {
   background: var(--color-surface-2);
+  font-size: var(--fs-sm);
+}
+
+/* What the operation came to stands under the icon, as a word does in every
+   tray. Beside it the chip reached the middle of a 430pt row, where a finger
+   takes the sheet to raise it, and a button there keeps the press. */
+.compact-tray-options:has(> .compact-tray-options-word) {
+  flex-direction: column;
+  gap: 1px;
+  padding-inline: 6px;
+}
+
+.compact-tray-options:has(> .compact-tray-options-word) svg {
+  width: 18px;
+  height: 18px;
+}
+
+.compact-tray-options-word {
+  font-size: var(--fs-tab);
+  font-weight: var(--fw-semibold);
+  line-height: 12px;
+  white-space: nowrap;
+}
+
+/* The narrowest rows, and the side sheet of a phone that small held
+   landscape, have no room for "New body": the step was cut to "Drag arr…". */
+@media (max-width: 359px),
+  (orientation: landscape) and (max-height: 500px) and (max-width: 719px) {
+  .compact-tray-options-word {
+    display: none;
+  }
 }
 
 /* Every other tool, behind one button: the accent marks the way there. */
@@ -2097,9 +2128,10 @@
   min-height: var(--compact-target);
 }
 
-/* Backspace stands as a fifth column beside the digits, the four rows
-   tall, rather than a 44px row of its own under them: the pad is a row
-   shorter and keeps that much more of the model in view (space review). */
+/* What works on the value stands as a fifth column beside the digits rather
+   than a row of its own under them: the pad is a row shorter and keeps that
+   much more of the model in view (space review). Backspace is two rows of
+   it, and what takes the value ends it, where the thumb is. */
 .app-shell[data-shell='compact'] .numeric-keypad .keypad-grid {
   grid-template-columns: repeat(4, minmax(0, 1fr)) minmax(
       var(--compact-target),
@@ -2107,21 +2139,45 @@
     );
 }
 
-.app-shell[data-shell='compact'] .numeric-keypad .keypad-key.is-backspace {
-  grid-column: 5;
-  grid-row: 1 / span 4;
-}
-
-/* With another value to type, the column is shared with Next. */
 .app-shell[data-shell='compact']
   .numeric-keypad
-  .keypad-key.is-backspace:not(:last-child) {
+  .keypad-grid
+  > :is(.is-backspace, .is-next, .keypad-commit) {
+  grid-column: 5;
+  grid-row: 3 / span 2;
+  width: auto;
+  height: auto;
+}
+
+.app-shell[data-shell='compact']
+  .numeric-keypad
+  .keypad-grid
+  > .keypad-key.is-backspace {
   grid-row: 1 / span 2;
 }
 
-.app-shell[data-shell='compact'] .numeric-keypad .keypad-key.is-next {
-  grid-column: 5;
-  grid-row: 3 / span 2;
+/* With the system's keyboard up, or on an iPad's stage, the confirm stands by
+   the value, and Backspace has the column. */
+.app-shell[data-shell='compact']
+  .numeric-keypad
+  .keypad-grid
+  > .is-backspace:last-child {
+  grid-row: 1 / span 4;
+}
+
+.app-shell[data-shell='compact']
+  .numeric-keypad
+  .keypad-grid
+  > .is-next:has(+ .keypad-commit) {
+  grid-row: 3;
+}
+
+.app-shell[data-shell='compact']
+  .numeric-keypad
+  .keypad-grid
+  > .is-next
+  + .keypad-commit {
+  grid-row: 4;
 }
 
 /* Held landscape the units stand beside the keys rather than over them, so
@@ -2153,10 +2209,10 @@
   }
 }
 
-/* The command's Done, just above, is the one filled confirm: this tick only
-   puts the keypad away. */
+/* The command's Done, just above, is the one filled confirm: this only puts
+   the keypad away. */
 .app-shell[data-shell='compact']
-  .numeric-keypad[data-command-value]
+  .numeric-keypad[data-under-done]
   .keypad-commit:not(:disabled) {
   background: var(--color-surface);
   color: var(--color-text);
@@ -2875,6 +2931,65 @@
       transform var(--dur-fast) var(--ease-out);
   }
 
+  /* A row that scrolls says so with a chip cut in half at its end: broken
+     between two, it looked complete, and the fade fell on nothing. Each chip
+     takes the share that leaves the half one, where there are more than fit:
+     from seven verbs, or six on a phone narrower than 390pt, and a sketch's
+     eight tools. */
+  .compact-tray-verbs,
+  .compact-sketch-tools {
+    --tray-gap: var(--sp-1);
+    --tray-whole: 5;
+  }
+
+  .compact-sketch-tools {
+    --tray-whole: 6;
+  }
+
+  @media (max-width: 389px) {
+    .compact-tray-verbs,
+    .compact-sketch-tools {
+      --tray-gap: 3px;
+      --tray-whole: 5;
+    }
+
+    .compact-tray-verbs:has(> :nth-child(6))
+      > .compact-tray-button:has(> .compact-tray-caption) {
+      flex-basis: var(--tray-share);
+    }
+  }
+
+  @media (min-width: 430px) {
+    .compact-tray-verbs {
+      --tray-whole: 6;
+    }
+
+    .compact-sketch-tools {
+      --tray-whole: 7;
+    }
+  }
+
+  :is(.compact-tray-verbs, .compact-sketch-tools) {
+    /* Whole pixels, as a scroll stops on: a chip scrolled to is all there. */
+    --tray-share: round(
+      down,
+      (100% - var(--tray-whole) * var(--tray-gap)) / (var(--tray-whole) + 0.5),
+      1px
+    );
+  }
+
+  :is(.compact-tray-verbs:has(> :nth-child(7)), .compact-sketch-tools)
+    > .compact-tray-button:has(> .compact-tray-caption) {
+    flex-basis: var(--tray-share);
+  }
+
+  /* Eight tools, six and a half of them on a 390pt phone: 44px each. */
+  @media (min-width: 390px) {
+    .compact-sketch-tools .compact-tray-caption {
+      min-width: calc(var(--compact-target) - 8px);
+    }
+  }
+
   /* A press sinks the chip a little, as a native button does: never
      under reduced motion, the system's or the app's own setting. */
   @media (prefers-reduced-motion: no-preference) {
@@ -2894,6 +3009,13 @@
   .compact-tray
     .compact-tray-button:has(> .compact-tray-caption):focus-visible {
     outline-offset: -2px;
+  }
+
+  /* The caption fills the corner the types mark stands in on an icon alone:
+     it sat on the last letter of Circle and Curve. Here it stands at the
+     icon's own corner. */
+  .compact-tray-button.has-types:has(> .compact-tray-caption)::before {
+    inset: 23px auto auto calc(50% + 11px);
   }
 
   .compact-tray-caption {
@@ -3196,6 +3318,15 @@
   display: none;
 }
 
+/* With the heading's name gone its state leads the row, and the switch ends
+   it, as every switch in the sheet does. The room the state keeps on the
+   desktop, so its words never move the name, only pushed it inwards here. */
+.compact-tray-page .rail-section-state {
+  min-width: 0;
+  margin-right: auto;
+  font-size: var(--fs-sm);
+}
+
 /* Every control in a page takes a thumb. */
 .compact-tray-page button,
 .compact-tray-page select,
@@ -3203,19 +3334,21 @@
   min-height: var(--compact-target);
 }
 
-/* The cut's slider: a thumb-high strip around its thin track, and a
-   thumb a finger can find. */
-.compact-tray-page .rail-section-slider {
+/* The cut's slider, on its page and in the palette's bar: a thumb-high strip
+   around its thin track, and a thumb a finger can find. */
+:is(.compact-tray-page, .inspect-section-bar) .rail-section-slider {
   height: var(--compact-target);
 }
 
-.compact-tray-page .rail-section-slider::-webkit-slider-thumb {
+:is(.compact-tray-page, .inspect-section-bar)
+  .rail-section-slider::-webkit-slider-thumb {
   width: 22px;
   height: 22px;
   margin-top: -9px;
 }
 
-.compact-tray-page .rail-section-slider::-moz-range-thumb {
+:is(.compact-tray-page, .inspect-section-bar)
+  .rail-section-slider::-moz-range-thumb {
   width: 22px;
   height: 22px;
 }
@@ -3601,10 +3734,19 @@
   gap: var(--sp-2);
 }
 
+/* Pinned over its own ground, up through what the sheet's body pads its
+   content with: what scrolls past showed in that strip, and round the
+   segmented track's corners. */
 .compact-sketch-parts {
   position: sticky;
-  top: 0;
+  top: calc(var(--sp-1) * -1);
   z-index: 1;
+  margin-top: calc(var(--sp-1) * -1);
+  padding-top: var(--sp-1);
+  background: var(--color-surface);
+}
+
+.compact-sketch-parts > .oz-segmented {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
@@ -3731,11 +3873,42 @@
 .compact-sketch-palette .sketch-palette-content fieldset {
   grid-template-columns: minmax(0, 1fr);
   min-inline-size: 0;
+  gap: 0;
+  padding: 0 var(--sp-2);
+  border: 0;
+}
+
+.compact-sketch-palette legend {
+  padding: 0 0 var(--sp-1);
+  color: var(--color-text-muted);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-semibold);
+  letter-spacing: normal;
+  text-transform: none;
 }
 
 .compact-sketch-palette label {
   min-height: var(--compact-target);
+  color: var(--color-text);
+  font-size: var(--fs-base);
+}
+
+/* What it sets leads the row and the switch ends it, as in Display. */
+.compact-sketch-palette label:has(> .oz-switch) {
+  flex-direction: row-reverse;
+  justify-content: space-between;
+}
+
+/* The overview says where the sketch is and what it is short of. Its two
+   snap buttons are the desktop palette's shortcut to the switches that stand
+   on this same page. */
+.compact-sketch-palette .sketch-workflow {
+  padding: 0 var(--sp-2) var(--sp-3);
   font-size: var(--fs-sm);
+}
+
+.compact-sketch-palette .sketch-workflow-snaps {
+  display: none;
 }
 
 /* Every control in a sketch page takes a thumb either way. */
@@ -3754,48 +3927,6 @@
 
 .compact-sketch-page .sketch-workflow-problems li button {
   padding-block: var(--sp-1);
-}
-
-/* A box to tick: a thumb's square around a drawn check. */
-.compact-sketch-page :is(input[type='checkbox'], input[type='radio']) {
-  appearance: none;
-  flex: 0 0 auto;
-  width: var(--compact-target);
-  height: var(--compact-target);
-  margin: 0 0 0 calc(var(--sp-2) * -1);
-  border: 0;
-  border-radius: var(--radius-md);
-  background: linear-gradient(var(--color-surface-2), var(--color-surface-2))
-    center / 22px 22px no-repeat;
-  cursor: pointer;
-}
-
-.compact-sketch-page input[type='radio'] {
-  background: radial-gradient(
-      circle,
-      var(--color-surface-2) 10px,
-      transparent 11px
-    )
-    center / 22px 22px no-repeat;
-}
-
-.compact-sketch-page :is(input[type='checkbox'], input[type='radio']):checked {
-  background:
-    radial-gradient(circle, var(--color-on-accent) 4px, transparent 5px)
-      center / 22px 22px no-repeat,
-    linear-gradient(var(--color-accent), var(--color-accent)) center / 22px 22px
-      no-repeat;
-}
-
-.compact-sketch-page
-  :is(input[type='checkbox'], input[type='radio']):focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: -4px;
-}
-
-.compact-sketch-page :is(input[type='checkbox'], input[type='radio']):disabled {
-  opacity: var(--opacity-disabled);
-  cursor: not-allowed;
 }
 
 @media (prefers-reduced-motion: reduce) {

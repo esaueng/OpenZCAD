@@ -7,6 +7,7 @@ import {
 import { toUserId, type ProjectDocument } from '@openzcad/shared';
 import type { Locator, Page } from '@playwright/test';
 import {
+  allToolsTile,
   compactModePill,
   expectCompactWorkspace,
   LAYOUT_KEY,
@@ -88,10 +89,7 @@ async function startBoxWithWidth(page: Page, value: string) {
     .getByRole('group', { name: 'Build tray' })
     .getByRole('button', { name: 'All tools' })
     .tap();
-  await sheet(page)
-    .getByRole('region', { name: 'Create' })
-    .getByRole('button', { name: 'Box', exact: true })
-    .tap();
+  await allToolsTile(page, 'Create', 'Box').tap();
   const row = sheet(page).locator('.compact-command-row .compact-tray-row');
   await expect(row).toBeVisible();
   await row.getByRole('button', { name: 'Box options' }).tap();

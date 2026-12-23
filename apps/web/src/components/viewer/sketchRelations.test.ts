@@ -5,7 +5,8 @@ import type { SketchRelationGlyphChip } from '../../lib/sketch/relationGlyphs';
 import { segmentHitsBox } from '../../lib/sketch/relationGlyphLayout';
 import {
   OBSTACLE_REFRESH_MS,
-  buildSketchRelationGlyphs
+  buildSketchRelationGlyphs,
+  relationChipAway
 } from './sketchRelations';
 
 // The XZ plane at y = 5: plane (10, 0) is world (10, 5, 0).
@@ -114,6 +115,60 @@ describe('sketch relation glyph overlay', () => {
     overlay.dispose();
   });
 
+  it('gives a press two glyphs both reach to the nearer one', () => {
+    // A finger's reach is wider than the space between two chips: the one
+    // drawn on top took a press on its neighbour.
+    const select = vi.fn();
+    const beside: SketchRelationGlyphChip = {
+      ...bottom,
+      glyphs: bottom.glyphs.map((glyph, at) => ({
+        ...glyph,
+        constraintId: `d${at + 1}`
+      }))
+    };
+    const overlay = buildSketchRelationGlyphs([bottom, beside], basis, select);
+    const box = (id: string, left: number) => {
+      const mark = overlay.group.children
+        .map((child) =>
+          (child as CSS2DObject).element.querySelector<HTMLElement>(
+            `[data-constraint-id="${id}"]`
+          )
+        )
+        .find((found) => found !== null)!;
+      mark.getBoundingClientRect = () => new DOMRect(left, 100, 16, 16);
+      return mark;
+    };
+    box('c1', 100);
+    box('c2', 116);
+    const over = box('d1', 150);
+    box('d2', 166);
+    const press = (clientX: number, detail: number) =>
+      over.dispatchEvent(
+        new MouseEvent('click', {
+          bubbles: true,
+          clientX,
+          clientY: 108,
+          detail
+        })
+      );
+    press(136, 1);
+    expect(select).toHaveBeenLastCalledWith('c2');
+    press(146, 1);
+    expect(select).toHaveBeenLastCalledWith('d1');
+    // A key or a screen reader presses the one it is on: no point to go by.
+    press(0, 0);
+    expect(select).toHaveBeenLastCalledWith('d1');
+    overlay.dispose();
+  });
+
+  it('says which sides of a chip are clear of what it stands off', () => {
+    expect(relationChipAway(0, -17)).toBe('up');
+    expect(relationChipAway(-17, 0)).toBe('left');
+    expect(relationChipAway(14, 14)).toBe('down right');
+    // Its box still over the anchor along both axes: clear of neither.
+    expect(relationChipAway(8, -8)).toBe('');
+  });
+
   it('stands a chip off its curve on the projected normal and rewrites nothing on a still frame', () => {
     const overlay = buildSketchRelationGlyphs([bottom], basis);
     const element = (overlay.group.children[0] as CSS2DObject).element;
@@ -132,6 +187,8 @@ describe('sketch relation glyph overlay', () => {
       .map((part) => parseFloat(part));
     expect(dx).toBe(0);
     expect(dy).toBeLessThanOrEqual(-(6 + 8));
+    // Its reach for a finger grows that way, away from the line.
+    expect(element.dataset.away).toBe('up');
     const calls = setProperty.mock.calls.length;
     overlay.layout(camera, 400, 400);
     expect(setProperty).toHaveBeenCalledTimes(calls);

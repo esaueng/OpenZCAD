@@ -1179,9 +1179,14 @@ export function InPlaceCommandBar({
                 if (details) details.open = !details.open;
               }}
             >
-              {operationLabel ?? (
-                <SlidersHorizontal size={20} aria-hidden="true" />
-              )}
+              {/* One picture for Options in every command; what the
+                  operation came to stands under it, where there is room. */}
+              <SlidersHorizontal size={20} aria-hidden="true" />
+              {operationLabel ? (
+                <span className="compact-tray-options-word">
+                  {operationLabel}
+                </span>
+              ) : null}
             </button>
           ) : null}
           {cancelButton}

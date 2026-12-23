@@ -220,6 +220,10 @@ describe('the inspection palette', () => {
 
     const slider = within(bar).getByRole('slider', { name: 'Cut position' });
     expect(slider).toHaveAttribute('aria-valuetext', '5 mm');
+    // The Section page's drawn track and thumb, not the browser's, whose
+    // thumb stood off its track in the bar (v-system-1).
+    expect(slider).toHaveClass('rail-section-slider');
+    expect(slider.style.getPropertyValue('--section-fill')).toMatch(/^\d.*%$/);
     fireEvent.change(slider, { target: { value: '7' } });
     // Released (`change`): the exact cut, at the slider's value.
     expect(inspect.section.onCommit).toHaveBeenCalledWith(7);

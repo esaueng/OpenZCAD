@@ -102,16 +102,32 @@ describe('the All tools grid', () => {
     }
   });
 
-  it('lists all 46 tools in their five groups, the leading row first', () => {
+  it('lists all 46 tools once, the leading row first and the rest in five groups', () => {
     const sections = allToolsSections('', allToolsLead(['fillet'], []));
     expect(sections.map((section) => section.label)).toEqual([
       'Recent',
       ...TOOL_GROUPS.map((group) => group.label)
     ]);
     expect(sections[0]!.tools).toEqual(['fillet']);
-    const grouped = sections.slice(1).flatMap((section) => section.tools);
-    expect(grouped).toHaveLength(46);
-    expect(new Set(grouped)).toEqual(new Set(Object.keys(TOOL_META)));
+    // Fillet leads, so its group does not say it again below.
+    const listed = sections.flatMap((section) => section.tools);
+    expect(listed).toHaveLength(46);
+    expect(new Set(listed)).toEqual(new Set(Object.keys(TOOL_META)));
+  });
+
+  it('takes a pinned tool out of its group, and gives it back to a search', () => {
+    // Sketch, Box and Cylinder stood in Pinned and again in Create.
+    const lead = allToolsLead([], ['sketch', 'box', 'cylinder']);
+    const create = (query: string) =>
+      allToolsSections(query, lead).find((section) => section.id === 'create')
+        ?.tools;
+    expect(create('')).toContain('sphere');
+    for (const tool of lead!.tools) expect(create('')).not.toContain(tool);
+    expect(create('cylinder')).toContain('cylinder');
+    // With nothing leading, every group is whole.
+    expect(
+      allToolsSections('', null).flatMap((section) => section.tools)
+    ).toHaveLength(46);
   });
 
   it('leads with the pins until a tool has been used, and with nothing after neither', () => {

@@ -15,6 +15,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type Ref
@@ -843,14 +844,21 @@ function SectionBar({
   const slider = modelRange
     ? (() => {
         const shown = dragOffset ?? current.offset;
+        const range = sectionShownRange(
+          modelRange,
+          current.offset,
+          Boolean(section.sourceLost)
+        );
+        const span = range.max - range.min;
         return {
-          range: sectionShownRange(
-            modelRange,
-            current.offset,
-            Boolean(section.sourceLost)
-          ),
+          range,
           step: sectionSliderStep(modelRange),
           shown,
+          // How much of the track is behind the cut.
+          fill:
+            span > 0
+              ? Math.min(100, Math.max(0, ((shown - range.min) / span) * 100))
+              : 50,
           text: `${formatOffset(shown)} ${section.units}`
         };
       })()
@@ -888,13 +896,15 @@ function SectionBar({
           <input
             ref={sliderRef}
             type="range"
-            className="inspect-section-slider"
+            // The Section page's own slider (viewer.css), in the bar.
+            className="rail-section-slider inspect-section-slider"
             aria-label="Cut position"
             aria-valuetext={slider.text}
             min={slider.range.min}
             max={slider.range.max}
             step={slider.step}
             value={slider.shown}
+            style={{ '--section-fill': `${slider.fill}%` } as CSSProperties}
             onPointerDown={() => {
               committed.current = null;
             }}

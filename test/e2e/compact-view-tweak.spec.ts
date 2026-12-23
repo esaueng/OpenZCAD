@@ -404,6 +404,20 @@ test.describe('View and Tweak in the compact sheet', () => {
         // Section: on, then moved.
         await view('Section view').tap();
         const cut = sheet(page).getByRole('switch', { name: 'Section cut' });
+        // What it is leads its row and the switch ends it, on the edges of
+        // the rows below: it floated a third of the way in (v-iphone-2).
+        const edges = await cut.evaluate((element) => {
+          const page = element.closest('.compact-sheet')!;
+          const box = (selector: string) =>
+            page.querySelector(selector)!.getBoundingClientRect();
+          const slider = box('.rail-section-slider');
+          return {
+            lead: box('.rail-section-state').left - slider.left,
+            end: slider.right - element.getBoundingClientRect().right
+          };
+        });
+        expect(Math.abs(edges.lead)).toBeLessThanOrEqual(4);
+        expect(Math.abs(edges.end)).toBeLessThanOrEqual(4);
         await cut.tap();
         await expect(cut).toHaveAttribute('aria-checked', 'true');
         const offset = sheet(page).getByRole('slider', {
