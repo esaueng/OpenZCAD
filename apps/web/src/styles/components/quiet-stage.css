@@ -3820,8 +3820,6 @@ button.command-rail.is-suggested {
 .panel-float-body {
   position: absolute;
   inset: 0;
-  overflow: clip;
-  overflow-clip-margin: 24px;
 }
 
 .panel-float-body.is-scrolling {

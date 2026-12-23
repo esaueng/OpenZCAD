@@ -42,11 +42,15 @@
   height: 100%;
   outline: none;
   touch-action: none;
+  /* The sheet's shadow, cast by the canvas: the fitted sheet meets it on
+     its tight axis, and a shadow of the paper's own was cut there to a
+     straight line. In screen pixels, too: on the paper it was measured in
+     the sheet's millimetres and grew with it, past the gap beside it. */
+  filter: drop-shadow(0 1px 3px rgb(0 0 0 / 30%));
 }
 
 .drawing-paper {
   fill: #ffffff;
-  filter: drop-shadow(0 2px 10px rgb(0 0 0 / 35%));
 }
 
 .drawing-strokes {
@@ -1316,7 +1320,6 @@
    black on white. */
 .drawing-workspace.is-dark-paper .drawing-paper {
   fill: #1b1e23;
-  filter: drop-shadow(0 2px 10px rgb(0 0 0 / 55%));
 }
 
 .drawing-workspace.is-dark-paper .drawing-strokes {

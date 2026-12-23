@@ -82,6 +82,16 @@ describe('keycaps', () => {
   });
 });
 
+describe('the drawn sheet', () => {
+  it('casts its shadow from the canvas, in screen pixels', () => {
+    // On the paper it was cut to a straight line where the fitted sheet
+    // meets the canvas, and scaled with the sheet's millimetres.
+    const css = sheet('drawing.css');
+    expect(rule(css, '.drawing-canvas')).toMatch(/filter:\s*drop-shadow\(/);
+    expect(css).not.toMatch(/\.drawing-paper \{[^}]*filter/);
+  });
+});
+
 describe('settings pages', () => {
   it('starts every page at one left edge, beside the sections', () => {
     const css = sheet('settings.css');

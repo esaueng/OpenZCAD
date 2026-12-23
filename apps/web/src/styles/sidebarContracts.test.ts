@@ -159,6 +159,15 @@ describe('model panels', () => {
     expect(rule(stage, '\n.model-panel-body')).toMatch(/overflow-y:\s*auto/);
   });
 
+  it('lets a floating panel cast its whole shadow', () => {
+    // Clipped 24px out, the dark theme's wide shadow ended in a visible
+    // rectangle round the panel, on the model.
+    expect(rule(stage, '\n.panel-float-body')).not.toMatch(/overflow/);
+    expect(rule(stage, '\n.panel-float-body.is-scrolling')).toMatch(
+      /overflow-y:\s*auto/
+    );
+  });
+
   it('keeps touch scrolling off the gaps and headers', () => {
     expect(rule(stage, '\n.panel-gap')).toMatch(/touch-action:\s*none/);
     expect(rule(stage, '\n.panel-gap')).toMatch(/cursor:\s*row-resize/);
