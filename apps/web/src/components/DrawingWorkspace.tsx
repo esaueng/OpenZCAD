@@ -10045,9 +10045,15 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   const message = status ? statusMessage(status) : null;
   // Why the sheet cannot export as laid out: a mark runs off the paper, or
   // (#2110) an approximate section's note has no clear place by it.
-  const offPaper =
+  // Judged where things were last put down, as a view's place is: the notice
+  // stands above the paper, and one that came or went under a dragged note
+  // would resize the paper beneath the pointer.
+  const offPaperNow =
     offPaperReason(composed?.offPaper) ??
     (composed && !composed.ghost ? sheetPrintNoteRefusal(composed.page) : null);
+  const settledOffPaper = useRef(offPaperNow);
+  if (!liveDrag && !liveAnnotationDrag) settledOffPaper.current = offPaperNow;
+  const offPaper = settledOffPaper.current;
   // #2382: the model this sheet draws failed to rebuild. Without a kept
   // drawing of the earlier model, nothing on screen is the design.
   const sourceFailureReason = sourceRefusal(status?.kind !== 'ready');
