@@ -1267,7 +1267,7 @@ describe('ModelViewer compact stage', () => {
         const back = from(stage.glides);
         // From the same place: the look past them is all that moved.
         near(back.at, beside.at);
-        expect(back.to[0]).not.toBeCloseTo(beside.to[0]!, 1);
+        expect(back.to[0]).not.toBeCloseTo(beside.to[0], 1);
       } finally {
         stage.view.unmount();
       }
@@ -1282,7 +1282,7 @@ describe('ModelViewer compact stage', () => {
         stage.rerender(empty());
         closeSheet(stage, since);
         near(from(stage.glides).at, beside.at);
-        expect(from(stage.glides).to[0]).not.toBeCloseTo(beside.to[0]!, 1);
+        expect(from(stage.glides).to[0]).not.toBeCloseTo(beside.to[0], 1);
       } finally {
         stage.view.unmount();
       }

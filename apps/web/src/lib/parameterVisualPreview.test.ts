@@ -265,7 +265,7 @@ describe('matrix parameter preview', () => {
     expect(at()).toEqual([
       ...modelled.map(([x, y, z]) => [
         100 - y!,
-        expect.closeTo(20 + x!, 5),
+        expect.closeTo(20 + x!, 5) as number,
         5 + z!
       ]),
       ...modelled.map(([x, y, z]) => [x, y, 60 + z!])

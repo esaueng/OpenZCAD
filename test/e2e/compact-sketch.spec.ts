@@ -745,8 +745,8 @@ test.describe('the compact sketch', () => {
     page
   }) => {
     test.setTimeout(120_000);
-    const upright = { width: 393, height: 852 };
-    await openCompact(page, { width: 852, height: 393 });
+    const [upright, , landscape] = SIZES;
+    await openCompact(page, landscape);
     const canvas = page.locator('.viewer-host canvas');
     const onScreen = (points: [number, number, number][]) =>
       canvas.evaluate(
@@ -802,7 +802,7 @@ test.describe('the compact sketch', () => {
     await expect
       .poll(async () => (await planes()).clear, { timeout: 20_000 })
       .toEqual([true, true, true]);
-    await page.setViewportSize({ width: 852, height: 393 });
+    await page.setViewportSize(landscape);
     await sheet(page).getByRole('button', { name: 'Cancel sketch' }).tap();
     await waitForSheetToSettle(page);
     await expect

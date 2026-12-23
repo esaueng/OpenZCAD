@@ -164,7 +164,9 @@ describe('the pointer over an armed tool', () => {
     expect(hover(ids[0]!, { x: 9, y: 0.2 })).toBe(right);
     expect(evaluated).toHaveBeenCalledTimes(planned);
     const left = hover(ids[0]!, { x: 2, y: 0 });
-    expect(left?.added).toMatchObject([{ x1: expect.closeTo(-5), x2: 10 }]);
+    expect(left?.added).toMatchObject([
+      { x1: expect.closeTo(-5) as number, x2: 10 }
+    ]);
     expect(hover(ids[0]!, { x: 1, y: 0 })).toBe(left);
   });
 
