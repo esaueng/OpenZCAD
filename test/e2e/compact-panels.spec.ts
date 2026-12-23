@@ -907,7 +907,7 @@ test.describe('the compact workspace panels', () => {
       name: 'Mid plane',
       definition: {
         kind: 'offset',
-        source: { type: 'canonical', plane: 'XY' },
+        source: { type: 'canonical', plane: 'XY', offset: 0 },
         offset: 20
       }
     }).document;
