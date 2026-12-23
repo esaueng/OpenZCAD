@@ -10,7 +10,17 @@ import {
   type ResolveParam,
   type SketchEditAnswers
 } from './edits';
-import { curveObject, curveParam, type Curve2, type Point2 } from './modify';
+import {
+  curveObject,
+  curveParam,
+  evaluateCurve,
+  nearerEnd,
+  planSketchExtend,
+  planSketchTrim,
+  sketchObject,
+  type Curve2,
+  type Point2
+} from './modify';
 
 /**
  * What a sketch modify tool is about to do, drawn before the click or the
@@ -114,8 +124,10 @@ function besideSpan(curve: Curve2, at: Point2): boolean {
  * What a click would take, for the pointer resting on the sketch. The tools
  * that collect entities light the one under it; Trim shows the span it would
  * cut and Extend the curve it would leave. One reader per armed state: it
- * remembers the last span, because planning a trim reads the whole sketch
- * and the pointer spends most of its moves inside the same one.
+ * remembers its last answer, refusals too, because planning an edit reads
+ * the whole sketch and the pointer spends most of its moves where the
+ * answer is the same. The same object comes back meanwhile, so the viewport
+ * keeps the lines it drew.
  */
 export function sketchEditHover(
   document: ProjectDocument,
@@ -123,55 +135,85 @@ export function sketchEditHover(
   pending: PendingSketchEdit,
   resolve: ResolveParam
 ): (objectId: string | null, at: Point2 | null) => SketchEditPreview | null {
+  const { kind } = pending;
   const taken = [...pending.picks.map(objectIdOf), ...(pending.sources ?? [])];
-  const cuts = pending.kind === 'trim';
-  let last: {
-    objectId: string;
-    curve: Curve2;
-    preview: SketchEditPreview;
-  } | null = null;
-  return (objectId, at) => {
-    const idle: SketchEditPreview | null =
-      taken.length > 0 ? { sources: taken, added: [], removed: null } : null;
-    if (!objectId) return idle;
-    if (!cuts && pending.kind !== 'extend') {
-      return {
-        sources: [...new Set([...taken, objectId])],
-        added: [],
-        removed: null
-      };
-    }
-    if (!at) return idle;
-    if (last?.objectId === objectId && besideSpan(last.curve, at)) {
-      return last.preview;
-    }
-    last = null;
-    const plan = planSketchEdit(
+  const idle: SketchEditPreview | null =
+    taken.length > 0 ? { sources: taken, added: [], removed: null } : null;
+  type Answer = {
+    preview: SketchEditPreview | null;
+    /** Whether the pointer, on the same entity, still gets this answer. */
+    holds(at: Point2): boolean;
+  };
+  const always = () => true;
+
+  const trimAnswer = (objectId: string, at: Point2): Answer => {
+    const plan = planSketchTrim(
       document,
       sketch,
       sketch.sketchId,
-      pending.kind,
-      [objectId],
-      [],
-      [],
-      resolve,
-      at
+      objectId,
+      at,
+      resolve
     );
-    if (plan.status !== 'commands') return idle;
-    if (!cuts) {
-      return {
-        sources: [],
-        added: writtenObjects(plan.commands),
-        removed: null
-      };
-    }
-    if (!plan.removed) return idle;
-    const preview: SketchEditPreview = {
-      sources: [],
-      added: [],
-      removed: curveObject(plan.removed, {})
+    const span = plan.status === 'commands' ? plan.removed : plan.span;
+    return {
+      preview:
+        span && plan.status === 'commands'
+          ? { sources: [], added: [], removed: curveObject(span, {}) }
+          : idle,
+      holds: span
+        ? (next) => besideSpan(span, next)
+        : span === null
+          ? () => false
+          : always
     };
-    last = { objectId, curve: plan.removed, preview };
-    return preview;
+  };
+
+  const extendAnswer = (objectId: string, at: Point2): Answer => {
+    const plan = planSketchExtend(
+      document,
+      sketch,
+      sketch.sketchId,
+      objectId,
+      at,
+      resolve
+    );
+    const data = sketchObject(document, sketch, objectId);
+    const curve = data && evaluateCurve(data, resolve);
+    const end = curve && curve.kind !== 'circle' && nearerEnd(curve, at);
+    return {
+      preview:
+        plan.status === 'commands'
+          ? {
+              sources: [],
+              added: writtenObjects(plan.commands),
+              removed: null
+            }
+          : idle,
+      holds: end ? (next) => nearerEnd(curve, next) === end : always
+    };
+  };
+
+  let last: (Answer & { objectId: string }) | null = null;
+  return (objectId, at) => {
+    const planned = kind === 'trim' || kind === 'extend';
+    if (!objectId || (planned && !at)) return idle;
+    if (last?.objectId === objectId && (!planned || last.holds(at!))) {
+      return last.preview;
+    }
+    const answer = !planned
+      ? {
+          preview: {
+            sources: [...new Set([...taken, objectId])],
+            added: [],
+            removed: null
+          },
+          holds: always
+        }
+      : kind === 'trim'
+        ? trimAnswer(objectId, at!)
+        : extendAnswer(objectId, at!);
+    last = { ...answer, objectId };
+    return answer.preview;
   };
 }

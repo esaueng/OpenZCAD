@@ -10,7 +10,14 @@ import {
   waitForSheetToSettle,
   newCompactProject
 } from './compactHelpers';
-import { expect, MODEL_ONLY, stubApi, test } from './openzcad-fixtures';
+import {
+  expect,
+  ghostPlanePoint,
+  MODEL_ONLY,
+  stubApi,
+  test,
+  waitForStillViewport
+} from './openzcad-fixtures';
 
 /**
  * The sketch in the compact workspace (U12 slice 6): it takes over the
@@ -731,6 +738,86 @@ test.describe('the compact sketch', () => {
       await expect(finishSpline).toHaveCount(0);
     });
   }
+
+  // The sheet says to tap a plane of the origin: held landscape it stood over
+  // all but a sliver of them, and upright Top ran off the screen.
+  test('stands the origin’s planes clear of the sheet, and gives the view back', async ({
+    page
+  }) => {
+    test.setTimeout(120_000);
+    const [upright, , landscape] = SIZES;
+    await openCompact(page, landscape);
+    const canvas = page.locator('.viewer-host canvas');
+    const onScreen = (points: [number, number, number][]) =>
+      canvas.evaluate(
+        (element, at) =>
+          new Promise<{ x: number; y: number }[]>((resolve) => {
+            element.dispatchEvent(
+              new CustomEvent('openzcad:e2e-project-points', {
+                detail: {
+                  points: at,
+                  resolve: (state: { points: { x: number; y: number }[] }) =>
+                    resolve(state.points)
+                }
+              })
+            );
+          }),
+        points
+      );
+    const chooser = async () => {
+      await page
+        .getByRole('group', { name: 'Build tray' })
+        .getByRole('button', { name: 'All tools' })
+        .tap();
+      await allToolsTile(page, 'Create', 'Sketch').tap();
+      await expect(
+        sheet(page).getByRole('button', { name: 'Top (XY)' })
+      ).toBeVisible();
+    };
+    /** Each plane's outer corner, where its name is, and what is on top. */
+    const planes = async () => {
+      await waitForSheetToSettle(page);
+      await waitForStillViewport(page);
+      const points = [];
+      for (const plane of ['XY', 'XZ', 'YZ'] as const)
+        points.push(await ghostPlanePoint(page, plane));
+      const at = await onScreen(points);
+      return {
+        at,
+        clear: await page.evaluate(
+          (spots) =>
+            spots.map(({ x, y }) =>
+              Boolean(document.elementFromPoint(x, y)?.closest('.viewer-host'))
+            ),
+          at
+        )
+      };
+    };
+    const [before] = await onScreen([[0, 0, 0]]);
+    await chooser();
+    await expect
+      .poll(async () => (await planes()).clear, { timeout: 20_000 })
+      .toEqual([true, true, true]);
+    await page.setViewportSize(upright);
+    await expect
+      .poll(async () => (await planes()).clear, { timeout: 20_000 })
+      .toEqual([true, true, true]);
+    await page.setViewportSize(landscape);
+    await sheet(page).getByRole('button', { name: 'Cancel sketch' }).tap();
+    await waitForSheetToSettle(page);
+    await expect
+      .poll(async () => {
+        const [after] = await onScreen([[0, 0, 0]]);
+        return Math.hypot(after!.x - before!.x, after!.y - before!.y) < 2;
+      })
+      .toBe(true);
+
+    await chooser();
+    const { at } = await planes();
+    await page.touchscreen.tap(at[1]!.x, at[1]!.y);
+    await expect(sketchTools(page)).toBeVisible({ timeout: 30_000 });
+    await expect(page.locator('.app-shell')).toContainText('Front');
+  });
 
   test('marks its types beside the icon, shows that its row goes on, and covers what scrolls under its page tabs', async ({
     page

@@ -76,6 +76,29 @@ describe('plane picker panels', () => {
   });
 });
 
+describe('plane picker size', () => {
+  it('draws the panels smaller about the plane their sketch starts on', () => {
+    const rig = buildPlanePickerRig();
+    rig.setScale(0.1);
+    rig.setOffset(22);
+    const full = rig.corners();
+    rig.setSize(0.6);
+    // The size outlives the scale set on every frame.
+    rig.setScale(0.1);
+    rig.group.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(rig.targets()[0]!);
+    expect(box.max.x).toBeCloseTo(9, 6);
+    expect(box.max.z).toBeCloseTo(22, 6);
+    expect(new THREE.Box3().setFromPoints(rig.corners(0.6)).max.x).toBeCloseTo(
+      22,
+      6
+    );
+    // Asked for at their own size, whatever they are drawn at.
+    expect(rig.corners()).toEqual(full);
+    rig.dispose();
+  });
+});
+
 describe('ghost plane picks', () => {
   it('wins through a face or body in front of it', () => {
     expect(ghostPlaneTakesPick(40, { kind: 'face', distance: 25 })).toBe(true);

@@ -690,7 +690,7 @@ test.describe('Build in the compact workspace', () => {
         page.evaluate(() => {
           const controls = [
             ...document.querySelectorAll<HTMLElement>(
-              '.inspect-palette:not([hidden]), .compact-stage-controls > *'
+              '.inspect-palette:not([hidden]), .compact-stage-controls > *, .compact-sheet:not([hidden])'
             )
           ]
             .map((element) => element.getBoundingClientRect())
@@ -737,6 +737,43 @@ test.describe('Build in the compact workspace', () => {
       }
     }
   );
+
+  // Held landscape the tool's row is a strip in the foot of one side: the
+  // Width typed 100 stood behind it, and at 30 mm its last pixels did.
+  test('keeps a typed value whole above the tool’s row, off its own arrow', async ({
+    page
+  }) => {
+    test.setTimeout(120_000);
+    await openCompact(page, { width: 852, height: 393 }, null);
+    await launchFromAllTools(page, 'Create', 'Box');
+    await expect(
+      toolRow(page).getByRole('button', { name: 'Done' })
+    ).toBeEnabled({ timeout: 30_000 });
+    await expectChipsBesideSideSheet(page);
+    const chip = page.locator('.handle-value-chip', { hasText: 'Width' });
+    await chip.tap();
+    const keypad = sheet(page).getByRole('dialog', { name: /value$/ });
+    await expect(keypad).toBeVisible();
+    await waitForSheetToSettle(page);
+    await expectChipsBesideSideSheet(page);
+    await keypadEntry(page, keypad, '100');
+    await expect(chip).toContainText('100');
+    await waitForSheetToSettle(page);
+    await waitForStillViewport(page);
+    await expectChipsBesideSideSheet(page);
+    await expectReachable(chip);
+    // The arrow it names is still the one a finger there takes hold of.
+    const handles = JSON.parse(
+      (await page
+        .locator('.viewer-host canvas')
+        .getAttribute('data-e2e-command-handles'))!
+    ) as Record<string, { x: number; y: number }>;
+    const box = (await chip.boundingBox())!;
+    const { x, y } = handles.width!;
+    expect(
+      x > box.x && x < box.x + box.width && y > box.y && y < box.y + box.height
+    ).toBe(false);
+  });
 
   test('runs Fillet with the keypad as the sheet content', async ({ page }) => {
     test.setTimeout(180_000);

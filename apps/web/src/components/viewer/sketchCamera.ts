@@ -219,6 +219,53 @@ export function slideIntoStage(
   return dx === 0 && dy === 0 ? null : { dx, dy };
 }
 
+/** The least of its own size the planes are drawn at: still a finger's. */
+const PLANES_MIN_SIZE = 0.6;
+
+/**
+ * Where to look from the same place for something drawn at `corners` to
+ * stand in `stage`: past it, to the side the sheet is on. A phone's sheet
+ * takes half the screen, and slid that far over (`slideIntoStage`) the
+ * planes were seen from the side, Front edge-on. `corners` is asked for them
+ * at a share of their size: they are drawn at the most of it, `size`, that a
+ * stage shorter than they are has room for. No `direction` when they stand
+ * there already, and, unless they are `alone`, where a part beside them
+ * leaves no room even at the least.
+ */
+export function lookIntoStage(
+  camera: THREE.PerspectiveCamera,
+  corners: (size: number) => THREE.Vector3[],
+  stage: NdcFrame,
+  alone: boolean
+): { direction: THREE.Vector3 | null; size: number } {
+  const eye = camera.clone();
+  let size = 1;
+  let turned = false;
+  // Off to the side everything is drawn larger, so each look tells the next.
+  for (let look = 0; look < 12; look += 1) {
+    eye.updateMatrixWorld();
+    const drawn = corners(size).map((corner) => corner.project(eye));
+    const { min, max } = new THREE.Box3().setFromPoints(drawn);
+    const room = Math.min(
+      (stage.maxX - stage.minX) / (max.x - min.x),
+      (stage.maxY - stage.minY) / (max.y - min.y)
+    );
+    if (room < 1 && size > PLANES_MIN_SIZE) {
+      size = Math.max(PLANES_MIN_SIZE, size * room * 0.98);
+      continue;
+    }
+    if (room < 1 && !alone) return { direction: null, size };
+    const slide = slideIntoStage(drawn, stage);
+    if (!slide) break;
+    turned = true;
+    eye.lookAt(new THREE.Vector3(-slide.dx, -slide.dy, 0.5).unproject(eye));
+  }
+  return {
+    direction: turned ? eye.getWorldDirection(new THREE.Vector3()) : null,
+    size
+  };
+}
+
 export interface ScreenBox {
   left: number;
   top: number;

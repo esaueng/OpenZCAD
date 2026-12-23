@@ -5,6 +5,7 @@ import {
   centredSketchPose,
   clearSketchPose,
   drawnPose,
+  lookIntoStage,
   sameSketchObjects,
   screenSlide,
   sketchClearMove,
@@ -199,6 +200,93 @@ describe('a slide into the stage', () => {
     const after = anchor.clone().project(camera);
     expect(after.x - before.x).toBeCloseTo(0.2, 6);
     expect(after.y - before.y).toBeCloseTo(-0.3, 6);
+  });
+});
+
+describe('a look past the planes on a phone', () => {
+  // Held landscape, the sheet over the right half: the planes stood under it.
+  const stage = { minX: -0.95, maxX: 0, minY: -0.7, maxY: 0.7 };
+  const camera = new THREE.PerspectiveCamera(45, 852 / 393, 0.1, 4000);
+  camera.position.set(140, -160, 120);
+  camera.up.set(0, 0, 1);
+  camera.lookAt(0, 0, 0);
+  /** Three panels on the origin's axes, `reach` along each at full size. */
+  const panels = (reach: number) => (size: number) =>
+    [
+      [0, 0, 0],
+      [1, 0, 0],
+      [0, 1, 0],
+      [0, 0, 1],
+      [1, 1, 0],
+      [1, 0, 1],
+      [0, 1, 1]
+    ].map(([x, y, z]) =>
+      new THREE.Vector3(x, y, z).multiplyScalar(reach * size)
+    );
+  const drawnFrom = (
+    look: { direction: THREE.Vector3 | null; size: number },
+    corners: (size: number) => THREE.Vector3[]
+  ) => {
+    const eye = camera.clone();
+    eye.lookAt(eye.position.clone().add(look.direction!));
+    eye.updateMatrixWorld();
+    return new THREE.Box3().setFromPoints(
+      corners(look.size).map((corner) => corner.project(eye))
+    );
+  };
+
+  it('brings them whole into the middle of what the sheet leaves', () => {
+    const look = lookIntoStage(camera, panels(30), stage, true);
+    expect(look.size).toBe(1);
+    const { min, max } = drawnFrom(look, panels(30));
+    expect((min.x + max.x) / 2).toBeCloseTo(-0.475, 1);
+    expect(min.x).toBeGreaterThan(stage.minX);
+    expect(max.x).toBeLessThan(stage.maxX);
+    expect(min.y).toBeGreaterThanOrEqual(stage.minY);
+    expect(max.y).toBeLessThanOrEqual(stage.maxY);
+  });
+
+  it('draws them smaller where the stage is shorter than they are', () => {
+    const look = lookIntoStage(camera, panels(110), stage, true);
+    expect(look.size).toBeLessThan(1);
+    expect(look.size).toBeGreaterThan(0.6);
+    const { min, max } = drawnFrom(look, panels(110));
+    expect(max.y - min.y).toBeLessThan(stage.maxY - stage.minY);
+    expect(min.y).toBeGreaterThanOrEqual(stage.minY);
+    expect(max.y).toBeLessThanOrEqual(stage.maxY);
+    // Never to a sliver, in a stage with no room for a finger.
+    expect(lookIntoStage(camera, panels(700), stage, true).size).toBe(0.6);
+  });
+
+  it('leaves the view where they are clear, or a part has no room to come', () => {
+    const whole = { minX: -1, maxX: 1, minY: -1, maxY: 1 };
+    expect(lookIntoStage(camera, panels(30), whole, true)).toEqual({
+      direction: null,
+      size: 1
+    });
+    const part = (size: number) => [...panels(700)(1), ...panels(30)(size)];
+    expect(lookIntoStage(camera, part, stage, false)).toEqual({
+      direction: null,
+      size: 0.6
+    });
+    // A part with room to spare gives them theirs, drawn smaller.
+    const beside = (size: number) => [...panels(20)(1), ...panels(110)(size)];
+    const look = lookIntoStage(camera, beside, stage, false);
+    expect(look.size).toBeLessThan(1);
+    expect(drawnFrom(look, beside).max.y).toBeLessThanOrEqual(stage.maxY);
+  });
+
+  it('finds them again off a turned screen', () => {
+    const turned = camera.clone();
+    turned.aspect = 393 / 852;
+    turned.updateProjectionMatrix();
+    turned.lookAt(70, 60, 0);
+    const upright = { minX: -0.9, maxX: 0.9, minY: -0.2, maxY: 0.8 };
+    const look = lookIntoStage(turned, panels(20), upright, true);
+    turned.lookAt(turned.position.clone().add(look.direction!));
+    turned.updateMatrixWorld();
+    const at = panels(20)(look.size).map((corner) => corner.project(turned));
+    expect(slideIntoStage(at, upright)).toBeNull();
   });
 });
 

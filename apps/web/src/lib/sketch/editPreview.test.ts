@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { CommandManager, commandFactories } from '@openzcad/command-system';
 import { createProjectDocument, findSketch } from '@openzcad/document-core';
 import {
@@ -145,6 +145,54 @@ describe('the pointer over an armed tool', () => {
     ).toMatchObject({ x1: 0, x2: 12 });
   });
 
+  it('plans an extend once for each end the pointer is nearer', () => {
+    const { document, sketch, ids } = sketchWith([
+      line(0, 0, 10, 0),
+      line(20, -10, 20, 10),
+      line(-5, -10, -5, 10)
+    ]);
+    const evaluated = vi.fn(resolve);
+    const hover = sketchEditHover(
+      document,
+      sketch,
+      { kind: 'extend', picks: [] },
+      evaluated
+    );
+    const right = hover(ids[0]!, { x: 6, y: 0 });
+    expect(right?.added).toMatchObject([{ x1: 0, x2: 20 }]);
+    const planned = evaluated.mock.calls.length;
+    expect(hover(ids[0]!, { x: 9, y: 0.2 })).toBe(right);
+    expect(evaluated).toHaveBeenCalledTimes(planned);
+    const left = hover(ids[0]!, { x: 2, y: 0 });
+    expect(left?.added).toMatchObject([
+      { x1: expect.closeTo(-5) as number, x2: 10 }
+    ]);
+    expect(hover(ids[0]!, { x: 1, y: 0 })).toBe(left);
+  });
+
+  it('remembers a refusal, and forgets it past the crossing', () => {
+    const { document, sketch, ids } = sketchWith([
+      { objectKind: 'rectangle', width: 8, height: 8, centerX: 40, centerY: 0 },
+      line(-20, 0, 20, 0),
+      line(0, -10, 0, 10)
+    ] as SketchObjectData[]);
+    const evaluated = vi.fn(resolve);
+    const hover = sketchEditHover(
+      document,
+      sketch,
+      { kind: 'trim', picks: [] },
+      evaluated
+    );
+    // A whole rectangle is refused wherever the pointer is on it.
+    expect(hover(ids[0]!, { x: 36, y: 0 })).toBeNull();
+    const planned = evaluated.mock.calls.length;
+    expect(hover(ids[0]!, { x: 44, y: 0 })).toBeNull();
+    expect(evaluated).toHaveBeenCalledTimes(planned);
+    // On the crossing neither side is named; either side is.
+    expect(hover(ids[1]!, { x: 0, y: 0 })).toBeNull();
+    expect(hover(ids[1]!, { x: 5, y: 0 })?.removed).toMatchObject({ x2: 20 });
+  });
+
   it('lights what a collecting tool holds and what its click would add', () => {
     const { document, sketch, ids } = sketchWith([circle, line(0, 0, 30, 0)]);
     const hover = sketchEditHover(
@@ -154,6 +202,8 @@ describe('the pointer over an armed tool', () => {
       resolve
     );
     expect(hover(null, null)?.sources).toEqual([ids[0]]);
-    expect(hover(ids[1]!, { x: 5, y: 0 })?.sources).toEqual(ids);
+    const lit = hover(ids[1]!, { x: 5, y: 0 });
+    expect(lit?.sources).toEqual(ids);
+    expect(hover(ids[1]!, { x: 9, y: 0 })).toBe(lit);
   });
 });

@@ -421,7 +421,7 @@ function pointOnCurve(curve: Curve2, param: number): Point2 {
   };
 }
 
-function sketchObject(
+export function sketchObject(
   document: ProjectDocument,
   sketch: SketchNode,
   objectId: string
@@ -825,7 +825,15 @@ function trimTolerance(
 // Trim
 
 export type SketchModifyPlan =
-  | { status: 'refuse'; reason: string }
+  | {
+      status: 'refuse';
+      reason: string;
+      /**
+       * The span Trim refused to cut, where another span of the same curve
+       * may be cut; null for a click on the crossing between two.
+       */
+      span?: Curve2 | null;
+    }
   | {
       status: 'commands';
       label: string;
@@ -1079,7 +1087,7 @@ export function planSketchTrim(
       : Math.min(Math.max(raw, 0), span);
   const inside = crossings.filter((c) => c.param > eps && c.param < span - eps);
   if (inside.some((c) => Math.abs(c.param - clickParam) <= eps)) {
-    return { status: 'refuse', reason: ON_CROSSING };
+    return { status: 'refuse', reason: ON_CROSSING, span: null };
   }
   const below = inside
     .filter((c) => c.param < clickParam)
@@ -1099,8 +1107,11 @@ export function planSketchTrim(
     const keepStart = Boolean(below);
     const cut = (below ?? above)!;
     const moved = keepStart ? 'end' : 'start';
+    const removed = keepStart
+      ? curveSpan(curve, cut.param, span)
+      : curveSpan(curve, 0, cut.param);
     if (referenceMeasuresPoint(sketch, keepStart ? endRef : startRef)) {
-      return { status: 'refuse', reason: MOVED_END_MEASURED };
+      return { status: 'refuse', reason: MOVED_END_MEASURED, span: removed };
     }
     const updated = trimmedData(
       data,
@@ -1118,9 +1129,7 @@ export function planSketchTrim(
       status: 'commands',
       label: 'Trim',
       message: `Trim shortened the ${kindName}.${droppedNote(remap.dropped)}`,
-      removed: keepStart
-        ? curveSpan(curve, cut.param, span)
-        : curveSpan(curve, 0, cut.param),
+      removed,
       commands: [
         ...remap.release,
         commandFactories.updateSketchObject(
@@ -1135,8 +1144,9 @@ export function planSketchTrim(
 
   // A middle cut: the entity keeps [start, below]; a new piece takes
   // [above, end], and everything on the old end moves with it.
+  const removed = curveSpan(curve, below.param, above.param);
   if (referenceMeasuresPoint(sketch, endRef)) {
-    return { status: 'refuse', reason: MOVED_END_MEASURED };
+    return { status: 'refuse', reason: MOVED_END_MEASURED, span: removed };
   }
   const pieceId = newEntityId();
   const pieceEnd: SketchPointRef = { objectId: pieceId, point: 'end' };
@@ -1205,7 +1215,7 @@ export function planSketchTrim(
     status: 'commands',
     label: 'Trim',
     message: `Trim split the ${kindName} in two.${droppedNote(remap.dropped)}`,
-    removed: curveSpan(curve, below.param, above.param),
+    removed,
     commands: [
       ...remap.release,
       commandFactories.updateSketchObject(
@@ -1229,6 +1239,17 @@ export function planSketchTrim(
 
 const NOTHING_TO_EXTEND_TO =
   'Nothing lies beyond that end to extend to. Draw a boundary curve for it to reach first.';
+
+/** The end of a line or arc a point is nearer: the one Extend moves. */
+export function nearerEnd(
+  curve: Exclude<Curve2, { kind: 'circle' }>,
+  at: Point2
+): 'start' | 'end' {
+  const end = pointOnCurve(curve, curve.kind === 'line' ? 1 : curve.sweep);
+  return distance(at, end) <= distance(at, pointOnCurve(curve, 0))
+    ? 'end'
+    : 'start';
+}
 
 /**
  * Extend the picked line or arc from the end nearer the click to the first
@@ -1282,10 +1303,8 @@ export function planSketchExtend(
   const id = objectId as EntityId;
   const tol = trimTolerance(document, sketch, data, resolve);
   const construction = Boolean(data.construction);
-  const startPoint = pointOnCurve(curve, 0);
-  const endPoint = pointOnCurve(curve, curve.kind === 'line' ? 1 : curve.sweep);
-  const fromEnd = distance(at, endPoint) <= distance(at, startPoint);
-  const moved: 'start' | 'end' = fromEnd ? 'end' : 'start';
+  const moved = nearerEnd(curve, at);
+  const fromEnd = moved === 'end';
   const movedRef: SketchPointRef = { objectId: id, point: moved };
   if (referenceMeasuresPoint(sketch, movedRef)) {
     return {
@@ -1504,7 +1523,7 @@ function trimCircle(
       return Math.min(gap, TAU - gap) <= eps;
     })
   ) {
-    return { status: 'refuse', reason: ON_CROSSING };
+    return { status: 'refuse', reason: ON_CROSSING, span: null };
   }
   // The removed segment runs counter-clockwise from the last crossing at or
   // before the click to the first one after it, wrapping through 0.

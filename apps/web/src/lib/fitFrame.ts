@@ -96,6 +96,27 @@ export function compactSideSheetRect(canvas: HTMLElement): DOMRect | null {
   return sheetSide(rect, { left, right, top, bottom }) ? rect : null;
 }
 
+/** The least stage above a sheet for a model and its values, in CSS pixels. */
+const STAGE_ABOVE_SHEET_PX = 120;
+
+/**
+ * The same sheet where it stands along the stage's foot instead: a phone's
+ * held upright, and the row of a phone held landscape, a strip under one
+ * half of the stage. The values on the model come out from under it. Null
+ * where it leaves no stage above it (a keypad on a short phone): they would
+ * only climb onto the header.
+ */
+export function compactFootSheetRect(canvas: HTMLElement): DOMRect | null {
+  const shell = compactShell(canvas);
+  const sheet = shell?.querySelector(COMPACT_SHEET)?.getBoundingClientRect();
+  if (!sheet?.height || compactSideSheetRect(canvas)) return null;
+  const header = shell!.querySelector('.compact-header');
+  const top = (header ?? canvas).getBoundingClientRect();
+  return sheet.top - (header ? top.bottom : top.top) < STAGE_ABOVE_SHEET_PX
+    ? null
+    : sheet;
+}
+
 /**
  * Whether the compact workspace's sheet stands over the stage, at half or
  * full: the sheet that gives its room back as it goes (`useStageRoom`).
