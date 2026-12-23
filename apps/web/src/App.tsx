@@ -507,6 +507,7 @@ import {
   sketchDefinedState,
   topResidualConstraints,
   constraintRefusalMessage,
+  isSketchCollapse,
   unreferencedSnapRefusal,
   type ConstraintPick,
   type DrivingDimensionKind
@@ -30636,15 +30637,18 @@ export function App() {
    * undoes the step before. The message leads with the refused value and
    * names what it fights in people's words, never the refused constraint
    * itself as its own culprit.
+   *
+   * A solve that collapsed a line ends in an error, not an outcome: `null`.
+   * False when no relation explains it, and that error is still to be shown.
    */
   function reportSketchConstraintRefusal(
     base: ProjectDocument,
     prospective: ProjectDocument,
     sketchId: SketchId,
-    outcome: SketchSolveOutcome,
+    outcome: SketchSolveOutcome | null,
     refused: string,
     replacedConstraintIds: readonly string[] = []
-  ) {
+  ): boolean {
     const committed = new Set(
       (findSketch(base, sketchId)?.constraints ?? []).map(({ constraintId }) =>
         String(constraintId)
@@ -30660,18 +30664,22 @@ export function App() {
     const culprits = topResidualConstraints(
       prospective,
       findSketch(prospective, sketchId),
-      outcome.constraintResiduals,
+      outcome?.constraintResiduals ?? [],
       2,
       attempted,
       (value) =>
         evalParamValue(value, parameterScope.scope, prospective.units) ??
         undefined
     );
+    if (!outcome && culprits.length === 0) return false;
     setSketchEditError(constraintRefusalMessage(refused, culprits));
-    // The card has the reason in full; the readout cut it off mid-name.
-    setStatus(`${refused} was not added: it conflicts with the sketch.`, {
+    // The card has the reason in full; the readout cut it off mid-name. On a
+    // phone the card waits in the pick's own page, and the readout wraps.
+    const against = (compactShell && culprits[0]) || 'the sketch';
+    setStatus(`${refused} was not added: it conflicts with ${against}.`, {
       refusal: true
     });
+    return true;
   }
 
   /**
@@ -30795,6 +30803,12 @@ export function App() {
         );
       }
     } catch (error) {
+      if (
+        isSketchCollapse(error) &&
+        sketchEntryRef.current === opening &&
+        reportSketchConstraintRefusal(base, prospective, sketchId, null, label)
+      )
+        return;
       if (error instanceof FeatureBuildError) recordHistoryFailure(error, base);
       setSketchEditError(errorMessage(error, `${label} could not be applied.`));
       openingStatus(
@@ -31232,6 +31246,12 @@ export function App() {
       return;
     }
 
+    const unit =
+      draft.kind === 'angle'
+        ? '°'
+        : ` ${base.units === 'inch' ? 'in' : base.units}`;
+    const refused = `${spec.label} ${raw.trim()}${Number.isFinite(Number(raw)) ? unit : ''}`;
+    const replaced = draft.constraintId ? [draft.constraintId] : [];
     const [opening, openingStatus] = beginSketchSolve();
     setSketchEditError(null);
     openingStatus(`Solving ${spec.label.toLowerCase()} dimension…`);
@@ -31256,18 +31276,13 @@ export function App() {
       if (!outcome.converged || outcome.rolledBack) {
         // As for a relation: a refused value leaves the committed sketch,
         // and its solve status, exactly as they were (I35).
-        const numeric = Number.isFinite(Number(raw));
-        const unit =
-          draft.kind === 'angle'
-            ? '°'
-            : ` ${base.units === 'inch' ? 'in' : base.units}`;
         reportSketchConstraintRefusal(
           base,
           prospective,
           sketchId,
           outcome,
-          `${spec.label} ${raw.trim()}${numeric ? unit : ''}`,
-          draft.constraintId ? [draft.constraintId] : []
+          refused,
+          replaced
         );
         return;
       }
@@ -31298,6 +31313,19 @@ export function App() {
         );
       }
     } catch (error) {
+      if (
+        isSketchCollapse(error) &&
+        sketchEntryRef.current === opening &&
+        reportSketchConstraintRefusal(
+          base,
+          prospective,
+          sketchId,
+          null,
+          refused,
+          replaced
+        )
+      )
+        return;
       if (error instanceof FeatureBuildError) recordHistoryFailure(error, base);
       // The badge and error describe the open sketch, not one opened since
       // (#2998). A dependent feature's refusal keeps its badge (#2160).

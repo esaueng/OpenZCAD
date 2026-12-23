@@ -793,6 +793,31 @@ test.describe('the compact sketch', () => {
     expect(over.seen).not.toContain(false);
   });
 
+  test('says on screen which relation a refused one fights', async ({
+    page
+  }) => {
+    await openCompact(page, SIZES[0]);
+    await sketchOnTop(page);
+    await tapTool(page, 'Rectangle');
+    await tapPlane(page, [
+      [-10, -6],
+      [10, 6]
+    ]);
+    await expectMoreThan(page, 0);
+    await tapTool(page, 'Select');
+    await tapPlane(page, [[0, 6]]);
+    await page
+      .getByRole('toolbar', { name: 'Relations' })
+      .getByRole('button', { name: 'Parallel', exact: true })
+      .tap();
+    await tapPlane(page, [[10, 0]]);
+    // The card that says it in full is in the pick's page, which is closed.
+    await expect(status(page)).toContainText(
+      /Parallel was not added: it conflicts with (Horizontal|Vertical) · Rectangle 1 side \d\./,
+      { timeout: 30_000 }
+    );
+  });
+
   test('gives a relation glyph a finger’s target away from the line it holds', async ({
     page
   }) => {
