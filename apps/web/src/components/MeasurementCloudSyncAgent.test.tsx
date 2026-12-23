@@ -397,25 +397,34 @@ describe('a display change on an empty list', () => {
 });
 
 describe('changes made before the 400 ms device write', () => {
-  it('keeps a list cleared offline just after the account took it', async () => {
-    const { unmount } = render(<OpenProject />);
-    await settle();
-    act(() => workbench.setMeasurements(kept));
-    await settle(100);
-    expect(account.record?.measurements).toEqual(kept);
-    expect(store).not.toHaveBeenCalled();
-    online = false;
-    act(() => workbench.setMeasurements([]));
-    await settle(DEBOUNCE_MS);
-    unmount();
-    expect(device?.measurements).toEqual([]);
+  it.each([
+    ['no record', null],
+    ['an empty record', record([])]
+  ])(
+    'keeps a list cleared offline just after the account took it, from a device with %s',
+    async (_label, stored) => {
+      device = stored;
+      account = { revision: stored ? 1 : 0, record: stored };
+      const { unmount } = render(<OpenProject />);
+      await settle();
+      store.mockClear();
+      act(() => workbench.setMeasurements(kept));
+      await settle(100);
+      expect(account.record?.measurements).toEqual(kept);
+      expect(store).not.toHaveBeenCalled();
+      online = false;
+      act(() => workbench.setMeasurements([]));
+      await settle(DEBOUNCE_MS);
+      unmount();
+      expect(device?.measurements).toEqual([]);
 
-    online = true;
-    render(<OpenProject />);
-    await settle(DEBOUNCE_MS);
-    expect(workbench.measurements).toEqual([]);
-    expect(account.record?.measurements).toEqual([]);
-  });
+      online = true;
+      render(<OpenProject />);
+      await settle(DEBOUNCE_MS);
+      expect(workbench.measurements).toEqual([]);
+      expect(account.record?.measurements).toEqual([]);
+    }
+  );
 
   it('keeps a reading removed offline just after the account took it', async () => {
     device = record(kept);
