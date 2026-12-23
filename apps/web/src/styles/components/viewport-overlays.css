@@ -270,47 +270,54 @@
   opacity: 1;
 }
 
-/* What a row in Objects does on hover: laid over the end of its name beside
-   its last column (a swatch, or the eye of a folder), which stays put. At
-   rest it takes no room, so a name is cut only by the panel's own width;
-   it gives way while the icons show. */
+/* What a row in Objects does, between its name and its last column (a
+   swatch, or the eye of a folder). Without a pointer to hover the icons are
+   always there, so they stand in the row and the name ends before them. */
 .object-folder-row,
 .body-row {
   position: relative;
 }
 
 .row-hover-actions {
-  position: absolute;
-  z-index: 1;
-  top: 50%;
-  right: 30px;
-  height: 24px;
-  margin-top: -12px;
   display: flex;
   gap: 1px;
 }
 
-.object-folder-row > .row-hover-actions {
-  right: 26px;
-}
+/* With one they are laid over the end of the name while it is over the row:
+   at rest they take no room, so a name is cut only by the panel's own
+   width; it gives way while the icons show. */
+@media (hover: hover) {
+  .row-hover-actions {
+    position: absolute;
+    z-index: 1;
+    top: 50%;
+    right: 30px;
+    height: 24px;
+    margin-top: -12px;
+  }
 
-.body-row:is(:hover, :has(:focus-visible)) > .body-row-main {
-  padding-inline-end: 78px;
-}
+  .object-folder-row > .row-hover-actions {
+    right: 26px;
+  }
 
-.object-folder-row:is(:hover, :has(:focus-visible)) > .body-row-main {
-  padding-inline-end: 53px;
-}
+  .body-row:is(:hover, :has(:focus-visible)) > .body-row-main {
+    padding-inline-end: 78px;
+  }
 
-.body-row:not(:hover, :has(:focus-visible)).hidden-body > .body-row-main {
-  padding-inline-end: 28px;
-}
+  .object-folder-row:is(:hover, :has(:focus-visible)) > .body-row-main {
+    padding-inline-end: 53px;
+  }
 
-.body-row:not(:hover, :has(:focus-visible)):has(
-    > .row-hover-actions > .row-visibility.is-active
-  )
-  > .body-row-main {
-  padding-inline-end: 53px;
+  .body-row:not(:hover, :has(:focus-visible)).hidden-body > .body-row-main {
+    padding-inline-end: 28px;
+  }
+
+  .body-row:not(:hover, :has(:focus-visible)):has(
+      > .row-hover-actions > .row-visibility.is-active
+    )
+    > .body-row-main {
+    padding-inline-end: 53px;
+  }
 }
 
 .row-visibility:not(.is-active):hover {

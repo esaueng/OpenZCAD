@@ -13,6 +13,8 @@
   --compact-sheet-radius: 16px;
   /* Where a sheet's title and its content's text start. */
   --compact-sheet-inset: var(--sp-4);
+  /* The same line from inside a sheet's body, whose own padding is 8px. */
+  --compact-text-inset: calc(var(--compact-sheet-inset) - var(--sp-2));
   /* The header floats over the stage, which starts at the screen's edge:
      what stands at the stage's top starts under the header's pills. */
   --stage-top: calc(
@@ -3995,8 +3997,9 @@
   width: auto;
   max-height: none;
   /* The sheet is its surface: a card inside it was a second edge around
-     the same few lines (the iPhone polish review). */
-  padding: 0 var(--sp-1);
+     the same few lines (the iPhone polish review). Its words start under
+     the sheet's title. */
+  padding: 0 var(--compact-text-inset);
   background: transparent;
   border: 0;
   border-radius: 0;
@@ -4025,8 +4028,10 @@
   border-radius: var(--radius-lg);
 }
 
+/* A thread's ground reaches past the words' edge, its text on it. */
 .compact-panel-body .comment-threads {
   gap: 0;
+  margin-inline: calc(-1 * var(--sp-2));
 }
 
 .compact-panel-body .comment-thread {
@@ -4465,6 +4470,12 @@
   color: var(--color-text);
 }
 
+/* The row's icons bring their own room: with the padding as well, a name
+   that just fits went to a second line. */
+.compact-panel-list .body-row-main:has(+ .row-hover-actions) {
+  padding-inline-end: 0;
+}
+
 .compact-panel-list .feature-name {
   white-space: normal;
   overflow-wrap: anywhere;
@@ -4580,7 +4591,7 @@
   column-gap: var(--sp-2);
   row-gap: 0;
   align-items: center;
-  padding: var(--sp-1) var(--sp-1) var(--sp-1) var(--sp-3);
+  padding: var(--sp-1) var(--sp-1) var(--sp-1) var(--compact-text-inset);
 }
 
 .compact-panel-list :is(.param-row, .param-clearance) > :first-child {
@@ -4678,7 +4689,7 @@
 /* The groups under the list keep its rows' inset, their controls a
    finger's height. */
 .compact-panel-list :is(.param-create, .configuration-table) {
-  padding-inline: var(--sp-3);
+  padding-inline: var(--compact-text-inset);
 }
 
 .compact-panel-list .param-section-title {
@@ -4696,7 +4707,7 @@
 
 .compact-panel-list .param-list > .param-add-open {
   margin-inline: 0;
-  padding-inline: var(--sp-3);
+  padding-inline: var(--compact-text-inset);
   border-radius: 0;
 }
 
@@ -4708,8 +4719,9 @@
 }
 
 /* Print clearance reads as one more row of the list, its Set or Clear
-   after the unit. */
-.compact-panel-list .param-clearance {
+   after the unit while it has one: an empty column's gap stood the field
+   off the line of the fields above. */
+.compact-panel-list .param-clearance:has(> .row-more) {
   grid-template-columns: minmax(0, 1fr) auto auto auto;
   grid-template-areas: 'name field type action';
 }
@@ -4718,12 +4730,19 @@
   grid-area: action;
 }
 
-.compact-panel-list .param-section > .parameter-feedback {
-  padding-inline: var(--sp-3);
+.compact-panel-list
+  .param-section:not(.configuration-table)
+  > :is(.parameter-feedback, .sidebar-hint) {
+  padding-inline: var(--compact-text-inset);
 }
 
 /* Revisions: each row's name and its actions at a finger's size, the
-   actions shown without a hover. */
+   actions shown without a hover; the dot follows the middle of the name,
+   under the row's 2px of padding. */
+.compact-panel-list .revision-row {
+  --revision-mark: calc(2px + var(--compact-target) / 2);
+}
+
 .compact-panel-list .revision-reason {
   min-height: var(--compact-target);
   font-size: var(--fs-base);
@@ -4742,7 +4761,7 @@
    than on each row (RevisionsPanel's syncOnce). */
 .compact-panel-list .revision-sync-note {
   margin: 0;
-  padding: 0 var(--sp-1);
+  padding: 0 var(--compact-text-inset);
   color: var(--color-text-muted);
   font-size: var(--fs-xs);
 }

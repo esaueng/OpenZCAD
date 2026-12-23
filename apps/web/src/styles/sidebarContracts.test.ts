@@ -43,7 +43,39 @@ function touchBlock(css: string): string {
   return css.slice(open + 1, index - 1);
 }
 
+describe('row actions without a pointer', () => {
+  it('stand in the row, and lie over the name only where a pointer hovers', () => {
+    // Positioned for every pointer, a touch row's always-shown icons sat on
+    // the swatch and 10px above the name, which wrapped under them.
+    const css = sheet('viewport-overlays.css');
+    const hover = css.indexOf('@media (hover: hover)');
+    const resting = rule(css.slice(0, hover), '\n.row-hover-actions');
+    expect(resting).toMatch(/display:\s*flex/);
+    expect(resting).not.toMatch(/position|top|right|margin/);
+    expect(rule(css.slice(hover), '\n  .row-hover-actions')).toMatch(
+      /position:\s*absolute/
+    );
+    // And no sheet has to take the overlay back for touch.
+    expect(touchBlock(sheet('sidebar.css'))).not.toContain('row-hover-actions');
+  });
+});
+
 describe('revision list', () => {
+  it('stands the mark and the rail on the middle of the name, however tall', () => {
+    // Fixed at the desktop line, the dot stood 11px above a touch name.
+    const css = sheet('revisions.css');
+    expect(rule(css, '\n.revision-row')).toMatch(/--revision-mark:\s*11px/);
+    expect(rule(css, '\n.revision-dot')).toMatch(
+      /top:\s*calc\(var\(--revision-mark\) - 3px\)/
+    );
+    expect(rule(css, '\n.revision-row:first-child::before')).toMatch(
+      /top:\s*var\(--revision-mark\)/
+    );
+    expect(sheet('compact-shell.css')).toMatch(
+      /\.revision-row \{\s*--revision-mark:\s*calc\(2px \+ var\(--compact-target\) \/ 2\)/
+    );
+  });
+
   it('gives the rows one shrinkable track, so a long name cannot widen them all', () => {
     // An implicit `auto` track sized itself to the longest nowrap reason and
     // carried every row's date and Restore/Branch out of the drawer.
