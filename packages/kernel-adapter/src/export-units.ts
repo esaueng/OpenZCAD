@@ -82,8 +82,18 @@ export function highestStepEntityId(step: string): number {
  * has already scaled the geometry; this makes the header agree. Inches are a
  * `CONVERSION_BASED_UNIT` of 25.4 mm, the form every AP203/AP214 reader
  * (the paired importer included) resolves.
+ *
+ * `stampsInFileUnits` (#2307): the writer declares the largest of its floor,
+ * every vertex and edge tolerance stamp and every gap it measures, all as
+ * bare numbers of the solids it is given. For restated solids those are
+ * lengths in the file's unit, so its number is kept whole, the floor too: a
+ * floor converted from millimetres would hide a smaller stamp it covers.
  */
-export function declareStepLengthUnit(step: string, units: UnitSystem): string {
+export function declareStepLengthUnit(
+  step: string,
+  units: UnitSystem,
+  { stampsInFileUnits = false }: { stampsInFileUnits?: boolean } = {}
+): string {
   if (units === 'mm') return step;
   const refuse = (what: string) =>
     new Error(
@@ -112,6 +122,7 @@ export function declareStepLengthUnit(step: string, units: UnitSystem): string {
         (_, open: string, value: string) => {
           if (!(Number(value) >= 0)) throw refuse('uncertainty');
           uncertainties++;
+          if (stampsInFileUnits) return `${open}${value}`;
           const [mantissa, exponent = '0'] = (
             units === 'inch' ? (Number(value) / 25.4).toExponential() : value
           ).split(/e/i);
