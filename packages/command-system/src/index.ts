@@ -3153,8 +3153,17 @@ export const commandFactories = {
   revolveSketch(payload: RevolveInput): CommandDefinition<RevolveInput> {
     // Deep, like the extrude's: the region profile is a nested record a
     // caller or a serialized payload must not be able to reach into.
+    // Every new revolve shares its axis corners (v175), whoever asks for it,
+    // and the payload records it. A recorded command never passes here: it
+    // replays through `revolveSketch` with the layout it has, or none.
     const withIds = deepClone({
       ...payload,
+      // Only an absent layout is filled in; any other value, `null` included,
+      // is the validator's to refuse.
+      axisCorners:
+        payload.axisCorners === undefined
+          ? ('shared' as const)
+          : payload.axisCorners,
       ids: payload.ids ?? createBodyFeatureIds()
     });
     const command = makeCommand(

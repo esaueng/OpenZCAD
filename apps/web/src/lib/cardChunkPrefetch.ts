@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { prefersSavingData } from './saveData';
+import { markSpeculativeFailure } from './staleChunk';
 
 /**
  * The lazily loaded command cards, fetched ahead of their first use.
@@ -72,7 +73,7 @@ export function prefetchWhenIdle(
     cancelPending = whenIdle(() => {
       if (cancelled) return;
       void loader()
-        .catch(() => undefined)
+        .catch(markSpeculativeFailure)
         .then(() => next(index + 1));
     }, host);
   };

@@ -70,6 +70,7 @@ import {
 import type { AboutTab } from './AboutDialog';
 import {
   lazyWithStaleChunkNotice,
+  markSpeculativeFailure,
   STALE_CHUNK_MESSAGE
 } from '../lib/staleChunk';
 import { useCompactDocument } from '../lib/compactDocument';
@@ -980,7 +981,7 @@ export function StartScreen({
   useEffect(() => {
     if (!compact || prefersSavingData()) return;
     const warm = () =>
-      void import('./StorageUsagePanel').catch(() => undefined);
+      void import('./StorageUsagePanel').catch(markSpeculativeFailure);
     if (typeof window.requestIdleCallback === 'function') {
       const idle = window.requestIdleCallback(warm, { timeout: 5_000 });
       return () => window.cancelIdleCallback(idle);

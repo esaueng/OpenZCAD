@@ -2,7 +2,8 @@ import {
   addPrimitiveFeature,
   addSketchFeature,
   createProjectDocument,
-  listFeaturesInOrder
+  listFeaturesInOrder,
+  transformBody
 } from '@openzcad/document-core';
 import { toUserId, type ProjectDocument } from '@openzcad/shared';
 import type { Locator, Page } from '@playwright/test';
@@ -13,6 +14,8 @@ import {
   expectBodyCount,
   MODEL_ONLY,
   waitForStillViewport,
+  enterCommandValue,
+  finishInPlaceCommand,
   openMoveOptions,
   pressTool
 } from './openzcad-fixtures';
@@ -241,6 +244,105 @@ test('Revolve runs in place: region, axis line, angle drag, keypad, Done', async
   });
   expect(errors).toEqual([]);
 });
+
+// Schema v175: a half turn about the profile's own side has one edge along its
+// axis. Built the way it was before, with a copy per ring, it refuses the hole.
+test(
+  'a half turn about the profile’s own side reloads and takes a hole',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    test.setTimeout(120_000);
+    await stubApi(page, { panelLayout: MODEL_ONLY });
+    let document = createProjectDocument(
+      'Revolve on its axis',
+      toUserId('user_e2e')
+    );
+    // A body for the viewer to report, clear of the revolve, which would
+    // otherwise join it.
+    document = addPrimitiveFeature(document, {
+      name: 'Marker',
+      primitiveKind: 'sphere',
+      dimensions: { radius: 3 }
+    });
+    document = transformBody(document, {
+      name: 'Clear',
+      targetBodyId: document.bodyOrder[0]!,
+      translation: { x: 40, y: 0, z: 0 }
+    }).document;
+    document = addSketchFeature(document, {
+      name: 'Profile',
+      plane: 'XZ',
+      offset: 0,
+      objects: [
+        { objectKind: 'line', x1: 0, y1: 0, x2: -20, y2: 0 },
+        { objectKind: 'line', x1: -20, y1: 0, x2: -20, y2: 10 },
+        { objectKind: 'line', x1: -20, y1: 10, x2: 0, y2: 10 },
+        { objectKind: 'line', x1: 0, y1: 10, x2: 0, y2: 0 }
+      ]
+    }).document;
+    await openDocument(page, document);
+    const canvas = page.locator('.viewer-host canvas');
+    await expect(canvas).toHaveAttribute('data-e2e-rendered-bodies', '1', {
+      timeout: 30_000
+    });
+    await page.keyboard.press('f');
+    await waitForStillViewport(page);
+    await page.keyboard.press('r');
+    const bar = page.getByRole('group', { name: 'Revolve command' });
+    await expect
+      .poll(async () => {
+        await pickProfile(canvas, 0);
+        return bar.textContent();
+      })
+      .toContain('Pick an axis');
+    await page.keyboard.press('f');
+    await waitForStillViewport(page);
+    const onAxis = await projected(canvas, [0, 0, 16]);
+    await page.mouse.click(onAxis.x, onAxis.y);
+    await expect(bar).toContainText('Drag the angle');
+    await enterCommandValue(page, 'angle', '180');
+    await expect(page.getByTestId('command-handle-angle')).toHaveText('180°');
+    await finishInPlaceCommand(page, 'Revolve');
+    await expectBodyCount(page, 2);
+
+    await expect(page.locator('.save-state')).not.toHaveClass(/is-saving/);
+    await page.reload();
+    await expect(canvas).toHaveAttribute('data-e2e-rendered-bodies', '2', {
+      timeout: 60_000
+    });
+    // The half cylinder's end on +Z, not the first body's.
+    const turnedBody = (await exportedDocument(page)).bodyOrder.at(-1)!;
+    await page.getByRole('button', { name: /^Hole/ }).click();
+    const hole = page.getByRole('group', { name: 'Hole command' });
+    await expect(hole).toContainText('Click a flat face');
+    await expect
+      .poll(() =>
+        canvas.evaluate(
+          (element, bodyId) =>
+            new Promise<unknown>((resolve) => {
+              element.dispatchEvent(
+                new CustomEvent('openzcad:e2e-select-planar-face', {
+                  detail: { bodyId, normal: { x: 0, y: 0, z: 1 }, resolve }
+                })
+              );
+            }),
+          turnedBody
+        )
+      )
+      .not.toBeNull();
+    await enterCommandValue(page, 'diameter', '4');
+    await finishInPlaceCommand(page, 'Hole');
+    await expect(page.getByRole('contentinfo')).toContainText('warnings0');
+
+    const features = listFeaturesInOrder(await exportedDocument(page)).map(
+      (feature) => feature.data
+    );
+    expect(
+      features.find((data) => data.featureKind === 'revolve')
+    ).toMatchObject({ angleDeg: 180, axisCorners: 'shared' });
+    expect(features.at(-1)).toMatchObject({ featureKind: 'hole', diameter: 4 });
+  }
+);
 
 test('Escape leaves an in-place Revolve with nothing added', async ({
   page

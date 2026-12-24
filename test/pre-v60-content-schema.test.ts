@@ -39,6 +39,7 @@ import {
   type SerializedCommand,
   type SketchProfileReference
 } from '@openzcad/shared';
+import { recordedBeforeV175 } from './support/pre-v175-revolve';
 
 /**
  * #2964 (follow-up to #2574): the pre-v60 content that had no gate of its
@@ -252,12 +253,14 @@ describe('a revolve of a sketch region needs schema v38', () => {
 
   function revolve(withProfile: boolean) {
     const base = sketched();
-    const command = commandFactories.revolveSketch({
-      name: 'Revolve',
-      sketchId: getLatestSketchId(base)!,
-      axis: 'vertical',
-      ...(withProfile ? { profile: region(base) } : {})
-    });
+    const command = recordedBeforeV175(
+      commandFactories.revolveSketch({
+        name: 'Revolve',
+        sketchId: getLatestSketchId(base)!,
+        axis: 'vertical',
+        ...(withProfile ? { profile: region(base) } : {})
+      })
+    );
     const manager = new CommandManager(base);
     manager.execute(command);
     return {

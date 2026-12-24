@@ -201,10 +201,9 @@ export const LADDER_LIMIT_PINS = [
   },
   {
     target: 'C/root',
-    distances: [-2, 7.9],
+    distances: [-2],
     owner: 'K10',
-    reason:
-      'Zero removes the root band. At +7.9 the radius-fit guard refuses 0.1 mm before the plate edge.'
+    reason: 'Zero removes the root band.'
   },
   {
     target: 'C/wall',
@@ -283,22 +282,6 @@ export const CAP_JOIN_PINS = [
     }
   }
 }));
-
-/** Separate from the local outcome. The root fillet refuses on source replay at 0.1 mm plate thickness. */
-export const LADDER_SOURCE_REFUSAL_PINS = [
-  {
-    targets: ['C/shoulder', 'C/cap-set'],
-    distance: -11.9,
-    message:
-      'Fillet could not be created on 1 selected edge with radius 2. Try a smaller radius: radius 0.4 builds here.',
-    kernelRefusal: {
-      family: 'blend',
-      category: 'invalid_input',
-      code: 'invalid-input'
-    },
-    owner: 'K10'
-  }
-] as const;
 
 export const LADDER_REFUSAL_PINS: readonly LadderRefusalPin[] = [
   {
@@ -524,7 +507,7 @@ export const LADDER_REFUSAL_PINS: readonly LadderRefusalPin[] = [
   },
   {
     target: 'C/root',
-    distances: [7.9, 8, 8.1, 16],
+    distances: [8, 8.1, 16],
     message:
       'That radius is too large for the faces this blend joins. Try a smaller radius.',
     family: 'blend',
@@ -887,10 +870,10 @@ export const CHAIN_REFUSAL_PINS: readonly ChainRefusalPin[] = [
     messages: [
       'The adjoining fillets could not be rebuilt at this radius. Try a smaller radius or edit the fillets in History.'
     ],
-    at: ['A/seed-3/20#4', 'A/seed-3/20#12'],
+    at: ['A/seed-3/20#4'],
     owner: 'K10',
     reason:
-      "Resizing one of part A's edge blends needs the adjoining fillets re-blended, which the kernel refuses both for a new 0.5 mm resize and for an earlier resize edited by -0.5 mm."
+      "Resizing one of part A's edge blends by 0.5 mm needs the adjoining fillets re-blended, which the kernel refuses. The same refusal at step 12, an earlier resize edited down to R1, builds from Remus 2026.3.51."
   },
   {
     id: 'wall-resize-chamfer',

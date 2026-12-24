@@ -1473,6 +1473,30 @@ function hasProjectionV169Content(data: SketchObjectData): boolean {
 
 const PROFILE_OPERATION_SCHEMA_VERSION = 165;
 
+/** The schema that first holds a revolve's axis corner layout. */
+export const REVOLVE_AXIS_CORNERS_SCHEMA_VERSION = 175;
+
+/**
+ * v175: a revolve, its command, or a patch of it. An older reader would build
+ * the other layout, and one this version does not know is refused by name
+ * rather than built as the default.
+ */
+export function assertRevolveAxisCornersSchema(
+  axisCorners: unknown,
+  version: unknown
+): void {
+  if (axisCorners === undefined) return;
+  assertMinimumProjectSchema(
+    version,
+    REVOLVE_AXIS_CORNERS_SCHEMA_VERSION,
+    'Revolve axis corner layouts'
+  );
+  if (axisCorners !== 'shared')
+    throw new Error(
+      `Revolve axis corner layout ${JSON.stringify(axisCorners)} is not supported; it must be "shared" or absent.`
+    );
+}
+
 /** F01: an older reader would build a standalone body in place of Add or Cut. */
 export function assertProfileOperationContentSchema(
   kind: unknown,
@@ -1493,6 +1517,8 @@ export function assertProfileOperationContentSchema(
       PROFILE_OPERATION_SCHEMA_VERSION,
       `${kind} targetBodyId fields`
     );
+  if (kind === 'revolve')
+    assertRevolveAxisCornersSchema(data.axisCorners, version);
   // #2841: checked where a sweep is created or patched, as well as on load.
   if (kind === 'sweep' && data.pathOrder !== undefined)
     assertMinimumProjectSchema(
@@ -2159,6 +2185,13 @@ export function assertDocumentContentCommandSchema(
       assertProfileOperationContentSchema(
         command.kind.slice('feature.'.length),
         command.payload,
+        document.schemaVersion
+      );
+    // v175: only a revolve has the field, so a patch that carries it is a
+    // revolve's, however it names its kind.
+    if (command.kind === 'feature.update' && record(command.payload.data))
+      assertRevolveAxisCornersSchema(
+        command.payload.data.axisCorners,
         document.schemaVersion
       );
     // These fields predate v165 on other feature kinds. Resolve what the
