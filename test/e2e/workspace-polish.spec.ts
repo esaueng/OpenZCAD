@@ -127,11 +127,16 @@ async function findFacePoint(page: Page) {
         y: bounds!.y + bounds!.height * yRatio
       };
       await page.mouse.move(candidate.x, candidate.y);
-      if (
-        (await canvas.evaluate((element) => element.style.cursor)) === 'grab'
-      ) {
-        return candidate;
-      }
+      // A change of hover target waits out a dwell (`HOVER_DWELL_MS`, 60 ms).
+      // Read at once, the cursor still named the target before, and a sweep
+      // that began on an edge outran the dwell to the end.
+      const face = await expect(canvas)
+        .toHaveCSS('cursor', 'grab', { timeout: 500 })
+        .then(
+          () => true,
+          () => false
+        );
+      if (face) return candidate;
     }
   }
   throw new Error('no selectable face found');

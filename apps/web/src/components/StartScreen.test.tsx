@@ -42,7 +42,6 @@ import {
   formatLastEdited,
   formatRecoveryDate,
   LibrarySelectionBar,
-  LibraryTileMenu,
   StartScreen
 } from './StartScreen';
 import { localStorageEncryptedProjectPins } from '../lib/e2ee/encryptedProjectPins';
@@ -50,9 +49,7 @@ import { useAccountStorageUsage } from './StorageUsagePanel';
 
 // The selection bar loads on demand; the library warms it once idle. Load it
 // up front so a selection here draws it in the same render, as warmed.
-beforeAll(() =>
-  Promise.all([LibrarySelectionBar.preload(), LibraryTileMenu.preload()])
-);
+beforeAll(() => LibrarySelectionBar.preload());
 
 // An encrypted project's properties check the assistant consent against the
 // account; nothing here signs in, so the check would reach for a server.

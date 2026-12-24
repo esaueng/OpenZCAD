@@ -17,15 +17,9 @@ import {
   vi,
   onTestFinished
 } from 'vitest';
-import {
-  LibrarySelectionBar,
-  LibraryTileMenu,
-  StartScreen
-} from './StartScreen';
+import { LibrarySelectionBar, StartScreen } from './StartScreen';
 
-beforeAll(() =>
-  Promise.all([LibrarySelectionBar.preload(), LibraryTileMenu.preload()])
-);
+beforeAll(() => LibrarySelectionBar.preload());
 
 vi.mock('./assistant/AssistantConsentSummary', () => ({
   AssistantConsentSummary: () => 'Checked elsewhere'

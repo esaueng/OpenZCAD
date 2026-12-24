@@ -2,7 +2,9 @@ import { ProjectImportButton } from './ProjectImportButton';
 import { TileName } from './TileName';
 import { LibraryListHead } from './LibraryListHead';
 import { noticeName } from '../lib/noticeName';
-import type { LibraryMenuItem } from './LibraryTileMenu';
+// Not lazy: the library is there to be used offline, and a menu whose chunk had
+// not come yet opened as nothing.
+import { LibraryTileMenu, type LibraryMenuItem } from './LibraryTileMenu';
 import type { LibraryActionSheet } from './compact/CompactLibrary';
 import { labelWithKey, useKeymap } from '../lib/keymap';
 import {
@@ -193,11 +195,6 @@ export const LibrarySelectionBar = preloadableSlot(
     default: (await import('./LibrarySelectionBar')).LibrarySelectionBar
   })
 );
-
-/** Warmed with the selection bar: a tile's ⋯ menu, opened by a gesture. */
-export const LibraryTileMenu = preloadableSlot('Actions', async () => ({
-  default: (await import('./LibraryTileMenu')).LibraryTileMenu
-}));
 
 interface StartScreenProps {
   projects: ProjectSummary[];
@@ -966,7 +963,6 @@ export function StartScreen({
     if (LibrarySelectionBar.isLoaded() || prefersSavingData()) return;
     const warm = () => {
       void LibrarySelectionBar.preload().catch(() => undefined);
-      void LibraryTileMenu.preload().catch(() => undefined);
     };
     if (typeof window.requestIdleCallback === 'function') {
       const idle = window.requestIdleCallback(warm, { timeout: 5_000 });
