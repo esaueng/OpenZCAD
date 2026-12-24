@@ -126,6 +126,34 @@ describe('workspace resume', () => {
     expect(workspaceSessionApi.save).toHaveBeenCalledTimes(2);
     unmount();
   });
+  it('sends what was done before the view was there, once it is', async () => {
+    vi.mocked(workspaceSessionApi.load).mockResolvedValue([]);
+    let shown: WorkspaceResumeState | null = null;
+    const { rerender, unmount } = renderHook(
+      (props) => useWorkspaceResume(props),
+      { initialProps: { ...options(), getState: () => shown } }
+    );
+    await act(async () => {});
+    // A redo as the project opens: the model takes longer than the wait.
+    await act(() => window.dispatchEvent(new Event('pointerup')));
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(workspaceSessionApi.save).not.toHaveBeenCalled();
+    shown = state;
+    rerender({ ...options(), documentVersion: 3, getState: () => shown });
+    await act(async () => vi.advanceTimersByTimeAsync(1500));
+    expect(workspaceSessionApi.save).toHaveBeenCalledOnce();
+    expect(workspaceSessionApi.save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        documentVersion: 3,
+        state: expect.objectContaining({ camera: state.camera }) as unknown
+      })
+    );
+    // And no more of its own accord.
+    await act(async () => vi.advanceTimersByTimeAsync(10_000));
+    expect(workspaceSessionApi.save).toHaveBeenCalledOnce();
+    unmount();
+  });
+
   it('does not promote an idle session when the page is closed or reloaded', async () => {
     vi.mocked(workspaceSessionApi.load).mockResolvedValue([]);
     const { unmount } = renderHook(() => useWorkspaceResume(options()));

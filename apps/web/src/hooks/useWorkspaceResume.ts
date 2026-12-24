@@ -22,6 +22,9 @@ interface Options {
   resetView(): void;
 }
 
+/** How long after the last press the view goes up. */
+const SETTLE_MS = 1500;
+
 /** Workspace snapshots follow deliberate activity, never remote camera updates or idle heartbeats. */
 export function useWorkspaceResume(options: Options) {
   const latest = useRef(options);
@@ -129,7 +132,15 @@ export function useWorkspaceResume(options: Options) {
     };
     const save = () => {
       if (!eligible() || !interacted || awaitingDecision || !dirty) return;
-      const state = parseWorkspaceResumeState(latest.current.getState());
+      const shown = latest.current.getState();
+      if (!shown) {
+        // No view yet: a project just opened, its model still building. Given
+        // up here, what was done meanwhile went up only with the next press.
+        clearTimeout(timer);
+        timer = setTimeout(save, SETTLE_MS);
+        return;
+      }
+      const state = parseWorkspaceResumeState(shown);
       if (!state) return;
       dirty = false;
       const documentVersion = latest.current.documentVersion;
@@ -170,7 +181,7 @@ export function useWorkspaceResume(options: Options) {
       interacted = true;
       dirty = true;
       clearTimeout(timer);
-      timer = setTimeout(save, 1500);
+      timer = setTimeout(save, SETTLE_MS);
     };
     const leave = () => {
       clearTimeout(timer);
