@@ -260,14 +260,12 @@ describe('literals the tokens replace', () => {
       'viewport-overlays.css: .cube-face-label',
       'viewport-overlays.css: .orientation-axis-label'
     ]);
-    const tray = [...css].find(([name]) => name === 'compact-shell.css')![1];
-    const at = tray.search(/font-size:\s*10px/);
-    expect(
-      tray
-        .slice(0, at)
-        .match(/@media[^{]*/g)!
-        .at(-1)
-    ).toContain('(max-width: 340px)');
+    const tray = css.get('compact-shell.css')!;
+    const before = tray.slice(0, tray.search(/font-size:\s*10px/));
+    const phone = before.slice(before.lastIndexOf('@media'));
+    expect(phone).toMatch(/^@media \(max-width: 340px\)/);
+    // Still inside that block: it and the rule itself are open.
+    expect(phone.split('{').length - phone.split('}').length).toBe(2);
   });
 
   it('dims what is disabled by the one token', () => {

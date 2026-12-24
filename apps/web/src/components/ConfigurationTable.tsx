@@ -269,7 +269,12 @@ export function ConfigurationTable({
 }: ConfigurationTableProps) {
   // The phone keeps what configurations are one tap away (4 Dec 2026).
   const compactShell = useInCompactShell();
-  const [error, setError] = useState<string | null>(null);
+  // Why the last edit was refused, and the value cell it was typed in.
+  const [refused, setRefused] = useState<{
+    reason: string;
+    cell?: string;
+  } | null>(null);
+  const error = refused?.reason;
   // The export selectors open now, by row, each with what closes it.
   const shownExports = useRef(new Map<string, () => void>());
   useEffect(() => {
@@ -295,7 +300,8 @@ export function ConfigurationTable({
   );
 
   async function run(
-    action: () => string | null | Promise<string | null>
+    action: () => string | null | Promise<string | null>,
+    cell?: string
   ): Promise<boolean> {
     let refusal: string | null;
     try {
@@ -304,7 +310,7 @@ export function ConfigurationTable({
       refusal =
         caught instanceof Error ? caught.message : 'That was not changed.';
     }
-    setError(refusal);
+    setRefused(refusal === null ? null : { reason: refusal, cell });
     return refusal === null;
   }
 
@@ -427,25 +433,31 @@ export function ConfigurationTable({
     const title = columnTitle(column);
     const label = `${title}, ${row.name}`;
     switch (column.kind) {
-      case 'parameter':
+      case 'parameter': {
+        const key = `${row.id}/${configurationColumnKey(column)}`;
         return (
           <TextCell
             value={row.parameters[column.parameterId] ?? ''}
             label={label}
             readOnly={readOnly}
             expression
-            onGiveUp={() => setError(null)}
+            // Another cell's reason stays with it.
+            onGiveUp={() =>
+              setRefused((now) => (now?.cell === key ? null : now))
+            }
             onCommit={async (value) => {
               const reading = readTypedExpression(value);
-              if (reading.ok)
-                return run(() =>
-                  actions!.setCell(row.id, column, reading.text)
-                );
-              setError(reading.reason);
-              return false;
+              return run(
+                () =>
+                  reading.ok
+                    ? actions!.setCell(row.id, column, reading.text)
+                    : reading.reason,
+                key
+              );
             }}
           />
         );
+      }
       case 'suppression':
         return (
           <input

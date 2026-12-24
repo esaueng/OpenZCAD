@@ -954,6 +954,22 @@ describe('measurement labels are placed against the drawing', () => {
     );
     expect(hidden).not.toHaveProperty('extent');
   });
+
+  it('keeps the box of a face on a part standing at its assembly pose', () => {
+    const posed = new Set([toBodyId('body_a')]);
+    // The viewer reports the pose it drew, which the box already follows.
+    const view = onScreen(document, both, null, ['body_a', 'body_b']);
+    const [a, b] = measurementAnnotationsOnScreen(annotations, view, posed);
+    expect(a).toBe(annotations[0]);
+    expect(b).not.toHaveProperty('extent');
+    // A parameter preview over the part still takes the box away.
+    const [previewed] = measurementAnnotationsOnScreen(
+      annotations,
+      onScreen(document, both, [{ replaces: [toBodyId('body_a')] }]),
+      posed
+    );
+    expect(previewed).not.toHaveProperty('extent');
+  });
 });
 
 describe('a cut left on the face it was picked from', () => {

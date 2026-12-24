@@ -951,7 +951,8 @@ export function ViewerShell({
             restPose
               ? measurementsAtRest(measurementAnnotations, restPose)
               : measurementAnnotations,
-            view
+            view,
+            restPose?.matrices
           ),
     [measurementAnnotations, view, restPose, playing]
   );

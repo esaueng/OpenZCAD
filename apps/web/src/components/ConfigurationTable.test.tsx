@@ -277,6 +277,29 @@ describe('ConfigurationTable', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
+  it('gives back one refused value without taking another cell’s reason', async () => {
+    renderTable(set, actions());
+    const [large, small] = ['width, Large', 'width, Small'].map((label) =>
+      screen.getByLabelText(label)
+    );
+    const before = (large as HTMLInputElement).value;
+    for (const [cell, value] of [
+      [large!, '1,234'],
+      [small!, '5,678']
+    ] as const) {
+      await act(async () => {
+        fireEvent.change(cell, { target: { value } });
+        fireEvent.blur(cell);
+      });
+    }
+    fireEvent.keyDown(large!, { key: 'Escape' });
+    expect(large).toHaveValue(before);
+    expect(small).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByRole('alert')).toHaveTextContent('5,678');
+    fireEvent.keyDown(small!, { key: 'Escape' });
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
   it('keeps a number it cannot read, and reverts a refused name', async () => {
     const run = actions();
     run.renameRow = vi.fn().mockReturnValue('That name is taken.');
