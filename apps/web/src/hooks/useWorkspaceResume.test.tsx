@@ -174,6 +174,30 @@ describe('workspace resume', () => {
     unmount();
   });
 
+  it('sends nothing by itself when a saved version came over a view not yet sent', async () => {
+    vi.mocked(workspaceSessionApi.load).mockResolvedValue([]);
+    let shown: WorkspaceResumeState | null = state;
+    const { unmount } = renderHook(() =>
+      useWorkspaceResume({ ...options(), getState: () => shown })
+    );
+    await act(async () => {});
+    // The first press opens the preview, before the view has gone up.
+    await act(() => window.dispatchEvent(new Event('pointerup')));
+    shown = null;
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    await act(() => window.dispatchEvent(new Event('pointerup')));
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    // It goes without another press.
+    shown = state;
+    await act(async () => vi.advanceTimersByTimeAsync(10_000));
+    expect(workspaceSessionApi.save).not.toHaveBeenCalled();
+    // The next press on the project is sent as ever.
+    await act(() => window.dispatchEvent(new Event('pointerup')));
+    await act(async () => vi.advanceTimersByTimeAsync(1500));
+    expect(workspaceSessionApi.save).toHaveBeenCalledOnce();
+    unmount();
+  });
+
   it('stops waiting for a view as the page is left', async () => {
     vi.mocked(workspaceSessionApi.load).mockResolvedValue([]);
     let shown: WorkspaceResumeState | null = null;

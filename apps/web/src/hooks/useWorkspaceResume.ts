@@ -184,7 +184,11 @@ export function useWorkspaceResume(options: Options) {
       void flush();
     };
     const activity = () => {
-      if (!eligible() || awaitingDecision) return;
+      if (!eligible()) return;
+      // Read at the press, not only when the view goes up: the press that
+      // opens a saved version has it over the view by then.
+      viewed ||= latest.current.getState() !== null;
+      if (awaitingDecision) return;
       interacted = true;
       dirty = true;
       clearTimeout(timer);
