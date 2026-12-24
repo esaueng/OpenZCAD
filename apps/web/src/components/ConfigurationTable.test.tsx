@@ -252,7 +252,7 @@ describe('ConfigurationTable', () => {
     }
   );
 
-  it('reverts a refused cell and says why', async () => {
+  it('keeps a refused value to be corrected, marked, and says why', async () => {
     const run = actions();
     run.setCell = vi.fn().mockReturnValue('Configuration "Large": bad value');
     renderTable(set, run);
@@ -262,7 +262,40 @@ describe('ConfigurationTable', () => {
       fireEvent.blur(cell);
     });
     expect(screen.getByRole('alert')).toHaveTextContent('bad value');
+    expect(cell).toHaveValue('oops');
+    expect(cell).toHaveAttribute('aria-invalid', 'true');
+    // Leaving it again asks nothing; correcting it takes the mark off.
+    await act(async () => {
+      fireEvent.blur(cell);
+    });
+    expect(run.setCell).toHaveBeenCalledTimes(1);
+    fireEvent.change(cell, { target: { value: 'oop' } });
+    expect(cell).not.toHaveAttribute('aria-invalid');
+    // Escape gives the value back, and the reason goes.
+    fireEvent.keyDown(cell, { key: 'Escape' });
     expect(cell).toHaveValue('45');
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('keeps a number it cannot read, and reverts a refused name', async () => {
+    const run = actions();
+    run.renameRow = vi.fn().mockReturnValue('That name is taken.');
+    renderTable(set, run);
+    const cell = screen.getByLabelText('width, Large');
+    await act(async () => {
+      fireEvent.change(cell, { target: { value: '1,234' } });
+      fireEvent.blur(cell);
+    });
+    expect(run.setCell).not.toHaveBeenCalled();
+    expect(cell).toHaveValue('1,234');
+    expect(cell).toHaveAttribute('aria-invalid', 'true');
+    const name = screen.getByLabelText('Name of Large');
+    await act(async () => {
+      fireEvent.change(name, { target: { value: 'Small' } });
+      fireEvent.blur(name);
+    });
+    expect(name).toHaveValue('Large');
+    expect(name).not.toHaveAttribute('aria-invalid');
   });
 
   it('is read-only without actions', () => {

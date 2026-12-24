@@ -67,6 +67,14 @@ export const NATIVE_EXPORT_EVENT = 'openzcad-native-export';
 export const NATIVE_EXPORT_WAIT_MS = 10_000;
 
 /**
+ * The app's reports name no file, so one export is with it at a time: with
+ * two, the first sheet's answer settled both. The next is handed over once
+ * the one before it is settled.
+ */
+let exporting = false;
+const waitingExports: (() => void)[] = [];
+
+/**
  * Hands the file to the app and waits for its share sheet, so a dismissed
  * sheet is not reported as an export. Never waits on the app alone: no sheet
  * in time, or a touch on the page (which the open sheet would have taken),
@@ -77,12 +85,18 @@ function nativeExport(
   blob: Blob,
   win: Window
 ): Promise<SaveOutcome> {
-  return new Promise((resolve) => {
-    const settle = (outcome: SaveOutcome) => {
+  return new Promise((resolve, reject) => {
+    let timer = 0;
+    const end = () => {
       win.clearTimeout(timer);
       win.removeEventListener(NATIVE_EXPORT_EVENT, onReport);
       win.removeEventListener('pointerdown', onTouch, true);
+      exporting = false;
+      waitingExports.shift()?.();
+    };
+    const settle = (outcome: SaveOutcome) => {
       resolve(outcome);
+      end();
     };
     const onTouch = () => settle('downloaded');
     const onReport = (event: Event) => {
@@ -93,12 +107,19 @@ function nativeExport(
       } else if (state === 'saved') settle('shared');
       else if (state === 'cancelled') settle('cancelled');
     };
-    const timer = win.setTimeout(
-      () => settle('downloaded'),
-      NATIVE_EXPORT_WAIT_MS
-    );
-    win.addEventListener(NATIVE_EXPORT_EVENT, onReport);
-    downloadBlob(name, blob);
+    const start = () => {
+      exporting = true;
+      timer = win.setTimeout(() => settle('downloaded'), NATIVE_EXPORT_WAIT_MS);
+      win.addEventListener(NATIVE_EXPORT_EVENT, onReport);
+      try {
+        downloadBlob(name, blob);
+      } catch (error) {
+        reject(error instanceof Error ? error : new Error(String(error)));
+        end();
+      }
+    };
+    if (exporting) waitingExports.push(start);
+    else start();
   });
 }
 

@@ -2492,6 +2492,10 @@ button.history-row-blocked:hover {
   font-size: var(--fs-xs);
 }
 
+.configuration-cell-input[aria-invalid='true'] {
+  border-color: var(--color-warning);
+}
+
 /* A name, not a value: in the interface's own face, with the room to read
    "Configuration 2". */
 .configuration-row-name .configuration-cell-input {

@@ -182,13 +182,17 @@ function nextRowName(set: ConfigurationSet): string {
   }
 }
 
-/** A text cell that commits on Enter or blur and reverts on refusal. */
+/**
+ * A text cell that commits on Enter or blur. A refused name reverts; a refused
+ * value stays to be corrected, marked, as in every other field for one.
+ */
 function TextCell({
   value,
   label,
   readOnly,
   expression = false,
-  onCommit
+  onCommit,
+  onGiveUp
 }: {
   value: string;
   /** Takes a value, not a name. */
@@ -196,13 +200,31 @@ function TextCell({
   label: string;
   readOnly: boolean;
   onCommit(value: string): Promise<boolean>;
+  /** A refused value was taken back: its reason goes with it. */
+  onGiveUp?(): void;
 }) {
   const [draft, setDraft] = useState(value);
-  useEffect(() => setDraft(value), [value]);
+  const [refused, setRefused] = useState<string | null>(null);
+  const invalid = refused !== null && draft.trim() === refused;
+  useEffect(() => {
+    setDraft(value);
+    setRefused(null);
+  }, [value]);
+  const giveUp = () => {
+    setDraft(value);
+    if (refused === null) return;
+    setRefused(null);
+    onGiveUp?.();
+  };
   const commit = async () => {
     const text = draft.trim();
-    if (text === value) return;
-    if (!(await onCommit(text))) setDraft(value);
+    if (text === value) {
+      giveUp();
+      return;
+    }
+    if (await onCommit(text)) setRefused(null);
+    else if (expression) setRefused(text);
+    else setDraft(value);
   };
   return (
     <input
@@ -212,13 +234,17 @@ function TextCell({
       {...(expression ? EXPRESSION_FIELD_PROPS : { spellCheck: false })}
       readOnly={readOnly}
       onChange={(event) => setDraft(event.target.value)}
-      onBlur={() => void commit()}
+      aria-invalid={invalid || undefined}
+      // Leaving a refused value alone asks nothing again; Enter does.
+      onBlur={() => {
+        if (!invalid) void commit();
+      }}
       onKeyDown={(event) => {
         if (event.key === 'Enter') {
           event.preventDefault();
           void commit();
         }
-        if (event.key === 'Escape') setDraft(value);
+        if (event.key === 'Escape') giveUp();
       }}
     />
   );
@@ -408,6 +434,7 @@ export function ConfigurationTable({
             label={label}
             readOnly={readOnly}
             expression
+            onGiveUp={() => setError(null)}
             onCommit={async (value) => {
               const reading = readTypedExpression(value);
               if (reading.ok)

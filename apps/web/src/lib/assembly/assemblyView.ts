@@ -25,6 +25,7 @@ import {
   type AssemblySolution,
   type AssemblyUnsolvedReason,
   type BodyId,
+  type BodyTopology,
   type ProjectDocument,
   type TopologySelection,
   type UnitSystem,
@@ -36,6 +37,7 @@ import type {
 } from './assemblyRuntime';
 import { loopStatus, type LoopStatus } from './loopDrive';
 import { assemblyRowRenderId } from './componentRows';
+import type { MeasurementViewportAnnotation } from '../measurements';
 
 /**
  * #2808: the parts Assemble draws as their own row body, under
@@ -400,6 +402,98 @@ export function posedPositions<T extends ArrayLike<number>>(
         pose[row + 12]!;
   }
   return placed;
+}
+
+/** A body's faces and edges as {@link posedPositions} places its mesh. */
+export function posedTopology<
+  Topology extends Pick<BodyTopology, 'faces' | 'edges'>
+>(
+  topology: Topology | undefined,
+  pose: readonly number[] | undefined
+): Topology | undefined {
+  if (!topology || !pose) return topology;
+  return {
+    ...topology,
+    edges: topology.edges.map((edge) => ({
+      ...edge,
+      points: Array.from(posedPositions(edge.points, pose))
+    }))
+  };
+}
+
+function posedPoint(point: Vector3, pose: readonly number[]): Vector3 {
+  const [x, y, z] = [0, 1, 2].map(
+    (row) =>
+      pose[row]! * point.x +
+      pose[row + 4]! * point.y +
+      pose[row + 8]! * point.z +
+      pose[row + 12]!
+  );
+  return { x: x!, y: y!, z: z! };
+}
+
+const UNMOVED = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+
+/** Two parts moved as one: what was measured between them still holds. */
+function movedAlike(
+  a: readonly number[] = UNMOVED,
+  b: readonly number[] = UNMOVED
+): boolean {
+  return a.every((value, index) => Math.abs(value - b[index]!) <= 1e-9);
+}
+
+/**
+ * Kept measurements over parts drawn at their saved pose. A result is read
+ * where the parts were modelled, so one on a single part, or between parts
+ * that moved as one, goes where they stand. One between parts that moved
+ * apart has no place here: its figure is not the gap on screen. It stays
+ * listed, and Measure, which draws the parts as modelled, shows it again.
+ */
+export function measurementsAtRest(
+  annotations: MeasurementViewportAnnotation[],
+  view: Pick<AssemblyViewModel, 'matrices' | 'bodyByComponent'>
+): MeasurementViewportAnnotation[] {
+  const partBodies = new Set(view.bodyByComponent.values());
+  return annotations.flatMap((annotation) => {
+    const bodyIds = annotation.bodyIds ?? [];
+    // A part drawn only under a row's own id (#2808) is not where its body is.
+    if (bodyIds.some((id) => partBodies.has(id) && !view.matrices.has(id)))
+      return [];
+    const [pose, ...others] = bodyIds.map((id) => view.matrices.get(id));
+    if (!others.every((other) => movedAlike(pose, other))) return [];
+    if (!pose) return [annotation];
+    const { extent } = annotation;
+    const corners = extent
+      ? [extent.min.x, extent.max.x].flatMap((x) =>
+          [extent.min.y, extent.max.y].flatMap((y) =>
+            [extent.min.z, extent.max.z].map((z) =>
+              posedPoint({ x, y, z }, pose)
+            )
+          )
+        )
+      : [];
+    const bound = (pick: (...values: number[]) => number): Vector3 => ({
+      x: pick(...corners.map(({ x }) => x)),
+      y: pick(...corners.map(({ y }) => y)),
+      z: pick(...corners.map(({ z }) => z))
+    });
+    return [
+      {
+        ...annotation,
+        anchor: posedPoint(annotation.anchor, pose),
+        segments: annotation.segments.map((segment) => ({
+          ...segment,
+          start: posedPoint(segment.start, pose),
+          end: posedPoint(segment.end, pose)
+        })),
+        ...(extent
+          ? {
+              extent: { ...extent, min: bound(Math.min), max: bound(Math.max) }
+            }
+          : {})
+      }
+    ];
+  });
 }
 
 export function buildAssemblyView(

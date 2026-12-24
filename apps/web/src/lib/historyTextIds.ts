@@ -11,18 +11,56 @@ export interface HistoryTextIds {
   shorten(text: string): string;
   /** The whole text behind what is drawn; an id it does not know stays. */
   expand(text: string): string;
+  /** {@link expand} of the part from `start` to `end` of what is drawn. */
+  expandPart(text: string, start: number, end: number): string;
 }
 
-/** An id as the format writes it, `#` first (`ID_PATTERN` in scripting). */
-const ID_TOKEN = /#[A-Za-z0-9_][A-Za-z0-9_.:-]*/g;
+/**
+ * An id as the format writes it, `#` first (`ID_PATTERN` in scripting), or
+ * something an id is never in, taken whole so that it is passed over: a text
+ * block, a quoted string, an expression. A step named "Bracket #0a1b" keeps
+ * its name. One left open while it is typed runs as far as it could. A
+ * comment is taken whole so that no quote in it opens one of those.
+ */
+const TOKEN =
+  /"""[\s\S]*?(?:"""|$)|"(?:[^"\\\n]|\\[^\n])*"?|`[^`]*(?:`|$)|\/\/[^\n]*|#[A-Za-z0-9_][A-Za-z0-9_.:-]*/g;
 const UUID_ID =
   /^#[A-Za-z][A-Za-z0-9-]*_([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/;
 /** Fewer characters read as a word rather than an id. */
 const SHORTEST = 4;
 
+/** Each id in the text and where it is. */
+function* idsIn(text: string, from = 0): Generator<[id: string, at: number]> {
+  for (const { 0: token, index } of text.matchAll(TOKEN)) {
+    if (token.startsWith('#')) yield [token, from + index];
+    else if (token.startsWith('//')) {
+      const words = token.replace(/^\/+/, '');
+      yield* idsIn(words, from + index + token.length - words.length);
+    }
+  }
+}
+
+/** The part from `start` to `end`, each id whole within it by its new name. */
+function rename(
+  text: string,
+  names: ReadonlyMap<string, string>,
+  start = 0,
+  end = text.length
+): string {
+  let out = '';
+  let copied = start;
+  for (const [id, at] of idsIn(text)) {
+    const name = names.get(id);
+    if (!name || at < start || at + id.length > end) continue;
+    out += text.slice(copied, at) + name;
+    copied = at + id.length;
+  }
+  return out + text.slice(copied, end);
+}
+
 /** Short names for every generated id in `text`, unique among them all. */
 export function historyTextIds(text: string): HistoryTextIds {
-  const tokens = new Set(text.match(ID_TOKEN) ?? []);
+  const tokens = new Set(Array.from(idsIn(text), ([id]) => id));
   const idOf = new Map<string, string>();
   for (const token of tokens) {
     const uuid = UUID_ID.exec(token)?.[1];
@@ -49,9 +87,9 @@ export function historyTextIds(text: string): HistoryTextIds {
     fullOf.set(short, token);
   });
   return {
-    shorten: (value) =>
-      value.replace(ID_TOKEN, (token) => shortOf.get(token) ?? token),
-    expand: (value) =>
-      value.replace(ID_TOKEN, (token) => fullOf.get(token) ?? token)
+    shorten: (value) => rename(value, shortOf),
+    expand: (value) => rename(value, fullOf),
+    // Read from the top: a selection does not say whether it began in quotes.
+    expandPart: (value, start, end) => rename(value, fullOf, start, end)
   };
 }

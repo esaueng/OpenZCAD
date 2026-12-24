@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 /**
@@ -198,7 +198,7 @@ describe('compact workspace tokens', () => {
 describe('literals the tokens replace', () => {
   const css = new Map(
     stylesheets.map((sheet) => [
-      sheet.slice(sheet.lastIndexOf('/') + 1),
+      basename(sheet),
       readFileSync(sheet, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
     ])
   );
@@ -243,7 +243,8 @@ describe('literals the tokens replace', () => {
 
   it('sets nothing under the type scale but the figures inside a mark', () => {
     // Two marks 14 and 22px tall, where the scale's smallest step does not
-    // fit, and three drawn labels, sized in their drawing's own units.
+    // fit, and three drawn labels, sized in their drawing's own units. Then
+    // the tool tray's words on the narrowest phone, where 11px cut one off.
     const small = [...css].flatMap(([name, text]) =>
       [...text.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
         .filter(([, , rules]) =>
@@ -252,12 +253,21 @@ describe('literals the tokens replace', () => {
         .map(([, selector]) => `${name}: ${selector!.trim()}`)
     );
     expect(small).toEqual([
+      'compact-shell.css: .compact-tray-caption',
       'drawing.css: .drawing-annotation-broken text',
       'quiet-stage.css: .rail-badge',
       'quiet-stage.css: .workspace-column .sketch-rail .sketch-dof-chip',
       'viewport-overlays.css: .cube-face-label',
       'viewport-overlays.css: .orientation-axis-label'
     ]);
+    const tray = [...css].find(([name]) => name === 'compact-shell.css')![1];
+    const at = tray.search(/font-size:\s*10px/);
+    expect(
+      tray
+        .slice(0, at)
+        .match(/@media[^{]*/g)!
+        .at(-1)
+    ).toContain('(max-width: 340px)');
   });
 
   it('dims what is disabled by the one token', () => {

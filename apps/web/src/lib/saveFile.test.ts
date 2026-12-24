@@ -140,6 +140,47 @@ describe('saveFile', () => {
     expect(await saved).toBe('cancelled');
   });
 
+  it('gives two native exports each their own sheet’s answer', async () => {
+    const click = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => undefined);
+    const { win, report } = nativeWindow();
+    const first = saveFile('a.step', new Blob(['a']), win);
+    const second = saveFile('b.step', new Blob(['b']), win);
+    // The app's reports name no file: the second waits its turn.
+    expect(click).toHaveBeenCalledTimes(1);
+    report('presented');
+    report('saved');
+    expect(await first).toBe('shared');
+    expect(click).toHaveBeenCalledTimes(2);
+    report('presented');
+    report('cancelled');
+    expect(await second).toBe('cancelled');
+  });
+
+  it('goes on to the next native export when one cannot start', async () => {
+    const click = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementationOnce(() => undefined)
+      .mockImplementationOnce(() => {
+        throw new Error('no download');
+      })
+      .mockImplementation(() => undefined);
+    const { win, report } = nativeWindow();
+    const saves = ['a', 'b', 'c'].map((name) =>
+      saveFile(`${name}.step`, new Blob([name]), win)
+    );
+    const outcomes = Promise.allSettled(saves);
+    report('saved');
+    expect(click).toHaveBeenCalledTimes(3);
+    report('saved');
+    expect((await outcomes).map(({ status }) => status)).toEqual([
+      'fulfilled',
+      'rejected',
+      'fulfilled'
+    ]);
+  });
+
   it('never waits on the native app for good', async () => {
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(
       () => undefined

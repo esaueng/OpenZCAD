@@ -231,7 +231,7 @@ export default function HistoryTextDialog({
     if (selectionStart === selectionEnd) return false;
     transfer.setData(
       'text/plain',
-      ids.expand(value.slice(selectionStart, selectionEnd))
+      ids.expandPart(value, selectionStart, selectionEnd)
     );
     return true;
   }

@@ -666,6 +666,7 @@ import {
   pickedAssemblyBody,
   type PickedAssemblyCopies,
   posedPositions,
+  posedTopology,
   selectionOnCopies,
   type AssemblyViewModel
 } from '../lib/assembly/assemblyView';
@@ -15301,17 +15302,18 @@ export function ModelViewer({
           onTopology(
             timed('viewer.boxSelectTopology', () =>
               topologyInBox(
-                liveBodies.map((body) => ({
-                  bodyId: body.bodyId,
-                  positions: posedPositions(
-                    body.mesh.vertices,
-                    assemblyViewport.poseOf(body.bodyId)
-                  ),
-                  indices: body.mesh.indices,
-                  topology: body.topology,
-                  // A translucent appearance draws without depth writes.
-                  occludes: (body.opacity ?? 1) >= 1
-                })),
+                liveBodies.map((body) => {
+                  const pose = assemblyViewport.poseOf(body.bodyId);
+                  return {
+                    bodyId: body.bodyId,
+                    positions: posedPositions(body.mesh.vertices, pose),
+                    indices: body.mesh.indices,
+                    // Its edges carry points of their own: at the pose too.
+                    topology: posedTopology(body.topology, pose),
+                    // A translucent appearance draws without depth writes.
+                    occludes: (body.opacity ?? 1) >= 1
+                  };
+                }),
                 rect,
                 sweepMode,
                 {
@@ -22691,6 +22693,18 @@ export function ModelViewer({
       // Whether this fit is one the sheet standing is owed again.
       let fitOwed = false;
       const reached = visibleBox(targets);
+      // In a sketch the drawing is what must stay in view. It may lie beside
+      // the bodies, and a project's first sketch has none.
+      const sketch = sketchModeRef.current;
+      if (sketch?.frame?.kind === 'content' && sketch.frame.points.length > 0) {
+        const drawing = new THREE.Points(
+          new THREE.BufferGeometry().setFromPoints(
+            sketch.frame.points.map(({ x, y, z }) => new THREE.Vector3(x, y, z))
+          )
+        );
+        targets.push(drawing);
+        reached.expandByObject(drawing);
+      }
       // Nothing to frame yet: still owed, looked at again as bodies arrive.
       // But a sketch's planes, the only thing there to tap, are.
       const planes = framePlanesRef.current;
@@ -22708,18 +22722,6 @@ export function ModelViewer({
         return;
       }
       handledClearStageRef.current = latest;
-      // In a sketch the drawing is what must stay in view, and it may lie
-      // beside the bodies.
-      const sketch = sketchModeRef.current;
-      if (sketch?.frame?.kind === 'content' && sketch.frame.points.length > 0) {
-        const drawing = new THREE.Points(
-          new THREE.BufferGeometry().setFromPoints(
-            sketch.frame.points.map(({ x, y, z }) => new THREE.Vector3(x, y, z))
-          )
-        );
-        targets.push(drawing);
-        reached.expandByObject(drawing);
-      }
       const { held, fit, resized } = stageCameraRef.current;
       const canvas = context.renderer.domElement;
       const corners = projectedCorners(reached, context.activeCamera);

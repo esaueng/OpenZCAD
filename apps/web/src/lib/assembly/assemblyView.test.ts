@@ -1,3 +1,5 @@
+import { topologyInBox } from '@openzcad/viewport';
+import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { CommandManager, commandFactories } from '@openzcad/command-system';
 import { createProjectDocument } from '@openzcad/document-core';
@@ -7,7 +9,8 @@ import {
   toUserId,
   transformPoint,
   type AssemblyFrame,
-  type BodyId
+  type BodyId,
+  type BodyTopology
 } from '@openzcad/shared';
 import {
   assemblyRenderBodies,
@@ -21,6 +24,8 @@ import {
   copiesStillPicked,
   pickedAssemblyBody,
   posedPositions,
+  posedTopology,
+  measurementsAtRest,
   restAssemblyView,
   selectionOnCopies
 } from './assemblyView';
@@ -28,6 +33,9 @@ import { playbackFrame } from './assemblyPlayback';
 import type { AssemblyJointToolState } from './assemblyRuntime';
 import { defaultMotionSetup, motionSetupJoint } from './motionSetup';
 import { withLiveBodies } from '../../test/assemblyFixture';
+
+/** 40 mm along X, column-major as the viewer takes it. */
+const SHIFTED = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 40, 0, 0, 1];
 
 const PIVOT: AssemblyFrame = {
   origin: { x: 0, y: 0, z: 0 },
@@ -394,6 +402,103 @@ describe('the assembly at rest, in View and Tweak', () => {
     ]).toEqual([41, 2, 3, 40, 0, 0]);
     const own = [1, 2, 3];
     expect(posedPositions(own, undefined)).toBe(own);
+  });
+
+  it('box selects an edge where its part is posed, not where it was built', () => {
+    const topology: BodyTopology = {
+      faces: [],
+      edges: [{ topologyId: 'rim', hash: 1, points: [-5, 0, 0, 5, 0, 0] }]
+    };
+    expect(posedTopology(topology, undefined)).toBe(topology);
+    expect(posedTopology(undefined, SHIFTED)).toBeUndefined();
+
+    const camera = new THREE.OrthographicCamera(-100, 100, 100, -100, 1, 1000);
+    camera.position.set(0, 0, 500);
+    camera.updateMatrixWorld();
+    const picked = (center: number) =>
+      topologyInBox(
+        [
+          {
+            bodyId: 'arm',
+            positions: [],
+            indices: [],
+            topology: posedTopology(topology, SHIFTED)
+          }
+        ],
+        // 2 px to the millimetre, about the middle of a 400 px view.
+        {
+          left: 200 + 2 * center - 20,
+          right: 200 + 2 * center + 20,
+          top: 180,
+          bottom: 220
+        },
+        'window',
+        {
+          camera,
+          width: 400,
+          height: 400,
+          kind: 'edge',
+          selectThrough: true
+        }
+      ).map(({ topologyId }) => topologyId);
+    expect(picked(40)).toEqual(['rim']);
+    expect(picked(0)).toEqual([]);
+  });
+
+  it('stands a kept measurement where its part rests', () => {
+    const [arm, block, pin, copied] = [
+      'arm',
+      'block',
+      'pin',
+      'copied'
+    ] as BodyId[];
+    const view = {
+      matrices: new Map([
+        [arm!, SHIFTED],
+        [pin!, [...SHIFTED]]
+      ]),
+      bodyByComponent: new Map([
+        ['comp_arm', arm!],
+        ['comp_pin', pin!],
+        ['comp_copied', copied!]
+      ])
+    } as unknown as Parameters<typeof measurementsAtRest>[1];
+    const kept = (...bodyIds: BodyId[]) => ({
+      id: bodyIds.join('-'),
+      label: '10.00 mm',
+      selected: false,
+      status: 'current' as const,
+      graphic: 'span' as const,
+      bodyIds,
+      anchor: { x: 5, y: 0, z: 0 },
+      segments: [{ start: { x: 0, y: 0, z: 0 }, end: { x: 10, y: 0, z: 0 } }],
+      extent: {
+        bodyId: bodyIds[0]!,
+        min: { x: 0, y: 0, z: 0 },
+        max: { x: 10, y: 1, z: 1 }
+      }
+    });
+    const onArm = kept(arm!);
+    const [moved] = measurementsAtRest([onArm], view);
+    expect(moved).toEqual({
+      ...onArm,
+      anchor: { x: 45, y: 0, z: 0 },
+      segments: [{ start: { x: 40, y: 0, z: 0 }, end: { x: 50, y: 0, z: 0 } }],
+      extent: {
+        bodyId: arm,
+        min: { x: 40, y: 0, z: 0 },
+        max: { x: 50, y: 1, z: 1 }
+      }
+    });
+    // Between parts that moved as one it still holds.
+    expect(measurementsAtRest([kept(arm!, pin!)], view)[0]!.anchor.x).toBe(45);
+    // On a part outside the assembly it is left alone, the same object.
+    const still = kept(block!);
+    expect(measurementsAtRest([still], view)[0]).toBe(still);
+    // Between parts that moved apart its figure is not the gap on screen, and
+    // a part drawn only as a copy is not where its body is.
+    expect(measurementsAtRest([kept(arm!, block!)], view)).toEqual([]);
+    expect(measurementsAtRest([kept(copied!)], view)).toEqual([]);
   });
 
   it('shows a pick on the occurrence it was made on', () => {

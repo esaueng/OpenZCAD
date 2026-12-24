@@ -301,6 +301,15 @@ select:disabled {
   transition: transform var(--dur-fast) var(--ease-out);
 }
 
+/* Ahead of the rules for on: a row that is itself the switch holds the state
+   its track cannot see, so on wins there by coming later. */
+@media (hover: hover) {
+  .oz-switch:hover:not(:checked, [aria-checked='true'], :disabled)::before,
+  input:hover:not(:checked, :disabled) + .oz-switch::before {
+    background: var(--color-text-dim);
+  }
+}
+
 .oz-switch:is(:checked, [aria-checked='true'])::before,
 [role='switch'][aria-checked='true'] > .oz-switch::before,
 input:checked + .oz-switch::before {
@@ -312,13 +321,6 @@ input:checked + .oz-switch::before {
 input:checked + .oz-switch::after {
   background: var(--color-on-accent);
   transform: translateX(calc(var(--oz-switch-w) - var(--oz-switch-h)));
-}
-
-@media (hover: hover) {
-  .oz-switch:hover:not(:checked, [aria-checked='true'], :disabled)::before,
-  input:hover:not(:checked, :disabled) + .oz-switch::before {
-    background: var(--color-text-dim);
-  }
 }
 
 .oz-switch:focus-visible,
@@ -361,6 +363,7 @@ input:disabled + .oz-switch {
   }
 
   .oz-switch:is(:checked, [aria-checked='true'])::before,
+  [role='switch'][aria-checked='true'] > .oz-switch::before,
   input:checked + .oz-switch::before {
     forced-color-adjust: none;
     background: Highlight;
@@ -368,6 +371,7 @@ input:disabled + .oz-switch {
   }
 
   .oz-switch:is(:checked, [aria-checked='true'])::after,
+  [role='switch'][aria-checked='true'] > .oz-switch::after,
   input:checked + .oz-switch::after {
     background: HighlightText;
   }

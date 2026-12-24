@@ -240,5 +240,30 @@ describe('a contrast theme', () => {
     const on = ".oz-switch:is(:checked, [aria-checked='true'])";
     expect(body(`${on}::before`)).toMatch(/background:\s*Highlight/);
     expect(body(`${on}::after`)).toMatch(/background:\s*HighlightText/);
+    // A row that is itself the switch holds the state its track cannot see.
+    const row = "[role='switch'][aria-checked='true'] > .oz-switch";
+    expect(body(`${row}::before`)).toMatch(/background:\s*Highlight/);
+    expect(body(`${row}::after`)).toMatch(/background:\s*HighlightText/);
+  });
+});
+
+describe('a switch under the pointer', () => {
+  it('keeps the colour of on where its row holds the state', () => {
+    // Both name three classes or states, so the later of the two is drawn.
+    const all = rules(sheet('primitives.css'));
+    const hover = all.findIndex(
+      ({ selectors, media }) =>
+        media.includes('@media (hover: hover)') &&
+        selectors.some((part) => part.startsWith('.oz-switch:hover'))
+    );
+    const on = all.findIndex(
+      ({ selectors, media }) =>
+        media.length === 0 &&
+        selectors.includes(
+          "[role='switch'][aria-checked='true'] > .oz-switch::before"
+        )
+    );
+    expect(hover).toBeGreaterThan(-1);
+    expect(on).toBeGreaterThan(hover);
   });
 });

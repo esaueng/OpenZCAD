@@ -23,6 +23,7 @@ import {
 } from '../lib/datumAxisDisplay';
 import { commentPinsOf } from '../lib/commentPins';
 import type { ProjectComment } from '@openzcad/shared';
+import { measurementsAtRest } from '../lib/assembly/assemblyView';
 import { useAssemblyView } from '../lib/assembly/useAssemblyView';
 import type { AssemblyOwnRowParts } from '../lib/assembly/assemblyView';
 import {
@@ -574,6 +575,8 @@ const AnalysisPanel = createLazyPanel<
   }))
 );
 
+const NO_MEASUREMENTS: MeasurementViewportAnnotation[] = [];
+
 export function ViewerShell({
   deferShaderWarmup = false,
   projectId,
@@ -846,16 +849,16 @@ export function ViewerShell({
     return () => onSectionOverlapNote?.(null);
   }, [onSectionOverlapNote, sectionOverlapText]);
   // Assemble's posed view of the same document; View and Tweak draw its
-  // saved pose. Whatever is measured, sectioned or commented on is read
-  // where the parts were modelled, so they stand there meanwhile.
+  // saved pose. Whatever is being measured, sectioned or commented on is read
+  // where the parts were modelled, so they stand there meanwhile. A kept
+  // measurement is not: it goes where its part stands (placedMeasurements).
   const assemblyView = useAssemblyView(
     view.document,
     assemblyOwnRowParts,
     assemblyAtRest &&
       !commentPlacing &&
       !sectionPlanePick &&
-      !settings.sectionView &&
-      measurementAnnotations.length === 0
+      !settings.sectionView
   );
   // D07: the selected face, for Objects' PMI rows, with the point a click on
   // it left. Only a selection is ever offered there: a face that Measure, a
@@ -936,9 +939,21 @@ export function ViewerShell({
   // Same reading for the measurement labels: one standing beside a face
   // keeps that face's box only while the face is drawn as built. Memoized
   // so the viewer reinstalls its labels only when the answer changes.
+  // Over an assembly at rest each goes to its part's pose; while View's
+  // player moves the parts, none has a place to stand.
+  const restPose = assemblyView?.atRest ? assemblyView : null;
+  const playing = assemblyAtRest && assemblyView !== null && !restPose;
   const placedMeasurements = useMemo(
-    () => measurementAnnotationsOnScreen(measurementAnnotations, view),
-    [measurementAnnotations, view]
+    () =>
+      playing
+        ? NO_MEASUREMENTS
+        : measurementAnnotationsOnScreen(
+            restPose
+              ? measurementsAtRest(measurementAnnotations, restPose)
+              : measurementAnnotations,
+            view
+          ),
+    [measurementAnnotations, view, restPose, playing]
   );
   /** Kernel section geometry for the resting plane; null while dragging. */
   const exactSection: ExactSectionRegionDisplay[] | null =

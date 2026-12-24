@@ -1239,6 +1239,31 @@ describe('ModelViewer compact stage', () => {
     );
   });
 
+  it('makes room for a project’s first sketch, drawn with no body yet', () => {
+    const stage = mount(
+      {
+        ...viewerProps(),
+        bodies: [],
+        initialView: {
+          position: [40, 0, 400],
+          target: [40, 0, 0],
+          orthographicZoom: 1
+        },
+        sketchMode: sketchOn({ x: 0, y: 0, z: 0 }, [
+          { x: 60, y: 0, z: 0 },
+          { x: 100, y: 10, z: 0 }
+        ])
+      },
+      true
+    );
+    try {
+      openSheet(stage);
+      expect(stage.glides).toHaveBeenCalledTimes(1);
+    } finally {
+      stage.view.unmount();
+    }
+  });
+
   // The plane prompt stands at half: the camera had made room for it, and
   // Finish came back to that, small in the top of a stage with no sheet.
   it('comes back from a sketch to the view from before its plane prompt', () => {
